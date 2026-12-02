@@ -95,6 +95,9 @@ impl Owner {
             ContinuationRead::NotAccepted => (),
         }
         self.validate_continuation_admission()?;
+        if self.turn_admission_held() {
+            return Err(ThreadError::TurnAdmissionHeld);
+        }
         if self.active.is_some()
             || self.primary.is_some()
             || self.state.tasks.values().any(|t| {

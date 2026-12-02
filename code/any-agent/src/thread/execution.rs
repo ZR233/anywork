@@ -229,6 +229,7 @@ fn clone_close_error(error: &ThreadError) -> ThreadError {
         ThreadError::CurrentPaused => ThreadError::CurrentPaused,
         ThreadError::CurrentResume(inner) => ThreadError::CurrentResume(inner.clone()),
         ThreadError::InputRequiresIdle => ThreadError::InputRequiresIdle,
+        ThreadError::TurnAdmissionHeld => ThreadError::TurnAdmissionHeld,
         ThreadError::InputInUse => ThreadError::InputInUse,
         ThreadError::InvalidControlInput => ThreadError::InvalidControlInput,
         ThreadError::StaleContinuation => ThreadError::StaleContinuation,
@@ -488,6 +489,39 @@ impl Owner {
         }
     }
 
+    pub(super) fn cancel_execution(&mut self, expected: &str) -> Result<bool, ThreadError> {
+        let execution = self
+            .state
+            .execution
+            .as_ref()
+            .filter(|execution| execution.id == expected)
+            .ok_or(ThreadError::InvalidIdentity)?;
+        let Some(run) = self.active.as_ref() else {
+            return Ok(false);
+        };
+        if execution.phase == ExecutionPhase::Stopping || run.turn_cancel.is_cancelled() {
+            return Ok(false);
+        }
+        let turn_id = run.input.turn_id.clone();
+        self.note_execution_phase(ExecutionPhase::Stopping);
+        self.cancel_active_turn(&turn_id)
+    }
+
+    pub(super) fn cancel_active_turn(&mut self, turn_id: &str) -> Result<bool, ThreadError> {
+        let Some(run) = self
+            .active
+            .as_ref()
+            .filter(|run| run.input.turn_id == turn_id)
+        else {
+            return Ok(false);
+        };
+        self.stopping_turn = Some(turn_id.to_owned());
+        run.turn_cancel.cancel();
+        let result = self.cancel_turn_tasks(turn_id);
+        self.publish_snapshot();
+        result.map(|()| true)
+    }
+
     pub(super) fn settle_drain_waiters(&mut self) {
         if self.active.is_some() || self.state.execution.is_some() {
             return;
@@ -502,7 +536,8 @@ impl Owner {
         trigger_input_id: &str,
         reopen_settling: bool,
     ) {
-        if self.interrupt.is_closing() || self.stopping_turn.is_some() {
+        if self.interrupt.is_closing() || self.stopping_turn.is_some() || self.turn_admission_held()
+        {
             return;
         }
         let Some(run) = self.active.as_mut() else {
@@ -1104,6 +1139,10 @@ impl Owner {
         }
         if self.state.lifecycle != ThreadLifecycle::Open || self.interrupt.is_closing() {
             return Err((ThreadError::Closed, reply));
+        }
+        if self.turn_admission_held() && !matches!(reply, RunReply::Step(_) | RunReply::Compact(_))
+        {
+            return Err((ThreadError::TurnAdmissionHeld, reply));
         }
         if input.turn_id.is_empty()
             || input.attempt_prefix.is_empty()
@@ -1721,6 +1760,7 @@ impl Owner {
         result: Result<TurnCompletion, ThreadError>,
     ) -> Result<(), ThreadError> {
         let turn_id = &run.input.turn_id;
+        let was_stopping = self.stopping_turn.as_ref() == Some(turn_id);
         if !run.suspended_plan {
             self.parked_tool_batch = None;
         }
@@ -1735,7 +1775,12 @@ impl Owner {
         }
         if run.restored && result.is_err() && !run.suspended_plan {
             self.current_saved_lifecycle = Some(ThreadLifecycle::Open);
-            self.pause_execution();
+            let scoped_cancellation = matches!(result, Err(ThreadError::Cancelled))
+                && was_stopping
+                && run.start_stops == self.interrupt.stops();
+            if !scoped_cancellation {
+                self.pause_execution();
+            }
             if run.source_plan_turn.is_some()
                 && let Some(wait) = &self.current_plan_wait
                 && self.pending.contains_key(&wait.call_id)
@@ -1866,7 +1911,6 @@ impl Owner {
             ));
             self.publish_snapshot();
         }
-        let was_stopping = self.stopping_turn.as_ref() == Some(&run.input.turn_id);
         match run.reply {
             RunReply::Driver => match result {
                 Ok(TurnCompletion {
@@ -1876,9 +1920,7 @@ impl Owner {
                 Err(ThreadError::RuntimeInstallation(_)) if scoped_installation_failure => (),
                 Err(ThreadError::Cancelled) if run.suspended_plan => {}
                 Err(ThreadError::Cancelled)
-                    if self.driver.options().is_some()
-                        && run.start_stops == self.interrupt.stops()
-                        && was_stopping => {}
+                    if was_stopping && run.start_stops == self.interrupt.stops() => {}
                 Err(ThreadError::Cancelled) | Ok(_) => self.pause_execution(),
                 Err(error) => {
                     self.driver.fail(Arc::new(error));

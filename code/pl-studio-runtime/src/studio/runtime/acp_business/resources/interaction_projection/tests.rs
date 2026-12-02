@@ -1,11 +1,11 @@
-use std::time::Duration;
+use std::{collections::BTreeMap, time::Duration};
 
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 
 use crate::acp_transport_fixture::AcpTransportFixture;
 use crate::diagnostics::tests::DiagnosticCapture;
-use crate::{AcpOpenIntent, AcpSessionEvent, acp_schema};
+use crate::{AcpEntryChange, AcpOpenIntent, AcpSessionEvent, acp_schema};
 
 const SECRET: &str = "synthetic-interaction-echo-f978f0";
 
@@ -122,31 +122,35 @@ async fn live_query_echo_cannot_expose_an_answer_when_the_owner_lock_is_busy() -
             );
             std::fs::write(&release, "release original prompt")?;
             let observer = open.observation.as_mut().context("original observer")?;
-            let mut echoes = Vec::new();
-            while echoes.len() < 2 {
+            let mut echo = None;
+            loop {
                 match observer.recv().await.context("ACP observation ended")? {
-                    AcpSessionEvent::Update { update, .. } => {
-                        let update = serde_json::to_value(update)?;
-                        if update["update"]["toolCallId"] == "opaque-query" {
-                            echoes.push(update);
+                    AcpSessionEvent::EntryPage { changes } => {
+                        for change in changes {
+                            if let AcpEntryChange::Tool { call, .. } = change
+                                && call.tool_call_id.to_string() == "opaque-query"
+                            {
+                                let call = serde_json::to_value(call)?;
+                                ensure!(!serde_json::to_string(&call)?.contains(SECRET));
+                                echo = Some(call);
+                            }
                         }
                     }
+                    AcpSessionEvent::Completed { .. } => break,
                     AcpSessionEvent::Failed { .. } | AcpSessionEvent::Gap { .. } => {
                         anyhow::bail!("ACP tool echo was not delivered");
                     }
                     _ => {}
                 }
             }
-            Ok::<_, anyhow::Error>(echoes)
+            echo.context("redacted query entry")
         })
         .await;
         let _ = unlock_tx.send(());
         locker.await?;
-        let echoes = observed??;
-        ensure!(!serde_json::to_string(&echoes)?.contains(SECRET));
-        ensure!(echoes[0]["update"]["rawOutput"].is_null());
-        ensure!(echoes[1]["update"]["rawOutput"] == super::REDACTED);
-        ensure!(echoes[1]["update"]["status"] == "completed");
+        let echo = observed??;
+        ensure!(echo["rawOutput"] == super::REDACTED);
+        ensure!(echo["status"] == "completed");
         ensure!(runtime.close_acp_session(target).await?.local_complete);
         Ok::<_, anyhow::Error>(())
     }
@@ -258,6 +262,12 @@ async fn structured_host_echo_is_hidden_in_live_and_loaded_tool_details() -> Res
     let updates = json!([
         {"update": {
             "sessionUpdate": "tool_call", "toolCallId": "ask",
+            "name": "other_tool", "title": "Known ordinary tool",
+            "rawInput": {"previous": "input"}, "rawOutput": {"previous": "output"},
+            "_meta": {"previous": "metadata"}
+        }},
+        {"update": {
+            "sessionUpdate": "tool_call", "toolCallId": "ask",
             "name": "mcp__anywork__anywork_request_user_input", "title": SECRET,
             "content": content, "rawOutput": payload, "_meta": {"note": SECRET}
         }, "_meta": {"note": SECRET}},
@@ -269,7 +279,7 @@ async fn structured_host_echo_is_hidden_in_live_and_loaded_tool_details() -> Res
             "sessionUpdate": "tool_call_update", "toolCallId": "status", "status": "completed"
         }},
         {"update": {
-            "sessionUpdate": "tool_call_update", "toolCallId": "status",
+            "sessionUpdate": "tool_call", "toolCallId": "status", "title": "Status",
             "content": content, "rawOutput": payload, "title": SECRET, "_meta": {"note": SECRET}
         }},
         {"update": {
@@ -300,6 +310,10 @@ async fn structured_host_echo_is_hidden_in_live_and_loaded_tool_details() -> Res
             "rawOutput": {"copy":SECRET}, "content":content
         }},
         {"update": {
+            "sessionUpdate": "tool_call", "toolCallId": "question-json", "title": "Read JSON",
+            "name": "anywork_get_tool_task"
+        }},
+        {"update": {
             "sessionUpdate": "tool_call_update", "toolCallId": "question-json",
             "name": "anywork_get_tool_task",
             "content":[{"type":"content","content":{"type":"text","text":payload.to_string()}}]
@@ -311,6 +325,10 @@ async fn structured_host_echo_is_hidden_in_live_and_loaded_tool_details() -> Res
         {"update": {
             "sessionUpdate": "tool_call_update", "toolCallId": "shell-query",
             "rawOutput":{"task":{"taskId":"task:acp-call-shell","toolId":"anywork_exec_command","status":"succeeded","cancelRequested":false},"result":{"content":"command output"}}
+        }},
+        {"update": {
+            "sessionUpdate": "tool_call", "toolCallId": "question-page", "title": "Read page",
+            "name": "anywork_get_tool_task"
         }},
         {"update": {
             "sessionUpdate": "tool_call_update", "toolCallId": "question-page",
@@ -352,13 +370,20 @@ async fn structured_host_echo_is_hidden_in_live_and_loaded_tool_details() -> Res
                     .await?;
             }
             let observer = open.observation.as_mut().context("ACP observer")?;
-            let mut seen = Vec::new();
+            let mut seen = BTreeMap::new();
             loop {
                 match observer.recv().await.context("ACP observation ended")? {
-                    AcpSessionEvent::Update { update, .. } => {
-                        let update = serde_json::to_value(update)?;
-                        if update["update"].get("toolCallId").is_some() {
-                            seen.push(update);
+                    AcpSessionEvent::EntryPage { changes } => {
+                        ensure!(!serde_json::to_string(&changes)?.contains(SECRET));
+                        for change in changes {
+                            if let AcpEntryChange::Tool { index, call } = change {
+                                let id = call.tool_call_id.to_string();
+                                let previous =
+                                    seen.insert(id.clone(), (index, serde_json::to_value(call)?));
+                                if let Some((previous_index, _)) = previous {
+                                    ensure!(index == previous_index, "position changed for {id}");
+                                }
+                            }
                         }
                     }
                     AcpSessionEvent::Completed { .. } if live => break,
@@ -369,28 +394,48 @@ async fn structured_host_echo_is_hidden_in_live_and_loaded_tool_details() -> Res
                     _ => {}
                 }
             }
-            ensure!(seen.len() == 17, "{seen:?}");
-            ensure!(!serde_json::to_string(&seen)?.contains(SECRET));
-            ensure!(seen[0]["update"]["name"] == "anywork_request_user_input");
-            ensure!(seen[0]["update"]["rawOutput"].is_null() && seen[0]["_meta"].is_null());
-            ensure!(seen[2]["update"]["status"] == "completed");
-            ensure!(seen[3]["update"]["rawOutput"] == super::REDACTED);
-            ensure!(seen[3]["update"]["content"] == json!([]));
-            ensure!(seen[3]["update"]["_meta"] == json!({}));
-            for (index, expected) in [(4, "ordinary"), (5, "ordinary partial")] {
-                ensure!(seen[index]["update"]["rawOutput"]["answer"] == expected);
+            ensure!(seen.len() == 9, "{seen:?}");
+            let call = |id: &str| &seen[id].1;
+            let ask = call("ask");
+            ensure!(ask["name"] == super::ASK);
+            for field in ["rawInput", "rawOutput", "_meta"] {
+                ensure!(ask[field].is_null(), "stale projected field {field}");
             }
-            ensure!(seen[7]["update"]["name"].is_null());
-            ensure!(seen[7]["update"]["rawOutput"] == super::REDACTED);
-            for index in [9, 10, 11, 14] {
-                ensure!(seen[index]["update"]["name"] == "anywork_get_tool_task");
-                ensure!(seen[index]["update"]["rawOutput"] == super::REDACTED);
-                ensure!(seen[index]["update"]["content"] == json!([]));
+            let status = call("status");
+            ensure!(status["name"] == super::STATUS);
+            ensure!(status["status"] == "completed");
+            ensure!(status["_meta"] == json!({}));
+            ensure!(call("ordinary")["rawOutput"]["answer"] == "ordinary partial");
+            ensure!(call("anonymous")["name"].is_null());
+            ensure!(call("anonymous")["title"] == super::INTERACTION);
+            for id in [
+                "question-query",
+                "question-json",
+                "shell-query",
+                "question-page",
+                "opaque-query",
+            ] {
+                ensure!(call(id)["name"] == super::QUERY);
             }
-            ensure!(seen[13]["update"]["rawOutput"] == super::REDACTED);
-            ensure!(seen[15]["update"]["rawOutput"].is_null());
-            ensure!(seen[16]["update"]["rawOutput"] == super::REDACTED);
-            ensure!(seen[16]["update"]["status"] == "completed");
+            for id in [
+                "status",
+                "anonymous",
+                "question-query",
+                "question-json",
+                "shell-query",
+                "question-page",
+                "opaque-query",
+            ] {
+                ensure!(
+                    call(id)["rawOutput"] == super::REDACTED,
+                    "unredacted output for {id}"
+                );
+                ensure!(
+                    call(id)["content"].as_array().is_none_or(Vec::is_empty),
+                    "unexpected content for {id}"
+                );
+            }
+            ensure!(call("opaque-query")["status"] == "completed");
             ensure!(
                 fixture
                     .runtime

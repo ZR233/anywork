@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:collection';
+
 import 'package:anywork_client/acp_sessions.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -11,16 +14,57 @@ final target = AcpSessionTargetView(
   threadId: 'fixture-thread',
   instance: BigInt.one,
 );
-final run = AcpRunIdView(instance: BigInt.one, sequence: BigInt.one);
 AcpSessionFrameView event(AcpSessionEventView v) => AcpEventFrameView(v);
-AcpSessionFrameView update(AcpSessionUpdateView v) => event(
-  AcpUpdateEventView(AcpSessionNotificationView(sessionId: remote, update: v)),
-);
-AcpSessionFrameView user(String text) => update(
-  AcpUserMessageChunkView(
-    AcpContentChunkView(content: AcpTextContentView(text: text)),
+AcpSessionFrameView entryPage(Iterable<AcpEntryChangeView> changes) =>
+    event(AcpEntryPageEventView(changes));
+AcpMessageEntryChangeView message(
+  int index, {
+  required int part,
+  required AcpEntryKindView kind,
+  required Iterable<AcpContentBlockView> content,
+  AcpMessageId? messageId,
+}) => AcpMessageEntryChangeView(
+  index: index,
+  part: part,
+  kind: kind,
+  chunks: content.map(
+    (block) => AcpContentChunkView(content: block, messageId: messageId),
   ),
 );
+AcpMessageEntryChangeView user(
+  int index,
+  String text,
+  AcpMessageId messageId,
+) => message(
+  index,
+  part: 0,
+  kind: AcpEntryKindView.user,
+  content: [AcpTextContentView(text: text)],
+  messageId: messageId,
+);
+AcpToolEntryChangeView tool(
+  int index, {
+  required String id,
+  String? name,
+  String title = 'Fixture',
+  AcpToolCallStatusView status = AcpToolCallStatusView.completed,
+  Iterable<AcpToolCallContentView> content = const [],
+  AcpJsonValue? rawInput,
+  AcpJsonValue? rawOutput,
+}) => AcpToolEntryChangeView(
+  index: index,
+  call: AcpToolCallView(
+    toolCallId: AcpToolCallId(id),
+    title: title,
+    name: name,
+    kind: AcpToolKindView.execute,
+    status: status,
+    content: content,
+    rawInput: rawInput,
+    rawOutput: rawOutput,
+  ),
+);
+
 void push(ControlledAcpObservation source, AcpSessionFrameView frame) {
   final pending = source.read;
   if (pending != null && !pending.isCompleted) {
@@ -40,22 +84,71 @@ AcpJsonValue raw(dynamic value) => switch (value) {
   _ => throw StateError('unsupported fixture value'),
 };
 
-class Fixture {
-  Fixture(this.source, this.port, this.client, this.owner);
+final class FixturePort implements AcpBusinessPort {
+  FixturePort(this.source, Iterable<int> promptEntryIndices)
+    : _promptEntryIndices = Queue.of(promptEntryIndices);
+
   final ControlledAcpObservation source;
-  final ControlledAcpBusinessPort port;
-  final AcpSessionClient client;
+  final Queue<int> _promptEntryIndices;
+  final calls = <(String, Object)>[];
+  Completer<void>? promptAdmission;
+  int _promptSequence = 0;
+
+  @override
+  Future<AcpSessionObservationPort> open(
+    OpenAcpSessionRequestView request,
+  ) async {
+    calls.add(('open', request));
+    return source;
+  }
+
+  @override
+  Future<AcpRunIdView> prompt(AcpPromptRequestView request) async {
+    calls.add(('prompt', request));
+    final run = AcpRunIdView(
+      instance: request.target.instance,
+      sequence: BigInt.from(++_promptSequence),
+    );
+    if (request.content.isNotEmpty) {
+      push(
+        source,
+        entryPage([
+          message(
+            _promptEntryIndices.removeFirst(),
+            part: 0,
+            kind: AcpEntryKindView.user,
+            content: request.content,
+          ),
+        ]),
+      );
+    }
+    await promptAdmission?.future;
+    return run;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => throw UnsupportedError(
+    'Unexpected fixture call ${invocation.memberName}',
+  );
+}
+
+class Fixture {
+  Fixture(this.source, this.port, this.owner);
+  final ControlledAcpObservation source;
+  final FixturePort port;
   final AcpConversationSession owner;
-  static Future<Fixture> open({String? replay}) async {
+  static Future<Fixture> open({
+    String? replay,
+    Iterable<int> promptEntryIndices = const [],
+  }) async {
     final source = ControlledAcpObservation([
       AcpAcceptedFrameView(target: target, hasObservation: true),
-      if (replay != null) user(replay),
+      if (replay != null)
+        entryPage([user(0, replay, const AcpMessageId('fixture-replay'))]),
       event(AcpReadyEventView(AcpNewSessionResponseView(sessionId: remote))),
       const AcpSettledFrameView(AcpSuccessView<void>(null)),
     ]);
-    final port = ControlledAcpBusinessPort()
-      ..sources.add(source)
-      ..run = run;
+    final port = FixturePort(source, promptEntryIndices);
     final client = AcpSessionClient(port: port);
     addTearDown(client.dispose);
     final owner = await client.openConversation(
@@ -68,17 +161,18 @@ class Fixture {
       ),
     );
     await owner.source.waitFor((s) => s.ready && !s.openPending);
-    return Fixture(source, port, client, owner);
+    return Fixture(source, port, owner);
   }
 
   Future<void> complete() async {
+    final run = owner.state.activeRun!;
     push(
       source,
       event(
         AcpCompletedEventView(
           AcpCompletedRunView(
             run: run,
-            completionSequence: BigInt.one,
+            completionSequence: run.sequence,
             result: const AcpSuccessView(
               AcpPromptResponseView(stopReason: AcpStopReasonView.endTurn),
             ),
@@ -89,34 +183,19 @@ class Fixture {
       ),
     );
     await owner.source.waitFor(
-      (s) => s.lastCompleted != null && s.activeRun == null,
+      (s) => s.lastCompleted?.run == run && s.activeRun == null,
     );
   }
 
-  Future<AgyHostTrace> calls(List<Map<String, dynamic>> specs) async {
-    for (var i = 0; i < specs.length; i++) {
-      final s = specs[i];
-      push(
-        source,
-        update(
-          AcpToolCallSessionUpdateView(
-            AcpToolCallView(
-              toolCallId: AcpToolCallId('fixture-call-$i'),
-              title: s['title'] ?? 'Fixture',
-              name: s['name'],
-              kind: AcpToolKindView.execute,
-              status: AcpToolCallStatusView.completed,
-              rawInput: raw(s['input']),
-              rawOutput: raw(s['output']),
-            ),
-          ),
-        ),
-      );
-    }
-    await owner.source.waitFor(
+  Future<AgyHostTrace> calls(List<AcpToolEntryChangeView> entries) async {
+    push(source, entryPage(entries));
+    final state = await owner.source.waitFor(
       (s) =>
-          s.content.whereType<AcpConversationToolItem>().length == specs.length,
+          s.observationEnded ||
+          s.content.whereType<AcpConversationToolItem>().length ==
+              entries.length,
     );
-    return AgyHostTrace(owner.state.content);
+    expect(state.error, isNull);
+    return AgyHostTrace(state.content);
   }
 }

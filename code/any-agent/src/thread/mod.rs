@@ -4,6 +4,8 @@ use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot, watch};
 mod accounting;
 pub use accounting::model_committed_sub_attempt_billing;
+mod admission;
+pub use admission::TurnAdmissionHold;
 mod api_stats;
 pub use api_stats::{
     ApiAttemptOutcome, ApiFirstOutput, ApiStatsBatch, ApiStatsObservation, ApiStatsSubscription,

@@ -8,33 +8,72 @@ enum AcpConversationHistory {
   incomplete,
 }
 
-enum AcpConversationMessageKind { user, assistant, thought }
+enum AcpConversationMessageKind { user, assistant }
 
 sealed class AcpConversationContentItem {
   const AcpConversationContentItem();
 }
 
-/// Consecutive chunks retain their original blocks, IDs and metadata.
-final class AcpConversationMessageItem extends AcpConversationContentItem {
-  AcpConversationMessageItem._(
-    this.kind,
-    Iterable<AcpContentChunkView> chunks, {
-    Iterable<AcpContentBlockView>? submittedContent,
-  }) : chunks = List.unmodifiable(chunks),
-       submittedContent = submittedContent == null
-           ? null
-           : List.unmodifiable(submittedContent);
-  final AcpConversationMessageKind kind;
-
-  /// Original peer chunks, including any context added outside the Client.
+final class AcpConversationMessagePart {
+  const AcpConversationMessagePart._(this.kind, this.chunks);
+  final AcpEntryKindView kind;
   final List<AcpContentChunkView> chunks;
-
-  /// This owner's original submission, retained across its formal echo.
-  /// Absent for replay or independently received messages; never persisted.
-  final List<AcpContentBlockView>? submittedContent;
 }
 
-/// A partial tool update never invents missing title, kind or status values.
+/// One message with the ordered parts assigned by the session.
+final class AcpConversationMessageItem extends AcpConversationContentItem {
+  const AcpConversationMessageItem._(this.parts);
+
+  final List<AcpConversationMessagePart> parts;
+
+  AcpConversationMessageKind get kind =>
+      parts.first.kind == AcpEntryKindView.user
+      ? AcpConversationMessageKind.user
+      : AcpConversationMessageKind.assistant;
+
+  Iterable<AcpContentChunkView> get chunks =>
+      parts.expand((part) => part.chunks);
+}
+
+final class _AcpMessageEntryBuffer {
+  final _chunks = <_AcpContentBuffer<AcpContentChunkView>>[];
+  final _kinds = <AcpEntryKindView>[];
+  final _parts = _AcpContentBuffer<AcpConversationMessagePart>();
+  final _changedParts = <int>{};
+
+  void append(AcpMessageEntryChangeView change) {
+    final part = change.part;
+    if (part == _chunks.length) {
+      _chunks.add(_AcpContentBuffer());
+      _kinds.add(change.kind);
+    } else if (_kinds[part] != change.kind) {
+      throw StateError('ACP changed the kind of an existing message part');
+    }
+    for (final chunk in change.chunks) {
+      _chunks[part].add(chunk);
+    }
+    _changedParts.add(part);
+  }
+
+  AcpConversationMessageItem snapshot() {
+    // New parts are first encountered in position order within each page.
+    for (final part in _changedParts) {
+      final item = AcpConversationMessagePart._(
+        _kinds[part],
+        _chunks[part].snapshot(),
+      );
+      if (part == _parts.length) {
+        _parts.add(item);
+      } else {
+        _parts[part] = item;
+      }
+    }
+    _changedParts.clear();
+    return AcpConversationMessageItem._(_parts.snapshot());
+  }
+}
+
+/// The complete tool projection assigned to an entry by the session.
 final class AcpConversationToolItem extends AcpConversationContentItem {
   const AcpConversationToolItem._(this.toolCallId, this.fields, this.meta);
   final AcpToolCallId toolCallId;
@@ -78,6 +117,7 @@ final class AcpConversationState {
     this.configOptions,
     this.modes,
     this.plan,
+    this.availableCommands = const [],
     this.workflowState,
     this.activeSkills = const [],
     this.latestUsage,
@@ -100,8 +140,8 @@ final class AcpConversationState {
 
   final AcpSessionTargetView? target;
 
-  /// The instance that produced [content], including while recovery displays
-  /// the last available history from a retired instance.
+  /// The instance that produced [content], even while recovery retains the
+  /// last available display.
   final AcpSessionTargetView? contentTarget;
   final AcpAgentCapabilitiesView? capabilities;
   final AcpRemoteSessionId? remoteSessionId;
@@ -122,6 +162,7 @@ final class AcpConversationState {
   final List<AcpSessionConfigOptionView>? configOptions;
   final AcpSessionModeStateView? modes;
   final AcpPlanView? plan;
+  final List<AcpAvailableCommandView> availableCommands;
   final AcpWorkflowStateView? workflowState;
   final List<String> activeSkills;
   final AcpConversationUsage? latestUsage;
@@ -165,13 +206,12 @@ final class AcpConversationSession {
     AcpSessionTargetView? retainedContentTarget,
     AcpSessionTargetView? previousTarget,
     AcpCompletedRunView? previousCompleted,
-    AcpObservationGapView? previousGap,
-  }) : _recovering = intent is AcpRecoverIntentView,
-       _retainedContent = retainedContent,
+    AcpConversationHistory? previousHistory,
+  }) : _retainedContent = retainedContent,
        _retainedContentTarget = retainedContentTarget,
        _previousTarget = previousTarget,
        _previousCompleted = previousCompleted,
-       _previousGap = previousGap,
+       _previousHistory = previousHistory,
        _history = switch (intent) {
          AcpNewIntentView() ||
          AcpDraftIntentView() => AcpConversationHistory.newSession,
@@ -184,12 +224,10 @@ final class AcpConversationSession {
 
   final AcpSessionClient _client;
   final AcpSessionObservation _observation;
-  final bool _recovering;
   final AcpSessionTargetView? _retainedContentTarget;
   final AcpSessionTargetView? _previousTarget;
   final AcpCompletedRunView? _previousCompleted;
-  final AcpObservationGapView? _previousGap;
-  bool _historyIncomplete = false;
+  final AcpConversationHistory? _previousHistory;
   List<AcpConversationContentItem>? _retainedContent;
   bool _openFailed = false;
   final Completer<void> _accepted = Completer<void>();
@@ -199,8 +237,6 @@ final class AcpConversationSession {
   Future<void>? _pump;
   bool _disposing = false;
   bool _released = false;
-  bool _canMergeMessage = false;
-  AcpConversationMessageItem? _pendingUserEcho;
   int _sendGeneration = 0;
   Object? _configOperation;
   bool _configFutureDone = false;
@@ -234,13 +270,16 @@ final class AcpConversationSession {
   bool _disconnected = false;
   bool? _hasObservation;
   AcpConversationHistory _history;
-  List<AcpConversationContentItem> _content = const [];
+  final _content = _AcpContentBuffer<AcpConversationContentItem>();
+  final _messageEntries = <int, _AcpMessageEntryBuffer>{};
   List<AcpSessionConfigOptionView>? _configOptions;
   AcpSessionModeStateView? _modes;
   AcpPlanView? _plan;
+  List<AcpAvailableCommandView> _availableCommands = const [];
   AcpWorkflowStateView? _workflowState;
   List<String> _activeSkills = const [];
   AcpConversationUsage? _latestUsage;
+  bool _usageFromAccepted = false;
   BigInt? _previousContextUsed;
   ({double amount, String currency})? _latestCost;
   AcpTextPerformanceView? _textPerformance;
@@ -283,11 +322,14 @@ final class AcpConversationSession {
     observationEnded: _observationEnded,
     disconnected: _disconnected,
     hasObservation: _hasObservation,
-    history: _history,
-    content: _retainedContent ?? _content,
+    history: _hasObservation == false
+        ? AcpConversationHistory.residentWithoutObservation
+        : _history,
+    content: _retainedContent ?? _content.snapshot(),
     configOptions: _configOptions,
     modes: _modes,
     plan: _plan,
+    availableCommands: _availableCommands,
     workflowState: _workflowState,
     activeSkills: _activeSkills,
     latestUsage: _latestUsage,
@@ -327,22 +369,20 @@ final class AcpConversationSession {
         final frame = await _observation.next();
         if (_disposing) break;
         if (frame == null) {
+          if (!_accepted.isCompleted) {
+            throw StateError('ACP open ended before Accepted');
+          }
           if (_hasObservation == false) {
             // Another consumer can own a healthy SDK observation. Settled
             // confirms membership, not readiness of this display owner.
             await _observation.close();
-            _ready = false;
-            _openFailed = true;
-            _error ??= AcpBusinessFailureView(
-              kind: AcpBusinessFailureKindView.notReady,
-              message: 'The ACP session observation is unavailable',
-            );
+            if (_disposing) break;
+          } else if (!_observationEnded && !_openFailed && !_openPending) {
+            // A clean end of an admitted source without Gap or Failed is
+            // the session driver ending. A failed pull only retires observation.
+            _disconnected = true;
           }
-          _observationEnded = true;
-          if (_hasObservation != false) _loseObservation();
-          if (!_accepted.isCompleted) {
-            throw StateError('ACP open ended before Accepted');
-          }
+          _endObservation();
           _publish();
           break;
         }
@@ -359,26 +399,19 @@ final class AcpConversationSession {
             if (_target != null) throw StateError('Duplicate ACP Accepted');
             _target = target;
             _hasObservation = hasObservation;
+            _activeRun = activeRun;
             final sameInstance = target == _previousTarget;
             // One real terminal fact survives observation handoff only within
             // the exact product instance. Live run/responders come from Accepted.
-            if (sameInstance) _lastCompleted = _previousCompleted;
-            _historyIncomplete = historyIncomplete || sameInstance;
-            // Reobserving a live SDK does not replay its transcript. Keep the
-            // previously visible window, but never copy old run/responders.
-            if (sameInstance && _retainedContentTarget == target) {
-              _content = _retainedContent ?? const [];
-              _retainedContent = null;
-              _observationGap = _previousGap;
+            if (sameInstance) {
+              _lastCompleted = _previousCompleted;
+              _history = _previousHistory ?? _history;
             }
-            _activeRun = activeRun;
-            if (_historyIncomplete) {
-              _history = AcpConversationHistory.incomplete;
-            } else if (!hasObservation) {
-              _history = AcpConversationHistory.residentWithoutObservation;
-            } else if (_recovering) {
-              _acceptRecoveryHistory();
+            // The resident wire snapshot flags an instance opened by Resume.
+            if (historyIncomplete) {
+              _history = AcpConversationHistory.resumedWithoutHistory;
             }
+            _acceptRecoveryHistory();
             if (infoSnapshot != null) {
               _applyInfoSnapshot(infoSnapshot);
             }
@@ -395,18 +428,17 @@ final class AcpConversationSession {
               _ready = false;
             }
           case AcpEventFrameView(:final event):
+            if (_observationEnded) continue;
             _event(event);
         }
-        if (_ready && !_openPending && !_openFailed) {
+        if (_ready && !_openPending && !_openFailed && !_observationEnded) {
           _retainedContent = null;
         }
         _publish();
       }
     } catch (error, stack) {
       if (!_disposing) {
-        _error = error;
-        _observationEnded = true;
-        _loseObservation();
+        _endObservation(error);
         _publish();
       }
       if (!_accepted.isCompleted) _accepted.completeError(error, stack);
@@ -428,6 +460,7 @@ final class AcpConversationSession {
       }
     }
     if (snapshot.usage case final usage?) {
+      _usageFromAccepted = true;
       _latestUsage = (used: usage.used, size: usage.size, cost: _latestCost);
       if (usage.updatedAt > 0) {
         _usageUpdatedAt = DateTime.fromMillisecondsSinceEpoch(
@@ -478,25 +511,32 @@ final class AcpConversationSession {
     _metricsLive = false;
   }
 
+  void _endObservation([Object? error]) {
+    _error ??= error;
+    if (_openPending) {
+      _openPending = false;
+      _openFailed = true;
+      _error ??= AcpBusinessFailureView(
+        kind: AcpBusinessFailureKindView.closed,
+        message: 'ACP observation ended before open settled',
+      );
+    }
+    _loseObservation();
+  }
+
   void _loseObservation() {
+    _observationEnded = true;
+    _ready = false;
     _metricsLive = false;
-    _pendingUserEcho = null;
-    _disconnected = true;
-    _history = AcpConversationHistory.incomplete;
     // The protocol owner cancels responders whose observation is lost.
     _permissions = const [];
   }
 
   void _event(AcpSessionEventView event) {
-    if (event is! AcpUpdateEventView &&
-        event is! AcpActiveSkillsUpdatedEventView &&
-        event is! AcpMeasuredThroughputUpdatedEventView) {
-      _canMergeMessage = false;
-    }
     switch (event) {
       case AcpInitializedEventView(:final capabilities, :final serverInfo):
         _capabilities = capabilities;
-        if (_recovering && _target != null) _acceptRecoveryHistory();
+        _acceptRecoveryHistory();
         if (serverInfo != null) {
           _serverInfo = serverInfo;
         }
@@ -508,7 +548,6 @@ final class AcpConversationSession {
       case AcpFailedEventView(:final error):
         _openFailed = true;
         _metricsLive = false;
-        _pendingUserEcho = null;
         _ready = false;
         _error = error;
       case AcpConfiguredEventView(:final response):
@@ -528,9 +567,21 @@ final class AcpConversationSession {
         final run = completed.run;
         final isHostPrompt = _observedHostRun == run;
         if (isHostPrompt) _observedHostRun = null;
-        // The retained SDK stream orders text before its completion. Advance
-        // this boundary even when the completion is older than the live send.
         if (_retainedSpeedThroughRun == run) _retainedSpeedThroughRun = null;
+        if (!_ready) {
+          // Reobserve supplies the real completion at the replay cut. The
+          // Accepted snapshot already accounts for it and may have a newer run.
+          final previous = _lastCompleted;
+          if (previous == null ||
+              (completed.completionSequence > previous.completionSequence &&
+                  !_isStaleRun(run, previous.run) &&
+                  run != previous.run)) {
+            _lastCompleted = completed;
+          }
+          break;
+        }
+        // A completion already observed at the cut must not count twice.
+        if (run == _lastCompleted?.run) break;
         final previous = _lastCompleted?.run ?? _measuredThroughput?.run;
         // An older completion cannot clear a newer pending send or roll back
         // the completed run that qualifies a measurement.
@@ -552,10 +603,7 @@ final class AcpConversationSession {
           _snapshotUpdatedAt = DateTime.now().toUtc();
         }
         // A host prompt can finish while a separate user send awaits admission.
-        if (!isHostPrompt) {
-          _pendingUserEcho = null;
-          _sendPending = false;
-        }
+        if (!isHostPrompt) _sendPending = false;
         _activeRun = null;
         _permissions = const [];
       case AcpMeasuredThroughputUpdatedEventView(:final throughput):
@@ -584,17 +632,29 @@ final class AcpConversationSession {
       case AcpGapEventView(:final gap):
         _observationGap = gap;
         _loseObservation();
+      case AcpEntryPageEventView(:final changes):
+        _applyEntryPage(changes);
+      case AcpTextPerformanceEventView(:final performance, :final run):
+        _applyTextPerformance(performance, run);
       case AcpUpdateEventView(
         :final update,
         :final textPerformance,
         :final textPerformanceRun,
       ):
-        if (textPerformance != null &&
-            _useTextPerformance(textPerformance, textPerformanceRun)) {
-          _metricsLive =
-              !(_history == AcpConversationHistory.loadReplay && !_ready);
+        if (textPerformance != null) {
+          _applyTextPerformance(textPerformance, textPerformanceRun);
         }
-        _update(update.update);
+        _applyControlUpdate(update.update);
+    }
+  }
+
+  void _applyTextPerformance(
+    AcpTextPerformanceView performance,
+    AcpRunIdView? run,
+  ) {
+    if (_useTextPerformance(performance, run)) {
+      _metricsLive =
+          !(_history == AcpConversationHistory.loadReplay && !_ready);
     }
   }
 
@@ -604,11 +664,12 @@ final class AcpConversationSession {
       throughput.calls > BigInt.zero;
 
   void _acceptRecoveryHistory() {
-    if (_historyIncomplete || _hasObservation == false) return;
     final capabilities = _capabilities;
-    if (capabilities == null) return;
-    // Only a new runtime performs the Recover capability negotiation. An
-    // Accepted reattachment explicitly marks history incomplete instead.
+    if (_hasObservation != true ||
+        _history != AcpConversationHistory.incomplete ||
+        capabilities == null) {
+      return;
+    }
     _history = capabilities.loadSession
         ? AcpConversationHistory.loadReplay
         : AcpConversationHistory.resumedWithoutHistory;
@@ -672,11 +733,11 @@ final class AcpConversationSession {
     );
   }
 
-  void _update(AcpSessionUpdateView update) {
+  void _applyControlUpdate(AcpSessionUpdateView update) {
+    final replaying = !_ready;
     if (update case AcpUsageUpdateView(:final used, :final size, :final cost)) {
-      final replaying =
-          _history == AcpConversationHistory.loadReplay && !_ready;
-      if (!_disconnected && !_observationEnded && _hasObservation == true) {
+      // The resident snapshot is newer than the historical usage reports.
+      if (_hasObservation == true && (!replaying || !_usageFromAccepted)) {
         final now = DateTime.now().toUtc();
         if (_latestUsage case final previous? when previous.used != used) {
           _previousContextUsed = previous.used;
@@ -691,138 +752,66 @@ final class AcpConversationSession {
         _snapshotUpdatedAt = now;
       }
     }
-    if (update is! AcpUserMessageChunkView &&
-        update is! AcpAgentMessageChunkView &&
-        update is! AcpAgentThoughtChunkView) {
-      _canMergeMessage = false;
-    }
     switch (update) {
-      case AcpUserMessageChunkView(:final chunk):
-        if (_isHiddenHostStateChunk(chunk)) {
-          break;
-        }
-        final provisional = _observedHostRun == null ? _pendingUserEcho : null;
-        if (provisional != null) {
-          // Formal user content replaces this prompt's temporary display, not
-          // another turn or load replay. Do not deduplicate by text.
-          _pendingUserEcho = null;
-          _content = List.unmodifiable(
-            _content.where((item) => !identical(item, provisional)),
-          );
-          _canMergeMessage = false;
-        }
-        _message(
-          AcpConversationMessageKind.user,
-          chunk,
-          submittedContent: provisional?.submittedContent,
-        );
-      case AcpAgentMessageChunkView(:final chunk):
-        if (_observedHostRun == null) _pendingUserEcho = null;
-        _message(AcpConversationMessageKind.assistant, chunk);
-      case AcpAgentThoughtChunkView(:final chunk):
-        if (_observedHostRun == null) _pendingUserEcho = null;
-        _message(AcpConversationMessageKind.thought, chunk);
-      case AcpToolCallSessionUpdateView(:final toolCall):
-        if (_observedHostRun == null) _pendingUserEcho = null;
-        _tool(
-          toolCall.toolCallId,
-          AcpToolCallUpdateFieldsView(
-            title: toolCall.title,
-            name: toolCall.name,
-            kind: toolCall.kind,
-            status: toolCall.status,
-            content: toolCall.content,
-            locations: toolCall.locations,
-            rawInput: toolCall.rawInput,
-            rawOutput: toolCall.rawOutput,
-          ),
-          toolCall.meta,
-          replace: true,
-        );
-      case AcpToolCallChangedView(:final toolCall):
-        if (_observedHostRun == null) _pendingUserEcho = null;
-        _tool(toolCall.toolCallId, toolCall.fields, toolCall.meta);
       case AcpPlanView():
         _plan = update;
+      case AcpAvailableCommandsUpdateView(:final commands):
+        _availableCommands = commands;
       case AcpConfigOptionsUpdateView(:final configOptions):
         _configOptions = configOptions;
       case AcpCurrentModeUpdateView(:final currentModeId):
         _mode(currentModeId);
-      case AcpAvailableCommandsUpdateView() ||
-          AcpSessionInfoUpdateView() ||
-          AcpUsageUpdateView() ||
-          AcpNoticeView() ||
-          AcpCompactionUpdateView() ||
-          AcpCompactionSummaryChunkView():
-        _content = List.unmodifiable([
-          ..._content,
-          AcpConversationUpdateItem._(update),
-        ]);
+      default:
+        break;
     }
   }
 
-  void _message(
-    AcpConversationMessageKind kind,
-    AcpContentChunkView chunk, {
-    List<AcpContentBlockView>? submittedContent,
-  }) {
-    final last = _content.lastOrNull;
-    if (last is AcpConversationMessageItem &&
-        _canMergeMessage &&
-        last.kind == kind &&
-        last.chunks.last.messageId == chunk.messageId) {
-      _content = List.unmodifiable([
-        ..._content.take(_content.length - 1),
-        AcpConversationMessageItem._(kind, [
-          ...last.chunks,
-          chunk,
-        ], submittedContent: last.submittedContent),
-      ]);
-    } else {
-      _content = List.unmodifiable([
-        ..._content,
-        AcpConversationMessageItem._(kind, [
-          chunk,
-        ], submittedContent: submittedContent),
-      ]);
+  void _applyEntryPage(List<AcpEntryChangeView> changes) {
+    final writes = <int, Object>{};
+    var nextIndex = _content.length;
+    for (final change in changes) {
+      final index = change.index;
+      RangeError.checkValueInInterval(index, 0, nextIndex);
+      final appending = index == nextIndex;
+      if (appending) nextIndex++;
+      switch (change) {
+        case AcpMessageEntryChangeView():
+          final message = appending
+              ? (_messageEntries[index] = _AcpMessageEntryBuffer())
+              : _messageEntries[index]!;
+          message.append(change);
+          writes[index] = message;
+        case AcpToolEntryChangeView(:final call):
+          writes[index] = AcpConversationToolItem._(
+            call.toolCallId,
+            AcpToolCallUpdateFieldsView(
+              title: call.title,
+              name: call.name,
+              kind: call.kind,
+              status: call.status,
+              content: call.content,
+              locations: call.locations,
+              rawInput: call.rawInput,
+              rawOutput: call.rawOutput,
+            ),
+            call.meta,
+          );
+        case AcpOtherEntryChangeView(:final update):
+          writes[index] = AcpConversationUpdateItem._(update);
+      }
     }
-    _canMergeMessage = true;
-  }
-
-  void _tool(
-    AcpToolCallId id,
-    AcpToolCallUpdateFieldsView fields,
-    AcpJsonObject? meta, {
-    bool replace = false,
-  }) {
-    final index = _content.indexWhere(
-      (item) => item is AcpConversationToolItem && item.toolCallId == id,
-    );
-    final previous = index < 0
-        ? null
-        : _content[index] as AcpConversationToolItem;
-    final old = replace ? null : previous?.fields;
-    final item = AcpConversationToolItem._(
-      id,
-      AcpToolCallUpdateFieldsView(
-        title: fields.title ?? old?.title,
-        name: fields.name ?? old?.name,
-        kind: fields.kind ?? old?.kind,
-        status: fields.status ?? old?.status,
-        content: fields.content ?? old?.content,
-        locations: fields.locations ?? old?.locations,
-        rawInput: fields.rawInput ?? old?.rawInput,
-        rawOutput: fields.rawOutput ?? old?.rawOutput,
-      ),
-      replace ? meta : meta ?? previous?.meta,
-    );
-    final next = _content.toList();
-    if (index < 0) {
-      next.add(item);
-    } else {
-      next[index] = item;
+    // New indices occur in first-appearance order. Resolve each entry once at
+    // the page boundary, keeping incomplete work out of the display snapshot.
+    for (final MapEntry(key: index, value: value) in writes.entries) {
+      final item = value is _AcpMessageEntryBuffer
+          ? value.snapshot()
+          : value as AcpConversationContentItem;
+      if (index == _content.length) {
+        _content.add(item);
+      } else {
+        _content[index] = item;
+      }
     }
-    _content = List.unmodifiable(next);
   }
 
   AcpSessionTargetView _requireTarget({bool ready = true}) {
@@ -830,7 +819,7 @@ final class AcpConversationSession {
     if (_disposing || _released) throw const AcpObservationDisposed();
     final target = _target;
     if (target == null ||
-        (ready && (!_ready || _openPending || _disconnected))) {
+        (ready && (!_ready || _openPending || _observationEnded))) {
       throw AcpBusinessFailureView(
         kind: AcpBusinessFailureKindView.notReady,
         message: 'ACP conversation is not ready for this action',
@@ -867,18 +856,6 @@ final class AcpConversationSession {
     }
     final generation = ++_sendGeneration;
     _sendPending = true;
-    _canMergeMessage = false;
-    _pendingUserEcho = null;
-    // A new submitted message cannot merge with a previous run's user message.
-    if (content.isNotEmpty) {
-      final provisional = AcpConversationMessageItem._(
-        AcpConversationMessageKind.user,
-        content.map((block) => AcpContentChunkView(content: block)),
-        submittedContent: content,
-      );
-      _pendingUserEcho = provisional;
-      _content = List.unmodifiable([..._content, provisional]);
-    }
     _publish();
     try {
       final run = await _client.prompt(
@@ -895,7 +872,6 @@ final class AcpConversationSession {
       return run;
     } catch (error) {
       if (!_disposing && generation == _sendGeneration) {
-        _pendingUserEcho = null;
         _sendPending = false;
         _error = error;
         _publish();
@@ -949,19 +925,6 @@ final class AcpConversationSession {
       _hostInteractionAnswerId = null;
     }
     _workflowState = next;
-  }
-
-  static bool _isHiddenHostStateChunk(AcpContentChunkView chunk) {
-    final audience = chunk.content.annotations?.audience;
-    final assistantOnly =
-        audience != null &&
-        audience.contains(AcpContentRoleView.assistant) &&
-        !audience.contains(AcpContentRoleView.user);
-    if (!assistantOnly) return false;
-    if (chunk.content case AcpTextContentView(:final text)) {
-      return text.startsWith('[Studio Host State]');
-    }
-    return false;
   }
 
   Future<void> _configure(Future<void> Function() command) async {

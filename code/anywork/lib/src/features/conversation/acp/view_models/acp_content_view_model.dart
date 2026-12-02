@@ -123,17 +123,19 @@ int _decodedBase64Length(String encoded) {
   }
 }
 
-bool _visibleToUser(AcpContentBlockView content) =>
-    content.annotations?.audience?.contains(AcpContentRoleView.user) ?? true;
-
-Iterable<AcpContentBlockView> _messageContent(
-  AcpConversationMessageItem item,
-) => item.submittedContent ?? item.chunks.map((chunk) => chunk.content);
-
-/// Adjacent text chunks form one Markdown document without mutating or trimming
-/// canonical Client chunks.
+/// The message-level read used by consumers that need the visible prose.
 List<AcpContentBlockPresentation> mapAcpMessageBlocks(
   AcpConversationMessageItem item, {
+  required String itemId,
+}) => [
+  for (final (index, part) in item.parts.indexed)
+    if (part.kind != AcpEntryKindView.thought)
+      ..._mapAcpPartBlocks(part, itemId: '$itemId:$index'),
+];
+
+/// Adjacent text chunks within a Rust-assigned part form one Markdown document.
+List<AcpContentBlockPresentation> _mapAcpPartBlocks(
+  AcpConversationMessagePart part, {
   required String itemId,
 }) {
   final blocks = <AcpContentBlockPresentation>[];
@@ -147,8 +149,8 @@ List<AcpContentBlockPresentation> mapAcpMessageBlocks(
     blockIndex++;
   }
 
-  for (final content in _messageContent(item)) {
-    if (!_visibleToUser(content)) continue;
+  for (final chunk in part.chunks) {
+    final content = chunk.content;
     if (content case AcpTextContentView(text: final value)) {
       text.write(value);
     } else {
@@ -428,19 +430,6 @@ List<AcpSlashCommandPresentation> mapAcpSlashCommands(
       ),
 ];
 
-List<AcpSlashCommandPresentation> extractLatestAcpAvailableCommands(
-  List<AcpConversationContentItem> content,
-) {
-  for (var index = content.length - 1; index >= 0; index--) {
-    if (content[index] case AcpConversationUpdateItem(
-      update: AcpAvailableCommandsUpdateView(:final commands),
-    )) {
-      return mapAcpSlashCommands(commands);
-    }
-  }
-  return const [];
-}
-
 String formatCompactBigIntTokens(BigInt value) {
   if (value < BigInt.from(1000)) return value.toString();
   final intVal = value.toInt();
@@ -456,9 +445,7 @@ bool hasConversationalAcpContent(List<AcpConversationContentItem> content) {
   for (final item in content) {
     switch (item) {
       case AcpConversationMessageItem():
-        if (_messageContent(item).any(_visibleToUser)) {
-          return true;
-        }
+        return true;
       case AcpConversationToolItem():
         return true;
       case AcpConversationUpdateItem(:final update):
@@ -500,38 +487,22 @@ AcpUpdatePresentation mapAcpUpdatePresentation(
   _ => const AcpUpdatePresentation.generic(),
 };
 
-AcpTimelineItemPresentation? mapAcpTimelineItem({
+AcpTimelineItemPresentation mapAcpTimelineItem({
   required String threadId,
   required int index,
+  int partIndex = 0,
   required AcpConversationContentItem item,
   required bool isLastAndRunning,
-  bool supersededUpdate = false,
 }) {
-  if (item is AcpConversationMessageItem &&
-      !_messageContent(item).any(_visibleToUser)) {
-    return null;
-  }
-  final itemId = '$threadId:$index';
+  final itemId = partIndex == 0
+      ? '$threadId:$index'
+      : '$threadId:$index:$partIndex';
   return switch (item) {
-    AcpConversationMessageItem(kind: AcpConversationMessageKind.user) =>
-      AcpTimelineItemPresentation.userMessage(
-        id: itemId,
-        blocks: mapAcpMessageBlocks(item, itemId: itemId),
-      ),
-    AcpConversationMessageItem(kind: AcpConversationMessageKind.assistant) =>
-      AcpTimelineItemPresentation.assistantMessage(
-        id: itemId,
-        blocks: mapAcpMessageBlocks(item, itemId: itemId),
-      ),
-    AcpConversationMessageItem(kind: AcpConversationMessageKind.thought) => () {
-      final blocks = mapAcpMessageBlocks(item, itemId: itemId);
-      return AcpTimelineItemPresentation.thought(
-        id: itemId,
-        summary: summarizeThoughtBlocks(blocks),
-        blocks: blocks,
-        active: isLastAndRunning,
-      );
-    }(),
+    AcpConversationMessageItem(:final parts) => _mapMessagePart(
+      parts[partIndex],
+      itemId,
+      isLastAndRunning,
+    ),
     AcpConversationToolItem(:final toolCallId, :final fields) => () {
       final locations = <String>[
         for (final loc in fields.locations ?? const <AcpToolCallLocationView>[])
@@ -572,7 +543,31 @@ AcpTimelineItemPresentation? mapAcpTimelineItem({
     AcpConversationUpdateItem(:final update) =>
       AcpTimelineItemPresentation.sessionUpdate(
         id: itemId,
-        update: mapAcpUpdatePresentation(update, superseded: supersededUpdate),
+        update: mapAcpUpdatePresentation(update),
       ),
+  };
+}
+
+AcpTimelineItemPresentation _mapMessagePart(
+  AcpConversationMessagePart part,
+  String id,
+  bool active,
+) {
+  final blocks = _mapAcpPartBlocks(part, itemId: id);
+  return switch (part.kind) {
+    AcpEntryKindView.user => AcpTimelineItemPresentation.userMessage(
+      id: id,
+      blocks: blocks,
+    ),
+    AcpEntryKindView.text => AcpTimelineItemPresentation.assistantMessage(
+      id: id,
+      blocks: blocks,
+    ),
+    AcpEntryKindView.thought => AcpTimelineItemPresentation.thought(
+      id: id,
+      summary: summarizeThoughtBlocks(blocks),
+      blocks: blocks,
+      active: active,
+    ),
   };
 }

@@ -386,7 +386,7 @@ async fn worktree_draft_close_and_committed_recovery_after_app_exit() -> Result<
     .await?;
     let mut recovered = restarted
         .open_acp_session(OpenAcpSessionRequest {
-            account_id: reference.account_id,
+            account_id: reference.account_id.clone(),
             expected_connection_revision: fixture.revision,
             workspace_id: fixture.workspace.id.clone(),
             thread_id: Some(original.thread_id.clone()),
@@ -410,6 +410,24 @@ async fn worktree_draft_close_and_committed_recovery_after_app_exit() -> Result<
         if !capabilities.load_session && capabilities.session_capabilities.resume.is_some())
     );
     Fixture::ready(&mut recovered).await?;
+    drop(recovered.observation.take());
+    let reattached = restarted
+        .open_acp_session(OpenAcpSessionRequest {
+            account_id: reference.account_id,
+            expected_connection_revision: fixture.revision,
+            workspace_id: fixture.workspace.id.clone(),
+            thread_id: Some(original.thread_id.clone()),
+            intent: AcpOpenIntent::Recover {
+                session_id: reference.acp_session_id.clone(),
+            },
+        })
+        .await?;
+    assert_eq!(reattached.target, target);
+    assert!(reattached.observation.is_some());
+    assert!(
+        reattached.history_incomplete,
+        "actual Resume still lacks history"
+    );
     let after_reopen = std::fs::read_to_string(&calls_path)?;
     assert_eq!(
         after_reopen.strip_prefix(&after_exit),
@@ -447,7 +465,10 @@ async fn factory_stream_publication_prompt_and_real_reclamation() -> Result<()> 
     );
     let first = timeout(Duration::from_secs(15), observer.recv()).await?;
     assert!(
-        matches!(first, Some(AcpSessionEvent::Update { .. })),
+        matches!(first, Some(AcpSessionEvent::EntryPage { ref changes })
+            if matches!(changes.as_slice(), [AcpEntryChange::Message {
+                index: 0, part: 0, kind: AcpEntryKind::Text, chunks
+            }] if chunks.len() == 1)),
         "history must precede Ready: {first:?}"
     );
     Fixture::ready(&mut open).await?;
@@ -627,6 +648,112 @@ async fn auth_failure_preserves_real_guidance_and_no_phantom_catalog() -> Result
 }
 
 #[tokio::test]
+async fn formal_prompt_keeps_host_prefix_on_wire_and_only_user_input_in_entries() -> Result<()> {
+    use crate::acp_schema::{ContentBlock, TextContent};
+    use futures::FutureExt;
+    use std::panic::AssertUnwindSafe;
+
+    let fixture = Fixture::new("normal").await?;
+    let outcome = AssertUnwindSafe(async {
+        let mut open = fixture.open().await?;
+        Fixture::ready(&mut open).await?;
+        let user = vec![
+            ContentBlock::Text(TextContent::new("visible first")),
+            ContentBlock::Text(TextContent::new("visible second")),
+        ];
+        let run = fixture
+            .runtime
+            .prompt_acp_session(open.target.clone(), user.clone())
+            .await?;
+        let observer = open.observation.as_mut().context("formal observer")?;
+        let mut local_user = Vec::new();
+        timeout(Duration::from_secs(15), async {
+            loop {
+                match observer
+                    .recv()
+                    .await
+                    .context("formal prompt observation ended")?
+                {
+                    AcpSessionEvent::EntryPage { changes } => {
+                        for change in changes {
+                            if let AcpEntryChange::Message {
+                                index,
+                                part,
+                                kind: AcpEntryKind::User,
+                                chunks,
+                            } = change
+                            {
+                                assert_eq!((index, part), (0, 0));
+                                local_user.extend(chunks.into_iter().map(|chunk| chunk.content));
+                            }
+                        }
+                    }
+                    AcpSessionEvent::Completed { completed } => {
+                        assert_eq!(completed.run, run);
+                        assert!(completed.result.is_ok());
+                        return Ok::<_, anyhow::Error>(());
+                    }
+                    AcpSessionEvent::Failed { error } => {
+                        anyhow::bail!("formal prompt failed: {error:?}")
+                    }
+                    AcpSessionEvent::Gap { gap } => anyhow::bail!("formal prompt gap: {gap:?}"),
+                    _ => {}
+                }
+            }
+        })
+        .await??;
+        assert_eq!(
+            local_user, user,
+            "host context must not enter the local user item"
+        );
+        let requests = std::fs::read_to_string(fixture.home.path().join("business-prompts.jsonl"))?;
+        let prompts = requests
+            .lines()
+            .map(serde_json::from_str::<serde_json::Value>)
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        assert_eq!(prompts.len(), 1);
+        let sent = prompts[0].as_array().context("outbound prompt blocks")?;
+        assert!(
+            sent.len() > user.len(),
+            "host workflow context must remain on the wire"
+        );
+        assert_eq!(
+            serde_json::Value::Array(sent[sent.len() - user.len()..].to_vec()),
+            serde_json::to_value(&user)?
+        );
+        let prefix = &sent[..sent.len() - user.len()];
+        assert!(prefix.iter().any(|block| {
+            block["text"]
+                .as_str()
+                .is_some_and(|text| text.starts_with("[Studio Host State]"))
+        }));
+        for block in prefix {
+            assert_eq!(
+                block["annotations"]["audience"],
+                serde_json::json!(["assistant"])
+            );
+        }
+        assert!(
+            fixture
+                .runtime
+                .close_acp_session(open.target)
+                .await?
+                .local_complete
+        );
+        Ok::<_, anyhow::Error>(())
+    })
+    .catch_unwind()
+    .await;
+    let shutdown = fixture.runtime.shutdown_runtime().await;
+    match outcome {
+        Ok(result) => result?,
+        Err(panic) => std::panic::resume_unwind(panic),
+    }
+    shutdown?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn first_prompt_failure_keeps_published_instance_closeable() -> Result<()> {
     let fixture = Fixture::new("prompt-fail").await?;
     let mut open = fixture.open().await?;
@@ -702,25 +829,64 @@ async fn first_prompt_failure_keeps_published_instance_closeable() -> Result<()>
 }
 
 #[tokio::test]
-async fn observation_gap_does_not_lose_product_publication_or_remote_identity() -> Result<()> {
-    let fixture = Fixture::new("gap").await?;
+async fn slow_observation_replays_complete_content_without_losing_publication_or_identity()
+-> Result<()> {
+    let fixture = Fixture::new("large-replay").await?;
     let mut open = fixture
         .open_intent(AcpOpenIntent::Load {
             session_id: "remote-one".into(),
         })
         .await?;
-    let observation = open.observation.as_mut().unwrap();
     timeout(Duration::from_secs(15), open.completion.wait()).await??;
-    assert!(matches!(
-        observation.recv().await,
-        Some(AcpSessionEvent::Gap { .. })
-    ));
+    // Publication must complete while the original observation is still unread.
+    let observation = open.observation.as_mut().unwrap();
+    let expected: Vec<_> = (0..65).map(|i| format!("history {i}")).collect();
+    let mut content = Vec::new();
+    timeout(Duration::from_secs(15), async {
+        loop {
+            match observation
+                .recv()
+                .await
+                .context("original observation ended")?
+            {
+                AcpSessionEvent::EntryPage { changes } => {
+                    for change in changes {
+                        let AcpEntryChange::Message {
+                            index,
+                            part,
+                            kind,
+                            chunks,
+                        } = change
+                        else {
+                            anyhow::bail!("expected a text entry");
+                        };
+                        assert_eq!((index, part, kind), (0, 0, AcpEntryKind::Text));
+                        for chunk in chunks {
+                            content.push(
+                                serde_json::to_value(chunk)?["content"]["text"]
+                                    .as_str()
+                                    .context("history text")?
+                                    .to_owned(),
+                            );
+                        }
+                    }
+                }
+                AcpSessionEvent::Initialized { .. } => {}
+                AcpSessionEvent::Ready { .. } => break,
+                other => anyhow::bail!("unexpected replay event: {other:?}"),
+            }
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
+    assert_eq!(content, expected);
     let snapshot = fixture
         .runtime
         .acp_session_snapshot(open.target.clone())
         .await?;
     assert_eq!(snapshot.acp_session_id.as_deref(), Some("remote-one"));
     assert!(snapshot.ready);
+    assert!(snapshot.observation_gap.is_none());
     let (_, agent) = fixture
         .runtime
         .agent_facility
@@ -754,17 +920,123 @@ async fn observation_gap_does_not_lose_product_publication_or_remote_identity() 
     ] {
         assert!(fixture.runtime.open_acp_session(wrong).await.is_err());
     }
+    drop(open.observation.take());
     let mut recovered = fixture.runtime.open_acp_session(request.clone()).await?;
     assert_eq!(recovered.target, open.target);
-    assert!(recovered.history_incomplete && recovered.active_run.is_none());
-    Fixture::ready(&mut recovered).await?;
+    assert!(!recovered.history_incomplete && recovered.active_run.is_none());
+    let observation = recovered.observation.as_mut().context("new observation")?;
+    let mut replayed = Vec::new();
+    timeout(Duration::from_secs(15), async {
+        while replayed.len() < expected.len() {
+            match observation
+                .recv()
+                .await
+                .context("reattached observation ended")?
+            {
+                AcpSessionEvent::EntryPage { changes } => {
+                    for change in changes {
+                        let AcpEntryChange::Message {
+                            index,
+                            part,
+                            kind,
+                            chunks,
+                        } = change
+                        else {
+                            anyhow::bail!("expected a replayed text entry");
+                        };
+                        assert_eq!((index, part, kind), (0, 0, AcpEntryKind::Text));
+                        for chunk in chunks {
+                            replayed.push(
+                                serde_json::to_value(chunk)?["content"]["text"]
+                                    .as_str()
+                                    .context("replayed text")?
+                                    .to_owned(),
+                            );
+                        }
+                    }
+                }
+                AcpSessionEvent::Initialized { .. } | AcpSessionEvent::Ready { .. } => {}
+                other => anyhow::bail!("unexpected reattached event: {other:?}"),
+            }
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
+    assert_eq!(replayed, expected);
     let shared = fixture.runtime.open_acp_session(request).await?;
     assert_eq!(shared.target, open.target);
     assert!(shared.observation.is_none());
+    assert!(!shared.history_incomplete);
     assert_eq!(
         std::fs::read_to_string(fixture.home.path().join("business-calls"))?,
         "session/load\n",
     );
+    // A slow/replaced content reader must retain the actual permission channel.
+    std::fs::write(fixture.home.path().join("mode"), "mcp-permission")?;
+    std::fs::write(
+        fixture.home.path().join("permission-request.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "toolCall": {"toolCallId": "external", "title": "Review external action"},
+            "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"}]
+        }))?,
+    )?;
+    let run = fixture
+        .runtime
+        .prompt_acp_session(
+            recovered.target.clone(),
+            vec![pl_acp::session::schema::ContentBlock::Text(
+                pl_acp::session::schema::TextContent::new("permission after replay"),
+            )],
+        )
+        .await?;
+    let observer = recovered.observation.as_mut().context("current observer")?;
+    timeout(Duration::from_secs(15), async {
+        let mut permission_answered = false;
+        loop {
+            match observer
+                .recv()
+                .await
+                .context("permission observation ended")?
+            {
+                AcpSessionEvent::Permission { id, request } => {
+                    assert_eq!(id.instance, run.instance);
+                    assert_eq!(request.session_id.to_string(), "remote-one");
+                    let invalid = fixture
+                        .runtime
+                        .answer_acp_permission(recovered.target.clone(), id, Some("invalid".into()))
+                        .await
+                        .unwrap_err();
+                    assert_eq!(invalid.kind, AcpBusinessFailureKind::InvalidOption);
+                    fixture
+                        .runtime
+                        .answer_acp_permission(recovered.target.clone(), id, Some("allow".into()))
+                        .await?;
+                    permission_answered = true;
+                }
+                AcpSessionEvent::Completed { completed } => {
+                    assert!(permission_answered);
+                    assert_eq!(completed.run, run);
+                    assert!(completed.result.is_ok());
+                    assert_eq!(completed.summary, "actual answer");
+                    return Ok::<_, anyhow::Error>(());
+                }
+                AcpSessionEvent::Initialized { .. }
+                | AcpSessionEvent::Ready { .. }
+                | AcpSessionEvent::EntryPage { .. }
+                | AcpSessionEvent::TextPerformance { .. }
+                | AcpSessionEvent::WorkflowStateUpdated { .. }
+                | AcpSessionEvent::ActiveSkillsUpdated { .. }
+                | AcpSessionEvent::MeasuredThroughputUpdated { .. }
+                | AcpSessionEvent::Update { .. } => {}
+                other => anyhow::bail!("permission path lost after replay: {other:?}"),
+            }
+        }
+    })
+    .await??;
+    let outcome: serde_json::Value = serde_json::from_slice(&std::fs::read(
+        fixture.home.path().join("permission-outcome.json"),
+    )?)?;
+    assert_eq!(outcome["optionId"], "allow");
     assert!(
         fixture
             .runtime

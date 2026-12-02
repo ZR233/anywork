@@ -381,6 +381,34 @@ pub(crate) fn close(v: p::AcpBusinessClose) -> R<BridgeAcpBusinessClose> {
             .collect(),
     })
 }
+fn entry_change(change: p::AcpEntryChange) -> R<BridgeAcpEntryChange> {
+    Ok(match change {
+        p::AcpEntryChange::Message {
+            index,
+            part,
+            kind,
+            chunks,
+        } => BridgeAcpEntryChange::Message {
+            index,
+            part,
+            kind: match kind {
+                p::AcpEntryKind::User => BridgeAcpEntryKind::User,
+                p::AcpEntryKind::Text => BridgeAcpEntryKind::Text,
+                p::AcpEntryKind::Thought => BridgeAcpEntryKind::Thought,
+            },
+            chunks: many(chunks, notification::chunk)?,
+        },
+        p::AcpEntryChange::Tool { index, call } => BridgeAcpEntryChange::Tool {
+            index,
+            call: notification::tool_call(call)?,
+        },
+        p::AcpEntryChange::Other { index, update } => BridgeAcpEntryChange::Other {
+            index,
+            update: notification::update(update)?,
+        },
+    })
+}
+
 pub(crate) fn frame(v: p::AcpSessionFrame) -> R<BridgeAcpSessionFrame> {
     Ok(match v {
         p::AcpSessionFrame::Accepted {
@@ -437,6 +465,15 @@ pub(crate) fn frame(v: p::AcpSessionFrame) -> R<BridgeAcpSessionFrame> {
                     text_performance: performance.map(text_performance),
                     text_performance_run: text_performance_run.map(Into::into),
                 },
+                p::AcpSessionEvent::EntryPage { changes } => BridgeAcpSessionEvent::EntryPage {
+                    changes: many(changes, entry_change)?,
+                },
+                p::AcpSessionEvent::TextPerformance { performance, run } => {
+                    BridgeAcpSessionEvent::TextPerformance {
+                        performance: text_performance(performance),
+                        run: run.into(),
+                    }
+                }
                 p::AcpSessionEvent::Ready { response: v } => BridgeAcpSessionEvent::Ready {
                     response: BridgeAcpNewSessionResponse {
                         session_id: BridgeAcpRemoteSessionId {
@@ -848,6 +885,178 @@ mod tests {
             }
         );
         assert_eq!(updated_at, BridgeAcpStringField::Null);
+    }
+
+    #[test]
+    fn entry_page_keeps_positions_payloads_and_live_update_measurement() {
+        let first: s::SessionNotification = serde_json::from_value(serde_json::json!({
+            "sessionId": "peer-session",
+            "update": {
+                "sessionUpdate": "user_message_chunk",
+                "_meta": {"source": "history"},
+                "messageId": "question-message",
+                "content": {"type": "text", "text": "question"}
+            }
+        }))
+        .unwrap();
+        let second: s::SessionNotification = serde_json::from_value(serde_json::json!({
+            "sessionId": "peer-session",
+            "update": {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": "answer"}
+            }
+        }))
+        .unwrap();
+        let s::SessionUpdate::UserMessageChunk(first) = first.update else {
+            panic!("user chunk");
+        };
+        let s::SessionUpdate::AgentMessageChunk(answer) = second.update.clone() else {
+            panic!("answer chunk");
+        };
+        let call: s::ToolCall = serde_json::from_value(serde_json::json!({
+            "toolCallId": "tool-one", "title": "Read", "name": "read_file",
+            "kind": "read", "status": "completed", "content": [], "locations": [],
+            "rawInput": {"path": "file"}, "_meta": {"full": true}
+        }))
+        .unwrap();
+        let other: s::SessionUpdate = serde_json::from_value(serde_json::json!({
+            "sessionUpdate": "notice", "severity": "warning", "title": "Updated",
+            "description": "details", "_meta": {"source": "peer"}
+        }))
+        .unwrap();
+        let mapped = frame(p::AcpSessionFrame::Event {
+            event: Box::new(p::AcpSessionEvent::EntryPage {
+                changes: vec![
+                    p::AcpEntryChange::Message {
+                        index: u64::MAX,
+                        part: 4,
+                        kind: p::AcpEntryKind::User,
+                        chunks: vec![first],
+                    },
+                    p::AcpEntryChange::Message {
+                        index: 1,
+                        part: 0,
+                        kind: p::AcpEntryKind::Text,
+                        chunks: vec![answer.clone()],
+                    },
+                    p::AcpEntryChange::Message {
+                        index: 1,
+                        part: 1,
+                        kind: p::AcpEntryKind::Thought,
+                        chunks: vec![answer],
+                    },
+                    p::AcpEntryChange::Tool { index: 2, call },
+                    p::AcpEntryChange::Other {
+                        index: 3,
+                        update: other,
+                    },
+                ],
+            }),
+        })
+        .unwrap();
+        let BridgeAcpSessionFrame::Event { event } = mapped else {
+            panic!("expected Event");
+        };
+        let BridgeAcpSessionEvent::EntryPage { changes } = *event else {
+            panic!("expected entry page");
+        };
+        assert_eq!(changes.len(), 5);
+        let BridgeAcpEntryChange::Message {
+            index,
+            part,
+            kind,
+            chunks,
+        } = &changes[0]
+        else {
+            panic!("first message");
+        };
+        assert_eq!(
+            (*index, *part, *kind),
+            (u64::MAX, 4, BridgeAcpEntryKind::User)
+        );
+        assert_eq!(chunks[0].message_id.as_deref(), Some("question-message"));
+        assert!(chunks[0].meta.is_some());
+        assert!(
+            matches!(&chunks[0].content, BridgeAcpContentBlock::Text { text, .. } if text == "question")
+        );
+        assert!(matches!(
+            &changes[1],
+            BridgeAcpEntryChange::Message {
+                index: 1,
+                part: 0,
+                kind: BridgeAcpEntryKind::Text,
+                ..
+            }
+        ));
+        assert!(matches!(
+            &changes[2],
+            BridgeAcpEntryChange::Message {
+                index: 1,
+                part: 1,
+                kind: BridgeAcpEntryKind::Thought,
+                ..
+            }
+        ));
+        assert!(
+            matches!(&changes[3], BridgeAcpEntryChange::Tool { index: 2, call }
+            if call.tool_call_id == "tool-one" && call.name.as_deref() == Some("read_file")
+                && call.status == BridgeAcpToolStatus::Completed && call.raw_input.is_some() && call.meta.is_some())
+        );
+        assert!(
+            matches!(&changes[4], BridgeAcpEntryChange::Other { index: 3, update: BridgeAcpSessionUpdate::Notice { title: value, .. } } if value == "Updated")
+        );
+
+        let mapped = frame(p::AcpSessionFrame::Event {
+            event: Box::new(p::AcpSessionEvent::Update {
+                update: serde_json::from_value(serde_json::json!({
+                    "sessionId": "peer-session", "update": {
+                        "sessionUpdate": "session_info_update", "title": "Control"
+                    }
+                }))
+                .unwrap(),
+                text_performance: Some(p::AcpTextPerformance {
+                    estimated_output_tokens: 7,
+                    response_millis: 123,
+                }),
+                text_performance_run: Some(p::AcpRunId {
+                    instance: 9,
+                    sequence: 2,
+                }),
+            }),
+        })
+        .unwrap();
+        let BridgeAcpSessionFrame::Event { event } = mapped else {
+            panic!("expected Event");
+        };
+        let BridgeAcpSessionEvent::Update {
+            update,
+            text_performance: Some(performance),
+            text_performance_run: Some(run),
+        } = *event
+        else {
+            panic!("expected measured live update");
+        };
+        assert_eq!(update.session_id.value, "peer-session");
+        assert_eq!(performance.estimated_output_tokens, 7);
+        assert_eq!(performance.response_millis, 123);
+        assert_eq!((run.instance, run.sequence), (9, 2));
+        let mapped = frame(p::AcpSessionFrame::Event {
+            event: Box::new(p::AcpSessionEvent::TextPerformance {
+                performance: p::AcpTextPerformance {
+                    estimated_output_tokens: 11,
+                    response_millis: 456,
+                },
+                run: p::AcpRunId {
+                    instance: 9,
+                    sequence: 2,
+                },
+            }),
+        })
+        .unwrap();
+        assert!(matches!(mapped, BridgeAcpSessionFrame::Event { event }
+            if matches!(&*event, BridgeAcpSessionEvent::TextPerformance { performance, run }
+                if performance.estimated_output_tokens == 11 && performance.response_millis == 456
+                    && run.instance == 9 && run.sequence == 2)));
     }
 
     #[test]

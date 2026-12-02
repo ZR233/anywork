@@ -3,7 +3,13 @@ use pl_model::{
     config::{AccountId, AgentRoleId, ResolvedModelRoute},
     model::{AutoCompactDefaultPolicy, ModelDefinition, ModelTransportProfile, PricingMode},
     protocol::providers::openai,
-    runtime::{HostedTool, ThreadModel, from_route},
+    runtime::{ThreadModel, from_route},
+};
+
+use super::compaction::{CompactionHook, CompactionOptions};
+use crate::{
+    model::{HostedTool, ModelFactory},
+    thread::{RuntimeModel, context_preparation::ContextPreparer},
 };
 
 /// A model target resolved once when the agent is built or restored.
@@ -80,12 +86,37 @@ impl ModelTarget {
         })
     }
 
-    pub(super) fn build(self, hosted_tools: Vec<HostedTool>) -> Result<ThreadModel, PureError> {
+    /// 准备供宿主通过运行时更新安装的模型、供应商托管工具和可选折叠策略。
+    ///
+    /// 每次准备都会创建新的绑定身份，执行所有者在安装时打开模型会话。
+    ///
+    /// # Errors
+    /// 当目标无法解析或路由无法构造模型后端时，返回 [`PureError`]。
+    pub fn runtime_model(
+        self,
+        hosted_tools: Vec<HostedTool>,
+        compaction: Option<CompactionOptions>,
+    ) -> Result<RuntimeModel, PureError> {
+        self.build_runtime_model(hosted_tools, compaction, None)
+    }
+
+    pub(super) fn build_runtime_model(
+        self,
+        hosted_tools: Vec<HostedTool>,
+        compaction: Option<CompactionOptions>,
+        preparation: Option<ContextPreparer>,
+    ) -> Result<RuntimeModel, PureError> {
         let route = self.resolve()?;
-        Ok(
-            ThreadModel::new(from_route(&route)?, route.reasoning_config())
-                .with_hosted_tools(hosted_tools),
-        )
+        let model = ThreadModel::new(from_route(&route)?, route.reasoning_config())
+            .with_hosted_tools(hosted_tools);
+        let preparation = compaction
+            .map(|options| ContextPreparer::new(CompactionHook::new(model.clone(), options)))
+            .or(preparation);
+        Ok(RuntimeModel::new(
+            uuid::Uuid::new_v4().to_string(),
+            ModelFactory::new(model),
+            preparation,
+        ))
     }
 }
 

@@ -559,7 +559,12 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
       }
       if (value.observationEnded || owner.canRecover) {
         ready.completeError(
-          value.error ?? StateError('The ACP conversation is disconnected'),
+          value.error ??
+              StateError(
+                value.disconnected
+                    ? 'The ACP conversation is disconnected'
+                    : 'The ACP session observation is unavailable',
+              ),
         );
       } else if (value.ready && !value.openPending) {
         ready.complete();

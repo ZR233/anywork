@@ -1,6 +1,10 @@
 pub use pl_model::{
     PureError,
-    completion::{HostedWebSearchOptions, InferenceBillingRecord},
+    completion::{
+        AttachmentModality, HostedWebSearchOptions, InferenceAttemptOutcome,
+        InferenceBillingRecord, WebSearchContextSize, WebSearchFilters, WebSearchUserLocation,
+        WebSearchUserLocationType, tool_projection,
+    },
     config::{
         AccountAuthenticationMethod, AccountCatalogRegistry, AccountConfig, AccountId,
         AccountModelCatalogConfig, AccountModelKey, AccountTemplate, AgentModelConfig, AgentRoleId,
@@ -8,9 +12,13 @@ pub use pl_model::{
         ResolvedModelRoute,
     },
     model::{
-        ModelCapabilities, ModelContextResolution, ModelDefinition, ModelPricing, PricingMode,
+        MissingCandidatePolicy, ModelCapabilities, ModelContextResolution, ModelDefinition,
+        ModelParameterCandidateError, ModelParameterCandidateRequest, ModelPricing, PricingMode,
     },
-    protocol::{ConnectionMode, ProtocolEndpoint, ProtocolId, WireApi},
-    runtime::HostedTool,
+    protocol::{ConnectionMode, HostedWebSearchDialect, ProtocolEndpoint, ProtocolId, WireApi},
+    runtime::{
+        HostedTool, ModelFailureReceipt, attachment_content, decode_attachment,
+        model_failure_receipt, openai_search,
+    },
 };
-pub use pl_protocol::{ProviderFailure, ProviderFailureKind};
+pub use pl_protocol::{ProviderFailure, ProviderFailureKind, RetryDisposition};

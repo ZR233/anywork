@@ -445,6 +445,31 @@ pub struct BridgeAcpAgentCapabilities {
     pub mcp_sse: bool,
     pub meta: Option<BridgeAcpMeta>,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BridgeAcpEntryKind {
+    User,
+    Text,
+    Thought,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum BridgeAcpEntryChange {
+    Message {
+        index: u64,
+        part: u64,
+        kind: BridgeAcpEntryKind,
+        chunks: Vec<BridgeAcpContentChunk>,
+    },
+    Tool {
+        index: u64,
+        call: BridgeAcpToolCall,
+    },
+    Other {
+        index: u64,
+        update: BridgeAcpSessionUpdate,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum BridgeAcpSessionEvent {
     Initialized {
@@ -455,6 +480,13 @@ pub enum BridgeAcpSessionEvent {
         update: BridgeAcpSessionNotification,
         text_performance: Option<BridgeAcpTextPerformance>,
         text_performance_run: Option<BridgeAcpRunId>,
+    },
+    EntryPage {
+        changes: Vec<BridgeAcpEntryChange>,
+    },
+    TextPerformance {
+        performance: BridgeAcpTextPerformance,
+        run: BridgeAcpRunId,
     },
     Ready {
         response: BridgeAcpNewSessionResponse,

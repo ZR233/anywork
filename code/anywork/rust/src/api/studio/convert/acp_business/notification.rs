@@ -10,7 +10,7 @@ pub(super) fn notification(v: s::SessionNotification) -> R<BridgeAcpSessionNotif
         meta: opt_meta(v.meta)?,
     })
 }
-fn chunk(v: s::ContentChunk) -> R<BridgeAcpContentChunk> {
+pub(super) fn chunk(v: s::ContentChunk) -> R<BridgeAcpContentChunk> {
     Ok(BridgeAcpContentChunk {
         content: content(v.content)?,
         message_id: v.message_id.map(|v| v.to_string()),
@@ -44,7 +44,7 @@ fn meta_field(v: Option<Option<&s::Meta>>) -> R<BridgeAcpMetaField> {
         },
     })
 }
-fn update(v: s::SessionUpdate) -> R<BridgeAcpSessionUpdate> {
+pub(super) fn update(v: s::SessionUpdate) -> R<BridgeAcpSessionUpdate> {
     Ok(match v {
         s::SessionUpdate::UserMessageChunk(v) => {
             BridgeAcpSessionUpdate::UserMessageChunk { chunk: chunk(v)? }
@@ -203,7 +203,7 @@ fn location(v: s::ToolCallLocation) -> R<BridgeAcpToolLocation> {
         meta: opt_meta(v.meta)?,
     })
 }
-fn tool_call(v: s::ToolCall) -> R<BridgeAcpToolCall> {
+pub(super) fn tool_call(v: s::ToolCall) -> R<BridgeAcpToolCall> {
     Ok(BridgeAcpToolCall {
         tool_call_id: v.tool_call_id.to_string(),
         title: v.title,

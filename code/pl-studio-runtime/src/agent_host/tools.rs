@@ -5,7 +5,7 @@ use any_agent::tool::opaque::{Registration, ToolExposure};
 use pl_agent_tool::ToolHandle;
 use pl_tool::{
     binding::{ToolCallPolicy, prepare_native_tool, prepare_registration},
-    thread_catalog::ThreadBuiltin,
+    session_note::{SessionNoteToolKind, registration},
 };
 
 pub(crate) fn todo() -> Result<Registration, ThreadAssemblyError> {
@@ -44,12 +44,8 @@ pub(crate) fn discovery() -> Result<Registration, ThreadAssemblyError> {
 pub(crate) fn session_notes(
     registrations: &mut Vec<Registration>,
 ) -> Result<(), ThreadAssemblyError> {
-    for kind in pl_tool::session_note::SessionNoteToolKind::all() {
-        let definition = ThreadBuiltin::Note(*kind).declaration();
-        let prepared =
-            prepare_registration(definition.name(), &definition, ToolCallPolicy::DirectOnly)?;
-        let registration = pl_tool::session_note::registration(*kind, prepared, definition);
-        use pl_tool::session_note::SessionNoteToolKind;
+    for kind in SessionNoteToolKind::all() {
+        let registration = registration(*kind)?;
         registrations.push(match kind {
             SessionNoteToolKind::Read | SessionNoteToolKind::Search => registration
                 .with_exposure(ToolExposure::NestedOnly { parallel: false })

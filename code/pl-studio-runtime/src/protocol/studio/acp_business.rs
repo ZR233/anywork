@@ -267,6 +267,41 @@ pub struct AcpCompletedRun {
     pub text_performance: Option<AcpTextPerformance>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum AcpEntryKind {
+    User,
+    Text,
+    Thought,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum AcpEntryChange {
+    Message {
+        index: u64,
+        part: u64,
+        #[serde(rename = "entryKind")]
+        kind: AcpEntryKind,
+        #[schema(value_type = Vec<Object>)]
+        chunks: Vec<acp_schema::ContentChunk>,
+    },
+    Tool {
+        index: u64,
+        #[schema(value_type = Object)]
+        call: acp_schema::ToolCall,
+    },
+    Other {
+        index: u64,
+        #[schema(value_type = Object)]
+        update: acp_schema::SessionUpdate,
+    },
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(
     tag = "kind",
@@ -286,6 +321,13 @@ pub enum AcpSessionEvent {
         text_performance: Option<AcpTextPerformance>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         text_performance_run: Option<AcpRunId>,
+    },
+    EntryPage {
+        changes: Vec<AcpEntryChange>,
+    },
+    TextPerformance {
+        performance: AcpTextPerformance,
+        run: AcpRunId,
     },
     Ready {
         #[schema(value_type = Object)]
@@ -339,7 +381,7 @@ pub enum AcpSessionFrame {
     Accepted {
         target: AcpSessionTarget,
         has_observation: bool,
-        /// The new observation starts at the resident state without transcript replay.
+        /// The SDK selected Resume, which does not provide history.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         history_incomplete: bool,
         /// Active SDK run at the same cut as the reattached observation.

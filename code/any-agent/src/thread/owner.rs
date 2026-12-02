@@ -102,6 +102,9 @@ pub(super) struct Owner {
     pub(super) permission_leases:
         std::collections::BTreeMap<String, crate::tool::opaque::ExecutionAuthority>,
     pub(super) stopping_turn: Option<String>,
+    pub(super) turn_admission: Arc<admission::TurnAdmission>,
+    /// 第一个原因生效时，旧执行可读取的 inbox 上界。
+    pub(super) turn_admission_inbox_through: u64,
     pub(super) driver: input::ExecutionDriver,
     pub(super) pending_step_preemptions: Vec<StepPreemptionEvent>,
     pub(super) task_commands: mpsc::WeakSender<handle::LoopEvent>,
@@ -453,6 +456,7 @@ impl Owner {
                     Some(command) => self.handle_user_command(command),
                     None => { user_open = false; self.begin_closing(ClosePurpose::Preserve, None); }
                 },
+                () = self.turn_admission.released.notified() => {},
                 // Tier 2: internal runtime, model, tool, inbox events
                 event = event_rx.recv(), if !event_rx.is_closed() || !event_rx.is_empty() => if let Some(event) = event { self.handle_loop_event(event); },
                 () = settlements.ready.notified() => {
@@ -642,6 +646,9 @@ impl Owner {
                 };
                 let _ = reply.send(result);
             }
+            UserCommand::CancelExecution { expected, reply } => {
+                let _ = reply.send(self.cancel_execution(&expected));
+            }
             UserCommand::CancelRunningTurn { expected, reply } => {
                 let running = self
                     .state
@@ -649,18 +656,14 @@ impl Owner {
                     .iter()
                     .any(|turn| turn.state == TurnState::Running && turn.turn_id == expected);
                 let result = if running {
-                    self.stopping_turn = Some(expected.clone());
-                    let result = self.cancel_turn_tasks(&expected);
-                    let interrupted = self.active.as_ref().is_some_and(|run| {
-                        run.turn_cancel.cancel();
-                        true
-                    });
-                    self.publish_snapshot();
-                    result.map(|()| interrupted)
+                    self.cancel_active_turn(&expected)
                 } else {
                     Ok(false)
                 };
                 let _ = reply.send(result);
+            }
+            UserCommand::HoldTurnAdmission(reply) => {
+                let _ = reply.send(self.hold_turn_admission());
             }
             UserCommand::SubmitInput(input, drive, reply) => {
                 let result = self.admit_input(input, drive);

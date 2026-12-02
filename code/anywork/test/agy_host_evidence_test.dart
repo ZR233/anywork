@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:anywork_client/acp_sessions.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
@@ -54,12 +55,14 @@ AgyHostEvidenceLog reader(Directory h, {int? bytes, int? events}) =>
 Future<AgyHostTrace> acp(List<Map<String, dynamic>> rows) async {
   final fixture = await f.Fixture.open();
   return fixture.calls([
-    for (final r in rows)
-      {
-        'name': 'mcp_anywork_${r['toolId']}',
-        'input': r['arguments'],
-        'output': null,
-      },
+    for (final (index, row) in rows.indexed)
+      f.tool(
+        index,
+        id: 'fixture-call-$index',
+        name: 'mcp_anywork_${row['toolId']}',
+        rawInput: f.raw(row['arguments']),
+        rawOutput: const AcpJsonNull(),
+      ),
   ]);
 }
 
@@ -296,12 +299,14 @@ void main() {
     const summaries = ['PRIVATE_SUMMARY_FIRST', 'PRIVATE_SUMMARY_SECOND'];
     final fixture = await f.Fixture.open();
     final trace = await fixture.calls([
-      for (final summary in summaries)
-        {
-          'name': 'mcp_anywork_anywork_list_tool_tasks',
-          'input': {'toolSummary': summary},
-          'output': null,
-        },
+      for (final (index, summary) in summaries.indexed)
+        f.tool(
+          index,
+          id: 'fixture-call-$index',
+          name: 'mcp_anywork_anywork_list_tool_tasks',
+          rawInput: f.raw({'toolSummary': summary}),
+          rawOutput: const AcpJsonNull(),
+        ),
     ]);
     final before = trace.calls.map(trace.input).map(jsonEncode).toList();
     final diagnostic = trace.diagnostics(safeCommands: {}, markers: {});
@@ -351,7 +356,13 @@ void main() {
       final fixture = await f.Fixture.open();
       final args = {'toolSummary': summary};
       final trace = await fixture.calls([
-        {'name': 'anywork_list_tool_tasks', 'input': args, 'output': null},
+        f.tool(
+          0,
+          id: 'fixture-call-0',
+          name: 'anywork_list_tool_tasks',
+          rawInput: f.raw(args),
+          rawOutput: const AcpJsonNull(),
+        ),
       ]);
       expect(() => trace.mcpArguments(trace.calls.single), throwsStateError);
       expect(trace.input(trace.calls.single), args);
@@ -373,11 +384,13 @@ void main() {
     }
     final fixture = await f.Fixture.open();
     final nonHost = await fixture.calls([
-      {
-        'name': 'other_anywork_list_tool_tasks',
-        'input': {'toolSummary': 'PRIVATE_OTHER'},
-        'output': null,
-      },
+      f.tool(
+        0,
+        id: 'fixture-call-0',
+        name: 'other_anywork_list_tool_tasks',
+        rawInput: f.raw({'toolSummary': 'PRIVATE_OTHER'}),
+        rawOutput: const AcpJsonNull(),
+      ),
     ]);
     expect(() => nonHost.mcpArguments(nonHost.calls.single), throwsStateError);
     expect(
@@ -410,11 +423,15 @@ void main() {
           await log(h).writeAsString(frame(host));
           final fixture = await f.Fixture.open();
           final peer = await fixture.calls([
-            {
-              'name': 'anywork_list_tool_tasks',
-              'input': summary is String ? {'toolSummary': summary} : {},
-              'output': null,
-            },
+            f.tool(
+              0,
+              id: 'fixture-call-0',
+              name: 'anywork_list_tool_tasks',
+              rawInput: f.raw(
+                summary is String ? {'toolSummary': summary} : {},
+              ),
+              rawOutput: const AcpJsonNull(),
+            ),
           ]);
           await expectLater(
             reader(h).matchPhase(peer, root, timeout: Duration.zero),

@@ -402,22 +402,23 @@ impl StudioRuntime {
         &self,
         target: AcpSessionTarget,
         run: AcpRunId,
-        mut content: Vec<ContentBlock>,
+        content: Vec<ContentBlock>,
     ) -> Result<AcpRunId, AcpBusinessFailure> {
         let resources = self.business_resources(&target)?;
         resources
             .ensure_input_ready()
             .map_err(projection::failure)?;
-        inject_workflow_prompt(&resources, &mut content).await?;
+        let host_context = workflow_host_context(&resources).await?;
         resources
             .session()
             .map_err(|_| projection::failure(sdk::Error::NotReady))?
-            .replace(
+            .replace_with_host_context(
                 sdk::RunId {
                     instance: run.instance,
                     sequence: run.sequence,
                 },
                 content,
+                host_context,
             )
             .await
             .map(projection::run)
@@ -712,7 +713,6 @@ async fn observe_resident(
     reattached: Option<sdk::Snapshot>,
 ) -> AcpSessionOpen {
     let throughput_updates = acp.subscribe_throughput();
-    let history_incomplete = reattached.is_some();
     let active_run = reattached
         .as_ref()
         .and_then(|snapshot| snapshot.active_run)
@@ -724,6 +724,9 @@ async fn observe_resident(
             Err(_) => None,
         },
     };
+    let history_incomplete = snapshot
+        .as_ref()
+        .is_some_and(|snapshot| snapshot.resumed_without_history);
     let info_snapshot = snapshot.as_ref().and_then(|snapshot| {
         projection::info_snapshot(snapshot, acp.throughput_snapshot(snapshot))
     });
@@ -793,24 +796,23 @@ async fn recover_resident(
     )))
 }
 
-async fn inject_workflow_prompt(
+async fn workflow_host_context(
     resources: &AcpResources,
-    content: &mut Vec<ContentBlock>,
-) -> Result<(), AcpBusinessFailure> {
+) -> Result<Vec<ContentBlock>, AcpBusinessFailure> {
+    let mut host_context = Vec::new();
     if let Some(wp) = resources.workflow_plan.get()
         && let Some(host_state) = wp
             .reconcile_run_for_turn()
             .await
             .map_err(|error| projection::preparation(&error.to_string()))?
     {
-        content.insert(
-            0,
-            ContentBlock::Text(sdk::schema::TextContent::new(host_state).annotations(
+        host_context.push(ContentBlock::Text(
+            sdk::schema::TextContent::new(host_state).annotations(
                 sdk::schema::Annotations::new().audience(vec![sdk::schema::Role::Assistant]),
-            )),
-        );
+            ),
+        ));
     }
-    Ok(())
+    Ok(host_context)
 }
 
 pub(super) enum AcpPrompt {
@@ -826,9 +828,11 @@ pub(super) async fn submit_acp_prompt(
         .session()
         .map_err(|_| projection::failure(sdk::Error::NotReady))?;
     match prompt {
-        AcpPrompt::User(mut content) => {
-            inject_workflow_prompt(resources, &mut content).await?;
-            session.submit(content).await
+        AcpPrompt::User(content) => {
+            let host_context = workflow_host_context(resources).await?;
+            session
+                .submit_with_host_context(content, host_context)
+                .await
         }
         AcpPrompt::InteractionWakeup(content) => {
             session

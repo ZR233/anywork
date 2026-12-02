@@ -329,8 +329,8 @@ impl AcpResources {
         })
     }
 
-    /// Keep the original bounded SDK window for a child opened later by the UI.
-    /// No transcript is copied; overflow keeps the SDK's honest Gap semantics.
+    /// Keep the original SDK observation for a child opened later by the UI.
+    /// Its content cursor reads the resident model without copying a transcript.
     pub(crate) async fn retain_observer(&self, observer: Observer) -> Result<()> {
         let mut current = self.retained_observation.lock().await;
         ensure!(
