@@ -427,7 +427,9 @@ void main() {
               0,
               id: 'fixture-call-0',
               name: 'anywork_list_tool_tasks',
-              rawInput: f.raw(summary is String ? {'toolSummary': summary} : {}),
+              rawInput: f.raw(
+                summary is String ? {'toolSummary': summary} : {},
+              ),
               rawOutput: const AcpJsonNull(),
             ),
           ]);

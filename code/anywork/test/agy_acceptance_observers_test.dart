@@ -385,7 +385,9 @@ Future<AgyHostTrace> trace(
           0,
           part: 0,
           kind: AcpEntryKindView.text,
-          content: const [AcpTextContentView(text: '{"taskId":"task:assistant"}')],
+          content: const [
+            AcpTextContentView(text: '{"taskId":"task:assistant"}'),
+          ],
         ),
       ]),
     );
@@ -846,7 +848,8 @@ void _defineLoadOnlyTests() {
           content: const [
             AcpToolContentView(
               content: AcpTextContentView(
-                text: '{"taskId":"task:historical","summary":"SYNTHETIC-SECRET"}',
+                text:
+                    '{"taskId":"task:historical","summary":"SYNTHETIC-SECRET"}',
               ),
             ),
           ],
@@ -854,10 +857,9 @@ void _defineLoadOnlyTests() {
       ]),
     );
     final completed = await fixture.owner.source.waitFor(
-      (s) =>
-          s.content.whereType<AcpConversationToolItem>().any(
-            (item) => item.fields.status == AcpToolCallStatusView.completed,
-          ),
+      (s) => s.content.whereType<AcpConversationToolItem>().any(
+        (item) => item.fields.status == AcpToolCallStatusView.completed,
+      ),
     );
     expect(completed.content, hasLength(1));
     expect(

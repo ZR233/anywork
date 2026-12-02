@@ -604,9 +604,10 @@ final class _Phases {
               switch (row) {
                 AcpTimelineMessageRow(
                   item: AcpTimelineUserMessage(:final blocks),
-                ) => blocks
-                    .whereType<AcpTextBlockPresentation>()
-                    .any((block) => block.text.contains(spec.prompt)),
+                ) =>
+                  blocks.whereType<AcpTextBlockPresentation>().any(
+                    (block) => block.text.contains(spec.prompt),
+                  ),
                 _ => false,
               },
         );
