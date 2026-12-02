@@ -206,11 +206,7 @@ void main() {
       expect(tester.widget(find.byType(AcpStatusBarView)), same(layout));
     }
 
-    h.update(
-      const AcpAgentMessageChunkView(
-        AcpContentChunkView(content: AcpTextContentView(text: 'text')),
-      ),
-    );
+    h.entry(acpTextEntry(0, 'text'));
     await tester.pumpAndSettle();
     expectChanges([0, 0, 0, 0, 0]);
     expect(find.byType(AcpContextDetailView), findsNothing);
@@ -262,28 +258,18 @@ void main() {
     await tester.pumpAndSettle();
     expectChanges([1, 0, 0, 0, 0]);
     h.emit(
-      const AcpUpdateEventView(
-        AcpSessionNotificationView(
-          sessionId: acpRemoteFixture,
-          update: AcpAgentMessageChunkView(
-            AcpContentChunkView(content: AcpTextContentView(text: 'answer')),
-          ),
-        ),
-        textPerformance: (estimatedOutputTokens: 4, responseMillis: 100),
+      AcpTextPerformanceEventView(
+        performance: (estimatedOutputTokens: 4, responseMillis: 100),
+        run: run,
       ),
     );
     await tester.pumpAndSettle();
     expect(find.text('40 词元/秒'), findsOneWidget);
     expectChanges([0, 0, 0, 0, 1]);
     h.emit(
-      const AcpUpdateEventView(
-        AcpSessionNotificationView(
-          sessionId: acpRemoteFixture,
-          update: AcpAgentMessageChunkView(
-            AcpContentChunkView(content: AcpTextContentView(text: ' more')),
-          ),
-        ),
-        textPerformance: (estimatedOutputTokens: 8, responseMillis: 200),
+      AcpTextPerformanceEventView(
+        performance: (estimatedOutputTokens: 8, responseMillis: 200),
+        run: run,
       ),
     );
     await tester.pumpAndSettle();
@@ -338,14 +324,9 @@ void main() {
       );
       await tester.pumpAndSettle();
       h.emit(
-        const AcpUpdateEventView(
-          AcpSessionNotificationView(
-            sessionId: acpRemoteFixture,
-            update: AcpAgentMessageChunkView(
-              AcpContentChunkView(content: AcpTextContentView(text: 'hi')),
-            ),
-          ),
-          textPerformance: (estimatedOutputTokens: 12, responseMillis: 200),
+        AcpTextPerformanceEventView(
+          performance: (estimatedOutputTokens: 12, responseMillis: 200),
+          run: AcpRunIdView(instance: BigInt.one, sequence: BigInt.one),
         ),
       );
       await tester.pumpAndSettle();

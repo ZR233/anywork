@@ -156,60 +156,35 @@ void main() {
     });
   }
 
-  for (final scenario in [
-    (
-      label: '仅 sessionInfo',
-      updates: <AcpSessionUpdateView>[const AcpSessionInfoUpdateView()],
-      members: 0,
-    ),
-    (
-      label: '仅空命令数组',
-      updates: <AcpSessionUpdateView>[
-        AcpAvailableCommandsUpdateView(commands: const []),
-      ],
-      members: 0,
-    ),
-    (
-      label: '两工具之间的不可见通知',
-      updates: <AcpSessionUpdateView>[
-        _protocolTool('before-invisible'),
+  testWidgets('控制通知不会占用 Rust 指定的过程条目位置', (tester) async {
+    final harness = await AcpComponentHarness.create(
+      updates: [
         const AcpSessionInfoUpdateView(),
         AcpAvailableCommandsUpdateView(commands: const []),
-        _protocolTool('after-invisible'),
       ],
-      members: 2,
-    ),
-  ]) {
-    testWidgets('不可见通知不生成过程成员：${scenario.label}', (tester) async {
-      final harness = await AcpComponentHarness.create(
-        updates: scenario.updates,
-      );
-      addTearDown(() => harness.close(tester));
-      await tester.pumpWidget(
-        harness.scope(const AcpTimelineConnector(threadId: 'thread')),
-      );
-      await tester.pumpAndSettle();
-      if (scenario.members == 0) {
-        expect(find.byType(AcpTimelineProcessGroupView), findsNothing);
-      } else {
-        final group = tester.widget<AcpTimelineProcessGroupView>(
-          find.byType(AcpTimelineProcessGroupView),
-        );
-        expect(group.row.toolCount, 2);
-        expect(
-          group.row.items,
-          hasLength(scenario.members),
-          reason: '摘要计数只能包含真实可见成员',
-        );
-        expect(find.text('执行了 2 个工具'), findsOneWidget);
-      }
-    });
-  }
+      entries: [_protocolTool(0, 'before'), _protocolTool(1, 'after')],
+    );
+    addTearDown(() => harness.close(tester));
+    await tester.pumpWidget(
+      harness.scope(const AcpTimelineConnector(threadId: 'thread')),
+    );
+    await tester.pumpAndSettle();
+    final group = tester.widget<AcpTimelineProcessGroupView>(
+      find.byType(AcpTimelineProcessGroupView),
+    );
+    expect(
+      group.row.items.whereType<AcpTimelineToolCallItem>().map(
+        (item) => item.toolCallId,
+      ),
+      ['before', 'after'],
+    );
+    expect(group.row.items, hasLength(2));
+  });
 
   for (final change in ['追加工具', '原位增长长输出']) {
     testWidgets('已展开组内$change且行数不变时继续跟随底部', (tester) async {
       final harness = await AcpComponentHarness.create(
-        updates: [_protocolTool('follow', output: _longOutput('初始', 70))],
+        entries: [_protocolTool(0, 'follow', output: _longOutput('初始', 70))],
       );
       addTearDown(() => harness.close(tester));
       await tester.pumpWidget(
@@ -230,20 +205,14 @@ void main() {
           .rows
           .length;
       final oldExtent = position.maxScrollExtent;
-      harness.update(
+      harness.entry(
         change == '追加工具'
             ? _protocolTool(
+                1,
                 'appended',
                 diffText: List.generate(30, (i) => 'line $i').join('\n'),
               )
-            : AcpToolCallChangedView(
-                AcpToolCallUpdateView(
-                  toolCallId: const AcpToolCallId('follow'),
-                  fields: AcpToolCallUpdateFieldsView(
-                    rawOutput: AcpJsonString(_longOutput('增长', 150)),
-                  ),
-                ),
-              ),
+            : _protocolTool(0, 'follow', output: _longOutput('增长', 150)),
       );
       await tester.pumpAndSettle();
       expect(
@@ -266,7 +235,7 @@ void main() {
 
   testWidgets('ACP 上翻可继续阅读，手动滚回或点击 Flyer 按钮恢复', (tester) async {
     final harness = await AcpComponentHarness.create(
-      updates: [_protocolTool('reading', output: _longOutput('初始', 80))],
+      entries: [_protocolTool(0, 'reading', output: _longOutput('初始', 80))],
     );
     addTearDown(() => harness.close(tester));
     await tester.pumpWidget(
@@ -288,8 +257,9 @@ void main() {
     final oldEnd = position.maxScrollExtent;
     expect(position.extentBefore, greaterThan(160));
     expect(returnButton.hitTestable(), findsOneWidget);
-    harness.update(
+    harness.entry(
       _protocolTool(
+        1,
         'reading-appended',
         diffText: List.generate(40, (i) => 'diff line $i').join('\n'),
       ),
@@ -305,7 +275,7 @@ void main() {
     expect(returnButton.hitTestable(), findsNothing);
 
     final resumedEnd = position.maxScrollExtent;
-    harness.update(_protocolTool('reading-resumed'));
+    harness.entry(_protocolTool(2, 'reading-resumed'));
     await tester.pumpAndSettle();
     expect(position.maxScrollExtent, greaterThan(resumedEnd));
     expect(position.extentBefore, lessThan(1));
@@ -717,21 +687,13 @@ void main() {
 
   testWidgets('实际 connector 按可见消息分组并原位更新旧工具', (tester) async {
     final harness = await AcpComponentHarness.create(
-      updates: [
-        const AcpUserMessageChunkView(
-          AcpContentChunkView(content: AcpTextContentView(text: '用户问题')),
-        ),
-        const AcpAgentMessageChunkView(
-          AcpContentChunkView(content: AcpTextContentView(text: '可见阶段进展一')),
-        ),
-        const AcpAgentThoughtChunkView(
-          AcpContentChunkView(content: AcpTextContentView(text: '完整思考')),
-        ),
-        _protocolTool('first'),
-        const AcpAgentMessageChunkView(
-          AcpContentChunkView(content: AcpTextContentView(text: '可见阶段进展二')),
-        ),
-        _protocolTool('second'),
+      entries: [
+        acpTextEntry(0, '用户问题', kind: AcpEntryKindView.user),
+        acpTextEntry(1, '可见阶段进展一'),
+        acpTextEntry(1, '完整思考', part: 1, kind: AcpEntryKindView.thought),
+        _protocolTool(2, 'first'),
+        acpTextEntry(3, '可见阶段进展二'),
+        _protocolTool(4, 'second'),
       ],
     );
     addTearDown(() => harness.close(tester));
@@ -764,15 +726,12 @@ void main() {
     expect(find.text('工具 first'), findsOneWidget);
     await tester.tap(find.text('工具 first'));
     await tester.pumpAndSettle();
-    harness.update(
-      AcpToolCallChangedView(
-        AcpToolCallUpdateView(
-          toolCallId: const AcpToolCallId('first'),
-          fields: AcpToolCallUpdateFieldsView(
-            status: AcpToolCallStatusView.failed,
-            rawOutput: const AcpJsonString('原位更新的失败输出'),
-          ),
-        ),
+    harness.entry(
+      _protocolTool(
+        2,
+        'first',
+        status: AcpToolCallStatusView.failed,
+        output: '原位更新的失败输出',
       ),
     );
     await tester.pumpAndSettle();
@@ -817,75 +776,25 @@ void main() {
     });
   }
 
-  for (final scenario in [
-    (label: '没有可见消息', middle: <AcpSessionUpdateView>[], expectedGroups: 1),
-    (
-      label: '可见阶段进展切组',
-      middle: <AcpSessionUpdateView>[
-        const AcpAgentMessageChunkView(
-          AcpContentChunkView(content: AcpTextContentView(text: '阶段进展')),
-        ),
-      ],
-      expectedGroups: 2,
-    ),
-    (
-      label: '隐藏及空白消息不切组',
-      middle: <AcpSessionUpdateView>[
-        AcpAgentMessageChunkView(
-          AcpContentChunkView(
-            content: AcpTextContentView(
-              text: '不可见宿主上下文',
-              annotations: AcpAnnotationsView(
-                audience: [AcpContentRoleView.assistant],
-              ),
-            ),
-          ),
-        ),
-        const AcpAgentMessageChunkView(
-          AcpContentChunkView(content: AcpTextContentView(text: '  \n')),
-        ),
-      ],
-      expectedGroups: 1,
-    ),
-  ]) {
-    testWidgets('真实 Client 投影分组规则：${scenario.label}', (tester) async {
-      final harness = await AcpComponentHarness.create(
-        updates: [
-          _protocolTool('before'),
-          ...scenario.middle,
-          _protocolTool('after'),
-        ],
-      );
-      addTearDown(() => harness.close(tester));
-      await tester.pumpWidget(
-        harness.scope(const AcpTimelineConnector(threadId: 'thread')),
-      );
-      await tester.pumpAndSettle();
-      final rows = mapAcpTimelineRows(
-        threadId: 'thread',
-        content: harness.owner.state.content,
-        running: false,
-      );
-      final groups = rows.whereType<AcpTimelineProcessRow>().toList();
-      expect(groups, hasLength(scenario.expectedGroups));
-      expect(groups.fold<int>(0, (count, row) => count + row.toolCount), 2);
-      expect(
-        groups.first.items
-            .whereType<AcpTimelineToolCallItem>()
-            .first
-            .toolCallId,
-        'before',
-      );
-      expect(
-        groups.last.items.whereType<AcpTimelineToolCallItem>().last.toolCallId,
-        'after',
-      );
-      expect(
-        rows.whereType<AcpTimelineMessageRow>().length,
-        scenario.expectedGroups - 1,
-      );
-    });
-  }
+  testWidgets('连续工具条目沿用过程组的呈现壳', (tester) async {
+    final harness = await AcpComponentHarness.create(
+      entries: [_protocolTool(0, 'before'), _protocolTool(1, 'after')],
+    );
+    addTearDown(() => harness.close(tester));
+    await tester.pumpAndSettle();
+    final rows = mapAcpTimelineRows(
+      threadId: 'thread',
+      content: harness.owner.state.content,
+      running: false,
+    );
+    final group = rows.single as AcpTimelineProcessRow;
+    expect(
+      group.items.whereType<AcpTimelineToolCallItem>().map(
+        (item) => item.toolCallId,
+      ),
+      ['before', 'after'],
+    );
+  });
 
   test('formatAcpJsonText 保留多行字符串原文并缩进 JSON 对象', () {
     expect(formatAcpJsonText(const AcpJsonString('第一行\n第二行')), '第一行\n第二行');
@@ -901,16 +810,19 @@ void main() {
   });
 }
 
-AcpToolCallSessionUpdateView _protocolTool(
+AcpToolEntryChangeView _protocolTool(
+  int index,
   String id, {
   String? output,
   String? diffText,
-}) => AcpToolCallSessionUpdateView(
-  AcpToolCallView(
+  AcpToolCallStatusView status = AcpToolCallStatusView.completed,
+}) => AcpToolEntryChangeView(
+  index: index,
+  call: AcpToolCallView(
     toolCallId: AcpToolCallId(id),
     title: '工具 $id',
     kind: diffText == null ? AcpToolKindView.execute : AcpToolKindView.edit,
-    status: AcpToolCallStatusView.completed,
+    status: status,
     content: [
       if (diffText != null)
         AcpToolDiffView(path: 'lib/$id.dart', newText: diffText),

@@ -679,20 +679,21 @@ void main() {
       if (remote == null) {
         final user = owner.state.content
             .whereType<AcpConversationMessageItem>()
-            .singleWhere(
-              (item) => item.kind == AcpConversationMessageKind.user,
-            );
-        final blocks = mapAcpMessageBlocks(user, itemId: 'startup-user');
-        expect(blocks, hasLength(1));
-        expect((blocks.single as AcpTextBlockPresentation).text, startupPrompt);
-        final visiblePrompt = find.descendant(
-          of: find.byWidgetPredicate(
-            (widget) =>
-                widget is AcpTimelineEntryView &&
-                widget.item is AcpTimelineUserMessage,
-          ),
-          matching: find.text(startupPrompt, findRichText: true),
+            .firstWhere((item) => item.kind == AcpConversationMessageKind.user);
+        expect(
+          (user.chunks.first.content as AcpTextContentView).text,
+          startupPrompt,
         );
+        final visiblePrompt = find
+            .descendant(
+              of: find.byWidgetPredicate(
+                (widget) =>
+                    widget is AcpTimelineEntryView &&
+                    widget.item is AcpTimelineUserMessage,
+              ),
+              matching: find.textContaining(startupPrompt, findRichText: true),
+            )
+            .first;
         // A streamed reply can move the user's row outside the lazy list.
         await tester.scrollUntilVisible(
           visiblePrompt,

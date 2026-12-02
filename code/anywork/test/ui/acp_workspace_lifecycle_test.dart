@@ -409,21 +409,14 @@ void main() {
       hasLength(4),
     );
 
-    harness.update(
-      const AcpUserMessageChunkView(
-        AcpContentChunkView(content: AcpTextContentView(text: 'ACP 消息')),
-      ),
+    harness.entry(acpTextEntry(0, 'ACP 消息', kind: AcpEntryKindView.user));
+    harness.entry(
+      acpTextEntry(1, '正在梳理会话生命周期与配置回执顺序…', kind: AcpEntryKindView.thought),
     );
-    harness.update(
-      const AcpAgentThoughtChunkView(
-        AcpContentChunkView(
-          content: AcpTextContentView(text: '正在梳理会话生命周期与配置回执顺序…'),
-        ),
-      ),
-    );
-    harness.update(
-      AcpToolCallSessionUpdateView(
-        AcpToolCallView(
+    harness.entry(
+      AcpToolEntryChangeView(
+        index: 2,
+        call: AcpToolCallView(
           toolCallId: const AcpToolCallId('tool-read-1'),
           title: '读取设计文档 19-studio-ui.md',
           kind: AcpToolKindView.read,
@@ -434,11 +427,7 @@ void main() {
         ),
       ),
     );
-    harness.update(
-      const AcpAgentMessageChunkView(
-        AcpContentChunkView(content: AcpTextContentView(text: '流式回复')),
-      ),
-    );
+    harness.entry(acpTextEntry(3, '流式回复'));
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), '下一条草稿');
     await tester.pumpAndSettle();
@@ -478,11 +467,7 @@ void main() {
     );
     await showPage('thread-b');
     expect(find.text('流式回复'), findsNothing);
-    harness.update(
-      const AcpAgentMessageChunkView(
-        AcpContentChunkView(content: AcpTextContentView(text: '，后台继续')),
-      ),
-    );
+    harness.entry(acpTextEntry(3, '，后台继续'));
     await tester.pumpAndSettle();
     expect(harness.source.closeSignals, 0);
     expect(ownerB.state.activeRun, isNull);

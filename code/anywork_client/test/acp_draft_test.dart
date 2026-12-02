@@ -37,17 +37,19 @@ final _ready = AcpEventFrameView(
   ),
 );
 
-AcpEventFrameView _page(List<AcpSessionUpdateView> updates) =>
-    AcpEventFrameView(
-      AcpContentPageEventView(
-        updates.map(
-          (update) => AcpSessionNotificationView(
-            sessionId: const AcpRemoteSessionId('remote'),
-            update: update,
-          ),
-        ),
-      ),
-    );
+AcpEventFrameView _page(List<AcpEntryChangeView> changes) =>
+    AcpEventFrameView(AcpEntryPageEventView(changes));
+
+AcpMessageEntryChangeView _message(
+  int index,
+  String text, {
+  AcpEntryKindView kind = AcpEntryKindView.text,
+}) => AcpMessageEntryChangeView(
+  index: index,
+  part: 0,
+  kind: kind,
+  chunks: [AcpContentChunkView(content: AcpTextContentView(text: text))],
+);
 
 SessionDirectoryRow _row() => SessionDirectoryRow(
   sessionId: 'session',
@@ -985,18 +987,7 @@ void main() {
   test('send recovers the failed member, freezes input before waiting and admits once', () async {
     final h = _Harness();
     final previous = await h.open();
-    h.push(
-      const AcpEventFrameView(
-        AcpUpdateEventView(
-          AcpSessionNotificationView(
-            sessionId: AcpRemoteSessionId('remote'),
-            update: AcpAgentMessageChunkView(
-              AcpContentChunkView(content: AcpTextContentView(text: 'visible')),
-            ),
-          ),
-        ),
-      ),
-    );
+    h.push(_page([_message(0, 'visible')]));
     h.push(
       const AcpEventFrameView(
         AcpGapEventView(AcpObservationGapView.disconnected),
@@ -1095,29 +1086,9 @@ void main() {
     final previous = await h.open();
     await previous.send([const AcpTextContentView(text: 'already running')]);
     h.push(
-      _page(const [
-        AcpUserMessageChunkView(
-          AcpContentChunkView(
-            content: AcpTextContentView(text: 'protocol echo'),
-          ),
-        ),
-      ]),
+      _page([_message(0, 'already running', kind: AcpEntryKindView.user)]),
     );
-    await previous.source.waitFor(
-      (state) =>
-          (state.content.single as AcpConversationMessageItem)
-                  .chunks
-                  .single
-                  .content
-              is AcpTextContentView &&
-          ((state.content.single as AcpConversationMessageItem)
-                          .chunks
-                          .single
-                          .content
-                      as AcpTextContentView)
-                  .text ==
-              'protocol echo',
-    );
+    await previous.source.waitFor((state) => state.content.isNotEmpty);
     h.push(
       const AcpEventFrameView(
         AcpGapEventView(AcpObservationGapView.windowExceeded),
@@ -1133,26 +1104,11 @@ void main() {
         activeRun: h.port.run,
       ),
       const AcpEventFrameView(AcpInitializedEventView(_capabilities)),
-      _page(const [
-        AcpUserMessageChunkView(
-          AcpContentChunkView(
-            content: AcpTextContentView(text: 'protocol echo'),
-          ),
-        ),
-        AcpAgentMessageChunkView(
-          AcpContentChunkView(
-            content: AcpTextContentView(text: 'previous response'),
-          ),
-        ),
+      _page([
+        _message(0, 'already running', kind: AcpEntryKindView.user),
+        _message(1, 'previous response'),
       ]),
-      _page(const []),
-      _page(const [
-        AcpAgentMessageChunkView(
-          AcpContentChunkView(
-            content: AcpTextContentView(text: 'recovered after the gap'),
-          ),
-        ),
-      ]),
+      _page([_message(2, 'recovered after the gap')]),
     ]);
     h.port.sources.add(replacement);
     final changed = h.sessions.conversationOwners.waitFor(
@@ -1175,11 +1131,7 @@ void main() {
       messages.map(
         (item) => (item.chunks.single.content as AcpTextContentView).text,
       ),
-      ['protocol echo', 'previous response', 'recovered after the gap'],
-    );
-    expect(
-      (messages.first.submittedContent!.single as AcpTextContentView).text,
-      'already running',
+      ['already running', 'previous response', 'recovered after the gap'],
     );
     expect(owner.state.pendingPermissions, isEmpty);
     expect(owner.state.activeRun, h.port.run);
@@ -1224,15 +1176,7 @@ void main() {
   test('recovery failure retains edited draft and only a new send retries the member', () async {
     final h = _Harness();
     final previous = await h.open();
-    h.push(
-      _page(const [
-        AcpAgentMessageChunkView(
-          AcpContentChunkView(
-            content: AcpTextContentView(text: 'visible history'),
-          ),
-        ),
-      ]),
-    );
+    h.push(_page([_message(0, 'visible history')]));
     h.push(
       const AcpEventFrameView(
         AcpGapEventView(AcpObservationGapView.disconnected),
@@ -1247,13 +1191,7 @@ void main() {
     );
     final failedSource = ControlledAcpObservation([
       AcpAcceptedFrameView(target: _target, hasObservation: true),
-      _page(const [
-        AcpAgentMessageChunkView(
-          AcpContentChunkView(
-            content: AcpTextContentView(text: 'partial replacement'),
-          ),
-        ),
-      ]),
+      _page([_message(0, 'partial replacement')]),
       _ready,
     ]);
     h.port.sources.add(failedSource);
@@ -1320,13 +1258,7 @@ void main() {
         );
         final source = ControlledAcpObservation([
           AcpAcceptedFrameView(target: target, hasObservation: true),
-          _page(const [
-            AcpAgentMessageChunkView(
-              AcpContentChunkView(
-                content: AcpTextContentView(text: 'visible partial replay'),
-              ),
-            ),
-          ]),
+          _page([_message(0, 'visible partial replay')]),
           if (eof) _ready,
         ]);
         h.port.sources.add(source);
@@ -1379,15 +1311,7 @@ void main() {
   test('Accepted without observation, Settled success and EOF releases each failed send and permits manual recovery', () async {
     final h = _Harness();
     final previous = await h.open();
-    h.push(
-      _page(const [
-        AcpAgentMessageChunkView(
-          AcpContentChunkView(
-            content: AcpTextContentView(text: 'visible history'),
-          ),
-        ),
-      ]),
-    );
+    h.push(_page([_message(0, 'visible history')]));
     h.push(
       const AcpEventFrameView(AcpGapEventView(AcpObservationGapView.encoding)),
     );

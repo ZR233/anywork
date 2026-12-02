@@ -466,13 +466,55 @@ final class AcpUpdateEventView extends AcpSessionEventView {
   final AcpSessionNotificationView update;
 }
 
-/// Ordered updates from the session's content model. An empty page marks a
-/// message merge boundary in that model.
-final class AcpContentPageEventView extends AcpSessionEventView {
-  AcpContentPageEventView(Iterable<AcpSessionNotificationView> updates)
-    : updates = List.unmodifiable(updates);
+enum AcpEntryKindView { user, text, thought }
 
-  final List<AcpSessionNotificationView> updates;
+sealed class AcpEntryChangeView {
+  const AcpEntryChangeView({required this.index});
+
+  final int index;
+}
+
+final class AcpMessageEntryChangeView extends AcpEntryChangeView {
+  AcpMessageEntryChangeView({
+    required super.index,
+    required this.part,
+    required this.kind,
+    required Iterable<AcpContentChunkView> chunks,
+  }) : chunks = List.unmodifiable(chunks);
+
+  final int part;
+  final AcpEntryKindView kind;
+  final List<AcpContentChunkView> chunks;
+}
+
+final class AcpToolEntryChangeView extends AcpEntryChangeView {
+  const AcpToolEntryChangeView({required super.index, required this.call});
+
+  final AcpToolCallView call;
+}
+
+final class AcpOtherEntryChangeView extends AcpEntryChangeView {
+  const AcpOtherEntryChangeView({required super.index, required this.update});
+
+  final AcpSessionUpdateView update;
+}
+
+/// Ordered changes to display entries owned by the original session.
+final class AcpEntryPageEventView extends AcpSessionEventView {
+  AcpEntryPageEventView(Iterable<AcpEntryChangeView> changes)
+    : changes = List.unmodifiable(changes);
+
+  final List<AcpEntryChangeView> changes;
+}
+
+final class AcpTextPerformanceEventView extends AcpSessionEventView {
+  const AcpTextPerformanceEventView({
+    required this.performance,
+    required this.run,
+  });
+
+  final AcpTextPerformanceView performance;
+  final AcpRunIdView run;
 }
 
 final class AcpReadyEventView extends AcpSessionEventView {

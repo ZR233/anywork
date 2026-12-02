@@ -10,10 +10,6 @@ final class _AcpContentBuffer<E> {
   List<E>? _published;
 
   int get length => _items.length;
-  E get last => _items.last;
-  E operator [](int index) => _items[index];
-
-  int indexWhere(bool Function(E) test) => _items.indexWhere(test);
 
   void add(E item) {
     _dirtyPages.add(_items.length ~/ _pageSize);
@@ -23,17 +19,6 @@ final class _AcpContentBuffer<E> {
   void operator []=(int index, E item) {
     _items[index] = item;
     _dirtyPages.add(index ~/ _pageSize);
-  }
-
-  void removeAt(int index) {
-    _items.removeAt(index);
-    for (
-      var page = index ~/ _pageSize;
-      page <= _items.length ~/ _pageSize;
-      page++
-    ) {
-      _dirtyPages.add(page);
-    }
   }
 
   List<E> snapshot() {

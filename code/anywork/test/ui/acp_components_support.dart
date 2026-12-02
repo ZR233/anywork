@@ -56,6 +56,18 @@ void expectAcpPrimaryGeometry(WidgetTester tester, Finder button) {
 }
 
 /// Only controls source frames and records calls. All reduction is production.
+AcpMessageEntryChangeView acpTextEntry(
+  int index,
+  String text, {
+  int part = 0,
+  AcpEntryKindView kind = AcpEntryKindView.text,
+}) => AcpMessageEntryChangeView(
+  index: index,
+  part: part,
+  kind: kind,
+  chunks: [AcpContentChunkView(content: AcpTextContentView(text: text))],
+);
+
 final class AcpComponentHarness {
   AcpComponentHarness(
     this.graph,
@@ -76,6 +88,7 @@ final class AcpComponentHarness {
     List<AcpSessionConfigOptionView>? options,
     AcpSessionModeStateView? modes,
     List<AcpSessionUpdateView> updates = const [],
+    List<AcpEntryChangeView> entries = const [],
     bool resume = false,
     bool child = false,
     TestConversationTransport? transport,
@@ -106,6 +119,7 @@ final class AcpComponentHarness {
             ),
           ),
         ),
+      if (entries.isNotEmpty) AcpEventFrameView(AcpEntryPageEventView(entries)),
       const AcpSettledFrameView(AcpSuccessView<void>(null)),
     ]);
     final port = ControlledAcpBusinessPort()..sources.add(source);
@@ -227,6 +241,8 @@ final class AcpComponentHarness {
       source.frames.add(frame);
     }
   }
+
+  void entry(AcpEntryChangeView entry) => emit(AcpEntryPageEventView([entry]));
 
   void update(AcpSessionUpdateView update) => emit(
     AcpUpdateEventView(

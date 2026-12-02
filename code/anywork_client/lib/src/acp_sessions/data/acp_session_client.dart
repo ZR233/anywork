@@ -106,7 +106,6 @@ final class AcpSessionClient {
         previousTarget: previous?.state.target,
         previousCompleted: previous?.state.lastCompleted,
         previousHistory: previous?._history,
-        previousSubmissions: previous?._localSubmissions,
       );
       _owners.add(owner);
       try {
