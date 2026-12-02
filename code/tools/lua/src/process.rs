@@ -4,6 +4,7 @@ use mlua::{Function, Lua, LuaSerdeExt, MultiValue, Value};
 use serde::Deserialize;
 use std::{sync::Arc, time::Duration};
 use tokio::sync::RwLock;
+use tokio_util::sync::CancellationToken;
 
 /// A managed process operation. PIDs are opaque Thread-owned handles.
 #[derive(Debug)]
@@ -65,12 +66,16 @@ impl ProcessError {
     }
 }
 
-type ProcessAcknowledgement<'a> =
-    Box<dyn FnOnce(Arc<RwLock<()>>) -> BoxFuture<'a, Result<(), ProcessError>> + Send + 'a>;
+type ProcessAcknowledgement<'a> = Box<
+    dyn FnOnce(Arc<RwLock<()>>, Arc<RwLock<bool>>) -> BoxFuture<'a, Result<(), ProcessError>>
+        + Send
+        + 'a,
+>;
 
 /// A process value with an optional acknowledgement after Lua installs it.
 pub struct ProcessOutput<'a> {
     value: serde_json::Value,
+    wait_lifetime: Option<CancellationToken>,
     observation: Option<ProcessAcknowledgement<'a>>,
 }
 
@@ -79,6 +84,7 @@ impl<'a> ProcessOutput<'a> {
         Self {
             value,
             observation: None,
+            wait_lifetime: None,
         }
     }
 
@@ -89,7 +95,25 @@ impl<'a> ProcessOutput<'a> {
     where
         Fut: Future<Output = Result<(), ProcessError>> + Send + 'a,
     {
-        self.observation = Some(Box::new(|handoffs| Box::pin(observation(handoffs))));
+        self.wait_lifetime = None;
+        self.observation = Some(Box::new(move |handoffs, _| Box::pin(observation(handoffs))));
+        self
+    }
+
+    /// The writer may seal a live wait between VM polls. Keeping the read guard
+    /// until confirmation keeps the installed frame suspended, including during manual close.
+    pub fn with_frame_observation<Fut>(
+        mut self,
+        wait_lifetime: CancellationToken,
+        observation: impl FnOnce(Arc<RwLock<()>>, Arc<RwLock<bool>>) -> Fut + Send + 'a,
+    ) -> Self
+    where
+        Fut: Future<Output = Result<(), ProcessError>> + Send + 'a,
+    {
+        self.wait_lifetime = Some(wait_lifetime);
+        self.observation = Some(Box::new(|handoffs, running| {
+            Box::pin(observation(handoffs, running))
+        }));
         self
     }
 }
@@ -153,14 +177,26 @@ pub(crate) fn install<H: ToolHost>(
     lua: &Lua,
     host: Arc<H>,
     handoffs: Arc<RwLock<()>>,
+    running: Arc<RwLock<bool>>,
     cancellation: tokio_util::sync::CancellationToken,
 ) -> mlua::Result<()> {
     let proc = lua.create_table()?;
     let wrap: Function = lua
         .load(
-            "local raise=error; return function(call) return function(...) \
-             local slot={}; local ok,err=call(slot,...); if not ok then return raise(err,0) end; return slot[1] \
-             end end",
+            r#"
+            local raise, setmeta = error, setmetatable
+            local frame = {__close = function(slot)
+                if slot.release then slot.release() end
+            end}
+            return function(call)
+                return function(...)
+                    local slot <close> = setmeta({}, frame)
+                    local ok, err = call(slot, ...)
+                    if not ok then return raise(err, 0) end
+                    return slot[1]
+                end
+            end
+            "#,
         )
         .eval()?;
     for method in [
@@ -174,11 +210,13 @@ pub(crate) fn install<H: ToolHost>(
         let host = host.clone();
         let handoffs = handoffs.clone();
         let cancellation = cancellation.clone();
+        let running = running.clone();
         let call =
             lua.create_async_function(move |lua, (slot, args): (mlua::Table, MultiValue)| {
                 let host = host.clone();
                 let handoffs = handoffs.clone();
                 let cancellation = cancellation.clone();
+                let running = running.clone();
                 async move {
                     let result = match method.parse(&lua, args) {
                         Ok(call) => host.process(call).await,
@@ -192,8 +230,17 @@ pub(crate) fn install<H: ToolHost>(
                     // The private slot belongs to this exact Lua call frame (including
                     // parallel coroutines). Installing the real value can fail before receipt.
                     slot.raw_set(1, value)?;
+                    if let Some(wait) = result.wait_lifetime {
+                        slot.raw_set(
+                            "release",
+                            lua.create_function(move |_, ()| {
+                                wait.cancel();
+                                Ok(())
+                            })?,
+                        )?;
+                    }
                     if let Some(observe) = result.observation {
-                        let confirmed = observe(handoffs).await;
+                        let confirmed = observe(handoffs, running).await;
                         if cancellation.is_cancelled() {
                             return std::future::pending().await;
                         }

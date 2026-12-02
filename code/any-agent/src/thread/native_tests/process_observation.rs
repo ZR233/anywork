@@ -625,3 +625,43 @@ async fn close_with_a_pending_observation_joins_only_an_already_sealed_write() {
         ));
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_waiter_already_waiting_for_an_abandoned_receiver_can_take_its_place() {
+    let mut scenario = ObservationScenario::start().await;
+    let mut first = Box::pin(scenario.observe().await.observed());
+    assert!(futures::poll!(first.as_mut()).is_pending());
+    let prepare = within(scenario.writes.recv()).await.unwrap();
+    assert!(
+        scenario
+            .thread
+            .admit_process_observation_save(prepare.clone())
+            .await
+            .unwrap()
+    );
+    scenario
+        .thread
+        .finish_process_observation_save(prepare, Ok(()))
+        .await
+        .unwrap();
+    assert!(futures::poll!(first.as_mut()).is_pending());
+    let original = within(scenario.writes.recv()).await.unwrap();
+    let second = scenario.observe().await;
+    let mut second = Box::pin(second.observed());
+    assert!(futures::poll!(second.as_mut()).is_pending());
+    // Drain its receipt message, then poll the second waiter onto the first verdict.
+    scenario.capture().await;
+    assert!(futures::poll!(second.as_mut()).is_pending());
+    drop(first);
+    assert!(
+        !scenario
+            .thread
+            .admit_process_observation_save(original)
+            .await
+            .unwrap()
+    );
+    let second = tokio::spawn(second);
+    scenario.commit_installed_return().await;
+    within(second).await.unwrap().unwrap();
+    scenario.finish_program(0).await;
+}

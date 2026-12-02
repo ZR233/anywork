@@ -453,3 +453,71 @@ async fn cancellation_releases_a_process_wait_and_ends_a_sleeping_sibling() {
         "worker settled before releasing the wait"
     );
 }
+
+#[tokio::test]
+async fn sealed_wait_keeps_its_frame_through_a_manual_coroutine_close() {
+    #[derive(Clone)]
+    struct FrameHost {
+        frame: tokio::sync::mpsc::UnboundedSender<Arc<tokio::sync::RwLock<bool>>>,
+        dropped: CancellationToken,
+        at_close: CancellationToken,
+        resume_close: CancellationToken,
+    }
+    impl ToolHost for FrameHost {
+        fn bindings(&self) -> Vec<Binding> {
+            vec![]
+        }
+        async fn call(&self, name: String, _: String) -> Result<Option<Value>, CallFailure> {
+            panic!("unexpected tool {name}")
+        }
+        async fn process(&self, call: ProcessCall) -> Result<ProcessOutput<'_>, ProcessError> {
+            match call {
+                ProcessCall::Wait { .. } => Ok(ProcessOutput::new(json!(42))
+                    .with_frame_observation(self.dropped.clone(), move |_, running| async move {
+                        self.frame.send(running).unwrap();
+                        pending().await
+                    })),
+                ProcessCall::Ps { .. } => {
+                    self.at_close.cancel();
+                    self.resume_close.cancelled().await;
+                    Ok(ProcessOutput::new(json!([])))
+                }
+                _ => panic!("unexpected process operation"),
+            }
+        }
+    }
+    let (frame, mut frames) = tokio::sync::mpsc::unbounded_channel();
+    let host = FrameHost {
+        frame,
+        dropped: CancellationToken::new(),
+        at_close: CancellationToken::new(),
+        resume_close: CancellationToken::new(),
+    };
+    let script = r#"
+        local w = coroutine.create(function() proc.wait('p'); print('continued') end)
+        assert(coroutine.resume(w))
+        proc.ps()
+        assert(coroutine.close(w))
+        return coroutine.status(w)
+    "#;
+    let worker = tokio::spawn(run_script(script, host.clone(), CancellationToken::new()));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        host.at_close.cancelled().await;
+        let running = frames.recv().await.unwrap();
+        let sealed = running.read().await;
+        assert!(*sealed);
+        host.resume_close.cancel();
+        // Wait for the VM to actually attempt the poll that would close w.
+        while running.try_read().is_ok() {
+            tokio::task::yield_now().await;
+        }
+        assert!(!host.dropped.is_cancelled());
+        drop(sealed);
+        let result = worker.await.unwrap();
+        assert_eq!(result.error, None);
+        assert_eq!(result.output, "dead");
+        assert!(host.dropped.is_cancelled());
+    })
+    .await
+    .unwrap();
+}

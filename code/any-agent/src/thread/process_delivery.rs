@@ -9,7 +9,12 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 use tokio::sync::{OwnedRwLockReadGuard, RwLock};
 
-type CommitResult = Option<Result<(), Arc<ColdStoreError>>>;
+pub(super) type CommitResult = Option<Result<CommitOutcome, Arc<ColdStoreError>>>;
+#[derive(Debug, Clone, Copy)]
+pub(super) enum CommitOutcome {
+    Saved,
+    Abandoned,
+}
 pub(super) enum CommitWait {
     Receiver(watch::Receiver<CommitResult>),
     Other(watch::Receiver<CommitResult>, Option<ToolAuthorization>),
@@ -21,6 +26,8 @@ pub(super) struct ProcessCommit {
     receiver: ProcessReceiver,
     done: watch::Sender<CommitResult>,
     _handoff: Option<OwnedRwLockReadGuard<()>>,
+    running: Option<Arc<RwLock<bool>>>,
+    sealed_frame: Option<OwnedRwLockReadGuard<bool>>,
 }
 
 pub(super) type ObservationReply = oneshot::Sender<Result<ObservationReceipt, ThreadError>>;
@@ -39,6 +46,7 @@ impl ObservationReceipt {
         receiver: ProcessReceiver,
         permit: mpsc::Permit<'_, LoopEvent>,
         handoffs: Option<&Arc<RwLock<()>>>,
+        running: Option<&Arc<RwLock<bool>>>,
     ) -> Result<Option<CommitWait>, ThreadError> {
         let disposition = self.disposition.as_ref().map(|notice| {
             notice
@@ -71,6 +79,8 @@ impl ObservationReceipt {
                         receiver,
                         done,
                         _handoff: handoff,
+                        running: running.cloned(),
+                        sealed_frame: None,
                     }));
                     return Ok(Some(CommitWait::Receiver(verdict)));
                 }
@@ -454,6 +464,32 @@ impl Owner {
         save: &ProcessObservationSave,
         reply: oneshot::Sender<Result<bool, ThreadError>>,
     ) {
+        let running = self
+            .process_delivery
+            .observations
+            .get(save.pid())
+            .filter(|active| active.token == *save && !active.sealed)
+            .and_then(|active| active.commit.as_ref()?.running.clone());
+        if let Some(running) = running {
+            let save = save.clone();
+            self.maintenance.push(Box::pin(async move {
+                MaintenanceCompletion::ProcessFrameReady {
+                    save,
+                    guard: running.read_owned().await,
+                    reply,
+                }
+            }));
+        } else {
+            self.seal_process_observation(save, None, reply);
+        }
+    }
+
+    pub(super) fn seal_process_observation(
+        &mut self,
+        save: &ProcessObservationSave,
+        frame: Option<OwnedRwLockReadGuard<bool>>,
+        reply: oneshot::Sender<Result<bool, ThreadError>>,
+    ) {
         let Some(active) = self
             .process_delivery
             .observations
@@ -464,16 +500,30 @@ impl Owner {
             return;
         };
         let admitted = !reply.is_closed()
-            && (active.commit.is_some()
-                || active.waiters.iter().any(|(&id, observer)| {
-                    self.authorize_observation_waiter(id, observer).is_ok()
-                }));
+            && match &active.commit {
+                Some(commit) => {
+                    frame.as_ref().is_none_or(|alive| **alive)
+                        && self
+                            .process_delivery
+                            .waits
+                            .get(&commit.receiver.wait)
+                            .is_some_and(|waiter| !waiter.dropped.is_cancelled())
+                }
+                None => active
+                    .waiters
+                    .iter()
+                    .any(|(&id, observer)| self.authorize_observation_waiter(id, observer).is_ok()),
+            };
         if admitted {
-            self.process_delivery
+            let active = self
+                .process_delivery
                 .observations
                 .get_mut(save.pid())
-                .expect("the Owner still owns this Process observation")
-                .sealed = true;
+                .unwrap();
+            active.sealed = true;
+            if let Some(commit) = &mut active.commit {
+                commit.sealed_frame = frame;
+            }
             if reply.send(Ok(true)).is_ok() {
                 return;
             }
@@ -547,9 +597,9 @@ impl Owner {
         };
         if let Some(commit) = active.commit {
             let result = match &verdict {
-                ObservationVerdict::Saved => Some(Ok(())),
-                ObservationVerdict::Failed(error) => Some(Err(error.clone())),
-                ObservationVerdict::Abandoned => None,
+                ObservationVerdict::Saved => Ok(CommitOutcome::Saved),
+                ObservationVerdict::Failed(error) => Err(error.clone()),
+                ObservationVerdict::Abandoned => Ok(CommitOutcome::Abandoned),
             };
             if let Some(pending) = self.process_delivery.pending.get_mut(pid) {
                 let mut disposition = pending
@@ -563,7 +613,7 @@ impl Owner {
                     NoticeDisposition::Pending
                 };
             }
-            commit.done.send_replace(result);
+            commit.done.send_replace(Some(result));
         }
         if matches!(verdict, ObservationVerdict::Saved)
             && let Some(pending) = self.process_delivery.pending.get_mut(pid)

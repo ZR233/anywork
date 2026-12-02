@@ -86,10 +86,11 @@ impl ProcessBackend {
                             .map(|reference| ContextContent::Resource { reference })
                             .collect::<Vec<_>>();
                         let content = output.content().to_vec();
-                        return Ok(ProcessOutput::new(value).with_observation(
-                            move |handoffs| async move {
+                        return Ok(ProcessOutput::new(value).with_frame_observation(
+                            observation.wait_lifetime(),
+                            move |handoffs, running| async move {
                                 observation
-                                    .observed_with_handoff(Some(&handoffs))
+                                    .observed_in_frame(&handoffs, &running)
                                     .await
                                     .map_err(thread_error)?;
                                 host.retain_resources(content.iter().chain(&captures));

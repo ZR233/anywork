@@ -922,7 +922,7 @@ impl TaskAccess {
                     observation,
                     domain_authorization: None,
                     access: self.clone(),
-                    _dropped: dropped,
+                    dropped,
                 })));
             }
             tokio::select! {
@@ -969,7 +969,7 @@ pub struct ProcessObservation {
     observation: Option<u64>,
     domain_authorization: Option<ToolAuthorization>,
     access: TaskAccess,
-    _dropped: tokio_util::sync::DropGuard,
+    dropped: tokio_util::sync::DropGuard,
 }
 
 impl ProcessObservation {
@@ -978,6 +978,12 @@ impl ProcessObservation {
     }
     pub fn delivery(&self) -> &ToolDelivery {
         &self.delivery
+    }
+
+    /// Releases this exact wait registration when its Lua frame closes. The
+    /// observation future can remain in the VM until a later garbage collection.
+    pub fn wait_lifetime(&self) -> CancellationToken {
+        self.dropped.token().clone()
     }
 
     /// Constrains receipt of this result to the supplied domain lease. Bind the original
@@ -1005,13 +1011,26 @@ impl ProcessObservation {
         self,
         handoffs: Option<&Arc<tokio::sync::RwLock<()>>>,
     ) -> Result<(), ThreadError> {
-        let commit = tokio::select! {
-            biased;
-            () = self.access.cancellation.cancelled() => return Err(ThreadError::Cancelled),
-            result = self.confirm_observed(handoffs) => result?,
-        };
-        let Some(commit) = commit else { return Ok(()) };
-        let wait = |mut done: watch::Receiver<Option<Result<(), Arc<cold::ColdStoreError>>>>| async move {
+        self.observe_installed(handoffs, None).await
+    }
+
+    /// The VM holds this Program's write guard during each poll. The writer holds
+    /// a read guard from the exact wait's seal through its definitive outcome.
+    pub async fn observed_in_frame(
+        self,
+        handoffs: &Arc<tokio::sync::RwLock<()>>,
+        running: &Arc<tokio::sync::RwLock<bool>>,
+    ) -> Result<(), ThreadError> {
+        self.observe_installed(Some(handoffs), Some(running)).await
+    }
+
+    async fn observe_installed(
+        self,
+        handoffs: Option<&Arc<tokio::sync::RwLock<()>>>,
+        running: Option<&Arc<tokio::sync::RwLock<bool>>>,
+    ) -> Result<(), ThreadError> {
+        use super::process_delivery::{CommitOutcome, CommitResult, CommitWait};
+        let wait = |mut done: watch::Receiver<CommitResult>| async move {
             let result = done
                 .wait_for(Option::is_some)
                 .await
@@ -1022,19 +1041,35 @@ impl ProcessObservation {
                 .clone()
                 .map_err(ThreadError::Storage)
         };
-        match commit {
-            super::process_delivery::CommitWait::Receiver(done) => wait(done).await,
-            super::process_delivery::CommitWait::Other(done, authorization) => {
-                tokio::select! {
-                    biased;
-                    () = self.access.cancellation.cancelled() => Err(ThreadError::Cancelled),
-                    result = wait(done) => {
-                        result?;
-                        if authorization.is_some_and(|grant| !grant.is_active()) {
-                            return Err(ThreadError::ToolPermissionRevoked);
-                        }
-                        self.validate_receiver()
+        loop {
+            let commit = tokio::select! {
+                biased;
+                () = self.access.cancellation.cancelled() => return Err(ThreadError::Cancelled),
+                result = self.confirm_observed(handoffs, running) => result?,
+            };
+            match commit {
+                None => return Ok(()),
+                Some(CommitWait::Receiver(done)) => {
+                    return match wait(done).await? {
+                        CommitOutcome::Saved => Ok(()),
+                        CommitOutcome::Abandoned => Err(ThreadError::Cancelled),
+                    };
+                }
+                Some(CommitWait::Other(done, authorization)) => {
+                    let outcome = tokio::select! {
+                        biased;
+                        () = self.access.cancellation.cancelled() => return Err(ThreadError::Cancelled),
+                        result = wait(done) => result?,
+                    };
+                    if authorization.is_some_and(|grant| !grant.is_active()) {
+                        return Err(ThreadError::ToolPermissionRevoked);
                     }
+                    self.validate_receiver()?;
+                    if matches!(outcome, CommitOutcome::Saved) {
+                        return Ok(());
+                    }
+                    // The previous candidate lost its frame before seal. Compete
+                    // for the original notice again with this wait's own identity.
                 }
             }
         }
@@ -1043,6 +1078,7 @@ impl ProcessObservation {
     async fn confirm_observed(
         &self,
         handoffs: Option<&Arc<tokio::sync::RwLock<()>>>,
+        running: Option<&Arc<tokio::sync::RwLock<bool>>>,
     ) -> Result<Option<super::process_delivery::CommitWait>, ThreadError> {
         let Some(observation) = self.observation else {
             self.access.authorize_process(&self.task.tool_id).await?;
@@ -1075,6 +1111,7 @@ impl ProcessObservation {
             },
             permit,
             handoffs,
+            running,
         )
     }
 

@@ -308,6 +308,11 @@ pub(super) enum MaintenanceCompletion {
         result: Result<(), ModelError>,
     },
     RetireAuxiliaryModel(String),
+    ProcessFrameReady {
+        save: current::ProcessObservationSave,
+        guard: tokio::sync::OwnedRwLockReadGuard<bool>,
+        reply: oneshot::Sender<Result<bool, ThreadError>>,
+    },
     ProcessObservationCallback {
         save: current::ProcessObservationSave,
         result: Result<(), Arc<cold::ColdStoreError>>,
@@ -327,6 +332,9 @@ impl Owner {
             MaintenanceCompletion::OutputRetry(completion) => self.finish_output_retry(completion),
             MaintenanceCompletion::RetireAuxiliaryModel(attempt) => {
                 self.auxiliary_model_calls.remove(&attempt);
+            }
+            MaintenanceCompletion::ProcessFrameReady { save, guard, reply } => {
+                self.seal_process_observation(&save, Some(guard), reply);
             }
             MaintenanceCompletion::ProcessObservationCallback { save, result } => {
                 self.finish_process_observation_callback(&save, result);

@@ -423,7 +423,8 @@ async fn run<H: ToolHost>(
         tools.set_metatable(Some(tools_meta))?;
         globals.set("tools", tools)?;
         let handoffs = Arc::new(tokio::sync::RwLock::new(()));
-        process::install(&lua, host.clone(), handoffs.clone(), cancellation.clone())?;
+        let running = Arc::new(tokio::sync::RwLock::new(true));
+        process::install(&lua, host.clone(), handoffs.clone(), running.clone(), cancellation.clone())?;
         globals.set("sleep", lua.create_async_function(|_, mut args: mlua::MultiValue| async move {
             if args.len() != 1 {
                 return Err(mlua::Error::external("sleep requires one millisecond argument"));
@@ -523,15 +524,6 @@ async fn run<H: ToolHost>(
         let preview = host.output_preview();
         let preview_bytes = max_output_bytes.min(MAX_LIVE_PREVIEW_BYTES);
         let mut observed = 0..0;
-        // A synchronous print burst updates the preview once per evaluation poll. The host sees
-        // the latest snapshot even if it is still delivering an earlier update to the Owner.
-        let evaluation = poll_fn(|cx| {
-            let result = evaluation.as_mut().poll(cx);
-            if result.is_pending() && let Some(preview) = &preview && !preview.is_closed() {
-                publish_preview(&logs, preview, preview_bytes, &mut observed);
-            }
-            result
-        });
         let timeout = async {
             if let Some(deadline) = deadline {
                 tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)).await;
@@ -548,15 +540,36 @@ async fn run<H: ToolHost>(
             };
             mlua::Error::external(reason)
         };
-        let value = tokio::select! {
-            biased;
-            error = stopped => {
-                // Keep the suspended Lua frames alive without polling user code.
-                // Only a writer which accepted this Program's return holds a read guard.
+        let result = {
+            let next_poll = running.write();
+            tokio::pin!(next_poll);
+            let evaluate = poll_fn(|cx| {
+                // Explicit close, GC and all coroutine resumes run inside this poll.
+                // A sealed writer holds a read guard until the replacement is confirmed.
+                let mut alive = std::task::ready!(next_poll.as_mut().poll(cx));
+                let result = evaluation.as_mut().poll(cx);
+                *alive = result.is_pending();
+                drop(alive);
+                next_poll.set(running.write());
+                if result.is_pending() && let Some(preview) = &preview && !preview.is_closed() {
+                    publish_preview(&logs, preview, preview_bytes, &mut observed);
+                }
+                result
+            });
+            tokio::select! {
+                biased;
+                error = stopped => Err(error),
+                value = evaluate => Ok(value),
+            }
+        };
+        let value = match result {
+            Ok(value) => value?,
+            Err(error) => {
+                // The VM poll permit is no longer queued. An already accepted
+                // wait can seal and finish without executing another Lua instruction.
                 let _settled = handoffs.write().await;
                 return Err(error);
             }
-            value = evaluation => value?,
         };
         if instruction_budget_exhausted.is_cancelled() {
             return Err(mlua::Error::external("Lua instruction budget exhausted"));

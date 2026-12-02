@@ -1550,3 +1550,207 @@ async fn concurrent_processes_route_three_domains_and_keep_capture_metadata_with
     cloud_closed?;
     Ok(())
 }
+
+#[tokio::test]
+async fn manual_wait_frames_at_current_seal() -> anyhow::Result<()> {
+    // Normal/error termination can leave a suspended coroutine reachable until VM teardown.
+    for ending in [FrameEnd::Return, FrameEnd::Error] {
+        exercise_manual_wait_frame(ending, false, false).await?;
+        exercise_manual_wait_frame(ending, true, false).await?;
+    }
+    exercise_manual_wait_frame(FrameEnd::WaitAgain, true, false).await?;
+    exercise_manual_wait_frame(FrameEnd::Return, true, true).await
+}
+
+#[derive(Debug, Clone, Copy)]
+enum FrameEnd {
+    Return,
+    Error,
+    WaitAgain,
+}
+
+async fn exercise_manual_wait_frame(
+    ending: FrameEnd,
+    close: bool,
+    sealed: bool,
+) -> anyhow::Result<()> {
+    use any_agent::thread::current::{ProcessObservationPersistence, ThreadCurrent};
+    use pl_tool::workspace::write_file_atomically;
+
+    let root = tempfile::tempdir()?;
+    let processes = Processes::local(root.path());
+    let script = r#"
+        local pid = tools.exec({command='printf original'})
+        local marker = tools.exec({command=[[
+            while [ ! -f park ]; do sleep 0.01; done
+            printf parked
+            while [ ! -f release ]; do sleep 0.01; done
+            printf ready
+        ]], timeoutMs=10000})
+        local w = coroutine.create(function() proc.wait(pid); print('first resumed') end)
+        while proc.read(marker,1).data == '' do
+            assert(coroutine.resume(w)); sleep(1)
+        end
+        tools.exec({command='touch parked'})
+        while proc.read(marker,1).data ~= 'parkedready' do sleep(1) end
+        assert(coroutine.status(w) == 'suspended')
+        if args.close then assert(coroutine.close(w)); print(coroutine.status(w)) end
+        if args.waitAgain then
+            tools.exec({command='touch reached'})
+            return proc.wait(pid).stdout
+        end
+        if args.fail then error('manual-end') end
+        return 'ended'
+    "#;
+    let another_wait = matches!(ending, FrameEnd::WaitAgain);
+    let fail = matches!(ending, FrameEnd::Error);
+    let id = "manual-frame";
+    let thread = processes
+        .start(
+            id,
+            calls([program(
+                script,
+                json!({"close":close, "fail":fail, "waitAgain":another_wait}),
+            )]),
+            [],
+        )
+        .await;
+    let (sender, mut writes) = mpsc::unbounded_channel();
+    thread
+        .attach_process_observation_persistence(ProcessObservationPersistence::new(move |save| {
+            sender.send(save).unwrap();
+            std::future::pending()
+        }))
+        .await?;
+    let driver = thread.clone();
+    let turn = tokio::spawn(async move { run(&driver, id).await });
+    let prepare = tokio::time::timeout(TEST_TIMEOUT, writes.recv())
+        .await?
+        .unwrap();
+    let file = root.path().join("current.json");
+    let pid = prepare.pid().to_owned();
+    let check_file = |received: Option<u64>| -> anyhow::Result<()> {
+        let bytes = std::fs::read(&file)?;
+        let json: Value = serde_json::from_slice(&bytes)?;
+        let notice = json["state"]["pendingProcessNotices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|notice| notice["task"]["id"] == pid)
+            .unwrap();
+        assert_eq!(notice["receivedBy"]["wait"].as_u64(), received);
+        if received.is_some() {
+            assert_eq!(
+                notice["receivedBy"]["program"],
+                notice["task"]["originProgramId"]
+            );
+        }
+        let decoded: ThreadCurrent = serde_json::from_slice(&bytes)?;
+        let count = decoded
+            .activate_paused(id)?
+            .state
+            .inbox
+            .iter()
+            .filter(|m| m.message.source_id == pid)
+            .count();
+        assert_eq!(count, usize::from(received.is_none()));
+        Ok(())
+    };
+    let mut current = thread.capture_current(CancellationToken::new()).await?;
+    current.apply_process_observation_save(&prepare)?;
+    assert!(
+        thread
+            .admit_process_observation_save(prepare.clone())
+            .await?
+    );
+    write_file_atomically(&file, &serde_json::to_vec(&current)?)?;
+    check_file(None)?;
+    thread
+        .finish_process_observation_save(prepare, Ok(()))
+        .await?;
+    let first = tokio::time::timeout(TEST_TIMEOUT, writes.recv())
+        .await?
+        .unwrap();
+    let mut candidate = thread.capture_current(CancellationToken::new()).await?;
+    candidate.apply_process_observation_save(&first)?;
+    std::fs::write(root.path().join("park"), b"")?;
+    tokio::time::timeout(TEST_TIMEOUT, async {
+        while !root.path().join("parked").exists() {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await?;
+    if sealed {
+        assert!(thread.admit_process_observation_save(first.clone()).await?);
+    }
+    std::fs::write(root.path().join("release"), b"ready")?;
+    if sealed {
+        write_file_atomically(&file, &serde_json::to_vec(&candidate)?)?;
+        check_file(Some(first.nonce()))?;
+        thread
+            .finish_process_observation_save(first, Ok(()))
+            .await?;
+    } else {
+        tokio::time::timeout(TEST_TIMEOUT, async {
+            loop {
+                let effects = thread.effects().await.unwrap();
+                if (another_wait && root.path().join("reached").exists())
+                    || deliveries(&effects).any(|delivery| delivery.tool_id == "run_code")
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        })
+        .await?;
+        assert!(
+            !thread.admit_process_observation_save(first.clone()).await?,
+            "closed={close} sealed={sealed} ending={ending:?}"
+        );
+        check_file(None)?;
+        if another_wait {
+            let second = tokio::time::timeout(TEST_TIMEOUT, writes.recv())
+                .await?
+                .unwrap();
+            assert_eq!(second.pid(), pid);
+            assert_ne!(second.nonce(), first.nonce());
+            let mut replacement = thread.capture_current(CancellationToken::new()).await?;
+            replacement.apply_process_observation_save(&second)?;
+            assert!(
+                thread
+                    .admit_process_observation_save(second.clone())
+                    .await?
+            );
+            write_file_atomically(&file, &serde_json::to_vec(&replacement)?)?;
+            check_file(Some(second.nonce()))?;
+            thread
+                .finish_process_observation_save(second, Ok(()))
+                .await?;
+        }
+    }
+    turn.await??;
+    let effects = thread.effects().await?;
+    let result = deliveries(&effects)
+        .find(|d| d.tool_id == "run_code")
+        .unwrap()
+        .output
+        .data()
+        .unwrap();
+    let output = result["output"].as_str().unwrap();
+    assert_eq!(output.starts_with("dead\n"), close, "{result}");
+    assert!(!output.contains("first resumed"), "{result}");
+    if fail {
+        assert!(
+            result["error"].as_str().unwrap().contains("manual-end"),
+            "{result}"
+        );
+    } else {
+        assert!(result["error"].is_null(), "{result}");
+        assert!(
+            output.ends_with(if another_wait { "original" } else { "ended" }),
+            "{result}"
+        );
+    }
+    processes.close(&thread).await;
+    Ok(())
+}
