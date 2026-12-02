@@ -1954,21 +1954,10 @@ async fn responses_function_call_has_stable_item_and_call_id() {
 
 #[tokio::test]
 async fn zhipu_responses_decodes_stringified_discovery_selection_in_stream_and_terminal_replay() {
-    assert_zhipu_responses_tool_argument_repair(
-        "glm-5.3-flash",
-        "discover_tools",
-        r#"{"ids":"[\"show_files\"]"}"#,
-        r#"{"ids":["show_files"]}"#,
-    )
-    .await;
-}
-
-async fn assert_zhipu_responses_tool_argument_repair(
-    model_id: &str,
-    tool: &str,
-    arguments: &str,
-    repaired: &str,
-) {
+    let model_id = "glm-5.3-flash";
+    let tool = "discover_tools";
+    let arguments = r#"{"ids":"[\"show_files\"]"}"#;
+    let repaired = r#"{"ids":["show_files"]}"#;
     let item = json!({
         "id":"item-w", "call_id":"call-w", "type":"function_call",
         "name":tool, "arguments":arguments
@@ -2003,19 +1992,33 @@ async fn assert_zhipu_responses_tool_argument_repair(
         model(model_id, ModelTransportProfile::responses_http()),
     )
     .unwrap();
+    // The Native fixture expects the full control surface, even for a discovery-only response.
+    let tools = [
+        (
+            tool,
+            "Select tools by ID",
+            json!({
+                "type":"object",
+                "properties":{"ids":{"type":"array","items":{"type":"string"}}},
+                "required":["ids"]
+            }),
+        ),
+        ("run_code", "Run a program", json!({"type":"object"})),
+        ("task", "Manage tasks", json!({"type":"object"})),
+    ]
+    .into_iter()
+    .map(|(name, description, schema)| {
+        pl_model::completion::tool_definition_to_spec(
+            &pl_agent_tool::ToolDefinition::json(name, description, schema).unwrap(),
+            pl_model::completion::ToolCallPolicy::DirectOnly,
+        )
+    })
+    .collect();
     let reply = runtime
         .complete(
             CompletionRequest::builder()
                 .messages(vec![user("use the selected tool")])
-                .tools(vec![pl_model::completion::tool_definition_to_spec(
-                    &pl_agent_tool::ToolDefinition::json(
-                        tool,
-                        "Selected tool",
-                        json!({"type":"object"}),
-                    )
-                    .unwrap(),
-                    pl_model::completion::ToolCallPolicy::DirectOnly,
-                )])
+                .tools(tools)
                 .build(),
             ModelInvocationContext::new(Default::default()),
         )
