@@ -1037,12 +1037,20 @@ struct FrozenDiscoveryEntry {
 }
 
 impl FrozenDiscoveryEntry {
-    fn remains_authorized(&self, manager: &ToolManager) -> bool {
+    fn authorized_entry(&self, manager: &ToolManager) -> Option<ToolCatalogEntry> {
         let current = manager.tools.get(&self.entry.declaration.tool_id);
-        self.authority.matches_registration(current)
-            && current.is_some_and(|tool| {
-                tool.instance_id == self.entry.instance_id
-                    && tool.declaration == self.entry.declaration
+        if !self.authority.matches_registration(current) {
+            return None;
+        }
+        let tool = current?;
+        (tool.declaration == self.entry.declaration
+            && tool.exposure == self.entry.exposure
+            && tool.execution.mode() == self.entry.execution)
+            .then(|| ToolCatalogEntry {
+                // Keep the authorized frozen guide, but invalidate a page from another
+                // registration instance even if its public description is identical.
+                instance_id: tool.instance_id,
+                ..self.entry.clone()
             })
     }
 }
@@ -1051,8 +1059,7 @@ impl DiscoveryPlan {
     pub(crate) fn catalog(&self, manager: &ToolManager) -> Arc<[ToolCatalogEntry]> {
         self.0
             .values()
-            .filter(|frozen| frozen.remains_authorized(manager))
-            .map(|frozen| frozen.entry.clone())
+            .filter_map(|frozen| frozen.authorized_entry(manager))
             .collect::<Vec<_>>()
             .into()
     }
