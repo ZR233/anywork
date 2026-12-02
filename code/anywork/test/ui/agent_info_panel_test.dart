@@ -382,11 +382,13 @@ void main() {
       await tester.pumpAndSettle();
       expect(reads, isEmpty);
       expect(tester.widget<StatusBarButton>(_entry).selected, isFalse);
+      expect(find.byKey(StudioDriverKeys.rightSidebarToggle), findsNothing);
 
       await tester.tap(_entry);
       await tester.pump();
       expect(reads, hasLength(1));
       expect(tester.widget<StatusBarButton>(_entry).selected, isTrue);
+      expect(find.byKey(StudioDriverKeys.rightSidebarToggle), findsOneWidget);
       expect(harness.port.calls.last, (
         'readAgentInfo',
         harness.owner.state.target,
@@ -492,6 +494,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(_panel, findsNothing);
       expect(tester.widget<StatusBarButton>(_entry).selected, isFalse);
+      expect(find.byKey(StudioDriverKeys.rightSidebarToggle), findsNothing);
       expect(
         harness.port.calls.where((call) => call.$1 == 'open'),
         hasLength(1),

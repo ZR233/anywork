@@ -322,6 +322,9 @@ class _ConversationWorkspaceState extends State<ConversationWorkspace> {
     if (hasCurrent) sidebar.reconcileAvailable(entries.keys.toSet());
     final active = sidebar.isOpen ? entries[sidebar.activeKind] : null;
     final availableOrder = entries.keys.toList();
+    final hasToggleableSidebar =
+        active != null ||
+        (hasCurrent && entries.keys.any((kind) => kind != agentInfoKind));
     final controls = ConversationWorkspaceSidebar._(
       isOpen: active != null,
       activeKind: active?.kind,
@@ -330,11 +333,11 @@ class _ConversationWorkspaceState extends State<ConversationWorkspace> {
           ? _history?.itemId
           : null,
       openPlanHistory: _openHistory,
-      onToggleSidebar: entries.isEmpty
-          ? null
-          : () => setState(
+      onToggleSidebar: hasToggleableSidebar
+          ? () => setState(
               () => sidebar.toggleSidebar(availableOrder: availableOrder),
-            ),
+            )
+          : null,
       onTogglePanel: (kind) {
         final entry = entries[kind];
         return entry == null
