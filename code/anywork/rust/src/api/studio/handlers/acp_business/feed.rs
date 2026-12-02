@@ -392,7 +392,6 @@ mod real_transport {
             }
             ensure!(texts == (0..65).map(|i| format!("history {i}")).collect::<Vec<_>>());
             ensure!(settled == 1);
-            handle.close().await?;
             let snapshot =
                 convert::snapshot(fixture.runtime.acp_session_snapshot(target.clone()).await?)?;
             ensure!(
@@ -401,6 +400,7 @@ mod real_transport {
                         == Some("remote-one")
             );
             ensure!(snapshot.observation_gap.is_none());
+            handle.close().await?;
             let close = fixture.runtime.close_acp_session(target).await?;
             ensure!(
                 close.local_complete && !close.sdk_finished && close.owner_failures.is_empty(),

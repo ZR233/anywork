@@ -791,6 +791,12 @@ mod tests {
                     .context("HTTP open ended before publication")?
                 {
                     AcpSessionFrame::Event { event } => match *event {
+                        AcpSessionEvent::ContentPage { updates } => {
+                            ensure!(ready == 0, "replay page arrived after Ready");
+                            for update in updates {
+                                ensure!(update.session_id.to_string() == "remote-one");
+                            }
+                        }
                         AcpSessionEvent::Ready { response } => {
                             ensure!(response.session_id.to_string() == "remote-one");
                             ready += 1;
