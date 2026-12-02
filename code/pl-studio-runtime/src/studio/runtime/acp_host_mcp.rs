@@ -2748,7 +2748,9 @@ mod tests {
                 });
                 let mut binding = h.transfer_binding(Some(pause.clone()))?;
                 let arm = Arc::new(std::sync::atomic::AtomicBool::new(false));
-                let (faulty, relay, target) = transfer_ack_connection(arm.clone()).await?;
+                let (faulty, relay, target) =
+                    transfer_relay_connection(TransferRelayFault::DropCheckpointAck(arm.clone()))
+                        .await?;
                 let transfer_binding = binding.transfer.as_mut().context("transfer binding")?;
                 let Remote::Test {
                     executor,
@@ -2809,9 +2811,15 @@ mod tests {
                 );
                 tokio::time::timeout(Duration::from_secs(10), target).await???;
 
-                let (client, server) = tokio::io::duplex(64 * 1024);
-                let helper = tokio::spawn(pl_remote_helper::serve_connection(server));
-                let fresh = pl_remote_helper::Executor::remote(client).await?;
+                let writer_pause = Arc::new(WriterAcquirePause {
+                    transfer_id: transfer.into(),
+                    reached: Default::default(),
+                    release: Default::default(),
+                });
+                let (fresh, relay, helper) = transfer_relay_connection(
+                    TransferRelayFault::PauseWriterAcquire(writer_pause.clone()),
+                )
+                .await?;
                 ensure!(fresh.id() != faulty.id());
                 let transfer_binding = binding.transfer.as_mut().context("transfer binding")?;
                 let Remote::Test { executor, .. } = &transfer_binding.remote else {
@@ -2852,55 +2860,81 @@ mod tests {
                     }
                     let mut resume_peer = h.start(&config, resume_binding).await?;
                     let resume = json!({"action":"resume","transfer_id":transfer});
-                    let pending = resume_peer.tool("anywork_transfer_file", resume.clone()).await?;
-                    let task = pending["taskId"].as_str().context("preparation task")?;
-                    ensure!(pending["status"] == "running");
-                    tokio::time::timeout(Duration::from_secs(15), resume_pause.reached.notified())
-                        .await
-                        .context("resume did not reach the check before writer acquisition")?;
-                    resume_peer
-                        .tool("anywork_cancel_tool_task", json!({"taskId":task}))
-                        .await?;
-                    resume_pause.release.notify_one();
-                    let wait = resume_peer
-                        .completed_value("anywork_wait", json!({"taskIds":[task],"timeoutMs":30000}))
-                        .await?;
-                    ensure!(
-                        wait["tasks"][0]["taskId"] == task && wait["tasks"][0]["status"] == "cancelled",
-                        "resume cancelled before acquiring the writer: {wait}"
-                    );
-                    let terminal = resume_peer
-                        .tool("anywork_get_tool_task", json!({"taskId":task,"resultCursor":0}))
-                        .await?;
-                    ensure!(
-                        terminal["task"]["taskId"] == task
-                            && terminal["task"]["status"] == "cancelled"
-                            && terminal.get("archiveError").is_none(),
-                        "cancelled resume lost its original archived task: {terminal}"
-                    );
-                    let archived_json = terminal["result"]["content"]
-                        .as_str()
-                        .context("archived resume result")?;
-                    let archived: pl_studio_mcp::HostResult = serde_json::from_str(archived_json)?;
-                    ensure!(
-                        archived.is_error
-                            && archived.result.data() == Some(&json!({"transfer_id":transfer,"status":"resumable"})),
-                        "cancelled resume lost its recoverable transfer ID: {archived_json}"
-                    );
-                    let retained = fresh
-                        .fs()
-                        .transfer_status(StatusRequest {
+                    for (stage, reached, release, writer_request_sent) in [
+                        ("before request", &resume_pause.reached, &resume_pause.release, false),
+                        ("request held", &writer_pause.reached, &writer_pause.release, true),
+                    ] {
+                        let pending = resume_peer.tool("anywork_transfer_file", resume.clone()).await?;
+                        let task = pending["taskId"].as_str().context("preparation task")?;
+                        ensure!(pending["status"] == "running");
+                        tokio::time::timeout(Duration::from_secs(15), reached.notified())
+                            .await
+                            .with_context(|| format!("resume did not pause {stage}"))?;
+                        let held = h.executor.fs().transfer_status(StatusRequest {
                             locator: locator.clone(),
                             acquire_writer: false,
-                        })
-                        .await?;
-                    ensure!(
-                        retained.state == TransferState::InProgress
-                            && retained.writer_epoch == interrupted.writer_epoch
-                            && retained.durable_offset == CHECKPOINT_BYTES,
-                        "cancelled resume changed the writer or the confirmed checkpoint: {retained:?}"
-                    );
-                    ensure!(!h.root.join("large.bin").try_exists()?);
+                        }).await?;
+                        ensure!(
+                            held.writer_epoch == interrupted.writer_epoch
+                                && held.durable_offset == CHECKPOINT_BYTES,
+                            "{stage}: writer acquisition took effect before release: {held:?}"
+                        );
+                        let cancel = resume_peer
+                            .completed_value("anywork_cancel_tool_task", json!({"taskId":task}))
+                            .await?;
+                        ensure!(
+                            cancel["taskId"] == task && cancel["cancellation"] == "requested",
+                            "{stage}: cancellation was not registered while paused: {cancel}"
+                        );
+                        release.notify_one();
+                        let wait = resume_peer
+                            .completed_value("anywork_wait", json!({"taskIds":[task],"timeoutMs":30000}))
+                            .await?;
+                        ensure!(
+                            wait["tasks"][0]["taskId"] == task && wait["tasks"][0]["status"] == "cancelled",
+                            "{stage}: resume did not cancel: {wait}"
+                        );
+                        let terminal = resume_peer
+                            .tool("anywork_get_tool_task", json!({"taskId":task,"resultCursor":0}))
+                            .await?;
+                        ensure!(
+                            terminal["task"]["taskId"] == task
+                                && terminal["task"]["status"] == "cancelled"
+                                && terminal.get("archiveError").is_none(),
+                            "{stage}: cancelled resume lost its original archived task: {terminal}"
+                        );
+                        let retained = fresh
+                            .fs()
+                            .transfer_status(StatusRequest {
+                                locator: locator.clone(),
+                                acquire_writer: false,
+                            })
+                            .await?;
+                        ensure!(
+                            retained.state == TransferState::InProgress
+                                && retained.durable_offset == CHECKPOINT_BYTES,
+                            "{stage}: cancelled resume lost the confirmed checkpoint: {retained:?}"
+                        );
+                        let expected_epoch_advance = if writer_request_sent {
+                            retained.writer_epoch > interrupted.writer_epoch
+                        } else {
+                            retained.writer_epoch == interrupted.writer_epoch
+                        };
+                        ensure!(
+                            expected_epoch_advance,
+                            "{stage}: unexpected writer epoch after cancellation: {retained:?}"
+                        );
+                        let archived_json = terminal["result"]["content"]
+                            .as_str()
+                            .context("archived resume result")?;
+                        let archived: pl_studio_mcp::HostResult = serde_json::from_str(archived_json)?;
+                        ensure!(
+                            archived.is_error
+                                && archived.result.data() == Some(&json!({"transfer_id":transfer,"status":"resumable"})),
+                            "{stage}: cancelled resume lost its recoverable transfer ID: {archived_json}"
+                        );
+                        ensure!(!h.root.join("large.bin").try_exists()?);
+                    }
                     let result = peer
                         .completed_value("anywork_transfer_file", resume)
                         .await?;
@@ -3000,10 +3034,13 @@ mod tests {
                     Ok::<_, anyhow::Error>(())
                 }
                 .await;
+                writer_pause.release.notify_one();
                 let close = fresh.close().await;
+                let relayed = tokio::time::timeout(Duration::from_secs(5), relay).await;
                 let served = tokio::time::timeout(Duration::from_secs(5), helper).await;
                 result?;
                 close?;
+                ensure!(!relayed???, "the replacement relay discarded a response");
                 served???;
                 Ok(())
             })
@@ -3011,10 +3048,20 @@ mod tests {
         .await
     }
 
-    /// Drop the first response frame on exactly the stream following the port's durable
-    /// source checkpoint write. All original h2 flow control and helper disk IO remain live.
-    async fn transfer_ack_connection(
-        armed: Arc<std::sync::atomic::AtomicBool>,
+    enum TransferRelayFault {
+        DropCheckpointAck(Arc<std::sync::atomic::AtomicBool>),
+        PauseWriterAcquire(Arc<WriterAcquirePause>),
+    }
+
+    struct WriterAcquirePause {
+        transfer_id: String,
+        reached: tokio::sync::Notify,
+        release: tokio::sync::Notify,
+    }
+
+    /// Relay real h2 streams while withholding the selected request or response frame.
+    async fn transfer_relay_connection(
+        fault: TransferRelayFault,
     ) -> Result<(
         pl_remote_helper::Executor,
         tokio::task::JoinHandle<Result<bool>>,
@@ -3032,15 +3079,27 @@ mod tests {
             from_author.read_exact(&mut preface).await?;
             to_target.write_all(&preface).await?;
             let stream = AtomicU32::new(0);
-            let outgoing = forward_h2_frames(from_author, to_target, |ty, id| {
-                if ty == 1 && armed.swap(false, Ordering::AcqRel) {
-                    stream.store(id, Ordering::Release);
-                }
-                false
-            });
-            let incoming = forward_h2_frames(from_target, to_author, |ty, id| {
-                ty == 1 && id != 0 && id == stream.load(Ordering::Acquire)
-            });
+            let (drop_ack, pause_writer) = match &fault {
+                TransferRelayFault::DropCheckpointAck(arm) => (Some(arm), None),
+                TransferRelayFault::PauseWriterAcquire(pause) => (None, Some(pause.as_ref())),
+            };
+            let outgoing = forward_h2_frames(
+                from_author,
+                to_target,
+                |ty, id| {
+                    if ty == 1 && drop_ack.is_some_and(|arm| arm.swap(false, Ordering::AcqRel)) {
+                        stream.store(id, Ordering::Release);
+                    }
+                    false
+                },
+                pause_writer,
+            );
+            let incoming = forward_h2_frames(
+                from_target,
+                to_author,
+                |ty, id| ty == 1 && id != 0 && id == stream.load(Ordering::Acquire),
+                None,
+            );
             tokio::select! { result = outgoing => result, result = incoming => result }
         });
         Ok((
@@ -3054,7 +3113,9 @@ mod tests {
         mut from: impl tokio::io::AsyncRead + Unpin,
         mut to: impl tokio::io::AsyncWrite + Unpin,
         discard: impl Fn(u8, u32) -> bool,
+        mut pause_writer: Option<&WriterAcquirePause>,
     ) -> Result<bool> {
+        use pl_remote_helper::fs::transfer::StatusRequest;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let mut header = [0u8; 9];
         let mut payload = Vec::new();
@@ -3073,6 +3134,18 @@ mod tests {
             let len = u32::from_be_bytes([0, header[0], header[1], header[2]]) as usize;
             payload.resize(len, 0);
             from.read_exact(&mut payload).await?;
+            // The control request fits in a single DATA frame. The helper dispatches
+            // only after receiving its body, which the relay still owns here.
+            if header[3] == 0
+                && let Some(pause) = pause_writer
+                && serde_json::from_slice::<StatusRequest>(&payload).is_ok_and(|request| {
+                    request.acquire_writer && request.locator.transfer_id == pause.transfer_id
+                })
+            {
+                pause_writer = None;
+                pause.reached.notify_one();
+                pause.release.notified().await;
+            }
             to.write_all(&header).await?;
             to.write_all(&payload).await?;
         }

@@ -94,7 +94,7 @@ pub enum Error {
     Invalid(String),
     #[error("transfer cancelled")]
     Cancelled,
-    /// The resume stopped before acquiring a writer. The existing transaction is retained.
+    /// The resume stopped during preparation. The existing transaction is retained.
     #[error("resume cancelled for transfer {transfer_id}")]
     ResumeCancelled { transfer_id: String },
 }
@@ -356,6 +356,11 @@ impl<P: TransferPort> TypedTool for TransferFileTool<P> {
                 }
                 bound.target = status;
                 self.port.bind(bound.clone()).await?;
+                // Acquisition may have advanced the epoch while cancellation was pending.
+                // Retain that binding and its confirmed prefix until copying begins.
+                if bound.target.state == TransferState::InProgress && cancel.is_cancelled() {
+                    return Err(Error::ResumeCancelled { transfer_id });
+                }
                 bound
             }
         };

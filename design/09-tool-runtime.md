@@ -234,7 +234,7 @@ HTTP/SSE 的协议级续接沿用 SDK 与原传输的预算；协议会话无法
 - **范围化 Host 授权边界**：用户通过输入框附加/粘贴的 Host 文件在提交时由 Studio 私有 owner 登记范围化 grant（绑定会话、Thread/成员、方向、稳定端点、源身份与寿命）。Host 侧来源仅允许已登记的 `attachedSource(attachmentId)` 或当前 Thread 受控会话目录（`temp` / `artifacts`）路径，Host 侧写入严格遵守 ReadOnly 策略及当前 Thread 受控会话目录边界；Workspace 侧来源允许工作区根目录内常规文件及当前 Thread 受控目录文件。严禁从模型自由文本路径或外部 JSON 铸造任意 Host 读写权限，亦不扩大通用 Host shell 权限；目标端拒绝目录穿越、符号链接/重解析点逃逸、设备文件及 `.part`/manifest 内部路径。
 - **分片、检查点与 O(1) 校验**：底层复用现有 OpenSSH/h2 DATA 流与 `pl-remote-helper` wire v3 窄原语（单写者顺序前缀、目标端私有 staging、持久化检查点与同卷排他发布）。借助已锁定 `sha2 0.11.1` 的 `SerializableState` 将目标侧 `Sha256` 内部状态随 `durableOffset` 与源版本身份（`(dev/vol, ino/file_id, len, mtime)`）一同持久化，断线或应用重启后可续算标准整文件 SHA-256，正常提交 O(1) 校验免全盘重读；源文件发生替换、截断或常规修改时拒绝脏续传（与通用 POSIX/Win32 文件语义一致，同 UID 原地覆写并人工回拨完全相同 `mtime` 的极端情形属文件系统快照层边界）；发布后丢 ACK 经可校验发布意图重建已发布回执，证据不足返回 `UnknownPublication` 绝不静默覆盖。
 - **资源节流与前台/后台交接**：小文件在前台时间窗内直接返回结果；大文件自动交接至现有后台任务并以节流方式上报 `bytesReceived / durableBytes / totalBytes`；按连接与全局限制并发 staging 数、空间配额与文件流窗口，避免饥饿并发 MCP/LSP/进程控制流。
-- **续传准备取消**：在取得续传写入权前取消时，原任务进入取消终态，已持久化的断点仍可用原 `transferId` 续传。
+- **续传准备取消**：在续传准备阶段取消时，原任务进入取消终态，已持久化的断点仍可用原 `transferId` 续传。准备持续到写入权的结果已记录，helper 已确认发布时仍返回发布结果。
 
 ### 用户文件展示
 
