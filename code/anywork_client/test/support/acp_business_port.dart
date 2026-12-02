@@ -5,6 +5,18 @@ import 'package:anywork_client/acp_sessions.dart';
 
 /// Supplies source frames and records boundary calls, without Client semantics.
 final class ControlledAcpBusinessPort implements AcpBusinessPort {
+  Future<AcpAgentInfoSnapshot> Function(AcpSessionTargetView target)?
+  onReadAgentInfo;
+
+  @override
+  Future<AcpAgentInfoSnapshot> readAgentInfo(
+    AcpSessionTargetView target,
+  ) async {
+    calls.add(('readAgentInfo', target));
+    return onReadAgentInfo?.call(target) ??
+        (throw UnsupportedError('No ACP agent info response configured'));
+  }
+
   final calls = <(String, Object)>[];
   final enteredOpen = Completer<void>();
   final sources = Queue<ControlledAcpObservation>();

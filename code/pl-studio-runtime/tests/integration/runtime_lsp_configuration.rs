@@ -68,12 +68,16 @@ fn script(configuration: &str, shell: bool) -> Vec<Step> {
         &mut steps,
         "failed-status",
         "failed",
-        tool_reply("stat_path", "ordinary-stat", json!({"path":"tracked.txt"})),
+        tool_reply(
+            "exec_command",
+            "ordinary-stat",
+            json!({"command":"test -f tracked.txt && printf tracked-ok"}),
+        ),
     );
     after(
         &mut steps,
         "ordinary-stat",
-        "true",
+        "tracked-ok",
         text_reply("failure is isolated", "inspected"),
     );
     let repair = if shell {
@@ -88,11 +92,15 @@ fn script(configuration: &str, shell: bool) -> Vec<Step> {
             )}),
         )
     } else {
-        tool_reply(
-            "write_file",
-            "repair-file",
-            json!({"path":REPAIR_PATH,"mode":"overwrite","content":configuration}),
-        )
+        let added = configuration
+            .lines()
+            .map(|line| format!("+{line}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let patch = format!(
+            "*** Begin Patch\n*** Delete File: {REPAIR_PATH}\n*** Add File: {REPAIR_PATH}\n{added}\n*** End Patch"
+        );
+        tool_reply("apply_patch", "repair-file", json!(patch))
     };
     steps.push(prompt_step("repair configuration", steps.len(), repair));
     after(
@@ -378,7 +386,7 @@ async fn configuration_journey(shell: bool) -> Result<()> {
                 "failure must identify its source: {failed}"
             );
         }
-        ensure!(receipt(&env.root_provider, "ordinary-stat")?["exists"] == true);
+        ensure!(support::tool_output(&env.root_provider, "ordinary-stat")?.contains("tracked-ok"));
 
         // Real file and shell writes must trigger reloading; no test-owned registry refresh,
         // runtime restart, new Thread or explicit GUI reload is allowed here.

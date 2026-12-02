@@ -3,6 +3,28 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   group('ConversationSidebarState', () {
+    test('agent info toggles independently and returns from a file', () {
+      const info = ConversationSidebarPanelKind.agentInfo;
+      const file = ConversationSidebarPanelKind.file;
+      final state = ConversationSidebarState<String>()
+        ..reconcileAvailable({info});
+      expect(state.isPanelOpen(info), isFalse);
+      state.togglePanel(info);
+      expect(state.isPanelOpen(info), isTrue);
+      expect(state.layoutModeFor(info), ConversationSidebarLayoutMode.split);
+
+      state.toggleLayoutMode(info);
+      state.openFile('AGENTS.md');
+      expect(state.isPanelOpen(file), isTrue);
+      state.closeFile(remainingAvailable: [info]);
+      expect(state.isPanelOpen(info), isTrue);
+      expect(state.layoutModeFor(info), ConversationSidebarLayoutMode.expanded);
+      state.togglePanel(info);
+      expect(state.isOpen, isFalse);
+      state.toggleSidebar(availableOrder: [info]);
+      expect(state.isPanelOpen(info), isTrue);
+    });
+
     test('new pending plan opens in expanded mode by default', () {
       final state = ConversationSidebarState<String>();
 

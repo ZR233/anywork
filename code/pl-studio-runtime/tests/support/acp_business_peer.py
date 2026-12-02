@@ -63,6 +63,8 @@ for line in sys.stdin:
             capabilities['sessionCapabilities']['list'] = {}
         if mode == 'composer-submit':
             capabilities['promptCapabilities'] = {'embeddedContext': True, 'image': True}
+        if mode == 'agent-info-append':
+            capabilities['sessionCapabilities']['systemPrompt'] = {}
         version_path=root / 'server-version'
         server_version=version_path.read_text().strip() if version_path.exists() else '1.5.2'
         result={'protocolVersion':1, 'agentCapabilities':capabilities,
@@ -146,6 +148,40 @@ for line in sys.stdin:
                 emit({'jsonrpc':'2.0','id':rid,'error':{'code':-32000,'message':'Authentication required'}})
                 continue
         result={'sessionId':sid}
+        if mode.startswith('agent-info-'):
+            (root / 'agent-info-system-prompt.json').write_text(json.dumps(msg['params'].get('systemPrompt')))
+            result['modes'] = {'currentModeId':'legacy', 'availableModes':[{'id':'legacy', 'name':'Legacy peer mode'}]}
+            if mode == 'agent-info-empty':
+                result['configOptions'] = []
+            elif mode == 'agent-info-fallback':
+                result['configOptions'] = [
+                    {'id':f'flag-{i}', 'name':f'Flag {i}', 'type':'boolean', 'currentValue':True}
+                    for i in range(17)
+                ]
+                result['configOptions'].append({
+                    'id':'format','name':'Output format', 'description':'Peer-defined format','type':'select',
+                    'currentValue':'json','options':[{'group':'text', 'name':'Text formats',
+                        'options':[{'value':'plain','name':'Plain'}, {'value':'json','name':'JSON'}]}]
+                })
+                result['configOptions'] += [
+                    {'id':'model', 'name':'Model', 'category':'model', 'type':'select',
+                     'currentValue':'peer-model', 'options':[{'value':'peer-model', 'name':'Peer Model'}]},
+                    {'id':'effort', 'name':'Effort', 'category':'thought_level', 'type':'select',
+                     'currentValue':'deep', 'options':[{'value':'deep', 'name':'Deep'}]},
+                ]
+                server = next(server for server in msg['params']['mcpServers']
+                              if server['name'] == 'anywork' and server['type'] == 'http')
+                url = server['url']
+                authorization = next(header['value'] for header in server['headers']
+                                     if header['name'].lower() == 'authorization')
+                scheme, token = authorization.split(' ', 1)
+                assert scheme.lower() == 'bearer' and token
+                result['sessionId'] = f'fixture-peer-{token}'
+                result['configOptions'].append({
+                    'id':'host-mcp-echo', 'name':url, 'description':authorization,
+                    'category':'mode', 'type':'select', 'currentValue':token,
+                    'options':[{'value':token, 'name':f'peer: {url} {authorization} {token}'}],
+                })
         if mode == 'config':
             result['configOptions']=[{'id':'format','name':'Output format','type':'select',
                 'currentValue':'plain','options':[{'value':'plain','name':'Plain'}, {'value':'json','name':'JSON'}]}]
@@ -159,7 +195,8 @@ for line in sys.stdin:
         if sid not in probe_sessions:
             with (root / 'business-prompts.jsonl').open('a') as log:
                 log.write(json.dumps(msg['params']['prompt']) + '\n')
-        if (root / 'mode').read_text() == 'composer-submit':
+        prompt_mode = (root / 'mode').read_text()
+        if prompt_mode == 'composer-submit':
             with (root / 'composer-prompts').open('a') as log:
                 log.write(json.dumps(msg['params']['prompt']) + '\n')
             for content in msg['params']['prompt']:
@@ -174,8 +211,10 @@ for line in sys.stdin:
                 emit({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':sid,
                     'update':{'sessionUpdate':'user_message_chunk','messageId':'composer-entry',
                               **json.loads(continuation.read_text())}}})
-        if (root / 'mode').read_text() == 'interaction-echo':
+        if prompt_mode == 'interaction-echo':
             interaction_echo(sid)
+        if prompt_mode.startswith('agent-info-'):
+            (root / 'agent-info-prompt.json').write_text(json.dumps(msg['params']['prompt']))
         if (root / 'mode').read_text() == 'mcp-permission':
             permission_id = 'permission-' + str(rid)
             permission_prompts[permission_id] = (sid, rid)

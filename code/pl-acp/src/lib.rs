@@ -10,3 +10,5 @@
 pub mod auth;
 pub mod connection;
 pub mod session;
+
+pub use session::{HostInstructionsDelivery, HostInstructionsSnapshot};

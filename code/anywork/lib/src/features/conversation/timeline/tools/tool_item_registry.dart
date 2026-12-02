@@ -12,14 +12,9 @@ import 'items/collaboration/send_message_tool_item.dart';
 import 'items/collaboration/spawn_agent_tool_item.dart';
 import 'items/collaboration/wait_agent_tool_item.dart';
 import 'items/command/exec_tool_item.dart';
+import 'items/command/run_code_tool_item.dart';
 import 'items/command/write_stdin_tool_item.dart';
 import 'items/filesystem/apply_patch_tool_item.dart';
-import 'items/filesystem/copy_path_tool_item.dart';
-import 'items/filesystem/create_directory_tool_item.dart';
-import 'items/filesystem/delete_path_tool_item.dart';
-import 'items/filesystem/move_path_tool_item.dart';
-import 'items/filesystem/stat_path_tool_item.dart';
-import 'items/filesystem/write_file_tool_item.dart';
 import 'items/generic/generic_tool_item.dart';
 import 'items/lsp/lsp_capabilities_tool_item.dart';
 import 'items/lsp/lsp_query_tool_item.dart';
@@ -125,23 +120,18 @@ class TimelineToolItemRegistry {
       resolve(TimelineToolMatchContext.fromChatItem(item));
 }
 
-/// Default application registry of all 42 built-in tools, ACP peer tools,
+/// Default application registry of all 37 built-in tools, ACP peer tools,
 /// plus `generic@1`.
 final TimelineToolItemRegistry timelineToolItemRegistry =
     TimelineToolItemRegistry(
       adapters: const [
-        // Command execution
+        // Command & code execution
+        RunCodeToolItem(),
         ExecToolItem(),
         WriteStdinToolItem(),
 
         // Filesystem
-        WriteFileToolItem(),
         ApplyPatchToolItem(),
-        StatPathToolItem(),
-        CreateDirectoryToolItem(),
-        DeletePathToolItem(),
-        CopyPathToolItem(),
-        MovePathToolItem(),
 
         // Session note
         ReadSessionNoteToolItem(),

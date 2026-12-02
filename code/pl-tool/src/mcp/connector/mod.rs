@@ -101,7 +101,7 @@ impl McpConnector {
                 .map(Ok)
                 .unwrap_or_else(pl_remote_helper::Executor::local)
                 .map_err(|error| connection_error(&request.server_id, error))?,
-            McpExecutionContext::Remote { commands } => commands.executor().clone(),
+            McpExecutionContext::Remote { binding } => binding.executor().clone(),
         };
         match request.server.config.transport {
             McpServerTransport::Stdio => {

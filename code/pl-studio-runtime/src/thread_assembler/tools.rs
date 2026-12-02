@@ -363,11 +363,16 @@ fn lua_registrations(mut registrations: Vec<Registration>) -> Vec<Registration> 
     }
     let tool = pl_tool::lua::LuaTool::new();
     use pl_agent_tool::Tool;
-    let prepared = prepare_registration("exec", tool.definition(), ToolCallPolicy::DirectOnly)
-        .expect("static Lua registration");
+    let prepared = prepare_registration(
+        pl_tool::lua::TOOL_RUN_CODE,
+        tool.definition(),
+        ToolCallPolicy::DirectOnly,
+    )
+    .expect("static Lua registration");
     registrations.push(
         prepared
             .attach(ToolHandle::new(tool))
+            .with_presentation_contract(ToolPresentationContract::new("builtin.run_code@1"))
             .with_nested_calls()
             .with_background_request(pl_tool::lua::LuaTool::requests_background),
     );
@@ -809,7 +814,7 @@ mod tests {
                 .map(|tool| tool.tool_id.as_str())
                 .collect::<Vec<_>>();
             let tool_calls = if self.after_discovery {
-                assert_eq!(names, ["exec", "get_tool_task", "sleep"]);
+                assert_eq!(names, ["get_tool_task", "run_code", "sleep"]);
                 vec![ModelToolCall {
                     call_id: "timer".into(),
                     tool_id: "sleep".into(),
@@ -819,7 +824,7 @@ mod tests {
                     rejection: None,
                 }]
             } else {
-                assert_eq!(names, ["exec", "get_tool_task"]);
+                assert_eq!(names, ["get_tool_task", "run_code"]);
                 self.after_discovery = true;
                 Vec::new()
             };
@@ -907,8 +912,8 @@ mod tests {
                 "apply_patch",
                 "cancel_tool_task",
                 "discover_tools",
-                "exec",
                 "get_tool_task",
+                "run_code",
                 "wait",
             ];
             match attempt {
@@ -919,9 +924,9 @@ mod tests {
                         "apply_patch",
                         "cancel_tool_task",
                         "discover_tools",
-                        "exec",
                         "finish_turn",
                         "get_tool_task",
+                        "run_code",
                         "show_files",
                         "view_image",
                         "wait"
@@ -932,9 +937,9 @@ mod tests {
                     [
                         "cancel_tool_task",
                         "discover_tools",
-                        "exec",
                         "finish_turn",
                         "get_tool_task",
+                        "run_code",
                         "wait"
                     ]
                 ),
@@ -955,12 +960,12 @@ mod tests {
                 );
             }
             let tool_calls = (attempt == "discovered").then(|| ModelToolCall {
-                call_id: "stat".into(),
-                tool_id: "exec".into(),
+                call_id: "patch_in_lua".into(),
+                tool_id: "run_code".into(),
                 arguments: OpaquePayload::new(
                     "application/json",
                     1,
-                    r#"{"code":"return tools.stat_path(args).exists","args":{"path":"fixture.txt"}}"#,
+                    r#"{"code":"return tools.apply_patch(args.patch).added[1] == 'added.txt'","args":{"patch":"*** Begin Patch\n*** Add File: added.txt\n+hi\n*** End Patch"}}"#,
                 ).unwrap(),
                 presentation_contract: None,
                 rejection: None,
@@ -1000,14 +1005,6 @@ mod tests {
             "studio-file-catalog".into(),
             DynModelSession::new(FileCatalogProbe),
         )?;
-        let file_ids = [
-            "stat_path",
-            "create_directory",
-            "delete_path",
-            "copy_path",
-            "move_path",
-            "write_file",
-        ];
         let media_ids = ["show_files", "view_image"];
         for (attempt, workspace_files) in [("first", true), ("discovered", true), ("review", false)]
         {
@@ -1057,9 +1054,8 @@ mod tests {
             if attempt == "discovered" {
                 thread
                     .reveal_tools(
-                        file_ids
+                        media_ids
                             .into_iter()
-                            .chain(media_ids)
                             .chain(["finish_turn"])
                             .map(str::to_owned)
                             .collect(),
@@ -1067,7 +1063,7 @@ mod tests {
                     .await?;
             }
             if attempt == "review" {
-                for id in file_ids.into_iter().chain(media_ids).chain(["apply_patch"]) {
+                for id in media_ids.into_iter().chain(["apply_patch"]) {
                     assert!(matches!(
                         thread.reveal_tools(vec![id.into()]).await,
                         Err(any_agent::thread::ThreadError::Registry(
@@ -1086,10 +1082,10 @@ mod tests {
                 .await?;
             if attempt == "discovered" {
                 let ToolDispatch::Completed(output) = thread
-                    .execute_tool("stat".into(), CancellationToken::new())
+                    .execute_tool("patch_in_lua".into(), CancellationToken::new())
                     .await?
                 else {
-                    panic!("Lua stat must complete in the foreground");
+                    panic!("Lua patch must complete in the foreground");
                 };
                 assert_eq!(output.data().unwrap()["output"], "true");
             }

@@ -1,3 +1,4 @@
+import '../../models/agent_info_models.dart';
 import 'acp_business_models.dart';
 import 'acp_composer.dart';
 import 'acp_session_payloads.dart';
@@ -35,6 +36,9 @@ abstract interface class AcpSessionObservationPort {
 /// load, login or local configuration fallback are permitted. Official payload
 /// variants not representable here must fail with [AcpUnsupportedPayload].
 abstract interface class AcpBusinessPort {
+  /// Reads host-owned information without opening a connection or calling the peer.
+  Future<AcpAgentInfoSnapshot> readAgentInfo(AcpSessionTargetView target);
+
   /// Admits open and returns its resource before waiting for product Settled.
   Future<AcpSessionObservationPort> open(OpenAcpSessionRequestView request);
   Future<void> commitDraft(

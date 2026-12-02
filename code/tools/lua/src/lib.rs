@@ -16,6 +16,7 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 
+pub const TOOL_RUN_CODE: &str = "run_code";
 pub const MAX_CAPTURE_BYTES: usize = 16 * 1024 * 1024;
 pub const DEFAULT_MODEL_OUTPUT_BYTES: usize = 32 * 1024;
 const COMMAND_EXAMPLE: &str =
@@ -131,7 +132,7 @@ pub enum ExecError {
 }
 
 pub fn definition() -> pl_agent_tool::ToolDefinition {
-    pl_agent_tool::ToolDefinition::json("exec", r#"Run Lua 5.4 with frozen tool bindings. The sandbox omits `io`, `os` and `require`. Use bound tools for workspace I/O, including `tools.exec_command` for shell reads when enabled. Select exact IDs with `discover_tools` for the next invocation's call forms and schemas.
+    pl_agent_tool::ToolDefinition::json(TOOL_RUN_CODE, r#"Run a Lua 5.4 Code Mode program with frozen tool bindings. The sandbox omits `io`, `os` and `require`. Use `exec_command` directly for a single shell command; use `run_code` when orchestrating multiple calls, filtering outputs, or running `parallel(...)`. Use bound tools for workspace I/O, including `tools.exec_command` for shell reads when enabled. Select exact IDs with `discover_tools` for the next invocation's call forms and schemas.
 Pass structured inputs as JSON `args`. Native tools consume Lua values or text as declared and return program data (`nil` if absent). MCP `mcp.call(name, json_text)` accepts raw UTF-8 JSON via `args_json`, `raw_args.<key>`, or `json.encode`. It returns JSON text from `structuredContent`, including `"null"` for JSON null. Missing structure returns `nil` unless an output schema is declared, which makes it an error. `pcall` errors carry `message` and may carry observed `output` (JSON text for MCP). Use the preloaded `json` global directly (`json.decode`, `json.encode`, `json.null`, `json.array`).
 Child calls stay with their original program and wait for terminal results. `parallel` accepts an array of zero-argument functions and preserves result order (`json.null` for `nil`). The host queues the full batch and runs up to four eligible calls at a time. Bindings marked `parallel: false` run serially. Use separate top-level calls for independently managed tasks. Wait on the outer `taskId` and confirm the program has settled before resubmitting child work.
 Use child results for filtering and dependent calls in the same program. Only `print` or `return` the selected output. The host delivers permitted explicit media separately. Ordinary resources require their IDs in the preview. A truncated preview identifies the original task for `get_tool_task` paging. Read that task to recover output. Completed calls are never replayed automatically."#,
@@ -476,7 +477,7 @@ async fn run<H: ToolHost>(
             line.push('\n');
             append(&print_logs, &line)
         })?)?;
-        let evaluation = lua.load(&code).set_name("exec").set_mode(mlua::chunk::ChunkMode::Text).eval_async::<Value>();
+        let evaluation = lua.load(&code).set_name(TOOL_RUN_CODE).set_mode(mlua::chunk::ChunkMode::Text).eval_async::<Value>();
         tokio::pin!(evaluation);
         let value = tokio::select! {
             biased;
@@ -521,8 +522,9 @@ fn diagnostic(code: &str, error: mlua::Error) -> String {
     );
     // Read only the location emitted by our named Lua chunk, not Lua source tokens.
     // MLua exposes the native parser message, without a separate line/column field.
+    let chunk_prefix = format!("[string \"{TOOL_RUN_CODE}\"]:");
     if let Some((line, detail)) = message
-        .strip_prefix("[string \"exec\"]:")
+        .strip_prefix(&chunk_prefix)
         .and_then(|message| message.split_once(':'))
         .and_then(|(line, detail)| line.parse::<usize>().ok().map(|line| (line, detail)))
         .filter(|(line, _)| *line > 0)

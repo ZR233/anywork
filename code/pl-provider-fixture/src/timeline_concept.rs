@@ -1195,7 +1195,7 @@ mod tests {
             .chain(["concept-image-failed"])
         {
             body["input"].as_array_mut().unwrap().push(json!({
-                "type":"function_call", "call_id":id, "name":"exec", "arguments":"{}"
+                "type":"function_call", "call_id":id, "name":"run_code", "arguments":"{}"
             }));
             body["input"].as_array_mut().unwrap().push(json!({
                 "type":"function_call_output", "call_id":id, "output":tool_running_receipt(&format!("accepted-{id}"))
@@ -1242,7 +1242,7 @@ mod tests {
         for (completed, index) in [2, 0, 1].into_iter().enumerate() {
             let image = &images[index];
             body["input"].as_array_mut().unwrap().push(json!({"role":"user","content":[
-                {"type":"input_text","text":format!("Task task:accepted-{} for tool exec finished: Succeeded.", image.call_id)},
+                {"type":"input_text","text":format!("Task task:accepted-{} for tool run_code finished: Succeeded.", image.call_id)},
                 {"type":"input_text","text":json!({"original":{"contentDigest":format!("sha256:{}",image.png_sha256)}}).to_string()},
                 source["input"][4]["content"][index * 2 + 1]
             ]}));
@@ -1254,7 +1254,7 @@ mod tests {
             );
         }
         body["input"].as_array_mut().unwrap().push(json!({"role":"user","content":[
-            {"type":"input_text","text":"Task task:accepted-concept-image-failed for tool exec finished: Failed."},
+            {"type":"input_text","text":"Task task:accepted-concept-image-failed for tool run_code finished: Failed."},
             {"type":"input_text","text":"Lua execution failed: image source is not a regular file"}
         ]}));
         assert_eq!(
@@ -1263,7 +1263,7 @@ mod tests {
         );
         let mut wrong_notice = body.clone();
         wrong_notice["input"][9]["content"][0]["text"] =
-            "Task task:unrelated for tool exec finished: Succeeded.".into();
+            "Task task:unrelated for tool run_code finished: Succeeded.".into();
         let mut wrong_receipt = body.clone();
         wrong_receipt["input"][9]["content"][1]["text"] = "{}".into();
         let mut wrong_png = body.clone();

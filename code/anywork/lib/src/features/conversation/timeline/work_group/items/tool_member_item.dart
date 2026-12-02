@@ -50,12 +50,16 @@ TimelineToolPresentation workGroupToolPresentationFromMember(
 
   final statusString = _normalizeToolStatus(member.status);
   final rawArgs = argumentsOverride ?? member.arguments ?? '';
+  final trimmedSummary = member.summary.trim();
   final effectiveArgs =
       rawArgs.trim().isEmpty &&
-          member.summary.trim().isNotEmpty &&
-          member.summary.trim() != member.toolName &&
-          _commandToolNames.contains(member.toolName)
-      ? jsonEncode({'command': member.summary.trim()})
+          trimmedSummary.isNotEmpty &&
+          trimmedSummary != member.toolName
+      ? (member.toolName == 'run_code'
+            ? jsonEncode({'code': trimmedSummary})
+            : _commandToolNames.contains(member.toolName)
+            ? jsonEncode({'command': trimmedSummary})
+            : rawArgs)
       : rawArgs;
   final hasResultRef = member.bodies.any((b) => b.bodyKey == 'tool.result');
   final activeTailOnly =

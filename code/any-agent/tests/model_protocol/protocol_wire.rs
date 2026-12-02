@@ -938,12 +938,12 @@ fn replay_registration(
     count: &Arc<std::sync::atomic::AtomicUsize>,
 ) -> any_agent::tool::opaque::Registration {
     let definition = pl_agent_tool::ToolDefinition::json(
-        "exec",
+        "run_code",
         "Return a recorded marker",
         json!({"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}),
     )
     .unwrap();
-    any_agent::tool::opaque::Registration::prepare("exec".into(), definition.clone(), false)
+    any_agent::tool::opaque::Registration::prepare("run_code".into(), definition.clone(), false)
         .unwrap()
         .attach(pl_agent_tool::ToolHandle::new(ReplayTool {
             count: count.clone(),
@@ -1679,7 +1679,7 @@ async fn tool_replay_survives_checkpoint_without_reexecuting_tools_or_failed_out
         let contract = any_agent::model::ToolPresentationContract::new(match label {
             "http" => "future.vendor.contract@未知",
             "ws" => "generic@1",
-            "chat" => "builtin.exec@2",
+            "chat" => "builtin.run_code@1",
             _ => unreachable!(),
         });
         let thread = AgentHost::start(label.into(), factory.open_session().await.unwrap()).unwrap();
@@ -2055,7 +2055,7 @@ async fn compaction_keeps_recent_execution_proof_without_reexecuting_the_tool() 
         thread::{ContextReplacementReason, ReplaceContext},
     };
     use pl_model::runtime::{ThreadCompactionOptions, ThreadCompactionStrategy, ThreadModel};
-    let call = json!({"type":"function_call","id":"proof-output","call_id":"proof-call","name":"exec","arguments":pl_provider_fixture::replay_tool_arguments()});
+    let call = json!({"type":"function_call","id":"proof-output","call_id":"proof-call","name":"run_code","arguments":pl_provider_fixture::replay_tool_arguments()});
     let fixture = FixtureServer::start(vec![
         Step::prompt(Protocol::ResponsesHttp, "proof-task", 0, Reply::Sse(vec![json!({"type":"response.output_item.done","item":call}),json!({"type":"response.completed","response":{"id":"proof-response","output":[call]}})])),
         Step::prompt(Protocol::ResponsesHttp, "proof-task", 1, Reply::Sse(responses_text("done", "proof-final", "proof-model"))),
@@ -2080,7 +2080,7 @@ async fn compaction_keeps_recent_execution_proof_without_reexecuting_the_tool() 
         .await
         .unwrap();
     let definition = pl_agent_tool::ToolDefinition::json(
-        "exec",
+        "run_code",
         "Return a recorded marker",
         json!({"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}),
     )
@@ -2115,7 +2115,7 @@ async fn compaction_keeps_recent_execution_proof_without_reexecuting_the_tool() 
         .records
         .iter()
         .flat_map(|record| &record.tool_calls)
-        .find(|call| call.tool_id == "exec")
+        .find(|call| call.tool_id == "run_code")
         .unwrap()
         .call_id
         .clone();
@@ -2132,7 +2132,7 @@ async fn compaction_keeps_recent_execution_proof_without_reexecuting_the_tool() 
                 context: state.context.clone(),
                 tools: vec![ModelToolDeclaration {
                     presentation_contract: None,
-                    tool_id: "exec".into(),
+                    tool_id: "run_code".into(),
                     definition,
                     allow_programmatic: false,
                 }]

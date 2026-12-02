@@ -13785,6 +13785,12 @@ abstract class AppLocalizations {
   /// **'Execute command'**
   String get timelineToolNameExec;
 
+  /// No description provided for @timelineToolNameRunCode.
+  ///
+  /// In en, this message translates to:
+  /// **'Run code'**
+  String get timelineToolNameRunCode;
+
   /// No description provided for @timelineToolNameWriteStdin.
   ///
   /// In en, this message translates to:
@@ -15722,6 +15728,426 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Could not show file location'**
   String get attachmentLocationRevealFailed;
+
+  /// No description provided for @statusAgentInfoEntry.
+  ///
+  /// In en, this message translates to:
+  /// **'Agent information'**
+  String get statusAgentInfoEntry;
+
+  /// No description provided for @agentInfoRoot.
+  ///
+  /// In en, this message translates to:
+  /// **'Root agent'**
+  String get agentInfoRoot;
+
+  /// No description provided for @agentInfoChild.
+  ///
+  /// In en, this message translates to:
+  /// **'Child agent'**
+  String get agentInfoChild;
+
+  /// No description provided for @agentInfoRefresh.
+  ///
+  /// In en, this message translates to:
+  /// **'Refresh information'**
+  String get agentInfoRefresh;
+
+  /// No description provided for @agentInfoModel.
+  ///
+  /// In en, this message translates to:
+  /// **'Model'**
+  String get agentInfoModel;
+
+  /// No description provided for @agentInfoEffort.
+  ///
+  /// In en, this message translates to:
+  /// **'Reasoning effort'**
+  String get agentInfoEffort;
+
+  /// No description provided for @agentInfoModeAndContext.
+  ///
+  /// In en, this message translates to:
+  /// **'Mode and context'**
+  String get agentInfoModeAndContext;
+
+  /// No description provided for @agentInfoMode.
+  ///
+  /// In en, this message translates to:
+  /// **'Mode'**
+  String get agentInfoMode;
+
+  /// No description provided for @agentInfoContextUsage.
+  ///
+  /// In en, this message translates to:
+  /// **'Context usage'**
+  String get agentInfoContextUsage;
+
+  /// No description provided for @agentInfoHostMode.
+  ///
+  /// In en, this message translates to:
+  /// **'Host Mode'**
+  String get agentInfoHostMode;
+
+  /// No description provided for @agentInfoPeerMode.
+  ///
+  /// In en, this message translates to:
+  /// **'Peer Mode'**
+  String get agentInfoPeerMode;
+
+  /// No description provided for @agentInfoUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Unavailable'**
+  String get agentInfoUnavailable;
+
+  /// No description provided for @agentInfoNotSpecified.
+  ///
+  /// In en, this message translates to:
+  /// **'Not specified'**
+  String get agentInfoNotSpecified;
+
+  /// No description provided for @agentInfoNotReported.
+  ///
+  /// In en, this message translates to:
+  /// **'Not reported'**
+  String get agentInfoNotReported;
+
+  /// No description provided for @agentInfoRouteFrozen.
+  ///
+  /// In en, this message translates to:
+  /// **'Route frozen'**
+  String get agentInfoRouteFrozen;
+
+  /// No description provided for @agentInfoModelUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Model unavailable'**
+  String get agentInfoModelUnavailable;
+
+  /// No description provided for @agentInfoLatestRun.
+  ///
+  /// In en, this message translates to:
+  /// **'Latest run'**
+  String get agentInfoLatestRun;
+
+  /// No description provided for @agentInfoContextWindow.
+  ///
+  /// In en, this message translates to:
+  /// **'Context window'**
+  String get agentInfoContextWindow;
+
+  /// No description provided for @agentInfoMaximum.
+  ///
+  /// In en, this message translates to:
+  /// **'Maximum context window'**
+  String get agentInfoMaximum;
+
+  /// No description provided for @agentInfoAutoCompact.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto compact threshold'**
+  String get agentInfoAutoCompact;
+
+  /// No description provided for @agentInfoPrompt.
+  ///
+  /// In en, this message translates to:
+  /// **'Final system prompt'**
+  String get agentInfoPrompt;
+
+  /// No description provided for @agentInfoHostInstructions.
+  ///
+  /// In en, this message translates to:
+  /// **'Studio host instructions'**
+  String get agentInfoHostInstructions;
+
+  /// No description provided for @agentInfoMerged.
+  ///
+  /// In en, this message translates to:
+  /// **'Merged'**
+  String get agentInfoMerged;
+
+  /// No description provided for @agentInfoSearch.
+  ///
+  /// In en, this message translates to:
+  /// **'Search prompt'**
+  String get agentInfoSearch;
+
+  /// No description provided for @agentInfoShowRaw.
+  ///
+  /// In en, this message translates to:
+  /// **'Show raw text'**
+  String get agentInfoShowRaw;
+
+  /// No description provided for @agentInfoShowMarkdown.
+  ///
+  /// In en, this message translates to:
+  /// **'Show Markdown'**
+  String get agentInfoShowMarkdown;
+
+  /// No description provided for @agentInfoCopy.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy'**
+  String get agentInfoCopy;
+
+  /// No description provided for @agentInfoCopied.
+  ///
+  /// In en, this message translates to:
+  /// **'Copied'**
+  String get agentInfoCopied;
+
+  /// No description provided for @agentInfoHash.
+  ///
+  /// In en, this message translates to:
+  /// **'Hash'**
+  String get agentInfoHash;
+
+  /// No description provided for @agentInfoColdUnreadable.
+  ///
+  /// In en, this message translates to:
+  /// **'Unavailable in cold session'**
+  String get agentInfoColdUnreadable;
+
+  /// No description provided for @agentInfoPromptNotInitialized.
+  ///
+  /// In en, this message translates to:
+  /// **'Not initialized'**
+  String get agentInfoPromptNotInitialized;
+
+  /// No description provided for @agentInfoPromptUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'No content'**
+  String get agentInfoPromptUnavailable;
+
+  /// No description provided for @agentInfoUserContext.
+  ///
+  /// In en, this message translates to:
+  /// **'Project and user context'**
+  String get agentInfoUserContext;
+
+  /// No description provided for @agentInfoWorkspace.
+  ///
+  /// In en, this message translates to:
+  /// **'Workspace and permissions'**
+  String get agentInfoWorkspace;
+
+  /// No description provided for @agentInfoWorkspaceRoot.
+  ///
+  /// In en, this message translates to:
+  /// **'Workspace root'**
+  String get agentInfoWorkspaceRoot;
+
+  /// No description provided for @agentInfoProjectRoot.
+  ///
+  /// In en, this message translates to:
+  /// **'Project root'**
+  String get agentInfoProjectRoot;
+
+  /// No description provided for @agentInfoWorkspaceMode.
+  ///
+  /// In en, this message translates to:
+  /// **'Workspace mode'**
+  String get agentInfoWorkspaceMode;
+
+  /// No description provided for @agentInfoWritablePaths.
+  ///
+  /// In en, this message translates to:
+  /// **'Writable scope'**
+  String get agentInfoWritablePaths;
+
+  /// No description provided for @agentInfoWritableScopeUnnarrowed.
+  ///
+  /// In en, this message translates to:
+  /// **'Writable scope is not narrowed'**
+  String get agentInfoWritableScopeUnnarrowed;
+
+  /// No description provided for @agentInfoProjectReadOnly.
+  ///
+  /// In en, this message translates to:
+  /// **'Read-only within the project'**
+  String get agentInfoProjectReadOnly;
+
+  /// No description provided for @agentInfoActiveTools.
+  ///
+  /// In en, this message translates to:
+  /// **'Active services'**
+  String get agentInfoActiveTools;
+
+  /// No description provided for @agentInfoSkills.
+  ///
+  /// In en, this message translates to:
+  /// **'Skills'**
+  String get agentInfoSkills;
+
+  /// No description provided for @agentInfoDelegation.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto delegation'**
+  String get agentInfoDelegation;
+
+  /// No description provided for @agentInfoHostState.
+  ///
+  /// In en, this message translates to:
+  /// **'Latest host state'**
+  String get agentInfoHostState;
+
+  /// No description provided for @agentInfoConfigOptions.
+  ///
+  /// In en, this message translates to:
+  /// **'Peer configuration'**
+  String get agentInfoConfigOptions;
+
+  /// No description provided for @agentInfoNoOptions.
+  ///
+  /// In en, this message translates to:
+  /// **'No options'**
+  String get agentInfoNoOptions;
+
+  /// No description provided for @agentInfoCapabilities.
+  ///
+  /// In en, this message translates to:
+  /// **'Protocol capabilities'**
+  String get agentInfoCapabilities;
+
+  /// No description provided for @agentInfoServerInfo.
+  ///
+  /// In en, this message translates to:
+  /// **'Server'**
+  String get agentInfoServerInfo;
+
+  /// No description provided for @agentInfoWorkspaceAndHost.
+  ///
+  /// In en, this message translates to:
+  /// **'Workspace and Host MCP'**
+  String get agentInfoWorkspaceAndHost;
+
+  /// No description provided for @agentInfoBusinessRoot.
+  ///
+  /// In en, this message translates to:
+  /// **'Business workspace root'**
+  String get agentInfoBusinessRoot;
+
+  /// No description provided for @agentInfoRemoteTarget.
+  ///
+  /// In en, this message translates to:
+  /// **'SSH remote target'**
+  String get agentInfoRemoteTarget;
+
+  /// No description provided for @agentInfoProtocolCwd.
+  ///
+  /// In en, this message translates to:
+  /// **'ACP local cwd'**
+  String get agentInfoProtocolCwd;
+
+  /// No description provided for @agentInfoHostMcp.
+  ///
+  /// In en, this message translates to:
+  /// **'Host MCP'**
+  String get agentInfoHostMcp;
+
+  /// No description provided for @agentInfoInjected.
+  ///
+  /// In en, this message translates to:
+  /// **'Injected'**
+  String get agentInfoInjected;
+
+  /// No description provided for @agentInfoNotInjected.
+  ///
+  /// In en, this message translates to:
+  /// **'Not injected'**
+  String get agentInfoNotInjected;
+
+  /// No description provided for @agentInfoInstructionsSent.
+  ///
+  /// In en, this message translates to:
+  /// **'Sent'**
+  String get agentInfoInstructionsSent;
+
+  /// No description provided for @agentInfoInstructionsPending.
+  ///
+  /// In en, this message translates to:
+  /// **'Pending first turn'**
+  String get agentInfoInstructionsPending;
+
+  /// No description provided for @agentInfoRetry.
+  ///
+  /// In en, this message translates to:
+  /// **'Retry'**
+  String get agentInfoRetry;
+
+  /// No description provided for @agentInfoSource.
+  ///
+  /// In en, this message translates to:
+  /// **'Source'**
+  String get agentInfoSource;
+
+  /// No description provided for @agentInfoScope.
+  ///
+  /// In en, this message translates to:
+  /// **'Scope'**
+  String get agentInfoScope;
+
+  /// No description provided for @agentInfoRevision.
+  ///
+  /// In en, this message translates to:
+  /// **'Revision'**
+  String get agentInfoRevision;
+
+  /// No description provided for @agentInfoServiceKind.
+  ///
+  /// In en, this message translates to:
+  /// **'Service kind'**
+  String get agentInfoServiceKind;
+
+  /// No description provided for @agentInfoPeerSession.
+  ///
+  /// In en, this message translates to:
+  /// **'Peer session'**
+  String get agentInfoPeerSession;
+
+  /// No description provided for @agentInfoCompletedTurns.
+  ///
+  /// In en, this message translates to:
+  /// **'Completed turns'**
+  String get agentInfoCompletedTurns;
+
+  /// No description provided for @agentInfoStopReason.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop reason'**
+  String get agentInfoStopReason;
+
+  /// No description provided for @agentInfoSources.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} sources'**
+  String agentInfoSources(int count);
+
+  /// No description provided for @agentInfoCharacterCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} characters'**
+  String agentInfoCharacterCount(int count);
+
+  /// No description provided for @agentInfoMatches.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} matches'**
+  String agentInfoMatches(int count);
+
+  /// No description provided for @agentInfoToolCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} tools'**
+  String agentInfoToolCount(int count);
+
+  /// No description provided for @agentInfoObservedCalls.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} calls observed'**
+  String agentInfoObservedCalls(int count);
 }
 
 class _AppLocalizationsDelegate

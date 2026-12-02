@@ -11,6 +11,7 @@ import '../state/tool_data_artifact.dart';
 import '../state/tool_presentation.dart';
 import '../widgets/timeline_activity_row.dart';
 import '../widgets/timeline_content_range_view.dart';
+import 'support/run_code_detail_body.dart';
 import 'support/tool_detail_values.dart';
 import 'support/tool_status_labels.dart';
 
@@ -25,6 +26,7 @@ class TimelineToolMatchContext {
     required this.toolName,
     this.presentationContract,
     this.hasWaitPayload = false,
+    this.hasCodeArgument = false,
   });
 
   factory TimelineToolMatchContext.fromPresentation(
@@ -34,6 +36,7 @@ class TimelineToolMatchContext {
       toolName: item.name,
       presentationContract: item.presentationContract,
       hasWaitPayload: item.wait != null,
+      hasCodeArgument: hasCodeExecutionPayload(item.arguments),
     );
   }
 
@@ -43,10 +46,16 @@ class TimelineToolMatchContext {
         invocation is Map<String, Object?> && invocation['name'] is String
         ? invocation['name'] as String
         : '';
+    final rawArguments =
+        item.inlineText('tool.arguments') ??
+        (invocation is Map<String, Object?> && invocation['arguments'] is String
+            ? invocation['arguments'] as String
+            : '');
     return TimelineToolMatchContext(
       toolName: name,
       presentationContract: item.presentationContract,
       hasWaitPayload: item.data['wait'] != null,
+      hasCodeArgument: hasCodeExecutionPayload(rawArguments),
     );
   }
 
@@ -59,6 +68,10 @@ class TimelineToolMatchContext {
   /// Whether a structured wait payload accompanies the item (used for live
   /// uncontracted wait/sleep atoms).
   final bool hasWaitPayload;
+
+  /// Whether tool arguments contain a code-execution `code` payload rather
+  /// than a shell `command`.
+  final bool hasCodeArgument;
 }
 
 /// Declarative matching rule declared by a single [TimelineToolItemAdapter].

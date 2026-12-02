@@ -1014,6 +1014,15 @@ class FrbStudioTransport
   }
 
   @override
+  Future<NativeAgentInfoSnapshot> readThreadAgentInfo(String threadId) async {
+    await _ensureReady();
+    final snapshot = await _bridgeCall(
+      () => frb_agent_info.studioReadThreadAgentInfo(threadId: threadId),
+    );
+    return _nativeAgentInfoSnapshotFromFrb(snapshot);
+  }
+
+  @override
   Future<WorkflowRuntimeGraphSnapshotView?> getThreadWorkflowGraph(
     String threadId,
   ) async {

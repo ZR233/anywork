@@ -197,32 +197,6 @@ pub(crate) fn workspace<S: HostWorkspaceSink>(
     }
     if capabilities.workspace_files {
         let writable = workspace.ensure_workspace_writable().is_ok();
-        for &kind in pl_tool::workspace_file::WorkspaceMutationKind::all()
-            .iter()
-            .filter(|_| writable)
-        {
-            use pl_tool::workspace_file::WorkspaceMutationKind as Kind;
-            let definition = kind.definition();
-            let mut metadata = HostToolMetadata::workspace(workspace.authorization());
-            metadata.exposure = ToolExposure::NestedOnly { parallel: false };
-            metadata.deferred = true;
-            metadata.presentation = Some(match kind {
-                Kind::CreateDirectory => "builtin.create_directory@1",
-                Kind::Delete => "builtin.delete_path@1",
-                Kind::Copy => "builtin.copy_path@1",
-                Kind::Move => "builtin.move_path@1",
-            });
-            let prepared = sink.prepare(&definition, metadata)?;
-            sink.attach(
-                prepared,
-                pl_tool::workspace_file::WorkspaceMutationTool::new(
-                    kind,
-                    definition,
-                    files.clone(),
-                    workspace.clone(),
-                ),
-            );
-        }
         for &kind in pl_tool::workspace_file::WorkspaceFileToolKind::all()
             .iter()
             .filter(|_| writable)
@@ -236,54 +210,6 @@ pub(crate) fn workspace<S: HostWorkspaceSink>(
             sink.attach(
                 prepared,
                 pl_tool::workspace_file::ThreadWorkspaceFileTool::new(domains.clone(), definition),
-            );
-        }
-        let adapter = prepare_native_tool::<
-            pl_tool::workspace_file::ThreadStatPathTool<
-                pl_tool::workspace_file::ExecutorWorkspaceFileBackend,
-            >,
-        >()?
-        .with_output_schema(
-            pl_tool::workspace_file::thread_stat_path_tool_definition()
-                .output_schema()
-                .cloned()
-                .expect("stat author declares its result"),
-        )?;
-        let mut metadata = HostToolMetadata::workspace(workspace.authorization());
-        metadata.presentation = Some("builtin.stat_path@1");
-        metadata.exposure = ToolExposure::NestedOnly { parallel: false };
-        metadata.deferred = true;
-        let prepared = sink.prepare(adapter.definition(), metadata)?;
-        sink.attach(
-            prepared,
-            adapter.attach(pl_tool::workspace_file::ThreadStatPathTool::new(
-                files.clone(),
-            )),
-        );
-        if writable {
-            let adapter = prepare_native_tool::<
-                pl_tool::workspace_file::ThreadWriteFileTool<
-                    pl_tool::workspace_file::ExecutorWorkspaceFileBackend,
-                >,
-            >()?
-            .with_output_schema(
-                pl_tool::workspace_file::thread_write_file_tool_definition()
-                    .output_schema()
-                    .cloned()
-                    .expect("write author declares its result"),
-            )?;
-            let mut metadata = HostToolMetadata::workspace(workspace.authorization());
-            metadata.presentation = Some("builtin.write_file@1");
-            metadata.exposure = ToolExposure::NestedOnly { parallel: false };
-            metadata.deferred = true;
-            metadata.scheduling = HostScheduling::ForegroundCoexisting;
-            let prepared = sink.prepare(adapter.definition(), metadata)?;
-            sink.attach(
-                prepared,
-                adapter.attach(pl_tool::workspace_file::ThreadWriteFileTool::new(
-                    files.clone(),
-                    workspace,
-                )),
             );
         }
     }

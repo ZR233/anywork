@@ -87,6 +87,7 @@ class ConversationWorkspace extends StatefulWidget {
     this.workflowPanel,
     this.plan,
     this.taskPanel,
+    this.agentInfoPanel,
     this.topBanner,
     this.readingAction,
     this.readingBanner,
@@ -102,12 +103,15 @@ class ConversationWorkspace extends StatefulWidget {
   statusBarBuilder;
 
   /// True when omitted panels represent an authoritative absence. During
-  /// attachment, the workspace hides panels and retains the saved selection.
+  /// attachment, projection-backed panels are hidden and selection is retained.
   final bool hasCurrentSidebarProjection;
   final WidgetBuilder? workflowPanel;
   final ConversationWorkspacePlan? plan;
   final ({String label, String? tooltip, Widget? badge, WidgetBuilder builder})?
   taskPanel;
+
+  /// Reads agent information even when only directory identity is available.
+  final WidgetBuilder? agentInfoPanel;
 
   final Widget? topBanner;
   final Widget? readingAction;
@@ -223,6 +227,8 @@ class _ConversationWorkspaceState extends State<ConversationWorkspace> {
     const historyKind = ConversationSidebarPanelKind.planHistory;
     const fileKind = ConversationSidebarPanelKind.file;
     const taskKind = ConversationSidebarPanelKind.todo;
+    const agentInfoKind = ConversationSidebarPanelKind.agentInfo;
+    final agentInfo = widget.agentInfoPanel;
     entries.addAll({
       if (workflow != null)
         workflowKind: ConversationSidebarPanelEntry(
@@ -297,6 +303,14 @@ class _ConversationWorkspaceState extends State<ConversationWorkspace> {
           defaultWidthBuilder: (w) => (w * 0.34).clamp(340.0, 420.0),
           builder: task.builder,
         ),
+      if (agentInfo != null)
+        agentInfoKind: ConversationSidebarPanelEntry(
+          kind: agentInfoKind,
+          icon: Icons.smart_toy_outlined,
+          label: l10n.statusAgentInfoEntry,
+          defaultWidthBuilder: (w) => (w * 0.42).clamp(380.0, 560.0),
+          builder: agentInfo,
+        ),
     });
     if (history != null && currentHistory == null) {
       _history = null;
@@ -308,6 +322,9 @@ class _ConversationWorkspaceState extends State<ConversationWorkspace> {
     if (hasCurrent) sidebar.reconcileAvailable(entries.keys.toSet());
     final active = sidebar.isOpen ? entries[sidebar.activeKind] : null;
     final availableOrder = entries.keys.toList();
+    final hasToggleableSidebar =
+        active != null ||
+        (hasCurrent && entries.keys.any((kind) => kind != agentInfoKind));
     final controls = ConversationWorkspaceSidebar._(
       isOpen: active != null,
       activeKind: active?.kind,
@@ -316,11 +333,11 @@ class _ConversationWorkspaceState extends State<ConversationWorkspace> {
           ? _history?.itemId
           : null,
       openPlanHistory: _openHistory,
-      onToggleSidebar: entries.isEmpty
-          ? null
-          : () => setState(
+      onToggleSidebar: hasToggleableSidebar
+          ? () => setState(
               () => sidebar.toggleSidebar(availableOrder: availableOrder),
-            ),
+            )
+          : null,
       onTogglePanel: (kind) {
         final entry = entries[kind];
         return entry == null

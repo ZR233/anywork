@@ -1,6 +1,6 @@
 //! Resolved MCP connection options. Provider and product policy belong to the host.
 use crate::approval::ToolEffect;
-use crate::command::ExecutorCommandBackend;
+use crate::command::WorkspaceExecutionBinding;
 use pl_protocol::{PureError, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -11,7 +11,7 @@ pub enum McpExecutionContext {
     #[default]
     Host,
     Remote {
-        commands: ExecutorCommandBackend,
+        binding: WorkspaceExecutionBinding,
     },
 }
 
@@ -19,7 +19,7 @@ impl PartialEq for McpExecutionContext {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Host, Self::Host) => true,
-            (Self::Remote { commands: left }, Self::Remote { commands: right }) => {
+            (Self::Remote { binding: left }, Self::Remote { binding: right }) => {
                 left.is_same_binding(right)
             }
             _ => false,
@@ -33,10 +33,10 @@ impl Hash for McpExecutionContext {
     fn hash<H: Hasher>(&self, state: &mut H) {
         match self {
             Self::Host => 0u8.hash(state),
-            Self::Remote { commands } => {
+            Self::Remote { binding } => {
                 1u8.hash(state);
-                commands.canonical_workspace_path().hash(state);
-                commands.executor().id().hash(state);
+                binding.root().hash(state);
+                binding.executor().id().hash(state);
             }
         }
     }

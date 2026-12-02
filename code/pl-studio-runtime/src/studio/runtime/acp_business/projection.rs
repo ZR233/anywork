@@ -110,7 +110,7 @@ pub(super) fn server_info(info: sdk::schema::Implementation) -> AcpServerInfoSna
     }
 }
 
-fn stop_reason_label(reason: sdk::schema::StopReason) -> String {
+pub(super) fn stop_reason_label(reason: sdk::schema::StopReason) -> String {
     match reason {
         sdk::schema::StopReason::EndTurn => "endTurn".into(),
         sdk::schema::StopReason::MaxTokens => "maxTokens".into(),
@@ -132,6 +132,64 @@ fn category_label(category: &sdk::schema::SessionConfigOptionCategory) -> String
     }
 }
 
+pub(super) fn config_option_detail(
+    option: &sdk::schema::SessionConfigOption,
+) -> AcpConfigOptionDetail {
+    use sdk::schema::{SessionConfigKind, SessionConfigSelectOptions};
+
+    let (kind, value_id, value_label, option_count) = match &option.kind {
+        SessionConfigKind::Select(select) => {
+            let (count, label) = match &select.options {
+                SessionConfigSelectOptions::Ungrouped(items) => (
+                    items.len(),
+                    items.iter().find(|item| item.value == select.current_value),
+                ),
+                SessionConfigSelectOptions::Grouped(groups) => (
+                    groups.iter().map(|group| group.options.len()).sum(),
+                    groups
+                        .iter()
+                        .flat_map(|group| group.options.iter())
+                        .find(|item| item.value == select.current_value),
+                ),
+                _ => (0, None),
+            };
+            let id = select.current_value.to_string();
+            let label = label.map_or_else(|| id.clone(), |item| item.name.clone());
+            ("select", id, label, count)
+        }
+        SessionConfigKind::Boolean(boolean) => {
+            let value = boolean.current_value.to_string();
+            ("boolean", value.clone(), value, 2)
+        }
+        _ => ("other", String::new(), String::new(), 0),
+    };
+    AcpConfigOptionDetail {
+        id: option.id.to_string(),
+        name: option.name.clone(),
+        description: option.description.clone(),
+        category: option.category.as_ref().map(category_label),
+        kind: kind.into(),
+        current_value_id: value_id,
+        current_value_label: value_label,
+        option_count: u32::try_from(option_count).unwrap_or(u32::MAX),
+    }
+}
+
+pub(super) fn legacy_mode(modes: &sdk::schema::SessionModeState) -> AcpReportedConfigValue {
+    let value_id = modes.current_mode_id.to_string();
+    let value_label = modes
+        .available_modes
+        .iter()
+        .find(|mode| mode.id == modes.current_mode_id)
+        .map_or_else(|| value_id.clone(), |mode| mode.name.clone());
+    AcpReportedConfigValue {
+        config_id: "mode".into(),
+        config_name: "Mode".into(),
+        value_id,
+        value_label,
+    }
+}
+
 fn active_config_items(
     config_options: Option<&[sdk::schema::SessionConfigOption]>,
     modes: Option<&sdk::schema::SessionModeState>,
@@ -141,61 +199,28 @@ fn active_config_items(
         return options
             .iter()
             .take(MAX_ITEMS)
-            .filter_map(|option| {
-                let (value_id, value_label) = match &option.kind {
-                    sdk::schema::SessionConfigKind::Select(select) => {
-                        let id = select.current_value.to_string();
-                        let label = match &select.options {
-                            sdk::schema::SessionConfigSelectOptions::Ungrouped(items) => items
-                                .iter()
-                                .find(|item| item.value == select.current_value)
-                                .map(|item| item.name.clone()),
-                            sdk::schema::SessionConfigSelectOptions::Grouped(groups) => groups
-                                .iter()
-                                .flat_map(|group| group.options.iter())
-                                .find(|item| item.value == select.current_value)
-                                .map(|item| item.name.clone()),
-                            _ => None,
-                        }
-                        .unwrap_or_else(|| id.clone());
-                        (id, label)
-                    }
-                    sdk::schema::SessionConfigKind::Boolean(boolean) => {
-                        let label = if boolean.current_value {
-                            "true"
-                        } else {
-                            "false"
-                        };
-                        (label.to_owned(), label.to_owned())
-                    }
-                    _ => return None,
-                };
-                Some(AcpConfigItemSnapshot {
-                    id: option.id.to_string(),
-                    name: option.name.clone(),
-                    category: option.category.as_ref().map(category_label),
-                    value_id,
-                    value_label,
-                })
+            .map(config_option_detail)
+            .filter(|option| option.kind != "other")
+            .map(|option| AcpConfigItemSnapshot {
+                id: option.id,
+                name: option.name,
+                category: option.category,
+                value_id: option.current_value_id,
+                value_label: option.current_value_label,
             })
             .collect();
     }
-    if let Some(modes) = modes {
-        let value_id = modes.current_mode_id.to_string();
-        let value_label = modes
-            .available_modes
-            .iter()
-            .find(|mode| mode.id == modes.current_mode_id)
-            .map_or_else(|| value_id.clone(), |mode| mode.name.clone());
-        return vec![AcpConfigItemSnapshot {
-            id: "mode".into(),
-            name: "Mode".into(),
+    modes
+        .map(legacy_mode)
+        .into_iter()
+        .map(|mode| AcpConfigItemSnapshot {
+            id: mode.config_id,
+            name: mode.config_name,
             category: Some("mode".into()),
-            value_id,
-            value_label,
-        }];
-    }
-    Vec::new()
+            value_id: mode.value_id,
+            value_label: mode.value_label,
+        })
+        .collect()
 }
 
 pub(super) fn info_snapshot(
@@ -336,6 +361,7 @@ mod tests {
             modes: None,
             active_run: None,
             last_completed: None,
+            host_instructions: None,
             observation_gap: None,
             server_info: None,
             auth_methods: Vec::new(),

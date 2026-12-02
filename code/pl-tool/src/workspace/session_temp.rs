@@ -291,7 +291,7 @@ impl SessionTempBackend {
                 posix(source),
                 posix(target),
                 None,
-                pl_tool_filesystem::PathCollision::FailIfExists,
+                crate::workspace_file::PathCollision::FailIfExists,
             )
             .await
     }

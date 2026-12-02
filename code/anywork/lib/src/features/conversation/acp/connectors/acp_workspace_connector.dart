@@ -6,6 +6,8 @@ import '../../../../app/theme/studio_tokens.dart';
 import '../../../../l10n/studio_l10n.dart';
 import '../../../../shared/studio_child_readonly_panel.dart';
 import '../../../../shared/studio_chrome.dart';
+import '../../../agent_info/connectors/agent_info_panel_connector.dart';
+import '../../../agent_info/view_models/agent_info_view_model.dart';
 import '../../../status/connectors/workflow_graph_connectors.dart';
 import '../../composer/views/composer_dock_view.dart';
 import '../../timeline/connectors/file_reading_panel.dart';
@@ -64,6 +66,7 @@ class AcpWorkspaceConnector extends ConsumerWidget {
     const workflowKind = ConversationSidebarPanelKind.workflow;
     const planKind = ConversationSidebarPanelKind.plan;
     const stepsKind = ConversationSidebarPanelKind.todo;
+    const agentInfoKind = ConversationSidebarPanelKind.agentInfo;
     final showPlanEntry = hasHostPlan && !pending;
 
     return ColoredBox(
@@ -92,6 +95,19 @@ class AcpWorkspaceConnector extends ConsumerWidget {
         workflowPanel: hasWorkflow
             ? (_) => AcpWorkflowGraphPanelConnector(threadId: threadId)
             : null,
+        agentInfoPanel: (_) => Consumer(
+          builder: (context, ref, _) => AcpAgentInfoPanelConnector(
+            key: ValueKey(threadId),
+            threadId: threadId,
+            metadata: ref.watch(
+              acpConversationStateProvider(threadId).select(
+                (state) => acpAgentInfoMetadata(
+                  state.isLoading ? null : state.asData?.value,
+                ),
+              ),
+            ),
+          ),
+        ),
         plan: pending || hasHostPlan
             ? ConversationWorkspacePlan(
                 identity: pending ? (target, pendingId) : (target, identity),
@@ -151,6 +167,8 @@ class AcpWorkspaceConnector extends ConsumerWidget {
         },
         statusBarBuilder: (_, sidebar) => AcpStatusBarConnector(
           threadId: threadId,
+          agentInfoSelected: sidebar.isPanelOpen(agentInfoKind),
+          onToggleAgentInfo: sidebar.onTogglePanel(agentInfoKind),
           workflowExpanded: sidebar.isPanelOpen(workflowKind),
           onToggleWorkflow: sidebar.onTogglePanel(workflowKind),
           showPlanEntry: showPlanEntry,

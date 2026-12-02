@@ -248,7 +248,7 @@ impl ComposerChannel for AcpChannel<'_> {
                     records.extend(part.record);
                     uploads.extend(part.temporary);
                 }
-                let host_context = tokio::select! {
+                let (host_context, host_state) = tokio::select! {
                     biased;
                     () = cancellation.cancelled() => return Err(projection::failure(sdk::Error::Closed).into()),
                     prepared = workflow_host_context(&resources) => prepared?,
@@ -277,6 +277,7 @@ impl ComposerChannel for AcpChannel<'_> {
                         AcpPrompt::PreparedUser {
                             content,
                             host_context,
+                            host_state,
                             operation_id: operation_id.clone(),
                         },
                     )

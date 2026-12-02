@@ -101,6 +101,9 @@ abstract class StudioTransport
         ConversationFeedPort,
         CommandTransport,
         ModeEditorTransport {
+  /// Reads the agent's information without activating a cold thread.
+  Future<NativeAgentInfoSnapshot> readThreadAgentInfo(String threadId);
+
   /// Exit admission belongs to this application transport instance.
   void sealForShutdown() {}
   Future<DartResourceCloseResult> cancelDartSubscriptions({

@@ -2,6 +2,7 @@
 library;
 
 export 'src/models/acp_composer_models.dart';
+export 'src/models/agent_info_models.dart';
 export 'src/models/agent_models.dart';
 export 'src/models/agent_profile_models.dart';
 export 'src/models/attachment_models.dart';

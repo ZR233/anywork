@@ -3,13 +3,15 @@ mod interaction_projection;
 mod throughput;
 mod wakeup;
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
+use pl_acp::session::schema as sdk;
 use pl_acp::session::{
-    Driver, Exit, Observer, OpenRequest, OpenSetup, Session, SessionTitleUpdate,
+    Driver, Exit, Observer, OpenRequest, OpenSetup, RunId, Session, SessionTitleUpdate,
 };
 use tokio::sync::{Mutex, watch};
 use tokio::task::JoinHandle;
@@ -18,7 +20,9 @@ use tokio_util::sync::CancellationToken;
 use crate::studio::WorkspaceUsageLease;
 use crate::studio::runtime::acp_accounts::AccountConnection;
 use crate::studio::runtime::acp_host_mcp::HostMcp;
-use crate::{AcpSessionReference, studio::records::AcpPeerTitle};
+use crate::{
+    AcpHostMcpSummary, AcpLatestTurnHostState, AcpSessionReference, studio::records::AcpPeerTitle,
+};
 
 /// A thin delivery into the original parent's inbox, bound by the Session owner.
 pub(crate) type AcpReportDelivery = Arc<
@@ -69,6 +73,62 @@ struct Association {
     )>,
 }
 
+#[derive(Clone)]
+pub(super) struct AcpAccountSummary {
+    pub(super) id: String,
+    pub(super) display_name: String,
+    pub(super) service_kind: &'static str,
+}
+
+impl From<&crate::config::AcpServiceDefinition> for AcpAccountSummary {
+    fn from(definition: &crate::config::AcpServiceDefinition) -> Self {
+        Self {
+            id: definition.id.clone(),
+            display_name: definition.display_name.clone(),
+            service_kind: if definition.template_kind().is_some() {
+                "managed"
+            } else {
+                "custom"
+            },
+        }
+    }
+}
+
+struct MountedHostMcp {
+    injected: AtomicBool,
+    transport: Option<&'static str>,
+    tool_count: u32,
+    calls: Arc<AtomicU64>,
+    sensitive_values: Vec<String>,
+}
+
+impl MountedHostMcp {
+    fn sensitive_values(definition: &sdk::McpServer) -> Vec<String> {
+        let mut values = Vec::new();
+        match definition {
+            sdk::McpServer::Http(http) => {
+                values.push(http.url.clone());
+                for header in &http.headers {
+                    values.push(header.value.clone());
+                    if let Some((scheme, token)) = header.value.split_once(' ')
+                        && scheme.eq_ignore_ascii_case("Bearer")
+                    {
+                        values.push(token.to_owned());
+                    }
+                }
+            }
+            sdk::McpServer::Stdio(stdio) => {
+                values.extend(stdio.env.iter().map(|variable| variable.value.clone()));
+            }
+            _ => {}
+        }
+        values.retain(|value| !value.is_empty());
+        values.sort_unstable_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+        values.dedup();
+        values
+    }
+}
+
 /// The actual ACP branch, allocated and registered before launch starts.
 /// No protocol updates or transcript are copied into this owner.
 pub(crate) struct AcpResources {
@@ -76,6 +136,9 @@ pub(crate) struct AcpResources {
     /// Non-repeating source identity for durable reports and opaque cursors across host restarts.
     pub(crate) generation: String,
     pub(crate) workspace_id: String,
+    pub(super) account_summary: AcpAccountSummary,
+    pub(super) protocol_cwd: OnceLock<String>,
+    turn_host_states: Arc<std::sync::Mutex<VecDeque<AcpLatestTurnHostState>>>,
     pub(crate) completion: super::AcpSessionCompletion,
     session: OnceLock<Session>,
     pub(crate) cancellation: CancellationToken,
@@ -94,8 +157,7 @@ pub(crate) struct AcpResources {
     /// Member lease of the account-cached image; the account retains its own lease until
     /// the entire ACP process tree is joined, independently of this session's service.
     mcp_frontend: std::sync::Mutex<Option<crate::host_mcp_assets::HostMcpAsset>>,
-    mcp_injected: AtomicBool,
-    mcp_calls: OnceLock<Arc<AtomicU64>>,
+    mounted_mcp: OnceLock<MountedHostMcp>,
     report_delivery: OnceLock<AcpReportDelivery>,
     delivered_sequence: Arc<AtomicU64>,
     delivery_error: Arc<std::sync::Mutex<Option<String>>>,
@@ -113,8 +175,9 @@ impl std::fmt::Debug for AcpResources {
 }
 
 impl AcpResources {
-    pub(crate) fn new(
+    pub(super) fn new(
         workspace_id: String,
+        account_summary: AcpAccountSummary,
         completion: super::AcpSessionCompletion,
         draft: bool,
     ) -> Arc<Self> {
@@ -123,6 +186,9 @@ impl AcpResources {
             instance: NEXT_INSTANCE.fetch_add(1, Ordering::Relaxed),
             generation: uuid::Uuid::new_v4().to_string(),
             workspace_id,
+            account_summary,
+            protocol_cwd: OnceLock::new(),
+            turn_host_states: Arc::default(),
             completion,
             session: OnceLock::new(),
             cancellation: CancellationToken::new(),
@@ -156,8 +222,7 @@ impl AcpResources {
             workflow_plan: OnceLock::new(),
             workspace_close: Mutex::new(None),
             mcp_frontend: std::sync::Mutex::new(None),
-            mcp_injected: AtomicBool::new(false),
-            mcp_calls: OnceLock::new(),
+            mounted_mcp: OnceLock::new(),
             report_delivery: OnceLock::new(),
             delivered_sequence: Arc::new(AtomicU64::new(0)),
             delivery_error: Arc::new(std::sync::Mutex::new(None)),
@@ -286,15 +351,23 @@ impl AcpResources {
                 self.workflow_plan.get().cloned(),
             )
             .await?;
-        let calls = service.observed_counter();
         *self
             .mcp_frontend
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = frontend;
-        self.mcp_calls
-            .set(calls)
+        self.mounted_mcp
+            .set(MountedHostMcp {
+                injected: AtomicBool::new(true),
+                transport: match &definition {
+                    sdk::McpServer::Http(_) => Some("http"),
+                    sdk::McpServer::Stdio(_) => Some("stdio"),
+                    _ => None,
+                },
+                tool_count: service.tool_count(),
+                calls: service.observed_counter(),
+                sensitive_values: MountedHostMcp::sensitive_values(&definition),
+            })
             .map_err(|_| anyhow::anyhow!("ACP Host MCP metrics already bound"))?;
-        self.mcp_injected.store(true, Ordering::Release);
         service.append_tool_instructions(&mut instructions);
         Ok(OpenSetup {
             mcp_servers: vec![definition],
@@ -326,10 +399,63 @@ impl AcpResources {
     }
 
     pub(crate) async fn host_mcp_status(&self) -> serde_json::Value {
+        let summary = self.host_mcp_summary();
         serde_json::json!({
-            "injected": self.mcp_injected.load(Ordering::Acquire),
-            "observedToolCalls": self.mcp_calls.get().map_or(0, |calls| calls.load(Ordering::Acquire)),
+            "injected": summary.injected,
+            "observedToolCalls": summary.observed_tool_calls,
         })
+    }
+
+    pub(super) fn host_mcp_summary(&self) -> AcpHostMcpSummary {
+        let mounted = self.mounted_mcp.get();
+        AcpHostMcpSummary {
+            injected: mounted.is_some_and(|mcp| mcp.injected.load(Ordering::Acquire)),
+            transport: mounted.and_then(|mcp| mcp.transport).map(str::to_owned),
+            tool_count: mounted.map(|mcp| mcp.tool_count),
+            observed_tool_calls: mounted.map_or(0, |mcp| mcp.calls.load(Ordering::Acquire)),
+        }
+    }
+
+    pub(super) fn host_mcp_sensitive_values(&self) -> &[String] {
+        self.mounted_mcp
+            .get()
+            .map_or(&[], |mcp| mcp.sensitive_values.as_slice())
+    }
+
+    pub(super) fn retain_host_state_on_admission(
+        &self,
+        host_state: Option<AcpLatestTurnHostState>,
+    ) -> impl FnOnce(RunId) + Send + 'static {
+        let states = self.turn_host_states.clone();
+        move |run| {
+            let Some(mut host_state) = host_state else {
+                return;
+            };
+            host_state.run_sequence = Some(run.sequence);
+            let mut states = states
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            states.truncate(1);
+            states.push_front(host_state);
+        }
+    }
+
+    pub(super) fn latest_turn_host_state(
+        &self,
+        max_admitted_seq: u64,
+    ) -> Option<AcpLatestTurnHostState> {
+        // Admission and snapshot_with take the SDK state lock before this lock.
+        // Bound this read by the run visible in that SDK snapshot.
+        self.turn_host_states
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .find(|state| {
+                state
+                    .run_sequence
+                    .is_some_and(|seq| seq <= max_admitted_seq)
+            })
+            .cloned()
     }
 
     /// Keep the original SDK observation for a child opened later by the UI.
@@ -430,6 +556,9 @@ impl AcpResources {
             "ACP preparation already initialized"
         );
         request.cleanup = self.cleanup.clone();
+        self.protocol_cwd
+            .set(request.cwd.clone())
+            .map_err(|_| anyhow::anyhow!("ACP protocol cwd already bound"))?;
         let (session, observer, driver) = pl_acp::session::channel(request);
         if let Some(owner) = self.workflow_plan.get() {
             owner.bind_session(session.clone())?;
@@ -735,22 +864,95 @@ impl Drop for AcpResources {
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn mcp_status_does_not_wait_for_another_close_slot() {
+    #[test]
+    fn host_mcp_definition_retains_only_nonempty_sensitive_values() {
+        let http = sdk::McpServer::Http(
+            sdk::McpServerHttp::new("anywork", "http://localhost/mcp").headers(vec![
+                sdk::HttpHeader::new("Authorization", "bEaReR token"),
+                sdk::HttpHeader::new("X-Token", "token"),
+                sdk::HttpHeader::new("X-Empty", ""),
+            ]),
+        );
+        assert_eq!(
+            MountedHostMcp::sensitive_values(&http),
+            ["http://localhost/mcp", "bEaReR token", "token"]
+        );
+
+        let stdio =
+            sdk::McpServer::Stdio(sdk::McpServerStdio::new("anywork", "/helper").env(vec![
+                sdk::EnvVariable::new(pl_studio_mcp::IPC_ENDPOINT_ENV, "a-local-endpoint"),
+                sdk::EnvVariable::new(pl_studio_mcp::IPC_CAPABILITY_ENV, "capability"),
+                sdk::EnvVariable::new("EMPTY_TEST_VALUE", ""),
+            ]));
+        assert_eq!(
+            MountedHostMcp::sensitive_values(&stdio),
+            ["a-local-endpoint", "capability"]
+        );
+    }
+
+    fn test_resources() -> Arc<AcpResources> {
         let (_, publication) = tokio::sync::watch::channel(Some(Ok(())));
-        let resources = AcpResources::new(
+        AcpResources::new(
             "status-workspace".into(),
+            AcpAccountSummary {
+                id: "test".into(),
+                display_name: "Test".into(),
+                service_kind: "custom",
+            },
             super::super::AcpSessionCompletion { publication },
             false,
+        )
+    }
+
+    #[test]
+    fn latest_turn_host_state_is_bounded_by_snapshot_admission() {
+        let resources = test_resources();
+        for seq in 1..=3 {
+            resources.retain_host_state_on_admission(Some(AcpLatestTurnHostState {
+                content: format!("turn {seq}"),
+                workflow_revision: None,
+                run_sequence: None,
+            }))(RunId {
+                instance: resources.instance,
+                sequence: seq,
+            });
+            if seq == 1 {
+                assert!(resources.latest_turn_host_state(0).is_none());
+            }
+        }
+        assert!(resources.latest_turn_host_state(1).is_none());
+        assert_eq!(
+            resources.latest_turn_host_state(2).unwrap().content,
+            "turn 2"
         );
+        assert_eq!(
+            resources.latest_turn_host_state(3).unwrap().run_sequence,
+            Some(3)
+        );
+    }
+
+    #[tokio::test]
+    async fn mcp_status_does_not_wait_for_another_close_slot() {
+        let resources = test_resources();
         let calls = Arc::new(AtomicU64::new(7));
-        resources.mcp_calls.set(calls.clone()).unwrap();
-        resources.mcp_injected.store(true, Ordering::Release);
+        assert!(
+            resources
+                .mounted_mcp
+                .set(MountedHostMcp {
+                    injected: AtomicBool::new(true),
+                    transport: Some("http"),
+                    tool_count: 3,
+                    calls: calls.clone(),
+                    sensitive_values: vec!["fixture-secret".into()],
+                })
+                .is_ok()
+        );
         let _closing_slot = resources.host_mcp.lock().await;
         let status = tokio::time::timeout(Duration::from_millis(100), resources.host_mcp_status())
             .await
             .expect("status must not wait for the HTTP shutdown slot");
         assert_eq!(status["observedToolCalls"], 7);
+        assert_eq!(resources.host_mcp_sensitive_values(), ["fixture-secret"]);
         calls.store(8, Ordering::Release);
         let status = resources.host_mcp_status().await;
         assert_eq!(

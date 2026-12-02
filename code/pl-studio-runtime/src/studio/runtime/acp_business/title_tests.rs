@@ -244,15 +244,21 @@ async fn composer_uses_one_position_block_and_preserves_the_user_title() -> Resu
             Value::Array(blocks[host_blocks..].to_vec())
         );
         assert!(!saved.contains(&receipt.operation_id));
-        assert_eq!(
-            blocks[..host_blocks]
-                .iter()
-                .filter(|block| block["text"]
-                    .as_str()
-                    .is_some_and(|text| text.starts_with("[Studio Host State]")))
-                .count(),
-            1
-        );
+        let host_states: Vec<_> = blocks[..host_blocks]
+            .iter()
+            .filter_map(|block| block["text"].as_str())
+            .filter(|text| text.starts_with("[Studio Host State]"))
+            .collect();
+        let [sent_host_state] = host_states.as_slice() else {
+            anyhow::bail!("expected exactly one workflow context block, got {host_states:?}");
+        };
+        let retained_host_state = runtime
+            .read_acp_agent_info(target.clone())
+            .await?
+            .latest_turn_host_state
+            .context("Composer admission did not retain its host state")?;
+        assert_eq!(retained_host_state.content, *sent_host_state);
+        assert_eq!(retained_host_state.run_sequence, Some(receipt.run.sequence));
         assert!(
             blocks[..host_blocks]
                 .iter()

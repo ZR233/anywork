@@ -42,7 +42,7 @@ pub(in crate::studio) fn project_interactions(
 mod runtime;
 mod usage_projection;
 pub(in crate::studio) use runtime::{
-    conversation_usage, project_runtime, workflow_graph_from_definition,
+    active_skills, conversation_usage, project_runtime, workflow_graph_from_definition,
     workflow_graph_from_saved_mode,
 };
 pub(in crate::studio) use usage_projection::usage_status;

@@ -9,6 +9,327 @@ use tokio::time::{timeout, timeout_at};
 
 use crate::acp_transport_fixture::AcpTransportFixture as Fixture;
 
+#[tokio::test]
+async fn agent_info_observes_acp_delivery_and_cold_directory_without_rpc() -> Result<()> {
+    for (profile, append) in [
+        ("agent-info-append", true),
+        ("agent-info-fallback", false),
+        ("agent-info-empty", false),
+    ] {
+        let fixture = Fixture::new(profile).await?;
+        let runtime = &fixture.runtime;
+        let mut opened = fixture
+            .open_intent(AcpOpenIntent::Draft {
+                workspace_mode: crate::ThreadWorkspaceMode::Local,
+                delegation_mode: None,
+                delegation_preference: None,
+                mode: None,
+            })
+            .await?;
+        Fixture::ready(&mut opened).await?;
+        let target = opened.target.clone();
+        let call_log = fixture.home.path().join("business-calls");
+        let spawn_log = fixture.home.path().join("spawns");
+        let before = std::fs::read(&call_log)?;
+        let before_spawns = std::fs::read(&spawn_log)?;
+        let ready = runtime.read_acp_agent_info(target.clone()).await?;
+        let ready_json = serde_json::to_value(&ready)?;
+        assert_eq!(std::fs::read(&call_log)?, before, "{profile}");
+        assert_eq!(std::fs::read(&spawn_log)?, before_spawns, "{profile}");
+        assert_eq!(ready.thread_id, target.thread_id);
+        assert_eq!(ready.account_display_name.as_deref(), Some("Fixture peer"));
+        assert_eq!(ready.service_kind.as_deref(), Some("custom"));
+        assert_eq!(ready.connection_status, "ready");
+        assert!(ready.is_live);
+        assert_eq!(
+            ready.host_instructions.state,
+            if append {
+                AcpHostInstructionsState::DeliveredOnOpen
+            } else {
+                AcpHostInstructionsState::PendingFirstPrompt
+            },
+            "{profile}"
+        );
+        assert_eq!(ready.capabilities.as_ref().unwrap().system_prompt, append);
+        assert!(ready.latest_turn_host_state.is_none());
+        let owner = runtime
+            .sessions
+            .get(&crate::SessionId::new(target.session_id.clone())?)
+            .context("live ACP owner")?;
+        let resources = owner.resident_acp(&target.thread_id)?.context("live ACP")?;
+        if profile != "agent-info-fallback" {
+            assert!(ready.reported_model.is_none());
+            assert!(ready.reported_thought_level.is_none());
+        }
+        match profile {
+            "agent-info-append" => {
+                assert!(ready.config_options.is_none());
+                assert_eq!(
+                    ready_json.get("configOptions"),
+                    Some(&serde_json::Value::Null)
+                );
+                assert_eq!(
+                    ready.reported_mode.as_ref().unwrap().value_label,
+                    "Legacy peer mode"
+                );
+            }
+            "agent-info-empty" => {
+                assert_eq!(ready.config_options.as_deref(), Some([].as_slice()));
+                assert_eq!(ready_json["configOptions"], serde_json::json!([]));
+                assert!(ready.reported_mode.is_none());
+                // Present turn metadata ahead of the SDK snapshot to model a read
+                // that captured the SDK state before the first admission.
+                resources.retain_host_state_on_admission(Some(AcpLatestTurnHostState {
+                    content: "future host state".into(),
+                    workflow_revision: None,
+                    run_sequence: None,
+                }))(pl_acp::session::RunId {
+                    instance: target.instance,
+                    sequence: 1,
+                });
+                assert!(
+                    runtime
+                        .read_acp_agent_info(target.clone())
+                        .await?
+                        .latest_turn_host_state
+                        .is_none()
+                );
+            }
+            _ => {
+                let options = ready.config_options.as_ref().unwrap();
+                assert_eq!(options.len(), 21);
+                assert_eq!(ready_json["configOptions"].as_array().unwrap().len(), 21);
+                assert_eq!(options[0].kind, "boolean");
+                assert_eq!(options[17].id, "format");
+                assert_eq!(
+                    options[17].description.as_deref(),
+                    Some("Peer-defined format")
+                );
+                assert_eq!(options[17].current_value_label, "JSON");
+                assert_eq!(options[17].option_count, 2);
+                assert_eq!(
+                    ready.reported_model.as_ref().unwrap().value_id,
+                    "peer-model"
+                );
+                assert_eq!(
+                    ready.reported_thought_level.as_ref().unwrap().value_label,
+                    "Deep"
+                );
+                let raw = resources.session()?.snapshot().await?;
+                let raw_echo = raw
+                    .config_options
+                    .as_deref()
+                    .and_then(|options| {
+                        options
+                            .iter()
+                            .find(|option| option.id.0.as_ref() == "host-mcp-echo")
+                    })
+                    .context("peer's unchanged Host MCP echo")?;
+                let pl_acp::session::schema::SessionConfigKind::Select(select) = &raw_echo.kind
+                else {
+                    anyhow::bail!("the peer's echo must be a select option");
+                };
+                let authorization = raw_echo
+                    .description
+                    .as_deref()
+                    .context("authorization echo")?;
+                let token = select.current_value.0.as_ref();
+                assert!(raw_echo.name.starts_with("http://") && !token.is_empty());
+                assert!(authorization.strip_prefix("Bearer ") == Some(token));
+                let serialized = serde_json::to_string(&ready)?;
+                for (kind, value) in [
+                    ("URL", raw_echo.name.as_str()),
+                    ("Authorization", authorization),
+                    ("Bearer token", token),
+                ] {
+                    assert!(
+                        !serialized.contains(value),
+                        "ACP agent info leaked the peer's {kind} echo"
+                    );
+                }
+                assert_eq!(
+                    ready.peer_session_id.as_deref(),
+                    Some("fixture-peer-[redacted]")
+                );
+                let echo = &options[20];
+                assert_eq!(echo.name, "[redacted]");
+                assert_eq!(echo.description.as_deref(), Some("[redacted]"));
+                assert_eq!(echo.current_value_id, "[redacted]");
+                assert_eq!(
+                    echo.current_value_label,
+                    "peer: [redacted] [redacted] [redacted]"
+                );
+                let mode = ready.reported_mode.as_ref().context("peer-reported mode")?;
+                assert_eq!(mode.config_id, "host-mcp-echo");
+                assert_eq!(mode.config_name, "[redacted]");
+                assert_eq!(mode.value_id, "[redacted]");
+                assert_eq!(mode.value_label, "peer: [redacted] [redacted] [redacted]");
+            }
+        }
+        drop(resources);
+        drop(owner);
+        let mcp = ready.host_mcp.as_ref().unwrap();
+        assert!(mcp.injected);
+        assert_eq!(mcp.transport.as_deref(), Some("http"));
+        assert!(mcp.tool_count.unwrap() > 0);
+        assert_eq!(mcp.observed_tool_calls, 0);
+        let workspace = ready.workspace.as_ref().unwrap();
+        assert_eq!(
+            workspace.business_workspace_root.as_deref(),
+            Some(fixture.workspace.path.as_str())
+        );
+        assert_eq!(workspace.protocol_cwd, workspace.business_workspace_root);
+        assert!(!workspace.is_ssh_remote);
+        let mut wrong = target.clone();
+        wrong.instance += 1;
+        assert_eq!(
+            runtime
+                .read_acp_agent_info(wrong)
+                .await
+                .unwrap_err()
+                .downcast_ref::<AcpBusinessFailure>()
+                .unwrap()
+                .kind,
+            AcpBusinessFailureKind::Stale
+        );
+
+        runtime.commit_acp_draft(target.clone(), "test").await?;
+        let native_error = runtime
+            .read_thread_agent_info(&target.thread_id)
+            .await
+            .unwrap_err();
+        let native_error = crate::studio_error_from_anyhow(native_error);
+        assert_eq!(native_error.code, StudioErrorCode::InvalidArgument);
+        assert!(native_error.message.contains("ACP"));
+        let run = runtime
+            .prompt_acp_session(target.clone(), vec!["test".into()])
+            .await?;
+        let observer = opened
+            .observation
+            .as_mut()
+            .context("original observation")?;
+        timeout(Duration::from_secs(15), async {
+            loop {
+                let event = observer
+                    .recv()
+                    .await
+                    .context("observation ended before completion")?;
+                if let AcpSessionEvent::Completed { completed } = event {
+                    assert_eq!(completed.run, run);
+                    assert!(completed.result.is_ok());
+                    return Ok::<_, anyhow::Error>(());
+                }
+            }
+        })
+        .await??;
+
+        let read_json = |filename| -> Result<serde_json::Value> {
+            Ok(serde_json::from_slice(&std::fs::read(
+                fixture.home.path().join(filename),
+            )?)?)
+        };
+        let setup = read_json("agent-info-system-prompt.json")?;
+        let prompt = read_json("agent-info-prompt.json")?;
+        let sent = runtime.read_acp_agent_info(target.clone()).await?;
+        let host_context_index = usize::from(!append);
+        let instructions = if append {
+            assert_eq!(setup["mode"], "append");
+            assert_eq!(
+                sent.host_instructions.state,
+                AcpHostInstructionsState::DeliveredOnOpen
+            );
+            &setup["content"][0]["text"]
+        } else {
+            assert!(setup.is_null());
+            assert_eq!(
+                prompt[0]["annotations"]["audience"],
+                serde_json::json!(["assistant"])
+            );
+            assert_eq!(
+                sent.host_instructions.state,
+                AcpHostInstructionsState::DeliveredWithPrompt
+            );
+            &prompt[0]["text"]
+        };
+        assert_eq!(
+            sent.host_instructions.merged_text.as_deref(),
+            instructions.as_str()
+        );
+        assert_eq!(
+            sent.host_instructions.merged_text,
+            ready.host_instructions.merged_text
+        );
+        let host_state = sent
+            .latest_turn_host_state
+            .as_ref()
+            .context("sent host state")?;
+        assert!(host_state.content.starts_with("[Studio Host State]\n"));
+        assert_eq!(host_state.run_sequence, Some(run.sequence));
+        assert_eq!(host_state.content, prompt[host_context_index]["text"]);
+        let workflow = host_state
+            .content
+            .lines()
+            .find_map(|line| line.strip_prefix("Workflow: "));
+        if let Some(workflow) = workflow.filter(|value| *value != "none") {
+            let workflow: serde_json::Value = serde_json::from_str(workflow)?;
+            assert_eq!(host_state.workflow_revision, workflow["revision"].as_u64());
+        } else {
+            assert_eq!(host_state.workflow_revision, None);
+        }
+        assert_eq!(
+            prompt[host_context_index]["annotations"]["audience"],
+            serde_json::json!(["assistant"])
+        );
+        assert_eq!(prompt[host_context_index + 1]["text"], "test");
+        assert_eq!(sent.completed_turns, Some(1));
+        assert_eq!(sent.last_stop_reason.as_deref(), Some("endTurn"));
+
+        let closed = runtime.close_acp_session(target.clone()).await?;
+        assert!(closed.local_complete);
+        let before = std::fs::read(&call_log)?;
+        let before_spawns = std::fs::read(&spawn_log)?;
+        let workflow_path = runtime
+            .store
+            .session_resources_dir_for(&fixture.workspace.id, &target.thread_id)?
+            .join("acp-workflow.json");
+        let workflow = std::fs::read(&workflow_path)?;
+        let cold = runtime.read_acp_agent_info(target).await?;
+        assert_eq!(cold.connection_status, "cold");
+        assert!(!cold.is_live);
+        assert_eq!(
+            cold.host_instructions.state,
+            AcpHostInstructionsState::UnavailableCold
+        );
+        assert!(cold.host_instructions.merged_text.is_none());
+        assert!(cold.latest_turn_host_state.is_none());
+        assert!(cold.config_options.is_none());
+        assert!(cold.host_mcp.is_none());
+        assert!(cold.peer_session_id.is_none());
+        assert_eq!(cold.account_display_name, ready.account_display_name);
+        assert_eq!(cold.host_mode, ready.host_mode);
+        assert_eq!(cold.workspace, ready.workspace);
+        assert_eq!(std::fs::read(&call_log)?, before);
+        assert_eq!(std::fs::read(&spawn_log)?, before_spawns);
+        assert_eq!(std::fs::read(workflow_path)?, workflow);
+        for snapshot in [ready, sent, cold] {
+            let wire = serde_json::to_string(&snapshot)?;
+            for protected in [
+                "ACP_FIXTURE_ROOT",
+                "PYTHONNOUSERSITE",
+                "peer.py",
+                "peer-home",
+                "Bearer ",
+                "127.0.0.1:",
+                "ANYWORK_HOST_IPC",
+            ] {
+                assert!(!wire.contains(protected), "projected {protected}");
+            }
+        }
+        runtime.shutdown_runtime().await?;
+    }
+    Ok(())
+}
+
 async fn wait_original_processes_reaped(
     processes: &[(u32, u64)],
     deadline: tokio::time::Instant,

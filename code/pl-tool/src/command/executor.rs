@@ -50,6 +50,56 @@ impl WorkspaceExecutionBinding {
     pub fn git(&self) -> crate::execution::ExecutorExecutionBackend {
         crate::execution::ExecutorExecutionBackend::new(self.executor.clone())
     }
+    pub fn resolve_protocol_cwd(&self, cwd: Option<&Path>) -> Result<String> {
+        let path = cwd
+            .map(|cwd| cwd.to_str().ok_or_else(|| exec_error("cwd is not UTF-8")))
+            .transpose()?
+            .unwrap_or(".");
+        if self.executor.target_info().os != "windows" && windows_cwd(path) {
+            return Err(exec_error(
+                "cwd uses a Windows drive or UNC path on a POSIX execution target",
+            ));
+        }
+        self.executor
+            .join_path(&self.root, path)
+            .map(|path| path.as_str().into())
+            .map_err(exec_error)
+    }
+    pub(crate) async fn validate_cwd(&self, cwd: &str) -> Result<String> {
+        let path = self.executor.path(cwd).map_err(exec_error)?;
+        let path = self
+            .executor
+            .fs()
+            .canonicalize(&path)
+            .await
+            .map_err(exec_error)?;
+        if !self
+            .executor
+            .fs()
+            .metadata(&path)
+            .await
+            .map_err(exec_error)?
+            .is_some_and(|metadata| metadata.is_dir)
+        {
+            return Err(exec_error("working directory is not a directory"));
+        }
+        Ok(path.as_str().into())
+    }
+    pub(crate) async fn validate_workspace_cwd(&self, cwd: &str) -> Result<String> {
+        let cwd = self.validate_cwd(cwd).await?;
+        let path = self.executor.path(&cwd).map_err(exec_error)?;
+        if self
+            .executor
+            .relative_path(&self.root, &path)
+            .map_err(exec_error)?
+            .is_none()
+        {
+            return Err(exec_error(
+                "working directory resolves outside the workspace",
+            ));
+        }
+        Ok(cwd)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -132,56 +182,6 @@ impl ExecutorCommandBackend {
     pub fn is_same_binding(&self, other: &Self) -> bool {
         self.executor.id() == other.executor.id() && self.root == other.root
     }
-    pub fn resolve_protocol_cwd(&self, cwd: Option<&Path>) -> Result<String> {
-        let path = cwd
-            .map(|cwd| cwd.to_str().ok_or_else(|| exec_error("cwd is not UTF-8")))
-            .transpose()?
-            .unwrap_or(".");
-        if self.executor.target_info().os != "windows" && windows_cwd(path) {
-            return Err(exec_error(
-                "cwd uses a Windows drive or UNC path on a POSIX execution target",
-            ));
-        }
-        self.executor
-            .join_path(&self.root, path)
-            .map(|path| path.as_str().into())
-            .map_err(exec_error)
-    }
-    pub(crate) async fn validate_cwd(&self, cwd: &str) -> Result<String> {
-        let path = self.executor.path(cwd).map_err(exec_error)?;
-        let path = self
-            .executor
-            .fs()
-            .canonicalize(&path)
-            .await
-            .map_err(exec_error)?;
-        if !self
-            .executor
-            .fs()
-            .metadata(&path)
-            .await
-            .map_err(exec_error)?
-            .is_some_and(|metadata| metadata.is_dir)
-        {
-            return Err(exec_error("working directory is not a directory"));
-        }
-        Ok(path.as_str().into())
-    }
-    pub(crate) async fn validate_workspace_cwd(&self, cwd: &str) -> Result<String> {
-        let cwd = self.validate_cwd(cwd).await?;
-        let path = self.executor.path(&cwd).map_err(exec_error)?;
-        if self
-            .executor
-            .relative_path(&self.root, &path)
-            .map_err(exec_error)?
-            .is_none()
-        {
-            return Err(exec_error(
-                "working directory resolves outside the workspace",
-            ));
-        }
-        Ok(cwd)
-    }
     fn workspace_files(&self) -> crate::workspace_file::ExecutorWorkspaceFileBackend {
         crate::workspace_file::ExecutorWorkspaceFileBackend::new(
             self.executor.clone(),
@@ -252,7 +252,10 @@ impl CommandBackend for ExecutorCommandBackend {
     type Error = PureError;
 
     async fn resolve_cwd(&self, cwd: Option<&Path>) -> Result<String> {
-        self.validate_cwd(&self.resolve_protocol_cwd(cwd)?).await
+        let binding = self.binding();
+        binding
+            .validate_cwd(&binding.resolve_protocol_cwd(cwd)?)
+            .await
     }
 
     async fn output_target(

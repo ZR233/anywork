@@ -17,7 +17,7 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 
-pub use pl_tool_lua::{BindingKind, ExecInput};
+pub use pl_tool_lua::{BindingKind, ExecInput, TOOL_RUN_CODE};
 
 /// The same binding classification drives execution and discovery guidance.
 fn binding_kind(definition: &ToolDefinition) -> BindingKind {

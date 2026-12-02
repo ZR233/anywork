@@ -168,6 +168,12 @@ class AnyworkClient {
   bool hasAcpConversation(String threadId) =>
       _acpSessions?.conversationForThread(threadId) != null;
 
+  /// Reads the agent's information without opening or activating the thread.
+  Future<NativeAgentInfoSnapshot> readThreadAgentInfo(String threadId) async {
+    _ensureOpen();
+    return transport.readThreadAgentInfo(threadId);
+  }
+
   /// Loads the frozen workflow graph on demand for runtime status inspection.
   Future<WorkflowRuntimeGraphSnapshotView?> getThreadWorkflowGraph(
     String threadId,

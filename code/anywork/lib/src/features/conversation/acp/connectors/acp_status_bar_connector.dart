@@ -33,6 +33,8 @@ class AcpStatusBarConnector extends StatelessWidget {
     this.hasSidebarPanels = false,
     this.sidebarOpen = false,
     this.onToggleSidebar,
+    this.agentInfoSelected = false,
+    this.onToggleAgentInfo,
   });
 
   final String threadId;
@@ -46,10 +48,25 @@ class AcpStatusBarConnector extends StatelessWidget {
   final bool hasSidebarPanels;
   final bool sidebarOpen;
   final VoidCallback? onToggleSidebar;
+  final bool agentInfoSelected;
+  final VoidCallback? onToggleAgentInfo;
 
   @override
   Widget build(BuildContext context) => AcpStatusBarView(
     status: AcpConnectionStatusConnector(threadId: threadId),
+    agentInfo: agentInfoSelected || onToggleAgentInfo != null
+        ? StatusBarButton(
+            key: StudioDriverKeys.statusAgentInfoButton,
+            icon: agentInfoSelected
+                ? Icons.smart_toy
+                : Icons.smart_toy_outlined,
+            iconOnly: true,
+            label: context.l10n.statusAgentInfoEntry,
+            tooltip: context.l10n.statusAgentInfoEntry,
+            selected: agentInfoSelected,
+            onPressed: onToggleAgentInfo,
+          )
+        : null,
     workflow: _AcpWorkflowStatusConnector(
       threadId: threadId,
       expanded: workflowExpanded,

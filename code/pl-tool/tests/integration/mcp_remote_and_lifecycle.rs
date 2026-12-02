@@ -143,7 +143,7 @@ async fn prepare_generation_cancellation_and_owned_protocol_shutdown() -> anyhow
                     environment,
                     None,
                     McpExecutionContext::Remote {
-                        commands: helper_instance.commands()?,
+                        binding: helper_instance.commands()?.binding(),
                     },
                 ),
             )]
@@ -177,7 +177,7 @@ async fn remote_stdio_passthrough_and_independent_child_lifecycle() -> anyhow::R
     let script =
         write_python_mcp_server(helper_instance.root.path(), "mcp_echo.py", STDIO_MCP_SCRIPT);
 
-    let remote_commands = helper_instance.commands()?;
+    let remote_binding = helper_instance.commands()?.binding();
 
     let tricky_args = vec![
         "arg with spaces".to_owned(),
@@ -196,7 +196,7 @@ async fn remote_stdio_passthrough_and_independent_child_lifecycle() -> anyhow::R
         env,
         Some("sub dir".to_owned()),
         McpExecutionContext::Remote {
-            commands: remote_commands,
+            binding: remote_binding,
         },
     );
 
@@ -527,7 +527,7 @@ async fn handle_mcp_delete(State(state): State<MockMcpHttpState>, headers: Heade
 async fn t12_t13_remote_streamable_http_and_cleanup() -> anyhow::Result<()> {
     let executable = helper::remote_helper_executable();
     let helper_instance = support::Helper::start(executable).await?;
-    let remote_commands = helper_instance.commands()?;
+    let remote_binding = helper_instance.commands()?.binding();
 
     let state = MockMcpHttpState::default();
     let app = Router::new()
@@ -691,7 +691,7 @@ async fn t12_t13_remote_streamable_http_and_cleanup() -> anyhow::Result<()> {
         bearer_token: Some("secret-token".to_owned()),
         tool_effect: None,
         execution_context: McpExecutionContext::Remote {
-            commands: remote_commands.clone(),
+            binding: remote_binding.clone(),
         },
         config: McpServerConfig {
             transport: McpServerTransport::StreamableHttp,
