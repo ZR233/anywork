@@ -75,7 +75,7 @@ pub(crate) fn invocation(body: &Value, name: &str, input: &Value) -> (String, St
             catalogue(body).iter().any(|binding| binding == name),
             "tool {name} was neither declared nor selected"
         );
-        ("exec".into(), arguments(name, input).to_string())
+        ("run_code".into(), arguments(name, input).to_string())
     }
 }
 
@@ -129,28 +129,28 @@ mod tests {
 
     #[test]
     fn prose_and_search_candidates_are_not_callable_bindings() {
-        let body = json!({"tools":[{"name":"exec","description":"tools[\"invented\"](args)"}],"input":[
+        let body = json!({"tools":[{"name":"run_code","description":"tools[\"invented\"](args)"}],"input":[
             {"type":"function_call","name":"discover_tools","call_id":"search","arguments":"{\"query\":\"mcp\"}"},
             {"type":"function_call_output","call_id":"search","output":"{\"candidates\":[{\"id\":\"candidate\",\"summary\":\"read\"}],\"truncated\":false}"}
         ]});
-        assert_eq!(catalogue(&body), ["exec"]);
+        assert_eq!(catalogue(&body), ["run_code"]);
     }
 
     #[test]
     fn exact_selection_requires_a_committed_matching_receipt() {
-        let mut body = json!({"tools":[{"type":"function","name":"exec"}],"input":[
+        let mut body = json!({"tools":[{"type":"function","name":"run_code"}],"input":[
             {"type":"function_call","name":"discover_tools","call_id":"select","arguments":"{\"ids\":[\"lsp_query\"]}"},
             {"type":"function_call_output","call_id":"select","output":"{\"tools\":[{\"id\":\"lsp_query\",\"lua\":{\"call\":\"tools.lsp_query(args)\"}},{\"id\":\"unrequested\",\"lua\":{\"call\":\"tools.unrequested(args)\"}}],\"unavailableIds\":[]}"}
         ]});
-        assert_eq!(catalogue(&body), ["exec", "lsp_query"]);
+        assert_eq!(catalogue(&body), ["run_code", "lsp_query"]);
         let (name, input) = invocation(&body, "lsp_query", &json!({"operation":"hover"}));
-        assert_eq!(name, "exec");
+        assert_eq!(name, "run_code");
         assert_eq!(
             serde_json::from_str::<Value>(&input).unwrap()["args"]["operation"],
             "hover"
         );
         body["input"][1]["call_id"] = json!("other");
-        assert_eq!(catalogue(&body), ["exec"]);
+        assert_eq!(catalogue(&body), ["run_code"]);
     }
 
     #[test]

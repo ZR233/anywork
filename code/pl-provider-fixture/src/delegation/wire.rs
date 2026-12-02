@@ -195,7 +195,7 @@ impl Request {
         if self.direct(name) {
             (name, arguments)
         } else {
-            ("exec", crate::lua::arguments(name, &arguments))
+            ("run_code", crate::lua::arguments(name, &arguments))
         }
     }
 
@@ -227,8 +227,8 @@ impl Request {
             return Ok(None);
         };
         let (tool, expected_arguments) =
-            if declaration.name.as_deref() == Some("exec") && tool != "exec" {
-                ("exec", crate::lua::arguments(tool, expected_arguments))
+            if declaration.name.as_deref() == Some("run_code") && tool != "run_code" {
+                ("run_code", crate::lua::arguments(tool, expected_arguments))
             } else {
                 (tool, expected_arguments.clone())
             };
