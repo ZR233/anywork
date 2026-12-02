@@ -15,10 +15,10 @@ pub use self::directory::{
     BridgeThreadsObservation, open_thread_observation, open_threads_observation,
 };
 pub use self::handlers::acp_business::{
-    BridgeAcpSessionObservation, acp_session_snapshot, acp_submit_composer,
+    BridgeAcpPreparedComposer, BridgeAcpSessionObservation, acp_session_snapshot,
     answer_acp_host_interaction, answer_acp_permission, close_acp_session, configure_acp_session,
-    interrupt_acp_session, list_acp_sessions, open_acp_session, prompt_acp_session,
-    replace_acp_session, set_acp_session_mode, set_acp_thread_mode,
+    interrupt_acp_session, list_acp_sessions, open_acp_session, prepare_acp_composer,
+    prompt_acp_session, replace_acp_session, set_acp_session_mode, set_acp_thread_mode,
 };
 pub use self::handlers::agent_info::{studio_read_acp_agent_info, studio_read_thread_agent_info};
 pub use self::handlers::file_download::{

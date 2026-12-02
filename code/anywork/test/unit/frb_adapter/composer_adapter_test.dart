@@ -1,6 +1,8 @@
 import 'dart:typed_data';
 
 import 'package:anywork/src/infrastructure/frb/studio_api.dart';
+import 'package:anywork/src/rust/api/studio/handlers/acp_business.dart'
+    show BridgeAcpPreparedComposer;
 import 'package:anywork/src/rust/api/studio/types/acp_business.dart' as acp;
 import 'package:anywork/src/rust/api/studio/types/attachment.dart' as wire;
 import 'package:anywork/src/rust/api/studio/types/response.dart' as response;
@@ -18,6 +20,7 @@ final class _Api implements RustLibApi {
   List<wire.BridgeComposerAttachmentSource>? acpSources;
   String? operationId;
   String? cancelled;
+  String? cancelledAcp;
 
   @override
   Future<response.SubmitPromptResponse>
@@ -36,34 +39,35 @@ final class _Api implements RustLibApi {
   }
 
   @override
-  Future<acp.BridgeAcpComposerReceipt>
-  crateApiStudioHandlersAcpBusinessAcpSubmitComposer({
+  Future<BridgeAcpPreparedComposer>
+  crateApiStudioHandlersAcpBusinessPrepareAcpComposer({
     required acp.BridgeAcpSessionTarget target,
     required String operationId,
-    required String text,
-    required List<wire.BridgeComposerAttachmentSource> attachments,
   }) async {
-    acpSources = attachments;
     this.operationId = operationId;
-    expect(text, 'question');
-    return acp.BridgeAcpComposerReceipt(
-      operationId: operationId,
-      targetInstance: target.instance,
-      run: acp.BridgeAcpRunId(instance: BigInt.from(8), sequence: BigInt.one),
-      submittedPresentation: [
-        acp.BridgeAcpSubmittedAttachment(
-          slot: 0,
-          filename: 'file.png',
-          mediaType: 'image/png',
-          delivery: acp.BridgeAcpAttachmentDelivery.locationText,
-          fallbackReason: acp.BridgeAcpAttachmentFallbackReason.budget,
-          previewAttachmentId: 'preview',
-          domain: domain,
-          location: '/${domain.name}/file.png',
-        ),
-      ],
-    );
+    return _PreparedComposer(this, target, operationId);
   }
+
+  acp.BridgeAcpComposerReceipt acpReceipt(
+    acp.BridgeAcpSessionTarget target,
+    String operationId,
+  ) => acp.BridgeAcpComposerReceipt(
+    operationId: operationId,
+    targetInstance: target.instance,
+    run: acp.BridgeAcpRunId(instance: BigInt.from(8), sequence: BigInt.one),
+    submittedPresentation: [
+      acp.BridgeAcpSubmittedAttachment(
+        slot: 0,
+        filename: 'file.png',
+        mediaType: 'image/png',
+        delivery: acp.BridgeAcpAttachmentDelivery.locationText,
+        fallbackReason: acp.BridgeAcpAttachmentFallbackReason.budget,
+        previewAttachmentId: 'preview',
+        domain: domain,
+        location: '/${domain.name}/file.png',
+      ),
+    ],
+  );
 
   @override
   Future<bool> crateApiStudioHandlersAttachmentCancelComposerOperation({
@@ -113,12 +117,49 @@ final class _Api implements RustLibApi {
       throw StateError('Unexpected bridge call ${invocation.memberName}');
 }
 
+final class _PreparedComposer implements BridgeAcpPreparedComposer {
+  _PreparedComposer(this.api, this.target, this.operationId);
+
+  final _Api api;
+  final acp.BridgeAcpSessionTarget target;
+  final String operationId;
+  bool _disposed = false;
+
+  @override
+  Future<acp.BridgeAcpComposerReceipt> submit({
+    required String text,
+    required List<wire.BridgeComposerAttachmentSource> attachments,
+  }) async {
+    expect(_disposed, isFalse);
+    expect(text, 'question');
+    api.acpSources = attachments;
+    return api.acpReceipt(target, operationId);
+  }
+
+  @override
+  Future<bool> cancel() async {
+    expect(_disposed, isFalse);
+    api.cancelledAcp = operationId;
+    return true;
+  }
+
+  @override
+  void dispose() {
+    expect(_disposed, isFalse);
+    _disposed = true;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw StateError('Unexpected opaque call ${invocation.memberName}');
+}
+
 void main() {
   test('ACP FRB retains the host domain and host presentation path', () async {
     final api = _Api(domain: wire.BridgeAttachmentDomain.host);
     TestFrbStudioTransport(mockApi: api);
-    final receipt = await FrbAcpBusinessPort(ensureReady: () async {})
-        .submitComposer(
+    final prepared = await FrbAcpBusinessPort(ensureReady: () async {})
+        .prepareComposer(
           AcpComposerRequest(
             target: AcpSessionTargetView(
               sessionId: 's',
@@ -131,6 +172,7 @@ void main() {
             attachments: const [],
           ),
         );
+    final receipt = await prepared.submit();
     expect(receipt.submittedPresentation.single.domain, AttachmentDomain.host);
     expect(receipt.submittedPresentation.single.location, '/host/file.png');
   });
@@ -195,20 +237,21 @@ void main() {
       (sources[2] as wire.BridgeComposerAttachmentSource_RemoteUrl).url,
       'https://example.test/file.pdf',
     );
-    final receipt = await FrbAcpBusinessPort(ensureReady: () async {})
-        .submitComposer(
-          AcpComposerRequest(
-            target: AcpSessionTargetView(
-              sessionId: 's',
-              agentId: 'a',
-              threadId: 'thread',
-              instance: BigInt.from(91),
-            ),
-            operationId: 'acp-operation',
-            text: 'question',
-            attachments: refs,
-          ),
-        );
+    final port = FrbAcpBusinessPort(ensureReady: () async {});
+    final prepared = await port.prepareComposer(
+      AcpComposerRequest(
+        target: AcpSessionTargetView(
+          sessionId: 's',
+          agentId: 'a',
+          threadId: 'thread',
+          instance: BigInt.from(91),
+        ),
+        operationId: 'acp-operation',
+        text: 'question',
+        attachments: refs,
+      ),
+    );
+    final receipt = await prepared.submit();
     expect(api.operationId, 'acp-operation');
     expect(api.acpSources, sources);
     expect(receipt.targetInstance, BigInt.from(91));
@@ -233,6 +276,22 @@ void main() {
     );
     expect(await transport.cancelComposerOperation('cancel-operation'), isTrue);
     expect(api.cancelled, 'cancel-operation');
+    expect(await prepared.cancel(), isFalse);
+    final cancelled = await port.prepareComposer(
+      AcpComposerRequest(
+        target: AcpSessionTargetView(
+          sessionId: 's',
+          agentId: 'a',
+          threadId: 'thread',
+          instance: BigInt.from(91),
+        ),
+        operationId: 'acp-cancel',
+        text: 'question',
+        attachments: const [],
+      ),
+    );
+    expect(await cancelled.cancel(), isTrue);
+    expect(api.cancelledAcp, 'acp-cancel');
     for (final (id, domain, displayPath, localPath) in [
       (
         'file',

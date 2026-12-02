@@ -441,7 +441,11 @@ void main() {
           receipt();
           await sending;
           // Preparation cleanup arriving after the receipt must keep the row.
-          owner.settleCancelledComposer('operation-7');
+          expect(await owner.cancelComposer('operation-7'), isFalse);
+          expect(
+            port.calls.where((call) => call.$1 == 'cancelComposer'),
+            isEmpty,
+          );
           final admitted =
               owner.state.content.single as AcpConversationMessageItem;
           expect(admitted.run, _run);
@@ -535,6 +539,7 @@ void main() {
       addTearDown(client.dispose);
       final old = await _open(client);
       final sending = old.submitComposer('pending', 'local body', const []);
+      await port.enteredComposer.future;
       _push(
         source,
         _event(const AcpGapEventView(AcpObservationGapView.disconnected)),

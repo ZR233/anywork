@@ -110,20 +110,25 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
   final Map<String, Future<bool>> _pendingByWorkspace = {};
   final _activeStartIds = <String, String>{};
   final _cancelledStartIds = <String>{};
+  final _activeAcpStarts = <String, ComposerDraftImpl?>{};
   @override
   Future<void> cancelSubmission(String workspaceId) async {
     final id = _activeStartIds[workspaceId];
     if (id == null || !_cancelledStartIds.add(id)) return;
+    final pending = _pendingByWorkspace[workspaceId];
     final wait = _acpReadyWaits[workspaceId];
     if (wait != null && !wait.isCompleted)
       wait.completeError(StateError('Composer preparation cancelled'));
-    final created = _acpCreatedByWorkspace[workspaceId];
-    if (created != null) {
-      await created.composer.cancelSubmission();
+    if (_activeAcpStarts.containsKey(id)) {
+      try {
+        await _activeAcpStarts[id]?.cancelSubmission();
+      } finally {
+        await pending;
+      }
     } else {
       await _dependencies.transport.cancelComposerOperation(id);
+      await pending;
     }
-    await _pendingByWorkspace[workspaceId];
   }
 
   final Map<String, Future<bool>> _retryByInput = {};
@@ -739,7 +744,11 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
     pending = completion.future.whenComplete(() {
       if (identical(_pendingByWorkspace[workspaceId], pending)) {
         final removed = _pendingByWorkspace.remove(workspaceId);
-        _activeStartIds.remove(workspaceId);
+        final id = _activeStartIds.remove(workspaceId);
+        if (_activeAcpStarts.containsKey(id)) {
+          _activeAcpStarts.remove(id);
+          _cancelledStartIds.remove(id);
+        }
         if (removed == null) return;
         if (!_closed) {
           state = state.copyWith(submitting: _pendingByWorkspace.isNotEmpty);
@@ -886,10 +895,12 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
           previous.generation == generation &&
           previous.workspacePath == workspace.path &&
           previous.sshAlias == workspace.sshAlias) {
-        state = state.copyWith(submitting: true);
-        if (!current()) return false;
         final operationId = previous.composer.freezeInitialAcpOperationId();
         _activeStartIds[workspaceId] = operationId;
+        _activeAcpStarts[operationId] = null;
+        state = state.copyWith(submitting: true);
+        if (!current()) return false;
+        _activeAcpStarts[operationId] = previous.composer;
         final sent = await previous.composer.submitInitialAcp(
           operationId: operationId,
         );
@@ -955,6 +966,7 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
       }
       frozenId = OperationId(newPromptInputId());
       _activeStartIds[workspaceId] = frozenId.value;
+      _activeAcpStarts[frozenId.value] = null;
       _dependencies.attachments.retainFrozen(
         operationId: frozenId,
         binding: _dependencies.attachments.newThreadBinding(workspaceId),
@@ -1037,6 +1049,7 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
         threadId: target.threadId,
       );
       if (_cancelledStartIds.contains(frozenId.value)) return false;
+      _activeAcpStarts[frozenId.value] = composer;
       final sent = await composer.submitInitialAcp(operationId: frozenId.value);
       if (sent) {
         await _transferAcpFollowup(workspaceId, composer, originalDraft);

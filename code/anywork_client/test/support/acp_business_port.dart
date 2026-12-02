@@ -23,8 +23,12 @@ final class ControlledAcpBusinessPort implements AcpBusinessPort {
   Completer<AcpSessionObservationPort>? admission;
   Object? commandError;
   Completer<AcpRunIdView>? promptResult;
+  Future<void> Function(AcpComposerRequest request)? onPrepareComposer;
+  Future<bool> Function(AcpComposerRequest request)? onCancelComposer;
+  final enteredComposerPrepare = Completer<void>();
   Completer<AcpComposerReceipt>? composerResult;
   final enteredComposer = Completer<void>();
+  final enteredComposerCancel = Completer<void>();
   Completer<void>? configureResult;
   final enteredCommit = Completer<void>();
   Completer<void>? commitDraftResult;
@@ -75,7 +79,16 @@ final class ControlledAcpBusinessPort implements AcpBusinessPort {
   }
 
   @override
-  Future<AcpComposerReceipt> submitComposer(AcpComposerRequest request) async {
+  Future<AcpPreparedComposer> prepareComposer(
+    AcpComposerRequest request,
+  ) async {
+    calls.add(('prepareComposer', request));
+    if (!enteredComposerPrepare.isCompleted) enteredComposerPrepare.complete();
+    if (onPrepareComposer case final prepare?) await prepare(request);
+    return _ControlledPreparedComposer(this, request);
+  }
+
+  Future<AcpComposerReceipt> _submitComposer(AcpComposerRequest request) async {
     if (!enteredComposer.isCompleted) enteredComposer.complete();
     record('submitComposer', request, null);
     if (composerResult != null) return composerResult!.future;
@@ -161,6 +174,25 @@ final class ControlledAcpBusinessPort implements AcpBusinessPort {
   @override
   Future<AcpBusinessCloseView> closeMember(AcpSessionTargetView target) async =>
       record('closeMember', target, closeValue);
+}
+
+final class _ControlledPreparedComposer implements AcpPreparedComposer {
+  _ControlledPreparedComposer(this.port, this.request);
+
+  final ControlledAcpBusinessPort port;
+  final AcpComposerRequest request;
+
+  @override
+  Future<AcpComposerReceipt> submit() => port._submitComposer(request);
+
+  @override
+  Future<bool> cancel() async {
+    port.calls.add(('cancelComposer', request));
+    if (!port.enteredComposerCancel.isCompleted) {
+      port.enteredComposerCancel.complete();
+    }
+    return await port.onCancelComposer?.call(request) ?? false;
+  }
 }
 
 final class ControlledAcpObservation implements AcpSessionObservationPort {

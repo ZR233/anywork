@@ -68,7 +68,67 @@ fn composer_resources(
 }
 
 #[tokio::test]
-async fn acp_composer_honors_trusted_early_cancellation_and_preserves_accepted_replay() -> Result<()>
+async fn acp_composer_handle_cancellation_releases_capacity_without_admitting_late_submission()
+-> Result<()> {
+    let fixture = Fixture::new("composer-submit").await?;
+    let runtime = &fixture.runtime;
+    let outcome = async {
+        let mut open = fixture.open().await?;
+        Fixture::ready(&mut open).await?;
+        open.completion.wait().await?;
+        let prepare = |id: &str| runtime.prepare_acp_composer(open.target.clone(), id.into());
+        assert!(!runtime.cancel_composer_operation("not-registered"));
+        let cancelled = prepare("cancelled")?;
+        let unused = prepare("unused")?;
+        let _remaining = (2..64)
+            .map(|index| prepare(&format!("reserved-{index}")))
+            .collect::<Result<Vec<_>, _>>()?;
+        assert!(!runtime.cancel_composer_operation("overflow"));
+        let rejected = prepare("overflow");
+        assert!(rejected.is_err());
+        assert!(runtime.cancel_composer_operation("cancelled"));
+        assert!(!runtime.cancel_composer_operation("cancelled"));
+        let replacement = prepare("cancelled")?;
+        assert_eq!(
+            cancelled
+                .submit("late".into(), vec![])
+                .await
+                .unwrap_err()
+                .kind,
+            AcpBusinessFailureKind::Cancelled
+        );
+        assert!(
+            replacement.cancel(),
+            "the old handle cannot release the replacement lease"
+        );
+        assert_eq!(
+            replacement
+                .submit("late after handle cancellation".into(), vec![])
+                .await
+                .unwrap_err()
+                .kind,
+            AcpBusinessFailureKind::Cancelled
+        );
+        drop(unused);
+        let _reused_after_drop = prepare("unused")?;
+        let _new = prepare("independent")?;
+        let delayed = async { rejected?.submit("overflow".into(), vec![]).await };
+        assert_eq!(
+            delayed.await.unwrap_err().kind,
+            AcpBusinessFailureKind::Preparation
+        );
+        assert!(!fixture.home.path().join("composer-prompts").try_exists()?);
+        Ok::<_, anyhow::Error>(())
+    }
+    .await;
+    let shutdown = runtime.shutdown_runtime().await;
+    outcome?;
+    shutdown?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn acp_composer_handle_preserves_an_accepted_run_after_the_receipt_waiter_drops() -> Result<()>
 {
     use crate::ComposerAttachmentSource;
 
@@ -78,24 +138,13 @@ async fn acp_composer_honors_trusted_early_cancellation_and_preserves_accepted_r
         let mut open = fixture.open().await?;
         Fixture::ready(&mut open).await?;
         open.completion.wait().await?;
-        let target = open.target;
-        let submit =
-            |id: &str| runtime.acp_submit_composer(target.clone(), id.into(), id.into(), vec![]);
-
-        assert!(runtime.cancel_composer_operation("early-local"));
-        for _ in 0..2 {
-            assert_eq!(
-                submit("early-local").await.unwrap_err().kind,
-                AcpBusinessFailureKind::Cancelled
-            );
-        }
-
+        let target = open.target.clone();
         let mut staged = runtime
             .begin_composer_attachment_upload("known-upload".into(), 0)
             .await?;
         staged.write(b"content").await?;
         let source = staged.finish("note.txt".into()).await?.source_ref;
-        assert!(!runtime.cancel_composer_upload("unrelated", &source));
+        assert!(!runtime.cancel_composer_upload("accepted", &source));
         assert!(!runtime.cancel_composer_upload("known-upload", "unrelated"));
         assert!(runtime.cancel_composer_upload("known-upload", &source));
         assert_eq!(
@@ -109,33 +158,50 @@ async fn acp_composer_honors_trusted_early_cancellation_and_preserves_accepted_r
                 .await
                 .unwrap_err()
                 .kind,
-            AcpBusinessFailureKind::Cancelled
-        );
-        assert_eq!(
-            submit("known-upload").await.unwrap_err().kind,
-            AcpBusinessFailureKind::Cancelled
+            AcpBusinessFailureKind::Preparation
         );
 
-        let receipt = submit("unrelated").await?;
-        assert!(runtime.cancel_composer_operation("unrelated"));
-        assert_eq!(submit("unrelated").await?, receipt);
+        let resources = composer_resources(runtime, &target)?;
+        let title_gate = resources.title_update_admission().await.context("hold publication receipt")?;
+        let handle = runtime.prepare_acp_composer(target.clone(), "accepted".into())?;
+        let mut sending = Box::pin(handle.submit("original".into(), vec![]));
         let observer = open.observation.as_mut().context("ACP entry observation")?;
+        let run = tokio::select! {
+            receipt = &mut sending => anyhow::bail!("receipt passed the held title gate: {receipt:?}"),
+            completed = timeout(DEADLINE, async {
+                loop {
+                    if let AcpSessionEvent::Completed { completed } =
+                        observer.recv().await.context("ACP observation ended")?
+                    {
+                        ensure!(completed.result.is_ok());
+                        return Ok::<_, anyhow::Error>(completed.run);
+                    }
+                }
+            }) => completed??,
+        };
+        assert!(!handle.cancel());
+        assert!(!runtime.cancel_composer_operation("accepted"));
+        drop(sending);
+        drop(title_gate);
         timeout(DEADLINE, async {
             loop {
-                if let AcpSessionEvent::Completed { completed } =
-                    observer.recv().await.context("ACP observation ended")?
-                {
-                    ensure!(completed.run == receipt.run && completed.result.is_ok());
-                    return Ok::<_, anyhow::Error>(());
+                if resources.composer_receipts.lock().unwrap().iter()
+                    .any(|(_, receipt)| receipt.operation_id == "accepted") {
+                    break;
                 }
+                tokio::task::yield_now().await;
             }
-        })
-        .await??;
+        }).await?;
+        assert!(!runtime.cancel_composer_operation("accepted"));
+        let replay = runtime.prepare_acp_composer(target, "accepted".into())?;
+        assert!(!replay.cancel());
+        let receipt = replay.submit("original".into(), vec![]).await?;
+        assert_eq!(receipt.run, run);
         let sent = tokio::fs::read_to_string(fixture.home.path().join("composer-prompts"))
             .await
             .context("peer prompt log after the accepted run completed")?;
         assert_eq!(sent.lines().count(), 1, "{sent}");
-        assert!(sent.contains("unrelated"), "{sent}");
+        assert!(sent.contains("original"), "{sent}");
         Ok::<_, anyhow::Error>(())
     }
     .await;

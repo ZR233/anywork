@@ -7,6 +7,7 @@ use anyhow::{Context, Result, ensure};
 use pl_acp::session as sdk;
 
 mod composer;
+pub use composer::PreparedAcpComposer;
 mod open;
 
 use open::{MemberOpen, PendingOpen};

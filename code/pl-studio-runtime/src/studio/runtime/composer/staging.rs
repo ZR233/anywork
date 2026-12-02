@@ -1,13 +1,13 @@
 use std::{
     collections::{HashMap, hash_map::Entry},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
 use anyhow::{Context, Result, ensure};
 use tempfile::TempPath;
-use tokio::{io::AsyncWriteExt, time::Instant};
+use tokio::io::AsyncWriteExt;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use crate::{ComposerAttachmentSource, StagedAttachmentRef, StudioError, StudioRuntime};
@@ -26,8 +26,8 @@ pub(in crate::studio::runtime) struct AttachmentStaging {
 
 #[derive(Default)]
 struct Stage {
-    active: bool,
-    revoked_until: Option<Instant>,
+    lease: Option<Arc<()>>,
+    submitting: bool,
     cancellation: CancellationToken,
     acp_admission: Option<pl_acp::session::UserPromptAdmission>,
     slots: HashMap<usize, Slot>,
@@ -35,6 +35,10 @@ struct Stage {
 }
 
 impl Stage {
+    fn is_active(&self) -> bool {
+        self.lease.is_some()
+    }
+
     fn cancel(&self) -> bool {
         if let Some(admission) = &self.acp_admission {
             return admission.cancel();
@@ -58,10 +62,36 @@ pub(in crate::studio::runtime) struct StagedFile {
 pub(in crate::studio::runtime) struct Operation {
     staging: AttachmentStaging,
     id: String,
+    lease: Arc<()>,
     pub(in crate::studio::runtime) cancellation: CancellationToken,
 }
 
 impl Operation {
+    fn owns(&self, stage: &Stage) -> bool {
+        stage
+            .lease
+            .as_ref()
+            .is_some_and(|lease| Arc::ptr_eq(lease, &self.lease))
+    }
+
+    pub(in crate::studio::runtime) fn start(
+        &self,
+        inputs: &[ComposerAttachmentSource],
+    ) -> Result<()> {
+        let mut stages = self.staging.operations.lock().unwrap();
+        ensure!(
+            !self.cancellation.is_cancelled(),
+            any_agent::thread::ThreadError::Cancelled
+        );
+        let stage = stages
+            .get_mut(&self.id)
+            .filter(|stage| self.owns(stage))
+            .context("ACP Composer reservation is no longer active")?;
+        validate_sources(Some(stage), inputs)?;
+        stage.submitting = true;
+        Ok(())
+    }
+
     pub(in crate::studio::runtime) fn source(
         &self,
         slot: usize,
@@ -70,7 +100,7 @@ impl Operation {
         let stages = self.staging.operations.lock().unwrap();
         let file = stages
             .get(&self.id)
-            .filter(|stage| stage.active && !stage.cancellation.is_cancelled())
+            .filter(|stage| self.owns(stage) && !stage.cancellation.is_cancelled())
             .and_then(|stage| stage.slots.get(&slot))
             .and_then(|slot| match slot {
                 Slot::Ready(file) if file.token == token => Some(file),
@@ -87,48 +117,30 @@ impl Drop for Operation {
     fn drop(&mut self) {
         self.cancellation.cancel();
         let mut stages = self.staging.operations.lock().unwrap();
-        if let Some(stage) = stages.get_mut(&self.id).filter(|stage| {
-            stage
-                .revoked_until
-                .is_some_and(|until| until > Instant::now())
-        }) {
-            stage.active = false;
-            stage.bytes = 0;
-            let slots = std::mem::take(&mut stage.slots);
-            drop(stages);
-            drop(slots);
+        let removed = if stages.get(&self.id).is_some_and(|stage| self.owns(stage)) {
+            stages.remove(&self.id)
         } else {
-            let removed = stages.remove(&self.id);
-            drop(stages);
-            drop(removed);
-        }
+            None
+        };
+        drop(stages);
+        drop(removed);
     }
 }
 
 impl AttachmentStaging {
-    fn lock_live_stages(&self) -> MutexGuard<'_, HashMap<String, Stage>> {
-        let mut stages = self.operations.lock().unwrap();
-        let now = Instant::now();
-        // Revocations hold no files after cleanup. Reclaim expired identities on
-        // entry so the synchronous cancellation API needs no background task.
-        stages
-            .retain(|_, stage| stage.active || stage.revoked_until.is_none_or(|until| until > now));
-        stages
-    }
-
     pub(in crate::studio::runtime) fn begin(
         &self,
         id: &str,
         inputs: &[ComposerAttachmentSource],
     ) -> Result<Operation> {
-        self.begin_operation(id, inputs, |_| ())
+        self.begin_operation(id, Some(inputs), |_| ())
             .map(|(operation, ())| operation)
     }
 
     pub(in crate::studio::runtime) fn begin_acp(
         &self,
         id: &str,
-        inputs: &[ComposerAttachmentSource],
+        inputs: Option<&[ComposerAttachmentSource]>,
     ) -> Result<(Operation, pl_acp::session::UserPromptAdmission)> {
         self.begin_operation(id, inputs, |stage| {
             let admission = pl_acp::session::UserPromptAdmission::new(stage.cancellation.clone());
@@ -140,53 +152,38 @@ impl AttachmentStaging {
     fn begin_operation<T>(
         &self,
         id: &str,
-        inputs: &[ComposerAttachmentSource],
+        inputs: Option<&[ComposerAttachmentSource]>,
         attach: impl FnOnce(&mut Stage) -> T,
     ) -> Result<(Operation, T)> {
         validate_operation_id(id)?;
-        ensure!(
-            inputs.len() <= MAX_COMPOSER_ATTACHMENTS,
-            StudioError::invalid_argument("该操作的附件数超出限制。")
-        );
-        let mut stages = self.lock_live_stages();
+        let mut stages = self.operations.lock().unwrap();
         ensure!(!self.publications.is_closed(), "Studio is shutting down");
         let candidate = stages.get(id);
-        ensure!(
-            candidate.is_none_or(|stage| stage.revoked_until.is_none()),
-            any_agent::thread::ThreadError::Cancelled
-        );
         ensure!(
             candidate.is_some() || stages.len() < MAX_STAGED_OPERATIONS,
             StudioError::invalid_argument("暂存操作已达到上限。")
         );
-        let referenced = inputs
-            .iter()
-            .enumerate()
-            .filter_map(|(slot, source)| match source {
-                ComposerAttachmentSource::SourceRef { source_ref } => Some((slot, source_ref)),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        ensure!(
-            (candidate.is_none_or(|stage| stage.slots.is_empty()) || !referenced.is_empty())
-                && referenced.into_iter().all(|(index, token)| matches!(candidate.and_then(|stage| stage.slots.get(&index)), Some(Slot::Ready(file)) if &file.token == token)),
-            StudioError::invalid_argument("附件引用无效、已过期或不属于该操作槽位。")
-        );
+        if let Some(inputs) = inputs {
+            validate_sources(candidate, inputs)?;
+        }
         let stage = stages.entry(id.to_owned()).or_default();
         ensure!(
-            !stage.active
+            !stage.is_active()
                 && stage
                     .slots
                     .values()
                     .all(|slot| matches!(slot, Slot::Ready(_))),
             StudioError::invalid_argument("该附件操作正在上传或提交。")
         );
-        stage.active = true;
+        let lease = Arc::new(());
+        stage.lease = Some(lease.clone());
+        stage.submitting = inputs.is_some();
         let admission = attach(stage);
         Ok((
             Operation {
                 staging: self.clone(),
                 id: id.to_owned(),
+                lease,
                 cancellation: stage.cancellation.clone(),
             },
             admission,
@@ -199,7 +196,7 @@ impl AttachmentStaging {
             slot < MAX_COMPOSER_ATTACHMENTS,
             StudioError::invalid_argument("附件槽位超出限制。")
         );
-        let mut stages = self.lock_live_stages();
+        let mut stages = self.operations.lock().unwrap();
         ensure!(!self.publications.is_closed(), "Studio is shutting down");
         let count = stages.len();
         let stage = match stages.entry(id.clone()) {
@@ -220,7 +217,7 @@ impl AttachmentStaging {
                             if let Some(operations) = operations.upgrade() {
                                 let removed = {
                                     let mut stages = operations.lock().unwrap();
-                                    if !cancellation.is_cancelled() && stages.get(&expiring_id).is_some_and(|stage| !stage.active) {
+                                    if !cancellation.is_cancelled() && stages.get(&expiring_id).is_some_and(|stage| !stage.is_active()) {
                                         cancellation.cancel();
                                         stages.remove(&expiring_id)
                                     } else {
@@ -236,7 +233,7 @@ impl AttachmentStaging {
             }
         };
         ensure!(
-            !stage.active && stage.revoked_until.is_none() && !stage.slots.contains_key(&slot),
+            !stage.is_active() && !stage.slots.contains_key(&slot),
             StudioError::invalid_argument("该附件操作槽位已登记。")
         );
         stage.slots.insert(slot, Slot::Receiving(0));
@@ -253,20 +250,9 @@ impl AttachmentStaging {
         if validate_operation_id(id).is_err() {
             return false;
         }
-        let mut stages = self.lock_live_stages();
-        let count = stages.len();
-        let stage = match stages.entry(id.to_owned()) {
-            Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => {
-                // Only the trusted local entry point can revoke an operation before it arrives.
-                if source_ref.is_some()
-                    || self.publications.is_closed()
-                    || count >= MAX_STAGED_OPERATIONS
-                {
-                    return false;
-                }
-                entry.insert(Stage::default())
-            }
+        let mut stages = self.operations.lock().unwrap();
+        let Some(stage) = stages.get(id) else {
+            return false;
         };
         if source_ref.is_some_and(|token| {
             !stage
@@ -276,22 +262,18 @@ impl AttachmentStaging {
         }) {
             return false;
         }
-        if stage.revoked_until.is_some() {
-            return true;
-        }
         if !stage.cancel() {
             return false;
         }
-        stage.revoked_until = Some(Instant::now() + TTL);
-        let slots = if stage.active {
+        let confirmed = source_ref.is_some() || stage.is_active();
+        let removed = if stage.submitting {
             None
         } else {
-            stage.bytes = 0;
-            Some(std::mem::take(&mut stage.slots))
+            stages.remove(id)
         };
         drop(stages);
-        drop(slots);
-        true
+        drop(removed);
+        confirmed
     }
 
     pub(in crate::studio::runtime) fn close(&self) {
@@ -304,7 +286,7 @@ impl AttachmentStaging {
         // already-started commit. Incomplete uploads observe cancellation in the body reader.
         let idle: Vec<_> = stages
             .iter()
-            .filter(|(_, stage)| !stage.active)
+            .filter(|(_, stage)| !stage.submitting)
             .map(|(id, _)| id.clone())
             .collect();
         let removed: Vec<_> = idle.iter().filter_map(|id| stages.remove(id)).collect();
@@ -329,30 +311,25 @@ impl AttachmentStaging {
     }
 }
 
-#[cfg(test)]
-mod revocation_tests {
-    use super::*;
-
-    #[tokio::test(start_paused = true)]
-    async fn early_cancellations_are_bounded_and_expire_with_staging() -> Result<()> {
-        let staging = AttachmentStaging::default();
-        for index in 0..MAX_STAGED_OPERATIONS {
-            assert!(staging.cancel(&format!("early-{index}"), None));
-        }
-        assert!(!staging.cancel("overflow", None));
-        assert!(staging.cancel("early-0", None));
-        assert!(matches!(
-            staging
-                .begin_acp("early-0", &[])
-                .err()
-                .and_then(|error| error.downcast::<any_agent::thread::ThreadError>().ok()),
-            Some(any_agent::thread::ThreadError::Cancelled)
-        ));
-        tokio::time::advance(TTL).await;
-        let (operation, _) = staging.begin_acp("early-0", &[])?;
-        assert!(!operation.cancellation.is_cancelled());
-        Ok(())
-    }
+fn validate_sources(stage: Option<&Stage>, inputs: &[ComposerAttachmentSource]) -> Result<()> {
+    ensure!(
+        inputs.len() <= MAX_COMPOSER_ATTACHMENTS,
+        StudioError::invalid_argument("该操作的附件数超出限制。")
+    );
+    let mut referenced = inputs
+        .iter()
+        .enumerate()
+        .filter_map(|(slot, source)| match source {
+            ComposerAttachmentSource::SourceRef { source_ref } => Some((slot, source_ref)),
+            _ => None,
+        })
+        .peekable();
+    ensure!(
+        (stage.is_none_or(|stage| stage.slots.is_empty()) || referenced.peek().is_some())
+            && referenced.all(|(index, token)| matches!(stage.and_then(|stage| stage.slots.get(&index)), Some(Slot::Ready(file)) if &file.token == token)),
+        StudioError::invalid_argument("附件引用无效、已过期或不属于该操作槽位。")
+    );
+    Ok(())
 }
 
 struct UploadReservation {
@@ -443,7 +420,7 @@ impl ComposerAttachmentUpload {
         );
         let slot = stages
             .get_mut(&reservation.id)
-            .filter(|stage| !stage.cancellation.is_cancelled() && !stage.active)
+            .filter(|stage| !stage.cancellation.is_cancelled() && !stage.is_active())
             .and_then(|stage| stage.slots.get_mut(&reservation.slot))
             .context(StudioError::invalid_argument("附件上传已取消或过期。"))?;
         *slot = Slot::Ready(StagedFile {
@@ -475,7 +452,7 @@ impl StudioRuntime {
         })
     }
 
-    /// Trusted local cancellation, including submission that has yet to enter the runtime.
+    /// Cancels a Composer operation already registered by this runtime.
     pub fn cancel_composer_operation(&self, operation_id: &str) -> bool {
         self.composer_staging.cancel(operation_id, None)
     }
@@ -606,9 +583,7 @@ mod tests {
                 .is_err()
         );
         let previous = registry.reserve("reused-operation".into(), 0)?;
-        assert!(registry.cancel("reused-operation", None));
-        assert!(registry.reserve("reused-operation".into(), 0).is_err());
-        tokio::time::advance(TTL).await;
+        assert!(!registry.cancel("reused-operation", None));
         let current = registry.reserve("reused-operation".into(), 0)?;
         assert!(previous.reserve_bytes(1).is_err());
         drop(previous);

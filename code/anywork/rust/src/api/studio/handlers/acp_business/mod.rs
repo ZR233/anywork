@@ -50,27 +50,46 @@ pub async fn prompt_acp_session(
         .map(Into::into)
         .map_err(convert::business_error)
 }
-/// Register the operation in the Client observation owner before awaiting this call.
-/// This receipt contains presentation metadata and a run identity, with no wire content blocks.
-pub async fn acp_submit_composer(
+/// Reserves the exact operation before either sending or cancelling through the handle.
+pub async fn prepare_acp_composer(
     target: BridgeAcpSessionTarget,
     operation_id: String,
-    text: String,
-    attachments: Vec<BridgeComposerAttachmentSource>,
-) -> Result<BridgeAcpComposerReceipt, BridgeAcpBusinessError> {
-    use pl_studio_runtime::{AcpAttachmentDelivery, AcpAttachmentFallbackReason};
+) -> Result<BridgeAcpPreparedComposer, BridgeAcpBusinessError> {
     let bridge = active_bridge().await?;
-    let receipt = bridge
+    let prepared = bridge
         .studio
-        .acp_submit_composer(
-            target.into(),
-            operation_id,
-            text,
-            attachments.into_iter().map(Into::into).collect(),
-        )
-        .await
+        .prepare_acp_composer(target.into(), operation_id)
         .map_err(convert::business_error)?;
-    Ok(BridgeAcpComposerReceipt {
+    Ok(BridgeAcpPreparedComposer { prepared })
+}
+
+#[flutter_rust_bridge::frb(opaque)]
+pub struct BridgeAcpPreparedComposer {
+    prepared: pl_studio_runtime::PreparedAcpComposer,
+}
+
+impl BridgeAcpPreparedComposer {
+    pub async fn submit(
+        &self,
+        text: String,
+        attachments: Vec<BridgeComposerAttachmentSource>,
+    ) -> Result<BridgeAcpComposerReceipt, BridgeAcpBusinessError> {
+        let receipt = self
+            .prepared
+            .submit(text, attachments.into_iter().map(Into::into).collect())
+            .await
+            .map_err(convert::business_error)?;
+        Ok(composer_receipt(receipt))
+    }
+
+    pub async fn cancel(&self) -> bool {
+        self.prepared.cancel()
+    }
+}
+
+fn composer_receipt(receipt: pl_studio_runtime::AcpComposerReceipt) -> BridgeAcpComposerReceipt {
+    use pl_studio_runtime::{AcpAttachmentDelivery, AcpAttachmentFallbackReason};
+    BridgeAcpComposerReceipt {
         operation_id: receipt.operation_id,
         target_instance: receipt.target_instance,
         run: receipt.run.into(),
@@ -106,7 +125,7 @@ pub async fn acp_submit_composer(
                 location: part.location,
             })
             .collect(),
-    })
+    }
 }
 
 pub async fn replace_acp_session(

@@ -24,7 +24,9 @@ mod acp_launch;
 mod acp_ops;
 mod acp_workspace_tools;
 mod agent_info;
-pub use acp_business::{AcpSessionCompletion, AcpSessionObservation, AcpSessionOpen};
+pub use acp_business::{
+    AcpSessionCompletion, AcpSessionObservation, AcpSessionOpen, PreparedAcpComposer,
+};
 mod acp_worker;
 pub(in crate::studio) mod composer;
 pub use composer::ComposerAttachmentUpload;

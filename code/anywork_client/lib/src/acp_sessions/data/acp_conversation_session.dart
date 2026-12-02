@@ -895,15 +895,24 @@ final class AcpConversationSession {
     }
   }
 
-  /// Called only after the original submit future has settled and the backend
-  /// confirmed operation cancellation. An authoritative receipt is never undone.
-  void settleCancelledComposer(String operationId) {
-    if (_disposing) return;
-    final pending = _composerOperations[operationId];
-    if (pending == null || pending.receipt != null) return;
-    _removeComposer(operationId, pending);
-    _publish();
+  /// Cancels the exact operation in this owner, including one awaiting prepare.
+  Future<bool> cancelComposer(String operationId) async {
+    final operation = _composerOperations[operationId];
+    if (operation == null || operation.receipt != null) return false;
+    final confirmed = await operation.cancel();
+    if (!confirmed || operation.receipt != null) return false;
+    if (operation.result.isCompleted &&
+        identical(_composerOperations[operationId], operation)) {
+      _removeComposer(operationId, operation);
+      if (!_disposing) _publish();
+    }
+    return true;
   }
+
+  static AcpBusinessFailureView _composerCancelled() => AcpBusinessFailureView(
+    kind: AcpBusinessFailureKindView.cancelled,
+    message: 'Composer preparation cancelled',
+  );
 
   Future<AcpComposerReceipt> submitComposer(
     String operationId,
@@ -945,10 +954,25 @@ final class AcpConversationSession {
     int generation,
   ) async {
     final target = request.target;
+    final preparation = operation.preparation!;
+    var dispatched = false;
     try {
-      final receipt = await Future<AcpComposerReceipt>.sync(
-        () => _client._port.submitComposer(request),
+      final prepared = await Future<AcpPreparedComposer>.sync(
+        () => _client._port.prepareComposer(request),
       );
+      preparation.complete(prepared);
+      if (operation.cancellation case final cancellation?) {
+        await cancellation;
+        throw _composerCancelled();
+      }
+      try {
+        _requireTarget();
+      } catch (_) {
+        await operation.cancel();
+        rethrow;
+      }
+      dispatched = true;
+      final receipt = await prepared.submit();
       if (receipt.operationId != request.operationId ||
           receipt.targetInstance != target.instance) {
         throw StateError(
@@ -956,6 +980,7 @@ final class AcpConversationSession {
         );
       }
       operation.receipt = receipt;
+      operation.preparation = null;
       if (!_disposing && _target == target) {
         _refreshComposer(operation);
         if (generation == _sendGeneration) {
@@ -971,17 +996,35 @@ final class AcpConversationSession {
       }
       operation.result.complete(receipt);
     } catch (error, stack) {
-      if (!_disposing && _target == target) {
-        if (error is AcpBusinessFailureView) {
-          _removeComposer(request.operationId, operation);
+      if (!preparation.isCompleted) preparation.complete(null);
+      Object failure = error;
+      if (error is! AcpBusinessFailureView) {
+        if (!dispatched) {
+          failure = AcpBusinessFailureView(
+            kind: AcpBusinessFailureKindView.preparation,
+            message: 'Composer preparation failed before sending: $error',
+          );
+        } else if (operation.cancellation case final cancellation?) {
+          if (await cancellation.then(
+            (value) => value,
+            onError: (_) => false,
+          )) {
+            failure = _composerCancelled();
+          }
         }
+      }
+      if (failure is AcpBusinessFailureView) {
+        operation.preparation = null;
+        _removeComposer(request.operationId, operation);
+      }
+      if (!_disposing && _target == target) {
         if (generation == _sendGeneration) {
           _sendPending = false;
-          _error = error;
+          _error = failure;
         }
         _publish();
       }
-      operation.result.completeError(error, stack);
+      operation.result.completeError(failure, stack);
     }
   }
 
@@ -1288,7 +1331,18 @@ final class _ComposerPresentation {
   final List<AcpSubmittedAttachment> pendingAttachments;
   int? entryIndex;
   AcpComposerReceipt? receipt;
+  Completer<AcpPreparedComposer?>? preparation = Completer();
+  Future<bool>? cancellation;
   final result = Completer<AcpComposerReceipt>();
+
+  Future<bool> cancel() => cancellation ??= _cancel();
+
+  Future<bool> _cancel() async {
+    final preparation = this.preparation;
+    if (preparation == null) return false;
+    final handle = await preparation.future;
+    return handle == null || await handle.cancel();
+  }
 
   AcpConversationMessageItem snapshot([
     List<AcpConversationMessagePart> parts = const [

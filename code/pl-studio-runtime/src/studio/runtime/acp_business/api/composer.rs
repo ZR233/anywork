@@ -2,6 +2,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use pl_model::attachment_delivery::{
     BoundMethods, Cause, FileFacts, FileMethod, Method, MethodFailure, Quote,
 };
+use std::sync::Mutex;
 
 use crate::{
     AttachmentRecord, AttachmentStorage, HostAttachmentAuthorization,
@@ -25,7 +26,128 @@ const MAX_EMBEDDED_BYTES: u64 = 512 * 1024;
 const MAX_PREVIEW_BYTES: u64 = 256 * 1024;
 const RECEIPT_WINDOW: usize = 128;
 
+/// Owns one Composer submission admitted for a particular ACP instance.
+/// Dropping an unused handle releases its staging lease.
+pub struct PreparedAcpComposer {
+    studio: StudioRuntime,
+    target: AcpSessionTarget,
+    operation_id: String,
+    admission: Option<sdk::UserPromptAdmission>,
+    state: Mutex<PreparedState>,
+}
+
+enum PreparedState {
+    Waiting(ComposerAdmission),
+    Submitted,
+    Cancelled,
+}
+
+enum ComposerAdmission {
+    Reserved(Arc<Operation>, sdk::UserPromptAdmission),
+    Replay((String, AcpComposerReceipt)),
+}
+
+impl PreparedAcpComposer {
+    /// Confirms cancellation only while the original operation cannot have sent its prompt.
+    pub fn cancel(&self) -> bool {
+        let mut state = self.state.lock().unwrap();
+        if !self
+            .admission
+            .as_ref()
+            .is_some_and(sdk::UserPromptAdmission::cancel)
+        {
+            return false;
+        }
+        let previous = std::mem::replace(&mut *state, PreparedState::Cancelled);
+        drop(state);
+        drop(previous);
+        true
+    }
+
+    /// Consumes this handle's submission right. Use a fresh handle to replay an accepted input.
+    pub async fn submit(
+        &self,
+        text: String,
+        attachments: Vec<ComposerAttachmentSource>,
+    ) -> Result<AcpComposerReceipt, AcpBusinessFailure> {
+        let prepared = {
+            let mut state = self.state.lock().unwrap();
+            match &*state {
+                PreparedState::Cancelled => return Err(projection::failure(sdk::Error::Cancelled)),
+                PreparedState::Submitted => return Err(projection::failure(sdk::Error::Stale)),
+                PreparedState::Waiting(_) => {}
+            }
+            let PreparedState::Waiting(prepared) =
+                std::mem::replace(&mut *state, PreparedState::Submitted)
+            else {
+                unreachable!("only a waiting handle can submit");
+            };
+            prepared
+        };
+        if let ComposerAdmission::Reserved(operation, _) = &prepared {
+            operation.start(&attachments).map_err(composer_failure)?;
+        }
+        self.studio
+            .submit_acp_composer_request(
+                AcpSubmitComposerRequest {
+                    target: self.target.clone(),
+                    operation_id: self.operation_id.clone(),
+                    text,
+                    attachments,
+                },
+                Some(prepared),
+            )
+            .await
+            .map_err(composer_failure)
+    }
+}
+
 impl StudioRuntime {
+    /// Registers the desktop/SDK operation before handing out its submit and cancel endpoint.
+    pub fn prepare_acp_composer(
+        &self,
+        target: AcpSessionTarget,
+        operation_id: String,
+    ) -> Result<PreparedAcpComposer, AcpBusinessFailure> {
+        if self.shutdown_committed() {
+            return Err(projection::failure(sdk::Error::Closed));
+        }
+        let resources = self.business_resources(&target)?;
+        let prepared = self
+            .reserve_acp_composer(&resources, &operation_id, None)
+            .map_err(composer_failure)?;
+        let admission = match &prepared {
+            ComposerAdmission::Reserved(_, admission) => Some(admission.clone()),
+            ComposerAdmission::Replay(_) => None,
+        };
+        Ok(PreparedAcpComposer {
+            studio: self.clone(),
+            target,
+            operation_id,
+            admission,
+            state: Mutex::new(PreparedState::Waiting(prepared)),
+        })
+    }
+
+    fn reserve_acp_composer(
+        &self,
+        resources: &AcpResources,
+        operation_id: &str,
+        attachments: Option<&[ComposerAttachmentSource]>,
+    ) -> Result<ComposerAdmission> {
+        // Publication stores its receipt before releasing its stage. Hold the
+        // receipt lock through reservation so a replay cannot reserve a new stage.
+        let receipts = resources.composer_receipts.lock().unwrap();
+        if let Some(receipt) = receipts
+            .iter()
+            .find(|(_, receipt)| receipt.operation_id == operation_id)
+        {
+            return Ok(ComposerAdmission::Replay(receipt.clone()));
+        }
+        let (operation, admission) = self.composer_staging.begin_acp(operation_id, attachments)?;
+        Ok(ComposerAdmission::Reserved(Arc::new(operation), admission))
+    }
+
     /// Reserves the exact ACP session instance, prepares its attachments, then publishes one prompt.
     pub async fn acp_submit_composer(
         &self,
@@ -40,7 +162,7 @@ impl StudioRuntime {
             text,
             attachments,
         };
-        self.submit_acp_composer_request(request)
+        self.submit_acp_composer_request(request, None)
             .await
             .map_err(composer_failure)
     }
@@ -48,6 +170,7 @@ impl StudioRuntime {
     fn submit_acp_composer_request(
         &self,
         request: AcpSubmitComposerRequest,
+        prepared: Option<ComposerAdmission>,
     ) -> impl std::future::Future<Output = Result<AcpComposerReceipt>> + Send + '_ {
         Box::pin(async move {
             let AcpSubmitComposerRequest {
@@ -69,13 +192,15 @@ impl StudioRuntime {
                 projection::failure(sdk::Error::Closed)
             );
             let resources = self.business_resources(&target)?;
-            let accepted = composer_receipt(&resources, &operation_id);
-            let operation = accepted
-                .is_none()
-                .then(|| self.composer_staging.begin_acp(&operation_id, &attachments));
+            let prepared = prepared.map_or_else(
+                || self.reserve_acp_composer(&resources, &operation_id, Some(&attachments)),
+                Ok,
+            );
             let cancelled = async {
-                match &operation {
-                    Some(Ok((operation, _))) => operation.cancellation.cancelled().await,
+                match &prepared {
+                    Ok(ComposerAdmission::Reserved(operation, _)) => {
+                        operation.cancellation.cancelled().await
+                    }
                     _ => std::future::pending().await,
                 }
             };
@@ -92,13 +217,19 @@ impl StudioRuntime {
                     tokio::task::spawn_blocking(move || input_fingerprint(&frozen_text, &frozen_sources)).await
                 } => fingerprint?,
             };
-            if let Some(receipt) = accepted.or_else(|| composer_receipt(&resources, &operation_id))
-            {
-                return matching_receipt(receipt, &fingerprint);
-            }
-            // A successful replay can refer to staging already consumed by the original request.
-            let (operation, admission) = operation.expect("new ACP composer operation")?;
-            let operation = Arc::new(operation);
+            let (operation, admission) = match prepared {
+                Ok(ComposerAdmission::Reserved(operation, admission)) => (operation, admission),
+                Ok(ComposerAdmission::Replay(receipt)) => {
+                    return matching_receipt(receipt, &fingerprint);
+                }
+                Err(error) => {
+                    // An original publication can finish while an HTTP retry fingerprints its input.
+                    return match composer_receipt(&resources, &operation_id) {
+                        Some(receipt) => matching_receipt(receipt, &fingerprint),
+                        None => Err(error),
+                    };
+                }
+            };
             let _cancel_on_drop = SubmissionWaiter(admission.clone());
             let destination = self.store.composer_destination(&target.thread_id)?;
             let closing = resources.cancellation.clone();

@@ -325,10 +325,52 @@ void main() {
     expect(h.sessions.conversationForThread('thread')!.state.activeRun, isNull);
     await composer.cancelSubmission();
     await sending;
-    expect(h.transport.cancelledOperationIds, [id]);
+    expect(h.transport.cancelledOperationIds, isEmpty);
+    expect(h.calls('prepareComposer'), isEmpty);
     expect(h.submissions, isEmpty);
     expect(composer.state.draft, 'keep my input');
     expect(composer.state.isSubmissionPending, isFalse);
+  });
+
+  test('cancelling while host prepare is pending releases its reservation without sending', () async {
+    final h = _Harness();
+    final owner = await h.open();
+    final composer = await h.composer();
+    final gate = Completer<void>();
+    AcpComposerRequest? reserved;
+    h.port.onPrepareComposer = (request) async {
+      if (reserved != null) {
+        throw AcpBusinessFailureView(
+          kind: AcpBusinessFailureKindView.busy,
+          message: 'Only one preparation is available',
+        );
+      }
+      reserved = request;
+      await gate.future;
+    };
+    h.port.onCancelComposer = (request) async {
+      expect(request, same(reserved));
+      reserved = null;
+      return true;
+    };
+    composer.updateDraft('keep prepared input');
+    final submitting = composer.submit();
+    await h.port.enteredComposerPrepare.future;
+    final original = h.calls('prepareComposer').single as AcpComposerRequest;
+    expect(original.operationId, composer.state.inputId);
+    final cancelling = composer.cancelSubmission();
+    expect(h.calls('cancelComposer'), isEmpty);
+    gate.complete();
+    await cancelling;
+    await submitting;
+    expect(h.calls('cancelComposer'), [same(original)]);
+    expect(h.submissions, isEmpty);
+    expect(h.transport.cancelledOperationIds, isEmpty);
+    expect(owner.state.content, isEmpty);
+    expect(composer.state.draft, 'keep prepared input');
+    await composer.submit();
+    expect(h.submissions.single.text, 'keep prepared input');
+    expect(h.submissions.single.operationId, isNot(original.operationId));
   });
 
   test('first ACP submit uses the start frozen id for actual submit and cancellation', () async {
@@ -338,22 +380,27 @@ void main() {
     await start.prepareAcp('workspace');
     start.updateDraft('workspace', 'first frozen input');
     h.port.composerResult = Completer<AcpComposerReceipt>();
+    final hostCancellation = Completer<bool>();
+    h.port.onCancelComposer = (_) => hostCancellation.future;
     final sending = start.submit('workspace');
     await h.port.enteredComposer.future;
     final request =
         h.port.calls.where((call) => call.$1 == 'submitComposer').single.$2
             as AcpComposerRequest;
     final cancel = start.cancelSubmission('workspace');
-    expect(h.transport.cancelledOperationIds, [request.operationId]);
+    await h.port.enteredComposerCancel.future;
+    expect(h.calls('prepareComposer'), [same(request)]);
+    expect(h.calls('cancelComposer'), [same(request)]);
     h.port.composerResult!.completeError(
-      AcpBusinessFailureView(
-        kind: AcpBusinessFailureKindView.busy,
-        message: 'cancelled during preparation',
+      const AcpCommandOutcomeUnknown(
+        command: 'submitComposer',
+        cause: 'lost reply during preparation cancellation',
       ),
     );
+    hostCancellation.complete(true);
     expect(await sending, isFalse);
     await cancel;
-    expect(h.transport.cancelledOperationIds, [request.operationId]);
+    expect(h.transport.cancelledOperationIds, isEmpty);
     expect(h.sessions.conversationForThread('thread')!.state.activeRun, isNull);
     h.port.composerResult = null;
     expect(await start.submit('workspace'), isTrue);
@@ -362,6 +409,87 @@ void main() {
             as AcpComposerRequest;
     expect(retry.operationId, isNot(request.operationId));
   });
+
+  test('a refused cancellation keeps an admitted submission with a lost receipt sealed', () async {
+    final h = _Harness();
+    final owner = await h.open();
+    final composer = await h.composer();
+    final receipt = h.port.composerResult = Completer<AcpComposerReceipt>();
+    final hostCancellation = Completer<bool>();
+    h.port.onCancelComposer = (_) => hostCancellation.future;
+    composer.updateDraft('accepted by host');
+    final submitting = composer.submit();
+    await h.port.enteredComposer.future;
+    final original = h.submissions.single;
+    final cancelling = composer.cancelSubmission();
+    await h.port.enteredComposerCancel.future;
+    const unknown = AcpCommandOutcomeUnknown(
+      command: 'submitComposer',
+      cause: 'lost acceptance receipt',
+    );
+    receipt.completeError(unknown);
+    hostCancellation.complete(false);
+    await cancelling;
+    await submitting;
+    expect(h.calls('cancelComposer'), [same(original)]);
+    expect(h.transport.cancelledOperationIds, isEmpty);
+    expect(owner.state.error, same(unknown));
+    expect(
+      (owner.state.content.single as AcpConversationMessageItem).operationId,
+      original.operationId,
+    );
+    expect(composer.state.draft, 'accepted by host');
+    h.port.composerResult = null;
+    await composer.submit();
+    composer.updateDraft('new draft');
+    await composer.submit();
+    expect(h.submissions, [same(original)]);
+    expect(composer.state.draft, 'new draft');
+  });
+
+  for (final prepareFailure in [
+    AcpBusinessFailureView(
+      kind: AcpBusinessFailureKindView.busy,
+      message: 'Composer capacity unavailable',
+    ),
+    const AcpCommandOutcomeUnknown(
+      command: 'prepareComposer',
+      cause: 'lost prepare response',
+    ),
+  ]) {
+    test(
+      'first ACP prepare failure is unsent and permits explicit retry ($prepareFailure)',
+      () async {
+        final h = _Harness();
+        final start = h.repository.startDraft;
+        start.setAcpService('workspace', 'account');
+        await start.prepareAcp('workspace');
+        start.updateDraft('workspace', 'retry confirmed unsent input');
+        h.port.onPrepareComposer = (_) async => throw prepareFailure;
+        expect(await start.submit('workspace'), isFalse);
+        expect(h.calls('prepareComposer'), hasLength(1));
+        expect(h.submissions, isEmpty);
+        final composer = h.repository.composer('thread');
+        expect(composer.state.draft, 'retry confirmed unsent input');
+        final owner = h.sessions.conversationForThread('thread')!;
+        expect(owner.state.content, isEmpty);
+        expect(
+          owner.state.error,
+          isA<AcpBusinessFailureView>().having(
+            (error) => error.kind,
+            'kind',
+            prepareFailure is AcpBusinessFailureView
+                ? AcpBusinessFailureKindView.busy
+                : AcpBusinessFailureKindView.preparation,
+          ),
+        );
+        h.port.onPrepareComposer = null;
+        expect(await start.submit('workspace'), isTrue);
+        expect(h.calls('open'), hasLength(1));
+        expect(h.submissions.single.text, 'retry confirmed unsent input');
+      },
+    );
+  }
 
   test('cancelling while first ACP commit is pending never dispatches a later composer submit', () async {
     final h = _Harness();
@@ -373,10 +501,11 @@ void main() {
     final sending = start.submit('workspace');
     await h.port.enteredCommit.future;
     final cancel = start.cancelSubmission('workspace');
-    expect(h.transport.cancelledOperationIds, hasLength(1));
+    expect(h.transport.cancelledOperationIds, isEmpty);
     h.port.commitDraftResult!.complete();
     expect(await sending, isFalse);
     await cancel;
+    expect(h.calls('prepareComposer'), isEmpty);
     expect(h.submissions, isEmpty);
     expect(h.repository.composer('thread').state.draft, 'cancel before prompt');
   });

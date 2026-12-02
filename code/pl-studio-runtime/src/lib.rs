@@ -9,7 +9,9 @@ extern crate self as pl_studio_runtime;
 
 pub(crate) use any_agent::context::content_hash as canonical_content_hash;
 pub(crate) use studio::thread_projection::{ExecutionItem, ExecutionShape, ItemStamp};
-pub use studio::{AcpSessionCompletion, AcpSessionObservation, AcpSessionOpen};
+pub use studio::{
+    AcpSessionCompletion, AcpSessionObservation, AcpSessionOpen, PreparedAcpComposer,
+};
 mod hash;
 mod toml_schema;
 mod tool_json;

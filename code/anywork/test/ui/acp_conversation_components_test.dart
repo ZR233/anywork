@@ -64,6 +64,7 @@ void main() {
       final harness = await AcpComponentHarness.create(transport: transport);
       addTearDown(() => harness.close(tester));
       harness.port.composerResult = Completer<AcpComposerReceipt>();
+      harness.port.onCancelComposer = (_) async => true;
       addTearDown(() {
         if (!harness.port.composerResult!.isCompleted) {
           harness.port.composerResult!.completeError(
@@ -97,15 +98,22 @@ void main() {
               as AcpComposerRequest;
       expect(harness.owner.state.activeRun, isNull);
       await tester.tap(action);
-      await pumpClientUntil(
+      await pumpClientFuture(
         tester,
-        () => transport.cancelledOperations.isNotEmpty,
+        harness.port.enteredComposerCancel.future,
         'frozen cancellation',
       );
-      expect(transport.cancelledOperations, [request.operationId]);
+      expect(
+        harness.port.calls
+            .where((call) => call.$1 == 'cancelComposer')
+            .single
+            .$2,
+        same(request),
+      );
+      expect(transport.cancelledOperations, isEmpty);
       harness.port.composerResult!.completeError(
         AcpBusinessFailureView(
-          kind: AcpBusinessFailureKindView.busy,
+          kind: AcpBusinessFailureKindView.cancelled,
           message: 'cancelled',
         ),
       );
@@ -116,6 +124,7 @@ void main() {
       );
       expect(harness.owner.state.activeRun, isNull);
       expect(harness.owner.state.content, isEmpty);
+      expect(draft.state.draft, 'cancel this preparation');
     },
   );
 

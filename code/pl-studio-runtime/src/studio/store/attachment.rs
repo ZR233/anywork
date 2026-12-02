@@ -21,11 +21,11 @@ pub(super) struct AttachmentCatalogLocks {
     by_thread: Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>,
     #[cfg(test)]
     write_pause: crate::studio::io_pause::IoPause,
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     write_fault: Mutex<Option<(String, AttachmentWriteFault)>>,
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 #[derive(Clone, Copy)]
 pub(in crate::studio) enum AttachmentWriteFault {
     BeforeReplace,
@@ -71,7 +71,7 @@ impl StudioStore {
         &self.attachment_locks.write_pause
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(in crate::studio) fn fail_attachment_write(
         &self,
         thread_id: &str,
@@ -379,9 +379,9 @@ impl StudioStore {
         let session = self.registered_session_paths(&catalog.thread_id)?;
         self.validate_attachments(&session, catalog).await?;
         tokio::fs::create_dir_all(session.root()).await?;
-        #[cfg(test)]
+        #[cfg(all(test, target_os = "linux"))]
         let fault = self.take_attachment_write_fault(&catalog.thread_id);
-        #[cfg(test)]
+        #[cfg(all(test, target_os = "linux"))]
         if matches!(fault, Some(AttachmentWriteFault::BeforeReplace)) {
             return Err(std::io::Error::other(
                 "injected attachment catalog failure before replace",
@@ -389,7 +389,7 @@ impl StudioStore {
             .into());
         }
         write_migrated_attachment_catalog(&session.attachments_catalog(), catalog).await?;
-        #[cfg(test)]
+        #[cfg(all(test, target_os = "linux"))]
         if matches!(fault, Some(AttachmentWriteFault::AfterReplace { .. })) {
             return Err(std::io::Error::other(
                 "injected attachment catalog directory sync failure",
@@ -399,7 +399,7 @@ impl StudioStore {
         Ok(())
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     fn take_attachment_write_fault(&self, thread_id: &str) -> Option<AttachmentWriteFault> {
         let mut faults = self.attachment_locks.write_fault.lock().unwrap();
         let (owner, fault) = faults.as_mut()?;
