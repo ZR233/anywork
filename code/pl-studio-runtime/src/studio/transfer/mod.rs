@@ -8,12 +8,13 @@ mod windows;
 
 use std::sync::{Arc, Mutex, OnceLock};
 
+use any_agent::thread::ThreadError;
 use anyhow::{Context, Result, ensure};
 use pl_remote_helper::{Executor, fs::transfer::TransferState};
 use pl_tool::{invocation::WorkspaceInvocation, remote::SshManager, workspace::ToolWorkspace};
 use pl_tool_transfer::{
-    BoundTransfer, ResolvedTransfer, Source, SourceCheckpoint, Start, TransferPort,
-    TransferProgress,
+    BoundTransfer, Error as TransferError, ResolvedTransfer, Source, SourceCheckpoint, Start,
+    TransferPort, TransferProgress,
 };
 use tokio::sync::{Semaphore, watch};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
@@ -42,7 +43,7 @@ pub(in crate::studio) enum Remote {
         manager: Arc<SshManager>,
         alias: String,
     },
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     Test {
         executor: Arc<tokio::sync::RwLock<Executor>>,
         host_root: std::path::PathBuf,
@@ -51,9 +52,15 @@ pub(in crate::studio) enum Remote {
     },
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
+pub(in crate::studio) enum TestPauseAt {
+    ResumePreparation,
+    DurableOffset(u64),
+}
+
+#[cfg(all(test, target_os = "linux"))]
 pub(in crate::studio) struct TestPause {
-    pub durable_offset: u64,
+    pub at: TestPauseAt,
     pub reached: tokio::sync::Notify,
     pub release: tokio::sync::Notify,
     pub used: std::sync::atomic::AtomicBool,
@@ -85,7 +92,7 @@ impl TransferBinding {
                 );
                 binding.execution.executor().clone()
             }
-            #[cfg(test)]
+            #[cfg(all(test, target_os = "linux"))]
             Remote::Test { executor, .. } => executor.read().await.clone(),
         };
         ensure!(
@@ -100,7 +107,10 @@ impl TransferBinding {
         args: pl_tool_transfer::TransferArgs,
         invocation: WorkspaceInvocation,
     ) -> Result<pl_tool_transfer::TransferOutcome, any_agent::tool::opaque::ToolError> {
-        use any_agent::{model::ToolProgressUpdate, thread::ThreadError, tool::opaque::ToolError};
+        use any_agent::{
+            model::ToolProgressUpdate,
+            tool::{ToolOutput, opaque::ToolError},
+        };
         use pl_agent_tool::typed::TypedTool;
         static TRANSFERS: OnceLock<Semaphore> = OnceLock::new();
         if invocation.owner_id != self.thread_id {
@@ -162,7 +172,7 @@ impl TransferBinding {
                     token,
                     None,
                     result.is_ok(),
-                    matches!(result, Err(pl_tool_transfer::Error::Cancelled)),
+                    matches!(result, Err(TransferError::Cancelled)),
                 )
                 .await
         {
@@ -178,23 +188,29 @@ impl TransferBinding {
                 report(update).await;
             }
         }
+        let cancelled = |resume_id: Option<String>| {
+            let error = ToolError::new(ThreadError::Cancelled);
+            match resume_id {
+                Some(id) => error.with_output(ToolOutput::json(
+                    serde_json::json!({"transfer_id": id, "status": "resumable"}),
+                )),
+                None => error,
+            }
+        };
         match result {
             Ok(result) => Ok(result),
-            Err(pl_tool_transfer::Error::Cancelled) => Err(ToolError::new(ThreadError::Cancelled)),
-            Err(pl_tool_transfer::Error::Host(error)) if error.is::<OwnerClosing>() => {
+            Err(TransferError::Cancelled) => Err(cancelled(None)),
+            Err(TransferError::ResumeCancelled { transfer_id }) => {
+                Err(cancelled(Some(transfer_id)))
+            }
+            Err(TransferError::Host(error)) if error.is::<OwnerClosing>() => {
                 let id = port
                     .state
                     .lock()
                     .expect("transfer state")
                     .transfer_id
                     .clone();
-                let error = ToolError::new(ThreadError::Cancelled);
-                match id {
-                    Some(id) => Err(error.with_output(any_agent::tool::ToolOutput::json(
-                        serde_json::json!({"transfer_id": id, "status": "resumable"}),
-                    ))),
-                    None => Err(error),
-                }
+                Err(cancelled(id))
             }
             Err(error) => {
                 let task = port
@@ -312,7 +328,7 @@ impl Port {
                     "transfer workspace route changed"
                 );
             }
-            #[cfg(test)]
+            #[cfg(all(test, target_os = "linux"))]
             Remote::Test { .. } => (),
         }
         Ok(agent.session_id)
@@ -436,12 +452,15 @@ impl Port {
         self.ensure_owner_open()?;
         let endpoints = &transfer.endpoints;
         let target = &transfer.target;
-        #[cfg(test)]
+        #[cfg(all(test, target_os = "linux"))]
         if let Remote::Test {
             pause: Some(pause), ..
         } = &self.binding.remote
             && !target.locator.transfer_id.is_empty()
-            && target.durable_offset == pause.durable_offset
+            && match pause.at {
+                TestPauseAt::ResumePreparation => self.staging_token().is_none(),
+                TestPauseAt::DurableOffset(offset) => target.durable_offset == offset,
+            }
             && !pause.used.swap(true, std::sync::atomic::Ordering::Relaxed)
         {
             pause.reached.notify_one();
@@ -452,10 +471,12 @@ impl Port {
         }
         let source = self.source();
         if let Some(tasks) = &self.invocation.tasks {
-            tasks
-                .validate_execution()
-                .await
-                .map_err(|error| anyhow::Error::from_boxed(error.source))?;
+            tasks.validate_execution().await.map_err(|error| {
+                match error.source.downcast::<ThreadError>() {
+                    Ok(error) => (*error).into(),
+                    Err(source) => anyhow::Error::from_boxed(source),
+                }
+            })?;
         }
         let authority = self.authority(&source).await?;
         if let Some(authority) = authority {
@@ -576,7 +597,15 @@ impl TransferPort for Port {
     }
 
     async fn check(&self, transfer: &BoundTransfer) -> pl_tool_transfer::Result<()> {
-        self.check_transfer(transfer).await.map_err(host_error)
+        self.check_transfer(transfer).await.map_err(|error| {
+            if matches!(error.downcast_ref(), Some(ThreadError::Cancelled)) {
+                if self.binding.shutdown.is_cancelled() {
+                    return TransferError::Host(Box::new(OwnerClosing));
+                }
+                return TransferError::Cancelled;
+            }
+            host_error(error)
+        })
     }
 
     async fn load_source_checkpoint(
@@ -605,7 +634,7 @@ impl TransferPort for Port {
     ) -> pl_tool_transfer::Result<()> {
         let record = self.record(id).map_err(host_error)?;
         let acknowledged = self.state.lock().expect("transfer state").durable_offset;
-        #[cfg(test)]
+        #[cfg(all(test, target_os = "linux"))]
         let first_checkpoint =
             checkpoint.offset == pl_remote_helper::fs::transfer::CHECKPOINT_BYTES;
         self.storage
@@ -617,7 +646,7 @@ impl TransferPort for Port {
             .await
             .map_err(|error| host_error(error.into()))?
             .map_err(host_error)?;
-        #[cfg(test)]
+        #[cfg(all(test, target_os = "linux"))]
         if first_checkpoint
             && let Remote::Test {
                 drop_checkpoint_ack: Some(arm),

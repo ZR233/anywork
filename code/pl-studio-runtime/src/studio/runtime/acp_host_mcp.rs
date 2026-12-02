@@ -2731,8 +2731,8 @@ mod tests {
     #[tokio::test]
     async fn ssh_workspace_mcp_transfer_resumes_over_a_new_executor_and_cancels_owned_work()
     -> Result<()> {
-        use crate::studio::transfer::{Remote, TestPause};
-        use pl_remote_helper::fs::transfer::{CHECKPOINT_BYTES, StatusRequest};
+        use crate::studio::transfer::{Remote, TestPause, TestPauseAt};
+        use pl_remote_helper::fs::transfer::{CHECKPOINT_BYTES, StatusRequest, TransferState};
         use sha2::{Digest, Sha256};
         with_ssh_workspace(|h| {
             Box::pin(async move {
@@ -2741,7 +2741,7 @@ mod tests {
                 tokio::fs::write(&source, &bytes).await?;
                 let id = h.authorize_transfer_source(&source).await?;
                 let pause = Arc::new(TestPause {
-                    durable_offset: 0,
+                    at: TestPauseAt::DurableOffset(0),
                     reached: Default::default(),
                     release: Default::default(),
                     used: Default::default(),
@@ -2783,7 +2783,7 @@ mod tests {
                     .context("transfer progress ID")?;
                 pause.release.notify_one();
                 let wait = peer
-                    .tool("anywork_wait", json!({"taskIds":[task],"timeoutMs":30000}))
+                    .completed_value("anywork_wait", json!({"taskIds":[task],"timeoutMs":30000}))
                     .await?;
                 ensure!(
                     wait["tasks"][0]["taskId"] == task && wait["tasks"][0]["status"] == "failed",
@@ -2838,11 +2838,71 @@ mod tests {
                         interrupted.durable_offset == CHECKPOINT_BYTES,
                         "the discarded ACK did not cover a durable checkpoint"
                     );
+                    let resume_pause = Arc::new(TestPause {
+                        at: TestPauseAt::ResumePreparation,
+                        reached: Default::default(),
+                        release: Default::default(),
+                        used: Default::default(),
+                    });
+                    let mut resume_binding = binding.clone();
+                    if let Some(transfer) = &mut resume_binding.transfer
+                        && let Remote::Test { pause, .. } = &mut transfer.remote
+                    {
+                        *pause = Some(resume_pause.clone());
+                    }
+                    let mut resume_peer = h.start(&config, resume_binding).await?;
+                    let resume = json!({"action":"resume","transfer_id":transfer});
+                    let pending = resume_peer.tool("anywork_transfer_file", resume.clone()).await?;
+                    let task = pending["taskId"].as_str().context("preparation task")?;
+                    ensure!(pending["status"] == "running");
+                    tokio::time::timeout(Duration::from_secs(15), resume_pause.reached.notified())
+                        .await
+                        .context("resume did not reach the check before writer acquisition")?;
+                    resume_peer
+                        .tool("anywork_cancel_tool_task", json!({"taskId":task}))
+                        .await?;
+                    resume_pause.release.notify_one();
+                    let wait = resume_peer
+                        .completed_value("anywork_wait", json!({"taskIds":[task],"timeoutMs":30000}))
+                        .await?;
+                    ensure!(
+                        wait["tasks"][0]["taskId"] == task && wait["tasks"][0]["status"] == "cancelled",
+                        "resume cancelled before acquiring the writer: {wait}"
+                    );
+                    let terminal = resume_peer
+                        .tool("anywork_get_tool_task", json!({"taskId":task,"resultCursor":0}))
+                        .await?;
+                    ensure!(
+                        terminal["task"]["taskId"] == task
+                            && terminal["task"]["status"] == "cancelled"
+                            && terminal.get("archiveError").is_none(),
+                        "cancelled resume lost its original archived task: {terminal}"
+                    );
+                    let archived_json = terminal["result"]["content"]
+                        .as_str()
+                        .context("archived resume result")?;
+                    let archived: pl_studio_mcp::HostResult = serde_json::from_str(archived_json)?;
+                    ensure!(
+                        archived.is_error
+                            && archived.result.data() == Some(&json!({"transfer_id":transfer,"status":"resumable"})),
+                        "cancelled resume lost its recoverable transfer ID: {archived_json}"
+                    );
+                    let retained = fresh
+                        .fs()
+                        .transfer_status(StatusRequest {
+                            locator: locator.clone(),
+                            acquire_writer: false,
+                        })
+                        .await?;
+                    ensure!(
+                        retained.state == TransferState::InProgress
+                            && retained.writer_epoch == interrupted.writer_epoch
+                            && retained.durable_offset == CHECKPOINT_BYTES,
+                        "cancelled resume changed the writer or the confirmed checkpoint: {retained:?}"
+                    );
+                    ensure!(!h.root.join("large.bin").try_exists()?);
                     let result = peer
-                        .completed_value(
-                            "anywork_transfer_file",
-                            json!({"action":"resume","transfer_id":transfer}),
-                        )
+                        .completed_value("anywork_transfer_file", resume)
                         .await?;
                     ensure!(
                         result["transfer_id"] == transfer
@@ -2863,7 +2923,7 @@ mod tests {
 
                     let transfer = binding.transfer.as_mut().context("transfer binding")?;
                     let cancel_pause = Arc::new(TestPause {
-                        durable_offset: 0,
+                        at: TestPauseAt::DurableOffset(0),
                         reached: Default::default(),
                         release: Default::default(),
                         used: Default::default(),
@@ -2884,7 +2944,7 @@ mod tests {
                         .tool("anywork_cancel_tool_task", json!({"taskId":task}))
                         .await?;
                     let wait = other
-                        .tool("anywork_wait", json!({"taskIds":[task],"timeoutMs":30000}))
+                        .completed_value("anywork_wait", json!({"taskIds":[task],"timeoutMs":30000}))
                         .await?;
                     ensure!(
                         wait["tasks"][0]["status"] == "cancelled",
@@ -2893,7 +2953,7 @@ mod tests {
                     ensure!(!h.root.join("cancelled.bin").try_exists()?);
 
                     let owner_pause = Arc::new(TestPause {
-                        durable_offset: CHECKPOINT_BYTES,
+                        at: TestPauseAt::DurableOffset(CHECKPOINT_BYTES),
                         reached: Default::default(),
                         release: Default::default(),
                         used: Default::default(),
@@ -3020,7 +3080,7 @@ mod tests {
 
     #[tokio::test]
     async fn transfer_rechecks_destination_file_identity_before_replace() -> Result<()> {
-        use crate::studio::transfer::TestPause;
+        use crate::studio::transfer::{TestPause, TestPauseAt};
         with_ssh_workspace(|h| {
             Box::pin(async move {
                 let source = h.fixture.home.path().join("immutable.txt");
@@ -3030,7 +3090,7 @@ mod tests {
                 let alias = h.root.join("replacement.txt");
                 tokio::fs::write(&alias, b"previous target").await?;
                 let pause = Arc::new(TestPause {
-                    durable_offset: bytes.len() as u64,
+                    at: TestPauseAt::DurableOffset(bytes.len() as u64),
                     reached: Default::default(),
                     release: Default::default(),
                     used: Default::default(),
@@ -3049,7 +3109,7 @@ mod tests {
                 tokio::fs::hard_link(&source, &alias).await?;
                 pause.release.notify_one();
                 let wait = peer
-                    .tool("anywork_wait", json!({"taskIds":[task],"timeoutMs":30000}))
+                    .completed_value("anywork_wait", json!({"taskIds":[task],"timeoutMs":30000}))
                     .await?;
                 ensure!(
                     wait["tasks"][0]["status"] == "failed",

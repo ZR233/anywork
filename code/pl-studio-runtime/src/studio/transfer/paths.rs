@@ -23,7 +23,7 @@ const REMOTE_STAGING: &str = ".anywork-transfer-staging";
 
 impl Port {
     pub(super) fn host_root(&self) -> Result<PathBuf> {
-        #[cfg(test)]
+        #[cfg(all(test, target_os = "linux"))]
         if let super::Remote::Test { host_root, .. } = &self.binding.remote {
             return Ok(host_root.clone());
         }

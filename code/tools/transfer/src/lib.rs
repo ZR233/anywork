@@ -94,6 +94,9 @@ pub enum Error {
     Invalid(String),
     #[error("transfer cancelled")]
     Cancelled,
+    /// The resume stopped before acquiring a writer. The existing transaction is retained.
+    #[error("resume cancelled for transfer {transfer_id}")]
+    ResumeCancelled { transfer_id: String },
 }
 impl From<pl_remote_helper::ExecutionError> for Error {
     fn from(error: pl_remote_helper::ExecutionError) -> Self {
@@ -172,7 +175,8 @@ pub trait TransferPort: Send + Sync + 'static {
     ) -> impl Future<Output = Result<BoundTransfer>> + Send;
     /// Persist binding before any payload is copied; errors must remain visible.
     fn bind(&self, transfer: BoundTransfer) -> impl Future<Output = Result<()>> + Send;
-    /// Called after the exact default destination is known, and at each chunk.
+    /// Called before acquiring a writer and at each chunk. Return `Error::Cancelled`
+    /// when the host observes explicit cancellation.
     fn check(&self, transfer: &BoundTransfer) -> impl Future<Output = Result<()>> + Send;
     fn load_source_checkpoint(
         &self,
@@ -321,7 +325,15 @@ impl<P: TransferPort> TypedTool for TransferFileTool<P> {
                         "host returned a different transfer binding".into(),
                     ));
                 }
-                self.port.check(&bound).await?;
+                match self.port.check(&bound).await {
+                    Err(Error::Cancelled) if bound.target.state == TransferState::InProgress => {
+                        return Err(Error::ResumeCancelled { transfer_id });
+                    }
+                    result => result?,
+                }
+                // A completed check can race explicit cancellation. Observe the helper's
+                // publication decision without taking the writer or discarding its prefix.
+                let cancelled = cancel.is_cancelled();
                 let status = bound
                     .endpoints
                     .destination
@@ -329,7 +341,7 @@ impl<P: TransferPort> TypedTool for TransferFileTool<P> {
                     .fs()
                     .transfer_status(StatusRequest {
                         locator: bound.target.locator.clone(),
-                        acquire_writer: true,
+                        acquire_writer: !cancelled,
                     })
                     .await?;
                 if status.source_version != bound.target.source_version
@@ -338,6 +350,9 @@ impl<P: TransferPort> TypedTool for TransferFileTool<P> {
                     return Err(Error::Invalid(
                         "target transaction differs from host binding".into(),
                     ));
+                }
+                if cancelled && status.state == TransferState::InProgress {
+                    return Err(Error::ResumeCancelled { transfer_id });
                 }
                 bound.target = status;
                 self.port.bind(bound.clone()).await?;
@@ -357,8 +372,7 @@ impl<P: TransferPort> TypedTool for TransferFileTool<P> {
             result = operation => Some(result),
         };
         match result {
-            Some(result) => result,
-            None => {
+            None | Some(Err(Error::Cancelled)) => {
                 let status = abort_bound(&bound).await?;
                 if status.state == TransferState::Published {
                     outcome(&status)
@@ -366,6 +380,7 @@ impl<P: TransferPort> TypedTool for TransferFileTool<P> {
                     Err(Error::Cancelled)
                 }
             }
+            Some(result) => result,
         }
     }
 }

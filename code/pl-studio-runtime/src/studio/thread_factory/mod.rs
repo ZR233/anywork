@@ -27,7 +27,7 @@ mod ssh_binding;
 mod ssh_connection_events;
 mod thread_seed;
 mod thread_tools;
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 pub(in crate::studio) use thread_tools::bind_native_transfer;
 pub(crate) mod tool_bindings;
 mod workspace_validation;
