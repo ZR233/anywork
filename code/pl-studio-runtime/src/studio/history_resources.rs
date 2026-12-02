@@ -1,8 +1,8 @@
 //! Exact archived-resource ownership over the History entity index.
 use crate::history::{
-    HistoryBodyRole, HistoryDemand, HistoryEvent, HistoryEventKind, HistoryEventsQuery,
-    HistoryReader, HistoryTimelineRole, PendingBody, body::BusinessFactEnvelope, pack_bodies,
-    read_event_body_bytes,
+    HistoryBodyRole, HistoryDemand, HistoryEvent, HistoryEventKind, HistoryEventRecord,
+    HistoryEventsQuery, HistoryReader, HistoryTimelineRole, PendingBody,
+    body::BusinessFactEnvelope, pack_bodies, read_event_body_bytes,
 };
 use any_agent::{
     context::{OpaquePayload, ResourceReader, ResourceReference},
