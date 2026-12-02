@@ -66,16 +66,12 @@ enum AtomicPermissions {
 }
 
 fn atomic_write(path: &Path, content: &[u8], permissions: AtomicPermissions) -> io::Result<()> {
-    let directory = path
-        .parent()
-        .ok_or_else(|| io::Error::other("atomic write target has no parent directory"))?;
     // tempfile::keep and the native move API consume the spelling directly. Use the
     // existing parent's native Windows form without resolving the final file itself.
     #[cfg(windows)]
     let native_path = native_parent_path(path)?;
     #[cfg(windows)]
     let path = native_path.as_path();
-    #[cfg(windows)]
     let directory = path
         .parent()
         .ok_or_else(|| io::Error::other("atomic write target has no parent directory"))?;
