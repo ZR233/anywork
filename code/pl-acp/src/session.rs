@@ -289,6 +289,7 @@ pub struct Snapshot {
     pub modes: Option<SessionModeState>,
     pub active_run: Option<RunId>,
     pub last_completed: Option<Completed>,
+    pub host_instructions: Option<HostInstructionsSnapshot>,
     pub observation_gap: Option<Gap>,
     pub server_info: Option<Implementation>,
     pub auth_methods: Vec<crate::auth::AuthMethod>,
@@ -297,6 +298,20 @@ pub struct Snapshot {
     pub latest_text_performance: Option<TimedTextPerformance>,
     pub completed_turns: u64,
     pub updated_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostInstructionsDelivery {
+    SystemPromptAppend,
+    PromptAssistantContext,
+}
+
+/// 本实例准备的宿主指令，以及是否已通过选定的协议路径交付。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostInstructionsSnapshot {
+    pub text: Arc<str>,
+    pub delivery: HostInstructionsDelivery,
+    pub sent: bool,
 }
 
 /// driver 的协议结果与本地退出事实；不证明子进程/租约已回收。
@@ -325,6 +340,7 @@ pub enum ExitReason {
 
 type Reply<T> = oneshot::Sender<Result<T, Error>>;
 type ReplySlot<T> = Arc<Mutex<Option<Reply<T>>>>;
+type PromptAdmission = Box<dyn FnOnce(RunId) + Send>;
 
 fn deliver<T>(slot: &ReplySlot<T>, result: Result<T, Error>) {
     if let Some(reply) = slot.lock().expect("ACP reply slot panicked").take() {
@@ -344,9 +360,36 @@ impl PromptContent {
     }
 }
 
+struct PromptCommand {
+    content: PromptContent,
+    admitted: PromptAdmission,
+    reply: Reply<RunId>,
+}
+
+impl PromptCommand {
+    fn start(
+        self,
+        connection: &ConnectionTo<Agent>,
+        state: &Shared,
+        owner: &mut State,
+        origin: PromptOrigin,
+    ) {
+        let result = start_prompt(connection, state, owner, self.content, origin);
+        if let Ok(run) = &result {
+            (self.admitted)(*run);
+            owner.publish_activity();
+        }
+        let _ = self.reply.send(result);
+    }
+
+    fn reject(self, error: Error) {
+        let _ = self.reply.send(Err(error));
+    }
+}
+
 enum Command {
-    Submit(PromptContent, PromptOrigin, Reply<RunId>),
-    Replace(RunId, PromptContent, Reply<RunId>),
+    Submit(PromptOrigin, PromptCommand),
+    Replace(RunId, PromptCommand),
     Interrupt(RunId, Reply<()>),
     Config(SessionConfigId, SessionConfigOptionValue, Reply<()>),
     Mode(SessionModeId, Reply<()>),
@@ -441,6 +484,10 @@ pub enum SessionTitleUpdate {
 }
 
 impl Session {
+    pub fn host_instructions(&self) -> Option<HostInstructionsSnapshot> {
+        lock(&self.state).host_instructions.clone()
+    }
+
     /// 等待本次 open 的真实 ID 或失败，可重复调用；取消等待不撤销 open。
     /// 观察缺口不影响结算；成功不证明产品发布或宿主资源已回收。
     pub async fn opened(&self) -> Result<SessionId, Error> {
@@ -475,12 +522,34 @@ impl Session {
         content: Vec<ContentBlock>,
         host_context: Vec<ContentBlock>,
     ) -> Result<RunId, Error> {
-        let prompt = PromptContent {
-            user: content,
-            host: host_context,
-        };
-        self.call(|reply| Command::Submit(prompt, PromptOrigin::User, reply))
+        self.submit_with_admission(content, host_context, |_| {})
             .await
+    }
+
+    /// Records host-owned metadata after the SDK accepts the outgoing prompt. The run
+    /// and its instruction delivery state are committed under the session lock before
+    /// the callback, which runs under the same lock before snapshots can observe them.
+    /// The callback must be short and must not reenter this Session.
+    pub async fn submit_with_admission(
+        &self,
+        content: Vec<ContentBlock>,
+        host_context: Vec<ContentBlock>,
+        admitted: impl FnOnce(RunId) + Send + 'static,
+    ) -> Result<RunId, Error> {
+        self.call(|reply| {
+            Command::Submit(
+                PromptOrigin::User,
+                PromptCommand {
+                    content: PromptContent {
+                        user: content,
+                        host: host_context,
+                    },
+                    admitted: Box::new(admitted),
+                    reply,
+                },
+            )
+        })
+        .await
     }
 
     /// Submit the supplied host content without adding the fallback user-prompt
@@ -499,14 +568,17 @@ impl Session {
             () = admission.cancelled() => return Err(Error::Stale),
             permit = self.commands.reserve() => permit.map_err(|_| Error::Stale)?,
         };
-        let (tx, rx) = oneshot::channel();
+        let (reply, rx) = oneshot::channel();
         permit.send(Command::Submit(
-            PromptContent {
-                user: Vec::new(),
-                host: content,
-            },
             PromptOrigin::Host(admission.clone()),
-            tx,
+            PromptCommand {
+                content: PromptContent {
+                    user: Vec::new(),
+                    host: content,
+                },
+                admitted: Box::new(|_| {}),
+                reply,
+            },
         ));
         match rx.await.map_err(|_| Error::Closed)? {
             Err(Error::Closed) => Err(Error::Stale),
@@ -528,12 +600,33 @@ impl Session {
         content: Vec<ContentBlock>,
         host_context: Vec<ContentBlock>,
     ) -> Result<RunId, Error> {
-        let prompt = PromptContent {
-            user: content,
-            host: host_context,
-        };
-        self.call(|reply| Command::Replace(run, prompt, reply))
+        self.replace_with_admission(run, content, host_context, |_| {})
             .await
+    }
+
+    /// Records host metadata when the replacement itself starts, after the old prompt ends.
+    /// The callback follows the same rules as [`Self::submit_with_admission`].
+    pub async fn replace_with_admission(
+        &self,
+        run: RunId,
+        content: Vec<ContentBlock>,
+        host_context: Vec<ContentBlock>,
+        admitted: impl FnOnce(RunId) + Send + 'static,
+    ) -> Result<RunId, Error> {
+        self.call(|reply| {
+            Command::Replace(
+                run,
+                PromptCommand {
+                    content: PromptContent {
+                        user: content,
+                        host: host_context,
+                    },
+                    admitted: Box::new(admitted),
+                    reply,
+                },
+            )
+        })
+        .await
     }
 
     pub async fn interrupt(&self, run: RunId) -> Result<(), Error> {
@@ -570,6 +663,15 @@ impl Session {
     /// 读取驱动维护的原状态；驱动退出后仍可读取最终关闭及完成事实。
     pub async fn snapshot(&self) -> Result<Snapshot, Error> {
         Ok(lock(&self.state).snapshot())
+    }
+
+    /// Reads the SDK snapshot and related host metadata at the same admission cut.
+    /// The reader runs under the SDK state lock and must be short and never reenter this Session.
+    pub fn snapshot_with<T>(&self, read: impl FnOnce(&Snapshot) -> T) -> (Snapshot, T) {
+        let state = lock(&self.state);
+        let snapshot = state.snapshot();
+        let related = read(&snapshot);
+        (snapshot, related)
     }
 
     /// Whether the original observation can still receive events.
@@ -745,7 +847,7 @@ fn make_channel(
         completion_changes: Some(completion_changes),
         title_changes: Some(title_changes),
         activity_changes: Some(activity_changes),
-        prompt_instructions: None,
+        host_instructions: None,
         on_text_performance: request.on_text_performance.clone(),
         next_run: 0,
         allow_once_for_tool: None,
@@ -909,7 +1011,7 @@ pub(crate) struct State {
     completion_changes: Option<watch::Sender<u64>>,
     title_changes: Option<watch::Sender<Option<SessionTitleUpdate>>>,
     activity_changes: Option<watch::Sender<Option<PromptActivity>>>,
-    prompt_instructions: Option<String>,
+    host_instructions: Option<HostInstructionsSnapshot>,
     on_text_performance: Option<OnTextPerformance>,
     next_run: u64,
     allow_once_for_tool: Option<AllowOnceForTool>,
@@ -917,7 +1019,7 @@ pub(crate) struct State {
     permission_sequence: u64,
     permissions: Vec<Permission>,
     permission_bytes: Arc<Semaphore>,
-    replacement: Option<(PromptContent, Reply<RunId>)>,
+    replacement: Option<PromptCommand>,
     config_pending: bool,
     config_reply: Option<ReplySlot<()>>,
     list_reply: Option<ReplySlot<ListSessionsResponse>>,
@@ -979,8 +1081,8 @@ impl State {
         self.settle_open(Err(Error::Closed));
         self.cancel_prompt_input();
         self.cancel_permissions();
-        if let Some((_, reply)) = self.replacement.take() {
-            let _ = reply.send(Err(Error::Closed));
+        if let Some(replacement) = self.replacement.take() {
+            replacement.reject(Error::Closed);
         }
         self.wake.notify_one();
     }
@@ -1008,8 +1110,8 @@ impl State {
         if let Some(reply) = self.list_reply.take() {
             deliver(&reply, Err(Error::Closed));
         }
-        if let Some((_, reply)) = self.replacement.take() {
-            let _ = reply.send(Err(Error::Closed));
+        if let Some(replacement) = self.replacement.take() {
+            replacement.reject(Error::Closed);
         }
         self.completion_changes.take();
         self.title_changes.take();
@@ -1045,6 +1147,7 @@ impl State {
             modes: self.modes.clone(),
             active_run: self.active.as_ref().map(|run| run.id),
             last_completed: self.last_completed.clone(),
+            host_instructions: self.host_instructions.clone(),
             observation_gap: self.events.gap(),
             server_info: self.server_info.clone(),
             auth_methods: self.auth_methods.clone(),
@@ -1220,6 +1323,11 @@ impl State {
                 self.config_options = response.config_options.clone();
                 self.modes = response.modes.clone();
                 self.ready = true;
+                if let Some(instructions) = &mut self.host_instructions
+                    && instructions.delivery == HostInstructionsDelivery::SystemPromptAppend
+                {
+                    instructions.sent = true;
+                }
                 self.updated_at = Some(unix_seconds());
                 if self.closing {
                     self.settle_open(Err(Error::Closed));
@@ -1590,11 +1698,9 @@ impl Driver {
                         break;
                     }
                 } else if owner.active.is_none()
-                    && let Some((content, reply)) = owner.replacement.take()
+                    && let Some(replacement) = owner.replacement.take()
                 {
-                    let result =
-                        start_prompt(&connection, &state, &mut owner, content, PromptOrigin::User);
-                    let _ = reply.send(result);
+                    replacement.start(&connection, &state, &mut owner, PromptOrigin::User);
                 }
                 if owner.events.gap().is_some() {
                     owner.lose_observation();
@@ -1656,21 +1762,34 @@ impl Driver {
         }
         owner.allow_once_for_tool = setup.allow_once_for_tool;
         owner.project_observed_tool_call = setup.project_observed_tool_call;
-        let instructions = setup.instructions.filter(|text| !text.is_empty());
-        let system_prompt = if owner
+        let append = owner
             .capabilities
             .session_capabilities
             .system_prompt
-            .is_some()
-        {
-            instructions.map(|text| {
-                SystemPrompt::new(vec![ContentBlock::Text(TextContent::new(text))])
+            .is_some();
+        owner.host_instructions = setup
+            .instructions
+            .filter(|text| !text.is_empty())
+            .map(|text| HostInstructionsSnapshot {
+                text: text.into(),
+                delivery: if append {
+                    HostInstructionsDelivery::SystemPromptAppend
+                } else {
+                    HostInstructionsDelivery::PromptAssistantContext
+                },
+                sent: false,
+            });
+        let system_prompt =
+            owner
+                .host_instructions
+                .as_ref()
+                .filter(|_| append)
+                .map(|instructions| {
+                    SystemPrompt::new(vec![ContentBlock::Text(TextContent::new(
+                        instructions.text.as_ref(),
+                    ))])
                     .mode(SystemPromptMode::Append)
-            })
-        } else {
-            owner.prompt_instructions = instructions;
-            None
-        };
+                });
         let state = self.state.clone();
         let account = self.connection.clone().expect("registered connection");
         let cwd = &self.request.cwd;
@@ -1774,30 +1893,29 @@ impl Driver {
                 begin_close(connection, owner);
                 let _ = reply.send(Ok(()));
             }
-            Command::Submit(content, origin, reply) => {
-                let result = if owner.replacement.is_some() {
-                    Err(Error::Busy)
+            Command::Submit(origin, prompt) => {
+                if owner.replacement.is_some() {
+                    prompt.reject(Error::Busy);
                 } else {
-                    start_prompt(connection, &self.state, owner, content, origin)
-                };
-                let _ = reply.send(result);
+                    prompt.start(connection, &self.state, owner, origin);
+                }
             }
             Command::Interrupt(run, reply) => {
                 let _ = reply.send(cancel(connection, owner, run));
             }
-            Command::Replace(run, content, reply) => {
+            Command::Replace(run, prompt) => {
                 let result = owner.ready().and_then(|_| {
                     if owner.replacement.is_some() {
                         return Err(Error::Busy);
                     }
-                    content.validate(&owner.capabilities.prompt_capabilities)?;
+                    prompt
+                        .content
+                        .validate(&owner.capabilities.prompt_capabilities)?;
                     cancel(connection, owner, run)
                 });
                 match result {
-                    Ok(()) => owner.replacement = Some((content, reply)),
-                    Err(error) => {
-                        let _ = reply.send(Err(error));
-                    }
+                    Ok(()) => owner.replacement = Some(prompt),
+                    Err(error) => prompt.reject(error),
                 }
             }
             Command::Config(id, value, reply) => {
@@ -1886,20 +2004,24 @@ fn start_prompt(
         return Err(Error::Busy);
     }
     prompt.validate(&owner.capabilities.prompt_capabilities)?;
-    let user_entry = prompt.user.clone();
-    let mut content = prompt.host;
-    if matches!(origin, PromptOrigin::User)
-        && let Some(instructions) = &owner.prompt_instructions
-    {
+    let PromptContent {
+        user,
+        host: mut content,
+    } = prompt;
+    let prompt_instructions = owner.host_instructions.as_mut().filter(|instructions| {
+        matches!(origin, PromptOrigin::User)
+            && instructions.delivery == HostInstructionsDelivery::PromptAssistantContext
+    });
+    if let Some(instructions) = &prompt_instructions {
         content.insert(
             0,
             ContentBlock::Text(
-                TextContent::new(instructions.clone())
+                TextContent::new(instructions.text.as_ref())
                     .annotations(Annotations::new().audience(vec![Role::Assistant])),
             ),
         );
     }
-    content.extend(prompt.user);
+    content.extend(user.iter().cloned());
     owner.next_run += 1;
     let id = RunId {
         instance: owner.instance,
@@ -1936,7 +2058,7 @@ fn start_prompt(
     });
     let state = state.clone();
     let request = connection.prepare_request(PromptRequest::new(session_id, content));
-    let result = owner.events.publish_prompt(user_entry, || {
+    let result = owner.events.publish_prompt(user, || {
         request.on_receiving_result(async move |result| {
             let mut owner = lock(&state);
             if !owner.finished && owner.active.as_ref().map(|run| run.id) == Some(id) {
@@ -2002,12 +2124,14 @@ fn start_prompt(
         owner.active = None;
         return Err(error.into());
     }
+    if let Some(instructions) = prompt_instructions {
+        instructions.sent = true;
+    }
     if matches!(origin, PromptOrigin::Host(_)) {
         // The response callback takes the same owner lock before completing
         // this run, so even a prompt with no updates has an ordered start.
         owner.emit(Event::HostPromptStarted(id));
     }
-    owner.publish_activity();
     Ok(id)
 }
 
@@ -2048,8 +2172,8 @@ fn begin_close(connection: &ConnectionTo<Agent>, owner: &mut State) {
         owner.close_error = Some(error);
     }
     owner.cancel_permissions();
-    if let Some((_, reply)) = owner.replacement.take() {
-        let _ = reply.send(Err(Error::Closed));
+    if let Some(replacement) = owner.replacement.take() {
+        replacement.reject(Error::Closed);
     }
     owner.settle_open(Err(Error::Closed));
     owner.reason.get_or_insert(ExitReason::Closed);
@@ -2232,8 +2356,8 @@ impl Driver {
 
 fn reject_unready(command: Command) {
     match command {
-        Command::Submit(_, _, reply) | Command::Replace(_, _, reply) => {
-            let _ = reply.send(Err(Error::NotReady));
+        Command::Submit(_, prompt) | Command::Replace(_, prompt) => {
+            prompt.reject(Error::NotReady);
         }
         Command::Interrupt(_, reply)
         | Command::Config(_, _, reply)
@@ -3097,6 +3221,20 @@ mod tests {
                 }));
                 let mut harness = Harness::new(intent, scenario);
                 harness.ready().await;
+                let expected_instructions = HostInstructionsSnapshot {
+                    text: Arc::from("Host instructions\n保持原文"),
+                    delivery: if system_prompt {
+                        HostInstructionsDelivery::SystemPromptAppend
+                    } else {
+                        HostInstructionsDelivery::PromptAssistantContext
+                    },
+                    sent: system_prompt,
+                };
+                let ready = harness.session.snapshot().await.unwrap();
+                assert!(ready.ready);
+                assert!(ready.active_run.is_none());
+                assert!(ready.last_completed.is_none());
+                assert_eq!(ready.host_instructions, Some(expected_instructions.clone()));
                 {
                     let peer = peer_lock(&harness.state);
                     assert_eq!(peer.setups.len(), 1);
@@ -3110,6 +3248,17 @@ mod tests {
                 let source = input("first user input");
                 let run = harness.session.submit(source.clone()).await.unwrap();
                 harness.wait(|peer| peer.prompts.len() == 1).await;
+                let admitted = harness.session.snapshot().await.unwrap();
+                assert_eq!(admitted.active_run, Some(run));
+                assert!(admitted.last_completed.is_none());
+                assert_eq!(
+                    admitted.host_instructions,
+                    Some(HostInstructionsSnapshot {
+                        sent: true,
+                        ..expected_instructions.clone()
+                    })
+                );
+                assert_eq!(ready.host_instructions, Some(expected_instructions));
                 let session = harness.session.clone();
                 let replacement_source = input("second user input");
                 let replacement_content = replacement_source.clone();
@@ -3232,6 +3381,7 @@ mod tests {
         assert!(peer_lock(&harness.state).opens.is_empty());
         release.notify_one();
         harness.ready().await;
+        assert_eq!(harness.session.host_instructions(), None);
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert_eq!(peer_lock(&harness.state).opens, vec!["load"]);
         harness
@@ -4710,7 +4860,12 @@ mod tests {
             Err(Error::Stale)
         ));
         assert!(matches!(
-            harness.session.submit(input("busy")).await,
+            harness
+                .session
+                .submit_with_admission(input("busy"), Vec::new(), |_| {
+                    panic!("rejected prompt received an admission")
+                })
+                .await,
             Err(Error::Busy)
         ));
         harness.control.send(PeerCommand::Permission).await.unwrap();
@@ -4760,8 +4915,14 @@ mod tests {
         harness.control.send(PeerCommand::Permission).await.unwrap();
         assert!(matches!(harness.event().await, Event::Permission { .. }));
         let session = harness.session.clone();
-        let replacement =
-            tokio::spawn(async move { session.replace(first, input("replacement")).await });
+        let (admission, mut admitted) = oneshot::channel();
+        let replacement = tokio::spawn(async move {
+            session
+                .replace_with_admission(first, input("replacement"), Vec::new(), move |run| {
+                    let _ = admission.send(run);
+                })
+                .await
+        });
         harness
             .wait(|state| state.cancels == 1 && state.permission_results.len() == 2)
             .await;
@@ -4782,6 +4943,12 @@ mod tests {
             harness.session.snapshot().await.unwrap().active_run,
             Some(first)
         );
+        assert!(matches!(
+            admitted.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        replacement.abort();
+        assert!(replacement.await.unwrap_err().is_cancelled());
         harness.control.send(PeerCommand::Permission).await.unwrap();
         harness
             .wait(|state| state.permission_results.len() == 3)
@@ -4796,7 +4963,10 @@ mod tests {
         assert!(matches!(harness.event().await, Event::Update(..)));
         harness.complete(StopReason::Cancelled).await;
         assert!(matches!(harness.event().await, Event::Completed(_)));
-        let second = replacement.await.unwrap().unwrap();
+        let second = tokio::time::timeout(Duration::from_secs(5), admitted)
+            .await
+            .expect("accepted replacement admission")
+            .unwrap();
         assert_ne!(first, second);
         assert!(matches!(host_input.publish_wait(), Err(Error::Stale)));
         assert_eq!(*activity.borrow_and_update(), Some(PromptActivity::Running));

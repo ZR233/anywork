@@ -87,6 +87,7 @@ class ConversationWorkspace extends StatefulWidget {
     this.workflowPanel,
     this.plan,
     this.taskPanel,
+    this.agentInfoPanel,
     this.topBanner,
     this.readingAction,
     this.readingBanner,
@@ -102,12 +103,15 @@ class ConversationWorkspace extends StatefulWidget {
   statusBarBuilder;
 
   /// True when omitted panels represent an authoritative absence. During
-  /// attachment, the workspace hides panels and retains the saved selection.
+  /// attachment, projection-backed panels are hidden and selection is retained.
   final bool hasCurrentSidebarProjection;
   final WidgetBuilder? workflowPanel;
   final ConversationWorkspacePlan? plan;
   final ({String label, String? tooltip, Widget? badge, WidgetBuilder builder})?
   taskPanel;
+
+  /// Reads agent information even when only directory identity is available.
+  final WidgetBuilder? agentInfoPanel;
 
   final Widget? topBanner;
   final Widget? readingAction;
@@ -223,6 +227,8 @@ class _ConversationWorkspaceState extends State<ConversationWorkspace> {
     const historyKind = ConversationSidebarPanelKind.planHistory;
     const fileKind = ConversationSidebarPanelKind.file;
     const taskKind = ConversationSidebarPanelKind.todo;
+    const agentInfoKind = ConversationSidebarPanelKind.agentInfo;
+    final agentInfo = widget.agentInfoPanel;
     entries.addAll({
       if (workflow != null)
         workflowKind: ConversationSidebarPanelEntry(
@@ -296,6 +302,14 @@ class _ConversationWorkspaceState extends State<ConversationWorkspace> {
           badge: task.badge,
           defaultWidthBuilder: (w) => (w * 0.34).clamp(340.0, 420.0),
           builder: task.builder,
+        ),
+      if (agentInfo != null)
+        agentInfoKind: ConversationSidebarPanelEntry(
+          kind: agentInfoKind,
+          icon: Icons.smart_toy_outlined,
+          label: l10n.statusAgentInfoEntry,
+          defaultWidthBuilder: (w) => (w * 0.42).clamp(380.0, 560.0),
+          builder: agentInfo,
         ),
     });
     if (history != null && currentHistory == null) {

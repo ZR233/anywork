@@ -8,6 +8,19 @@ class FrbAcpBusinessPort implements acp_business.AcpBusinessPort {
   final Future<void> Function() ensureReady;
 
   @override
+  Future<AcpAgentInfoSnapshot> readAgentInfo(
+    acp_business.AcpSessionTargetView target,
+  ) async {
+    await ensureReady();
+    final snapshot = await _acpBusinessCall(
+      () => frb_agent_info.studioReadAcpAgentInfo(
+        target: acp_mapper.acpTargetToFrb(target),
+      ),
+    );
+    return _acpAgentInfoSnapshotFromFrb(snapshot);
+  }
+
+  @override
   Future<acp_business.AcpSessionObservationPort> open(
     acp_business.OpenAcpSessionRequestView request,
   ) async {

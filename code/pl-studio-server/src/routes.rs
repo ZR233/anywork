@@ -18,10 +18,10 @@ use pl_studio_runtime::{
     CreateThreadRequest, DelegationModelDetail, DelegationModelDetails, DelegationModelList,
     DeleteMcpDocumentRequest, GetDelegationModelRequest, GetDelegationModelsRequest,
     HealthResponse, ListDelegationModelsRequest, LspResetRequest, McpCatalogSnapshot,
-    McpDocumentCommitReceipt, McpDocumentContent, McpDocumentRef, McpScope, OpenProjectRequest,
-    PatchAccountRequest, ReconnectThreadMcpRequest, RemoveAccountModelRequest,
-    RemoveAccountRequest, RemoveAcpAccountRequest, ResolveInteractionRequest,
-    SetAccountBillingKindRequest, SetAccountModelAutoCompactRequest,
+    McpDocumentCommitReceipt, McpDocumentContent, McpDocumentRef, McpScope,
+    NativeAgentInfoSnapshot, OpenProjectRequest, PatchAccountRequest, ReconnectThreadMcpRequest,
+    RemoveAccountModelRequest, RemoveAccountRequest, RemoveAcpAccountRequest,
+    ResolveInteractionRequest, SetAccountBillingKindRequest, SetAccountModelAutoCompactRequest,
     SetAccountModelConnectionRequest, SetAccountModelEnabledRequest, SetDefaultAccountRequest,
     SetThreadModeRequest, SetThreadModelRouteRequest, SettingsCommandReply, SettingsStateResponse,
     StartAcpAuthRequest, StartAcpInstallRequest, StartAcpLocalDetectionRequest, StopThreadRequest,
@@ -334,6 +334,7 @@ pub(crate) fn api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(list_threads))
         .routes(routes!(create_thread))
         .routes(routes!(read_thread))
+        .routes(routes!(read_thread_agent_info))
         .routes(routes!(archive_thread))
         .routes(routes!(delete_thread))
         .routes(routes!(query_threads))
@@ -624,6 +625,18 @@ async fn read_thread(
             .thread_snapshot(&thread_id)
             .await
             .map_err(ApiError::from)?,
+    ))
+}
+
+#[utoipa::path(get, path = "/api/v1/threads/{thread_id}/agent-info", operation_id = "thread.agentInfo",
+    params(("thread_id" = String, Path)),
+    responses(StudioApiErrors, (status = 200, body = NativeAgentInfoSnapshot)))]
+async fn read_thread_agent_info(
+    State(state): State<AppState>,
+    Path(thread_id): Path<String>,
+) -> Result<Json<NativeAgentInfoSnapshot>, ApiError> {
+    Ok(Json(
+        state.runtime.read_thread_agent_info(&thread_id).await?,
     ))
 }
 

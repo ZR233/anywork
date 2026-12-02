@@ -3626,5 +3626,100 @@
         "type": "String"
       }
     }
+  },
+  "statusAgentInfoEntry": "智能体信息",
+  "agentInfoRoot": "根智能体",
+  "agentInfoChild": "子智能体",
+  "agentInfoRefresh": "刷新信息",
+  "agentInfoModel": "模型",
+  "agentInfoEffort": "思考强度",
+  "agentInfoModeAndContext": "工作模式与上下文",
+  "agentInfoMode": "工作模式",
+  "agentInfoContextUsage": "上下文用量",
+  "agentInfoHostMode": "宿主 Mode",
+  "agentInfoPeerMode": "对端 Mode",
+  "agentInfoUnavailable": "不可用",
+  "agentInfoNotSpecified": "未指定",
+  "agentInfoNotReported": "未报告",
+  "agentInfoRouteFrozen": "路由已冻结",
+  "agentInfoModelUnavailable": "模型不可用",
+  "agentInfoLatestRun": "最近运行",
+  "agentInfoContextWindow": "上下文窗口",
+  "agentInfoMaximum": "最大上下文窗口",
+  "agentInfoAutoCompact": "自动压缩阈值",
+  "agentInfoPrompt": "最终系统提示词",
+  "agentInfoHostInstructions": "Studio 宿主指令",
+  "agentInfoMerged": "完整合并",
+  "agentInfoSearch": "搜索正文",
+  "agentInfoShowRaw": "查看原文",
+  "agentInfoShowMarkdown": "查看 Markdown",
+  "agentInfoCopy": "复制",
+  "agentInfoCopied": "已复制",
+  "agentInfoHash": "哈希",
+  "agentInfoColdUnreadable": "冷态不可读",
+  "agentInfoPromptNotInitialized": "未初始化",
+  "agentInfoPromptUnavailable": "暂无内容",
+  "agentInfoUserContext": "项目与用户上下文",
+  "agentInfoWorkspace": "工作区与权限",
+  "agentInfoWorkspaceRoot": "工作区根",
+  "agentInfoProjectRoot": "项目根",
+  "agentInfoWorkspaceMode": "工作区模式",
+  "agentInfoWritablePaths": "可写范围",
+  "agentInfoWritableScopeUnnarrowed": "未收窄可写范围",
+  "agentInfoProjectReadOnly": "项目内只读",
+  "agentInfoActiveTools": "活跃服务",
+  "agentInfoSkills": "技能",
+  "agentInfoDelegation": "自动分发",
+  "agentInfoHostState": "最近一轮宿主状态",
+  "agentInfoConfigOptions": "对端配置",
+  "agentInfoNoOptions": "无配置项",
+  "agentInfoCapabilities": "协议能力",
+  "agentInfoServerInfo": "服务端",
+  "agentInfoWorkspaceAndHost": "工作区与 Host MCP",
+  "agentInfoBusinessRoot": "业务工作区根",
+  "agentInfoRemoteTarget": "SSH 远程标识",
+  "agentInfoProtocolCwd": "ACP 本机 cwd",
+  "agentInfoHostMcp": "Host MCP",
+  "agentInfoInjected": "已注入",
+  "agentInfoNotInjected": "未注入",
+  "agentInfoInstructionsSent": "已发送",
+  "agentInfoInstructionsPending": "待首次发送",
+  "agentInfoRetry": "重试",
+  "agentInfoSource": "来源",
+  "agentInfoScope": "作用范围",
+  "agentInfoRevision": "修订",
+  "agentInfoServiceKind": "服务类型",
+  "agentInfoPeerSession": "对端会话",
+  "agentInfoCompletedTurns": "已完成轮次",
+  "agentInfoStopReason": "停止原因",
+  "agentInfoSources": "{count} 个来源",
+  "@agentInfoSources": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "agentInfoCharacterCount": "{count} 字符",
+  "@agentInfoCharacterCount": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "agentInfoMatches": "{count} 个匹配",
+  "@agentInfoMatches": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "agentInfoToolCount": "{count} 个工具",
+  "@agentInfoToolCount": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "agentInfoObservedCalls": "已观察 {count} 次调用",
+  "@agentInfoObservedCalls": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
   }
 }

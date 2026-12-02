@@ -245,7 +245,7 @@ fn text_performance(v: p::AcpTextPerformance) -> BridgeAcpTextPerformance {
         response_millis: v.response_millis,
     }
 }
-fn server_info(v: p::AcpServerInfoSnapshot) -> BridgeAcpServerInfoSnapshot {
+pub(super) fn server_info(v: p::AcpServerInfoSnapshot) -> BridgeAcpServerInfoSnapshot {
     BridgeAcpServerInfoSnapshot {
         name: v.name,
         version: v.version,

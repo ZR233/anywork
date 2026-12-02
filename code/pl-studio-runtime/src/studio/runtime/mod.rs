@@ -23,6 +23,7 @@ mod acp_install;
 mod acp_launch;
 mod acp_ops;
 mod acp_workspace_tools;
+mod agent_info;
 pub use acp_business::{AcpSessionCompletion, AcpSessionObservation, AcpSessionOpen};
 mod acp_worker;
 mod attachment_drafts;

@@ -14,7 +14,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::mode::{SavedThreadMode, ThreadModeId, ThreadModeManager};
 use crate::plan_tool::AgentSessionPlanRuntimeSnapshot;
-use crate::protocol::{AcpPendingInteraction, AcpWorkflowStateSnapshot};
+use crate::protocol::{
+    AcpLatestTurnHostState, AcpPendingInteraction, AcpWorkflowStateSnapshot, AgentModeSummary,
+};
 use crate::studio::thread_projection::workflow_graph_from_saved_mode;
 use crate::workflow_tool::machine::{
     RestartInput, TransitionInput, WorkflowMachine, WorkflowOperation,
@@ -198,11 +200,7 @@ impl AcpWorkflowPlanOwner {
         resources_dir: &Path,
         thread_modes: &ThreadModeManager,
     ) -> Result<Option<crate::workflow_tool::WorkflowRuntimeGraphSnapshot>> {
-        let wf_path = resources_dir.join(WORKFLOW_FILE_NAME);
-        if tokio::fs::try_exists(&wf_path).await? {
-            let bytes = tokio::fs::read(&wf_path).await?;
-            let persisted: PersistedAcpWorkflow = serde_json::from_slice(&bytes)
-                .with_context(|| format!("decode cold ACP workflow `{}`", wf_path.display()))?;
+        if let Some(persisted) = Self::read_saved_workflow(resources_dir).await? {
             let deleted = thread_modes
                 .snapshot()
                 .mode(&persisted.saved_mode.definition.id)
@@ -222,6 +220,28 @@ impl AcpWorkflowPlanOwner {
             );
         }
         Ok(None)
+    }
+
+    async fn read_saved_workflow(resources_dir: &Path) -> Result<Option<PersistedAcpWorkflow>> {
+        let path = resources_dir.join(WORKFLOW_FILE_NAME);
+        match tokio::fs::read(&path).await {
+            Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes).with_context(|| {
+                format!("decode cold ACP workflow `{}`", path.display())
+            })?)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => {
+                Err(error).with_context(|| format!("read cold ACP workflow `{}`", path.display()))
+            }
+        }
+    }
+
+    pub(super) async fn read_cold_mode(resources_dir: &Path) -> Result<Option<AgentModeSummary>> {
+        Ok(Self::read_saved_workflow(resources_dir)
+            .await?
+            .map(|saved| AgentModeSummary {
+                mode_id: saved.mode_id.to_string(),
+                display_name: Some(saved.saved_mode.definition.display_name),
+            }))
     }
 
     pub(crate) fn subscribe(&self) -> watch::Receiver<Option<AcpWorkflowStateSnapshot>> {
@@ -287,7 +307,7 @@ impl AcpWorkflowPlanOwner {
 
     /// Reconciles workflow state before sending a prompt on an ACP root agent and builds
     /// an assistant-only `[Studio Host State]` context block without rewriting user text.
-    pub(crate) async fn reconcile_run_for_turn(&self) -> Result<Option<String>> {
+    pub(crate) async fn reconcile_run_for_turn(&self) -> Result<Option<AcpLatestTurnHostState>> {
         if !self.is_root {
             return Ok(None);
         }
@@ -318,7 +338,11 @@ impl AcpWorkflowPlanOwner {
             let state_changed = next_state != before;
             let mut next = current;
             next.state = next_state;
-            let block = studio_host_state_block(&next, &plan_snapshot);
+            let block = AcpLatestTurnHostState {
+                content: studio_host_state_block(&next, &plan_snapshot),
+                workflow_revision: next.state.current_run.as_ref().map(|_| next.state.revision),
+                run_sequence: None,
+            };
             if !state_changed {
                 return Ok(PreparedRecord::Ready(Some(block)));
             }
@@ -1114,8 +1138,8 @@ mod tests {
             .reconcile_run_for_turn()
             .await?
             .context("root host state")?;
-        assert!(again.contains(crate::studio::thread::PROMPT));
-        assert!(again.contains("anywork_workflow_transition"));
+        assert!(again.content.contains(crate::studio::thread::PROMPT));
+        assert!(again.content.contains("anywork_workflow_transition"));
         assert!(!updates.has_changed().expect("workflow watch"));
         assert_eq!(std::fs::read(dir.path().join(WORKFLOW_FILE_NAME))?, before);
 

@@ -17,6 +17,7 @@ import 'api/studio/handlers/acp_business.dart';
 import 'api/studio/handlers/acp_business/feed.dart';
 import 'api/studio/handlers/acp_detection.dart';
 import 'api/studio/handlers/acp_install.dart';
+import 'api/studio/handlers/agent_info.dart';
 import 'api/studio/handlers/agent_profiles.dart';
 import 'api/studio/handlers/attachment.dart';
 import 'api/studio/handlers/bots.dart';
@@ -46,6 +47,7 @@ import 'api/studio/types/acp_business/content.dart';
 import 'api/studio/types/acp_business/notification.dart';
 import 'api/studio/types/acp_detection.dart';
 import 'api/studio/types/acp_install.dart';
+import 'api/studio/types/agent_info.dart';
 import 'api/studio/types/agent_profile.dart';
 import 'api/studio/types/attachment.dart';
 import 'api/studio/types/bots.dart';
@@ -456,6 +458,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeAcpCapabilitiesSummary
+  dco_decode_box_autoadd_bridge_acp_capabilities_summary(dynamic raw);
+
+  @protected
   BridgeAcpCommandInput dco_decode_box_autoadd_bridge_acp_command_input(
     dynamic raw,
   );
@@ -518,8 +524,17 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeAcpHostInstructionsDelivery
+  dco_decode_box_autoadd_bridge_acp_host_instructions_delivery(dynamic raw);
+
+  @protected
   BridgeAcpHostInteractionAnswerRequest
   dco_decode_box_autoadd_bridge_acp_host_interaction_answer_request(
+    dynamic raw,
+  );
+
+  @protected
+  BridgeAcpHostMcpSummary dco_decode_box_autoadd_bridge_acp_host_mcp_summary(
     dynamic raw,
   );
 
@@ -560,6 +575,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeAcpJsonValue dco_decode_box_autoadd_bridge_acp_json_value(dynamic raw);
+
+  @protected
+  BridgeAcpLatestTurnHostState
+  dco_decode_box_autoadd_bridge_acp_latest_turn_host_state(dynamic raw);
 
   @protected
   BridgeAcpListRequest dco_decode_box_autoadd_bridge_acp_list_request(
@@ -644,6 +663,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BridgeAcpReplaceRequest dco_decode_box_autoadd_bridge_acp_replace_request(
     dynamic raw,
   );
+
+  @protected
+  BridgeAcpReportedConfigValue
+  dco_decode_box_autoadd_bridge_acp_reported_config_value(dynamic raw);
 
   @protected
   BridgeAcpRunId dco_decode_box_autoadd_bridge_acp_run_id(dynamic raw);
@@ -747,6 +770,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   dco_decode_box_autoadd_bridge_acp_workflow_state_snapshot(dynamic raw);
 
   @protected
+  BridgeAcpWorkspaceBindingSummary
+  dco_decode_box_autoadd_bridge_acp_workspace_binding_summary(dynamic raw);
+
+  @protected
   BridgeAgentBinding dco_decode_box_autoadd_bridge_agent_binding(dynamic raw);
 
   @protected
@@ -765,12 +792,29 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeAgentIdentitySummary
+  dco_decode_box_autoadd_bridge_agent_identity_summary(dynamic raw);
+
+  @protected
+  BridgeAgentModeSummary dco_decode_box_autoadd_bridge_agent_mode_summary(
+    dynamic raw,
+  );
+
+  @protected
   BridgeAgentProfilesData dco_decode_box_autoadd_bridge_agent_profiles_data(
     dynamic raw,
   );
 
   @protected
+  BridgeAgentRuntimeModelSummary
+  dco_decode_box_autoadd_bridge_agent_runtime_model_summary(dynamic raw);
+
+  @protected
   BridgeAgentState dco_decode_box_autoadd_bridge_agent_state(dynamic raw);
+
+  @protected
+  BridgeAgentWorkspaceSummary
+  dco_decode_box_autoadd_bridge_agent_workspace_summary(dynamic raw);
 
   @protected
   BridgeAttachmentAdmissionContext
@@ -1066,6 +1110,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeNativeAgentConfig dco_decode_box_autoadd_bridge_native_agent_config(
+    dynamic raw,
+  );
+
+  @protected
+  BridgeNativePromptOrigin dco_decode_box_autoadd_bridge_native_prompt_origin(
     dynamic raw,
   );
 
@@ -1687,6 +1736,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeAcpAgentInfoSnapshot dco_decode_bridge_acp_agent_info_snapshot(
+    dynamic raw,
+  );
+
+  @protected
   BridgeAcpAnnotations dco_decode_bridge_acp_annotations(dynamic raw);
 
   @protected
@@ -1751,6 +1805,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeAcpCapabilitiesSummary dco_decode_bridge_acp_capabilities_summary(
+    dynamic raw,
+  );
+
+  @protected
   BridgeAcpCommandInput dco_decode_bridge_acp_command_input(dynamic raw);
 
   @protected
@@ -1777,6 +1836,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeAcpConfigOption dco_decode_bridge_acp_config_option(dynamic raw);
+
+  @protected
+  BridgeAcpConfigOptionDetail dco_decode_bridge_acp_config_option_detail(
+    dynamic raw,
+  );
 
   @protected
   BridgeAcpConfigValue dco_decode_bridge_acp_config_value(dynamic raw);
@@ -1829,6 +1893,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BridgeAcpEntryKind dco_decode_bridge_acp_entry_kind(dynamic raw);
 
   @protected
+  BridgeAcpHostInstructionsDelivery
+  dco_decode_bridge_acp_host_instructions_delivery(dynamic raw);
+
+  @protected
+  BridgeAcpHostInstructionsInfo dco_decode_bridge_acp_host_instructions_info(
+    dynamic raw,
+  );
+
+  @protected
+  BridgeAcpHostInstructionsState dco_decode_bridge_acp_host_instructions_state(
+    dynamic raw,
+  );
+
+  @protected
   BridgeAcpHostInteractionAnswer dco_decode_bridge_acp_host_interaction_answer(
     dynamic raw,
   );
@@ -1836,6 +1914,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   BridgeAcpHostInteractionAnswerRequest
   dco_decode_bridge_acp_host_interaction_answer_request(dynamic raw);
+
+  @protected
+  BridgeAcpHostMcpSummary dco_decode_bridge_acp_host_mcp_summary(dynamic raw);
 
   @protected
   BridgeAcpInstallAvailability dco_decode_bridge_acp_install_availability(
@@ -1891,6 +1972,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeAcpJsonValue dco_decode_bridge_acp_json_value(dynamic raw);
+
+  @protected
+  BridgeAcpLatestTurnHostState dco_decode_bridge_acp_latest_turn_host_state(
+    dynamic raw,
+  );
 
   @protected
   BridgeAcpListRequest dco_decode_bridge_acp_list_request(dynamic raw);
@@ -2023,6 +2109,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BridgeAcpReplaceRequest dco_decode_bridge_acp_replace_request(dynamic raw);
 
   @protected
+  BridgeAcpReportedConfigValue dco_decode_bridge_acp_reported_config_value(
+    dynamic raw,
+  );
+
+  @protected
   BridgeAcpRole dco_decode_bridge_acp_role(dynamic raw);
 
   @protected
@@ -2139,6 +2230,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeAcpWorkspaceBindingSummary
+  dco_decode_bridge_acp_workspace_binding_summary(dynamic raw);
+
+  @protected
   BridgeAcpWorkspaceMode dco_decode_bridge_acp_workspace_mode(dynamic raw);
 
   @protected
@@ -2193,6 +2288,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeAgentIdentitySummary dco_decode_bridge_agent_identity_summary(
+    dynamic raw,
+  );
+
+  @protected
+  BridgeAgentModeSummary dco_decode_bridge_agent_mode_summary(dynamic raw);
+
+  @protected
   BridgeAgentProfileDiagnostic dco_decode_bridge_agent_profile_diagnostic(
     dynamic raw,
   );
@@ -2211,6 +2314,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   dco_decode_bridge_agent_profiles_state_snapshot(dynamic raw);
 
   @protected
+  BridgeAgentRuntimeModelSummary dco_decode_bridge_agent_runtime_model_summary(
+    dynamic raw,
+  );
+
+  @protected
   BridgeAgentState dco_decode_bridge_agent_state(dynamic raw);
 
   @protected
@@ -2218,6 +2326,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeAgentWorkspaceMode dco_decode_bridge_agent_workspace_mode(dynamic raw);
+
+  @protected
+  BridgeAgentWorkspaceSummary dco_decode_bridge_agent_workspace_summary(
+    dynamic raw,
+  );
 
   @protected
   BridgeArchiveThreadCommandReply
@@ -2842,6 +2955,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BridgeNativeAgentConfig dco_decode_bridge_native_agent_config(dynamic raw);
 
   @protected
+  BridgeNativeAgentInfoSnapshot dco_decode_bridge_native_agent_info_snapshot(
+    dynamic raw,
+  );
+
+  @protected
+  BridgeNativePromptInfo dco_decode_bridge_native_prompt_info(dynamic raw);
+
+  @protected
+  BridgeNativePromptOrigin dco_decode_bridge_native_prompt_origin(dynamic raw);
+
+  @protected
+  BridgeNativePromptStatus dco_decode_bridge_native_prompt_status(dynamic raw);
+
+  @protected
   BridgeNewThreadModelRoute dco_decode_bridge_new_thread_model_route(
     dynamic raw,
   );
@@ -2923,6 +3050,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   BridgePromptPrefixChangedReason
   dco_decode_bridge_prompt_prefix_changed_reason(dynamic raw);
+
+  @protected
+  BridgePromptSourceBlock dco_decode_bridge_prompt_source_block(dynamic raw);
 
   @protected
   BridgePurposeCostSnapshot dco_decode_bridge_purpose_cost_snapshot(
@@ -3807,6 +3937,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<BridgeAcpConfigOptionDetail>
+  dco_decode_list_bridge_acp_config_option_detail(dynamic raw);
+
+  @protected
   List<BridgeAcpContentBlock> dco_decode_list_bridge_acp_content_block(
     dynamic raw,
   );
@@ -4039,6 +4173,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<BridgeModelTypeSupport> dco_decode_list_bridge_model_type_support(
+    dynamic raw,
+  );
+
+  @protected
+  List<BridgePromptSourceBlock> dco_decode_list_bridge_prompt_source_block(
     dynamic raw,
   );
 
@@ -4280,6 +4419,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   dco_decode_opt_box_autoadd_bridge_acp_business_failure(dynamic raw);
 
   @protected
+  BridgeAcpCapabilitiesSummary?
+  dco_decode_opt_box_autoadd_bridge_acp_capabilities_summary(dynamic raw);
+
+  @protected
   BridgeAcpCommandInput? dco_decode_opt_box_autoadd_bridge_acp_command_input(
     dynamic raw,
   );
@@ -4306,6 +4449,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   dco_decode_opt_box_autoadd_bridge_acp_directory_activity(dynamic raw);
 
   @protected
+  BridgeAcpHostInstructionsDelivery?
+  dco_decode_opt_box_autoadd_bridge_acp_host_instructions_delivery(dynamic raw);
+
+  @protected
+  BridgeAcpHostMcpSummary?
+  dco_decode_opt_box_autoadd_bridge_acp_host_mcp_summary(dynamic raw);
+
+  @protected
   BridgeAcpInstallFailure?
   dco_decode_opt_box_autoadd_bridge_acp_install_failure(dynamic raw);
 
@@ -4317,6 +4468,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BridgeAcpJsonValue? dco_decode_opt_box_autoadd_bridge_acp_json_value(
     dynamic raw,
   );
+
+  @protected
+  BridgeAcpLatestTurnHostState?
+  dco_decode_opt_box_autoadd_bridge_acp_latest_turn_host_state(dynamic raw);
 
   @protected
   BridgeAcpMeasuredThroughput?
@@ -4347,6 +4502,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   BridgeAcpRemoteSessionId?
   dco_decode_opt_box_autoadd_bridge_acp_remote_session_id(dynamic raw);
+
+  @protected
+  BridgeAcpReportedConfigValue?
+  dco_decode_opt_box_autoadd_bridge_acp_reported_config_value(dynamic raw);
 
   @protected
   BridgeAcpRunId? dco_decode_opt_box_autoadd_bridge_acp_run_id(dynamic raw);
@@ -4401,9 +4560,30 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   dco_decode_opt_box_autoadd_bridge_acp_workflow_state_snapshot(dynamic raw);
 
   @protected
+  BridgeAcpWorkspaceBindingSummary?
+  dco_decode_opt_box_autoadd_bridge_acp_workspace_binding_summary(dynamic raw);
+
+  @protected
   BridgeAgentExecution? dco_decode_opt_box_autoadd_bridge_agent_execution(
     dynamic raw,
   );
+
+  @protected
+  BridgeAgentIdentitySummary?
+  dco_decode_opt_box_autoadd_bridge_agent_identity_summary(dynamic raw);
+
+  @protected
+  BridgeAgentModeSummary? dco_decode_opt_box_autoadd_bridge_agent_mode_summary(
+    dynamic raw,
+  );
+
+  @protected
+  BridgeAgentRuntimeModelSummary?
+  dco_decode_opt_box_autoadd_bridge_agent_runtime_model_summary(dynamic raw);
+
+  @protected
+  BridgeAgentWorkspaceSummary?
+  dco_decode_opt_box_autoadd_bridge_agent_workspace_summary(dynamic raw);
 
   @protected
   BridgeBillingKind? dco_decode_opt_box_autoadd_bridge_billing_kind(
@@ -4542,6 +4722,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   dco_decode_opt_box_autoadd_bridge_model_service_tier_parameter_descriptor(
     dynamic raw,
   );
+
+  @protected
+  BridgeNativePromptOrigin?
+  dco_decode_opt_box_autoadd_bridge_native_prompt_origin(dynamic raw);
 
   @protected
   BridgeNewThreadModelRoute?
@@ -4766,6 +4950,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<BridgeAcpConfigOption>? dco_decode_opt_list_bridge_acp_config_option(
     dynamic raw,
   );
+
+  @protected
+  List<BridgeAcpConfigOptionDetail>?
+  dco_decode_opt_list_bridge_acp_config_option_detail(dynamic raw);
 
   @protected
   List<BridgeAcpRole>? dco_decode_opt_list_bridge_acp_role(dynamic raw);
@@ -5230,6 +5418,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeAcpCapabilitiesSummary
+  sse_decode_box_autoadd_bridge_acp_capabilities_summary(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeAcpCommandInput sse_decode_box_autoadd_bridge_acp_command_input(
     SseDeserializer deserializer,
   );
@@ -5296,8 +5490,19 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeAcpHostInstructionsDelivery
+  sse_decode_box_autoadd_bridge_acp_host_instructions_delivery(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeAcpHostInteractionAnswerRequest
   sse_decode_box_autoadd_bridge_acp_host_interaction_answer_request(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeAcpHostMcpSummary sse_decode_box_autoadd_bridge_acp_host_mcp_summary(
     SseDeserializer deserializer,
   );
 
@@ -5338,6 +5543,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeAcpJsonValue sse_decode_box_autoadd_bridge_acp_json_value(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeAcpLatestTurnHostState
+  sse_decode_box_autoadd_bridge_acp_latest_turn_host_state(
     SseDeserializer deserializer,
   );
 
@@ -5446,6 +5657,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeAcpReplaceRequest sse_decode_box_autoadd_bridge_acp_replace_request(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeAcpReportedConfigValue
+  sse_decode_box_autoadd_bridge_acp_reported_config_value(
     SseDeserializer deserializer,
   );
 
@@ -5571,6 +5788,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeAcpWorkspaceBindingSummary
+  sse_decode_box_autoadd_bridge_acp_workspace_binding_summary(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeAgentBinding sse_decode_box_autoadd_bridge_agent_binding(
     SseDeserializer deserializer,
   );
@@ -5591,12 +5814,35 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeAgentIdentitySummary
+  sse_decode_box_autoadd_bridge_agent_identity_summary(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeAgentModeSummary sse_decode_box_autoadd_bridge_agent_mode_summary(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeAgentProfilesData sse_decode_box_autoadd_bridge_agent_profiles_data(
     SseDeserializer deserializer,
   );
 
   @protected
+  BridgeAgentRuntimeModelSummary
+  sse_decode_box_autoadd_bridge_agent_runtime_model_summary(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeAgentState sse_decode_box_autoadd_bridge_agent_state(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeAgentWorkspaceSummary
+  sse_decode_box_autoadd_bridge_agent_workspace_summary(
     SseDeserializer deserializer,
   );
 
@@ -5984,6 +6230,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeNativeAgentConfig sse_decode_box_autoadd_bridge_native_agent_config(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeNativePromptOrigin sse_decode_box_autoadd_bridge_native_prompt_origin(
     SseDeserializer deserializer,
   );
 
@@ -6791,6 +7042,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeAcpAgentInfoSnapshot sse_decode_bridge_acp_agent_info_snapshot(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeAcpAnnotations sse_decode_bridge_acp_annotations(
     SseDeserializer deserializer,
   );
@@ -6881,6 +7137,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeAcpCapabilitiesSummary sse_decode_bridge_acp_capabilities_summary(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeAcpCommandInput sse_decode_bridge_acp_command_input(
     SseDeserializer deserializer,
   );
@@ -6917,6 +7178,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeAcpConfigOption sse_decode_bridge_acp_config_option(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeAcpConfigOptionDetail sse_decode_bridge_acp_config_option_detail(
     SseDeserializer deserializer,
   );
 
@@ -6989,6 +7255,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeAcpHostInstructionsDelivery
+  sse_decode_bridge_acp_host_instructions_delivery(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeAcpHostInstructionsInfo sse_decode_bridge_acp_host_instructions_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeAcpHostInstructionsState sse_decode_bridge_acp_host_instructions_state(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeAcpHostInteractionAnswer sse_decode_bridge_acp_host_interaction_answer(
     SseDeserializer deserializer,
   );
@@ -6996,6 +7278,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   BridgeAcpHostInteractionAnswerRequest
   sse_decode_bridge_acp_host_interaction_answer_request(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeAcpHostMcpSummary sse_decode_bridge_acp_host_mcp_summary(
     SseDeserializer deserializer,
   );
 
@@ -7071,6 +7358,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeAcpJsonValue sse_decode_bridge_acp_json_value(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeAcpLatestTurnHostState sse_decode_bridge_acp_latest_turn_host_state(
     SseDeserializer deserializer,
   );
 
@@ -7251,6 +7543,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeAcpReportedConfigValue sse_decode_bridge_acp_reported_config_value(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeAcpRole sse_decode_bridge_acp_role(SseDeserializer deserializer);
 
   @protected
@@ -7411,6 +7708,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeAcpWorkspaceBindingSummary
+  sse_decode_bridge_acp_workspace_binding_summary(SseDeserializer deserializer);
+
+  @protected
   BridgeAcpWorkspaceMode sse_decode_bridge_acp_workspace_mode(
     SseDeserializer deserializer,
   );
@@ -7479,6 +7780,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeAgentIdentitySummary sse_decode_bridge_agent_identity_summary(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeAgentModeSummary sse_decode_bridge_agent_mode_summary(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeAgentProfileDiagnostic sse_decode_bridge_agent_profile_diagnostic(
     SseDeserializer deserializer,
   );
@@ -7503,6 +7814,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   sse_decode_bridge_agent_profiles_state_snapshot(SseDeserializer deserializer);
 
   @protected
+  BridgeAgentRuntimeModelSummary sse_decode_bridge_agent_runtime_model_summary(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeAgentState sse_decode_bridge_agent_state(SseDeserializer deserializer);
 
   @protected
@@ -7512,6 +7828,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeAgentWorkspaceMode sse_decode_bridge_agent_workspace_mode(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeAgentWorkspaceSummary sse_decode_bridge_agent_workspace_summary(
     SseDeserializer deserializer,
   );
 
@@ -8310,6 +8631,26 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeNativeAgentInfoSnapshot sse_decode_bridge_native_agent_info_snapshot(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeNativePromptInfo sse_decode_bridge_native_prompt_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeNativePromptOrigin sse_decode_bridge_native_prompt_origin(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeNativePromptStatus sse_decode_bridge_native_prompt_status(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeNewThreadModelRoute sse_decode_bridge_new_thread_model_route(
     SseDeserializer deserializer,
   );
@@ -8405,6 +8746,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   BridgePromptPrefixChangedReason
   sse_decode_bridge_prompt_prefix_changed_reason(SseDeserializer deserializer);
+
+  @protected
+  BridgePromptSourceBlock sse_decode_bridge_prompt_source_block(
+    SseDeserializer deserializer,
+  );
 
   @protected
   BridgePurposeCostSnapshot sse_decode_bridge_purpose_cost_snapshot(
@@ -9481,6 +9827,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<BridgeAcpConfigOptionDetail>
+  sse_decode_list_bridge_acp_config_option_detail(SseDeserializer deserializer);
+
+  @protected
   List<BridgeAcpContentBlock> sse_decode_list_bridge_acp_content_block(
     SseDeserializer deserializer,
   );
@@ -9759,6 +10109,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<BridgeModelTypeSupport> sse_decode_list_bridge_model_type_support(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<BridgePromptSourceBlock> sse_decode_list_bridge_prompt_source_block(
     SseDeserializer deserializer,
   );
 
@@ -10058,6 +10413,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeAcpCapabilitiesSummary?
+  sse_decode_opt_box_autoadd_bridge_acp_capabilities_summary(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeAcpCommandInput? sse_decode_opt_box_autoadd_bridge_acp_command_input(
     SseDeserializer deserializer,
   );
@@ -10090,6 +10451,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeAcpHostInstructionsDelivery?
+  sse_decode_opt_box_autoadd_bridge_acp_host_instructions_delivery(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeAcpHostMcpSummary?
+  sse_decode_opt_box_autoadd_bridge_acp_host_mcp_summary(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeAcpInstallFailure?
   sse_decode_opt_box_autoadd_bridge_acp_install_failure(
     SseDeserializer deserializer,
@@ -10103,6 +10476,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeAcpJsonValue? sse_decode_opt_box_autoadd_bridge_acp_json_value(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeAcpLatestTurnHostState?
+  sse_decode_opt_box_autoadd_bridge_acp_latest_turn_host_state(
     SseDeserializer deserializer,
   );
 
@@ -10143,6 +10522,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   BridgeAcpRemoteSessionId?
   sse_decode_opt_box_autoadd_bridge_acp_remote_session_id(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeAcpReportedConfigValue?
+  sse_decode_opt_box_autoadd_bridge_acp_reported_config_value(
     SseDeserializer deserializer,
   );
 
@@ -10213,7 +10598,36 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeAcpWorkspaceBindingSummary?
+  sse_decode_opt_box_autoadd_bridge_acp_workspace_binding_summary(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeAgentExecution? sse_decode_opt_box_autoadd_bridge_agent_execution(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeAgentIdentitySummary?
+  sse_decode_opt_box_autoadd_bridge_agent_identity_summary(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeAgentModeSummary? sse_decode_opt_box_autoadd_bridge_agent_mode_summary(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeAgentRuntimeModelSummary?
+  sse_decode_opt_box_autoadd_bridge_agent_runtime_model_summary(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeAgentWorkspaceSummary?
+  sse_decode_opt_box_autoadd_bridge_agent_workspace_summary(
     SseDeserializer deserializer,
   );
 
@@ -10394,6 +10808,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   BridgeModelServiceTierParameterDescriptor?
   sse_decode_opt_box_autoadd_bridge_model_service_tier_parameter_descriptor(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeNativePromptOrigin?
+  sse_decode_opt_box_autoadd_bridge_native_prompt_origin(
     SseDeserializer deserializer,
   );
 
@@ -10680,6 +11100,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<BridgeAcpConfigOption>? sse_decode_opt_list_bridge_acp_config_option(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<BridgeAcpConfigOptionDetail>?
+  sse_decode_opt_list_bridge_acp_config_option_detail(
     SseDeserializer deserializer,
   );
 
@@ -11229,6 +11655,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_bridge_acp_capabilities_summary(
+    BridgeAcpCapabilitiesSummary self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_bridge_acp_command_input(
     BridgeAcpCommandInput self,
     SseSerializer serializer,
@@ -11307,8 +11739,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_bridge_acp_host_instructions_delivery(
+    BridgeAcpHostInstructionsDelivery self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_bridge_acp_host_interaction_answer_request(
     BridgeAcpHostInteractionAnswerRequest self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_bridge_acp_host_mcp_summary(
+    BridgeAcpHostMcpSummary self,
     SseSerializer serializer,
   );
 
@@ -11357,6 +11801,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_bridge_acp_json_value(
     BridgeAcpJsonValue self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_bridge_acp_latest_turn_host_state(
+    BridgeAcpLatestTurnHostState self,
     SseSerializer serializer,
   );
 
@@ -11477,6 +11927,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_bridge_acp_replace_request(
     BridgeAcpReplaceRequest self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_bridge_acp_reported_config_value(
+    BridgeAcpReportedConfigValue self,
     SseSerializer serializer,
   );
 
@@ -11619,6 +12075,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_bridge_acp_workspace_binding_summary(
+    BridgeAcpWorkspaceBindingSummary self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_bridge_agent_binding(
     BridgeAgentBinding self,
     SseSerializer serializer,
@@ -11643,14 +12105,38 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_bridge_agent_identity_summary(
+    BridgeAgentIdentitySummary self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_bridge_agent_mode_summary(
+    BridgeAgentModeSummary self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_bridge_agent_profiles_data(
     BridgeAgentProfilesData self,
     SseSerializer serializer,
   );
 
   @protected
+  void sse_encode_box_autoadd_bridge_agent_runtime_model_summary(
+    BridgeAgentRuntimeModelSummary self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_bridge_agent_state(
     BridgeAgentState self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_bridge_agent_workspace_summary(
+    BridgeAgentWorkspaceSummary self,
     SseSerializer serializer,
   );
 
@@ -12077,6 +12563,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_bridge_native_agent_config(
     BridgeNativeAgentConfig self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_bridge_native_prompt_origin(
+    BridgeNativePromptOrigin self,
     SseSerializer serializer,
   );
 
@@ -12984,6 +13476,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_bridge_acp_agent_info_snapshot(
+    BridgeAcpAgentInfoSnapshot self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_bridge_acp_annotations(
     BridgeAcpAnnotations self,
     SseSerializer serializer,
@@ -13092,6 +13590,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_bridge_acp_capabilities_summary(
+    BridgeAcpCapabilitiesSummary self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_bridge_acp_command_input(
     BridgeAcpCommandInput self,
     SseSerializer serializer,
@@ -13136,6 +13640,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_bridge_acp_config_option(
     BridgeAcpConfigOption self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_bridge_acp_config_option_detail(
+    BridgeAcpConfigOptionDetail self,
     SseSerializer serializer,
   );
 
@@ -13221,6 +13731,24 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_bridge_acp_host_instructions_delivery(
+    BridgeAcpHostInstructionsDelivery self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_bridge_acp_host_instructions_info(
+    BridgeAcpHostInstructionsInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_bridge_acp_host_instructions_state(
+    BridgeAcpHostInstructionsState self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_bridge_acp_host_interaction_answer(
     BridgeAcpHostInteractionAnswer self,
     SseSerializer serializer,
@@ -13229,6 +13757,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_bridge_acp_host_interaction_answer_request(
     BridgeAcpHostInteractionAnswerRequest self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_bridge_acp_host_mcp_summary(
+    BridgeAcpHostMcpSummary self,
     SseSerializer serializer,
   );
 
@@ -13319,6 +13853,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_bridge_acp_json_value(
     BridgeAcpJsonValue self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_bridge_acp_latest_turn_host_state(
+    BridgeAcpLatestTurnHostState self,
     SseSerializer serializer,
   );
 
@@ -13536,6 +14076,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_bridge_acp_reported_config_value(
+    BridgeAcpReportedConfigValue self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_bridge_acp_role(BridgeAcpRole self, SseSerializer serializer);
 
   @protected
@@ -13731,6 +14277,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_bridge_acp_workspace_binding_summary(
+    BridgeAcpWorkspaceBindingSummary self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_bridge_acp_workspace_mode(
     BridgeAcpWorkspaceMode self,
     SseSerializer serializer,
@@ -13815,6 +14367,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_bridge_agent_identity_summary(
+    BridgeAgentIdentitySummary self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_bridge_agent_mode_summary(
+    BridgeAgentModeSummary self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_bridge_agent_profile_diagnostic(
     BridgeAgentProfileDiagnostic self,
     SseSerializer serializer,
@@ -13845,6 +14409,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_bridge_agent_runtime_model_summary(
+    BridgeAgentRuntimeModelSummary self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_bridge_agent_state(
     BridgeAgentState self,
     SseSerializer serializer,
@@ -13859,6 +14429,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_bridge_agent_workspace_mode(
     BridgeAgentWorkspaceMode self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_bridge_agent_workspace_summary(
+    BridgeAgentWorkspaceSummary self,
     SseSerializer serializer,
   );
 
@@ -14835,6 +15411,30 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_bridge_native_agent_info_snapshot(
+    BridgeNativeAgentInfoSnapshot self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_bridge_native_prompt_info(
+    BridgeNativePromptInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_bridge_native_prompt_origin(
+    BridgeNativePromptOrigin self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_bridge_native_prompt_status(
+    BridgeNativePromptStatus self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_bridge_new_thread_model_route(
     BridgeNewThreadModelRoute self,
     SseSerializer serializer,
@@ -14951,6 +15551,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_bridge_prompt_prefix_changed_reason(
     BridgePromptPrefixChangedReason self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_bridge_prompt_source_block(
+    BridgePromptSourceBlock self,
     SseSerializer serializer,
   );
 
@@ -16254,6 +16860,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_bridge_acp_config_option_detail(
+    List<BridgeAcpConfigOptionDetail> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_bridge_acp_content_block(
     List<BridgeAcpContentBlock> self,
     SseSerializer serializer,
@@ -16586,6 +17198,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_bridge_model_type_support(
     List<BridgeModelTypeSupport> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_bridge_prompt_source_block(
+    List<BridgePromptSourceBlock> self,
     SseSerializer serializer,
   );
 
@@ -16929,6 +17547,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_bridge_acp_capabilities_summary(
+    BridgeAcpCapabilitiesSummary? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_bridge_acp_command_input(
     BridgeAcpCommandInput? self,
     SseSerializer serializer,
@@ -16965,6 +17589,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_bridge_acp_host_instructions_delivery(
+    BridgeAcpHostInstructionsDelivery? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_bridge_acp_host_mcp_summary(
+    BridgeAcpHostMcpSummary? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_bridge_acp_install_failure(
     BridgeAcpInstallFailure? self,
     SseSerializer serializer,
@@ -16979,6 +17615,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_bridge_acp_json_value(
     BridgeAcpJsonValue? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_bridge_acp_latest_turn_host_state(
+    BridgeAcpLatestTurnHostState? self,
     SseSerializer serializer,
   );
 
@@ -17021,6 +17663,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_bridge_acp_remote_session_id(
     BridgeAcpRemoteSessionId? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_bridge_acp_reported_config_value(
+    BridgeAcpReportedConfigValue? self,
     SseSerializer serializer,
   );
 
@@ -17097,8 +17745,38 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_bridge_acp_workspace_binding_summary(
+    BridgeAcpWorkspaceBindingSummary? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_bridge_agent_execution(
     BridgeAgentExecution? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_bridge_agent_identity_summary(
+    BridgeAgentIdentitySummary? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_bridge_agent_mode_summary(
+    BridgeAgentModeSummary? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_bridge_agent_runtime_model_summary(
+    BridgeAgentRuntimeModelSummary? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_bridge_agent_workspace_summary(
+    BridgeAgentWorkspaceSummary? self,
     SseSerializer serializer,
   );
 
@@ -17292,6 +17970,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void
   sse_encode_opt_box_autoadd_bridge_model_service_tier_parameter_descriptor(
     BridgeModelServiceTierParameterDescriptor? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_bridge_native_prompt_origin(
+    BridgeNativePromptOrigin? self,
     SseSerializer serializer,
   );
 
@@ -17598,6 +18282,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_list_bridge_acp_config_option(
     List<BridgeAcpConfigOption>? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_list_bridge_acp_config_option_detail(
+    List<BridgeAcpConfigOptionDetail>? self,
     SseSerializer serializer,
   );
 

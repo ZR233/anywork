@@ -251,7 +251,12 @@ impl AcpBusinessOwner {
             AcpOpenIntent::Draft { mode, .. } => mode.clone(),
             _ => None,
         };
-        let resources = AcpResources::new(project.id.clone(), completion.clone(), draft);
+        let resources = AcpResources::new(
+            project.id.clone(),
+            (&definition).into(),
+            completion.clone(),
+            draft,
+        );
         if identity.parent_agent_id.is_some() && previous.is_none() {
             resources.begin_initial_configuration();
         }

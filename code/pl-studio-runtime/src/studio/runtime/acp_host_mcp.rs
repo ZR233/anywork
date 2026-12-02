@@ -531,6 +531,10 @@ impl HostMcp {
         self.observed_calls.clone()
     }
 
+    pub(super) fn tool_count(&self) -> u32 {
+        u32::try_from(self.tools.len()).unwrap_or(u32::MAX)
+    }
+
     /// Join the selected transport and original handler lifetimes in place.
     pub(crate) async fn close(&mut self) -> Result<()> {
         self.calls.stop();

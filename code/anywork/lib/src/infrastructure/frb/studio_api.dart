@@ -26,6 +26,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge.dart'
 import '../../rust/api/studio/handlers/acp_business.dart' as frb_acp_business;
 import '../../rust/api/studio/handlers/acp_business/feed.dart' as frb_acp_feed;
 import '../../rust/api/studio/types/acp_business.dart' as frb_acp_types;
+import '../../rust/api/studio/handlers/agent_info.dart' as frb_agent_info;
+import '../../rust/api/studio/types/agent_info.dart' as frb_agent_types;
 import 'studio_acp_business_mapper.dart' as acp_mapper;
 
 export 'package:anywork_client/studio_ports.dart';
@@ -76,6 +78,7 @@ part 'studio_settings_converters.dart';
 part 'studio_account_catalog_converters.dart';
 part 'studio_acp_converters.dart';
 part 'studio_acp_business_port.dart';
+part 'studio_agent_info_converters.dart';
 part 'studio_delegation_converters.dart';
 part 'studio_bots_converters.dart';
 

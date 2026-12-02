@@ -20,6 +20,7 @@ pub use self::handlers::acp_business::{
     list_acp_sessions, open_acp_session, prompt_acp_session, replace_acp_session,
     set_acp_session_mode, set_acp_thread_mode,
 };
+pub use self::handlers::agent_info::{studio_read_acp_agent_info, studio_read_thread_agent_info};
 pub use self::handlers::file_download::{
     BridgeFileDownload, BridgeFileDownloadPhase, BridgeFileDownloadStatus, start_file_download,
 };

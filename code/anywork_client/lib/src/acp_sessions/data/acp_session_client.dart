@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:collection';
 
+import '../../models/agent_info_models.dart';
 import '../../observation/latest_value.dart';
 import '../domain/acp_business_models.dart';
 import '../domain/acp_business_port.dart';
@@ -44,6 +45,14 @@ final class AcpSessionClient {
 
   void _publishOwners() =>
       _conversationOwners.publish(Map.unmodifiable(_conversations));
+
+  /// Reads the exact target's information without acquiring an observation.
+  Future<AcpAgentInfoSnapshot> readAgentInfo(
+    AcpSessionTargetView target,
+  ) async {
+    _requireOpen();
+    return _port.readAgentInfo(target);
+  }
 
   /// Reuses a member's owner, sharing concurrent admission by existing thread.
   ///

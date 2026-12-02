@@ -12,3 +12,16 @@ export 'src/acp_sessions/domain/acp_business_models.dart';
 export 'src/acp_sessions/domain/acp_business_port.dart';
 export 'src/acp_sessions/data/acp_session_client.dart';
 export 'src/models/acp_models.dart' show AcpAuthMethodKindView;
+export 'src/models/agent_info_models.dart'
+    show
+        AcpAgentInfoSnapshot,
+        AcpCapabilitiesSummary,
+        AcpConfigOptionDetail,
+        AcpHostInstructionsDelivery,
+        AcpHostInstructionsInfo,
+        AcpHostInstructionsState,
+        AcpHostMcpSummary,
+        AcpLatestTurnHostState,
+        AcpReportedConfigValue,
+        AcpWorkspaceBindingSummary,
+        AgentModeSummary;
