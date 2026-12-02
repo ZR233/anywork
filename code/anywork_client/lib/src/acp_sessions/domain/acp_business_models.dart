@@ -466,6 +466,15 @@ final class AcpUpdateEventView extends AcpSessionEventView {
   final AcpSessionNotificationView update;
 }
 
+/// Ordered updates from the session's content model. An empty page marks a
+/// message merge boundary in that model.
+final class AcpContentPageEventView extends AcpSessionEventView {
+  AcpContentPageEventView(Iterable<AcpSessionNotificationView> updates)
+    : updates = List.unmodifiable(updates);
+
+  final List<AcpSessionNotificationView> updates;
+}
+
 final class AcpReadyEventView extends AcpSessionEventView {
   const AcpReadyEventView(this.response);
   final AcpNewSessionResponseView response;

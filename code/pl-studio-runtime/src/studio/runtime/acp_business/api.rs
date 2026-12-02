@@ -710,7 +710,6 @@ async fn observe_resident(
     reattached: Option<sdk::Snapshot>,
 ) -> AcpSessionOpen {
     let throughput_updates = acp.subscribe_throughput();
-    let history_incomplete = reattached.is_some();
     let active_run = reattached
         .as_ref()
         .and_then(|snapshot| snapshot.active_run)
@@ -722,6 +721,9 @@ async fn observe_resident(
             Err(_) => None,
         },
     };
+    let history_incomplete = snapshot
+        .as_ref()
+        .is_some_and(|snapshot| snapshot.resumed_without_history);
     let info_snapshot = snapshot.as_ref().and_then(|snapshot| {
         projection::info_snapshot(snapshot, acp.throughput_snapshot(snapshot))
     });

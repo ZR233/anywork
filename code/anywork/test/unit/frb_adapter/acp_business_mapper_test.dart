@@ -624,17 +624,47 @@ void main() {
       expectMeta(ready.response.modes!.availableModes.single.meta);
       expectMeta(ready.response.meta);
       final update = event(
-        const b.BridgeAcpSessionEvent.update(
-          update: n.BridgeAcpSessionNotification(
+        b.BridgeAcpSessionEvent.update(
+          update: const n.BridgeAcpSessionNotification(
             sessionId: b.BridgeAcpRemoteSessionId(value: 'remote'),
             update: n.BridgeAcpSessionUpdate.agentMessageChunk(chunk: chunk),
             meta: meta,
           ),
+          textPerformance: b.BridgeAcpTextPerformance(
+            estimatedOutputTokens: BigInt.from(7),
+            responseMillis: BigInt.from(123),
+          ),
+          textPerformanceRun: run,
         ),
       ) as AcpUpdateEventView;
       expect(update.update.sessionId.value, 'remote');
       expect(update.update.update, isA<AcpAgentMessageChunkView>());
       expectMeta(update.update.meta);
+      expect(update.textPerformance!.estimatedOutputTokens, 7);
+      expect(update.textPerformance!.responseMillis, 123);
+      expect(update.textPerformanceRun!.instance, run.instance);
+      final page = event(
+        const b.BridgeAcpSessionEvent.contentPage(
+          updates: [
+            n.BridgeAcpSessionNotification(
+              sessionId: b.BridgeAcpRemoteSessionId(value: 'first'),
+              update: n.BridgeAcpSessionUpdate.userMessageChunk(chunk: chunk),
+              meta: meta,
+            ),
+            n.BridgeAcpSessionNotification(
+              sessionId: b.BridgeAcpRemoteSessionId(value: 'second'),
+              update: n.BridgeAcpSessionUpdate.agentMessageChunk(chunk: chunk),
+            ),
+          ],
+        ),
+      ) as AcpContentPageEventView;
+      expect(page.updates.map((value) => value.sessionId.value), [
+        'first',
+        'second',
+      ]);
+      expect(page.updates.first.update, isA<AcpUserMessageChunkView>());
+      expect(page.updates.last.update, isA<AcpAgentMessageChunkView>());
+      expectMeta(page.updates.first.meta);
       expect(
         (event(
           const b.BridgeAcpSessionEvent.failed(failure: failure),

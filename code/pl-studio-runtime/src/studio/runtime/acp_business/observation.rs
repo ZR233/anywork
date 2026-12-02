@@ -121,6 +121,7 @@ impl AcpSessionObservation {
                         .map(|sample| projection::text_performance(sample.performance)),
                     text_performance_run: performance.map(|sample| projection::run(sample.run)),
                 },
+                Some(Event::ContentPage { updates }) => AcpSessionEvent::ContentPage { updates },
                 Some(Event::Permission { id, request }) => AcpSessionEvent::Permission {
                     id: AcpPermissionId {
                         instance: id.instance,

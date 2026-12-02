@@ -97,11 +97,13 @@ final class AcpSessionClient {
         this,
         observation,
         request.intent,
-        retainedContent: previous?.state.content,
+        retainedContent: previous?.state.content.isNotEmpty == true
+            ? previous!.state.content
+            : null,
         retainedContentTarget: previous?.state.contentTarget,
         previousTarget: previous?.state.target,
         previousCompleted: previous?.state.lastCompleted,
-        previousGap: previous?.state.observationGap,
+        previousHistory: previous?._history,
       );
       _owners.add(owner);
       try {

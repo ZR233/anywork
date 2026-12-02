@@ -437,6 +437,9 @@ pub(crate) fn frame(v: p::AcpSessionFrame) -> R<BridgeAcpSessionFrame> {
                     text_performance: performance.map(text_performance),
                     text_performance_run: text_performance_run.map(Into::into),
                 },
+                p::AcpSessionEvent::ContentPage { updates } => BridgeAcpSessionEvent::ContentPage {
+                    updates: many(updates, notification::notification)?,
+                },
                 p::AcpSessionEvent::Ready { response: v } => BridgeAcpSessionEvent::Ready {
                     response: BridgeAcpNewSessionResponse {
                         session_id: BridgeAcpRemoteSessionId {
@@ -845,6 +848,80 @@ mod tests {
             }
         );
         assert_eq!(updated_at, BridgeAcpStringField::Null);
+    }
+
+    #[test]
+    fn content_page_keeps_order_and_live_update_keeps_its_measurement() {
+        let first: s::SessionNotification = serde_json::from_value(serde_json::json!({
+            "sessionId": "peer-session",
+            "_meta": {"source": "history"},
+            "update": {
+                "sessionUpdate": "user_message_chunk",
+                "content": {"type": "text", "text": "question"}
+            }
+        }))
+        .unwrap();
+        let second: s::SessionNotification = serde_json::from_value(serde_json::json!({
+            "sessionId": "peer-session",
+            "update": {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": "answer"}
+            }
+        }))
+        .unwrap();
+        let mapped = frame(p::AcpSessionFrame::Event {
+            event: Box::new(p::AcpSessionEvent::ContentPage {
+                updates: vec![first, second.clone()],
+            }),
+        })
+        .unwrap();
+        let BridgeAcpSessionFrame::Event { event } = mapped else {
+            panic!("expected Event");
+        };
+        let BridgeAcpSessionEvent::ContentPage { updates } = *event else {
+            panic!("expected content page");
+        };
+        assert_eq!(updates.len(), 2);
+        assert_eq!(updates[0].session_id.value, "peer-session");
+        assert!(
+            matches!(&updates[0].update, BridgeAcpSessionUpdate::UserMessageChunk { chunk }
+            if matches!(&chunk.content, BridgeAcpContentBlock::Text { text, .. } if text == "question"))
+        );
+        assert!(updates[0].meta.is_some());
+        assert!(
+            matches!(&updates[1].update, BridgeAcpSessionUpdate::AgentMessageChunk { chunk }
+            if matches!(&chunk.content, BridgeAcpContentBlock::Text { text, .. } if text == "answer"))
+        );
+
+        let mapped = frame(p::AcpSessionFrame::Event {
+            event: Box::new(p::AcpSessionEvent::Update {
+                update: second,
+                text_performance: Some(p::AcpTextPerformance {
+                    estimated_output_tokens: 7,
+                    response_millis: 123,
+                }),
+                text_performance_run: Some(p::AcpRunId {
+                    instance: 9,
+                    sequence: 2,
+                }),
+            }),
+        })
+        .unwrap();
+        let BridgeAcpSessionFrame::Event { event } = mapped else {
+            panic!("expected Event");
+        };
+        let BridgeAcpSessionEvent::Update {
+            update,
+            text_performance: Some(performance),
+            text_performance_run: Some(run),
+        } = *event
+        else {
+            panic!("expected measured live update");
+        };
+        assert_eq!(update.session_id.value, "peer-session");
+        assert_eq!(performance.estimated_output_tokens, 7);
+        assert_eq!(performance.response_millis, 123);
+        assert_eq!((run.instance, run.sequence), (9, 2));
     }
 
     #[test]

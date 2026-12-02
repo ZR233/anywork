@@ -125,7 +125,7 @@ for line in sys.stdin:
             (root / 'opening').write_text('received')
             while not (root / 'release').exists():
                 time.sleep(0.01)
-        if mode == 'gap':
+        if mode == 'large-replay':
             for i in range(65):
                 update(sid, 'history ' + str(i))
         if mode in ['hang', 'hang-auth']:

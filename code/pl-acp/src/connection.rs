@@ -377,6 +377,13 @@ mod tests {
                 session::Event::Update(update, _) => {
                     assert_eq!(update.session_id.to_string(), expected)
                 }
+                session::Event::ContentPage { updates } => {
+                    assert!(
+                        updates
+                            .iter()
+                            .all(|update| update.session_id.0.as_ref() == expected)
+                    );
+                }
                 _ => {}
             }
         }
@@ -577,8 +584,7 @@ mod tests {
             assert!(b.snapshot().await.unwrap().active_run.is_some());
             assert!(!connection.is_closed());
             let peer_context = peer_context.await.unwrap();
-            // The old auth transport had an 8 MiB lifetime cap. Business bytes now belong
-            // only to the reusable session window and must not poison later auth/usage.
+            // Business content over 8 MiB must not poison later auth/usage on this connection.
             for _ in 0..3 {
                 peer_context
                     .send_notification(SessionNotification::new(
@@ -588,10 +594,16 @@ mod tests {
                         ))),
                     ))
                     .unwrap();
-                assert!(matches!(
-                    updates_b.recv().await,
-                    Some(session::Event::Update(..))
-                ));
+                match updates_b.recv().await {
+                    Some(session::Event::Update(update, _)) => {
+                        assert_eq!(update.session_id, SessionId::new("/b"));
+                    }
+                    Some(session::Event::ContentPage { updates }) => {
+                        assert_eq!(updates.len(), 1);
+                        assert_eq!(updates[0].session_id, SessionId::new("/b"));
+                    }
+                    other => panic!("expected a business update: {other:?}"),
+                }
             }
             // Duplicate restore cannot attach a second active state to the same remote identity.
             let (duplicate, _, duplicate_driver) = session::channel(session::OpenRequest {

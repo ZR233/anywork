@@ -287,6 +287,10 @@ pub enum AcpSessionEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         text_performance_run: Option<AcpRunId>,
     },
+    ContentPage {
+        #[schema(value_type = Vec<Object>)]
+        updates: Vec<SessionNotification>,
+    },
     Ready {
         #[schema(value_type = Object)]
         response: NewSessionResponse,
@@ -335,7 +339,7 @@ pub enum AcpSessionFrame {
     Accepted {
         target: AcpSessionTarget,
         has_observation: bool,
-        /// The new observation starts at the resident state without transcript replay.
+        /// The SDK selected Resume, which does not provide history.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         history_incomplete: bool,
         /// Active SDK run at the same cut as the reattached observation.

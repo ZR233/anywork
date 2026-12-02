@@ -37,6 +37,18 @@ final _ready = AcpEventFrameView(
   ),
 );
 
+AcpEventFrameView _page(List<AcpSessionUpdateView> updates) =>
+    AcpEventFrameView(
+      AcpContentPageEventView(
+        updates.map(
+          (update) => AcpSessionNotificationView(
+            sessionId: const AcpRemoteSessionId('remote'),
+            update: update,
+          ),
+        ),
+      ),
+    );
+
 SessionDirectoryRow _row() => SessionDirectoryRow(
   sessionId: 'session',
   agentId: 'agent',
@@ -990,7 +1002,7 @@ void main() {
         AcpGapEventView(AcpObservationGapView.disconnected),
       ),
     );
-    await previous.source.waitFor((state) => state.disconnected);
+    await previous.source.waitFor((state) => state.observationEnded);
     final composer = await h.composer();
     composer.updateDraft('frozen recovery input');
     final nextTarget = AcpSessionTargetView(
@@ -1054,7 +1066,7 @@ void main() {
             AcpGapEventView(AcpObservationGapView.disconnected),
           ),
         );
-        await previous.source.waitFor((state) => state.disconnected);
+        await previous.source.waitFor((state) => state.observationEnded);
         final composer = await h.composer();
         composer.updateDraft('do not send after invalidation');
         final replacement = ControlledAcpObservation([
@@ -1078,7 +1090,7 @@ void main() {
     );
   }
 
-  test('same runtime reattachment retains the visible gap and respects the actual active run', () async {
+  test('same runtime reattachment replaces the visible history once and respects the actual active run', () async {
     final h = _Harness();
     final previous = await h.open();
     await previous.send([const AcpTextContentView(text: 'already running')]);
@@ -1087,29 +1099,64 @@ void main() {
         AcpGapEventView(AcpObservationGapView.windowExceeded),
       ),
     );
-    await previous.source.waitFor((state) => state.disconnected);
+    await previous.source.waitFor((state) => state.observationEnded);
     final composer = await h.composer();
     composer.updateDraft('wait for the old run');
     final replacement = ControlledAcpObservation([
       AcpAcceptedFrameView(
         target: _target,
         hasObservation: true,
-        historyIncomplete: true,
         activeRun: h.port.run,
       ),
       const AcpEventFrameView(AcpInitializedEventView(_capabilities)),
-      _ready,
-      _accepted,
+      _page(const [
+        AcpUserMessageChunkView(
+          AcpContentChunkView(
+            content: AcpTextContentView(text: 'already running'),
+          ),
+        ),
+        AcpAgentMessageChunkView(
+          AcpContentChunkView(
+            content: AcpTextContentView(text: 'previous response'),
+          ),
+        ),
+      ]),
+      _page(const []),
+      _page(const [
+        AcpAgentMessageChunkView(
+          AcpContentChunkView(
+            content: AcpTextContentView(text: 'recovered after the gap'),
+          ),
+        ),
+      ]),
     ]);
     h.port.sources.add(replacement);
-    await composer.submit();
-    final owner = h.sessions.conversationForThread('thread')!;
+    final changed = h.sessions.conversationOwners.waitFor(
+      (owners) => owners['thread'] != previous,
+    );
+    final restoring = composer.submit();
+    final owner = (await changed)['thread']!;
     expect(owner, isNot(same(previous)));
-    expect(owner.state.history, AcpConversationHistory.incomplete);
-    expect(owner.state.observationGap, AcpObservationGapView.windowExceeded);
     expect(owner.state.content, same(previous.state.content));
+    await replacement.waitingForFrame.future;
+    replacement.read!.complete(_ready);
+    await owner.source.waitFor((state) => state.ready);
+    expect(owner.state.content, same(previous.state.content));
+    replacement.read!.complete(_accepted);
+    await restoring;
+    expect(owner.state.history, AcpConversationHistory.loadReplay);
+    expect(owner.state.observationGap, isNull);
+    final messages = owner.state.content.cast<AcpConversationMessageItem>();
+    expect(
+      messages.map(
+        (item) => (item.chunks.single.content as AcpTextContentView).text,
+      ),
+      ['already running', 'previous response', 'recovered after the gap'],
+    );
+    expect(messages.first.submittedContent, isNull);
     expect(owner.state.pendingPermissions, isEmpty);
     expect(owner.state.activeRun, h.port.run);
+    expect(h.port.calls.map((call) => call.$1), ['open', 'prompt', 'open']);
     expect(
       h.calls('prompt'),
       hasLength(1),
@@ -1151,11 +1198,20 @@ void main() {
     final h = _Harness();
     final previous = await h.open();
     h.push(
+      _page(const [
+        AcpAgentMessageChunkView(
+          AcpContentChunkView(
+            content: AcpTextContentView(text: 'visible history'),
+          ),
+        ),
+      ]),
+    );
+    h.push(
       const AcpEventFrameView(
         AcpGapEventView(AcpObservationGapView.disconnected),
       ),
     );
-    await previous.source.waitFor((state) => state.disconnected);
+    await previous.source.waitFor((state) => state.observationEnded);
     final composer = await h.composer();
     composer.updateDraft('first attempt');
     final failure = AcpBusinessFailureView(
@@ -1164,6 +1220,14 @@ void main() {
     );
     final failedSource = ControlledAcpObservation([
       AcpAcceptedFrameView(target: _target, hasObservation: true),
+      _page(const [
+        AcpAgentMessageChunkView(
+          AcpContentChunkView(
+            content: AcpTextContentView(text: 'partial replacement'),
+          ),
+        ),
+      ]),
+      _ready,
     ]);
     h.port.sources.add(failedSource);
     final changed = h.sessions.conversationOwners.waitFor(
@@ -1172,6 +1236,7 @@ void main() {
     final sending = composer.submit();
     final failed = (await changed)['thread']!;
     composer.updateDraft('send only this edit next');
+    await failed.source.waitFor((state) => state.ready);
     failedSource.read!.complete(
       AcpSettledFrameView(AcpFailureView<void>(failure)),
     );
@@ -1179,6 +1244,7 @@ void main() {
     expect(h.calls('prompt'), isEmpty);
     expect(composer.state.draft, 'send only this edit next');
     expect(composer.state.error, failure.toString());
+    expect(failed.state.content, same(previous.state.content));
     expect(composer.state, isA<FailedComposerThreadState>());
     expect((composer.state as FailedComposerThreadState).inputId, isNotNull);
     expect(h.sessions.conversationForThread('thread'), same(failed));
@@ -1206,7 +1272,20 @@ void main() {
 
   test('Accepted without observation, Settled success and EOF releases each failed send and permits manual recovery', () async {
     final h = _Harness();
-    h.port.sources.clear();
+    final previous = await h.open();
+    h.push(
+      _page(const [
+        AcpAgentMessageChunkView(
+          AcpContentChunkView(
+            content: AcpTextContentView(text: 'visible history'),
+          ),
+        ),
+      ]),
+    );
+    h.push(
+      const AcpEventFrameView(AcpGapEventView(AcpObservationGapView.encoding)),
+    );
+    await previous.source.waitFor((state) => state.observationEnded);
     final composer = await h.composer();
     composer.updateDraft('preserved while another consumer owns observation');
     for (var attempt = 0; attempt < 2; attempt++) {
@@ -1219,20 +1298,12 @@ void main() {
       expect(composer.state.isSubmissionPending, isFalse);
       final unavailableOwner = h.sessions.conversationForThread('thread')!;
       expect(
-        unavailableOwner.state.error,
-        isA<AcpBusinessFailureView>()
-            .having(
-              (error) => error.kind,
-              'kind',
-              AcpBusinessFailureKindView.notReady,
-            )
-            .having(
-              (error) => error.message,
-              'message',
-              contains('observation'),
-            ),
+        unavailableOwner.state.history,
+        AcpConversationHistory.residentWithoutObservation,
       );
-      expect(composer.state.error, unavailableOwner.state.error.toString());
+      expect(unavailableOwner.state.disconnected, isFalse);
+      expect(unavailableOwner.state.content, same(previous.state.content));
+      expect(composer.state.error, contains('observation is unavailable'));
       expect(
         composer.state.draft,
         'preserved while another consumer owns observation',
@@ -1240,7 +1311,7 @@ void main() {
       expect(unavailableOwner.canRecover, isTrue);
       expect(unavailable.closes, 1);
       expect(h.calls('prompt'), isEmpty);
-      expect(h.calls('open'), hasLength(attempt + 1));
+      expect(h.calls('open'), hasLength(attempt + 2));
     }
     h.port.sources.add(
       ControlledAcpObservation([
@@ -1250,7 +1321,7 @@ void main() {
       ]),
     );
     await composer.submit();
-    expect(h.calls('open'), hasLength(3));
+    expect(h.calls('open'), hasLength(4));
     expect(h.calls('prompt'), hasLength(1));
     expect(composer.state.draft, isEmpty);
   });
@@ -1512,12 +1583,11 @@ void main() {
         AcpGapEventView(AcpObservationGapView.disconnected),
       ),
     );
-    await original.source.waitFor((state) => state.disconnected);
+    await original.source.waitFor((state) => state.observationEnded);
     final replacement = ControlledAcpObservation([
       AcpAcceptedFrameView(
         target: _target,
         hasObservation: true,
-        historyIncomplete: true,
         activeRun: unknownRun,
       ),
       completed(beforeRun),
@@ -1562,13 +1632,9 @@ void main() {
         AcpGapEventView(AcpObservationGapView.disconnected),
       ),
     );
-    await owner.source.waitFor((state) => state.disconnected);
+    await owner.source.waitFor((state) => state.observationEnded);
     final latestSource = ControlledAcpObservation([
-      AcpAcceptedFrameView(
-        target: _target,
-        hasObservation: true,
-        historyIncomplete: true,
-      ),
+      AcpAcceptedFrameView(target: _target, hasObservation: true),
       _ready,
       _accepted,
     ]);
@@ -1623,7 +1689,7 @@ void main() {
         AcpGapEventView(AcpObservationGapView.disconnected),
       ),
     );
-    await latest.source.waitFor((state) => state.disconnected);
+    await latest.source.waitFor((state) => state.observationEnded);
     h.port.sources.add(
       ControlledAcpObservation([
         AcpAcceptedFrameView(target: nextTarget, hasObservation: true),
@@ -1665,7 +1731,7 @@ void main() {
         AcpGapEventView(AcpObservationGapView.disconnected),
       ),
     );
-    await original.source.waitFor((state) => state.disconnected);
+    await original.source.waitFor((state) => state.observationEnded);
     composer.updateDraft('different explicit input');
     final failure = AcpBusinessFailureView(
       kind: AcpBusinessFailureKindView.notReady,
@@ -1692,11 +1758,7 @@ void main() {
     composer.updateDraft('different explicit input');
 
     final reattached = ControlledAcpObservation([
-      AcpAcceptedFrameView(
-        target: _target,
-        hasObservation: true,
-        historyIncomplete: true,
-      ),
+      AcpAcceptedFrameView(target: _target, hasObservation: true),
       _ready,
       _accepted,
     ]);
@@ -1716,7 +1778,7 @@ void main() {
     await h.sessions
         .conversationForThread('thread')!
         .source
-        .waitFor((state) => state.disconnected);
+        .waitFor((state) => state.observationEnded);
     final nextTarget = AcpSessionTargetView(
       sessionId: _target.sessionId,
       agentId: _target.agentId,

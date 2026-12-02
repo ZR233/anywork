@@ -42,6 +42,17 @@ AcpEventFrameView _update(AcpSessionUpdateView update) => AcpEventFrameView(
     AcpSessionNotificationView(sessionId: acpRemoteFixture, update: update),
   ),
 );
+AcpEventFrameView _page(Iterable<AcpSessionUpdateView> updates) =>
+    AcpEventFrameView(
+      AcpContentPageEventView(
+        updates.map(
+          (update) => AcpSessionNotificationView(
+            sessionId: acpRemoteFixture,
+            update: update,
+          ),
+        ),
+      ),
+    );
 
 Iterable<AcpSessionUpdateView> _turns(int from, int to) sync* {
   for (var turn = from; turn < to; turn++) {
@@ -199,9 +210,7 @@ void main() {
     expect(owner.state.ready, isFalse);
 
     Future<void> replay(int from, int to) async {
-      for (final update in _turns(from, to)) {
-        _push(source, _update(update));
-      }
+      _push(source, _page(_turns(from, to)));
       await pumpClientUntil(
         tester,
         () => owner.state.content.length == to * 2,
@@ -240,6 +249,17 @@ void main() {
     await tester.pumpAndSettle();
     expect(_rowIds(tester).first, readingBoundary);
     expect(_rowIds(tester).last, 'thread:89');
+    for (final update in _turns(45, 46)) {
+      _push(source, _update(update));
+    }
+    await pumpClientUntil(
+      tester,
+      () => owner.state.content.length == 92,
+      'ACP live updates after replay',
+    );
+    await tester.pumpAndSettle();
+    expect(_rowIds(tester).first, readingBoundary);
+    expect(_rowIds(tester).last, 'thread:91');
   });
 
   testWidgets('ACP 过程组在同实例重新观察时保留展开，冷替换从折叠开始', (tester) async {
@@ -281,8 +301,7 @@ void main() {
     final target = harness.owner.state.target!;
     final reattached = ControlledAcpObservation([
       AcpAcceptedFrameView(target: target, hasObservation: true),
-      _ready,
-      _settled,
+      _page([_tool('原工具')]),
     ]);
     final owner = await _open(
       tester,
@@ -291,6 +310,21 @@ void main() {
       target,
       const AcpRecoverIntentView(acpRemoteFixture),
     );
+    await tester.pumpAndSettle();
+    expect(owner.state.content, same(harness.owner.state.content));
+    expect(_rowIds(tester), [originalId]);
+    expect(tool, findsOneWidget);
+    _push(reattached, _ready);
+    await pumpClientUntil(tester, () => owner.state.ready, 'reattached Ready');
+    expect(owner.state.content, same(harness.owner.state.content));
+    _push(reattached, _settled);
+    await pumpClientUntil(
+      tester,
+      () => !owner.state.openPending,
+      'reattached Settled',
+    );
+    expect(owner.state.content, isNot(same(harness.owner.state.content)));
+    expect(owner.state.content, hasLength(1));
     await tester.pumpAndSettle();
     visible.value = false;
     await tester.pumpAndSettle();
@@ -310,7 +344,7 @@ void main() {
       AcpAcceptedFrameView(target: replacementTarget, hasObservation: true),
       _initialized,
       _settled,
-      _update(_tool('新工具')),
+      _page([_tool('新工具')]),
     ]);
     final replacementOwner = await _open(
       tester,

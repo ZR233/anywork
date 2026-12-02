@@ -77,6 +77,8 @@ AcpTimelineHistory acpTimelineRowsViewModel(Ref ref, String threadId) {
         running: value?.activeRun != null,
         replaying:
             value?.ready == false &&
+            value?.observationEnded == false &&
+            value?.error == null &&
             value?.target == value?.contentTarget &&
             value?.history == AcpConversationHistory.loadReplay,
       );

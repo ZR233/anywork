@@ -676,16 +676,14 @@ AcpSessionFrameView acpFrameFromFrb(b.BridgeAcpSessionFrame v) => switch (v) {
         :final textPerformanceRun,
       ) =>
         AcpUpdateEventView(
-          AcpSessionNotificationView(
-            sessionId: AcpRemoteSessionId(update.sessionId.value),
-            update: acpUpdateFromFrb(update.update),
-            meta: acpMetaFromFrb(update.meta),
-          ),
+          _notification(update),
           textPerformance: _textPerformance(textPerformance),
           textPerformanceRun: textPerformanceRun == null
               ? null
               : acpRunFromFrb(textPerformanceRun),
         ),
+      b.BridgeAcpSessionEvent_ContentPage(:final updates) =>
+        AcpContentPageEventView(updates.map(_notification).toList()),
       b.BridgeAcpSessionEvent_Ready(:final response) => AcpReadyEventView(
         _ready(response),
       ),
@@ -740,6 +738,14 @@ AcpSessionFrameView acpFrameFromFrb(b.BridgeAcpSessionFrame v) => switch (v) {
     },
   ),
 };
+
+AcpSessionNotificationView _notification(
+  n.BridgeAcpSessionNotification value,
+) => AcpSessionNotificationView(
+  sessionId: AcpRemoteSessionId(value.sessionId.value),
+  update: acpUpdateFromFrb(value.update),
+  meta: acpMetaFromFrb(value.meta),
+);
 
 AcpToolKindView _toolKind(n.BridgeAcpToolKind v) => switch (v) {
   n.BridgeAcpToolKind.read => AcpToolKindView.read,

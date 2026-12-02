@@ -11406,12 +11406,16 @@ impl SseDecode for crate::api::studio::types::acp_business::BridgeAcpSessionEven
                 };
             }
             2 => {
+                let mut var_updates = <Vec<crate::api::studio::types::acp_business::notification::BridgeAcpSessionNotification>>::sse_decode(deserializer);
+                return crate::api::studio::types::acp_business::BridgeAcpSessionEvent::ContentPage{updates: var_updates};
+            }
+            3 => {
                 let mut var_response = <crate::api::studio::types::acp_business::BridgeAcpNewSessionResponse>::sse_decode(deserializer);
                 return crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Ready {
                     response: var_response,
                 };
             }
-            3 => {
+            4 => {
                 let mut var_failure =
                     <crate::api::studio::types::acp_business::BridgeAcpBusinessFailure>::sse_decode(
                         deserializer,
@@ -11420,7 +11424,7 @@ impl SseDecode for crate::api::studio::types::acp_business::BridgeAcpSessionEven
                     failure: var_failure,
                 };
             }
-            4 => {
+            5 => {
                 let mut var_id =
                     <crate::api::studio::types::acp_business::BridgeAcpPermissionId>::sse_decode(
                         deserializer,
@@ -11428,7 +11432,7 @@ impl SseDecode for crate::api::studio::types::acp_business::BridgeAcpSessionEven
                 let mut var_request = <crate::api::studio::types::acp_business::notification::BridgeAcpPermissionRequest>::sse_decode(deserializer);
                 return crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Permission{id: var_id, request: var_request};
             }
-            5 => {
+            6 => {
                 let mut var_configOptions = <Vec<
                     crate::api::studio::types::acp_business::BridgeAcpConfigOption,
                 >>::sse_decode(deserializer);
@@ -11440,7 +11444,7 @@ impl SseDecode for crate::api::studio::types::acp_business::BridgeAcpSessionEven
                 >>::sse_decode(deserializer);
                 return crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Configured{config_options: var_configOptions, meta: var_meta};
             }
-            6 => {
+            7 => {
                 let mut var_modeId =
                     <crate::api::studio::types::acp_business::BridgeAcpModeId>::sse_decode(
                         deserializer,
@@ -11449,7 +11453,7 @@ impl SseDecode for crate::api::studio::types::acp_business::BridgeAcpSessionEven
                     mode_id: var_modeId,
                 };
             }
-            7 => {
+            8 => {
                 let mut var_completed =
                     <crate::api::studio::types::acp_business::BridgeAcpCompletedRun>::sse_decode(
                         deserializer,
@@ -11458,21 +11462,21 @@ impl SseDecode for crate::api::studio::types::acp_business::BridgeAcpSessionEven
                     completed: var_completed,
                 };
             }
-            8 => {
+            9 => {
                 let mut var_throughput = <crate::api::studio::types::acp_business::BridgeAcpMeasuredThroughput>::sse_decode(deserializer);
                 return crate::api::studio::types::acp_business::BridgeAcpSessionEvent::MeasuredThroughputUpdated{throughput: var_throughput};
             }
-            9 => {
+            10 => {
                 let mut var_state = <Box<
                     crate::api::studio::types::acp_business::BridgeAcpWorkflowStateSnapshot,
                 >>::sse_decode(deserializer);
                 return crate::api::studio::types::acp_business::BridgeAcpSessionEvent::WorkflowStateUpdated{state: var_state};
             }
-            10 => {
+            11 => {
                 let mut var_activeSkills = <Vec<String>>::sse_decode(deserializer);
                 return crate::api::studio::types::acp_business::BridgeAcpSessionEvent::ActiveSkillsUpdated{active_skills: var_activeSkills};
             }
-            11 => {
+            12 => {
                 let mut var_gap =
                     <crate::api::studio::types::acp_business::BridgeAcpObservationGap>::sse_decode(
                         deserializer,
@@ -22757,6 +22761,20 @@ impl SseDecode for Vec<crate::api::studio::types::acp_business::BridgeAcpSession
 }
 
 impl SseDecode
+    for Vec<crate::api::studio::types::acp_business::notification::BridgeAcpSessionNotification>
+{
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<crate::api::studio::types::acp_business::notification::BridgeAcpSessionNotification>::sse_decode(deserializer));
+        }
+        return ans_;
+    }
+}
+
+impl SseDecode
     for Vec<crate::api::studio::types::acp_business::notification::BridgeAcpToolContent>
 {
     // Codec=Sse (Serialization based), see doc to use other codecs
@@ -30961,27 +30979,29 @@ crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Update{update,te
 update.into_into_dart().into_dart(),
 text_performance.into_into_dart().into_dart(),
 text_performance_run.into_into_dart().into_dart()].into_dart() }
-crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Ready{response} => { [2.into_dart(),
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::ContentPage{updates} => { [2.into_dart(),
+updates.into_into_dart().into_dart()].into_dart() }
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Ready{response} => { [3.into_dart(),
 response.into_into_dart().into_dart()].into_dart() }
-crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Failed{failure} => { [3.into_dart(),
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Failed{failure} => { [4.into_dart(),
 failure.into_into_dart().into_dart()].into_dart() }
-crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Permission{id,request} => { [4.into_dart(),
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Permission{id,request} => { [5.into_dart(),
 id.into_into_dart().into_dart(),
 request.into_into_dart().into_dart()].into_dart() }
-crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Configured{config_options,meta} => { [5.into_dart(),
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Configured{config_options,meta} => { [6.into_dart(),
 config_options.into_into_dart().into_dart(),
 meta.into_into_dart().into_dart()].into_dart() }
-crate::api::studio::types::acp_business::BridgeAcpSessionEvent::ModeSet{mode_id} => { [6.into_dart(),
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::ModeSet{mode_id} => { [7.into_dart(),
 mode_id.into_into_dart().into_dart()].into_dart() }
-crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Completed{completed} => { [7.into_dart(),
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Completed{completed} => { [8.into_dart(),
 completed.into_into_dart().into_dart()].into_dart() }
-crate::api::studio::types::acp_business::BridgeAcpSessionEvent::MeasuredThroughputUpdated{throughput} => { [8.into_dart(),
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::MeasuredThroughputUpdated{throughput} => { [9.into_dart(),
 throughput.into_into_dart().into_dart()].into_dart() }
-crate::api::studio::types::acp_business::BridgeAcpSessionEvent::WorkflowStateUpdated{state} => { [9.into_dart(),
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::WorkflowStateUpdated{state} => { [10.into_dart(),
 state.into_into_dart().into_dart()].into_dart() }
-crate::api::studio::types::acp_business::BridgeAcpSessionEvent::ActiveSkillsUpdated{active_skills} => { [10.into_dart(),
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::ActiveSkillsUpdated{active_skills} => { [11.into_dart(),
 active_skills.into_into_dart().into_dart()].into_dart() }
-crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Gap{gap} => { [11.into_dart(),
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Gap{gap} => { [12.into_dart(),
 gap.into_into_dart().into_dart()].into_dart() }
  _ => { unimplemented!(""); }}
     }
@@ -47845,27 +47865,29 @@ crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Update{update,te
 <Option<crate::api::studio::types::acp_business::BridgeAcpTextPerformance>>::sse_encode(text_performance, serializer);
 <Option<crate::api::studio::types::acp_business::BridgeAcpRunId>>::sse_encode(text_performance_run, serializer);
  }
-crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Ready{response} => { <i32>::sse_encode(2, serializer); <crate::api::studio::types::acp_business::BridgeAcpNewSessionResponse>::sse_encode(response, serializer);
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::ContentPage{updates} => { <i32>::sse_encode(2, serializer); <Vec<crate::api::studio::types::acp_business::notification::BridgeAcpSessionNotification>>::sse_encode(updates, serializer);
  }
-crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Failed{failure} => { <i32>::sse_encode(3, serializer); <crate::api::studio::types::acp_business::BridgeAcpBusinessFailure>::sse_encode(failure, serializer);
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Ready{response} => { <i32>::sse_encode(3, serializer); <crate::api::studio::types::acp_business::BridgeAcpNewSessionResponse>::sse_encode(response, serializer);
  }
-crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Permission{id,request} => { <i32>::sse_encode(4, serializer); <crate::api::studio::types::acp_business::BridgeAcpPermissionId>::sse_encode(id, serializer);
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Failed{failure} => { <i32>::sse_encode(4, serializer); <crate::api::studio::types::acp_business::BridgeAcpBusinessFailure>::sse_encode(failure, serializer);
+ }
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Permission{id,request} => { <i32>::sse_encode(5, serializer); <crate::api::studio::types::acp_business::BridgeAcpPermissionId>::sse_encode(id, serializer);
 <crate::api::studio::types::acp_business::notification::BridgeAcpPermissionRequest>::sse_encode(request, serializer);
  }
-crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Configured{config_options,meta} => { <i32>::sse_encode(5, serializer); <Vec<crate::api::studio::types::acp_business::BridgeAcpConfigOption>>::sse_encode(config_options, serializer);
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Configured{config_options,meta} => { <i32>::sse_encode(6, serializer); <Vec<crate::api::studio::types::acp_business::BridgeAcpConfigOption>>::sse_encode(config_options, serializer);
 <Option<std::collections::HashMap<String, crate::api::studio::types::acp_business::BridgeAcpJsonValue>>>::sse_encode(meta, serializer);
  }
-crate::api::studio::types::acp_business::BridgeAcpSessionEvent::ModeSet{mode_id} => { <i32>::sse_encode(6, serializer); <crate::api::studio::types::acp_business::BridgeAcpModeId>::sse_encode(mode_id, serializer);
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::ModeSet{mode_id} => { <i32>::sse_encode(7, serializer); <crate::api::studio::types::acp_business::BridgeAcpModeId>::sse_encode(mode_id, serializer);
  }
-crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Completed{completed} => { <i32>::sse_encode(7, serializer); <crate::api::studio::types::acp_business::BridgeAcpCompletedRun>::sse_encode(completed, serializer);
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Completed{completed} => { <i32>::sse_encode(8, serializer); <crate::api::studio::types::acp_business::BridgeAcpCompletedRun>::sse_encode(completed, serializer);
  }
-crate::api::studio::types::acp_business::BridgeAcpSessionEvent::MeasuredThroughputUpdated{throughput} => { <i32>::sse_encode(8, serializer); <crate::api::studio::types::acp_business::BridgeAcpMeasuredThroughput>::sse_encode(throughput, serializer);
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::MeasuredThroughputUpdated{throughput} => { <i32>::sse_encode(9, serializer); <crate::api::studio::types::acp_business::BridgeAcpMeasuredThroughput>::sse_encode(throughput, serializer);
  }
-crate::api::studio::types::acp_business::BridgeAcpSessionEvent::WorkflowStateUpdated{state} => { <i32>::sse_encode(9, serializer); <Box<crate::api::studio::types::acp_business::BridgeAcpWorkflowStateSnapshot>>::sse_encode(state, serializer);
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::WorkflowStateUpdated{state} => { <i32>::sse_encode(10, serializer); <Box<crate::api::studio::types::acp_business::BridgeAcpWorkflowStateSnapshot>>::sse_encode(state, serializer);
  }
-crate::api::studio::types::acp_business::BridgeAcpSessionEvent::ActiveSkillsUpdated{active_skills} => { <i32>::sse_encode(10, serializer); <Vec<String>>::sse_encode(active_skills, serializer);
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::ActiveSkillsUpdated{active_skills} => { <i32>::sse_encode(11, serializer); <Vec<String>>::sse_encode(active_skills, serializer);
  }
-crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Gap{gap} => { <i32>::sse_encode(11, serializer); <crate::api::studio::types::acp_business::BridgeAcpObservationGap>::sse_encode(gap, serializer);
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Gap{gap} => { <i32>::sse_encode(12, serializer); <crate::api::studio::types::acp_business::BridgeAcpObservationGap>::sse_encode(gap, serializer);
  }
  _ => { unimplemented!(""); }}
     }
@@ -56620,6 +56642,18 @@ impl SseEncode for Vec<crate::api::studio::types::acp_business::BridgeAcpSession
             <crate::api::studio::types::acp_business::BridgeAcpSessionInfo>::sse_encode(
                 item, serializer,
             );
+        }
+    }
+}
+
+impl SseEncode
+    for Vec<crate::api::studio::types::acp_business::notification::BridgeAcpSessionNotification>
+{
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::api::studio::types::acp_business::notification::BridgeAcpSessionNotification>::sse_encode(item, serializer);
         }
     }
 }

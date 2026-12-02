@@ -46,6 +46,14 @@ AcpSessionFrameView _update(AcpSessionUpdateView update) => _event(
     AcpSessionNotificationView(sessionId: _remote, update: update),
   ),
 );
+AcpSessionFrameView _page(Iterable<AcpSessionUpdateView> updates) => _event(
+  AcpContentPageEventView(
+    updates.map(
+      (update) =>
+          AcpSessionNotificationView(sessionId: _remote, update: update),
+    ),
+  ),
+);
 AcpSessionFrameView _text(String text) => _update(
   AcpAgentMessageChunkView(
     AcpContentChunkView(content: AcpTextContentView(text: text)),
@@ -305,7 +313,8 @@ void main() {
       source,
       _event(AcpGapEventView(AcpObservationGapView.windowExceeded)),
     );
-    final gap = await owner.source.waitFor((state) => state.disconnected);
+    final gap = await owner.source.waitFor((state) => state.observationEnded);
+    expect(gap.disconnected, isFalse);
     expect(gap.textPerformance, finalSample);
     expect(gap.measuredTokensPerSecond, 150);
     expect(gap.metricsLive, isFalse);
@@ -444,7 +453,7 @@ void main() {
       );
       final source = ControlledAcpObservation([
         _accepted,
-        _update(report),
+        _page([report]),
         _ready(),
         _settled,
       ]);
@@ -558,7 +567,8 @@ void main() {
         } else {
           source.read!.completeError(StateError('disconnected'));
         }
-        await owner.source.waitFor((state) => state.disconnected);
+        await owner.source.waitFor((state) => state.observationEnded);
+        expect(owner.state.disconnected, end == 'eof');
         expect(owner.state.metricsLive, isFalse);
         expect(owner.state.latestUsage?.used, BigInt.from(30));
         expect(owner.state.latestCost, (amount: 1.25, currency: 'USD'));
@@ -566,20 +576,6 @@ void main() {
           (owner.state.content.single as AcpConversationUpdateItem).update,
           same(report),
         );
-        if (end == 'gap') {
-          final later = AcpUsageUpdateView(
-            used: BigInt.from(88),
-            size: BigInt.from(100),
-          );
-          _push(source, _update(later));
-          await owner.source.waitFor((state) => state.content.length == 2);
-          expect(
-            owner.state.latestUsage?.used,
-            BigInt.from(30),
-            reason:
-                'A later frame cannot mutate metrics after lost observation',
-          );
-        }
       },
     );
   }
@@ -756,19 +752,66 @@ void main() {
       expect(owner.state.target, same(_target));
       expect(client.conversationForThread('thread'), same(owner));
       expect(await client.openConversation(_request), same(owner));
-      _push(source, _text('load before settled'));
-      await owner.source.waitFor((s) => s.content.isNotEmpty);
+      final published = <List<AcpConversationContentItem>>[];
+      final watch = owner.source.watch((s) => published.add(s.content));
+      addTearDown(watch.cancel);
+      AcpAgentMessageChunkView message(int id, String text) =>
+          AcpAgentMessageChunkView(
+            AcpContentChunkView(
+              messageId: AcpMessageId('$id'),
+              content: AcpTextContentView(text: text),
+            ),
+          );
+      _push(
+        source,
+        _page([for (var i = 0; i < 70; i++) message(i, 'part $i')]),
+      );
+      final firstPage = await owner.source.waitFor(
+        (s) => s.content.length == 70,
+      );
       expect(owner.state.openPending, isTrue);
       expect(owner.state.history, AcpConversationHistory.loadReplay);
+      expect(published, [same(firstPage.content)]);
+      _push(source, _page([message(69, ' continued'), message(70, 'part 70')]));
+      final secondPage = await owner.source.waitFor(
+        (s) => s.content.length == 71,
+      );
+      final messages = secondPage.content.cast<AcpConversationMessageItem>();
+      expect(
+        messages.map((item) => item.chunks.first.messageId!.value),
+        List.generate(71, (i) => '$i'),
+      );
+      expect(
+        messages[69].chunks.map(
+          (chunk) => (chunk.content as AcpTextContentView).text,
+        ),
+        ['part 69', ' continued'],
+      );
+      expect(
+        (firstPage.content.last as AcpConversationMessageItem).chunks,
+        hasLength(1),
+      );
+      expect(published, [same(firstPage.content), same(secondPage.content)]);
       _push(source, _ready());
       await owner.source.waitFor((s) => s.ready);
       _push(source, _settled);
       await owner.source.waitFor((s) => !s.openPending);
       expect(port.calls.map((c) => c.$1), ['open']);
-      final watch = owner.source.watch((_) {});
       watch.cancel();
-      _push(source, _text('continues without page'));
-      await owner.source.waitFor((s) => s.content.length == 2);
+      _push(source, _page([message(70, 'new turn after Ready')]));
+      await owner.source.waitFor((s) => s.content.length == 72);
+      _push(source, _update(message(70, ' continues live')));
+      final live = await owner.source.waitFor((s) {
+        final last = s.content.last as AcpConversationMessageItem;
+        return last.chunks.length == 2;
+      });
+      expect(live.content, hasLength(72));
+      expect(
+        (live.content.last as AcpConversationMessageItem).chunks.map(
+          (chunk) => (chunk.content as AcpTextContentView).text,
+        ),
+        ['new turn after Ready', ' continues live'],
+      );
       expect(source.closeSignals, 0);
     },
   );
@@ -1178,8 +1221,9 @@ void main() {
         } else {
           source.read!.completeError(StateError('disconnected'));
         }
-        await owner.source.waitFor((s) => s.disconnected);
-        expect(owner.state.history, AcpConversationHistory.incomplete);
+        await owner.source.waitFor((s) => s.observationEnded);
+        expect(owner.state.disconnected, end == 'eof');
+        expect(owner.state.history, AcpConversationHistory.loadReplay);
         expect(owner.state.activeRun, _run);
         expect(owner.state.lastCompleted, isNull);
         await expectLater(
@@ -1355,87 +1399,99 @@ void main() {
     expect(port.calls.map((c) => c.$1), ['open']);
   });
 
-  test(
-    'Accepted infoSnapshot hydrates initial state for resident re-attach',
-    () async {
-      final snapshot = AcpSessionInfoSnapshotView(
-        usage: AcpUsageSnapshotView(
-          used: BigInt.from(48000),
-          size: BigInt.from(200000),
-          updatedAt: 1700000010,
-        ),
-        cost: const AcpCostSnapshotView(
-          amount: 0.42,
-          currency: 'USD',
-          updatedAt: 1700000011,
-        ),
-        textPerformance: const AcpTextPerformanceSnapshotView(
-          estimatedOutputTokens: 120,
-          responseMillis: 2500,
-          updatedAt: 1700000012,
-        ),
-        measuredThroughput: _measurement(_run),
-        lastStopReason: 'endTurn',
-        serverInfo: const AcpServerInfoView(
-          name: 'claude-code',
-          version: '1.4.5',
-          title: 'Claude Code',
-        ),
-        activeConfig: const [
-          AcpConfigItemSnapshotView(
-            id: 'model',
-            name: 'Model',
-            category: 'model',
-            valueId: 'sonnet',
-            valueLabel: 'Claude Sonnet',
-          ),
-        ],
-        completedTurns: 3,
-        updatedAt: 1700000012,
-      );
-      final source = ControlledAcpObservation([
-        AcpAcceptedFrameView(
-          target: _target,
-          hasObservation: false,
-          infoSnapshot: snapshot,
-        ),
-        _settled,
-      ])..eof = true;
-      final client = AcpSessionClient(port: _port(source));
-      addTearDown(client.dispose);
-      final owner = await client.openConversation(_request);
-      await owner.source.waitFor((s) => s.observationEnded);
-      expect(owner.state.metricsLive, isFalse);
-      expect(owner.state.latestUsage?.used, BigInt.from(48000));
-      expect(owner.state.latestUsage?.size, BigInt.from(200000));
-      expect(owner.state.latestCost, (amount: 0.42, currency: 'USD'));
-      expect(owner.state.textPerformance, (
+  test('resident replay does not regress the accepted usage and session info snapshot', () async {
+    final snapshot = AcpSessionInfoSnapshotView(
+      usage: AcpUsageSnapshotView(
+        used: BigInt.from(48000),
+        size: BigInt.from(200000),
+        updatedAt: 1700000010,
+      ),
+      cost: const AcpCostSnapshotView(
+        amount: 0.42,
+        currency: 'USD',
+        updatedAt: 1700000011,
+      ),
+      textPerformance: const AcpTextPerformanceSnapshotView(
         estimatedOutputTokens: 120,
         responseMillis: 2500,
-      ));
-      expect(owner.state.measuredTokensPerSecond, 150);
-      expect(owner.state.serverInfo?.version, '1.4.5');
-      expect(owner.state.snapshotConfig.single.valueLabel, 'Claude Sonnet');
-      expect(owner.state.lastStopReasonRaw, 'endTurn');
-      expect(owner.state.completedTurns, 3);
-      expect(
-        owner.state.snapshotUpdatedAt,
-        DateTime.fromMillisecondsSinceEpoch(1700000012 * 1000, isUtc: true),
-      );
-      expect(
-        owner.state.usageUpdatedAt,
-        DateTime.fromMillisecondsSinceEpoch(1700000010 * 1000, isUtc: true),
-      );
-      expect(
-        owner.state.costUpdatedAt,
-        DateTime.fromMillisecondsSinceEpoch(1700000011 * 1000, isUtc: true),
-      );
-      expect(
-        owner.state.textPerformanceUpdatedAt,
-        DateTime.fromMillisecondsSinceEpoch(1700000012 * 1000, isUtc: true),
-      );
-    },
-  );
+        updatedAt: 1700000012,
+      ),
+      measuredThroughput: _measurement(_run),
+      lastStopReason: 'endTurn',
+      serverInfo: const AcpServerInfoView(
+        name: 'claude-code',
+        version: '1.4.5',
+        title: 'Claude Code',
+      ),
+      activeConfig: const [
+        AcpConfigItemSnapshotView(
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          valueId: 'sonnet',
+          valueLabel: 'Claude Sonnet',
+        ),
+      ],
+      completedTurns: 3,
+      updatedAt: 1700000012,
+    );
+    final source = ControlledAcpObservation([
+      AcpAcceptedFrameView(
+        target: _target,
+        hasObservation: true,
+        infoSnapshot: snapshot,
+      ),
+      _page([
+        AcpUsageUpdateView(
+          used: BigInt.from(1000),
+          size: BigInt.from(10000),
+          cost: const AcpCostView(amount: 0.10, currency: 'USD'),
+        ),
+      ]),
+      _ready(),
+      _settled,
+    ]);
+    final client = AcpSessionClient(port: _port(source));
+    addTearDown(client.dispose);
+    final owner = await _open(client);
+    expect(
+      (owner.state.content.single as AcpConversationUpdateItem).update,
+      isA<AcpUsageUpdateView>().having(
+        (usage) => usage.used,
+        'historical usage',
+        BigInt.from(1000),
+      ),
+    );
+    expect(owner.state.metricsLive, isFalse);
+    expect(owner.state.latestUsage?.used, BigInt.from(48000));
+    expect(owner.state.latestUsage?.size, BigInt.from(200000));
+    expect(owner.state.latestCost, (amount: 0.42, currency: 'USD'));
+    expect(owner.state.textPerformance, (
+      estimatedOutputTokens: 120,
+      responseMillis: 2500,
+    ));
+    expect(owner.state.measuredTokensPerSecond, 150);
+    expect(owner.state.serverInfo?.version, '1.4.5');
+    expect(owner.state.snapshotConfig.single.valueLabel, 'Claude Sonnet');
+    expect(owner.state.lastStopReasonRaw, 'endTurn');
+    expect(owner.state.completedTurns, 3);
+    expect(
+      owner.state.snapshotUpdatedAt,
+      DateTime.fromMillisecondsSinceEpoch(1700000012 * 1000, isUtc: true),
+    );
+    expect(
+      owner.state.usageUpdatedAt,
+      DateTime.fromMillisecondsSinceEpoch(1700000010 * 1000, isUtc: true),
+    );
+    expect(
+      owner.state.costUpdatedAt,
+      DateTime.fromMillisecondsSinceEpoch(1700000011 * 1000, isUtc: true),
+    );
+    expect(
+      owner.state.textPerformanceUpdatedAt,
+      DateTime.fromMillisecondsSinceEpoch(1700000012 * 1000, isUtc: true),
+    );
+  });
 
   test(
     'resident measurement survives retained text through its completion',

@@ -1105,6 +1105,9 @@ sealed class BridgeAcpSessionEvent with _$BridgeAcpSessionEvent {
     BridgeAcpTextPerformance? textPerformance,
     BridgeAcpRunId? textPerformanceRun,
   }) = BridgeAcpSessionEvent_Update;
+  const factory BridgeAcpSessionEvent.contentPage({
+    required List<BridgeAcpSessionNotification> updates,
+  }) = BridgeAcpSessionEvent_ContentPage;
   const factory BridgeAcpSessionEvent.ready({
     required BridgeAcpNewSessionResponse response,
   }) = BridgeAcpSessionEvent_Ready;

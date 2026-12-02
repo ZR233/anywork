@@ -171,7 +171,8 @@ mod real_transport {
 
     use super::*;
     use crate::api::studio::types::{
-        BridgeAcpObservationGap, BridgeAcpRunId, BridgeAcpSessionEvent, BridgeAcpSettlement,
+        BridgeAcpContentBlock, BridgeAcpRunId, BridgeAcpSessionEvent, BridgeAcpSessionUpdate,
+        BridgeAcpSettlement,
     };
 
     use acp_transport_fixture::AcpTransportFixture as Fixture;
@@ -332,36 +333,83 @@ mod real_transport {
     }
 
     #[tokio::test]
-    async fn real_peer_frb_sdk_gap_keeps_original_product_completion() -> Result<()> {
-        let fixture = Fixture::new("gap").await?;
+    async fn real_peer_frb_slow_reader_keeps_complete_replay_and_original_completion() -> Result<()>
+    {
+        let fixture = Fixture::new("large-replay").await?;
         let outcome = AssertUnwindSafe(timeout(Duration::from_secs(30), async {
-        let opened = fixture.open_intent(AcpOpenIntent::Load { session_id: "remote-one".into() }).await?;
-        let target = opened.target.clone();
-        // Deliberately leave the ORIGINAL observation unread while the real SDK fills
-        // its window. Runtime publication still completes independently of this reader.
-        loop {
-            match fixture.runtime.acp_session_snapshot(target.clone()).await {
-                Ok(snapshot) if snapshot.ready => break,
-                Ok(_) => {}
-                Err(error) if error.kind == AcpBusinessFailureKind::NotReady => {}
-                Err(error) => return Err(error.into()),
+            let opened = fixture
+                .open_intent(AcpOpenIntent::Load {
+                    session_id: "remote-one".into(),
+                })
+                .await?;
+            let target = opened.target.clone();
+            // Leave the original observation unread until publication finishes.
+            loop {
+                match fixture.runtime.acp_session_snapshot(target.clone()).await {
+                    Ok(snapshot) if snapshot.ready => break,
+                    Ok(_) => {}
+                    Err(error) if error.kind == AcpBusinessFailureKind::NotReady => {}
+                    Err(error) => return Err(error.into()),
+                }
+                sleep(Duration::from_millis(10)).await;
             }
-            sleep(Duration::from_millis(10)).await;
-        }
-        let handle = BridgeAcpSessionObservation::new(opened, CancellationToken::new());
-        ensure!(matches!(frame(&handle).await?, BridgeAcpSessionFrame::Accepted { has_observation: true, .. }));
-        ensure!(matches!(frame(&handle).await?, BridgeAcpSessionFrame::Event { event }
-            if matches!(*event, BridgeAcpSessionEvent::Gap { gap: BridgeAcpObservationGap::WindowExceeded })));
-        ensure!(frame(&handle).await? == BridgeAcpSessionFrame::Settled { result: BridgeAcpSettlement::Succeeded });
-        ensure!(handle.next().await?.is_none());
-        handle.close().await?;
-        let snapshot = convert::snapshot(fixture.runtime.acp_session_snapshot(target.clone()).await?)?;
-        ensure!(snapshot.ready && snapshot.acp_session_id.as_ref().map(|id| id.value.as_str()) == Some("remote-one"));
-        ensure!(snapshot.observation_gap == Some(BridgeAcpObservationGap::WindowExceeded));
-        let close = fixture.runtime.close_acp_session(target).await?;
-        ensure!(close.local_complete && !close.sdk_finished && close.owner_failures.is_empty(), "{close:?}");
-        Ok::<_, anyhow::Error>(())
-    })).catch_unwind().await;
+            let handle = BridgeAcpSessionObservation::new(opened, CancellationToken::new());
+            ensure!(matches!(
+                frame(&handle).await?,
+                BridgeAcpSessionFrame::Accepted {
+                    has_observation: true,
+                    ..
+                }
+            ));
+            let (mut texts, mut settled, mut ready) = (Vec::new(), 0, false);
+            while !ready || settled == 0 {
+                match frame(&handle).await? {
+                    BridgeAcpSessionFrame::Event { event } => match *event {
+                        BridgeAcpSessionEvent::Initialized { .. } => {}
+                        BridgeAcpSessionEvent::ContentPage { updates } => {
+                            for update in updates {
+                                ensure!(update.session_id.value == "remote-one");
+                                let BridgeAcpSessionUpdate::AgentMessageChunk { chunk } =
+                                    update.update
+                                else {
+                                    anyhow::bail!("unexpected replay update");
+                                };
+                                let BridgeAcpContentBlock::Text { text, .. } = chunk.content else {
+                                    anyhow::bail!("expected replay text");
+                                };
+                                texts.push(text);
+                            }
+                        }
+                        BridgeAcpSessionEvent::Ready { .. } => ready = true,
+                        other => anyhow::bail!("unexpected replay event: {other:?}"),
+                    },
+                    BridgeAcpSessionFrame::Settled { result } => {
+                        ensure!(result == BridgeAcpSettlement::Succeeded);
+                        settled += 1;
+                    }
+                    other => anyhow::bail!("unexpected replay frame: {other:?}"),
+                }
+            }
+            ensure!(texts == (0..65).map(|i| format!("history {i}")).collect::<Vec<_>>());
+            ensure!(settled == 1);
+            handle.close().await?;
+            let snapshot =
+                convert::snapshot(fixture.runtime.acp_session_snapshot(target.clone()).await?)?;
+            ensure!(
+                snapshot.ready
+                    && snapshot.acp_session_id.as_ref().map(|id| id.value.as_str())
+                        == Some("remote-one")
+            );
+            ensure!(snapshot.observation_gap.is_none());
+            let close = fixture.runtime.close_acp_session(target).await?;
+            ensure!(
+                close.local_complete && !close.sdk_finished && close.owner_failures.is_empty(),
+                "{close:?}"
+            );
+            Ok::<_, anyhow::Error>(())
+        }))
+        .catch_unwind()
+        .await;
         finish(&fixture).await?;
         match outcome {
             Ok(result) => result?,

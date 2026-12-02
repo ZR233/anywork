@@ -183,15 +183,14 @@ impl Session<'_> {
         Ok(())
     }
 
-    /// 独立、空 MCP 的探测 session。接收预算由原 session 观察窗口与报告预算共同约束，
-    /// 不把业务历史字节计入认证额度，也不建立 SDK 的无界 ActiveSession 队列。
+    /// 独立、空 MCP 的探测 session，使用专属的接收和文本报告预算。
     async fn probe_session(
         &self,
         probe: Option<&super::ProbeRequest>,
     ) -> Result<Option<AuthOutcome>, AuthError> {
         use crate::session::{self, Open, OpenRequest};
         publish(self.progress, AuthProgress::Verifying);
-        let (session, mut observer, driver) = session::channel(OpenRequest {
+        let (session, mut observer, driver) = session::probe_channel(OpenRequest {
             cwd: self.probe_cwd.to_owned(),
             intent: Open::New,
             cleanup: self.cleanup.clone(),
@@ -267,25 +266,23 @@ impl Session<'_> {
         let collect = async {
             let mut output = String::new();
             let mut exceeded = false;
+            let mut append = |notification: SessionNotification| {
+                if let SessionUpdate::AgentMessageChunk(ContentChunk {
+                    content: ContentBlock::Text(text),
+                    ..
+                }) = notification.update
+                {
+                    if output.len().saturating_add(text.text.len()) > request.max_bytes {
+                        exceeded = true;
+                    } else if !exceeded {
+                        output.push_str(&text.text);
+                    }
+                }
+            };
             while let Some(event) = observer.recv().await {
                 match event {
-                    Event::Update(
-                        SessionNotification {
-                            update:
-                                SessionUpdate::AgentMessageChunk(ContentChunk {
-                                    content: ContentBlock::Text(text),
-                                    ..
-                                }),
-                            ..
-                        },
-                        _,
-                    ) => {
-                        if output.len().saturating_add(text.text.len()) > request.max_bytes {
-                            exceeded = true;
-                        } else if !exceeded {
-                            output.push_str(&text.text);
-                        }
-                    }
+                    Event::Update(update, _) => append(update),
+                    Event::ContentPage { updates } => updates.into_iter().for_each(&mut append),
                     Event::Completed(completed) => {
                         return match completed.result {
                             Ok(response)

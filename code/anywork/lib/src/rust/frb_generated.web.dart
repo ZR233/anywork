@@ -3852,6 +3852,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<BridgeAcpSessionNotification>
+  dco_decode_list_bridge_acp_session_notification(dynamic raw);
+
+  @protected
   List<BridgeAcpToolContent> dco_decode_list_bridge_acp_tool_content(
     dynamic raw,
   );
@@ -9513,6 +9517,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<BridgeAcpSessionInfo> sse_decode_list_bridge_acp_session_info(
     SseDeserializer deserializer,
   );
+
+  @protected
+  List<BridgeAcpSessionNotification>
+  sse_decode_list_bridge_acp_session_notification(SseDeserializer deserializer);
 
   @protected
   List<BridgeAcpToolContent> sse_decode_list_bridge_acp_tool_content(
@@ -16270,6 +16278,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_bridge_acp_session_info(
     List<BridgeAcpSessionInfo> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_bridge_acp_session_notification(
+    List<BridgeAcpSessionNotification> self,
     SseSerializer serializer,
   );
 

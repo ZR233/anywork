@@ -854,9 +854,11 @@ mod tests {
                 let Some(AcpSessionFrame::Event { event }) = stream.next().await? else {
                     anyhow::bail!("missing pre-release original update");
                 };
-                let AcpSessionEvent::Update { update, .. } = *event else {
+                let AcpSessionEvent::ContentPage { mut updates } = *event else {
                     anyhow::bail!("Ready/Settled overtook held Load result");
                 };
+                ensure!(updates.len() == 1);
+                let update = updates.remove(0);
                 ensure!(update.session_id.to_string() == "remote-one");
                 ensure!(
                     serde_json::to_value(update)?["update"]["content"]["text"]
@@ -935,7 +937,7 @@ mod tests {
                 let Some(AcpSessionFrame::Accepted {
                     target: recovered_target,
                     has_observation: true,
-                    history_incomplete: true,
+                    history_incomplete: false,
                     active_run: Some(observed_run),
                     ..
                 }) = recovered.next().await?
@@ -1036,8 +1038,9 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn real_peer_http_gap_preserves_original_settlement() -> Result<()> {
-            let fixture = Fixture::new("gap").await?;
+        async fn real_peer_http_slow_reader_keeps_complete_replay_and_original_settlement()
+        -> Result<()> {
+            let fixture = Fixture::new("large-replay").await?;
             let body_gate = CancellationToken::new();
             let server = Server::start_with_body_gate(&fixture, Some(body_gate.clone())).await?;
             let outcome = AssertUnwindSafe(timeout(Duration::from_secs(30), async {
@@ -1053,33 +1056,37 @@ mod tests {
                     sleep(Duration::from_millis(10)).await;
                 }
                 body_gate.cancel();
-                let (mut gap, mut settled) = (false, 0);
-                while let Some(frame) = stream.next().await? {
+                let (mut texts, mut settled, mut ready) = (Vec::new(), 0, false);
+                while !ready || settled == 0 {
+                    let frame = stream.next().await?.context("replay ended")?;
                     match frame {
                         AcpSessionFrame::Event { event } => match *event {
-                            AcpSessionEvent::Gap {
-                                gap: AcpObservationGap::WindowExceeded,
-                            } => gap = true,
-                            AcpSessionEvent::Update { .. } if !gap => {}
-                            other => anyhow::bail!("unexpected gap-path event: {other:?}"),
+                            AcpSessionEvent::Initialized { .. } => {}
+                            AcpSessionEvent::ContentPage { updates } => {
+                                for update in updates {
+                                    ensure!(update.session_id.to_string() == "remote-one");
+                                    texts.push(serde_json::to_value(update)?["update"]["content"]["text"]
+                                        .as_str().context("replay text")?.to_owned());
+                                }
+                            }
+                            AcpSessionEvent::Ready { .. } => ready = true,
+                            other => anyhow::bail!("unexpected replay event: {other:?}"),
                         },
                         AcpSessionFrame::Settled { result } => {
                             result?;
                             settled += 1;
                         }
-                        other => anyhow::bail!("unexpected gap-path frame: {other:?}"),
+                        other => anyhow::bail!("unexpected replay frame: {other:?}"),
                     }
                 }
                 ensure!(
-                    gap && settled == 1,
-                    "real SDK gap and original completion required"
+                    texts == (0..65).map(|i| format!("history {i}")).collect::<Vec<_>>()
+                        && settled == 1,
+                    "complete ordered replay and original completion required"
                 );
                 let snapshot: AcpBusinessSnapshot = server.json("snapshot", &target).await?;
                 ensure!(snapshot.ready && snapshot.target == target);
-                ensure!(matches!(
-                    snapshot.observation_gap,
-                    Some(AcpObservationGap::WindowExceeded)
-                ));
+                ensure!(snapshot.observation_gap.is_none());
                 closed(&server, &target).await?;
                 Ok::<_, anyhow::Error>(())
             }))

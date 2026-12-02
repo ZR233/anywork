@@ -456,6 +456,9 @@ pub enum BridgeAcpSessionEvent {
         text_performance: Option<BridgeAcpTextPerformance>,
         text_performance_run: Option<BridgeAcpRunId>,
     },
+    ContentPage {
+        updates: Vec<BridgeAcpSessionNotification>,
+    },
     Ready {
         response: BridgeAcpNewSessionResponse,
     },

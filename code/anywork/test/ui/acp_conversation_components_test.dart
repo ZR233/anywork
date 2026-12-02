@@ -670,7 +670,7 @@ void main() {
     expect(harness.port.calls.any((call) => call.$1 == 'prompt'), isFalse);
   });
 
-  testWidgets('Resume 与观察缺口不宣称历史完整', (tester) async {
+  testWidgets('Resume 历史来源与观察缺口各自呈现', (tester) async {
     final harness = await AcpComponentHarness.create(resume: true);
     addTearDown(() => harness.close(tester));
     await tester.pumpWidget(
@@ -683,6 +683,10 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('观察出现缺口'), findsOneWidget);
     expect(find.textContaining('当前内容可能缺失'), findsOneWidget);
+    expect(find.textContaining('不能据此认为历史完整'), findsOneWidget);
+    expect(find.textContaining('ACP 连接已断开'), findsNothing);
+    expect(find.text('ACP 会话观察已结束。'), findsNothing);
+    expect(find.textContaining('历史记录未完整加载'), findsNothing);
   });
 
   testWidgets('发送走真实草稿 owner，冻结正文且受理后清空草稿', (tester) async {
