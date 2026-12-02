@@ -328,14 +328,14 @@ async fn structured_host_echo_is_hidden_in_live_and_loaded_tool_details() -> Res
             "content": content, "rawOutput": payload, "_meta": {"note": SECRET}
         }, "_meta": {"note": SECRET}},
         {"update": {
+            "sessionUpdate": "tool_call", "toolCallId": "status", "title": "Status"
+        }},
+        {"update": {
             "sessionUpdate": "tool_call_update", "toolCallId": "status",
             "_meta": {"mcp":{"server":"anywork","tool":"anywork_interaction_status"}}
         }},
         {"update": {
-            "sessionUpdate": "tool_call_update", "toolCallId": "status", "status": "completed"
-        }},
-        {"update": {
-            "sessionUpdate": "tool_call", "toolCallId": "status", "title": "Status",
+            "sessionUpdate": "tool_call_update", "toolCallId": "status", "status": "completed",
             "content": content, "rawOutput": payload, "title": SECRET, "_meta": {"note": SECRET}
         }},
         {"update": {

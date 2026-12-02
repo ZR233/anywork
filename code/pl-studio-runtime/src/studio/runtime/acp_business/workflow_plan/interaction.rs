@@ -639,7 +639,7 @@ impl AcpWorkflowPlanOwner {
         serde_json::to_value(record.public_reply(false)).ok()
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(in crate::studio::runtime::acp_business) fn with_interaction_observation_lock(
         &self,
         test: impl FnOnce(),
