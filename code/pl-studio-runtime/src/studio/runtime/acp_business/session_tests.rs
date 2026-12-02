@@ -999,7 +999,7 @@ async fn slow_observation_replays_complete_content_without_losing_publication_or
                 .context("permission observation ended")?
             {
                 AcpSessionEvent::Permission { id, request } => {
-                    assert_eq!(id.instance, recovered.target.instance);
+                    assert_eq!(id.instance, run.instance);
                     assert_eq!(request.session_id.to_string(), "remote-one");
                     let invalid = fixture
                         .runtime

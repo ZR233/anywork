@@ -262,13 +262,44 @@ mod real_transport {
             let bridged_run: BridgeAcpRunId = run.into();
             ensure!(active.active_run == Some(bridged_run));
             ensure!(active.target == bridged);
-            let BridgeAcpSessionFrame::Event { event } = frame(&handle).await? else {
-                anyhow::bail!("expected workflow state update frame before closing observation");
-            };
-            ensure!(matches!(
-                *event,
-                BridgeAcpSessionEvent::WorkflowStateUpdated { .. }
-            ));
+            // A submitted prompt publishes workflow state and its optimistic user
+            // entry before waiting for the held peer. Drain and verify both facts.
+            let (mut workflow_seen, mut user_seen) = (false, false);
+            while !workflow_seen || !user_seen {
+                let BridgeAcpSessionFrame::Event { event } = frame(&handle).await? else {
+                    anyhow::bail!("expected pre-response workflow or user entry frame");
+                };
+                match *event {
+                    BridgeAcpSessionEvent::WorkflowStateUpdated { state } => {
+                        ensure!(state.mode_id.as_deref() == Some("mode.auto"));
+                        ensure!(state.run.is_some());
+                        workflow_seen = true;
+                    }
+                    BridgeAcpSessionEvent::EntryPage { changes } => {
+                        ensure!(!user_seen, "user prompt was delivered twice");
+                        let [
+                            BridgeAcpEntryChange::Message {
+                                index: 0,
+                                part: 0,
+                                kind: BridgeAcpEntryKind::User,
+                                chunks,
+                            },
+                        ] = changes.as_slice()
+                        else {
+                            anyhow::bail!("unexpected pre-response entry changes: {changes:?}");
+                        };
+                        let [chunk] = chunks.as_slice() else {
+                            anyhow::bail!("expected only the original user block: {chunks:?}");
+                        };
+                        ensure!(
+                            matches!(&chunk.content, BridgeAcpContentBlock::Text { text, .. }
+                            if text == "actual FRB run")
+                        );
+                        user_seen = true;
+                    }
+                    other => anyhow::bail!("unexpected pre-response control: {other:?}"),
+                }
+            }
 
             // Close the actual opaque handle with a real pending recv, not a fake Source.
             let next = handle.next();
