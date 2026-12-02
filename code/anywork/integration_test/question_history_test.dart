@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:anywork/src/app/app_composition.dart';
 import 'package:anywork/src/app/app_graph.dart';
@@ -14,9 +16,11 @@ import 'package:anywork/src/features/conversation/composer/views/prompt_composer
 import 'package:anywork/src/features/conversation/interactions/views/user_input_view.dart';
 import 'package:anywork/src/features/conversation/timeline/state/chat_item_presentation.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/chat_item_view.dart';
+import 'package:anywork/src/features/conversation/timeline/widgets/timeline_content_range_view.dart';
 import 'package:anywork/src/features/settings/statistics/view_models/statistics_repository_provider.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/presentation/providers/thread_session_store.dart';
+import 'package:anywork/src/presentation/view_models/timeline_session_owner.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
 import 'package:anywork_client/lifecycle.dart';
 import 'package:anywork_client/studio_client.dart';
@@ -457,6 +461,7 @@ void main() {
       'receiptExpanded': true,
       'publicAnswersVisible': true,
       'secretAbsentFromPublicHistory': true,
+      'parentProgramPublicHistoryRedacted': true,
     });
     assertionsPassed = true;
   }, timeout: const Timeout(Duration(minutes: 8)));
@@ -658,6 +663,10 @@ Future<ChatItemPresentation> _questionReceipt(
   }, 'completed question interaction in independent Main status');
   final status = target!;
   expect(completedQuestion(status), isTrue);
+  final lease = observed.lease;
+  await _expectParentProgramRedacted(tester, observed, lease, questionTurnId);
+  _expectSecretAbsent(status.payloadJson, 'question receipt payload JSON');
+  await _expectPublicBodyRefsRedacted(lease, status.bodies, 'question receipt');
   final reason =
       'Canonical question receipt must restore through its original renderer: '
       '${status.id}/${status.callId}';
@@ -673,7 +682,7 @@ Future<ChatItemPresentation> _questionReceipt(
     return true;
   }, 'canonical question receipt renderer');
   expect(receipt.id, status.id);
-  expect(receipt.raw, status.payloadJson);
+  expect(receipt.raw == status.payloadJson, isTrue, reason: reason);
   expect(observed.unit(receipt.id), same(status));
   expect(status.turnId, questionTurnId);
   expect(receipt.compatibility, ChatItemCompatibility.current, reason: reason);
@@ -706,8 +715,12 @@ Future<ChatItemPresentation> _questionReceipt(
     isEmpty,
   );
   for (final body in receipt.bodies) {
+    _expectSecretAbsent(body.inlineText, 'question receipt body ${body.key}');
     if (body.inline case final bytes?) {
-      expect(utf8.decode(bytes), isNot(contains(_secretAnswer)));
+      _expectSecretAbsent(
+        utf8.decode(bytes, allowMalformed: true),
+        'question receipt body ${body.key}',
+      );
     }
   }
   await _until(tester, () {
@@ -717,6 +730,88 @@ Future<ChatItemPresentation> _questionReceipt(
         .isNotEmpty;
   }, 'laid out question history receipt');
   return receipt;
+}
+
+Future<void> _expectParentProgramRedacted(
+  WidgetTester tester,
+  TimelineObservation observed,
+  TimelineDisplayLease lease,
+  String turnId,
+) async {
+  late List<WorkGroupToolCall> programRows;
+  await _until(tester, () async {
+    final groups = observed.main.whereType<TimelineWorkGroup>().toList();
+    programRows = [
+      for (final group in groups)
+        for (final member in await lease.loadWorkGroupMembers(group))
+          if (member is WorkGroupToolCall &&
+              member.turnId == turnId &&
+              member.toolName == 'run_code')
+            member,
+    ];
+    return programRows.any((row) => row.finishedAtMs != null);
+  }, 'parent Program terminal in the original question Turn');
+
+  // The strict fixture dispatches one Program in this Turn. Its call may
+  // appear in more than one work group, but it has only one terminal row.
+  expect(programRows.map((row) => row.callId).toSet().length, 1);
+  final terminals = programRows.where((row) => row.finishedAtMs != null);
+  expect(terminals.length, 1, reason: 'parent Program terminal rows');
+  expect(terminals.single.status, 'succeeded');
+  for (final row in programRows) {
+    _expectSecretAbsent(row.resultPreview, 'parent Program result preview');
+    _expectSecretAbsent(row.payloadJson, 'parent Program payload JSON');
+    await _expectPublicBodyRefsRedacted(lease, row.bodies, 'parent Program');
+  }
+}
+
+void _expectSecretAbsent(String? text, String location) {
+  expect(
+    text?.contains(_secretAnswer) ?? false,
+    isFalse,
+    reason: 'Sensitive answer in $location',
+  );
+}
+
+Future<void> _expectPublicBodyRefsRedacted(
+  TimelineDisplayLease lease,
+  Iterable<BodyRef> refs,
+  String owner,
+) async {
+  for (final ref in refs) {
+    final location = '$owner body ${ref.bodyKey}';
+    if (ref.inlineText case final text?) {
+      _expectSecretAbsent(text, location);
+      continue;
+    }
+    final body = BytesBuilder(copy: false);
+    while (body.length < ref.byteLength) {
+      final offset = body.length;
+      final window = await lease.readBodyWindow(
+        ref,
+        offset: offset,
+        maxBytes: timelineBodyWindowMaxBytes,
+      );
+      final encoded = window.bytesBase64;
+      final bytes = encoded == null
+          ? utf8.encode(window.text ?? '')
+          : base64Decode(encoded);
+      expect(window.offset, offset, reason: location);
+      expect(window.totalBytes, ref.byteLength, reason: location);
+      expect(
+        bytes.length,
+        inInclusiveRange(1, timelineBodyWindowMaxBytes),
+        reason: location,
+      );
+      body.add(bytes);
+      expect(body.length, lessThanOrEqualTo(ref.byteLength), reason: location);
+      expect(window.eof, body.length == ref.byteLength, reason: location);
+    }
+    _expectSecretAbsent(
+      utf8.decode(body.takeBytes(), allowMalformed: true),
+      location,
+    );
+  }
 }
 
 Future<void> _submitPrompt(WidgetTester tester, String prompt) async {
@@ -756,12 +851,12 @@ Future<void> _tap(WidgetTester tester, Finder finder) async {
 
 Future<void> _until(
   WidgetTester tester,
-  bool Function() ready,
+  FutureOr<bool> Function() ready,
   String description, {
   Duration timeout = const Duration(seconds: 60),
 }) async {
   final clock = Stopwatch()..start();
-  while (!ready()) {
+  while (!await ready()) {
     if (clock.elapsed >= timeout) {
       fail('Timed out waiting for $description');
     }
