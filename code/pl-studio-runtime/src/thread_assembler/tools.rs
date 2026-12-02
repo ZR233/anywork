@@ -990,11 +990,10 @@ mod tests {
                     attempt == "review"
                 );
                 if attempt == "root" {
-                    let rejected = step(&thread, "direct-patch").await?;
-                    assert!(matches!(
-                        rejected.tool_calls[0].rejection,
-                        Some(any_agent::model::ModelToolCallRejection::UnknownTool { .. })
-                    ));
+                    step(&thread, "direct-patch").await?;
+                    let refused = control_data(&thread, "direct-patch", "apply_patch")?;
+                    assert_eq!(refused["error"]["code"], "permission_denied");
+                    assert_eq!(refused["notStarted"], true);
                     assert!(!root.path().join("bypass.txt").exists());
                     step(&thread, "program-patch").await?;
                     let program = result(&thread, "task:program-patch").await?;

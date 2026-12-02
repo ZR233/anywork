@@ -1313,6 +1313,12 @@ mod tests {
                 closes: closes.clone(),
             })),
         )?;
+        handle
+            .register_tools(crate::test_fixture_binding_host::native_tools(
+                pl_tool::lua::LuaTool::new(),
+                [],
+            ))
+            .await?;
         let epoch = handle.runtime_epoch();
         let coordinator = ThreadPersistenceCoordinator::default();
         let mut store = StateStore::new(directory.path().into(), "current-test");
