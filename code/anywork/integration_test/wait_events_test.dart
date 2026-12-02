@@ -195,12 +195,17 @@ void main() {
       final observed = TimelineObservation(tester, () => lease);
       late WorkGroupToolCall original;
       await _until(tester, () async {
+        final groups = observed.main.whereType<TimelineWorkGroup>().toList(
+          growable: false,
+        );
         final matches = <WorkGroupToolCall>[];
-        for (final work in observed.main.whereType<TimelineWorkGroup>()) {
+        for (final work in groups) {
           final members = await lease.loadWorkGroupMembers(work);
           matches.addAll(
             members.whereType<WorkGroupToolCall>().where(
-              (call) => call.callId == process.callId,
+              // Earlier work groups can still show this call as running.
+              (call) =>
+                  call.callId == process.callId && call.finishedAtMs != null,
             ),
           );
         }
@@ -214,7 +219,9 @@ void main() {
       expect(original.status, 'succeeded');
       final card = timelineFeedMember(original).toolCard;
       expect(card, isA<DecodedToolCard>());
-      expect((card as DecodedToolCard).value.exitCode, 0);
+      final decoded = (card as DecodedToolCard).value;
+      expect(decoded.taskId, process.taskId);
+      expect(decoded.exitCode, 0);
 
       graph.setConversationPageVisible(false);
       await tester.pumpWidget(const SizedBox.shrink());
