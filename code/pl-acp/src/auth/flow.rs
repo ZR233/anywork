@@ -282,7 +282,6 @@ impl Session<'_> {
             while let Some(event) = observer.recv().await {
                 match event {
                     Event::Update(update, _) => append(update),
-                    Event::ContentPage { updates } => updates.into_iter().for_each(&mut append),
                     Event::Completed(completed) => {
                         return match completed.result {
                             Ok(response)

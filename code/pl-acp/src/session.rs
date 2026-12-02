@@ -30,7 +30,9 @@ use crate::auth::{AsyncRead, AsyncWrite};
 pub use agent_client_protocol::v1::schema;
 use schema::*;
 
+mod entries;
 mod observe;
+pub use entries::{EntryChange, EntryKind};
 pub use observe::{Event, Gap, Observer};
 
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
@@ -315,9 +317,21 @@ fn deliver<T>(slot: &ReplySlot<T>, result: Result<T, Error>) {
     }
 }
 
+struct PromptContent {
+    user: Vec<ContentBlock>,
+    host: Vec<ContentBlock>,
+}
+
+impl PromptContent {
+    fn validate(&self, capabilities: &PromptCapabilities) -> Result<(), Error> {
+        validate_content(capabilities, &self.user)?;
+        validate_content(capabilities, &self.host)
+    }
+}
+
 enum Command {
-    Submit(Vec<ContentBlock>, Reply<RunId>),
-    Replace(RunId, Vec<ContentBlock>, Reply<RunId>),
+    Submit(PromptContent, Reply<RunId>),
+    Replace(RunId, PromptContent, Reply<RunId>),
     Interrupt(RunId, Reply<()>),
     Config(SessionConfigId, SessionConfigOptionValue, Reply<()>),
     Mode(SessionModeId, Reply<()>),
@@ -432,13 +446,41 @@ impl Session {
 
     /// 接纳一次新 prompt；仅真实 PromptResponse/error 完成运行。
     pub async fn submit(&self, content: Vec<ContentBlock>) -> Result<RunId, Error> {
-        self.call(|reply| Command::Submit(content, reply)).await
+        self.submit_with_host_context(content, Vec::new()).await
+    }
+
+    /// Send the host prefix and user input in one prompt. The local entry contains user input.
+    pub async fn submit_with_host_context(
+        &self,
+        content: Vec<ContentBlock>,
+        host_context: Vec<ContentBlock>,
+    ) -> Result<RunId, Error> {
+        let prompt = PromptContent {
+            user: content,
+            host: host_context,
+        };
+        self.call(|reply| Command::Submit(prompt, reply)).await
     }
 
     /// 取消指定运行，等待真实终态，再发出一个替换输入。第二个替换返回 Busy。
     /// 丢弃等待 future 不撤回已接纳的替换；不会重发输入。
     pub async fn replace(&self, run: RunId, content: Vec<ContentBlock>) -> Result<RunId, Error> {
-        self.call(|reply| Command::Replace(run, content, reply))
+        self.replace_with_host_context(run, content, Vec::new())
+            .await
+    }
+
+    /// Replace a running prompt with frozen user input and its host prefix.
+    pub async fn replace_with_host_context(
+        &self,
+        run: RunId,
+        content: Vec<ContentBlock>,
+        host_context: Vec<ContentBlock>,
+    ) -> Result<RunId, Error> {
+        let prompt = PromptContent {
+            user: content,
+            host: host_context,
+        };
+        self.call(|reply| Command::Replace(run, prompt, reply))
             .await
     }
 
@@ -821,7 +863,7 @@ pub(crate) struct State {
     permission_sequence: u64,
     permissions: Vec<Permission>,
     permission_bytes: Arc<Semaphore>,
-    replacement: Option<(Vec<ContentBlock>, Reply<RunId>)>,
+    replacement: Option<(PromptContent, Reply<RunId>)>,
     config_pending: bool,
     config_reply: Option<ReplySlot<()>>,
     list_reply: Option<ReplySlot<ListSessionsResponse>>,
@@ -1660,7 +1702,7 @@ impl Driver {
                     if owner.replacement.is_some() {
                         return Err(Error::Busy);
                     }
-                    validate_content(&owner.capabilities.prompt_capabilities, &content)?;
+                    content.validate(&owner.capabilities.prompt_capabilities)?;
                     cancel(connection, owner, run)
                 });
                 match result {
@@ -1745,13 +1787,15 @@ fn start_prompt(
     connection: &ConnectionTo<Agent>,
     state: &Shared,
     owner: &mut State,
-    mut content: Vec<ContentBlock>,
+    prompt: PromptContent,
 ) -> Result<RunId, Error> {
     let session_id = owner.ready()?;
     if owner.active.is_some() {
         return Err(Error::Busy);
     }
-    validate_content(&owner.capabilities.prompt_capabilities, &content)?;
+    prompt.validate(&owner.capabilities.prompt_capabilities)?;
+    let user_entry = prompt.user.clone();
+    let mut content = prompt.host;
     if let Some(instructions) = &owner.prompt_instructions {
         content.insert(
             0,
@@ -1761,6 +1805,7 @@ fn start_prompt(
             ),
         );
     }
+    content.extend(prompt.user);
     owner.next_run += 1;
     let id = RunId {
         instance: owner.instance,
@@ -1796,9 +1841,9 @@ fn start_prompt(
         tool_name_bytes: 0,
     });
     let state = state.clone();
-    let result = connection
-        .prepare_request(PromptRequest::new(session_id, content))
-        .on_receiving_result(async move |result| {
+    let request = connection.prepare_request(PromptRequest::new(session_id, content));
+    let result = owner.events.publish_prompt(user_entry, || {
+        request.on_receiving_result(async move |result| {
             let mut owner = lock(&state);
             if !owner.finished && owner.active.as_ref().map(|run| run.id) == Some(id) {
                 let active = owner.active.take().expect("matched run");
@@ -1857,7 +1902,8 @@ fn start_prompt(
                 owner.wake.notify_one();
             }
             Ok(())
-        });
+        })
+    });
     if let Err(error) = result {
         owner.active = None;
         return Err(error.into());
@@ -2480,9 +2526,22 @@ mod tests {
         }
 
         async fn event(&mut self) -> Event {
+            loop {
+                let event = self.event_including_samples().await;
+                if !matches!(event, Event::TextPerformance(_)) {
+                    return event;
+                }
+            }
+        }
+
+        // Existing protocol-control tests read individual remote text/tool changes.
+        // Tests of the entry contract use frame() and assert the actual positions.
+        async fn event_including_samples(&mut self) -> Event {
             while self.page.is_empty() {
                 match self.frame().await {
-                    Event::ContentPage { updates } => self.page.extend(updates),
+                    Event::EntryPage { changes } => {
+                        self.page.extend(remote_display_updates(changes))
+                    }
                     event => return event,
                 }
             }
@@ -2545,6 +2604,61 @@ mod tests {
             .await
             .expect("observer must produce a frame")
             .expect("observer must still be active")
+    }
+
+    fn remote_display_updates(changes: Vec<EntryChange>) -> Vec<SessionNotification> {
+        let mut result = Vec::new();
+        for change in changes {
+            match change {
+                EntryChange::Message {
+                    kind: EntryKind::User,
+                    ..
+                } => {}
+                EntryChange::Message { kind, chunks, .. } => {
+                    result.extend(chunks.into_iter().map(|chunk| {
+                        update(
+                            "business",
+                            if kind == EntryKind::Text {
+                                SessionUpdate::AgentMessageChunk(chunk)
+                            } else {
+                                SessionUpdate::AgentThoughtChunk(chunk)
+                            },
+                        )
+                    }))
+                }
+                EntryChange::Tool { call, .. } => {
+                    result.push(update("business", SessionUpdate::ToolCall(call)))
+                }
+                EntryChange::Other { update: note, .. } => result.push(update("business", note)),
+            }
+        }
+        result
+    }
+
+    async fn entry_page(observer: &mut Observer) -> Vec<EntryChange> {
+        let Event::EntryPage { changes } = receive(observer).await else {
+            panic!("expected an entry page");
+        };
+        assert!(!changes.is_empty());
+        changes
+    }
+
+    fn message_entry(
+        index: u64,
+        part: u64,
+        kind: EntryKind,
+        chunks: Vec<ContentChunk>,
+    ) -> EntryChange {
+        EntryChange::Message {
+            index,
+            part,
+            kind,
+            chunks,
+        }
+    }
+
+    fn chunk(text: &str) -> ContentChunk {
+        ContentChunk::new(ContentBlock::Text(TextContent::new(text)))
     }
 
     fn send_permission(
@@ -3254,7 +3368,10 @@ mod tests {
                 .await;
             tokio::time::advance(Duration::from_millis(300)).await;
             harness.updates(vec![update("business", text("风🌧"))]).await;
-            let Event::Update(_, Some(live)) = harness.event().await else {
+            assert!(
+                matches!(harness.event_including_samples().await, Event::Update(update, None) if update.update == text("风🌧"))
+            );
+            let Event::TextPerformance(live) = harness.event_including_samples().await else {
                 panic!("expected live sample before the prompt response");
             };
             assert_eq!(
@@ -3276,16 +3393,21 @@ mod tests {
             harness
                 .updates(vec![update("business", text("云雨雪"))])
                 .await;
-            let Event::Update(_, later) = harness.event().await else {
-                panic!("expected a text update");
-            };
-            assert_eq!(
-                later.map(|sample| sample.performance),
-                (!disqualify).then_some(TextPerformance {
-                    characters: 5,
-                    response_millis: 500,
-                })
+            assert!(
+                matches!(harness.event_including_samples().await, Event::Update(update, None) if update.update == text("云雨雪"))
             );
+            if !disqualify {
+                let Event::TextPerformance(sample) = harness.event_including_samples().await else {
+                    panic!("expected the second live sample");
+                };
+                assert_eq!(
+                    sample.performance,
+                    TextPerformance {
+                        characters: 5,
+                        response_millis: 500
+                    }
+                );
+            }
             tokio::time::advance(Duration::from_millis(100)).await;
             harness.complete(StopReason::EndTurn).await;
             let Event::Completed(completed) = harness.event().await else {
@@ -3495,14 +3617,16 @@ mod tests {
         );
         assert!(matches!(reject.frame().await, Event::Initialized { .. }));
         assert_eq!(
-            match reject.frame().await {
-                Event::ContentPage { updates } => updates,
-                other => panic!("expected retained partial replay, got {other:?}"),
-            },
-            [
-                update("business", text("replayed before response")),
-                config_update(configs("b"))
-            ]
+            entry_page(&mut reject.observer).await,
+            [message_entry(
+                0,
+                0,
+                EntryKind::Text,
+                vec![chunk("replayed before response")]
+            )]
+        );
+        assert!(
+            matches!(reject.frame().await, Event::Update(actual, None) if actual == config_update(configs("b")))
         );
         assert!(matches!(
             reject.frame().await,
@@ -3691,11 +3815,12 @@ mod tests {
             let mut pages = 0;
             loop {
                 match harness.frame().await {
-                    Event::ContentPage { updates } => {
-                        assert!(!updates.is_empty());
+                    Event::EntryPage { changes } => {
+                        assert!(!changes.is_empty());
                         pages += 1;
-                        received.extend(updates);
+                        received.extend(remote_display_updates(changes));
                     }
+                    Event::Update(update, None) => received.push(update),
                     Event::Ready(response) => {
                         assert_eq!(response.session_id, SessionId::new("business"));
                         break;
@@ -3705,10 +3830,14 @@ mod tests {
             }
             assert!(pages > 1);
             assert!(received == expected, "replay order or payload changed");
-            assert!(matches!(
-                harness.frame().await,
-                Event::ContentPage { updates } if updates == [live_tool, live]
-            ));
+            assert_eq!(
+                entry_page(&mut harness.observer).await,
+                [EntryChange::Tool {
+                    index: 1,
+                    call: ToolCall::new("tool", "Replayed tool").raw_output("after Ready"),
+                }]
+            );
+            assert!(matches!(harness.event().await, Event::Update(actual, None) if actual == live));
             let session = harness.session.clone();
             harness.finish().await;
             assert_eq!(opened(&session).await.unwrap().to_string(), "business");
@@ -3744,18 +3873,263 @@ mod tests {
             receive(&mut restored).await,
             Event::Initialized { .. }
         ));
-        assert!(
-            matches!(receive(&mut restored).await, Event::ContentPage { updates } if updates.is_empty())
+        assert_eq!(
+            entry_page(&mut restored).await,
+            [message_entry(
+                0,
+                0,
+                EntryKind::Text,
+                vec![chunk("replayed before response")]
+            )]
         );
-        assert!(matches!(
-            receive(&mut restored).await,
-            Event::ContentPage { updates } if updates == [
-                update("business", text("replayed before response")),
-                config_update(configs("b"))
-            ]
-        ));
         assert!(matches!(receive(&mut restored).await, Event::Ready(_)));
         assert_eq!(peer_lock(&harness.state).opens, ["load"]);
+        harness.finish().await;
+    }
+
+    #[tokio::test]
+    async fn optimistic_user_entry_matches_structured_echoes_and_claims_compatible_ids() {
+        fn echo(content: ContentBlock, id: Option<&str>) -> SessionNotification {
+            update(
+                "business",
+                SessionUpdate::UserMessageChunk(
+                    ContentChunk::new(content).message_id(id.map(MessageId::new)),
+                ),
+            )
+        }
+        let mut harness = Harness::new(
+            Open::New,
+            Scenario {
+                prepare: Some(Arc::new(|_| {
+                    Box::pin(async {
+                        Ok(OpenSetup {
+                            instructions: Some("SDK instructions".into()),
+                            ..OpenSetup::default()
+                        })
+                    })
+                })),
+                ..Scenario::default()
+            },
+        );
+        harness.ready().await;
+        let user = ContentBlock::Text(TextContent::new("same text"));
+        let annotated = ContentBlock::Text(
+            TextContent::new("same text")
+                .annotations(Annotations::new().audience(vec![Role::User])),
+        );
+        let host = ContentBlock::Text(
+            TextContent::new("host workflow")
+                .annotations(Annotations::new().audience(vec![Role::Assistant])),
+        );
+        harness
+            .session
+            .submit_with_host_context(vec![user.clone()], vec![host.clone()])
+            .await
+            .unwrap();
+        harness.wait(|peer| peer.prompt_requests.len() == 1).await;
+        assert_eq!(
+            peer_lock(&harness.state).prompt_requests[0].prompt,
+            [
+                ContentBlock::Text(
+                    TextContent::new("SDK instructions")
+                        .annotations(Annotations::new().audience(vec![Role::Assistant]))
+                ),
+                host,
+                user.clone(),
+            ]
+        );
+        assert_eq!(
+            entry_page(&mut harness.observer).await,
+            [message_entry(
+                0,
+                0,
+                EntryKind::User,
+                vec![ContentChunk::new(user.clone())]
+            )]
+        );
+        harness
+            .updates(vec![
+                echo(user.clone(), None),
+                echo(user.clone(), Some("claimed")),
+                echo(annotated.clone(), Some("claimed")),
+                echo(user.clone(), Some("other")),
+                echo(user.clone(), Some("other")),
+            ])
+            .await;
+        harness
+            .session
+            .list(ListSessionsRequest::new())
+            .await
+            .unwrap();
+        assert_eq!(
+            entry_page(&mut harness.observer).await,
+            [
+                message_entry(
+                    0,
+                    0,
+                    EntryKind::User,
+                    vec![ContentChunk::new(annotated).message_id("claimed")]
+                ),
+                message_entry(
+                    1,
+                    0,
+                    EntryKind::User,
+                    vec![ContentChunk::new(user.clone()).message_id("other"); 2]
+                ),
+            ]
+        );
+        harness.complete(StopReason::EndTurn).await;
+        assert!(matches!(harness.frame().await, Event::Completed(_)));
+
+        harness.session.submit(vec![user.clone()]).await.unwrap();
+        harness.wait(|peer| peer.prompt_requests.len() == 2).await;
+        assert_eq!(
+            entry_page(&mut harness.observer).await,
+            [message_entry(
+                2,
+                0,
+                EntryKind::User,
+                vec![ContentChunk::new(user.clone())]
+            )]
+        );
+        let unmatched = ContentBlock::Text(TextContent::new("different text"));
+        harness
+            .updates(vec![
+                echo(unmatched.clone(), Some("new")),
+                echo(user.clone(), Some("new")),
+            ])
+            .await;
+        harness
+            .session
+            .list(ListSessionsRequest::new())
+            .await
+            .unwrap();
+        assert_eq!(
+            entry_page(&mut harness.observer).await,
+            [message_entry(
+                3,
+                0,
+                EntryKind::User,
+                vec![
+                    ContentChunk::new(unmatched).message_id("new"),
+                    ContentChunk::new(user).message_id("new"),
+                ]
+            ),]
+        );
+        harness.complete(StopReason::EndTurn).await;
+        assert!(matches!(harness.frame().await, Event::Completed(_)));
+        harness.finish().await;
+    }
+
+    #[tokio::test]
+    async fn cold_load_keeps_repeated_blocks_and_adjacent_assistant_parts() {
+        let mut harness = Harness::new(
+            Open::Load("business".into()),
+            Scenario {
+                load_replay: true,
+                ..Scenario::default()
+            },
+        );
+        harness.wait(|peer| peer.held_load.is_some()).await;
+        let repeat = chunk("same old block");
+        let thought = chunk("thinking").message_id("thought");
+        let first = chunk("first").message_id("answer");
+        let second = chunk("second");
+        let third = chunk("third").message_id("new answer");
+        let last = chunk("thinking again").message_id("thought");
+        harness
+            .updates(
+                [
+                    SessionUpdate::UserMessageChunk(repeat.clone()),
+                    SessionUpdate::UserMessageChunk(repeat.clone()),
+                    SessionUpdate::AgentThoughtChunk(thought.clone()),
+                    SessionUpdate::AgentMessageChunk(first.clone()),
+                    SessionUpdate::AgentMessageChunk(second.clone()),
+                    SessionUpdate::AgentMessageChunk(third.clone()),
+                    SessionUpdate::AgentThoughtChunk(last.clone()),
+                ]
+                .into_iter()
+                .map(|note| update("business", note))
+                .collect(),
+            )
+            .await;
+        harness
+            .control
+            .send(PeerCommand::ReleaseLoad)
+            .await
+            .unwrap();
+        opened(&harness.session).await.unwrap();
+
+        assert!(matches!(harness.frame().await, Event::Initialized { .. }));
+        assert_eq!(
+            entry_page(&mut harness.observer).await,
+            [message_entry(
+                0,
+                0,
+                EntryKind::Text,
+                vec![chunk("replayed before response")]
+            )]
+        );
+        assert!(
+            matches!(harness.frame().await, Event::Update(update, None) if update == config_update(configs("b")))
+        );
+        assert_eq!(
+            entry_page(&mut harness.observer).await,
+            [
+                message_entry(1, 0, EntryKind::User, vec![repeat.clone(), repeat]),
+                message_entry(2, 0, EntryKind::Thought, vec![thought]),
+                message_entry(2, 1, EntryKind::Text, vec![first, second]),
+                message_entry(2, 2, EntryKind::Text, vec![third]),
+                message_entry(2, 3, EntryKind::Thought, vec![last]),
+            ]
+        );
+        assert!(matches!(harness.frame().await, Event::Ready(_)));
+        harness.finish().await;
+    }
+
+    #[tokio::test]
+    async fn unknown_tool_patch_creates_zed_diagnostic_then_official_call_replaces_it() {
+        let mut harness = Harness::new(Open::New, Scenario::default());
+        harness.ready().await;
+        harness
+            .updates(vec![update(
+                "business",
+                SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+                    "tool",
+                    ToolCallUpdateFields::new()
+                        .title("ignored")
+                        .status(ToolCallStatus::Completed)
+                        .raw_output("must not be applied"),
+                )),
+            )])
+            .await;
+        let diagnosis = "Tool call not found";
+        assert_eq!(
+            entry_page(&mut harness.observer).await,
+            [EntryChange::Tool {
+                index: 0,
+                call: ToolCall::new("tool", diagnosis)
+                    .kind(ToolKind::Fetch)
+                    .status(ToolCallStatus::Failed)
+                    .content(vec![diagnosis.into()]),
+            }]
+        );
+        let actual = ToolCall::new("tool", "Actual call")
+            .kind(ToolKind::Read)
+            .raw_output("official result");
+        harness
+            .updates(vec![update(
+                "business",
+                SessionUpdate::ToolCall(actual.clone()),
+            )])
+            .await;
+        assert_eq!(
+            entry_page(&mut harness.observer).await,
+            [EntryChange::Tool {
+                index: 0,
+                call: actual
+            }]
+        );
         harness.finish().await;
     }
 
@@ -3781,20 +4155,27 @@ mod tests {
             let initial = ToolCall::new("code", "Original title")
                 .name("test_tool")
                 .kind(ToolKind::Execute);
-            let call = update("business", SessionUpdate::ToolCall(initial));
-            let started = update(
-                "business",
-                SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
-                    "code",
-                    ToolCallUpdateFields::new().status(ToolCallStatus::InProgress),
-                )),
+            harness
+                .updates(vec![update(
+                    "business",
+                    SessionUpdate::ToolCall(initial.clone()),
+                )])
+                .await;
+            assert!(
+                matches!(harness.event().await, Event::Update(actual, None) if actual.update == SessionUpdate::ToolCall(initial.clone()))
             );
-            for expected in [call, started] {
-                harness.updates(vec![expected.clone()]).await;
-                assert!(
-                    matches!(harness.event().await, Event::Update(actual, _) if actual == expected)
-                );
-            }
+            harness
+                .updates(vec![update(
+                    "business",
+                    SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+                        "code",
+                        ToolCallUpdateFields::new().status(ToolCallStatus::InProgress),
+                    )),
+                )])
+                .await;
+            assert!(
+                matches!(harness.event().await, Event::Update(actual, None) if actual.update == SessionUpdate::ToolCall(initial.clone().status(ToolCallStatus::InProgress)))
+            );
             drop(std::mem::replace(
                 &mut harness.observer,
                 observe::channel().1,
@@ -3850,43 +4231,48 @@ mod tests {
                 receive(&mut restored).await,
                 Event::Initialized { .. }
             ));
-            assert!(
-                matches!(receive(&mut restored).await, Event::ContentPage { updates } if updates.is_empty())
+            assert_eq!(
+                entry_page(&mut restored).await,
+                [message_entry(
+                    0,
+                    0,
+                    EntryKind::User,
+                    vec![chunk("do the work")]
+                )]
             );
-            let folded = update(
-                "business",
-                SessionUpdate::ToolCall(
-                    ToolCall::new("code", "Original title")
-                        .name("test_tool")
-                        .kind(ToolKind::Execute)
-                        .status(ToolCallStatus::Completed)
-                        .raw_output("saved output"),
-                ),
+            let folded = initial
+                .status(ToolCallStatus::Completed)
+                .raw_output("saved output");
+            assert_eq!(
+                entry_page(&mut restored).await,
+                [EntryChange::Tool {
+                    index: 1,
+                    call: folded.clone()
+                }]
             );
-            assert!(matches!(
-                receive(&mut restored).await,
-                Event::ContentPage { updates } if updates == [folded, answer]
-            ));
-            assert!(
-                matches!(receive(&mut restored).await, Event::ContentPage { updates } if updates.is_empty())
+            assert_eq!(
+                entry_page(&mut restored).await,
+                [message_entry(
+                    2,
+                    0,
+                    EntryKind::Text,
+                    vec![chunk("answer"), chunk("after the tool")]
+                )]
             );
-            assert!(matches!(
-                receive(&mut restored).await,
-                Event::ContentPage { updates } if updates == [after_tool]
-            ));
-            assert!(matches!(
-                receive(&mut restored).await,
-                Event::ContentPage { updates } if updates.is_empty()
-            ));
             assert!(matches!(
                 receive(&mut restored).await,
                 Event::Completed(done) if done.run == run && done.completion_sequence == 1
             ));
             assert!(matches!(receive(&mut restored).await, Event::Ready(_)));
-            assert!(matches!(
-                receive(&mut restored).await,
-                Event::ContentPage { updates } if updates == [after_cut]
-            ));
+            let mut edited = folded;
+            edited.title = "Updated title".into();
+            assert_eq!(
+                entry_page(&mut restored).await,
+                [EntryChange::Tool {
+                    index: 1,
+                    call: edited
+                }]
+            );
             assert_eq!(
                 peer_lock(&harness.state).opens,
                 if resumed { ["resume"] } else { ["new"] }
@@ -3997,14 +4383,20 @@ mod tests {
                 receive(&mut observer).await,
                 Event::Initialized { .. }
             ));
-            assert!(matches!(
-                receive(&mut observer).await,
-                Event::ContentPage { updates } if updates == [
-                    update("business", text("replayed before response")),
-                    config_update(configs("b")),
-                    title,
-                ]
-            ));
+            assert_eq!(
+                entry_page(&mut observer).await,
+                [message_entry(
+                    0,
+                    0,
+                    EntryKind::Text,
+                    vec![chunk("replayed before response")]
+                )]
+            );
+            for expected in [config_update(configs("b")), title] {
+                assert!(
+                    matches!(receive(&mut observer).await, Event::Update(actual, None) if actual == expected)
+                );
+            }
             let Event::Failed(observed_failure) = receive(&mut observer).await else {
                 panic!("unfinished Load must deliver its actual failure after the replay");
             };
@@ -4432,8 +4824,8 @@ mod tests {
         let mut received = 0;
         loop {
             match harness.frame().await {
-                Event::ContentPage { updates } => received += updates.len(),
-                Event::Update(..) => received += 1,
+                Event::EntryPage { changes } => received += remote_display_updates(changes).len(),
+                Event::TextPerformance(_) => {}
                 Event::Completed(completed) => {
                     assert_eq!(completed.run, run);
                     assert_eq!(completed.result.unwrap().stop_reason, StopReason::EndTurn);
@@ -4873,14 +5265,13 @@ mod tests {
             restored.recv().await,
             Some(Event::Initialized { .. })
         ));
-        assert!(matches!(
-            receive(&mut restored).await,
-            Event::ContentPage { updates } if updates.is_empty()
-        ));
-        assert!(matches!(
-            receive(&mut restored).await,
-            Event::ContentPage { updates } if updates == [update("business", text("still driven"))]
-        ));
+        assert_eq!(
+            entry_page(&mut restored).await,
+            [
+                message_entry(0, 0, EntryKind::User, vec![chunk("no observer")]),
+                message_entry(1, 0, EntryKind::Text, vec![chunk("still driven")]),
+            ]
+        );
         assert!(
             matches!(restored.recv().await, Some(Event::Ready(response)) if response.session_id == SessionId::new("business"))
         );
@@ -5016,18 +5407,29 @@ mod tests {
                 receive(&mut restored).await,
                 Event::Initialized { .. }
             ));
-            assert!(matches!(
-                receive(&mut restored).await,
-                Event::ContentPage { updates } if updates.is_empty()
-            ));
-            assert!(matches!(
-                receive(&mut restored).await,
-                Event::ContentPage { updates } if updates == [offline_text]
-            ));
-            assert!(
-                matches!(receive(&mut restored).await, Event::ContentPage { updates } if updates.is_empty()),
-                "the real completion separates the replayed message from the next run"
-            );
+            let mut history = vec![
+                message_entry(
+                    0,
+                    0,
+                    EntryKind::User,
+                    vec![chunk("first draft with a lost submit reply")],
+                ),
+                message_entry(
+                    1,
+                    0,
+                    EntryKind::Text,
+                    vec![chunk("output before reattachment")],
+                ),
+            ];
+            if newer_active_at_cut {
+                history.push(message_entry(
+                    2,
+                    0,
+                    EntryKind::User,
+                    vec![chunk("different draft")],
+                ));
+            }
+            assert_eq!(entry_page(&mut restored).await, history);
             let Event::Completed(recovered) = receive(&mut restored).await else {
                 panic!("the lost completion must be delivered before Ready");
             };
@@ -5053,17 +5455,31 @@ mod tests {
             };
             assert_eq!(next_run.instance, first_run.instance);
             assert!(next_run.sequence > first_run.sequence);
-            match receive(&mut restored).await {
-                Event::ContentPage { updates } => assert_eq!(updates, [live_text]),
-                Event::Update(update, sample) => {
-                    assert_eq!(update, live_text);
-                    assert_eq!(sample.unwrap().run, next_run);
+            let mut live_entries = Vec::new();
+            let live = loop {
+                match receive(&mut restored).await {
+                    Event::EntryPage { changes } => live_entries.extend(changes),
+                    Event::TextPerformance(sample) => assert_eq!(sample.run, next_run),
+                    Event::Completed(completion) => break completion,
+                    event => panic!("unexpected new run event: {event:?}"),
                 }
-                event => panic!("expected only the new run's output after Ready: {event:?}"),
-            }
-            let Event::Completed(live) = receive(&mut restored).await else {
-                panic!("expected the new run's live completion");
             };
+            let mut expected = Vec::new();
+            if !newer_active_at_cut {
+                expected.push(message_entry(
+                    2,
+                    0,
+                    EntryKind::User,
+                    vec![chunk("different draft")],
+                ));
+            }
+            expected.push(message_entry(
+                3,
+                0,
+                EntryKind::Text,
+                vec![chunk("output after reattachment")],
+            ));
+            assert_eq!(live_entries, expected);
             assert_eq!(live.run, next_run);
             assert_eq!(live.completion_sequence, 2);
             assert_eq!(live.result.unwrap().stop_reason, StopReason::EndTurn);
@@ -5118,32 +5534,41 @@ mod tests {
             receive(&mut restored).await,
             Event::Initialized { .. }
         ));
-        assert!(matches!(
-            receive(&mut restored).await,
-            Event::ContentPage { updates } if updates.is_empty()
-        ));
-        assert!(matches!(
-            receive(&mut restored).await,
-            Event::ContentPage { updates } if updates == [before_cut]
-        ));
-        assert!(matches!(
-            receive(&mut restored).await,
-            Event::Completed(done) if done.run == earlier
-        ));
+        assert_eq!(
+            entry_page(&mut restored).await,
+            [
+                message_entry(0, 0, EntryKind::User, vec![chunk("earlier run")]),
+                message_entry(1, 0, EntryKind::User, vec![chunk("active run")]),
+                message_entry(
+                    2,
+                    0,
+                    EntryKind::Text,
+                    vec![chunk("same message, first chunk")]
+                ),
+            ]
+        );
+        assert!(
+            matches!(receive(&mut restored).await, Event::Completed(done) if done.run == earlier)
+        );
         assert!(matches!(receive(&mut restored).await, Event::Ready(_)));
-        match receive(&mut restored).await {
-            Event::ContentPage { updates } => assert_eq!(updates, [after_cut]),
-            Event::Update(update, Some(sample)) => {
-                assert_eq!(update, after_cut);
-                assert_eq!(sample.run, active);
-            }
-            other => panic!("expected the continuation without a boundary page: {other:?}"),
-        }
+        assert_eq!(
+            entry_page(&mut restored).await,
+            [message_entry(
+                2,
+                0,
+                EntryKind::Text,
+                vec![chunk("same message, second chunk")]
+            )]
+        );
         harness.complete(StopReason::EndTurn).await;
-        assert!(matches!(
-            receive(&mut restored).await,
-            Event::Completed(done) if done.run == active
-        ));
+        let completion = receive(&mut restored).await;
+        let completion = if let Event::TextPerformance(sample) = completion {
+            assert_eq!(sample.run, active);
+            receive(&mut restored).await
+        } else {
+            completion
+        };
+        assert!(matches!(completion, Event::Completed(done) if done.run == active));
         harness.finish().await;
     }
 
@@ -5466,8 +5891,14 @@ mod tests {
                 ),
             ])
             .await;
-        assert!(matches!(harness.event().await, Event::Update(_, Some(_))));
-        assert!(matches!(harness.event().await, Event::Update(_, _)));
+        assert!(
+            matches!(harness.event_including_samples().await, Event::Update(actual, None) if actual.update == text("hello world"))
+        );
+        assert!(matches!(
+            harness.event_including_samples().await,
+            Event::TextPerformance(_)
+        ));
+        assert!(matches!(harness.event().await, Event::Update(_, None)));
         tokio::time::advance(Duration::from_millis(250)).await;
         harness.complete(StopReason::EndTurn).await;
         assert!(matches!(harness.event().await, Event::Completed(_)));
@@ -5726,27 +6157,13 @@ mod tests {
             .list(ListSessionsRequest::new())
             .await
             .unwrap();
-        let Event::ContentPage { updates } = harness.frame().await else {
-            panic!("expected the materialized tools");
-        };
-        assert_eq!(
-            updates,
-            [
-                update(
-                    "business",
-                    SessionUpdate::ToolCall(
-                        ToolCall::new("tc-done", "Done")
-                            .name("mcp_anywork_exec")
-                            .status(ToolCallStatus::Completed),
-                    ),
-                ),
-                update(
-                    "business",
-                    SessionUpdate::ToolCall(
-                        ToolCall::new("tc-cross", "Cross").name("mcp_anywork_exec"),
-                    ),
-                ),
-            ]
+        assert!(
+            matches!(harness.event().await, Event::Update(actual, None) if actual.update ==
+            SessionUpdate::ToolCall(ToolCall::new("tc-done", "Done").name("mcp_anywork_exec").status(ToolCallStatus::Completed)))
+        );
+        assert!(
+            matches!(harness.event().await, Event::Update(actual, None) if actual.update ==
+            SessionUpdate::ToolCall(ToolCall::new("tc-cross", "Cross").name("mcp_anywork_exec")))
         );
 
         harness
