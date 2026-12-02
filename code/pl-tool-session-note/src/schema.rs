@@ -2,7 +2,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::Value;
 
-use pl_agent_tool::typed::input_schema_for;
+use pl_agent_tool::{ToolDefinition, typed::input_schema_for};
 
 pub const TOOL_READ_SESSION_NOTE: &str = "read_session_note";
 pub const TOOL_SEARCH_SESSION_NOTE: &str = "search_session_note";
@@ -18,6 +18,14 @@ pub enum SessionNoteToolKind {
 }
 
 impl SessionNoteToolKind {
+    /// 返回安装和工具发现共用的输入与输出声明。
+    pub fn declaration(self) -> ToolDefinition {
+        ToolDefinition::json(self.name(), self.description(), self.input_schema())
+            .expect("valid tool definition")
+            .with_output_schema(self.output_schema())
+            .expect("static session note output schema")
+    }
+
     pub const fn all() -> &'static [Self] {
         &[Self::Read, Self::Search, Self::Write, Self::ApplyPatch]
     }

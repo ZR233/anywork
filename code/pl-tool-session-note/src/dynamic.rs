@@ -1,5 +1,6 @@
-//! Session note access through opaque Thread extensions instead of core business state.
+//! 通过 Thread 的不透明扩展访问会话笔记。
 use super::*;
+use any_agent::binding::{BindingError, ToolCallPolicy, prepare_registration};
 use any_agent::context::OpaquePayload;
 use any_agent::thread::extensions::ExtensionMutation;
 use any_agent::tool::{
@@ -17,14 +18,13 @@ pub struct NoteTool {
     kind: SessionNoteToolKind,
 }
 
-/// Registers one operation with explicit state-update authority only for writes and patches.
+/// 准备单个笔记操作，写入和补丁操作获得扩展更新权限。
 ///
-/// The supplied definition is frozen once by the host before constructing the instance.
-pub fn registration(
-    kind: SessionNoteToolKind,
-    prepared: any_agent::tool::opaque::PreparedRegistration,
-    definition: pl_agent_tool::ToolDefinition,
-) -> Registration {
+/// 默认在顶层直接调用。宿主可在安装前指定可见性、发现方式和授权策略。
+pub fn registration(kind: SessionNoteToolKind) -> std::result::Result<Registration, BindingError> {
+    let definition = kind.declaration();
+    let prepared =
+        prepare_registration(definition.name(), &definition, ToolCallPolicy::DirectOnly)?;
     let contract = match kind {
         SessionNoteToolKind::Read => "builtin.read_session_note@1",
         SessionNoteToolKind::Search => "builtin.search_session_note@1",
@@ -36,12 +36,12 @@ pub fn registration(
             kind, definition,
         )))
         .with_presentation_contract(any_agent::model::ToolPresentationContract::new(contract));
-    match kind {
+    Ok(match kind {
         SessionNoteToolKind::Read | SessionNoteToolKind::Search => registration,
         SessionNoteToolKind::Write | SessionNoteToolKind::ApplyPatch => {
             registration.with_extension_updates()
         }
-    }
+    })
 }
 
 impl pl_agent_tool::Tool for NoteTool {
@@ -83,7 +83,7 @@ impl NoteTool {
                 "unsupported saved note format or version",
             )));
         }
-        let mut note = crate::session_note::SessionNote {
+        let mut note = SessionNote {
             revision: previous.map_or(0, |record| record.revision),
             content: previous
                 .map_or_else(String::new, |record| record.payload.content().to_owned()),

@@ -308,12 +308,16 @@ impl Owner {
     }
 
     pub(super) fn message_context(&self, turn_id: &str) -> (Vec<ContextRecord>, u64) {
+        let held_through = self
+            .turn_admission_held()
+            .then_some(self.turn_admission_inbox_through);
         let mut watermark = self.state.consumed_messages;
         let records = self
             .state
             .inbox
             .iter()
             .filter(|record| record.sequence > self.state.consumed_messages)
+            .take_while(|record| held_through.is_none_or(|through| record.sequence <= through))
             .map(|record| {
                 watermark = record.sequence;
                 ContextRecord {

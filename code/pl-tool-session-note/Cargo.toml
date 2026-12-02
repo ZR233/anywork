@@ -1,0 +1,24 @@
+[package]
+name = "pl-tool-session-note"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+any-agent = { workspace = true }
+base64 = { workspace = true }
+grep-matcher = { workspace = true }
+grep-regex = { workspace = true }
+grep-searcher = { workspace = true }
+pl-agent-tool = { workspace = true, features = ["typed"] }
+pl-output = { workspace = true }
+pl-patch = { workspace = true }
+pl-protocol = { workspace = true }
+schemars = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+pl-provider-fixture = { workspace = true }
+pretty_assertions = { workspace = true }
+tokio = { workspace = true }

@@ -3,15 +3,14 @@ use std::{fmt, sync::Arc};
 use futures::future::BoxFuture;
 use pl_model::{PureError, runtime::HostedTool};
 
-use super::compaction::{CompactionHook, CompactionOptions};
+use super::compaction::CompactionOptions;
 use super::{Agent, AgentBuildOperation, AgentState, ModelTarget, RunLimits, runtime_fact};
 use crate::{
     binding::{BindingError, ToolContext, ToolOptions, prepare_registration, prepare_tool},
     context::{ContextContent, ContextRecord, ContextSource},
-    model::ModelFactory,
     thread::{
         ContextReplacementReason, ReplaceContext, RuntimeApplication, RuntimeBinding,
-        RuntimeBundle, RuntimeFact, RuntimeModel, RuntimeTools, ThreadError,
+        RuntimeBundle, RuntimeFact, RuntimeTools, ThreadError,
         context_preparation::{ContextPreparationHook, ContextPreparer},
         current::CurrentError,
         extensions::ApplicationUpdate,
@@ -295,15 +294,7 @@ impl AgentBuilder {
             if preparation.is_some() && compaction.is_some() {
                 return Err(AgentBuildError::ConflictingStepPreparation);
             }
-            let model = target.build(hosted_tools)?;
-            let preparation = compaction
-                .map(|options| ContextPreparer::new(CompactionHook::new(model.clone(), options)))
-                .or(preparation);
-            let model = RuntimeModel::new(
-                model.route_identity(),
-                ModelFactory::new(model),
-                preparation,
-            );
+            let model = target.build_runtime_model(hosted_tools, compaction, preparation)?;
             let agent = match state {
                 Some(state) => Agent::restore_without_model(state)?,
                 None => Agent::start_without_model(id)?,

@@ -25,6 +25,8 @@ async fn answer(api_key: String) -> Result<(), Box<dyn std::error::Error>> {
 
 使用现有账号目录时，先由宿主解析账号与路由，再用 `ModelTarget::from_route` 传入冻结结果。目录、路由和模型错误类型可从 `any_agent::model` 导入。宿主继续拥有凭据的读取与刷新。
 
+更新现有执行所有者的模型时，可用 `ModelTarget::runtime_model` 准备目标、供应商托管工具和可选折叠策略。将结果传给 `RuntimeBundle::model_only`，再调用 `AgentHost::apply_runtime_update` 安装。随工具目录更新的模型可见事实通过 `RuntimeTools::facts` 提交。
+
 `#[any_agent::tool]` 和 `#[any_agent::tool_args]` 提供 typed 工具入口。`AgentBuilder::tool` 注册一个普通工具，`tool_with_options` 可声明审批策略。控制工具各有显式注册入口。`prompt().stream()` 可读文本增量、工具状态、交互与最终结果。丢弃流会结束读取，`interrupt` 会请求停止对应轮次。
 
 `start_build` 和 `start_restore` 适用于需要取消等待的宿主。保留操作句柄即可再次 `wait` 并接收同一个构建结果。失败回执可能携带待关闭资源，可用它重试清理。已启动的构建被弃置时，清理任务在原 Tokio runtime 上重试关闭未领取的资源。

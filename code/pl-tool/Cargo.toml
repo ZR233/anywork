@@ -21,6 +21,7 @@ pl-tool-mcp = { workspace = true }
 pl-tool-search = { workspace = true }
 pl-tool-media = { workspace = true }
 pl-tool-skill = { workspace = true }
+pl-tool-session-note = { workspace = true }
 pl-tool-bots = { workspace = true }
 pl-tool-media-support = { workspace = true }
 getrandom = { workspace = true }
@@ -52,9 +53,6 @@ pl-model = { workspace = true }
 serde_json = { workspace = true }
 encoding_rs = { workspace = true }
 base64 = { workspace = true }
-grep-regex = { workspace = true }
-grep-matcher = { workspace = true }
-grep-searcher = { workspace = true }
 any-agent = { workspace = true }
 tokio = { workspace = true }
 schemars = { workspace = true }
