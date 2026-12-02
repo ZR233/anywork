@@ -108,7 +108,7 @@ async fn retry_receipts_reach_the_periodic_session_costs() -> anyhow::Result<()>
         .await?;
     let projector = storage_fault_tests::spawn_live_projection_for_thread(store.clone(), id);
     let writer = ThreadWriteBehindWriter::new(store.clone());
-    let owner = ModelPerformanceOwner::new(
+    let owner = GlobalStatisticsProjection::new(
         store.clone(),
         ProductEventBus::new(store.clone(), writer.clone()),
         "priced-summary".into(),
@@ -195,7 +195,7 @@ async fn retry_receipts_reach_the_periodic_session_costs() -> anyhow::Result<()>
     channel.stop_and_join().await?;
     reopened_history.close().await?;
     let writer = ThreadWriteBehindWriter::new(reopened.clone());
-    let owner = ModelPerformanceOwner::new(
+    let owner = GlobalStatisticsProjection::new(
         reopened.clone(),
         ProductEventBus::new(reopened.clone(), writer.clone()),
         "reopened-summary".into(),
@@ -217,7 +217,7 @@ async fn changes_wait_for_the_next_period_and_idle_periods_do_not_publish() -> a
     let writer = ThreadWriteBehindWriter::new(store.clone());
     let events = ProductEventBus::new(store.clone(), writer.clone());
     let mut receiver = events.subscribe_topic(&crate::StudioProductTopic::ModelPerformance);
-    let owner = ModelPerformanceOwner::new(store.clone(), events, "periodic-refresh".into());
+    let owner = GlobalStatisticsProjection::new(store.clone(), events, "periodic-refresh".into());
     // Establish the initial material before starting the observer or virtual clock.
     owner.publish_locked_projection(true, true).await;
     receiver.try_recv()?;
@@ -291,7 +291,7 @@ async fn close_publishes_each_threads_latest_saved_summary_after_observer_cancel
     let store = StudioStore::open(temp.path().join("data/studio.sqlite")).await?;
     let writer = ThreadWriteBehindWriter::new(store.clone());
     let events = ProductEventBus::new(store.clone(), writer.clone());
-    let owner = ModelPerformanceOwner::new(store.clone(), events, "final-refresh".into());
+    let owner = GlobalStatisticsProjection::new(store.clone(), events, "final-refresh".into());
     owner.initialize_projection().await;
     assert!(owner.session_costs_snapshot("root").await.cost.is_none());
     // Studio broadcasts observer cancellation before Thread writers finish. Final close must

@@ -1,13 +1,6 @@
 use super::*;
 
 /// 受理一次调用写入的轻量工作单元。
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "ACP statistics inputs are wired by the next stage"
-    )
-)]
 pub(super) enum CallMutation {
     /// 从 effect 提取的实际 attempt/delivery 记录，不携带全 effect 水位。
     #[cfg(test)]

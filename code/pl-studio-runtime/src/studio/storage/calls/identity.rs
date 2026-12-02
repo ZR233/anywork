@@ -14,10 +14,6 @@ pub(crate) struct CallAgentKey {
 
 impl CallAgentKey {
     /// 空身份不是"未知"的合法表达：未知用 `None` 表示。
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "producers are wired by the next stage")
-    )]
     pub(crate) fn new(session_id: impl Into<String>, agent_id: impl Into<String>) -> Result<Self> {
         let key = Self {
             session_id: session_id.into(),
@@ -44,10 +40,6 @@ pub(crate) struct CallIdentity {
 }
 
 impl CallIdentity {
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "producers are wired by the next stage")
-    )]
     pub(crate) fn new(agent: CallAgentKey, instance_id: impl Into<String>) -> Result<Self> {
         agent.validate()?;
         let instance_id = instance_id.into();
@@ -60,13 +52,6 @@ impl CallIdentity {
 }
 
 /// 目录 owner 给出的一条明确绑定：该 thread 的全部统计归此 Agent。
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the directory owner builds these in the next stage"
-    )
-)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ThreadAgentMapping {
     pub(crate) thread_id: String,
@@ -74,13 +59,6 @@ pub(crate) struct ThreadAgentMapping {
 }
 
 impl ThreadAgentMapping {
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the directory owner builds these in the next stage"
-        )
-    )]
     pub(crate) fn new(thread_id: impl Into<String>, agent: CallAgentKey) -> Result<Self> {
         let thread_id = thread_id.into();
         ensure!(!thread_id.is_empty(), "thread identity must not be empty");
@@ -140,10 +118,6 @@ pub(super) async fn ensure_thread_owner(
 ///
 /// 调用方先校验映射内部一致（同一 thread 只能出现一次），再逐条拒绝已归属给其他 Agent
 /// 的 thread，最后只更新仍为 `NULL` 的行。重复执行不改变任何已回填的行。
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "startup wiring lands in the next stage")
-)]
 pub(super) async fn backfill(
     db: &DatabaseConnection,
     mappings: &[ThreadAgentMapping],

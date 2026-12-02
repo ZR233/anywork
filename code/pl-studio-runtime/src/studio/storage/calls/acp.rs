@@ -143,10 +143,6 @@ impl AcpMeasurementFact {
 }
 
 /// 调用方对远端会话来源的判定；决定首个报告是否作为 baseline。
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "ACP cost producers are wired by the next stage")
-)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AcpCostSessionOrigin {
     /// 已确认新建的远端会话：全部对端报告归本 Agent。

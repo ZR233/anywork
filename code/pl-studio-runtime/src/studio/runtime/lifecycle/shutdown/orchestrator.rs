@@ -385,7 +385,7 @@ impl StudioRuntime {
         self.observations.request_close();
         self.thread_observations.close_deliveries();
         self.account_usage.request_close();
-        self.model_performance.request_close();
+        self.statistics.request_close();
         // A member's terminal save can be blocked by SQLite while Dart is joining its readers.
         // Start the original MCP owner's retained stop now; the Session close still joins the
         // same completion and only then removes its scope. No writer/transport is released here.

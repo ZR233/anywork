@@ -46,6 +46,7 @@ use tracing::Instrument;
 use crate::studio::thread_projection::merge_runtime_costs as merge_costs;
 
 mod acp;
+mod agent_read;
 mod event;
 mod identity;
 mod log;
@@ -58,18 +59,12 @@ pub(crate) use performance::ACP_TEXT_ESTIMATE;
 mod schema;
 mod summary;
 
-// 这些合同由 #687 下一阶段的生产者接线消费；本轮只有存储层测试构造它们。
-#[cfg_attr(
-    not(test),
-    expect(
-        unused_imports,
-        reason = "ACP statistics inputs are wired by the next stage"
-    )
-)]
+// 这些合同由运行时统计服务在受理时构造；存储层测试同样直接构造它们。
 pub(crate) use acp::{
     AcpCostFact, AcpCostSessionOrigin, AcpEstimateSample, AcpMeasuredIdentity, AcpMeasurementFact,
     AcpTerminalFact,
 };
+pub(crate) use agent_read::{AgentCostMaterial, AgentHistoryRow, AgentMaterial, AgentTotalsRow};
 use identity::ensure_thread_owner;
 pub(crate) use identity::{CallAgentKey, CallIdentity, ThreadAgentMapping};
 pub(crate) use performance::PERFORMANCE_SAMPLE_LIMIT;
@@ -723,46 +718,24 @@ impl CallsStore {
     }
 
     /// 受理一个 ACP prompt 终态；受理只入队，durability 由 writer 提交后推进。
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "ACP terminal producers are wired by the next stage"
-        )
-    )]
     pub(crate) fn admit_acp_terminal(&self, fact: AcpTerminalFact) -> Result<u64> {
         fact.validate()?;
         self.admit_mutation(CallMutation::AcpTerminal(Box::new(fact)))
     }
 
     /// 受理同一 ACP 终态的 AGY 实测补全；终态必须已先入队。
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "AGY measurement producers are wired by the next stage"
-        )
-    )]
     pub(crate) fn admit_acp_measurement(&self, fact: AcpMeasurementFact) -> Result<u64> {
         fact.validate()?;
         self.admit_mutation(CallMutation::AcpMeasurement(Box::new(fact)))
     }
 
     /// 受理对端累计费用快照；金额非法时在受理前拒绝，不进入队列。
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "ACP cost producers are wired by the next stage")
-    )]
     pub(crate) fn admit_acp_cost(&self, fact: AcpCostFact) -> Result<u64> {
         fact.validate()?;
         self.admit_mutation(CallMutation::AcpCost(Box::new(fact)))
     }
 
     /// 同步受理一条统计事实并交回 ticket；队列满或写入器停机时标记统计缺口并返回错误。
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "shared by the ACP admission entries")
-    )]
     fn admit_mutation(&self, mutation: CallMutation) -> Result<u64> {
         let bytes = mutation.estimated_bytes();
         let ticket = {
@@ -804,18 +777,65 @@ impl CallsStore {
     ///
     /// 应在结构升级完成、权威目录载入之后且 `start`/任何生产者接入之前调用。无法确定的
     /// 旧记录不在映射里，保持 `NULL`；已归属给其他 Agent 的 thread 使整批回滚并显式报错。
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the directory owner calls this during startup in the next stage"
-        )
-    )]
     pub(crate) async fn backfill_agent_identity(
         &self,
         mappings: &[ThreadAgentMapping],
     ) -> Result<usize> {
         identity::backfill(&self.writer.db, mappings).await
+    }
+
+    /// 写入器是否已封闭准入；受理失败后据此区分"关闭"与"队列满"。
+    pub(crate) fn is_stopping(&self) -> bool {
+        self.writer.stopping.load(Ordering::Acquire)
+    }
+
+    /// 该 Agent 是否已被永久删除；删除屏障与受理在同一队列锁语义下线性化，迟到的
+    /// 统计不得复活它。
+    pub(crate) fn is_agent_deleted(&self, agent: &CallAgentKey) -> bool {
+        deleted_agent(&self.writer, agent)
+    }
+
+    /// 一个 Agent 的完整已提交材料：身份存在性、累计用量、费用与最近终态。
+    ///
+    /// 四项在同一个读事务内得到，快照的金额与 revision 因此来自同一次提交切面；
+    /// 身份不存在的 Agent 返回 `exists == false`，由服务层区分 NotFound 与空快照。
+    pub(crate) async fn read_agent_material(&self, agent: &CallAgentKey) -> Result<AgentMaterial> {
+        let tx = self.writer.db.begin().await?;
+        let exists = agent_read::exists(&tx, agent).await?;
+        let (totals, cost, completed) = if exists {
+            (
+                agent_read::read_agent_totals(&tx, agent).await?,
+                agent_read::read_agent_cost_rollups(&tx, agent).await?,
+                agent_read::read_agent_completed_sample(&tx, agent).await?,
+            )
+        } else {
+            Default::default()
+        };
+        tx.commit().await?;
+        Ok(AgentMaterial {
+            exists,
+            totals,
+            cost,
+            completed,
+        })
+    }
+
+    /// Keyset 历史页；同一读事务内归并账本与遗留估算。
+    pub(crate) async fn read_agent_history(
+        &self,
+        agent: &CallAgentKey,
+        cursor: Option<&pl_studio_statistics::HistoryCursor>,
+        limit: u32,
+    ) -> Result<Vec<AgentHistoryRow>> {
+        let tx = self.writer.db.begin().await?;
+        let rows = agent_read::read_agent_history(&tx, agent, cursor, limit).await?;
+        tx.commit().await?;
+        Ok(rows)
+    }
+
+    /// 四张身份表中仍无归属的 thread，供启动期按目录映射回填。
+    pub(crate) async fn read_unattributed_threads(&self) -> Result<Vec<String>> {
+        agent_read::read_unattributed_threads(&self.writer.db).await
     }
 
     fn enqueue_best_effort(&self, mutation: CallMutation) {

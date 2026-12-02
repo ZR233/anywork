@@ -45,7 +45,6 @@ pub(in crate::studio) mod lsp;
 mod mcp_api;
 mod mode_definitions;
 mod model_catalog;
-mod model_performance;
 mod model_refresh;
 mod observation_lifecycle;
 mod product_subscription;
@@ -61,6 +60,7 @@ mod shutdown_progress;
 mod skill_catalog;
 mod ssh;
 mod state_query;
+mod statistics;
 mod thread_mode;
 mod thread_service;
 mod thread_snapshot_api;
@@ -85,7 +85,10 @@ mod updater;
 
 pub(crate) use account_usage::AccountUsageCacheMigrationError;
 pub(crate) use account_usage::AccountUsageRuntime;
-pub(crate) use model_performance::ModelPerformanceOwner;
+pub(crate) use statistics::{GlobalStatisticsProjection, StatisticsService};
+/// 过渡别名：`session_runtime`/benchmark 等尚未接入统计服务的调用方仍按旧名引用同一
+/// 全局投影；下一轮接线时随调用方一并删除。
+pub(crate) type ModelPerformanceOwner = GlobalStatisticsProjection;
 pub(crate) use shutdown_progress::ShutdownProgressBus;
 pub(crate) use skill_catalog::SkillCatalogRuntime;
 pub use skill_catalog::{SkillSearchResult, SkillsStateSnapshot};
@@ -242,7 +245,10 @@ pub struct StudioRuntime {
     acp_install: acp_install::AcpInstallRuntime,
     /// Short local CLI probe; owns its operation and supervised cleanup.
     acp_detection: acp_detection::AcpLocalDetectionRuntime,
-    model_performance: ModelPerformanceOwner,
+    /// 全局性能/费用投影的句柄：与 `statistics` 内的 owner 共享同一 cache 与 feed。
+    model_performance: GlobalStatisticsProjection,
+    /// 唯一的统计服务：按 Agent 的写端、读端与订阅。
+    statistics: StatisticsService,
     updater: StudioUpdateRuntime,
     activation: ProjectActivationRuntime,
     attachment_drafts: attachment_drafts::AttachmentDraftRuntime,
@@ -297,7 +303,7 @@ struct ProjectActivation {
 impl StudioRuntime {
     /// Opens a native latest-value statistics feed from this runtime's existing statistics owner.
     pub fn open_statistics_feed(&self) -> pl_studio_statistics::StatisticsFeed {
-        self.model_performance.subscribe_statistics()
+        self.statistics.subscribe_global()
     }
 
     pub async fn retry_persistence(&self) -> Result<crate::PersistenceStateSnapshot> {

@@ -1,4 +1,4 @@
-//! 模型性能/费用的产品投影。
+//! 全局模型性能/费用的产品投影；由唯一的 [`super::StatisticsService`] 持有。
 //!
 //! 会话 history.sqlite 的原子提交拥有累计用量与费用；calls.sqlite 只保存带 revision 的
 //! 绝对统计投影和最多 3000 条性能摘要。调用正文位于有保留期限的 JSONL，日志淘汰不改变
@@ -8,11 +8,17 @@
 //! 执行恢复（`load_cache`）只读取产品对象
 //! 缓存，完全不读取调用库。
 //!
+//! 这里只保留原有全局算法、feed 与 cache：按 Agent 的快照、Live reducer 与订阅在
+//! [`super::agent_projection`]，本模块不读取按 Agent 的材料，也不成为第二个统计 owner。
+//!
 //! 展示投影只由明确的前进点建立：startup 初始化、每秒合并的计费材料/状态变化、
-//! 归档/恢复命令及关闭时的最终读取。全局性能与逐 root
-//! 会话费用由同一计费 owner 分别发布（作用域 revision 按 root 独立单调，含清除与淘汰）；
+//! 归档/恢复命令及关闭时的最终读取。全局性能与逐 root 会话费用由同一统计服务分别发布
+//! （作用域 revision 按 root 独立单调，含清除与淘汰）；
 //! 查询（snapshot/session_costs_snapshot/published_session_costs）只读已发布值：不写库、
 //! 不推进 revision、不扫描补建作用域、不发事件。
+//!
+//! `StudioRuntime` 与 `SessionRuntimeOwner` 持有的是同一投影的 clone（共享 cache、
+//! 已发布材料与 feed publisher）；`request_close`/`close` 只由统计服务在关机编排中调用。
 
 mod cache;
 #[cfg(test)]
@@ -40,7 +46,7 @@ const SCOPED_COST_LIMIT: usize = 256;
 const PROJECTION_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 
 #[derive(Clone)]
-pub(crate) struct ModelPerformanceOwner {
+pub(crate) struct GlobalStatisticsProjection {
     cache: Arc<PerformanceCache>,
     store: StudioStore,
     product_events: ProductEventBus,
@@ -144,7 +150,7 @@ impl ScopedCostEntry {
     }
 }
 
-impl ModelPerformanceOwner {
+impl GlobalStatisticsProjection {
     pub(in crate::studio) fn new(
         store: StudioStore,
         product_events: ProductEventBus,
@@ -1029,7 +1035,8 @@ mod tests {
         let store = StudioStore::open(temp.path().join("data/studio.sqlite")).await?;
         let writer = ThreadWriteBehindWriter::new(store.clone());
         let events = ProductEventBus::new(store.clone(), writer.clone());
-        let owner = ModelPerformanceOwner::new(store.clone(), events, "shared-material".into());
+        let owner =
+            GlobalStatisticsProjection::new(store.clone(), events, "shared-material".into());
         let summaries = summary_snapshots(&[summary_row("account", "model", None)]);
         let projection = || PerformanceProjection {
             performance: Some(PerformanceMaterial {
@@ -1144,7 +1151,7 @@ mod tests {
         let writer = ThreadWriteBehindWriter::new(store.clone());
         let events = ProductEventBus::new(store.clone(), writer.clone());
         let mut receiver = events.subscribe_topic(&crate::StudioProductTopic::ModelPerformance);
-        let owner = ModelPerformanceOwner::new(store.clone(), events, "http-no-change".into());
+        let owner = GlobalStatisticsProjection::new(store.clone(), events, "http-no-change".into());
         owner.initialize_projection().await;
         let crate::StudioProductEventKind::ModelPerformanceStateChanged(initial) =
             receiver.try_recv()?.kind
@@ -1173,7 +1180,7 @@ mod tests {
         let store = StudioStore::open(temp.path().join("data/studio.sqlite")).await?;
         let writer = ThreadWriteBehindWriter::new(store.clone());
         let events = ProductEventBus::new(store.clone(), writer.clone());
-        let owner = ModelPerformanceOwner::new(store.clone(), events, "read-failure".into());
+        let owner = GlobalStatisticsProjection::new(store.clone(), events, "read-failure".into());
         // Use the production forced-read path without starting the background observer.
         owner.publish_locked_projection(true, true).await;
         let initial = owner.snapshot().await;

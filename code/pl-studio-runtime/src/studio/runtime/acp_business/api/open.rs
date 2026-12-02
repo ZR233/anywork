@@ -526,6 +526,7 @@ impl AcpBusinessOwner {
                 ),
                 expected_server_version,
                 on_text_performance: Some(on_text_performance),
+                on_statistics_observation: None,
                 cleanup: pl_acp::auth::CleanupBudget::new(std::time::Duration::from_secs(5)),
             })
             .await

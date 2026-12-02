@@ -11,8 +11,8 @@ use super::super::attachment_drafts::AttachmentDraftRuntime;
 use super::super::lsp::LspStateRuntime;
 use super::super::residency::ThreadResidency;
 use super::super::{
-    AccountUsageRuntime, ModelPerformanceOwner, ShutdownProgressBus, SkillCatalogRuntime,
-    StudioAgentFacility, StudioExternalRuntimes, StudioUpdateRuntime,
+    AccountUsageRuntime, GlobalStatisticsProjection, ShutdownProgressBus, SkillCatalogRuntime,
+    StatisticsService, StudioAgentFacility, StudioExternalRuntimes, StudioUpdateRuntime,
 };
 
 /// Owners and sources required to assemble one [`StudioRuntime`].
@@ -54,8 +54,11 @@ impl StudioRuntime {
             product_events.clone(),
         )?;
 
-        let model_performance =
-            ModelPerformanceOwner::new(store.clone(), product_events.clone(), owner_epoch.clone());
+        // 唯一的统计服务持有全局性能/费用投影；runtime 与 session 服务只保留同一投影的句柄，
+        // 不存在第二个 owner 或第二套 cache。
+        let statistics =
+            StatisticsService::new(store.clone(), product_events.clone(), owner_epoch.clone());
+        let model_performance: GlobalStatisticsProjection = statistics.global().clone();
         let mut ssh_manager = crate::worker_assets::ssh_manager(&helper_source);
         if let Some(config) = ssh_config {
             ssh_manager = ssh_manager.with_ssh_config(config);
@@ -195,6 +198,7 @@ impl StudioRuntime {
             acp_install,
             acp_detection,
             model_performance,
+            statistics,
             updater,
             activation: Default::default(),
             attachment_drafts,

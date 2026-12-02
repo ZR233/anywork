@@ -1,0 +1,828 @@
+//! 按 Agent 身份的只读查询：只读 `calls.sqlite` 的已提交材料，不读 JSONL。
+//!
+//! 全部过滤走 `*_by_agent` 索引。账本索引 `(session_id,agent_id,recorded_at DESC,kind,inference_id DESC)`
+//! 与历史排序完全一致，keyset 游标因此只读取该 Agent 的索引范围；累计用量与费用直接来自
+//! `call_usage_totals`/`call_usage_summary`/`acp_cost_state`，不重算金额。Native 回执与 ACP
+//! 归一化终态在这里统一派生为 [`TerminalObservation`]，服务层只做合同 reducer 的折叠。
+
+use super::*;
+use any_agent::context::OpaquePayload;
+use pl_studio_statistics::{
+    CostObservation, CostSource, Evidence, HistoryCursor, ObservationUnit, Outcome, RunCorrelation,
+    Source, StatisticsRecordKind, TerminalObservation, TimingObservation, UsageCounters,
+    UsageReportStatus,
+};
+
+/// 一个 Agent 的累计用量材料：Native 线程摘要与 ACP 账本终态，由服务层按合同 reducer 折叠。
+#[derive(Debug, Default)]
+pub(crate) struct AgentTotalsRow {
+    /// 该 Agent 各 thread 的 Native 累计用量（含辅助调用与失败/取消的已报告用量）。
+    pub(crate) native_threads: Vec<any_agent::thread::UsageSummary>,
+    /// 账本中每条 ACP 终态的最新 observation（文本估算或 AGY 补全后）。
+    pub(crate) acp_terminals: Vec<TerminalObservation>,
+}
+
+/// 一个 Agent 在一个币种下的已保存费用事实；`None` 表示该来源没有已知金额。
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct AgentCostRow {
+    pub(crate) currency: String,
+    /// Native 累计摘要的金额和（含声明的零费用）。
+    pub(crate) native_estimated: Option<f64>,
+    /// 该 Agent 存在未定价的 Native 调用：每个币种的金额都只是已知部分。
+    pub(crate) native_partial: bool,
+    /// 对端报告的累计费用中归属本 Agent 的部分，按远端会话求和。
+    pub(crate) acp_attributed: Option<f64>,
+    /// 对端报告的远端会话累计费用（仅展示，不相加）。
+    pub(crate) acp_lifetime: Option<f64>,
+    /// 某个远端会话的金额倒退或换币种，之后的归属无法判断完整。
+    pub(crate) acp_incomplete: bool,
+}
+
+/// 一个 Agent 的费用材料：按币种排序的行，以及没有任何单次费用的终态数。
+#[derive(Debug, Default)]
+pub(crate) struct AgentCostMaterial {
+    pub(crate) rows: Vec<AgentCostRow>,
+    /// 没有单次费用的 ACP prompt 数（ACP 费用只按远端会话报告）。
+    pub(crate) acp_terminals_without_cost: u64,
+    /// 至少一条 Native 调用未定价；累计摘要不保留其条数，只保留标记。
+    pub(crate) native_unpriced: bool,
+}
+
+/// 账本中一行已归一化的终态。
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct AgentLedgerRow {
+    /// 入库 UTC 秒；历史排序键，不是完成时间。
+    pub(crate) recorded_at: i64,
+    pub(crate) kind: StatisticsRecordKind,
+    /// 写入该终态的执行实例；旧记录为 `None`。
+    pub(crate) instance_id: Option<String>,
+    pub(crate) observation: TerminalObservation,
+}
+
+/// 最近一条终态；用于 `last_completed`。
+pub(crate) type AgentLatestRow = AgentLedgerRow;
+
+/// 一条历史记录：账本终态或只在性能样本里遗留的旧 ACP 文本估算。
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct AgentHistoryRow {
+    pub(crate) recorded_at: i64,
+    pub(crate) kind: StatisticsRecordKind,
+    pub(crate) observation: TerminalObservation,
+}
+
+/// 一次快照读取的全部材料；同一读事务内得到，身份不存在时 `exists == false`。
+#[derive(Debug)]
+pub(crate) struct AgentMaterial {
+    pub(crate) exists: bool,
+    pub(crate) totals: AgentTotalsRow,
+    pub(crate) cost: AgentCostMaterial,
+    pub(crate) completed: Option<AgentLatestRow>,
+}
+
+/// 账本历史严格位于游标之后的三元组谓词：`(recorded_at DESC, kind ASC, record_id DESC)`。
+///
+/// 返回 SQL 片段与其绑定值；`kind` 只有三个稳定标签，所以同一秒内的余量只是一个很小的
+/// 索引区间，其余是 `recorded_at` 的纯范围读取。
+fn after_cursor(cursor: &HistoryCursor) -> (&'static str, Vec<Value>) {
+    (
+        "(recorded_at<? OR (recorded_at=? AND (kind>? OR (kind=? AND inference_id<?))))",
+        vec![
+            cursor.recorded_at.into(),
+            cursor.recorded_at.into(),
+            cursor.kind.label().into(),
+            cursor.kind.label().into(),
+            cursor.record_id.clone().into(),
+        ],
+    )
+}
+
+/// 该 Agent 在四张身份表与费用状态里是否有任何一行；身份不存在的 Agent 与"存在但无数据"
+/// 由此区分。复合查询的 `LIMIT 1` 在首个命中行后停止，每张表都只按身份索引探测。
+pub(super) async fn exists(db: &impl ConnectionTrait, agent: &CallAgentKey) -> Result<bool> {
+    let row = db
+        .query_one_raw(statement(
+            "SELECT 1 AS present FROM api_call_ledger WHERE session_id=? AND agent_id=?
+             UNION ALL SELECT 1 FROM call_usage_summary WHERE session_id=? AND agent_id=?
+             UNION ALL SELECT 1 FROM call_usage_totals WHERE session_id=? AND agent_id=?
+             UNION ALL SELECT 1 FROM performance_samples WHERE session_id=? AND agent_id=?
+             UNION ALL SELECT 1 FROM acp_cost_state WHERE session_id=? AND agent_id=?
+             LIMIT 1",
+            [
+                agent.session_id.clone().into(),
+                agent.agent_id.clone().into(),
+                agent.session_id.clone().into(),
+                agent.agent_id.clone().into(),
+                agent.session_id.clone().into(),
+                agent.agent_id.clone().into(),
+                agent.session_id.clone().into(),
+                agent.agent_id.clone().into(),
+                agent.session_id.clone().into(),
+                agent.agent_id.clone().into(),
+            ]
+            .to_vec(),
+        ))
+        .await?;
+    Ok(row.is_some())
+}
+
+/// 累计用量：Native 线程摘要与 ACP 账本终态。
+pub(super) async fn read_agent_totals(
+    db: &impl ConnectionTrait,
+    agent: &CallAgentKey,
+) -> Result<AgentTotalsRow> {
+    let native_threads = db
+        .query_all_raw(statement(
+            "SELECT summary_json FROM call_usage_totals WHERE session_id=? AND agent_id=?",
+            agent_values(agent),
+        ))
+        .await?
+        .iter()
+        .map(|row| {
+            serde_json::from_str(&row.try_get::<String>("", "summary_json")?).map_err(Into::into)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let acp_terminals = db
+        .query_all_raw(statement(
+            "SELECT observation_json FROM api_call_ledger
+             WHERE kind='acp' AND session_id=? AND agent_id=?",
+            agent_values(agent),
+        ))
+        .await?
+        .iter()
+        .map(|row| {
+            serde_json::from_str(&row.try_get::<String>("", "observation_json")?)
+                .map_err(Into::into)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(AgentTotalsRow {
+        native_threads,
+        acp_terminals,
+    })
+}
+
+/// 已保存费用：Native 累计摘要与对端累计费用状态按币种合并。
+pub(super) async fn read_agent_cost_rollups(
+    db: &impl ConnectionTrait,
+    agent: &CallAgentKey,
+) -> Result<AgentCostMaterial> {
+    let mut rows: Vec<AgentCostRow> = Vec::new();
+    for row in db
+        .query_all_raw(statement(
+            "SELECT cost_currency,SUM(amount) AS amount,MAX(has_unpriced_usage) AS unpriced
+             FROM call_usage_summary WHERE session_id=? AND agent_id=?
+             GROUP BY cost_currency ORDER BY cost_currency",
+            agent_values(agent),
+        ))
+        .await?
+    {
+        let currency: String = row.try_get("", "cost_currency")?;
+        let unpriced = row.try_get::<i64>("", "unpriced")? != 0;
+        rows.push(AgentCostRow {
+            native_estimated: Some(row.try_get("", "amount")?),
+            native_partial: unpriced,
+            acp_attributed: None,
+            acp_lifetime: None,
+            acp_incomplete: false,
+            currency,
+        });
+    }
+    // 空币种行只是未定价用量的占位（金额恒为 0），不是零费用；任一组的未定价标记都让
+    // 该 Agent 的每个 Native 金额成为已知部分。
+    let native_unpriced = rows
+        .iter()
+        .any(|row| row.currency.is_empty() || row.native_partial);
+    rows.retain(|row| !row.currency.is_empty());
+    for row in db
+        .query_all_raw(statement(
+            "SELECT currency,SUM(attributed_amount) AS attributed,SUM(reported_amount) AS reported,
+                    MAX(incomplete) AS incomplete
+             FROM acp_cost_state WHERE session_id=? AND agent_id=?
+             GROUP BY currency ORDER BY currency",
+            agent_values(agent),
+        ))
+        .await?
+    {
+        let currency: String = row.try_get("", "currency")?;
+        let entry = match rows.binary_search_by(|entry| entry.currency.cmp(&currency)) {
+            Ok(index) => &mut rows[index],
+            Err(index) => {
+                rows.insert(
+                    index,
+                    AgentCostRow {
+                        native_estimated: None,
+                        native_partial: native_unpriced,
+                        acp_attributed: None,
+                        acp_lifetime: None,
+                        acp_incomplete: false,
+                        currency: currency.clone(),
+                    },
+                );
+                &mut rows[index]
+            }
+        };
+        entry.acp_attributed = Some(row.try_get("", "attributed")?);
+        entry.acp_lifetime = Some(row.try_get("", "reported")?);
+        entry.acp_incomplete |= row.try_get::<i64>("", "incomplete")? != 0;
+    }
+    let acp_terminals_without_cost = db
+        .query_one_raw(statement(
+            "SELECT COUNT(*) AS count FROM api_call_ledger
+             WHERE kind='acp' AND session_id=? AND agent_id=?",
+            agent_values(agent),
+        ))
+        .await?
+        .map(|row| row.try_get::<i64>("", "count"))
+        .transpose()?
+        .and_then(|count| u64::try_from(count).ok())
+        .unwrap_or(0);
+    Ok(AgentCostMaterial {
+        rows,
+        acp_terminals_without_cost,
+        native_unpriced,
+    })
+}
+
+/// 最近一条入库的终态；同一记录的迟到补全会原地替换 observation。
+pub(super) async fn read_agent_completed_sample(
+    db: &impl ConnectionTrait,
+    agent: &CallAgentKey,
+) -> Result<Option<AgentLatestRow>> {
+    let row = db
+        .query_one_raw(statement(
+            "SELECT recorded_at,kind,inference_id,run_id,instance_id,observation_json,billing_json
+             FROM api_call_ledger WHERE session_id=? AND agent_id=?
+             ORDER BY recorded_at DESC,kind,inference_id DESC LIMIT 1",
+            agent_values(agent),
+        ))
+        .await?;
+    row.as_ref().map(ledger_row).transpose()
+}
+
+/// Keyset 历史：`(recorded_at DESC, kind ASC, record_id DESC)`，每页最多 `limit` 条。
+///
+/// 账本行与遗留的 ACP 文本估算样本各取最多 `limit` 条后归并；遗留样本只在不存在同 key
+/// 账本记录时出现，标为 `legacy`，且永远不计入真实调用数。游标两侧都是索引范围读取，
+/// 不扫描其他 Agent 的行，也不读取 JSONL。
+pub(super) async fn read_agent_history(
+    db: &impl ConnectionTrait,
+    agent: &CallAgentKey,
+    cursor: Option<&HistoryCursor>,
+    limit: u32,
+) -> Result<Vec<AgentHistoryRow>> {
+    let (ledger_sql, ledger_values) = ledger_history_query(agent, cursor, limit);
+    let ledger = db
+        .query_all_raw(statement(&ledger_sql, ledger_values))
+        .await?
+        .iter()
+        .map(|row| ledger_row(row).map(AgentHistoryRow::from))
+        .collect::<Result<Vec<_>>>()?;
+    let (legacy_sql, legacy_values) = legacy_history_query(agent, cursor, limit);
+    let legacy = db
+        .query_all_raw(statement(&legacy_sql, legacy_values))
+        .await?
+        .iter()
+        .map(legacy_estimate_row)
+        .collect::<Result<Vec<_>>>()?;
+    let mut rows = ledger;
+    rows.extend(legacy);
+    // 两个来源各自有序；归并后按同一键排序并截断，稳定且无重复。
+    rows.sort_by(|left, right| {
+        right
+            .recorded_at
+            .cmp(&left.recorded_at)
+            .then(left.kind.cmp(&right.kind))
+            .then_with(|| right.observation.record_id.cmp(&left.observation.record_id))
+    });
+    rows.truncate(limit as usize);
+    Ok(rows)
+}
+
+const LEDGER_HISTORY: &str =
+    "SELECT recorded_at,kind,inference_id,run_id,instance_id,observation_json,billing_json
+     FROM api_call_ledger WHERE session_id=? AND agent_id=?";
+const LEDGER_ORDER: &str = "
+     ORDER BY recorded_at DESC,kind,inference_id DESC LIMIT ?";
+
+/// 账本历史页的 SQL 与绑定值；与 `api_call_ledger_by_agent` 的列序一致。
+fn ledger_history_query(
+    agent: &CallAgentKey,
+    cursor: Option<&HistoryCursor>,
+    limit: u32,
+) -> (String, Vec<Value>) {
+    let (predicate, cursor_values) = match cursor {
+        Some(cursor) => {
+            let (predicate, values) = after_cursor(cursor);
+            (format!(" AND {predicate}"), values)
+        }
+        None => (String::new(), Vec::new()),
+    };
+    let mut values = agent_values(agent);
+    values.extend(cursor_values);
+    values.push(i64::from(limit).into());
+    (format!("{LEDGER_HISTORY}{predicate}{LEDGER_ORDER}"), values)
+}
+
+/// 遗留估算页的 SQL 与绑定值；`performance_samples_by_agent` 覆盖过滤与排序。
+fn legacy_history_query(
+    agent: &CallAgentKey,
+    cursor: Option<&HistoryCursor>,
+    limit: u32,
+) -> (String, Vec<Value>) {
+    let (predicate, cursor_values) = match cursor {
+        Some(cursor) => legacy_after_cursor(cursor),
+        None => (String::new(), Vec::new()),
+    };
+    let mut values = agent_values(agent);
+    values.extend(cursor_values);
+    values.push(i64::from(limit).into());
+    (
+        format!(
+            "SELECT s.completed_at,s.thread_id,s.call_id,s.account_id,s.account_display_name,s.model_id,
+                    s.effort,s.output_tokens,s.response_millis,s.usage_status
+             FROM performance_samples s
+             WHERE s.session_id=? AND s.agent_id=? AND s.source='{}'
+               AND NOT EXISTS (SELECT 1 FROM api_call_ledger l
+                               WHERE l.kind IN ('acp','native') AND l.inference_id=s.call_id){}
+             ORDER BY s.completed_at DESC,s.call_id DESC LIMIT ?",
+            performance::SOURCE_ACP_TEXT_ESTIMATE,
+            predicate
+        ),
+        values,
+    )
+}
+
+/// 遗留估算固定排在 `legacy`：游标为 `acp` 时同秒的估算仍在之后，游标为 `native` 时同秒
+/// 的估算已在之前。
+fn legacy_after_cursor(cursor: &HistoryCursor) -> (String, Vec<Value>) {
+    match cursor.kind {
+        StatisticsRecordKind::Acp => (
+            " AND (s.completed_at<=?)".to_owned(),
+            vec![cursor.recorded_at.into()],
+        ),
+        StatisticsRecordKind::LegacyEstimate => (
+            " AND (s.completed_at<? OR (s.completed_at=? AND s.call_id<?))".to_owned(),
+            vec![
+                cursor.recorded_at.into(),
+                cursor.recorded_at.into(),
+                cursor.record_id.clone().into(),
+            ],
+        ),
+        StatisticsRecordKind::Native => (
+            " AND (s.completed_at<?)".to_owned(),
+            vec![cursor.recorded_at.into()],
+        ),
+    }
+}
+
+fn agent_values(agent: &CallAgentKey) -> Vec<Value> {
+    vec![
+        agent.session_id.clone().into(),
+        agent.agent_id.clone().into(),
+    ]
+}
+
+/// 四张身份表中仍无归属的 thread；启动时由目录 owner 的明确映射回填。
+pub(super) async fn read_unattributed_threads(db: &impl ConnectionTrait) -> Result<Vec<String>> {
+    let rows = db
+        .query_all_raw(statement(
+            "SELECT DISTINCT thread_id FROM api_call_ledger WHERE session_id IS NULL
+             UNION SELECT DISTINCT thread_id FROM call_usage_summary WHERE session_id IS NULL
+             UNION SELECT DISTINCT thread_id FROM call_usage_totals WHERE session_id IS NULL
+             UNION SELECT DISTINCT thread_id FROM performance_samples WHERE session_id IS NULL",
+            vec![],
+        ))
+        .await?;
+    rows.iter()
+        .map(|row| row.try_get("", "thread_id").map_err(Into::into))
+        .collect()
+}
+
+/// 账本行 → 归一化终态。ACP 行直接解码已版本化的 observation；Native 行从原始回执派生，
+/// 不重复持久化第二份正文，并核对账本身份。
+fn ledger_row(row: &QueryResult) -> Result<AgentLedgerRow> {
+    let kind: String = row.try_get("", "kind")?;
+    let inference_id: String = row.try_get("", "inference_id")?;
+    let run_id: Option<String> = row.try_get("", "run_id")?;
+    let recorded_at: i64 = row.try_get("", "recorded_at")?;
+    let (kind, observation) = match kind.as_str() {
+        "acp" => {
+            let json: String = row
+                .try_get::<Option<String>>("", "observation_json")?
+                .context("ACP ledger row is missing its observation")?;
+            let observation: TerminalObservation = serde_json::from_str(&json)?;
+            ensure!(
+                observation.record_id == inference_id,
+                "ACP ledger row {inference_id} carries observation {}",
+                observation.record_id
+            );
+            (StatisticsRecordKind::Acp, observation)
+        }
+        "native" => {
+            // 旧聚合回执或原始字节不是可解码的子尝试回执：保留为"来源未知"的终态，
+            // 历史不丢行、分页不偏移，也不把它们猜成任何用量或性能样本。
+            let billing_json: Option<String> = row.try_get("", "billing_json")?;
+            let receipt = billing_json
+                .as_deref()
+                .and_then(|json| serde_json::from_str::<OpaquePayload>(json).ok());
+            let observation = match receipt {
+                Some(payload) => match native_terminal(&payload, &inference_id, run_id.clone()) {
+                    Ok(observation) => observation,
+                    Err(error) => {
+                        tracing::warn!(
+                            %error,
+                            record = %inference_id,
+                            "native ledger row is not a decodable receipt"
+                        );
+                        legacy_unknown_terminal(inference_id.clone(), run_id, recorded_at)
+                    }
+                },
+                None => legacy_unknown_terminal(inference_id.clone(), run_id, recorded_at),
+            };
+            (StatisticsRecordKind::Native, observation)
+        }
+        other => bail!("unsupported ledger kind {other}"),
+    };
+    Ok(AgentLedgerRow {
+        recorded_at,
+        kind,
+        instance_id: row.try_get("", "instance_id")?,
+        observation,
+    })
+}
+
+impl From<AgentLedgerRow> for AgentHistoryRow {
+    fn from(row: AgentLedgerRow) -> Self {
+        Self {
+            recorded_at: row.recorded_at,
+            kind: row.kind,
+            observation: row.observation,
+        }
+    }
+}
+
+/// Native 原始回执 → 终态：身份、用量、计时、价格结果与用量状态全部来自回执本身，
+/// 不重新定价；只有估算定价带有币种与金额，其余情况（含未保存币种的免费声明）保持
+/// 未知而不是零。
+fn native_terminal(
+    payload: &OpaquePayload,
+    inference_id: &str,
+    run_id: Option<String>,
+) -> Result<TerminalObservation> {
+    use pl_model::completion::InferenceAttemptOutcome;
+    let receipt = pl_model::runtime::model_saved_sub_attempt_receipt(payload)?;
+    let billing = &receipt.billing;
+    ensure!(
+        billing.inference_id == inference_id,
+        "ledger receipt identity {inference_id} does not match its payload"
+    );
+    let outcome = match billing.attempt.as_ref().map(|attempt| attempt.outcome) {
+        Some(InferenceAttemptOutcome::Succeeded) => Outcome::Succeeded,
+        Some(InferenceAttemptOutcome::Failed) => Outcome::Failed,
+        Some(InferenceAttemptOutcome::Cancelled) => Outcome::Cancelled,
+        None => Outcome::Unknown,
+    };
+    let (sent_model, reported_model) = match &billing.model_observation {
+        Some(observation) => (
+            Some(observation.sent_model.clone()),
+            observation.reported_model.clone(),
+        ),
+        None => (None, None),
+    };
+    let usage = &billing.accounting.usage;
+    let timing = billing.timing.map_or_else(
+        || TimingObservation {
+            first_output_source: crate::FirstOutputSource::Unobserved,
+            ..Default::default()
+        },
+        |timing| TimingObservation {
+            ttft_millis: timing.ttft_millis,
+            decode_millis: timing.decode_millis,
+            response_millis: Some(timing.response_millis),
+            first_output_source: timing.first_output_source,
+        },
+    );
+    let cost = match &billing.accounting.pricing {
+        crate::PricingOutcome::Estimated { cost, .. } => Some(CostObservation {
+            amount: Some(cost.amount),
+            currency: cost.currency.clone(),
+            source: CostSource::PriceEstimate,
+        }),
+        crate::PricingOutcome::NoCharge
+        | crate::PricingOutcome::Disabled
+        | crate::PricingOutcome::Unpriced { .. } => None,
+    };
+    Ok(TerminalObservation {
+        record_id: inference_id.to_owned(),
+        unit: ObservationUnit::ApiAttempt,
+        source: Source::NativeApi,
+        outcome,
+        completed_at: billing.recorded_at,
+        purpose: billing.purpose.clone(),
+        account_id: (!billing.account_id.is_empty()).then(|| billing.account_id.clone()),
+        account_name: billing.account_display_name.clone(),
+        configured_model: billing.model_id.clone(),
+        sent_model,
+        reported_model,
+        effort: billing.effort.clone(),
+        requested_service_tier: billing.requested_service_tier.clone(),
+        correlation: RunCorrelation {
+            turn_id: receipt.turn_id.clone(),
+            run_id,
+        },
+        call_count: None,
+        usage: UsageCounters {
+            input_tokens: usage.input_tokens,
+            output_tokens: usage.output_tokens,
+            cache_read_tokens: usage.cache_read_tokens,
+            cache_write_tokens: usage.cache_write_tokens,
+            reasoning_tokens: usage.reasoning_tokens,
+            total_tokens: usage.total_tokens,
+        },
+        timing,
+        usage_status: crate::studio::thread_projection::usage_status(
+            pl_model::model::usage::analyze(usage).status,
+        ),
+        evidence: Evidence::Measured,
+        cost,
+    })
+}
+
+/// 无法解码的旧账本行：身份与入库时间保留，其余事实全部未知；用量状态沿用旧行的
+/// `legacyUnknown` 口径，永远不进入性能或费用统计。
+fn legacy_unknown_terminal(
+    record_id: String,
+    run_id: Option<String>,
+    recorded_at: i64,
+) -> TerminalObservation {
+    TerminalObservation {
+        record_id,
+        unit: ObservationUnit::ApiAttempt,
+        source: Source::LegacyUnknown,
+        outcome: Outcome::Unknown,
+        completed_at: recorded_at,
+        purpose: None,
+        account_id: None,
+        account_name: None,
+        configured_model: None,
+        sent_model: None,
+        reported_model: None,
+        effort: None,
+        requested_service_tier: None,
+        correlation: RunCorrelation {
+            turn_id: None,
+            run_id,
+        },
+        call_count: None,
+        usage: UsageCounters::default(),
+        timing: TimingObservation {
+            first_output_source: crate::FirstOutputSource::Unobserved,
+            ..Default::default()
+        },
+        usage_status: UsageReportStatus::LegacyUnknown,
+        evidence: Evidence::Unknown,
+        cost: None,
+    }
+}
+
+/// 旧 ACP 文本估算样本 → 终态：只是估算，用量状态沿用样本记录，来源与证据明确标为估算。
+fn legacy_estimate_row(row: &QueryResult) -> Result<AgentHistoryRow> {
+    let usage_status: any_agent::usage::UsageStatus =
+        serde_json::from_value(serde_json::Value::String(row.try_get("", "usage_status")?))?;
+    Ok(AgentHistoryRow {
+        recorded_at: row.try_get("", "completed_at")?,
+        kind: StatisticsRecordKind::LegacyEstimate,
+        observation: TerminalObservation {
+            record_id: row.try_get("", "call_id")?,
+            unit: ObservationUnit::AcpPrompt,
+            source: Source::AcpTextEstimate,
+            outcome: Outcome::Succeeded,
+            completed_at: row.try_get("", "completed_at")?,
+            purpose: Some(performance::ACP_TEXT_ESTIMATE.into()),
+            account_id: Some(
+                row.try_get::<Option<String>>("", "account_id")?
+                    .unwrap_or_default(),
+            )
+            .filter(|account| !account.is_empty()),
+            account_name: row.try_get("", "account_display_name")?,
+            configured_model: row.try_get("", "model_id")?,
+            sent_model: None,
+            reported_model: None,
+            effort: row.try_get("", "effort")?,
+            requested_service_tier: Some("notApplicable".into()),
+            correlation: RunCorrelation::default(),
+            call_count: None,
+            usage: UsageCounters {
+                output_tokens: row
+                    .try_get::<Option<i64>>("", "output_tokens")?
+                    .map(u64::try_from)
+                    .transpose()?,
+                ..Default::default()
+            },
+            timing: TimingObservation {
+                response_millis: row
+                    .try_get::<Option<i64>>("", "response_millis")?
+                    .map(u64::try_from)
+                    .transpose()?,
+                first_output_source: crate::FirstOutputSource::Unobserved,
+                ..Default::default()
+            },
+            usage_status: crate::studio::thread_projection::usage_status(usage_status),
+            evidence: Evidence::Estimated,
+            cost: None,
+        },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn agent() -> CallAgentKey {
+        CallAgentKey::new("session-1", "agent-1").expect("agent identity")
+    }
+
+    async fn opened() -> Result<(tempfile::TempDir, CallsStore)> {
+        let temp = tempfile::tempdir()?;
+        let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
+        Ok((temp, store))
+    }
+
+    async fn plan(db: &DatabaseConnection, sql: &str, values: Vec<Value>) -> Result<String> {
+        let rows = db
+            .query_all_raw(statement(&format!("EXPLAIN QUERY PLAN {sql}"), values))
+            .await?;
+        let mut details = Vec::new();
+        for row in &rows {
+            details.push(row.try_get::<String>("", "detail")?);
+        }
+        Ok(details.join("\n"))
+    }
+
+    #[tokio::test]
+    async fn history_pages_seek_the_agent_index_without_a_temp_b_tree() -> Result<()> {
+        let (_temp, store) = opened().await?;
+        let db = &store.writer.db;
+        let key = agent();
+        let cursors = [
+            None,
+            Some(HistoryCursor {
+                recorded_at: 100,
+                kind: StatisticsRecordKind::Acp,
+                record_id: "acp:gen:1".into(),
+            }),
+        ];
+        for cursor in &cursors {
+            let (sql, values) = ledger_history_query(&key, cursor.as_ref(), 64);
+            let ledger_plan = plan(db, &sql, values).await?;
+            assert!(
+                ledger_plan.contains("SEARCH api_call_ledger USING INDEX api_call_ledger_by_agent"),
+                "{ledger_plan}"
+            );
+            assert!(!ledger_plan.contains("TEMP B-TREE"), "{ledger_plan}");
+            let (sql, values) = legacy_history_query(&key, cursor.as_ref(), 64);
+            let legacy_plan = plan(db, &sql, values).await?;
+            assert!(
+                legacy_plan.contains("SEARCH s USING INDEX performance_samples_by_agent"),
+                "{legacy_plan}"
+            );
+            assert!(!legacy_plan.contains("TEMP B-TREE"), "{legacy_plan}");
+            // 同 key 账本记录的存在性只按主键探测，不扫描该 Agent 的账本范围。
+            assert!(
+                legacy_plan.contains(
+                    "SEARCH l USING COVERING INDEX sqlite_autoindex_api_call_ledger_1 (kind=? AND inference_id=?)"
+                ),
+                "{legacy_plan}"
+            );
+        }
+        store.close().await?;
+        Ok(())
+    }
+
+    fn acp_observation(record: &str) -> String {
+        serde_json::to_string(&TerminalObservation {
+            record_id: record.into(),
+            unit: ObservationUnit::AcpPrompt,
+            source: Source::AcpTextEstimate,
+            outcome: Outcome::Succeeded,
+            completed_at: 100,
+            purpose: None,
+            account_id: Some("agy".into()),
+            account_name: Some("Agy".into()),
+            configured_model: Some("gemini".into()),
+            sent_model: None,
+            reported_model: None,
+            effort: None,
+            requested_service_tier: Some("notApplicable".into()),
+            correlation: RunCorrelation::default(),
+            call_count: None,
+            usage: UsageCounters {
+                output_tokens: Some(80),
+                ..Default::default()
+            },
+            timing: TimingObservation::default(),
+            usage_status: UsageReportStatus::Partial,
+            evidence: Evidence::Estimated,
+            cost: None,
+        })
+        .expect("serializable terminal")
+    }
+
+    /// 同一秒内的账本行、遗留估算与无法解码的旧 Native 行：顺序稳定、分页不重不漏，
+    /// 旧行保留为来源未知的终态而不是被猜成任何样本。
+    #[tokio::test]
+    async fn history_merges_every_kind_in_one_second_and_keeps_undecodable_rows() -> Result<()> {
+        let (_temp, store) = opened().await?;
+        let db = &store.writer.db;
+        let key = agent();
+        db.execute_raw(statement(
+            "INSERT INTO api_call_ledger(kind,inference_id,root_thread_id,thread_id,run_id,recorded_at,
+                content_hash,billing_json,session_id,agent_id,instance_id,observation_json) VALUES
+             ('acp','acp:gen:2','root','thread-1','run-1',100,'hash-2',NULL,'session-1','agent-1','instance-1',?),
+             ('acp','acp:gen:1','root','thread-1','run-1',100,'hash-1',NULL,'session-1','agent-1','instance-1',?),
+             ('native','legacy-raw','root','thread-1',NULL,101,'hash-raw','{\"legacy\":\"raw bytes\"}',
+              'session-1','agent-1','instance-1',NULL)",
+            vec![
+                acp_observation("acp:gen:2").into(),
+                acp_observation("acp:gen:1").into(),
+            ],
+        ))
+        .await?;
+        db.execute_raw(statement(
+            "INSERT INTO performance_samples(thread_id,call_id,completed_at,account_id,account_display_name,
+                model_id,output_tokens,response_millis,usage_status,first_output_source,throughput_valid,
+                purpose,requested_service_tier,session_id,agent_id,source,evidence,unit)
+             VALUES('thread-1','acp:gen:old',100,'agy','Agy','gemini',80,2000,'partial','unobserved',1,
+                'acpTextEstimate','notApplicable','session-1','agent-1','acpTextEstimate','estimated','acpPrompt')",
+            vec![],
+        ))
+        .await?;
+
+        let expected = [
+            (StatisticsRecordKind::Native, "legacy-raw"),
+            (StatisticsRecordKind::Acp, "acp:gen:2"),
+            (StatisticsRecordKind::Acp, "acp:gen:1"),
+            (StatisticsRecordKind::LegacyEstimate, "acp:gen:old"),
+        ];
+        let rows = read_agent_history(db, &key, None, 10).await?;
+        assert_eq!(
+            rows.iter()
+                .map(|row| (row.kind, row.observation.record_id.as_str()))
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(
+            rows.iter().map(|row| row.recorded_at).collect::<Vec<_>>(),
+            [101, 100, 100, 100]
+        );
+        let mut cursor = None;
+        let mut seen = Vec::new();
+        loop {
+            let page = read_agent_history(db, &key, cursor.as_ref(), 1).await?;
+            let Some(row) = page.first() else {
+                break;
+            };
+            assert_eq!(page.len(), 1);
+            seen.push((row.kind, row.observation.record_id.clone()));
+            cursor = Some(HistoryCursor {
+                recorded_at: row.recorded_at,
+                kind: row.kind,
+                record_id: row.observation.record_id.clone(),
+            });
+        }
+        let seen: Vec<_> = seen
+            .iter()
+            .map(|(kind, record)| (*kind, record.as_str()))
+            .collect();
+        assert_eq!(seen, expected);
+
+        let material = store.read_agent_material(&key).await?;
+        assert!(material.exists);
+        let latest = material.completed.expect("latest terminal");
+        assert_eq!(latest.kind, StatisticsRecordKind::Native);
+        assert_eq!(latest.observation.source, Source::LegacyUnknown);
+        assert_eq!(latest.observation.evidence, Evidence::Unknown);
+        assert_eq!(latest.observation.outcome, Outcome::Unknown);
+        assert_eq!(
+            latest.observation.usage_status,
+            UsageReportStatus::LegacyUnknown
+        );
+        assert_eq!(latest.observation.usage, UsageCounters::default());
+        assert_eq!(latest.observation.record_id, "legacy-raw");
+        assert_eq!(latest.instance_id.as_deref(), Some("instance-1"));
+        assert_eq!(material.totals.acp_terminals.len(), 2);
+        assert_eq!(material.cost.acp_terminals_without_cost, 2);
+
+        // 未知身份与"存在但无数据"可区分：空库返回 `exists == false`。
+        let stranger = CallAgentKey::new("session-1", "agent-2")?;
+        let empty = store.read_agent_material(&stranger).await?;
+        assert!(!empty.exists);
+        assert!(
+            read_agent_history(db, &stranger, None, 10)
+                .await?
+                .is_empty()
+        );
+        assert!(read_unattributed_threads(db).await?.is_empty());
+        store.close().await?;
+        Ok(())
+    }
+}
