@@ -184,7 +184,10 @@ async fn cold_recovery_interrupts_a_suspended_plan_without_replaying_its_program
 
 #[tokio::test]
 async fn ordinary_question_answer_resumes_the_original_program_and_turn() -> Result<()> {
-    use pl_provider_fixture::{GUI_QUESTION_HISTORY_PROMPT, RequestMatch};
+    use pl_provider_fixture::{
+        GUI_QUESTION_HISTORY_NOTES_ANSWER, GUI_QUESTION_HISTORY_PROMPT,
+        GUI_QUESTION_HISTORY_STYLE_ANSWER, GUI_QUESTION_HISTORY_TOKEN_ANSWER, RequestMatch,
+    };
     use pl_studio_runtime::{InteractionResolution, UserInputResolution};
     let continuation = pl_provider_fixture::ReplyStage::new();
     let mut steps = pl_provider_fixture::gui_question_history_script();
@@ -233,6 +236,87 @@ async fn ordinary_question_answer_resumes_the_original_program_and_turn() -> Res
             terminal.id == original.id && matches!(terminal.state, TurnState::Completed(_)),
             "original Turn did not complete: {terminal:?}"
         );
+        let mut saw_question = false;
+        let mut saw_program = false;
+        while !saw_question || !saw_program {
+            let event = feed.next_event().await.context("feed ended before tool history")?;
+            ensure!(
+                !serde_json::to_string(&event)?.contains(GUI_QUESTION_HISTORY_TOKEN_ANSWER),
+                "the live conversation feed disclosed the sensitive answer in {:?}",
+                std::mem::discriminant(&event)
+            );
+            if let ConversationEvent::Timeline(TimelinePatch::Append { items }) = event {
+                for item in items {
+                    match item {
+                        TimelineItem::StandaloneTool { tool_name, payload_json, .. }
+                            if tool_name == "request_user_input" =>
+                        {
+                            let payload: serde_json::Value = serde_json::from_str(&payload_json)?;
+                            let bodies = payload["bodies"].as_array().context("question bodies")?;
+                            for (position, expected) in [
+                                GUI_QUESTION_HISTORY_STYLE_ANSWER,
+                                GUI_QUESTION_HISTORY_NOTES_ANSWER,
+                            ]
+                            .into_iter()
+                            .enumerate()
+                            {
+                                let field = format!("tool.user-input.answer.{position}.0");
+                                ensure!(
+                                    bodies.iter().any(|body| body["key"] == field
+                                        && body["inlineText"] == expected),
+                                    "the public question receipt lost answer {position}"
+                                );
+                            }
+                            saw_question = true;
+                        }
+                        TimelineItem::WorkGroup { after_boundary_seq, before_boundary_seq, .. } => {
+                            let members = feed
+                                .load_work_group_members(after_boundary_seq, before_boundary_seq)
+                                .await?;
+                            ensure!(
+                                !serde_json::to_string(&members)?
+                                    .contains(GUI_QUESTION_HISTORY_TOKEN_ANSWER),
+                                "the public work group disclosed the sensitive answer"
+                            );
+                            saw_program |= members.iter().any(|member| {
+                                matches!(member, pl_studio_runtime::timeline::WorkGroupMember::ToolCall {
+                                    tool_name, status, ..
+                                } if tool_name == "run_code" && status == "succeeded")
+                            });
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        let reader = env.runtime.open_history_reader(&id, HISTORY_PROTOCOL_VERSION).await?;
+        let page = reader
+            .events_page(HistoryEventsQuery::AllEvents, None, None, demand())
+            .await?;
+        for tool in ["request_user_input", "run_code"] {
+            let original = page.entries.iter().find(|event| {
+                event.kind == HistoryEventKind::ToolCompleted
+                    && event.tool_name.as_deref() == Some(tool)
+            }).with_context(|| format!("missing saved {tool} completion"))?;
+            let detail = reader.read_event(original.event_id.clone(), demand()).await?;
+            let envelope = decode_event_envelope(&detail)?;
+            ensure!(
+                !detail.payload_json.contains(GUI_QUESTION_HISTORY_TOKEN_ANSWER),
+                "the public {tool} event disclosed the sensitive answer"
+            );
+            ensure!(
+                envelope.bodies.iter().all(|body|
+                    body.key != "native.tool-task.v2" && body.key != "tool.output-artifacts"
+                ),
+                "the public {tool} event advertised a private body"
+            );
+            let listed = reader.list_bodies(original.event_id.clone(), None, demand()).await?;
+            ensure!(
+                listed.entries.iter().all(|entry| entry.reference.body_key != "tool.output-artifacts"),
+                "the public {tool} body list advertised the private artifacts"
+            );
+        }
+        reader.close().await;
         feed.close().await;
         Ok(())
     })

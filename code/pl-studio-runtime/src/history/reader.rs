@@ -8,6 +8,9 @@ use sha2::{Digest, Sha256};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use tracing::Instrument;
 
+use crate::studio::thread_projection::order::tool_id;
+use crate::timeline::public_tool_history::{ToolBodyVisibility, ToolCompletion, tool_completion};
+
 use super::{
     body::decode_business_head_from_record,
     db::{self, Body},
@@ -214,7 +217,7 @@ impl HistoryReader {
                         None
                     };
                     entries.push(HistoryTimelineEntry {
-                        event: row.record.record,
+                        event: public_event(&snapshot.tx, row.record.record).await?,
                         has_folded_after: row.has_folded_after,
                         tail_folded_ended_at: row.tail_folded_ended_at,
                     });
@@ -350,8 +353,6 @@ impl HistoryReader {
             let fetch_limit = (demand.max_rows as usize) + 1;
             let rows =
                 db::work_range_events(&snapshot.tx, cur_after, max_incl, fetch_limit).await?;
-            snapshot.tx.commit().await?;
-
             let mut events = Vec::new();
             let mut last_seq = cur_after;
             let mut has_more = false;
@@ -371,7 +372,7 @@ impl HistoryReader {
                 } else {
                     None
                 };
-                events.push(row.record.clone());
+                events.push(public_event(&snapshot.tx, row.record.clone()).await?);
                 let probe = HistoryWorkRangePage {
                     cut: cut.clone(),
                     after_seq,
@@ -401,6 +402,7 @@ impl HistoryReader {
             } else {
                 None
             };
+            snapshot.tx.commit().await?;
             let page = HistoryWorkRangePage {
                 cut,
                 after_seq,
@@ -600,8 +602,6 @@ impl HistoryReader {
             let fetch_limit = (demand.max_rows as usize) + 1;
             let rows =
                 db::events_filtered(&snapshot.tx, &query, 0, max_incl, false, fetch_limit).await?;
-            snapshot.tx.commit().await?;
-
             let mut entries = Vec::new();
             let mut last_seq = None;
             let mut has_more = false;
@@ -616,7 +616,7 @@ impl HistoryReader {
                 } else {
                     None
                 };
-                entries.push(row.record.clone());
+                entries.push(public_event(&snapshot.tx, row.record.clone()).await?);
                 let probe = HistoryEventsPage {
                     cut: cut.clone(),
                     entries: entries.clone(),
@@ -641,6 +641,7 @@ impl HistoryReader {
             } else {
                 None
             };
+            snapshot.tx.commit().await?;
             Ok(HistoryEventsPage { cut, entries, next })
         })
         .await
@@ -653,8 +654,9 @@ impl HistoryReader {
         limit: usize,
     ) -> Result<Vec<HistoryEventRecord>> {
         self.run(move |reader| async move {
+            let tx = reader.store.reader.begin().await?;
             let records = db::events_filtered(
-                &reader.store.reader,
+                &tx,
                 &HistoryEventsQuery::AllEvents,
                 after,
                 through,
@@ -662,7 +664,12 @@ impl HistoryReader {
                 limit,
             )
             .await?;
-            Ok(records.into_iter().map(|row| row.record).collect())
+            let mut events = Vec::with_capacity(records.len());
+            for row in records {
+                events.push(public_event(&tx, row.record).await?);
+            }
+            tx.commit().await?;
+            Ok(events)
         })
         .await
     }
@@ -711,8 +718,6 @@ impl HistoryReader {
                 fetch_limit,
             )
             .await?;
-            snapshot.tx.commit().await?;
-
             let mut entries = Vec::new();
             let mut has_more = false;
             for (idx, row) in rows.iter().enumerate() {
@@ -720,7 +725,7 @@ impl HistoryReader {
                     has_more = true;
                     break;
                 }
-                entries.push(row.record.clone());
+                entries.push(public_event(&snapshot.tx, row.record.clone()).await?);
                 if !demand.fits(&entries)? {
                     entries.pop();
                     if entries.is_empty() {
@@ -739,6 +744,7 @@ impl HistoryReader {
             if !has_more && rows.len() > entries.len() {
                 has_more = true;
             }
+            snapshot.tx.commit().await?;
             Ok((ceiling, entries, has_more))
         })
         .await
@@ -758,13 +764,14 @@ impl HistoryReader {
             let found = db::event(&snapshot.tx, &event_id)
                 .await?
                 .ok_or_else(|| HistoryError::NotFound(event_id.clone()))?;
+            let event = public_event(&snapshot.tx, found.record).await?;
             snapshot.tx.commit().await?;
-            if !demand.fits(&found.record)? {
+            if !demand.fits(&event)? {
                 return Err(HistoryError::InvalidDemand(
                     "history event exceeds byte demand".into(),
                 ));
             }
-            Ok(found.record)
+            Ok(event)
         })
         .await
     }
@@ -839,15 +846,17 @@ impl HistoryReader {
                 None => snapshot.head,
             };
             let rec = db::original_by_entity(&snapshot.tx, &entity_id, through).await?;
-            snapshot.tx.commit().await?;
             if let Some(rec) = rec {
-                if !demand.fits(&rec.record)? {
+                let event = public_event(&snapshot.tx, rec.record).await?;
+                snapshot.tx.commit().await?;
+                if !demand.fits(&event)? {
                     return Err(HistoryError::InvalidDemand(
                         "original history event exceeds byte demand".into(),
                     ));
                 }
-                Ok(Some(rec.record))
+                Ok(Some(event))
             } else {
+                snapshot.tx.commit().await?;
                 Ok(None)
             }
         })
@@ -917,11 +926,18 @@ impl HistoryReader {
             };
             let snapshot = reader.snapshot().await?;
             let db_id = reader.database_id();
-            let fetch_limit = (demand.max_rows as usize) + 1;
-            if !db::event_exists(&snapshot.tx, &event_id).await? {
-                return Err(HistoryError::NotFound(event_id));
-            }
-            let all_bodies = db::bodies(&snapshot.tx, &event_id, after, fetch_limit).await?;
+            let owner = db::event(&snapshot.tx, &event_id)
+                .await?
+                .ok_or_else(|| HistoryError::NotFound(event_id.clone()))?;
+            let visibility = public_body_visibility(&snapshot.tx, &owner.record).await?;
+            // Each key can occupy at most one physical body in this event. Fetch past those
+            // private rows so a short or empty public page cannot lose the remaining cursor.
+            let fetch_limit = (demand.max_rows as usize) + 1 + visibility.hidden_key_count();
+            let all_bodies: Vec<_> = db::bodies(&snapshot.tx, &event_id, after, fetch_limit)
+                .await?
+                .into_iter()
+                .filter(|body| !visibility.hides(&body.key))
+                .collect();
             snapshot.tx.commit().await?;
 
             let mut entries = Vec::new();
@@ -1000,6 +1016,7 @@ impl HistoryReader {
                 .await?
                 .ok_or_else(|| HistoryError::NotFound(reference.body_id.clone()))?;
             validate_body_ref(&reference, &body)?;
+            require_public_body(&snapshot.tx, &body).await?;
             let bytes = db::window(&snapshot.tx, &body, offset, length).await?;
             snapshot.tx.commit().await?;
             Ok(HistoryBodyWindow {
@@ -1022,6 +1039,7 @@ impl HistoryReader {
                 .await?
                 .ok_or_else(|| HistoryError::NotFound(reference.body_id.clone()))?;
             validate_body_ref(&reference, &body)?;
+            require_public_body(&snapshot.tx, &body).await?;
             let mut hasher = Sha256::new();
             let mut offset = 0u64;
             while offset < body.length {
@@ -1111,6 +1129,61 @@ impl HistoryReader {
             .take();
         drop(source);
     }
+}
+
+async fn public_event(
+    tx: &DatabaseTransaction,
+    event: HistoryEventRecord,
+) -> Result<HistoryEventRecord> {
+    public_body_visibility(tx, &event)
+        .await?
+        .public_record(event)
+}
+
+async fn public_body_visibility(
+    tx: &DatabaseTransaction,
+    record: &HistoryEventRecord,
+) -> Result<ToolBodyVisibility> {
+    let visibility = match tool_completion(record)? {
+        ToolCompletion::SensitiveQuestion => ToolBodyVisibility::SensitiveQuestion,
+        ToolCompletion::ForwardedCall(call) => {
+            // The producer's forwarding proof names the original child. Resolve it by exact
+            // identity in the same read transaction, including for older committed rows.
+            let child = db::event(tx, &tool_id(&call)).await?;
+            if let Some(child) = child.map(|child| child.record)
+                && child.call_id.as_deref() == Some(&call)
+                && child.seq < record.seq
+                && child.turn_id.is_some()
+                && child.turn_id == record.turn_id
+                && child.run_id == record.run_id
+                && matches!(tool_completion(&child)?, ToolCompletion::SensitiveQuestion)
+            {
+                ToolBodyVisibility::SensitiveForwarder
+            } else {
+                ToolBodyVisibility::Ordinary
+            }
+        }
+        ToolCompletion::Other => ToolBodyVisibility::Ordinary,
+    };
+    Ok(visibility)
+}
+
+async fn require_public_body(tx: &DatabaseTransaction, body: &Body) -> Result<()> {
+    if ToolBodyVisibility::Ordinary.hides(&body.key) {
+        return Err(HistoryError::NotFound(body.id.clone()));
+    }
+    if ToolBodyVisibility::SensitiveForwarder.hides(&body.key) {
+        let owner = db::event(tx, &body.owner)
+            .await?
+            .ok_or_else(|| HistoryError::Integrity("body has no owning event".into()))?;
+        if public_body_visibility(tx, &owner.record)
+            .await?
+            .hides(&body.key)
+        {
+            return Err(HistoryError::NotFound(body.id.clone()));
+        }
+    }
+    Ok(())
 }
 
 async fn resolve_row_head(

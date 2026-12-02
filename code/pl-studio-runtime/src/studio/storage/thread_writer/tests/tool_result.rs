@@ -341,7 +341,6 @@ async fn tool_result_attached_history_preserves_pages_and_command_resources_afte
 async fn cold_process_archive_repair_appends_only_resource_facts() -> Result<()> {
     use crate::history::{
         HistoryDemand, HistoryEventKind, HistoryEventsQuery, HistoryLimits, HistoryStore,
-        read_event_body_bytes,
     };
     use crate::studio::thread_projection::order::{tool_background_started_id, tool_id};
     use any_agent::{
@@ -563,8 +562,8 @@ async fn cold_process_archive_repair_appends_only_resource_facts() -> Result<()>
         1
     );
     let receipt_key = crate::studio::storage::tool_task::BODY_KEY;
-    let original = reader.read_event(process_id.clone(), demand).await?;
-    let original_bytes = read_event_body_bytes(&reader, &original, receipt_key, None)
+    let original_bytes = reader
+        .read_committed_tool_receipt(process.call_id.clone(), process_id.clone(), receipt_key)
         .await?
         .context("original Process body")?;
     reader.close().await;
@@ -621,7 +620,9 @@ async fn cold_process_archive_repair_appends_only_resource_facts() -> Result<()>
         );
     }
     assert_eq!(
-        read_event_body_bytes(&reader, &original, receipt_key, None).await?,
+        reader
+            .read_committed_tool_receipt(process.call_id.clone(), process_id, receipt_key)
+            .await?,
         Some(original_bytes)
     );
     let saved_program = crate::studio::storage::tool_task::read(&reader, &program.id)

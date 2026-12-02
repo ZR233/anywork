@@ -8,6 +8,7 @@
 //!   naturally segmenting work groups in sync with `TimelineDataLayer`.
 
 use std::{
+    collections::BTreeMap,
     sync::Mutex,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -19,6 +20,7 @@ use crate::history::{HistoryEventKind, HistoryEventRecord, HistoryTimelineRole};
 
 use super::member_decoder::{decode_work_group_member, merge_work_group_member};
 use super::models::{LiveAttention, LiveStatusPhase, LiveStatusSnapshot, WorkGroupMember};
+use super::public_tool_history::{ToolBodyVisibility, ToolCompletion, tool_completion};
 
 pub const STREAMING_TEXT_COALESCE_INTERVAL: Duration = Duration::from_millis(16);
 const REASONING_PREVIEW_LIMIT: usize = 240;
@@ -60,6 +62,8 @@ struct State {
     stopping: bool,
     attentions: Vec<LiveAttention>,
     suppressed_by_interaction: bool,
+    // A question boundary clears the working container before its Program completes.
+    sensitive_question_calls: BTreeMap<String, String>,
 }
 
 impl State {
@@ -386,6 +390,8 @@ impl LiveStatusDataLayer {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         replacement.revision = state.revision.saturating_add(1);
+        // The ephemeral Core baseline does not replay completed question receipts.
+        replacement.sensitive_question_calls = std::mem::take(&mut state.sensitive_question_calls);
         *state = replacement;
         state.snapshot()
     }
@@ -772,6 +778,7 @@ impl LiveStatusDataLayer {
                 return None;
             }
             HistoryEventKind::TurnEnded | HistoryEventKind::RunEnded => {
+                state.sensitive_question_calls.clear();
                 if matches!(state.current_phase(), LiveStatusPhase::Idle)
                     && !state.turn_active
                     && !state.stopping
@@ -818,6 +825,24 @@ impl LiveStatusDataLayer {
             return None;
         }
 
+        let tool_visibility = match tool_completion(record).ok()? {
+            ToolCompletion::SensitiveQuestion => {
+                if let (Some(call), Some(turn)) = (&record.call_id, &record.turn_id) {
+                    state
+                        .sensitive_question_calls
+                        .insert(call.clone(), turn.clone());
+                }
+                ToolBodyVisibility::SensitiveQuestion
+            }
+            ToolCompletion::ForwardedCall(call)
+                if state.sensitive_question_calls.get(&call) == record.turn_id.as_ref()
+                    && record.turn_id.is_some() =>
+            {
+                ToolBodyVisibility::SensitiveForwarder
+            }
+            _ => ToolBodyVisibility::Ordinary,
+        };
+
         // 2. Work vs Boundary directly mirrors persistence `timeline_role`.
         match record.timeline_role {
             HistoryTimelineRole::Hidden => None,
@@ -851,7 +876,8 @@ impl LiveStatusDataLayer {
                     | HistoryEventKind::ToolBackgrounded
                     | HistoryEventKind::ToolCancelRequested
                     | HistoryEventKind::ToolCompleted => {
-                        let mut member = decode_work_group_member(record)?;
+                        let public_record = tool_visibility.public_record(record.clone()).ok()?;
+                        let mut member = decode_work_group_member(&public_record)?;
                         if let WorkGroupMember::ToolCall {
                             call_id,
                             status,
