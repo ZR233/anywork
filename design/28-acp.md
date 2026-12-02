@@ -239,17 +239,29 @@ Studio 的 `AcpSessionOpen` 同时交付 target、可选的唯一观察入口及
 
 跨层载荷复用与 SDK 同次锁定的官方 `agent-client-protocol-schema` 数据类型；产品 wire 只补会话/成员身份、实例与运行资格、观察缺口和操作回执。HTTP 保留官方 ACP 序列化形状，FRB 在桥内转换为可生成的显式联合值，SDK-only Client 消费同一业务事件与结果；保留配置缺失/空列表及 select/boolean 的类型差异。产品层不重新解析 JSON-RPC，也不以不透明 JSON 字符串代替内容和配置类型。
 
-正式 `usage_update` 表达对端报告的当前上下文已用词元 `used`、窗口容量 `size` 及可选会话累计 `cost`；对端可以不发送，客户端不得根据初始化成功推断其可用或推送频率。每条 `usage_update` 自身报告当前上下文用量而非增量，但当新通知省略 `cost` 时会沿用本会话最近一次收到的有效累计费用。`size` 不是 Native 自动压缩阈值，未知 `_meta` 不自动获得通用语义。观察缺口与页面状态消费见 [25](./25-frontend-state.md#2521-acp-协议内容与目录消费)。
+正式 `usage_update` 表达对端报告的当前上下文已用词元 `used`、窗口容量 `size` 及可选会话累计 `cost`；对端可以不发送，客户端不得根据初始化成功推断其可用或推送频率。`used`/`size` 只是当前上下文窗口的占用，既不是累计词元，也不表示真实模型调用次数；当新通知省略 `cost` 时沿用本会话最近一次收到的有效累计费用，省略不等于零。`size` 不是 Native 自动压缩阈值，未知 `_meta` 不自动获得通用语义。账户 `/usage` 配额查询与刷新仍属于账号额度领域（[28.9](#289-账户额度查询)），不进入模型调用统计。观察缺口与页面状态消费见 [25](./25-frontend-state.md#2521-acp-协议内容与目录消费)。
 
-ACP 会话状态在运行期维护最近一次会话信息快照（`AcpSessionInfoSnapshot`）。`pl-acp` 记录最新上下文用量、费用、正文计时、结束原因、对端身份和已完成轮次。Studio 的原会话所有者还可从已识别的服务读取实测输出速度。重新附着驻留会话时，`Accepted.infoSnapshot` 和 `AcpBusinessSnapshot` 交付当前读数。会话快照仅驻留内存，冷启动或冷恢复从当前实例重新采集。
+### 统计观测、费用归属与 AGY 测量
 
-ACP 状态栏以相同样式显示词元速度数字和单位。流式正文继续按每四个 Unicode 标量约计一个词元，向上取整。响应时间从发出 prompt 算到最近正文块，成功终态以收到 prompt 响应为终点。工具和权限交互以及观察断开时保留最近的有效读数。
+`pl-acp` 通过可选的 `OpenRequest.on_statistics_observation`（`OnStatisticsObservation`）交付协议边界的原始统计事实；回调只允许非阻塞的有界受理（如 `try_send`），不得等待或回调 session。五类事实都自包含 run 身份与派发时冻结的配置，消费者不依赖投递顺序，并容忍终态先于 `PromptStarted` 到达：
 
-Studio 按实际解析的启动程序、参数和协议握手身份启用 Antigravity 测量适配。`agy acp` 的标准会话库位于 `~/.gemini/antigravity-cli/conversations/`，已验证的独立 `agy_acp_server` 使用 `~/.gemini/antigravity-acp/conversations/`。适配器仅打开能从启动环境和正式 ACP 会话 ID 确认的会话库，用 SQLite 只读事务和 Protobuf 核对本轮输入指纹、生成步骤及词元用量。连续两次读取取得一致配对时采纳。读取有独立时限和数据量上限，由当前会话所有者管理。ACP 协议和轮次结算照常推进。
+| 事实 | 含义 |
+| --- | --- |
+| `PromptStarted` | prompt 请求已交给 SDK；`started_at` 即后续 `SuccessfulPromptWindow` 的起点，`model`/`effort` 是派发时冻结的配置值，`None` 表示未知而不是默认 |
+| `TextProgress` | 实时正文样本，与观察者看到的样本相同 |
+| `UsageUpdate` | 一条 `usage_update`：`usage` 是当前上下文占用，`cost` 是会话级累计快照；`run` 为通知到达时的活动 prompt，prompt 之间为 `None` |
+| `PromptCompleted` | 每个 prompt 恰好一条终态，无论是否产生正文：`outcome` 为成功、失败或取消；只有成功且请求带正文的 prompt 携带 `successful_prompt_window` 与 `text_performance`；`usage`/`cost` 是 owner 在完成时保留的会话级值，不是逐 prompt 累计 |
+| `SessionClosed` | 驱动在该 prompt 没有结算结果时结束：这是该 prompt 唯一的终态，从不宣称成功 |
 
-CLI 版按末尾的用户文本块核对输入。独立服务版按发送顺序核对以单个空格连接的完整文本，包括 Studio 注入的上下文。独立服务版只测量能够验证这一存档格式的纯文本请求。Rust 会话只保存对应文本的字节数和摘要。
+终态回调在原运行身份仍可证明时冻结 model、effort、account、run、完成时间与已有的 `SuccessfulPromptWindow`；不使用 `watch<latest completion>` 作为唯一终态采集通道，因为快速连续的 prompt 可能被合并。原 owner 继续保留协议所需的 `latest_usage`、`latest_cost` 与 `latest_text_performance`，会话信息快照（`AcpSessionInfoSnapshot`）在运行期维护最近一次读数，重新附着驻留会话时由 `Accepted.infoSnapshot` 和 `AcpBusinessSnapshot` 交付；这些快照只承担协议自身的上下文与费用读数，冷启动或冷恢复从当前实例重新采集，不再从已识别服务读取实测速度，也不作为吞吐来源。
 
-成功结束的当前轮可采用窗口内、身份一致的有效调用。会话速度为当前实例已采纳调用的输出词元数之和除以这些调用的生成总耗时，包含首词元等待，推理词元只计一次。当前轮取不到可信配对时沿用正文估算。取消、失败、换代、来源不匹配和过期结果不能发布新的实测读数。这个会话指标在产品内存中更新，`calls.sqlite` 的既有纯文本 `EndTurn` 正文估算样本仍按原口径独立入库。持久化边界见 [存储契约](./17-studio-storage.md#174-对话历史调用统计与实时流协调)。
+Studio 为每个 ACP 执行实例绑定一个统计适配器，把上述事实转换为统一统计输入，经绑定 Agent 身份的写端交给唯一统计服务：`TextProgress` 成为 `Evidence::Estimated` 的 Live（正文继续按每四个 Unicode 标量约计一个词元，向上取整），`UsageUpdate` 只带上下文 used/size 的 Live 与 `AcpCost`，`PromptCompleted`/`SessionClosed` 成为每个 prompt 恰好一条的 `Terminal`（`record_id = acp:{generation}:{sequence}`，`generation` 全局唯一且实例内稳定；`SessionClosed` 在本地发出过取消时为 Cancelled，否则为 Unknown，绝不是成功）。成功且有正文时，终态携带正文估算的输出词元与 prompt 响应时间（从发出 prompt 到收到响应）；`configured_model` 只是配置身份，`sent_model`/`reported_model`、缓存与输入词元保持未知，`call_count` 在没有实测时为未知。受理失败只标记该 Agent 的统计健康缺口，绝不中断 prompt。
+
+ACP 费用按真实账号、远端会话与币种分组，归属规则在唯一 writer 内按持久化状态完成。已确认新建的远端会话 baseline 为零，全部对端报告归本 Agent；加载或接管的远端会话在本地没有先前状态时，首个有效报告成为 baseline（保留 reported 金额），之前的费用留给对端、历史标为不完整；本地已有状态则继续同一累计流，不重设 baseline。归属金额为 `reported − baseline`；重复或省略不增加，同一来源金额倒退保留上次有效结果并标记不完整，不猜测重置；更换币种独立记录并标记无法判断是否重叠的缺口，不同币种不相加；另一 Agent 已绑定的远端会话拒绝重复归属；已结束执行实例的迟到报告被拒绝。没有报告而有调用时费用为未知，不按 Native 价格估算。对端累计金额可能包含外部使用，展示为「对端报告」而不宣称可精确分摊到每次调用。
+
+Studio 按实际解析的启动程序、参数和协议握手身份启用 Antigravity 测量适配。`agy acp` 的标准会话库位于 `~/.gemini/antigravity-cli/conversations/`，已验证的独立 `agy_acp_server` 使用 `~/.gemini/antigravity-acp/conversations/`。适配器仅打开能从启动环境和正式 ACP 会话 ID 确认的会话库（数据库名必须等于轨迹身份），用 SQLite 只读事务和 Protobuf 核对本轮输入指纹、生成步骤及词元用量；只有全部模型 step 配对通过才返回一轮的 `conversation_uuid`、`prompt_index`、输出词元（含推理词元，只计一次）、已验证 step 的生成耗时之和与实际 step 数。CLI 版按末尾的用户文本块核对输入；独立服务版按发送顺序核对以单个空格连接的完整文本（包括 Studio 注入的上下文），只测量能够验证这一存档格式的纯文本请求，Rust 会话只保存对应文本的字节数和摘要。每次读取按 `0`/`75`/`150 ms` 最多尝试三次，连续两次结果相等时采纳；读取有独立时限和数据量上限，不写入 AGY 数据库，也不扫描历史日志回填。
+
+每个 ACP 执行实例有一个容量 `32` 的测量请求队列，由串行 worker 读同一远端库。只有统计服务已受理、成功且带 `SuccessfulPromptWindow` 的终态才进入队列；请求只带冻结的 `record_id`、run、时间窗口与账号，不带 prompt 正文。队满只标记测量缺口并保留正文估算，不丢已受理终态。验证通过的测量作为同一 ACP 记录的补充提交：输出词元、响应时间、`call_count`、证据与来源成组替换为实测，TTFT、模型身份、缓存与输入词元仍保持未知；补全前核对 Agent、账号与 run 归属，并以 `(account_id, conversation_uuid, prompt_index)` 防止同一日志事实跨恢复或重复扫描重计。测量晚于下一轮开始时仍可补全历史，但不覆盖新前台运行的实时显示；源不可识别、超时、版本不支持或配对失败时只保留原估算或未知，标记测量不可用而不算账本写入缺口。关闭先停止测量准入，在途读取按 cleanup budget 收束，队列中剩余申请逐条结算为缺口，不阻塞模型执行。ACP 实测在 reader 没有可归属模型证据时进入按 Agent 与来源的实测总览，不归入已知模型排行，也不拿配置模型冒充实际模型。独立累计的会话吞吐（`AcpResources` 的实测加总、原 ACP 性能直写入口与协议快照中的 throughput watch）不再承担统计：ACP 的速度、用量与费用只由 Agent 统计快照提供，界面只消费该快照。持久化边界见 [存储契约](./17-studio-storage.md#174-对话历史调用统计与实时流协调)。
 
 ### 会话标题
 

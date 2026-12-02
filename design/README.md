@@ -26,9 +26,9 @@
 | 五、运行时与存储 | | |
 | 14 | [运行时宿主](./14-runtime-host.md) | 统一装配、按需激活、输入受理、停止与继续、步数限制、后台任务与消息唤醒 |
 | 15 | [会话状态与历史存储](./15-session-storage.md) | 实时纯内存零读库边界、Schema 27 异步写沉与 `UnflushedLog`、冷恢复与调用记录 |
-| 16 | [Agent SDK 与内核契约](./16-core-contracts.md) | 不透明载荷、模型调用、扩展比较并交换（CAS）、能力归属与计量回执 |
-| 17 | [Studio 存储与诊断](./17-studio-storage.md) | 数据布局、schema 24/25→26 迁移、Current/History 文件、滚动日志与退出诊断 |
-| 18 | [Studio 状态查询](./18-studio-state.md) | CQS、public snapshot、Current/History 按需激活、优雅关闭、标题生成与产品投影 |
+| 16 | [Agent SDK 与内核契约](./16-core-contracts.md) | 不透明载荷、模型调用、扩展比较并交换（CAS）、能力归属、计量回执与统计身份幂等 |
+| 17 | [Studio 存储与诊断](./17-studio-storage.md) | 数据布局、调用库 schema 13 与 Agent 身份回填、schema 24/25→26 迁移、Current/History 文件、滚动日志与退出诊断 |
+| 18 | [Studio 状态查询](./18-studio-state.md) | CQS、public snapshot、Current/History 按需激活、按 Agent 的统计查询与订阅、优雅关闭、标题生成与产品投影 |
 | 六、Studio 产品 | | |
 | 19 | [桌面界面规范](./19-studio-ui.md) | 界面职责边界、模式与状态展示、视觉主题、设置页组织、时间线与历史阅读 |
 | 20 | [Studio 持久化配置](./20-config.md) | 配置结构定义、账号与模板、模型路由、保全迁移、MCP/技能/LSP 配置与凭据管理 |
@@ -36,10 +36,10 @@
 | 22 | [SSH 远程开发](./22-ssh-remote.md) | 远端辅助进程能力代理、最小传输协议、连接管理、凭据与路径规则、随包资源分发 |
 | 23 | [发布与更新](./23-release-update.md) | 发布渠道与信任根、项目级 Linux 构建环境、Windows/DEB 安装边界、更新清单与状态机、安装诊断 |
 | 24 | [测试与人工验收](./24-testing.md) | 测试基础设施、证据/截图合同、CI 职责与人工验收边界 |
-| 25 | [客户端、前端状态与资源生命周期](./25-frontend-state.md) | 纯 SDK 客户端、单 `ConversationFeed` 边界、FRB/Riverpod 唯一写入端与资源关闭契约（唯一权威源） |
+| 25 | [客户端、前端状态与资源生命周期](./25-frontend-state.md) | 纯 SDK 客户端、单 `ConversationFeed` 边界、按 Agent 的统计读模型、FRB/Riverpod 唯一写入端与资源关闭契约（唯一权威源） |
 | 26 | [时间线内容源与原生列表](./26-timeline-content.md) | `MetaEventBus`、`timeline_role` 天然封组、双状态机与 Flyer Chat 增量接入（唯一权威源） |
 | 27 | [外部机器人与飞书接入](./27-bots.md) | 原生飞书协议、扫码首配、可信联系人与群组、会话工具、统一发送与连接生命周期（唯一权威源） |
-| 28 | [ACP 接入、服务器准备与认证](./28-acp.md) | 受管 Antigravity `1.x`（`>= 1.5.2, < 2.0.0`）自动安装、接入、认证检查与资源生命周期（独立于原生模型协议） |
+| 28 | [ACP 接入、服务器准备与认证](./28-acp.md) | 受管 Antigravity `1.x`（`>= 1.5.2, < 2.0.0`）自动安装、接入、认证检查、统计观测 hook、费用归属、AGY 测量与资源生命周期（独立于原生模型协议） |
 | 29 | [命令行宿主与 Harbor 接入](./29-cli-harbor.md) | anywk 单任务执行、V3/schema 3 归档、Harbor 本地评测、桌面分发与 PATH |
 
 配套资产：`concepts/` 保存产品概念设计（如项目侧栏），`prototypes/` 保存视觉原型（HTML 静态稿，不作为架构契约），`assets/` 保存文档引用的图像资源。

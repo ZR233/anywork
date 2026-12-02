@@ -53,7 +53,7 @@ Stop 的取消请求和外部操作实际退出是两个事实；定向 Stop 先
 
 接纳单个成员不提前提交模型上下文、调用用量或 Turn 终态。最终模型回执与已接纳成员必须身份一致、载荷幂等；后续失败或取消保留已接纳事实，先收束生产者和完成交接，再结束调用。产品封口与 live 退出协调的唯一契约见 [26 §26.1](./26-timeline-content.md#261-两个完成点与唯一所有者)，Core 不包含展示分组或实时 UI 生命周期。
 
-模型所有者通过 `ApiCallEventSink` 非阻塞发布每次实际请求的终态回执。回执以 attempt、generation 与推理 ID 关联，计量和诊断归调用库写入器。核心循环管理模型和辅助调用的身份、取消与生命周期，重试由模型层按原副作用和预算边界决定。模型适配器另用 `ApiTelemetrySink` 发布可合并的实时传输观测。参见 [06 §6.5](./06-model.md#65-协议与传输层transport)。
+模型所有者通过 `ApiCallEventSink` 非阻塞发布每次实际请求的终态回执。回执以 attempt、generation 与推理 ID 关联，计量和诊断归调用库唯一写入器，统计归属身份由 Studio 在成员执行装配前解析并绑定到该执行（见下文「统计身份与终态幂等」）。核心循环管理模型和辅助调用的身份、取消与生命周期，重试由模型层按原副作用和预算边界决定。模型适配器另用 `ApiTelemetrySink` 发布可合并的实时传输观测。参见 [06 §6.5](./06-model.md#65-协议与传输层transport)。
 
 普通生成、标题、评审和压缩通过原 Thread owner 发出的调用端口交付同类逐次结算。端口在调用开始时绑定身份及可受理的尝试序列；正文成员与结算可共享原有交接基础设施，但结算具有独立的保存确认语义。Core 不解释供应商账单内容，原不透明载荷随同一有序 effect 交付。
 
@@ -182,6 +182,12 @@ Studio 的标准工具装配使用 `pl-tool` 提供的稳定工具声明与构�
 可靠累计中的累计值、最新主请求上下文、单 Turn 吞吐与有界缺口诊断按职责组织，效应序号只推进一次。共享不可变计量材料不合并 live 与 durable 的水位，也不建立第二套可写账本。
 
 当前 `UsageSummary` 以 `binding`、`totals`、`cache`、`context`、`throughput`、`diagnostics`、`pricing` 分组。最近缺口最多保留 `8` 条，按不透明用途的具名分类最多 `32` 个，超出的调用计入明确的其他用途计数。旧累计与费用由显式迁移保存，缺失的历史缺口次数和来源保持未知。
+
+### 统计身份与终态幂等
+
+调用统计的最小归属单位是智能体，而不是 Thread 或 Session。`pl-studio-statistics` 定义来源无关的身份合同：`AgentKey { session_id, agent_id }` 标识一个会话成员，`AgentExecutionKey { agent, thread_id, instance_id }` 标识该成员的一次物化执行，也就是统计写端所绑定的单位。`SessionId`、`AgentId` 与 `ThreadId` 是三种不同的类型化身份，字节相等从不表示同一身份，因此禁止用 `session_id == root_thread_id` 或 `agent_id == thread_id` 推断归属。`AgentKey` 由目录 owner 在成员执行装配前解析并绑定到写端，此后不可修改：更换模型、重连与冷恢复不改变它，子智能体始终使用自己的 key，父智能体只统计自身，不重复记账。独立宿主没有桌面目录时，由宿主用其既有持久化 id 显式构造字节互不相同的 session/agent/thread 三种类型身份，不冒充目录成员。`thread_id` 只用于 run export 与存储删除等内部关联，`instance_id` 每次物化执行唯一且不是可重复的小序号：实时状态、ACP 费用流与迟到报告按它隔离，同一 Agent 的两次执行不共享实时状态，已结束实例的迟到报告被拒绝。
+
+终态以物理记录身份 `record_id` 幂等：Native 使用原 `inference_id`（一次传输子尝试一行，同一 domain request 的多次重试各有独立账本行，不能用 domain attempt 把重试合并去重）；ACP 使用 `acp:{generation}:{sequence}`，`generation` 全局唯一且实例内稳定。调用账本以 `(kind, inference_id)` 为主键，`kind` 只有 `native` 与 `acp` 两个值，所有 Native 查询明确按 `kind='native'` 读取。同一 `record_id` 且内容、归属完全一致的重复投递是 no-op；同一 `record_id` 携带不同事实是冲突，标记统计缺口且绝不覆盖已结算的账本。AGY 实测是同一 ACP `record_id` 的补充而非另一笔费用：原始终态哈希不变，测量证据按 `(account_id, conversation_uuid, prompt_index)` 唯一，相同证据重放为 no-op、不同证据为冲突，补全前必须验证该记录的 Agent、账号与 run 归属。同一 thread 在一个统计 owner 内只能绑定一个 Agent，目录或宿主给出不同成员时显式拒绝，而不是悄悄改写归属。
 
 ## 16.8 内容寻址资源与物理服务
 

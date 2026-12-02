@@ -67,8 +67,8 @@ pl-lsp / pl-tool / pl-studio-runtime → pl-remote-helper → pl-patch
 | `pl-remote-helper` | 统一执行机器、受管进程、目标文件与 HTTP 字节接口；本地执行与 Linux 前台服务共用原生所有者。私有执行协议不依赖产品 DTO，不持有工作区、Thread 或跨连接恢复状态 |
 | `pl-studio-mcp` | 传输无关的 Host MCP 服务、工具消费投影与领域调用端口、本地 IPC 契约及客户端，以及宿主原生 stdio 服务程序；不依赖 Studio runtime、Flutter/FRB、`any-agent`、`pl-model` 或 `pl-tool`，不拥有产品存储、成员目录或业务调度。Studio 实现该端口并持有原实例 IPC 服务 |
 | `pl-studio-update` | 稳定更新清单与来源校验、可信下载、安装缓存锁、长度/摘要/签名流式验证、只读安装包租约和安装器交接；不依赖 Studio runtime、模型、工具、配置或数据库，不持有产品更新状态机，也不决定应用退出 |
-| `pl-studio-statistics` | 模型性能快照与分页契约、同源不可变统计材料的发布、读取信用及关闭生命周期；不依赖 Studio runtime、模型、工具或数据库，不聚合计费事实，也不读取调用库。Runtime 原统计所有者串行提交单调版本并发布材料 |
-| `pl-studio-runtime` | Studio 传输无关产品协议、会话目录与成员定义（`SessionDirectoryRow`、`AgentDefinitionSnapshot`、`AgentBinding`）、TOML/SQLite 持久化与完成历史存储适配、产品完成事实及真实来源生命周期、唯一 Native 读取分类与活动快照、项目管理、智能体预设、工作模式（`mode`）/工作流（`workflow_tool`）/计划（`plan_tool`）状态机、子智能体协调、外部连接器及独立原生会话装配，以及会话作用域内的成员资源所有权、Native 统一装配和关闭（见 [14](./14-runtime-host.md)）。公开签名引用的下层类型由本 crate 重导出，供上层适配器直接使用。 |
+| `pl-studio-statistics` | 来源无关的统计合同与纯计算：Agent 身份（`AgentKey`、`AgentExecutionKey`）、显式枚举的输入事实（`StatisticsInput`）、归一化终态、按 Agent 的绝对快照与 keyset 历史分页合同，以及 Live 差分速率、加权性能、累计用量与费用的纯 reducer；另含全局模型性能快照与分页契约、同源不可变统计材料的发布、读取信用及关闭生命周期。只依赖 `pl-protocol` 的身份类型，不依赖 Studio runtime、模型、工具或数据库，不执行 IO、不拥有任务，不聚合计费事实，也不读取调用库。Runtime 唯一统计服务负责身份绑定、持久化、查询与发布 |
+| `pl-studio-runtime` | Studio 传输无关产品协议、会话目录与成员定义（`SessionDirectoryRow`、`AgentDefinitionSnapshot`、`AgentBinding`）、TOML/SQLite 持久化与完成历史存储适配、产品完成事实及真实来源生命周期、唯一 Native 读取分类与活动快照、每个运行时唯一的统计服务（绑定执行实例的写端、按 Agent 的快照/查询/订阅与全局性能/费用投影）、项目管理、智能体预设、工作模式（`mode`）/工作流（`workflow_tool`）/计划（`plan_tool`）状态机、子智能体协调、外部连接器及独立原生会话装配，以及会话作用域内的成员资源所有权、Native 统一装配和关闭（见 [14](./14-runtime-host.md)）。公开签名引用的下层类型由本 crate 重导出，供上层适配器直接使用。 |
 | `pl-studio-bridge` / `pl-studio-server` | 同一 Studio 运行时的 FRB 桌面桥接适配与本地 HTTP 服务端适配 |
 | `pl-studio-cli` | `anywk` 非交互式生产宿主；命令参数、输入预检、原生任务终态观察与退出编排，不拥有第二套智能体循环，见 [29](./29-cli-harbor.md) |
 | `pl-xtask` | 轻量工程命令编排（含 `test-project` 桌面/原生套件）；仅在执行验收命令时按需通过子进程调用独立验收工具，自身不链接 Studio 运行时、模型层或数据库 |
@@ -104,7 +104,7 @@ SSH 远程开发场景中，技能发现与目录选择的过滤、排序由宿�
 活动线程的内存状态是执行期的唯一事实源：
 - **`any-agent` 存储契约**：默认纯内存运行，提供完整 Current、可替换状态快照与有界 effect window。effect window 保存尚未交给产品 History 的 original observation cut；它不分配产品 event seq、不拥有 Work/Single 分组或 GUI 历史缓存。历史写入和 Current 保存由宿主分别确认。旧 SQLite 只在显式离线迁移入口读取。
 - **Studio 产品层投影与持久化**：Current assembler 拥有当前业务投影和有界正文/集合引用；History classifier 把可靠 effect 转成 当前 History schema 的事件与不可变 body。Current writer 周期保存完整 `current.json`，带 original observation cut 的 effect 交给独立 HistoryChannel；二者不共同提交。Cold read 不激活模型、工具或执行 owner；展示合同见 [26](./26-timeline-content.md)。
-- **统计与跨层类型导入**：可丢弃的调用统计由全局 `calls.sqlite` 独立写入。Studio 通过通用的扩展 CAS 接口保存业务状态并提交模型上下文投影，桌面界面仅消费规范的产品 DTO。账号模型契约、工具契约与 Studio 产品协议分别从 `pl-model`、`pl-tool` 与 `pl-studio-runtime` 导入；跨同级 crate 的共享基础原语归 `pl-protocol`，不经由 `any-agent` 镜像中转。
+- **统计与跨层类型导入**：可丢弃的调用统计由全局 `calls.sqlite` 的唯一 writer 独立写入。Native 模型回执、通用 ACP 协议事实与 AGY 私有日志测量都经 Runtime 内唯一统计服务绑定到 Agent 身份的写端受理，统一规范化后按 `(session_id, agent_id)` 身份落库；按 Agent 的快照、费用与历史查询以及全局性能投影只由该服务发布，GUI、CLI 与其他业务不自行解析数据、差分速度或累计费用（合同见 [18.2.2](./18-studio-state.md#1822-统计观察与不可变读取)）。Studio 通过通用的扩展 CAS 接口保存业务状态并提交模型上下文投影，桌面界面仅消费规范的产品 DTO。账号模型契约、工具契约与 Studio 产品协议分别从 `pl-model`、`pl-tool` 与 `pl-studio-runtime` 导入；跨同级 crate 的共享基础原语归 `pl-protocol`，不经由 `any-agent` 镜像中转。
 
 
 存储与内核契约详见 [15](./15-session-storage.md) 与 [16](./16-core-contracts.md)。
