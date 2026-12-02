@@ -370,6 +370,60 @@ async fn revoking_the_process_before_receiving_a_saved_verdict_keeps_the_notice(
 }
 
 #[tokio::test(start_paused = true)]
+async fn receiving_a_prepared_result_rechecks_the_original_domain_grant() {
+    for (revoke_during_save, revoke_after_verdict) in [(true, false), (false, true), (false, false)]
+    {
+        let mut scenario = ObservationScenario::start().await;
+        let original = ToolAuthorization::new("workspace");
+        let replacement = ToolAuthorization::new("workspace");
+        let unrelated = ToolAuthorization::new("host");
+        let mut observation = scenario.observe().await;
+        observation.bind_domain_authorization(original.clone());
+        observation.bind_domain_authorization(replacement.clone());
+        let mut observed = Box::pin(observation.observed());
+        assert!(futures::poll!(observed.as_mut()).is_pending());
+        let save = within(scenario.writes.recv()).await.unwrap();
+        assert!(
+            scenario
+                .thread
+                .admit_process_observation_save(save.clone())
+                .await
+                .unwrap()
+        );
+        if revoke_during_save {
+            original.revoke();
+        } else {
+            unrelated.revoke();
+        }
+        scenario
+            .thread
+            .finish_process_observation_save(save, Ok(()))
+            .await
+            .unwrap();
+        if revoke_after_verdict {
+            original.revoke();
+        }
+        assert!(scenario.process_authorization.is_active());
+        assert!(replacement.is_active());
+        let verdict = within(observed).await;
+        let revoke_original = revoke_during_save || revoke_after_verdict;
+        if revoke_original {
+            assert!(
+                matches!(verdict, Err(ThreadError::ToolPermissionRevoked)),
+                "{verdict:?}"
+            );
+        } else {
+            verdict.unwrap();
+        }
+        assert_eq!(
+            recovered_notice(&scenario.capture().await, &scenario.pid),
+            revoke_original
+        );
+        scenario.finish_program(usize::from(revoke_original)).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn sealed_save_keeps_exclusive_notice_delivery_after_the_last_waiter_leaves() {
     let mut scenario = ObservationScenario::start().await;
     let mut observation = Box::pin(scenario.observe().await.observed());

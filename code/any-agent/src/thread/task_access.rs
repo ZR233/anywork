@@ -1,6 +1,6 @@
 //! Restricted task capabilities; weak commands never keep their Thread alive.
 use super::*;
-use crate::tool::opaque::ProcessBootstrap;
+use crate::tool::opaque::{ProcessBootstrap, ToolAuthorization};
 use std::{
     collections::{BTreeMap, VecDeque},
     sync::{Mutex, RwLock, Weak},
@@ -887,6 +887,7 @@ impl TaskAccess {
                     task: fact.task,
                     delivery,
                     observation,
+                    domain_authorization: None,
                     access: self.clone(),
                     _dropped: dropped,
                 })));
@@ -933,6 +934,7 @@ pub struct ProcessObservation {
     task: task::TaskRecord,
     delivery: ToolDelivery,
     observation: Option<u64>,
+    domain_authorization: Option<ToolAuthorization>,
     access: TaskAccess,
     _dropped: tokio_util::sync::DropGuard,
 }
@@ -943,6 +945,15 @@ impl ProcessObservation {
     }
     pub fn delivery(&self) -> &ToolDelivery {
         &self.delivery
+    }
+
+    /// Constrains receipt of this result to the supplied domain lease. Bind the original
+    /// PID's grant before handing the observation to the caller. Additional grants narrow it.
+    pub fn bind_domain_authorization(&mut self, grant: ToolAuthorization) {
+        self.domain_authorization = Some(match self.domain_authorization.take() {
+            Some(original) => original.guarded_by(&grant),
+            None => grant,
+        });
     }
 
     /// Confirms that the result is ready to return to Lua.
@@ -960,7 +971,8 @@ impl ProcessObservation {
 
     async fn confirm_observed(&self) -> Result<(), ThreadError> {
         let Some(observation) = self.observation else {
-            return self.access.authorize_process(&self.task.tool_id).await;
+            self.access.authorize_process(&self.task.tool_id).await?;
+            return self.validate_receiver();
         };
         let commands = self.access.commands.upgrade().ok_or(ThreadError::Closed)?;
         let (reply, response) = oneshot::channel();
@@ -973,9 +985,25 @@ impl ProcessObservation {
             })
             .await
             .map_err(|_| ThreadError::Closed)?;
-        let receipt = response.await.map_err(|_| ThreadError::Closed)??;
+        response
+            .await
+            .map_err(|_| ThreadError::Closed)??
+            .receive(self)
+    }
+
+    pub(super) fn validate_receiver(&self) -> Result<(), ThreadError> {
+        if self.access.cancellation.is_cancelled() {
+            return Err(ThreadError::Cancelled);
+        }
         self.access
             .ensure_running(&self.access.snapshots.borrow())?;
-        receipt.receive(&self.access.cancellation)
+        if self
+            .domain_authorization
+            .as_ref()
+            .is_some_and(|grant| !grant.is_active())
+        {
+            return Err(ThreadError::ToolPermissionRevoked);
+        }
+        Ok(())
     }
 }

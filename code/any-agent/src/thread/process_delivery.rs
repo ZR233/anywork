@@ -17,15 +17,13 @@ pub(super) struct ObservationReceipt {
 }
 
 impl ObservationReceipt {
-    pub(super) fn receive(self, cancellation: &CancellationToken) -> Result<(), ThreadError> {
+    pub(super) fn receive(self, observation: &ProcessObservation) -> Result<(), ThreadError> {
         let disposition = self.disposition.as_ref().map(|notice| {
             notice
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
         });
-        if cancellation.is_cancelled() {
-            return Err(ThreadError::Cancelled);
-        }
+        observation.validate_receiver()?;
         if self.authorization.is_some_and(|grant| !grant.is_active()) {
             return Err(ThreadError::ToolPermissionRevoked);
         }
