@@ -1012,7 +1012,7 @@ async fn program_output_schema_is_omitted_and_replayed_without_reexecution() {
             ),
             super::program_completion_step(
                 protocol,
-                "schema-call",
+                "replay-tool-marker",
                 1,
                 correction_text_reply(protocol, "schema-done", "completed"),
             ),
@@ -1056,7 +1056,9 @@ async fn program_output_schema_is_omitted_and_replayed_without_reexecution() {
         let first = thread
             .run_turn(replay_turn("schema tool", Default::default()))
             .await
-            .unwrap();
+            .unwrap_or_else(|error| {
+                panic!("{protocol:?}: {error}; trace: {:?}", fixture.recorded())
+            });
         assert_eq!(first.outcome, TurnOutcome::Completed, "{protocol:?}");
         let state = thread.snapshot();
         assert_eq!(
@@ -1092,40 +1094,22 @@ async fn program_output_schema_is_omitted_and_replayed_without_reexecution() {
         assert_eq!(count.load(std::sync::atomic::Ordering::Relaxed), 1);
 
         let records = fixture.finish().await.unwrap();
+        let declaration = records[0].body["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["name"] == "run_code")
+            .expect("the provider received the Program input declaration");
+        assert_eq!(declaration["parameters"]["type"], "object");
+        assert!(!declaration.to_string().contains("authorValue"));
+        assert!(declaration.get("output_schema").is_none());
+        assert!(declaration.get("outputSchema").is_none());
         for request in if protocol == Protocol::ResponsesHttp {
             &records[1..3]
         } else {
             &records[1..2]
         } {
-            let output = request.body["input"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|item| {
-                    item["type"] == "function_call_output" && item["call_id"] == "schema-call"
-                })
-                .unwrap();
-            let receipt: Value = serde_json::from_str(
-                &pl_provider_fixture::responses_output_text(&output["output"]).unwrap(),
-            )
-            .unwrap();
-            assert_eq!(receipt["status"], "running");
-            assert!(receipt["id"].as_str().unwrap().ends_with(":schema-call"));
-            let task_id = receipt["id"].as_str().unwrap();
-            let report = request.body["input"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|item| {
-                    item["role"] == "user"
-                        && item["content"][0]["text"].as_str().is_some_and(|text| {
-                            serde_json::from_str::<Value>(text).is_ok_and(|event| {
-                                event["id"] == task_id && event["status"] == "succeeded"
-                            })
-                        })
-                })
-                .expect("a receipt is accompanied by its own completed Program report");
-            assert_eq!(report["content"][1]["text"], "replay-tool-marker");
+            super::assert_program_completion(&request.body, "schema-call", "replay-tool-marker");
             let body = request.body.to_string();
             assert!(!body.contains("replay-tool-program-value"));
             assert!(!body.contains("replay-tool-details-marker"));
@@ -1456,22 +1440,8 @@ fn replay_checkpoint_steps(protocol: Protocol, label: &str, base: usize) -> Vec<
         }];
         correction_tool_reply(protocol, &format!("response-{id}"), &calls)
     };
-    let completed = |id: &str, step, reply| {
-        if protocol == Protocol::Chat {
-            Step {
-                protocol,
-                request: pl_provider_fixture::RequestMatch::PromptIdentity {
-                    prefix: r#"{"event":"task_completed","id":"task:"#.into(),
-                    suffix: format!(":{id}\",\"status\":\"succeeded\"}}\nreplay-tool-marker"),
-                    step,
-                },
-                reply,
-                optional: false,
-            }
-        } else {
-            super::program_completion_step(protocol, id, step, reply)
-        }
-    };
+    let completed =
+        |step, reply| super::program_completion_step(protocol, "replay-tool-marker", step, reply);
     let failed = if protocol == Protocol::Chat {
         Reply::HangingSse(vec![
             json!({"id":"unfinished","choices":[{"delta":{"content":"<commentary>unfinished replay note</commentary>"},"finish_reason":null}]}),
@@ -1494,7 +1464,6 @@ fn replay_checkpoint_steps(protocol: Protocol, label: &str, base: usize) -> Vec<
             call(&first),
         ),
         completed(
-            &first,
             base + 1,
             correction_text_reply(protocol, "original outcome", "original-final"),
         ),
@@ -1512,7 +1481,6 @@ fn replay_checkpoint_steps(protocol: Protocol, label: &str, base: usize) -> Vec<
             call(&last),
         ),
         completed(
-            &last,
             base + 5,
             correction_text_reply(protocol, "restored outcome", "restored-final"),
         ),
@@ -1767,59 +1735,18 @@ async fn tool_replay_survives_checkpoint_without_reexecuting_tools_or_failed_out
     for group in requests.as_chunks::<6>().0 {
         let before = &group[4].body;
         assert!(before.get("previous_response_id").is_none());
-        let first_call = match group[0].path.as_str() {
-            "/v1/chat/completions" => "chat-tool-first",
-            _ if group[0].method == "WS" => "ws-tool-first",
-            _ => "http-tool-first",
+        let label = match group[0].path.as_str() {
+            "/v1/chat/completions" => "chat",
+            _ if group[0].method == "WS" => "ws",
+            _ => "http",
         };
-        let items = before
-            .get("input")
-            .or_else(|| before.get("messages"))
-            .unwrap()
-            .as_array()
-            .unwrap();
-        let receipts: Vec<_> = items
-            .iter()
-            .filter_map(|item| {
-                if item["type"] == "function_call_output" && item["call_id"] == first_call {
-                    pl_provider_fixture::responses_output_text(&item["output"])
-                } else if item["role"] == "tool" && item["tool_call_id"] == first_call {
-                    item["content"].as_str().map(std::borrow::Cow::Borrowed)
-                } else {
-                    None
-                }
-            })
-            .collect();
-        let [receipt] = receipts.as_slice() else {
-            panic!("expected exactly one receipt for {first_call}: {items:?}");
-        };
-        let receipt: Value = serde_json::from_str(receipt).unwrap();
-        assert_eq!(receipt["status"], "running");
-        let matching = items
-            .iter()
-            .filter(|item| {
-                if item["role"] != "user" {
-                    return false;
-                }
-                let contents = item["content"]
-                    .as_str()
-                    .map(std::borrow::Cow::Borrowed)
-                    .or_else(|| pl_provider_fixture::responses_output_text(&item["content"]));
-                contents.is_some_and(|content| {
-                    content.split_once('\n').is_some_and(|(header, body)| {
-                        body == "replay-tool-marker"
-                            && serde_json::from_str::<Value>(header).is_ok_and(|header| {
-                                header["event"] == "task_completed"
-                                    && header["id"] == receipt["id"]
-                                    && header["status"] == "succeeded"
-                            })
-                    })
-                })
-            })
-            .count();
-        assert_eq!(
-            matching, 1,
-            "expected the report linked to {first_call}: {items:?}"
+        let first_call = format!("{label}-tool-first");
+        super::assert_program_completion(&group[1].body, &first_call, "replay-tool-marker");
+        super::assert_program_completion(before, &first_call, "replay-tool-marker");
+        super::assert_program_completion(
+            &group[5].body,
+            &format!("{label}-tool-resume"),
+            "replay-tool-marker",
         );
         assert!(!before.to_string().contains("unfinished replay note"));
     }

@@ -625,6 +625,8 @@ fn tool_events(call_id: &str, argument: &str) -> Vec<serde_json::Value> {
 
 #[tokio::test]
 async fn retry_never_executes_discarded_tool_call_or_reexecutes_preceding_result() {
+    let previous = r#"{"term":"preceding argument"}"#;
+    let successful = r#"{"term":"successful argument"}"#;
     let mut interrupted = tool_events("second-call", "discarded argument");
     interrupted.pop();
     interrupted.push(
@@ -647,19 +649,19 @@ async fn retry_never_executes_discarded_tool_call_or_reexecutes_preceding_result
         ),
         super::program_completion_step(
             Protocol::ResponsesWebSocket,
-            "first-call",
+            previous,
             1,
             Reply::WebSocketScript(actions),
         ),
         super::program_completion_step(
             Protocol::ResponsesWebSocket,
-            "first-call",
+            previous,
             2,
             Reply::WebSocket(tool_events("second-call", "successful argument")),
         ),
         super::program_completion_step(
             Protocol::ResponsesWebSocket,
-            "second-call",
+            successful,
             3,
             Reply::WebSocket(responses_text("tools finished", "final", "recovery-model")),
         ),
@@ -697,7 +699,7 @@ async fn retry_never_executes_discarded_tool_call_or_reexecutes_preceding_result
     let completed = thread
         .run_turn(turn("tools", "tools-turn", 3))
         .await
-        .unwrap();
+        .unwrap_or_else(|error| panic!("{error}; trace: {:?}", fixture.recorded()));
     assert_eq!(completed.model_steps, 3);
     let calls = calls.lock().unwrap().clone();
     assert_eq!(calls.len(), 2);
@@ -721,6 +723,9 @@ async fn retry_never_executes_discarded_tool_call_or_reexecutes_preceding_result
     thread.close().await.unwrap();
     let records = fixture.finish().await.unwrap();
     assert_eq!(records.len(), 4);
+    super::assert_program_completion(&records[1].body, "first-call", previous);
+    super::assert_program_completion(&records[2].body, "first-call", previous);
+    super::assert_program_completion(&records[3].body, "second-call", successful);
     assert_eq!(records[1].body["previous_response_id"], "tool-response");
     assert!(records[2].body.get("previous_response_id").is_none());
     // Healthy continuation sends only the new tool result. Recovery must instead

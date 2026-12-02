@@ -2203,11 +2203,13 @@ async fn fixture_stream_past_the_reliable_output_quota_cancels_with_a_partial_re
 /// executor.
 #[tokio::test]
 async fn fixture_stream_past_the_reliable_output_quota_on_tool_arguments_is_refused() {
+    const LIMIT: usize = 64 * 1024;
+    let rejected_arguments = "x".repeat(LIMIT);
     let fixture = FixtureServer::start(vec![Step::prompt(
         Protocol::ResponsesHttp,
         "tool budget prompt",
         0,
-        Reply::Sse(vec![
+        Reply::HangingSse(vec![
             json!({"type":"response.created","response":{"id":"live-stream","model":"live-fixture"}}),
             json!({"type":"response.output_item.added","output_index":0,
                 "item":{"id":"message-1","type":"message","role":"assistant","phase":"final_answer","content":[]}}),
@@ -2216,7 +2218,7 @@ async fn fixture_stream_past_the_reliable_output_quota_on_tool_arguments_is_refu
             json!({"type":"response.output_item.added","output_index":1,
                 "item":{"id":"item-7","type":"function_call","name":"lookup"}}),
             json!({"type":"response.function_call_arguments.delta","item_id":"item-7",
-                "call_id":"call-7","delta":"x".repeat(16 * 1024)}),
+                "output_index":1,"call_id":"call-7","delta":rejected_arguments}),
         ]),
     )])
     .await
@@ -2234,11 +2236,11 @@ async fn fixture_stream_past_the_reliable_output_quota_on_tool_arguments_is_refu
     let thread = crate::support::start("tool-quota-thread".into(), session)
         .await
         .expect("thread starts");
-    // Start metadata and the text delta fit; the oversized argument payload does not.
+    // Leave room for the reliable item and text facts before the argument chunk.
     thread
         .attach_history(any_agent::thread::history_sink::HistorySinkHandle::new(
             OutputQuotaStore {
-                limit: 16 * 1024,
+                limit: LIMIT as u64,
                 ..Default::default()
             },
         ))
@@ -2267,26 +2269,44 @@ async fn fixture_stream_past_the_reliable_output_quota_on_tool_arguments_is_refu
         Some(any_agent::thread::cold::StorageFaultKind::QueueFull),
         "the refusal travels as the same typed storage fault text does"
     );
-    let _ = tokio::time::timeout(Duration::from_secs(10), runner)
+    let turn_error = tokio::time::timeout(Duration::from_secs(10), runner)
         .await
-        .expect("the refused call ends the Turn");
-    let _ = fixture.shutdown().await;
+        .expect("the refused call ends the Turn")
+        .expect("the Turn task returns")
+        .expect_err("the refused call cannot complete the Turn");
 
     let effects = thread
         .effects()
         .await
         .expect("failure effects remain reliable");
-    let error = effects
+    let attempts = effects
         .iter()
         .filter_map(|effect| effect.attempt.as_ref())
+        .collect::<Vec<_>>();
+    let error = attempts
+        .iter()
         .find_map(|attempt| match &attempt.outcome {
-            any_agent::thread::AttemptOutcome::Failed(error) => Some(error.clone()),
+            any_agent::thread::AttemptOutcome::Failed(error) => Some(error),
             _ => None,
         })
-        .expect("the refused call failed instead of committing a tool call");
-    let receipt = pl_model::runtime::model_failure_receipt(error.as_ref())
+        .unwrap_or_else(|| {
+            panic!(
+                "expected a failed attempt after the argument refusal, got {turn_error:?}; attempts: {:?}",
+                attempts
+                    .iter()
+                    .map(|attempt| &attempt.outcome)
+                    .collect::<Vec<_>>()
+            )
+        });
+    let receipt = model_failure_receipt(error)
         .expect("the receipt decodes")
         .expect("the failure carries a receipt");
+    assert!(
+        !serde_json::to_string(&receipt)
+            .unwrap()
+            .contains(&rejected_arguments),
+        "refused argument bytes must not enter the retained receipt"
+    );
     assert_eq!(
         receipt
             .partial_progress
@@ -2301,7 +2321,28 @@ async fn fixture_stream_past_the_reliable_output_quota_on_tool_arguments_is_refu
         receipt.presentation_items.is_empty(),
         "no incomplete tool call was materialized from the refused arguments"
     );
-    let _ = tokio::time::timeout(Duration::from_secs(10), thread.close()).await;
+    let snapshot = thread.snapshot();
+    assert!(snapshot.tasks.is_empty());
+    assert!(
+        snapshot
+            .context
+            .records
+            .iter()
+            .all(|record| record.tool_calls.is_empty()),
+        "no incomplete call entered canonical context"
+    );
+    tokio::time::timeout(Duration::from_secs(10), thread.close())
+        .await
+        .expect("the Thread closes")
+        .expect("the Thread shuts down cleanly");
+    assert_eq!(
+        fixture
+            .finish()
+            .await
+            .expect("fixture script matched")
+            .len(),
+        1
+    );
 }
 
 /// A provider tool call whose identity is exposed in stages is charged to the quota once.
