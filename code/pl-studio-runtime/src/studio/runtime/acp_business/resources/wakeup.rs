@@ -77,6 +77,12 @@ where
     loop {
         let _ = wakes.borrow_and_update();
         let _ = completions.borrow_and_update();
+        // A replacement can be installed before its directory sync succeeds.
+        // The owner must confirm that candidate before it can expose a claim.
+        retry_persistence(&errors, "confirm installed state", || {
+            owner.repair_persistence()
+        })
+        .await;
         if close.is_cancelled() {
             return Ok(());
         }
@@ -149,7 +155,7 @@ where
         }
         tokio::select! {
             biased;
-            () = close.cancelled() => return Ok(()),
+            () = close.cancelled() => {}
             result = completions.changed() => if result.is_err() { return Ok(()); },
             result = wakes.changed() => if result.is_err() { return Ok(()); },
         }
@@ -161,13 +167,30 @@ async fn restore_unsent(
     id: &str,
     errors: &watch::Sender<Option<String>>,
 ) {
+    retry_persistence(errors, "restore unsent attempt", || {
+        owner.finish_interaction_wake(id, false)
+    })
+    .await;
+}
+
+async fn retry_persistence<F>(
+    errors: &watch::Sender<Option<String>>,
+    operation: &str,
+    mut attempt: impl FnMut() -> F,
+) where
+    F: Future<Output = Result<()>>,
+{
     let mut retry = INITIAL_RETRY;
-    while let Err(error) = owner.finish_interaction_wake(id, false).await {
-        report_failure(errors, "restore unsent attempt", &error);
-        // Closing stops new reminders. It must retain this already accepted
-        // repair until the original owner can drain it.
+    let mut failed = false;
+    while let Err(error) = attempt().await {
+        failed = true;
+        report_failure(errors, operation, &error);
+        // Closing stops new reminders and awaits this already accepted repair.
         tokio::time::sleep(retry).await;
         retry = (retry * 2).min(MAX_RETRY);
+    }
+    if failed {
+        errors.send_replace(None);
     }
 }
 
@@ -204,6 +227,185 @@ fn reminder(id: &str) -> Result<schema::ContentBlock> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn late_decision_reconciles_and_wakes_without_another_call() -> Result<()> {
+        exercise_late_decision_recovery(false).await
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn closing_retains_late_decision_reconciliation_without_waking() -> Result<()> {
+        exercise_late_decision_recovery(true).await
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn exercise_late_decision_recovery(close_during_repair: bool) -> Result<()> {
+        use anyhow::Context;
+        use pl_tool_plan::{PlanState, PlanTransitionArgs};
+
+        use super::super::super::AcpPlanToolContext;
+        use super::super::super::session_tests::enter_acp_planning;
+        use crate::acp_transport_fixture::AcpTransportFixture as Fixture;
+        use crate::plan_tool::AgentSessionPlanPhase;
+        use crate::{AcpHostInteractionAnswer, AcpOpenIntent, SessionId, ThreadWorkspaceMode};
+
+        const ID: &str = "late-approval";
+        let fixture = Fixture::new("prompt-hold").await?;
+        let runtime = &fixture.runtime;
+        let release = fixture.home.path().join("release");
+        let mut blocked_owner = None;
+        let result = tokio::time::timeout(Duration::from_secs(20), async {
+            let mut opened = fixture
+                .open_intent(AcpOpenIntent::Draft {
+                    workspace_mode: ThreadWorkspaceMode::Local,
+                    delegation_mode: None,
+                    delegation_preference: None,
+                    mode: None,
+                })
+                .await?;
+            Fixture::ready(&mut opened).await?;
+            opened.completion.wait().await?;
+            let target = opened.target.clone();
+            let resources = runtime
+                .sessions
+                .get(&SessionId::new(target.session_id.clone())?)
+                .context("draft membership")?
+                .resident_acp(&target.thread_id)?
+                .context("draft resources")?;
+            resources
+                .commit_draft(&runtime.agent_facility.product_events, "Start")
+                .await?;
+            resources
+                .start_wakeup_driver(|resources, content| async move {
+                    assert!(matches!(
+                        &content,
+                        schema::ContentBlock::Text(text)
+                            if text.text == "Call anywork_interaction_status with interactionId `late-approval`."
+                    ));
+                    submit_acp_prompt(&resources, AcpPrompt::InteractionWakeup(Box::new(content)))
+                        .await
+                })
+                .await;
+            let plan = resources.workflow_plan.get().context("workflow owner")?;
+            let session = resources.session()?;
+            let mut completions = session.completion_changes();
+            let mut errors = resources.interaction_wakeup_errors();
+            let mut snapshots = plan.subscribe();
+            let run = runtime
+                .prompt_acp_session(
+                    target.clone(),
+                    vec![schema::ContentBlock::Text(schema::TextContent::new("Start"))],
+                )
+                .await?;
+            enter_acp_planning(plan).await?;
+            let (receipt, accepted) = plan
+                .transition_from_tool(
+                    PlanTransitionArgs {
+                        target_state: PlanState::AwaitingConfirmation,
+                        content: Some("# Plan\n\n- Continue work".into()),
+                        feedback: None,
+                        reason: None,
+                        force: false,
+                        expected_revision: Some(0),
+                        idempotency_key: None,
+                    },
+                    AcpPlanToolContext {
+                        call_id: ID.into(),
+                        turn_id: "prompt".into(),
+                        now_ms: 1_700_000_000_000,
+                    },
+                    &CancellationToken::new(),
+                    true,
+                    "plan".into(),
+                    "late-approval-hash".into(),
+                )
+                .await?
+                .into_parts()?;
+            assert_eq!(receipt["status"], "pending");
+            assert_eq!(accepted.as_deref(), Some(ID));
+            tokio::fs::write(&release, b"release original").await?;
+            while *completions.borrow_and_update() == 0 {
+                completions.changed().await?;
+            }
+            assert!(session.snapshot().await?.active_run.is_none());
+
+            blocked_owner = Some(plan.clone());
+            plan.set_persistence_confirmation_blocked_for_test(true);
+            plan.fail_next_install_confirmation();
+            let error = runtime
+                .answer_acp_host_interaction(target.clone(), ID.into(), AcpHostInteractionAnswer::ApprovePlan)
+                .await
+                .expect_err("failure after replacement must be returned to the caller");
+            assert!(error.message.contains("persist ACP state"));
+            // There is no second answer or status lookup. Only passive
+            // observations and the original worker are driven below.
+            errors
+                .wait_for(|error| {
+                    error.as_deref().is_some_and(|error| error.contains("confirm installed state"))
+                })
+                .await?;
+            assert!(matches!(
+                snapshots.borrow().as_ref().and_then(|snapshot| snapshot.pending_interaction.as_ref()),
+                Some(crate::AcpPendingInteraction::PlanConfirmation { id }) if id == ID
+            ));
+            let path = runtime
+                .store
+                .session_resources_dir_for(&fixture.workspace.id, &target.thread_id)?
+                .join("acp-plan.json");
+            let installed: serde_json::Value = serde_json::from_slice(&tokio::fs::read(path).await?)?;
+            assert_eq!(installed["state"], "approved");
+            assert_eq!(installed["revision"], 2);
+            assert_eq!(*completions.borrow(), 1);
+
+            if close_during_repair {
+                let pending = resources.close().await;
+                assert!(!pending.local_complete);
+                assert!(resources.has_obligations());
+                assert!(pending.driver_error.as_deref().is_some_and(|error| error.contains("confirm installed state")));
+            }
+            plan.set_persistence_confirmation_blocked_for_test(false);
+            snapshots
+                .wait_for(|snapshot| {
+                    snapshot.as_ref().is_some_and(|snapshot| {
+                        snapshot.pending_interaction.is_none()
+                            && snapshot.plan.as_ref().is_some_and(|plan| {
+                                plan.state == AgentSessionPlanPhase::Approved && plan.revision == 2
+                            })
+                    })
+                })
+                .await?;
+            let expected_prompts = if close_during_repair {
+                while !resources.close().await.local_complete {
+                    tokio::task::yield_now().await;
+                }
+                assert!(!resources.has_obligations());
+                1
+            } else {
+                while *completions.borrow_and_update() < 2 {
+                    completions.changed().await?;
+                }
+                let reminder = session.snapshot().await?.last_completed.context("reminder response")?;
+                assert_eq!(reminder.run.sequence, run.sequence + 1);
+                assert!(reminder.result.is_ok());
+                2
+            };
+            assert!(runtime.close_acp_session(target).await?.local_complete);
+            let calls = tokio::fs::read_to_string(fixture.home.path().join("business-calls")).await?;
+            assert_eq!(calls.lines().filter(|call| *call == "session/prompt").count(), expected_prompts);
+            Ok::<_, anyhow::Error>(())
+        })
+        .await;
+        if let Some(owner) = blocked_owner {
+            owner.set_persistence_confirmation_blocked_for_test(false);
+        }
+        tokio::fs::write(release, b"release for shutdown").await?;
+        let shutdown = runtime.shutdown_runtime().await;
+        result??;
+        shutdown?;
+        Ok(())
+    }
 
     #[cfg(target_os = "linux")]
     #[tokio::test]

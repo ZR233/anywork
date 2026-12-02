@@ -9,6 +9,7 @@ use anyhow::{Context, Result, ensure};
 use pl_tool::{
     command::WorkspaceExecutionBinding,
     environment::ExecutionEnvironment,
+    exec::TOOL_EXEC,
     workspace::{AgentWorkspace, ToolWorkspace},
 };
 use serde_json::{Value, json};
@@ -96,14 +97,15 @@ async fn fast_failed_tool_keeps_partial_output_and_the_old_paged_receipt() -> Re
         .clone()
         .invoke(
             context("fast-call")?,
-            "example_tool".into(),
+            TOOL_EXEC.into(),
             input,
             policy,
             move |_, invocation| async move {
-                assert_eq!(
-                    invocation.tasks.unwrap().current_receipt().as_deref(),
-                    Some("task:fast-call")
-                );
+                let tasks = invocation.tasks.expect("workspace execution task access");
+                assert_eq!(tasks.current_receipt().as_deref(), Some("task:fast-call"));
+                let task = tasks.get("task:fast-call")?;
+                assert_eq!(task.call_id, "fast-call");
+                assert_eq!(task.tool_id, TOOL_EXEC);
                 Err(
                     ToolError::new(std::io::Error::other("original execution failure"))
                         .with_output(ToolOutput::json(observed)),
@@ -130,8 +132,11 @@ async fn fast_failed_tool_keeps_partial_output_and_the_old_paged_receipt() -> Re
         .await?
         .context("status-only observation")?;
     assert_eq!(status_only.task.status, TaskStatus::Failed);
+    assert_eq!(status_only.task.tool_id, TOOL_EXEC);
     assert!(status_only.result.is_none());
-    assert_eq!(owner.list_tasks()[0].task_id, call.call_id);
+    let listed = owner.list_tasks();
+    assert_eq!(listed[0].task_id, call.call_id);
+    assert_eq!(listed[0].tool_id, status_only.task.tool_id);
     let (joined, old_result) = read_pages(&owner, &call.call_id).await?;
     assert!(joined.len() > 8192);
     assert_eq!(old_result, serde_json::to_value(&reply)?);

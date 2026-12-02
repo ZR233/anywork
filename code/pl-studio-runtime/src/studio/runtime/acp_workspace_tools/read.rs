@@ -60,8 +60,8 @@ pub(super) fn bind(
         ),
     ];
     for (kind, definition) in definitions {
-        // These tools may return an execution receipt at the foreground handoff.
-        let projection = prepare_binding(sink.tools, &definition, JsonInput::Object, false)?;
+        let projection = prepare_binding(sink.tools, &definition, JsonInput::Object, true)?
+            .with_pending_output_schema();
         let tool = ReadTool {
             definition,
             kind,

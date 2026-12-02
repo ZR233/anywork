@@ -330,9 +330,12 @@ async fn registry_recovers_original_receipts_and_keeps_secret_answers_live_only(
             .map(|row| (
                 row.interaction_id.as_str(),
                 row.tool_id.as_str(),
-                row.is_pending
+                row.status
             ))
-            .eq([("original", TOOL, true), ("previous", TOOL, false)])
+            .eq([
+                ("original", TOOL, InteractionStatus::Pending),
+                ("previous", TOOL, InteractionStatus::Cancelled),
+            ])
     );
     let id = receipts[0].interaction_id.as_str();
     let token = CancellationToken::new();
@@ -340,7 +343,7 @@ async fn registry_recovers_original_receipts_and_keeps_secret_answers_live_only(
         .query_interaction_receipt(id, &token)
         .await?
         .context("original pending receipt")?;
-    assert!(pending.is_pending());
+    assert_eq!(pending.status(), InteractionStatus::Pending);
     owner
         .answer_interaction(
             id,
@@ -358,7 +361,7 @@ async fn registry_recovers_original_receipts_and_keeps_secret_answers_live_only(
         .query_interaction_receipt(id, &token)
         .await?
         .context("live receipt")?;
-    assert!(!live.is_pending());
+    assert_eq!(live.status(), InteractionStatus::Resolved);
     let (live, accepted) = live.into_parts()?;
     let (author_result, _) = owner.interaction_status(None, None, &token)?.into_parts()?;
     assert_eq!(author_result, live);
@@ -378,8 +381,11 @@ async fn registry_recovers_original_receipts_and_keeps_secret_answers_live_only(
     assert!(
         receipts
             .iter()
-            .map(|row| (row.interaction_id.as_str(), row.is_pending))
-            .eq([("original", false), ("previous", false)])
+            .map(|row| (row.interaction_id.as_str(), row.status))
+            .eq([
+                ("original", InteractionStatus::Resolved),
+                ("previous", InteractionStatus::Cancelled),
+            ])
     );
     let (cold, _) = reopened
         .query_interaction_receipt(id, &token)
@@ -394,6 +400,12 @@ async fn registry_recovers_original_receipts_and_keeps_secret_answers_live_only(
     let foreign_dir = tempfile::tempdir()?;
     let foreign = load_root(foreign_dir.path(), "other-thread").await?;
     assert!(foreign.list_interaction_receipts().await?.is_empty());
+    assert_eq!(
+        foreign
+            .interaction_status(Some(id.into()), None, &token)?
+            .status(),
+        InteractionStatus::NotFound
+    );
     assert!(
         foreign
             .query_interaction_receipt(id, &token)
@@ -404,11 +416,11 @@ async fn registry_recovers_original_receipts_and_keeps_secret_answers_live_only(
     Ok(())
 }
 
-#[tokio::test]
-async fn installed_plan_approval_survives_sync_failure_and_conflicting_decision() -> Result<()> {
-    const OWNER: &str = "approval-thread";
-    const ID: &str = "approval";
-    let dir = tempfile::tempdir()?;
+async fn owner_with_pending_plan(
+    dir: &Path,
+    thread_id: &str,
+    interaction_id: &str,
+) -> Result<std::sync::Arc<AcpWorkflowPlanOwner>> {
     let (plan, submitted) = apply_plan_transition(
         &PlanRecord::default(),
         PlanTransitionArgs {
@@ -420,14 +432,16 @@ async fn installed_plan_approval_survives_sync_failure_and_conflicting_decision(
             expected_revision: Some(0),
             idempotency_key: None,
         },
-        ID.into(),
+        interaction_id.into(),
         PlanActor::Agent,
         1,
     )?;
     assert!(submitted.accepted);
     let mut pending = InteractionRecord::new(
-        AcpPendingInteraction::PlanConfirmation { id: ID.into() },
-        OWNER.into(),
+        AcpPendingInteraction::PlanConfirmation {
+            id: interaction_id.into(),
+        },
+        thread_id.into(),
         "anywork_plan_transition".into(),
         "plan-arguments".into(),
     );
@@ -440,8 +454,75 @@ async fn installed_plan_approval_survives_sync_failure_and_conflicting_decision(
             .hash
             .clone(),
     });
-    store_receipts(dir.path(), plan, vec![pending]).await?;
-    let owner = load_root(dir.path(), OWNER).await?;
+    store_receipts(dir, plan, vec![pending]).await?;
+    load_root(dir, thread_id).await
+}
+
+#[tokio::test]
+async fn agent_withdrawal_notifies_interaction_waiters_without_requesting_a_reminder() -> Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let id = "withdrawal";
+    let owner = owner_with_pending_plan(dir.path(), "withdrawal-thread", id).await?;
+    let token = CancellationToken::new();
+    let mut changes = owner.subscribe_interaction_wake();
+    changes.borrow_and_update();
+    assert_eq!(
+        owner
+            .interaction_status(Some(id.into()), None, &token)?
+            .status(),
+        InteractionStatus::Pending
+    );
+
+    let withdrawn = owner
+        .transition(
+            PlanTransitionArgs {
+                target_state: PlanState::Drafting,
+                content: None,
+                feedback: None,
+                reason: None,
+                force: false,
+                expected_revision: Some(1),
+                idempotency_key: None,
+            },
+            AcpPlanToolContext {
+                call_id: "withdraw".into(),
+                turn_id: "turn".into(),
+                now_ms: 2,
+            },
+        )
+        .await?;
+    assert!(withdrawn.accepted);
+    tokio::time::timeout(std::time::Duration::from_secs(5), changes.changed()).await??;
+    let (receipt, _) = owner
+        .interaction_status(Some(id.into()), None, &token)?
+        .into_parts()?;
+    assert_eq!(receipt["status"], "cancelled");
+    assert_eq!(receipt["decision"], "cancelled");
+    assert_eq!(receipt["planRevision"], 2);
+    assert_eq!(
+        owner
+            .query_interaction_receipt(id, &token)
+            .await?
+            .context("withdrawn receipt")?
+            .status(),
+        InteractionStatus::Cancelled
+    );
+    assert_eq!(
+        owner.list_interaction_receipts().await?[0].status,
+        InteractionStatus::Cancelled
+    );
+    assert!(owner.snapshot().pending_interaction.is_none());
+    assert!(owner.claim_interaction_wake().is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn installed_plan_approval_survives_sync_failure_and_conflicting_decision() -> Result<()> {
+    const OWNER: &str = "approval-thread";
+    const ID: &str = "approval";
+    let dir = tempfile::tempdir()?;
+    let owner = owner_with_pending_plan(dir.path(), OWNER, ID).await?;
     let path = dir.path().join(super::super::PLAN_FILE_NAME);
     let backup = path.with_extension("before.json");
     tokio::fs::rename(&path, &backup).await?;
@@ -450,10 +531,16 @@ async fn installed_plan_approval_survives_sync_failure_and_conflicting_decision(
         .answer_interaction(ID, AcpHostInteractionAnswer::ApprovePlan)
         .await;
     tokio::fs::remove_dir(&path).await?;
-    tokio::fs::rename(backup, &path).await?;
+    tokio::fs::rename(&backup, &path).await?;
     assert!(blocked.is_err());
-    assert!(owner.list_interaction_receipts().await?[0].is_pending);
+    assert_eq!(
+        owner.list_interaction_receipts().await?[0].status,
+        InteractionStatus::Pending
+    );
 
+    let mut changes = owner.subscribe_interaction_wake();
+    changes.borrow_and_update();
+    owner.set_persistence_confirmation_blocked_for_test(true);
     owner.fail_next_install_confirmation();
     let error = owner
         .answer_interaction(ID, AcpHostInteractionAnswer::ApprovePlan)
@@ -464,20 +551,29 @@ async fn installed_plan_approval_survives_sync_failure_and_conflicting_decision(
     let disk: serde_json::Value = serde_json::from_slice(&installed)?;
     assert_eq!(disk["state"], "approved");
     assert_eq!(disk["revision"], 2);
+    // Recovery can start from the owner signal without a tool query or another decision.
+    tokio::time::timeout(std::time::Duration::from_secs(5), changes.changed()).await??;
+    assert!(owner.snapshot().pending_interaction.is_some());
+    assert!(owner.claim_interaction_wake().is_none());
+    let failed_repair = owner.repair_persistence().await;
+    assert!(failed_repair.is_err());
+    assert!(!changes.has_changed()?);
+    assert!(owner.claim_interaction_wake().is_none());
+    owner.set_persistence_confirmation_blocked_for_test(false);
+    owner.repair_persistence().await?;
+    tokio::time::timeout(std::time::Duration::from_secs(5), changes.changed()).await??;
+    assert_eq!(owner.claim_interaction_wake().as_deref(), Some(ID));
+    owner.finish_interaction_wake(ID, false).await?;
     let token = CancellationToken::new();
-    assert!(
-        owner
-            .interaction_status(Some(ID.into()), None, &token)
-            .is_err()
-    );
     let (approval, _) = owner
-        .query_interaction_receipt(ID, &token)
-        .await?
-        .context("confirmed approval")?
+        .interaction_status(Some(ID.into()), None, &token)?
         .into_parts()?;
     assert_eq!(approval["decision"], "approved");
     assert_eq!(approval["planRevision"], 2);
-    assert!(!owner.list_interaction_receipts().await?[0].is_pending);
+    assert_eq!(
+        owner.list_interaction_receipts().await?[0].status,
+        InteractionStatus::Resolved
+    );
     let late = owner
         .answer_interaction(
             ID,

@@ -299,6 +299,7 @@ impl AcpResources {
             instructions: Some(instructions),
             project_observed_tool_call: Some(interaction_projection::project_tool_calls(
                 self.workflow_plan.get().map(Arc::downgrade),
+                service.ordinary_task_observation(),
             )),
         })
     }

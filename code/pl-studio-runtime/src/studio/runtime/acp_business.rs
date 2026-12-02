@@ -13,6 +13,7 @@ pub(crate) use api::AcpBusinessOwner;
 pub use api::AcpSessionOpen;
 pub use observation::{AcpSessionCompletion, AcpSessionObservation};
 pub(crate) use resources::{AcpCloseOutcome, AcpResources};
+pub(super) use workflow_plan::InteractionStatus;
 pub(crate) use workflow_plan::{AcpPlanToolContext, AcpWorkflowPlanOwner};
 
 #[cfg(all(test, target_os = "linux"))]

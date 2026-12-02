@@ -27,7 +27,7 @@ use super::{
 };
 use crate::{
     studio::runtime::{
-        acp_business::AcpWorkflowPlanOwner,
+        acp_business::{AcpWorkflowPlanOwner, InteractionStatus},
         acp_workspace_tools::{
             WorkspaceTools,
             task_contract::{self, QueryOutput, WaitInput, WaitOutput},
@@ -90,6 +90,8 @@ pub(super) struct CallRegistry {
     opened_at: SystemTime,
     pub(super) workspace: Option<std::sync::Arc<WorkspaceTools>>,
     pub(super) workflow: Option<std::sync::Arc<AcpWorkflowPlanOwner>>,
+    #[cfg(test)]
+    pub(super) interaction_wait_ready: tokio::sync::Notify,
 }
 
 impl Default for CallRegistry {
@@ -100,6 +102,8 @@ impl Default for CallRegistry {
             opened_at: SystemTime::now(),
             workspace: None,
             workflow: None,
+            #[cfg(test)]
+            interaction_wait_ready: tokio::sync::Notify::new(),
         }
     }
 }
@@ -122,6 +126,22 @@ impl CallRegistry {
 
     fn origin(&self, id: &str) -> Option<Origin> {
         self.origins().get(id).cloned()
+    }
+
+    /// A nonblocking, Studio-only proof about an already admitted call. Both
+    /// unknown and potentially interactive origins must be treated as private.
+    pub(super) fn has_ordinary_origin(&self, id: &str) -> bool {
+        self.origins.try_lock().is_ok_and(|origins| {
+            origins.get(id).is_some_and(|origin| {
+                matches!(
+                    origin.source,
+                    Source::Workspace
+                        | Source::Owned {
+                            may_interact: false
+                        }
+                )
+            })
+        })
     }
 
     fn register(&self, id: &str, tool: String, run: Option<RunId>, source: Source) {
@@ -282,43 +302,32 @@ impl CallRegistry {
         let created_at = self
             .origin(&interaction_task_id(id))
             .map_or(self.opened_at, |origin| origin.accepted_at);
-        let pending = reply.is_pending();
+        let status = reply.status();
         let (value, _) = reply
             .into_parts()
             .map_err(|_| HostError::ResultUnavailable)?;
         let mut receipt = HostResult::json(value, false);
-        if pending && first_acceptance {
+        if matches!(status, InteractionStatus::Pending) && first_acceptance {
             receipt.interaction_id = Some(id.into());
         }
-        let state = if pending {
-            HostCallState::AwaitingInteraction(receipt)
-        } else {
-            HostCallState::Complete(receipt)
-        };
-        Ok(Some(snapshot(
-            task_id.into(),
-            created_at,
-            created_at,
-            state,
-        )))
+        Ok(interaction_call_state(status, receipt)
+            .map(|state| snapshot(task_id.into(), created_at, created_at, state)))
     }
 
     pub(super) fn resume_interaction(
         &self,
         id: String,
-        pending: bool,
+        status: InteractionStatus,
         receipt: HostResult,
-    ) -> HostCallOutcome {
+    ) -> Result<HostCallOutcome, HostError> {
         let task_id = interaction_task_id(&id);
         let created_at = self
             .origin(&task_id)
             .map_or(self.opened_at, |origin| origin.accepted_at);
-        let state = if pending {
-            HostCallState::AwaitingInteraction(receipt)
-        } else {
-            HostCallState::Complete(receipt)
-        };
-        HostCallOutcome::Accepted(snapshot(task_id, created_at, created_at, state))
+        let state = interaction_call_state(status, receipt).ok_or(HostError::InvalidRequest)?;
+        Ok(HostCallOutcome::Accepted(snapshot(
+            task_id, created_at, created_at, state,
+        )))
     }
 
     pub(super) async fn get(
@@ -422,7 +431,7 @@ impl CallRegistry {
             .map_err(|_| HostError::ResultUnavailable)?
             .into_iter()
             .find(|entry| entry.interaction_id == id)
-            .map(|entry| interaction_view(&entry.interaction_id, entry.tool_id, entry.is_pending)))
+            .and_then(|entry| interaction_view(&entry.interaction_id, entry.tool_id, entry.status)))
     }
 
     pub(super) async fn cancel(&self, id: &str) -> Result<TaskCancellationReceipt, HostError> {
@@ -479,12 +488,10 @@ impl CallRegistry {
                 let origin = origins.get(&id);
                 if filter.matches_run(origin.and_then(|origin| origin.run), active_run)
                     && filter.matches_tool(&receipt.tool_id)
+                    && let Some(view) =
+                        interaction_view(&receipt.interaction_id, receipt.tool_id, receipt.status)
                 {
-                    candidates.push(interaction_view(
-                        &receipt.interaction_id,
-                        receipt.tool_id,
-                        receipt.is_pending,
-                    ));
+                    candidates.push(view);
                 }
             }
         }
@@ -606,6 +613,8 @@ impl CallRegistry {
             if self.interaction_status(id).await?.status != TaskStatus::Running {
                 return Ok(());
             }
+            #[cfg(test)]
+            self.interaction_wait_ready.notify_one();
             tokio::select! {
                 update = changes.changed() => update?,
                 _ = cancellation.cancelled() => return Err(HostError::Closed.into()),
@@ -648,6 +657,7 @@ impl CallRegistry {
         for task in &mut tasks {
             *task = self.status(&task.task_id).await?;
         }
+        let timed_out = timed_out && tasks.iter().all(|task| task.status == TaskStatus::Running);
         Ok(WaitOutput { tasks, timed_out })
     }
 
@@ -721,17 +731,34 @@ fn interaction_id(task_id: &str) -> Option<&str> {
         .filter(|id| id.starts_with("acp-call-"))
 }
 
-fn interaction_view(id: &str, tool_id: String, pending: bool) -> TaskStatusView {
-    TaskStatusView {
+fn interaction_call_state(status: InteractionStatus, receipt: HostResult) -> Option<HostCallState> {
+    Some(match status {
+        InteractionStatus::Pending => HostCallState::AwaitingInteraction(receipt),
+        InteractionStatus::Resolved => HostCallState::Complete(receipt),
+        InteractionStatus::Cancelled => HostCallState::Cancelled {
+            partial_result: Some(receipt),
+        },
+        InteractionStatus::NotFound => return None,
+    })
+}
+
+fn interaction_view(
+    id: &str,
+    tool_id: String,
+    status: InteractionStatus,
+) -> Option<TaskStatusView> {
+    let status = match status {
+        InteractionStatus::Pending => TaskStatus::Running,
+        InteractionStatus::Resolved => TaskStatus::Succeeded,
+        InteractionStatus::Cancelled => TaskStatus::Cancelled,
+        InteractionStatus::NotFound => return None,
+    };
+    Some(TaskStatusView {
         task_id: interaction_task_id(id),
         tool_id,
-        status: if pending {
-            TaskStatus::Running
-        } else {
-            TaskStatus::Succeeded
-        },
+        status,
         cancel_requested: false,
-    }
+    })
 }
 
 fn cancel_interaction(task: TaskStatusView) -> Result<TaskCancellationReceipt, HostError> {
@@ -753,7 +780,7 @@ enum ListScope {
 #[derive(Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ListInput {
-    /// Exact tool name from the Host MCP catalog.
+    /// Tool ID returned by the task receipt. The original unprefixed name also works.
     #[serde(default)]
     tool_id: Option<String>,
     /// `turn` limits candidates to the active ACP prompt. Defaults to `session`.
@@ -770,7 +797,9 @@ impl ListInput {
     }
 
     fn matches_tool(&self, tool: &str) -> bool {
-        self.tool_id.as_deref().is_none_or(|filter| filter == tool)
+        self.tool_id
+            .as_deref()
+            .is_none_or(|filter| filter == tool || tool.strip_prefix("anywork_") == Some(filter))
     }
 }
 
@@ -845,6 +874,41 @@ pub(super) fn attach_management(tools: &mut BTreeMap<String, HostBinding>) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn studio_observation_requires_an_accessible_ordinary_call_origin() {
+        let calls = CallRegistry::default();
+        for (id, tool, source, ordinary) in [
+            (
+                "task:workspace",
+                "anywork_exec_command",
+                Source::Workspace,
+                true,
+            ),
+            (
+                "task:direct",
+                "anywork_read_text_file",
+                Source::Owned {
+                    may_interact: false,
+                },
+                true,
+            ),
+            (
+                "task:question",
+                "anywork_request_user_input",
+                Source::Owned { may_interact: true },
+                false,
+            ),
+        ] {
+            calls.register(id, tool.into(), None, source);
+            assert_eq!(calls.has_ordinary_origin(id), ordinary);
+        }
+        assert!(!calls.has_ordinary_origin("task:missing-from-owner"));
+        let held = calls.origins();
+        assert!(!calls.has_ordinary_origin("task:workspace"));
+        drop(held);
+        assert!(calls.has_ordinary_origin("task:workspace"));
+    }
     use any_agent::{
         context::ContextContent,
         tool::{ToolOutput, opaque::ToolError},

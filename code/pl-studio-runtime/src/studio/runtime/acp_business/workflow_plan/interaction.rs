@@ -122,9 +122,9 @@ enum Resolution {
     },
 }
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-enum Status {
+pub(in crate::studio::runtime) enum InteractionStatus {
     Pending,
     Resolved,
     Cancelled,
@@ -138,7 +138,7 @@ pub(in crate::studio::runtime) struct InteractionReply {
     interaction_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     kind: Option<&'static str>,
-    status: Status,
+    status: InteractionStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
     submitted_plan_revision: Option<u64>,
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
@@ -151,7 +151,7 @@ pub(in crate::studio::runtime) struct InteractionReply {
 pub(in crate::studio::runtime) struct InteractionReceiptSummary {
     pub interaction_id: String,
     pub tool_id: String,
-    pub is_pending: bool,
+    pub status: InteractionStatus,
 }
 
 impl InteractionReply {
@@ -159,7 +159,7 @@ impl InteractionReply {
         Self {
             interaction_id: id,
             kind: None,
-            status: Status::NotFound,
+            status: InteractionStatus::NotFound,
             submitted_plan_revision: None,
             resolution: None,
             first_acceptance: false,
@@ -176,8 +176,8 @@ impl InteractionReply {
         Ok((serde_json::to_value(self)?, accepted))
     }
 
-    pub(in crate::studio::runtime) fn is_pending(&self) -> bool {
-        matches!(self.status, Status::Pending)
+    pub(in crate::studio::runtime) fn status(&self) -> InteractionStatus {
+        self.status
     }
 }
 
@@ -187,6 +187,13 @@ pub(in crate::studio::runtime) enum PlanToolReply {
 }
 
 impl PlanToolReply {
+    pub(in crate::studio::runtime) fn interaction_status(&self) -> Option<InteractionStatus> {
+        match self {
+            Self::Transition(_) => None,
+            Self::Interaction(reply) => Some(reply.status()),
+        }
+    }
+
     pub(in crate::studio::runtime) fn into_parts(
         self,
     ) -> serde_json::Result<(serde_json::Value, Option<String>)> {
@@ -225,7 +232,15 @@ impl InteractionRecord {
     }
 
     pub fn is_pending(&self) -> bool {
-        self.resolution.is_none()
+        matches!(self.status(), InteractionStatus::Pending)
+    }
+
+    fn status(&self) -> InteractionStatus {
+        match self.resolution {
+            None => InteractionStatus::Pending,
+            Some(Resolution::Cancelled { .. }) => InteractionStatus::Cancelled,
+            Some(_) => InteractionStatus::Resolved,
+        }
     }
 
     fn matches_plan(&self, plan: &PlanRecord) -> bool {
@@ -271,11 +286,6 @@ impl InteractionRecord {
 
     fn public_reply(&self, first_acceptance: bool) -> InteractionReply {
         let resolution = self.resolution.clone();
-        let status = match resolution {
-            None => Status::Pending,
-            Some(Resolution::Cancelled { .. }) => Status::Cancelled,
-            Some(_) => Status::Resolved,
-        };
         let kind = match self.view {
             AcpPendingInteraction::Question { .. } => "question",
             AcpPendingInteraction::PlanConfirmation { .. } => "planConfirmation",
@@ -283,7 +293,7 @@ impl InteractionRecord {
         InteractionReply {
             interaction_id: Some(self.id().into()),
             kind: Some(kind),
-            status,
+            status: self.status(),
             submitted_plan_revision: self.plan_version.as_ref().map(|version| version.revision),
             resolution,
             first_acceptance,
@@ -298,7 +308,7 @@ impl InteractionRecord {
         InteractionReceiptSummary {
             interaction_id: self.id().into(),
             tool_id: self.tool_id.clone(),
-            is_pending: self.is_pending(),
+            status: self.status(),
         }
     }
 
@@ -629,6 +639,15 @@ impl AcpWorkflowPlanOwner {
         serde_json::to_value(record.public_reply(false)).ok()
     }
 
+    #[cfg(test)]
+    pub(in crate::studio::runtime::acp_business) fn with_interaction_observation_lock(
+        &self,
+        test: impl FnOnce(),
+    ) {
+        let _held = self.inner.lock().unwrap();
+        test();
+    }
+
     pub(in crate::studio::runtime::acp_business) async fn answer_interaction(
         &self,
         id: &str,
@@ -731,14 +750,15 @@ impl AcpWorkflowPlanOwner {
                 plan,
                 interactions,
                 &modes,
-                PlanPublication::Decision,
+                PlanPublication::Snapshot,
                 (),
             )
         })
         .await
     }
 
-    /// Subscribe before looking for a claim so a concurrent decision cannot be missed.
+    /// Subscribe before reading a receipt or repairing and looking for a claim.
+    /// Terminal changes and unconfirmed writes both notify; a claim still requires a human decision.
     pub(in crate::studio::runtime) fn subscribe_interaction_wake(&self) -> watch::Receiver<u64> {
         self.interaction_wakes.subscribe()
     }

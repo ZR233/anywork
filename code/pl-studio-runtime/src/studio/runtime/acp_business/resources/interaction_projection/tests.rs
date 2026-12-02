@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::acp_transport_fixture::AcpTransportFixture;
 use crate::diagnostics::tests::DiagnosticCapture;
@@ -9,11 +9,160 @@ use crate::{AcpOpenIntent, AcpSessionEvent, acp_schema};
 
 const SECRET: &str = "synthetic-interaction-echo-f978f0";
 
+fn opaque_question_echo(task: &str) -> Value {
+    json!([
+        {"update": {
+            "sessionUpdate": "tool_call", "toolCallId": "opaque-query",
+            "name": "mcp__anywork__anywork_get_tool_task", "title": "Read result",
+            "rawInput":{"taskId":task,"resultCursor":0},
+            "rawOutput":SECRET,
+            "content":[{"type":"content","content":{"type":"text","text":SECRET}}]
+        }},
+        {"update": {
+            "sessionUpdate":"tool_call_update","toolCallId":"opaque-query","status":"completed",
+            "rawOutput":SECRET,
+            "content":[{"type":"content","content":{"type":"text","text":SECRET}}]
+        }}
+    ])
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn live_query_echo_cannot_expose_an_answer_when_the_owner_lock_is_busy() -> Result<()> {
+    use crate::studio::runtime::acp_business::session_tests::enter_acp_planning;
+    use crate::{AcpHostInteractionAnswer, SessionId, UserInputAnswer, UserQuestion};
+    use tokio_util::sync::CancellationToken;
+
+    let fixture = AcpTransportFixture::new("prompt-hold").await?;
+    let release = fixture.home.path().join("release");
+    let runtime = &fixture.runtime;
+    let result = async {
+        let mut open = fixture.open().await?;
+        AcpTransportFixture::ready(&mut open).await?;
+        let target = open.target.clone();
+        let session = runtime
+            .sessions
+            .get(&SessionId::new(target.session_id.clone())?)
+            .context("ACP session owner")?;
+        let resources = session
+            .resident_acp(&target.thread_id)?
+            .context("ACP resources")?;
+        let owner = resources
+            .workflow_plan
+            .get()
+            .context("workflow owner")?
+            .clone();
+        runtime
+            .prompt_acp_session(
+                target.clone(),
+                vec![acp_schema::ContentBlock::Text(
+                    acp_schema::TextContent::new("Hold this prompt"),
+                )],
+            )
+            .await?;
+        enter_acp_planning(&owner).await?;
+        let id = "acp-call-live-lock-fixture";
+        let cancel = CancellationToken::new();
+        let (pending, _) = owner
+            .ask_user(
+                id.into(),
+                vec![UserQuestion {
+                    id: "private".into(),
+                    header: "Private".into(),
+                    question: "Which confidential value?".into(),
+                    is_secret: true,
+                    options: None,
+                }],
+                super::ASK.into(),
+                "private-question-fixture".into(),
+                &cancel,
+            )
+            .await?
+            .into_parts()?;
+        ensure!(pending["status"] == "pending");
+        runtime
+            .answer_acp_host_interaction(
+                target.clone(),
+                id.into(),
+                AcpHostInteractionAnswer::Question {
+                    answers: [(
+                        "private".into(),
+                        UserInputAnswer {
+                            answers: vec![SECRET.into()],
+                        },
+                    )]
+                    .into(),
+                },
+            )
+            .await?;
+        let (model, _) = owner
+            .query_interaction_receipt(id, &cancel)
+            .await?
+            .context("model-readable original receipt")?
+            .into_parts()?;
+        ensure!(model["answers"]["private"]["answers"][0] == SECRET);
+        std::fs::write(
+            fixture.home.path().join("interaction-echo.json"),
+            serde_json::to_vec(&opaque_question_echo(&format!("task:{id}")))?,
+        )?;
+
+        let (locked_tx, locked_rx) = tokio::sync::oneshot::channel();
+        let (unlock_tx, unlock_rx) = tokio::sync::oneshot::channel();
+        let lock_owner = owner.clone();
+        let locker = tokio::task::spawn_blocking(move || {
+            lock_owner.with_interaction_observation_lock(|| {
+                let _ = locked_tx.send(());
+                let _ = unlock_rx.blocking_recv();
+            });
+        });
+        let observed = tokio::time::timeout(Duration::from_secs(15), async {
+            locked_rx.await?;
+            ensure!(
+                owner.observed_question_receipt(id).is_none(),
+                "owner lock must be busy"
+            );
+            std::fs::write(&release, "release original prompt")?;
+            let observer = open.observation.as_mut().context("original observer")?;
+            let mut echoes = Vec::new();
+            while echoes.len() < 2 {
+                match observer.recv().await.context("ACP observation ended")? {
+                    AcpSessionEvent::Update { update, .. } => {
+                        let update = serde_json::to_value(update)?;
+                        if update["update"]["toolCallId"] == "opaque-query" {
+                            echoes.push(update);
+                        }
+                    }
+                    AcpSessionEvent::Failed { .. } | AcpSessionEvent::Gap { .. } => {
+                        anyhow::bail!("ACP tool echo was not delivered");
+                    }
+                    _ => {}
+                }
+            }
+            Ok::<_, anyhow::Error>(echoes)
+        })
+        .await;
+        let _ = unlock_tx.send(());
+        locker.await?;
+        let echoes = observed??;
+        ensure!(!serde_json::to_string(&echoes)?.contains(SECRET));
+        ensure!(echoes[0]["update"]["rawOutput"].is_null());
+        ensure!(echoes[1]["update"]["rawOutput"] == super::REDACTED);
+        ensure!(echoes[1]["update"]["status"] == "completed");
+        ensure!(runtime.close_acp_session(target).await?.local_complete);
+        Ok::<_, anyhow::Error>(())
+    }
+    .await;
+    std::fs::write(release, "release original prompt")?;
+    let shutdown = runtime.shutdown_runtime().await;
+    result?;
+    shutdown?;
+    Ok(())
+}
+
 #[test]
 fn old_unidentified_partial_cannot_expose_an_evicted_receipt() {
     use pl_acp::session::{ObservedToolCall, RunId};
 
-    let mut project = super::project_tool_calls(None);
+    let mut project = super::project_tool_calls(None, |_| false);
     let first = Some(RunId {
         instance: 1,
         sequence: 1,
@@ -51,6 +200,51 @@ fn old_unidentified_partial_cannot_expose_an_evicted_receipt() {
         ordinary.fields.raw_output,
         Some(json!("later shell output"))
     );
+}
+
+#[test]
+fn query_details_require_a_live_ordinary_origin_on_each_observation() {
+    use pl_acp::session::ObservedToolCall;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    let available = Arc::new(AtomicBool::new(true));
+    let lookup = available.clone();
+    let mut project = super::project_tool_calls(None, move |id| {
+        id == "task:ordinary" && lookup.load(Ordering::Relaxed)
+    });
+    let page = |id: &str| {
+        json!({
+            "task":{"taskId":id,"toolId":"anywork_exec_command","status":"succeeded","cancelRequested":false},
+            "result":{"content":"command output"}
+        })
+    };
+    let mut call = acp_schema::ToolCall::new("ordinary-query", "Task result")
+        .name(super::QUERY)
+        .raw_input(json!({"taskId":"task:ordinary","resultCursor":0}))
+        .raw_output(page("task:ordinary"));
+    assert!(!project(None, ObservedToolCall::Call(&mut call)));
+    assert_eq!(call.raw_output, Some(page("task:ordinary")));
+    let mut delta = acp_schema::ToolCallUpdate::new(
+        "ordinary-query",
+        acp_schema::ToolCallUpdateFields::new().raw_output(json!("more command output")),
+    );
+    assert!(!project(None, ObservedToolCall::Update(&mut delta)));
+    assert_eq!(delta.fields.raw_output, Some(json!("more command output")));
+
+    available.store(false, Ordering::Relaxed);
+    assert!(project(None, ObservedToolCall::Update(&mut delta)));
+    assert_eq!(delta.fields.raw_output, Some(json!(super::REDACTED)));
+
+    available.store(true, Ordering::Relaxed);
+    let mut forged = acp_schema::ToolCall::new("forged-query", "Task result")
+        .name(super::QUERY)
+        .raw_input(json!({"taskId":"task:unknown-ask","resultCursor":0}))
+        .raw_output(page("task:ordinary"));
+    assert!(project(None, ObservedToolCall::Call(&mut forged)));
+    assert!(forged.raw_output.is_none());
 }
 
 #[tokio::test]
@@ -116,7 +310,7 @@ async fn structured_host_echo_is_hidden_in_live_and_loaded_tool_details() -> Res
         }},
         {"update": {
             "sessionUpdate": "tool_call_update", "toolCallId": "shell-query",
-            "rawOutput":{"task":{"taskId":"task:acp-call-shell","toolId":"anywork_exec_command"},"result":{"content":"command output"}}
+            "rawOutput":{"task":{"taskId":"task:acp-call-shell","toolId":"anywork_exec_command","status":"succeeded","cancelRequested":false},"result":{"content":"command output"}}
         }},
         {"update": {
             "sessionUpdate": "tool_call_update", "toolCallId": "question-page",
@@ -127,6 +321,9 @@ async fn structured_host_echo_is_hidden_in_live_and_loaded_tool_details() -> Res
             }}}
         }}
     ]);
+    let mut updates = updates.as_array().unwrap().clone();
+    let opaque = opaque_question_echo("task:acp-call-missing-from-cold-owner");
+    updates.extend(opaque.as_array().unwrap().iter().cloned());
     std::fs::write(
         fixture.home.path().join("interaction-echo.json"),
         serde_json::to_vec(&updates)?,
@@ -172,7 +369,7 @@ async fn structured_host_echo_is_hidden_in_live_and_loaded_tool_details() -> Res
                     _ => {}
                 }
             }
-            ensure!(seen.len() == 15, "{seen:?}");
+            ensure!(seen.len() == 17, "{seen:?}");
             ensure!(!serde_json::to_string(&seen)?.contains(SECRET));
             ensure!(seen[0]["update"]["name"] == "anywork_request_user_input");
             ensure!(seen[0]["update"]["rawOutput"].is_null() && seen[0]["_meta"].is_null());
@@ -190,7 +387,10 @@ async fn structured_host_echo_is_hidden_in_live_and_loaded_tool_details() -> Res
                 ensure!(seen[index]["update"]["rawOutput"] == super::REDACTED);
                 ensure!(seen[index]["update"]["content"] == json!([]));
             }
-            ensure!(seen[13]["update"]["rawOutput"]["result"]["content"] == "command output");
+            ensure!(seen[13]["update"]["rawOutput"] == super::REDACTED);
+            ensure!(seen[15]["update"]["rawOutput"].is_null());
+            ensure!(seen[16]["update"]["rawOutput"] == super::REDACTED);
+            ensure!(seen[16]["update"]["status"] == "completed");
             ensure!(
                 fixture
                     .runtime

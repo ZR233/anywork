@@ -26,6 +26,7 @@ use crate::workflow_tool::{
 mod interaction;
 mod persistence;
 
+pub(in crate::studio::runtime) use interaction::InteractionStatus;
 use interaction::{InteractionRecord, WakeClaim};
 
 const WORKFLOW_FILE_NAME: &str = "acp-workflow.json";
@@ -92,6 +93,8 @@ pub(crate) struct AcpWorkflowPlanOwner {
     persistence_closed: CancellationToken,
     #[cfg(test)]
     fail_after_install: Arc<std::sync::atomic::AtomicBool>,
+    #[cfg(test)]
+    block_install_confirmation: Arc<std::sync::atomic::AtomicBool>,
     updates: watch::Sender<Option<AcpWorkflowStateSnapshot>>,
     interaction_wakes: watch::Sender<u64>,
     session: OnceLock<pl_acp::session::Session>,
@@ -174,6 +177,8 @@ impl AcpWorkflowPlanOwner {
             persistence_closed: CancellationToken::new(),
             #[cfg(test)]
             fail_after_install: Arc::default(),
+            #[cfg(test)]
+            block_install_confirmation: Arc::default(),
             updates,
             interaction_wakes: watch::channel(0).0,
             session: OnceLock::new(),
@@ -519,6 +524,8 @@ impl AcpWorkflowPlanOwner {
         .await
     }
 
+    /// Confirms the original replacement, if one is awaiting confirmation.
+    /// Call after subscribing to interaction changes so a later failed write is observable.
     pub(in crate::studio::runtime) async fn repair_persistence(&self) -> Result<()> {
         let unconfirmed = self
             .inner
@@ -537,6 +544,15 @@ impl AcpWorkflowPlanOwner {
     pub(in crate::studio::runtime) fn fail_next_install_confirmation(&self) {
         self.fail_after_install
             .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    #[cfg(test)]
+    pub(in crate::studio::runtime) fn set_persistence_confirmation_blocked_for_test(
+        &self,
+        blocked: bool,
+    ) {
+        self.block_install_confirmation
+            .store(blocked, std::sync::atomic::Ordering::Release);
     }
 
     async fn commit_record<T, F>(&self, prepare: F) -> Result<T>
@@ -562,6 +578,8 @@ impl AcpWorkflowPlanOwner {
         let resources_dir = self.resources_dir.clone();
         #[cfg(test)]
         let fail_after_install = Arc::clone(&self.fail_after_install);
+        #[cfg(test)]
+        let block_install_confirmation = Arc::clone(&self.block_install_confirmation);
         tokio::spawn(async move {
             let outcome = async {
                 let _gate = gate.lock().await;
@@ -582,6 +600,11 @@ impl AcpWorkflowPlanOwner {
                         )
                     });
                 if let Some((path, bytes, previous)) = uncertain {
+                    #[cfg(test)]
+                    ensure!(
+                        !block_install_confirmation.load(std::sync::atomic::Ordering::Acquire),
+                        "injected failure while confirming ACP state replacement"
+                    );
                     persistence::confirm(path, bytes, previous).await?;
                     let mut guard = inner
                         .lock()
@@ -624,6 +647,8 @@ impl AcpWorkflowPlanOwner {
                             .unwrap_or_else(std::sync::PoisonError::into_inner)
                             .unconfirmed_write =
                             Some(Box::new(UnconfirmedWrite { record, previous }));
+                        // A subscriber can now repair the candidate even when no tool or UI
+                        // caller returns. This is not an admitted ACP reminder.
                         interaction_wakes.send_modify(|version| *version += 1);
                         Err(error)
                     }
@@ -761,7 +786,6 @@ fn apply_plan_transition(
 enum PlanPublication {
     Quiet,
     Snapshot,
-    Decision,
 }
 
 enum PreparedRecord<T> {
@@ -783,7 +807,6 @@ struct PreparedInstall {
     bytes: Arc<[u8]>,
     install: InstalledRecord,
     snapshot: Option<AcpWorkflowStateSnapshot>,
-    notify_wake: bool,
 }
 
 impl PreparedInstall {
@@ -793,12 +816,13 @@ impl PreparedInstall {
         updates: &watch::Sender<Option<AcpWorkflowStateSnapshot>>,
         wakes: &watch::Sender<u64>,
     ) {
+        let was_pending = guard.active_interaction().is_some();
         self.install.commit(guard);
         if let Some(mut snapshot) = self.snapshot {
             snapshot.pending_interaction = guard.pending_interaction();
             updates.send_replace(Some(snapshot));
         }
-        if self.notify_wake {
+        if was_pending && guard.active_interaction().is_none() {
             wakes.send_modify(|version| *version += 1);
         }
     }
@@ -853,7 +877,6 @@ fn write_workflow<T>(
             bytes: bytes.into(),
             install: InstalledRecord::Workflow(Box::new(workflow)),
             snapshot,
-            notify_wake: false,
         },
         value,
     })))
@@ -886,7 +909,6 @@ fn write_plan<T>(
             bytes: bytes.into(),
             install: InstalledRecord::Plan(Box::new(state)),
             snapshot,
-            notify_wake: matches!(publication, PlanPublication::Decision),
         },
         value,
     })))

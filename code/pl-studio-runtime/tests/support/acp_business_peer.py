@@ -177,6 +177,8 @@ for line in sys.stdin:
             (root / 'prompting').write_text('received')
             while not (root / 'release').exists():
                 time.sleep(0.01)
+            if (root / 'interaction-echo.json').exists():
+                interaction_echo(sid)
         usage = msg['params']['prompt'] == [{'type':'text','text':'/usage'}]
         if usage:
             with (root / 'usage-sessions').open('a') as log:
