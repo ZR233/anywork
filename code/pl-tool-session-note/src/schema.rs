@@ -51,7 +51,7 @@ impl SessionNoteToolKind {
                 "Create or replace the persistent session note when its revision still matches."
             }
             Self::ApplyPatch => {
-                "Atomically edit the persistent session note with a Codex-style patch for session-note.md."
+                "Atomically apply a complete Codex-style patch to session-note.md at the expected revision. The `patch` string must begin with `*** Begin Patch` and end with `*** End Patch`, each on its own line."
             }
         }
     }
