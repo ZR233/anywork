@@ -17,6 +17,7 @@ impl ProviderErrorPolicy for OpenAiErrorPolicy {
         &self,
         input: ProviderErrorInput<'_>,
     ) -> Result<Option<ClassifiedProviderError>, ErrorDecodeError> {
+        let http_bad_gateway = is_http_bad_gateway(&input);
         if let Some(error) = decode_openai_error(&input)? {
             let status = input.failure_status(error.http_status);
             let code = error.code.as_deref();
@@ -42,7 +43,8 @@ impl ProviderErrorPolicy for OpenAiErrorPolicy {
                 ) => ProviderRecovery::FullContext,
                 _ => ProviderRecovery::None,
             };
-            let mut classified = ClassifiedProviderError::from(OfficialError { error, status });
+            let fallback = official_http_fallback(status, http_bad_gateway);
+            let mut classified = ClassifiedProviderError::from(OfficialError { error, fallback });
             classified.recovery = recovery;
             return Ok(Some(classified));
         }
@@ -50,24 +52,24 @@ impl ProviderErrorPolicy for OpenAiErrorPolicy {
             .endpoint
             .is_some_and(|endpoint| endpoint.authorization.is_some())
             && let Some(payload) = input.payload
-            && let Some(error) = delegated_error(payload, input.http_status)?
+            && let Some(error) = delegated_error(payload, input.http_status, http_bad_gateway)?
         {
             return Ok(Some(error));
         }
         Ok(input
             .http_status
             .filter(|status| *status >= 400)
-            .map(openai_http_fallback))
+            .map(|status| official_http_fallback(Some(status), http_bad_gateway)))
     }
 }
 
 struct OfficialError {
     error: OpenAiError,
-    status: Option<u16>,
+    fallback: ClassifiedProviderError,
 }
 
 impl From<OfficialError> for ClassifiedProviderError {
-    fn from(OfficialError { error, status }: OfficialError) -> Self {
+    fn from(OfficialError { error, fallback }: OfficialError) -> Self {
         let code = error.code.as_deref();
         let error_type = error.error_type.as_deref();
         // A specific permanent subtype wins over the generic rate-limit and server categories.
@@ -96,7 +98,6 @@ impl From<OfficialError> for ClassifiedProviderError {
                 | "invalid_previous_response_id" => Some(Kind::InvalidRequest),
                 _ => None,
             });
-        let fallback = status.map_or_else(|| Self::from_http_status(None), openai_http_fallback);
         let (kind, retryable) = if let Some(kind) = error.terminal_kind.or(permanent) {
             (kind, false)
         } else if code == Some("websocket_connection_limit_reached") {
@@ -132,10 +133,23 @@ impl From<OfficialError> for ClassifiedProviderError {
     }
 }
 
-fn openai_http_fallback(status: u16) -> ClassifiedProviderError {
-    let mut result = ClassifiedProviderError::from_http_status(Some(status));
-    if status == 408 {
+fn official_http_fallback(status: Option<u16>, http_bad_gateway: bool) -> ClassifiedProviderError {
+    let mut result = openai_http_fallback(status, http_bad_gateway);
+    if status == Some(408) {
         result.kind = Kind::Transport;
+        result.retryable = true;
+    }
+    result
+}
+
+fn is_http_bad_gateway(input: &ProviderErrorInput<'_>) -> bool {
+    input.entry == ProviderErrorEntry::HttpResponse && input.http_status == Some(502)
+}
+
+fn openai_http_fallback(status: Option<u16>, http_bad_gateway: bool) -> ClassifiedProviderError {
+    let mut result = ClassifiedProviderError::from_http_status(status);
+    if http_bad_gateway {
+        result.kind = Kind::ServiceBusy;
         result.retryable = true;
     }
     result
@@ -168,20 +182,21 @@ impl From<DelegatedError> for ClassifiedProviderError {
 fn delegated_error(
     payload: &Value,
     status: Option<u16>,
+    http_bad_gateway: bool,
 ) -> Result<Option<ClassifiedProviderError>, ErrorDecodeError> {
     if payload.get("success").and_then(Value::as_bool) == Some(false) {
         let error: DelegatedError = serde_json::from_value(payload.clone())?;
         debug_assert!(!error.success);
         let mut result = ClassifiedProviderError::from(error);
         if result.kind == Kind::Unknown {
-            let fallback = ClassifiedProviderError::from_http_status(status);
+            let fallback = openai_http_fallback(status, http_bad_gateway);
             result.kind = fallback.kind;
             result.retryable = fallback.retryable;
         }
         return Ok(Some(result));
     }
     Ok(payload.get("detail").and_then(Value::as_str).map(|detail| {
-        let mut error = ClassifiedProviderError::from_http_status(status);
+        let mut error = openai_http_fallback(status, http_bad_gateway);
         error.message = detail.to_owned();
         error
     }))
@@ -192,11 +207,14 @@ impl ProviderErrorPolicy for CompatibleErrorPolicy {
         &self,
         input: ProviderErrorInput<'_>,
     ) -> Result<Option<ClassifiedProviderError>, ErrorDecodeError> {
+        let http_bad_gateway = is_http_bad_gateway(&input);
         let Some(error) = decode_openai_error(&input)? else {
-            return Ok(None);
+            return Ok(
+                http_bad_gateway.then(|| openai_http_fallback(input.http_status, http_bad_gateway))
+            );
         };
         let fallback =
-            ClassifiedProviderError::from_http_status(input.failure_status(error.http_status));
+            openai_http_fallback(input.failure_status(error.http_status), http_bad_gateway);
         let code = error.code.as_deref();
         let error_type = error.error_type.as_deref();
         let (kind, retryable) = if let Some(kind) = error.terminal_kind {
@@ -233,6 +251,207 @@ mod tests {
     use reqwest::header::{HeaderMap, HeaderValue};
     use serde_json::json;
     use std::time::Duration;
+
+    #[test]
+    fn http_502_fallback_retains_structured_reasons_and_retry_hint() {
+        let observed_at = ErrorObservedAt::now();
+        let context = ProviderErrorContext {
+            stage: ProviderFailureStage::Request,
+            request_id: None,
+            http_status: Some(502),
+            observed_at,
+            header_retry: ObservedRetry::Absent,
+            redact: &str::to_owned,
+        };
+        for (policy, cases) in [
+            (
+                crate::adapter::ADAPTER.error_policy,
+                &[
+                    ("insufficient_quota", Kind::Quota),
+                    ("invalid_api_key", Kind::Authentication),
+                ][..],
+            ),
+            (crate::adapter::COMPATIBLE_ADAPTER.error_policy, &[][..]),
+        ] {
+            let binding = Some(ErrorPolicyBinding {
+                policy,
+                wire_api: WireApi::Responses,
+                endpoint: None,
+            });
+            for &(code, kind) in cases
+                .iter()
+                .chain(&[("invalid_request_error", Kind::InvalidRequest)])
+            {
+                let body = json!({"error":{"code":code,"retry_after_ms":125}});
+                let failure = response_failure(binding, body.to_string().as_bytes(), &context);
+                assert_eq!(
+                    (failure.kind, failure.retry),
+                    (kind, RetryDisposition::Permanent),
+                    "{code}"
+                );
+            }
+            let malformed = response_failure(binding, br#"{"error":"invalid shape"}"#, &context);
+            assert_eq!(
+                (malformed.kind, malformed.retry),
+                (Kind::Protocol, RetryDisposition::Permanent)
+            );
+
+            let failure = response_failure(
+                binding,
+                br#"{"error":{"code":"unknown_gateway_code","message":"Gateway failed","retry_after_ms":125}}"#,
+                &context,
+            );
+            assert_eq!(failure.kind, Kind::ServiceBusy);
+            assert_eq!(failure.code.as_deref(), Some("unknown_gateway_code"));
+            assert_eq!(failure.message, "Gateway failed");
+            assert_eq!(
+                failure.retry_deadline(),
+                Some(observed_at.monotonic + Duration::from_millis(125))
+            );
+        }
+    }
+
+    #[test]
+    fn payload_502_does_not_enable_http_gateway_retry() {
+        let observed_at = ErrorObservedAt::now();
+        let context = |stage, http_status| ProviderErrorContext {
+            stage,
+            request_id: None,
+            http_status,
+            observed_at,
+            header_retry: ObservedRetry::Absent,
+            redact: &str::to_owned,
+        };
+        let payload = json!({
+            "type":"error",
+            "error":{"code":"unknown_gateway_code","status_code":502}
+        });
+        let outcome = |failure: pl_protocol::ProviderFailure| {
+            (failure.kind, failure.retry, failure.http_status)
+        };
+        let outcomes = [
+            crate::adapter::ADAPTER.error_policy,
+            crate::adapter::COMPATIBLE_ADAPTER.error_policy,
+        ]
+        .map(|policy| {
+            let http = response_failure(
+                Some(ErrorPolicyBinding {
+                    policy,
+                    wire_api: WireApi::Responses,
+                    endpoint: None,
+                }),
+                payload.to_string().as_bytes(),
+                &context(ProviderFailureStage::Request, Some(200)),
+            );
+            let stream = |entry| {
+                StreamFrameContext {
+                    policy,
+                    entry,
+                    event_name: None,
+                    wire_api: WireApi::Responses,
+                    endpoint: None,
+                    failure: context(ProviderFailureStage::Stream, None),
+                }
+                .decode_failure(&payload)
+                .unwrap()
+            };
+            [
+                http,
+                stream(ProviderErrorEntry::Sse),
+                stream(ProviderErrorEntry::WebSocket),
+            ]
+            .map(outcome)
+        });
+        const PERMANENT_502: (Kind, RetryDisposition, Option<u16>) =
+            (Kind::Unknown, RetryDisposition::Permanent, Some(502));
+        assert_eq!(outcomes, [const { [PERMANENT_502; 3] }; 2]);
+    }
+
+    #[test]
+    fn openai_http_timeout_defaults_remain_policy_specific() {
+        for (policy, kind, retryable) in [
+            (crate::adapter::ADAPTER.error_policy, Kind::Transport, true),
+            (
+                crate::adapter::COMPATIBLE_ADAPTER.error_policy,
+                Kind::Unknown,
+                false,
+            ),
+        ] {
+            let binding = Some(ErrorPolicyBinding {
+                policy,
+                wire_api: WireApi::ChatCompletions,
+                endpoint: None,
+            });
+            for (status, body) in [
+                (408, b"Request Timeout".as_slice()),
+                (408, br#"{"error":{"message":"Request Timeout"}}"#),
+                (
+                    200,
+                    br#"{"error":{"message":"Request Timeout","status_code":408}}"#,
+                ),
+            ] {
+                let context = ProviderErrorContext {
+                    stage: ProviderFailureStage::Request,
+                    request_id: None,
+                    http_status: Some(status),
+                    observed_at: ErrorObservedAt::now(),
+                    header_retry: ObservedRetry::Absent,
+                    redact: &str::to_owned,
+                };
+                let failure = response_failure(binding, body, &context);
+                assert_eq!(
+                    (failure.kind, failure.retry.is_retryable()),
+                    (kind, retryable)
+                );
+                assert_eq!(failure.http_status, Some(408));
+            }
+        }
+    }
+
+    #[test]
+    fn delegated_http_502_fallback_preserves_messages_and_authentication() {
+        for (payload, status, kind, retryable) in [
+            (
+                json!({"success":false,"code":2000,"msg":"gateway down"}),
+                502,
+                Kind::ServiceBusy,
+                true,
+            ),
+            (
+                json!({"detail":"gateway down"}),
+                502,
+                Kind::ServiceBusy,
+                true,
+            ),
+            (
+                json!({"success":false,"code":1000,"msg":"gateway down"}),
+                502,
+                Kind::Authentication,
+                false,
+            ),
+            (json!({"detail":"gateway down"}), 408, Kind::Unknown, false),
+        ] {
+            let input = ErrorPolicyBinding {
+                policy: crate::adapter::ADAPTER.error_policy,
+                wire_api: WireApi::Responses,
+                endpoint: None,
+            }
+            .input(
+                ProviderErrorEntry::HttpResponse,
+                Some(status),
+                Some(&payload),
+            );
+            let failure = delegated_error(&payload, input.http_status, is_http_bad_gateway(&input))
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                (failure.kind, failure.retryable),
+                (kind, retryable),
+                "HTTP {status}, {payload}"
+            );
+            assert_eq!(failure.message, "gateway down");
+        }
+    }
 
     #[test]
     fn official_http_quota_reason_overrides_429_and_redacts_metadata() {
