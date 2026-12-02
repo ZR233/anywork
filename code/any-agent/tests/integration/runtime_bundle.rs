@@ -341,9 +341,23 @@ async fn physical_refresh_preserves_the_prompt_prefix_and_compaction_replays_lat
 
 #[tokio::test]
 async fn replacing_input_waiting_for_model_installation_commits_its_terminal_turn() {
+    check_preparing_execution_stop(PreparingStop::InterruptingInput).await;
+}
+
+#[tokio::test]
+async fn cancelling_preparing_execution_preserves_its_pending_input_and_driver() {
+    check_preparing_execution_stop(PreparingStop::ExactExecution).await;
+}
+
+enum PreparingStop {
+    InterruptingInput,
+    ExactExecution,
+}
+
+async fn check_preparing_execution_stop(stop: PreparingStop) {
     use any_agent::thread::{
-        TurnOutcome, TurnState,
-        input::{InputDriverOptions, InputPurpose, ThreadInput},
+        ExecutionPhase, TurnOutcome, TurnState,
+        input::{InputDriverOptions, InputPurpose, InputState, ThreadInput},
     };
     use std::time::Duration;
 
@@ -382,22 +396,52 @@ async fn replacing_input_waiting_for_model_installation_commits_its_terminal_tur
     let (_, mut events) = host.observe();
     let mut snapshots = host.subscribe();
     submit("first", InputPurpose::Message).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(5), async {
+    let execution = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let snapshot = snapshots.next().await.unwrap();
-            if snapshot.execution.is_some() {
+            if let Some(execution) = snapshot.execution {
+                assert_eq!(execution.phase, ExecutionPhase::Preparing);
                 assert!(snapshot.turns.is_empty());
-                break;
+                break execution;
             }
         }
     })
     .await
     .unwrap();
-    submit("replacement", InputPurpose::Interrupt)
-        .await
-        .unwrap();
+    let (next_input, hold) = match stop {
+        PreparingStop::InterruptingInput => {
+            submit("replacement", InputPurpose::Interrupt)
+                .await
+                .unwrap();
+            ("replacement", None)
+        }
+        PreparingStop::ExactExecution => {
+            let hold = host.hold_turn_admission().await.unwrap();
+            assert!(host.cancel_execution(execution.id).await.unwrap());
+            let settled = tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    let snapshot = snapshots.next().await.unwrap();
+                    if snapshot.execution.is_none() {
+                        break snapshot;
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            assert!(settled.continuation.is_none());
+            let [input] = settled.inputs.as_ref() else {
+                panic!("preparing input did not stay pending: {:?}", settled.inputs);
+            };
+            assert_eq!(
+                (input.input.id.as_str(), &input.state),
+                ("first", &InputState::Pending)
+            );
+            ("first", Some(hold))
+        }
+    };
     release.notify_one();
     installed(receipt).await;
+    drop(hold);
 
     let turns = tokio::time::timeout(Duration::from_secs(5), async {
         let mut turns = Vec::new();
@@ -419,7 +463,7 @@ async fn replacing_input_waiting_for_model_installation_commits_its_terminal_tur
         TurnState::Cancelled | TurnState::Interrupted
     ));
     assert_eq!(turns[0].model_steps, 0);
-    assert_eq!(turns[1].input_id.as_deref(), Some("replacement"));
+    assert_eq!(turns[1].input_id.as_deref(), Some(next_input));
     assert_eq!(turns[1].state, TurnState::Finished(TurnOutcome::Completed));
     assert_eq!(*model.requests.lock().unwrap(), ["model"]);
     host.close().await.unwrap();

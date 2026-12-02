@@ -30,10 +30,15 @@ pub(in crate::thread) enum UserCommand {
         expected: String,
         reply: oneshot::Sender<Result<bool, ThreadError>>,
     },
+    CancelExecution {
+        expected: String,
+        reply: oneshot::Sender<Result<bool, ThreadError>>,
+    },
     CancelRunningTurn {
         expected: String,
         reply: oneshot::Sender<Result<bool, ThreadError>>,
     },
+    HoldTurnAdmission(oneshot::Sender<Result<TurnAdmissionHold, ThreadError>>),
     SubmitInput(
         input::ThreadInput,
         Option<input::InputDriverOptions>,
@@ -96,7 +101,9 @@ impl UserCommand {
             Self::Resume(_, _, reply) => closed(reply),
             Self::InterruptTurn { reply, .. }
             | Self::InterruptExecution { reply, .. }
+            | Self::CancelExecution { reply, .. }
             | Self::CancelRunningTurn { reply, .. } => closed(reply),
+            Self::HoldTurnAdmission(reply) => closed(reply),
             Self::DrivePending(_, reply) | Self::Flush(reply) | Self::Close(_, reply) => {
                 closed(reply)
             }

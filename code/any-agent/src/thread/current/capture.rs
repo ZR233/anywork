@@ -190,6 +190,11 @@ impl Owner {
         if self.interrupt.is_closing() {
             return Err(CurrentError::Closed);
         }
+        if self.turn_admission_held() {
+            return Err(CurrentError::Owner(Arc::new(
+                ThreadError::TurnAdmissionHeld,
+            )));
+        }
         if input.cancellation.is_cancelled() || expected_stop_generation != self.interrupt.stops() {
             return Err(CurrentError::Cancelled);
         }

@@ -311,11 +311,12 @@ impl Owner {
     }
 
     pub(super) fn has_pending_immediate_inputs(&self) -> bool {
-        self.state.inputs.iter().any(|record| {
-            self.driveable(record)
-                && record.input.purpose == InputPurpose::Message
-                && !self.input_waits_for_runtime_candidate(&record.input.id)
-        })
+        !self.turn_admission_held()
+            && self.state.inputs.iter().any(|record| {
+                self.driveable(record)
+                    && record.input.purpose == InputPurpose::Message
+                    && !self.input_waits_for_runtime_candidate(&record.input.id)
+            })
     }
 
     pub(super) fn first_pending_input_id(&self) -> Option<String> {
@@ -336,6 +337,7 @@ impl Owner {
         if self.state.lifecycle != ThreadLifecycle::Open
             || self.interrupt.is_closing()
             || !self.continuation_ready()
+            || self.turn_admission_held()
         {
             return Ok(false);
         }
@@ -401,7 +403,9 @@ impl Owner {
         if let Some(run) = &self.active {
             let purpose = record.input.purpose;
             let stop_turn = purpose == InputPurpose::Interrupt
-                || (purpose == InputPurpose::Message && self.has_pending_model_switch());
+                || (purpose == InputPurpose::Message
+                    && !self.turn_admission_held()
+                    && self.has_pending_model_switch());
             if stop_turn && !self.interrupt.is_closing() && self.stopping_turn.is_none() {
                 let turn_id = run.input.turn_id.clone();
                 let replaced_input = (purpose == InputPurpose::Interrupt)
@@ -475,6 +479,7 @@ impl Owner {
             .active
             .as_ref()
             .and_then(|run| run.primary_input_id.as_deref());
+        let gate_open = !self.turn_admission_held();
         let mut pending: Vec<_> = self
             .state
             .inputs
@@ -482,7 +487,8 @@ impl Owner {
             .filter(|record| {
                 self.driveable(record)
                     && (primary_input_id == Some(record.input.id.as_str())
-                        || (record.input.purpose == InputPurpose::Message
+                        || (gate_open
+                            && record.input.purpose == InputPurpose::Message
                             && !self.input_waits_for_runtime_candidate(&record.input.id)))
             })
             .collect();
