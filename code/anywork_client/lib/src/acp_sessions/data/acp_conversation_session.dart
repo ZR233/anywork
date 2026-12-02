@@ -26,21 +26,24 @@ final class AcpConversationMessageItem extends AcpConversationContentItem {
   /// Original peer chunks, including any context added outside the Client.
   final List<AcpContentChunkView> chunks;
 
-  /// This owner's original submission, retained across its formal echo.
-  /// Absent for replay or independently received messages; never persisted.
+  /// Original local submission, also retained with its qualified peer echo.
+  /// This provenance is never persisted.
   final List<AcpContentBlockView>? submittedContent;
 }
 
-/// Local provenance is scoped to one Rust target. Message ordinals count all
-/// raw user, agent and thought chunks, including hidden blocks. These chunks
-/// are retained in order by the Rust model even when it folds tool updates.
+// Rust retains the order of all raw message chunks, including hidden blocks,
+// and retains each tool at its first occurrence when it folds subsequent patches.
+typedef _AcpSubmissionAnchor = ({int messageOrdinal, AcpToolCallId? tool});
+
+/// Local provenance is scoped to one Rust target.
 final class _AcpLocalSubmission {
-  _AcpLocalSubmission(this.item, this.afterChunk);
+  _AcpLocalSubmission(this.item, this.anchor);
 
   final AcpConversationMessageItem item;
-  final int afterChunk;
+  final _AcpSubmissionAnchor anchor;
+  AcpRunIdView? admittedRun;
+  bool awaitingEcho = true;
   int? echoChunk;
-  bool admitted = false;
 }
 
 /// A partial tool update never invents missing title, kind or status values.
@@ -201,8 +204,12 @@ final class AcpConversationSession {
   List<_AcpLocalSubmission>? _previousSubmissions;
   final _localSubmissions = <_AcpLocalSubmission>[];
   final _replayEchoes = <int, _AcpLocalSubmission>{};
-  final _replayLocalBubbles = <int, List<_AcpLocalSubmission>>{};
+  final _replayLocalBubbles =
+      <_AcpSubmissionAnchor, List<_AcpLocalSubmission>>{};
   int _messageChunkOrdinal = 0;
+  AcpToolCallId? _trailingTool;
+  _AcpSubmissionAnchor get _submissionAnchor =>
+      (messageOrdinal: _messageChunkOrdinal, tool: _trailingTool);
   List<AcpConversationContentItem>? _retainedContent;
   bool _openFailed = false;
   final Completer<void> _accepted = Completer<void>();
@@ -377,6 +384,7 @@ final class AcpConversationSession {
             if (_target != null) throw StateError('Duplicate ACP Accepted');
             _target = target;
             _hasObservation = hasObservation;
+            _activeRun = activeRun;
             final sameInstance = target == _previousTarget;
             // One real terminal fact survives observation handoff only within
             // the exact product instance. Live run/responders come from Accepted.
@@ -390,7 +398,6 @@ final class AcpConversationSession {
             if (historyIncomplete) {
               _history = AcpConversationHistory.resumedWithoutHistory;
             }
-            _activeRun = activeRun;
             _acceptRecoveryHistory();
             if (infoSnapshot != null) {
               _applyInfoSnapshot(infoSnapshot);
@@ -509,11 +516,11 @@ final class AcpConversationSession {
     if (submissions == null) return;
     for (final submission in submissions) {
       final echo = submission.echoChunk;
-      if (echo == null && !submission.admitted) continue;
+      if (echo == null && submission.admittedRun == null) continue;
       _localSubmissions.add(submission);
       if (!hasObservation) continue;
       if (echo == null) {
-        (_replayLocalBubbles[submission.afterChunk] ??= []).add(submission);
+        (_replayLocalBubbles[submission.anchor] ??= []).add(submission);
       } else {
         _replayEchoes[echo] = submission;
       }
@@ -522,18 +529,31 @@ final class AcpConversationSession {
   }
 
   void _restoreLocalBubbles() {
-    final local = _replayLocalBubbles.remove(_messageChunkOrdinal);
+    final local = _replayLocalBubbles.remove(_submissionAnchor);
     if (local == null) return;
     _finishMessage();
     for (final submission in local) {
+      // Only resume an unfinished send/echo handshake when Accepted confirms
+      // the very run admitted for this local submission on the same target.
+      if (submission.awaitingEcho &&
+          submission.admittedRun != null &&
+          submission.admittedRun == _activeRun) {
+        _pendingUserEcho = (index: _content.length, submission: submission);
+      }
       _content.add(submission.item);
     }
+  }
+
+  void _retirePendingUserEcho() {
+    _pendingUserEcho?.submission.awaitingEcho = false;
+    _pendingUserEcho = null;
   }
 
   void _loseObservation() {
     _observationEnded = true;
     _ready = false;
     _metricsLive = false;
+    // Release the index in this display without retiring the original handshake.
     _pendingUserEcho = null;
     // The protocol owner cancels responders whose observation is lost.
     _permissions = const [];
@@ -615,7 +635,7 @@ final class AcpConversationSession {
           _lastStopReasonRaw = value.stopReason.name;
           _snapshotUpdatedAt = DateTime.now().toUtc();
         }
-        _pendingUserEcho = null;
+        _retirePendingUserEcho();
         _activeRun = null;
         _sendPending = false;
         _permissions = const [];
@@ -646,6 +666,8 @@ final class AcpConversationSession {
         _observationGap = gap;
         _loseObservation();
       case AcpContentPageEventView(:final updates):
+        // This includes a real boundary at the replay tail. Replacement Ready
+        // can then keep the current run live without joining two messages.
         if (updates.isEmpty) _finishMessage();
         for (final notification in updates) {
           _update(notification.update, replaying: !_ready);
@@ -758,6 +780,7 @@ final class AcpConversationSession {
         update is AcpAgentThoughtChunkView;
     if (isMessage) {
       _messageChunkOrdinal++;
+      _trailingTool = null;
     } else {
       _finishMessage();
     }
@@ -766,14 +789,14 @@ final class AcpConversationSession {
         if (_isHiddenHostStateChunk(chunk)) {
           break;
         }
-        final provisional = replaying ? null : _pendingUserEcho;
-        final submission =
-            provisional?.submission ??
-            (replaying ? _replayEchoes.remove(_messageChunkOrdinal) : null);
+        final knownEcho = replaying
+            ? _replayEchoes.remove(_messageChunkOrdinal)
+            : null;
+        final provisional = knownEcho == null ? _pendingUserEcho : null;
+        final submission = knownEcho ?? provisional?.submission;
         if (provisional != null) {
-          // Only the live send/echo handshake can qualify a submission.
           _finishMessage();
-          _pendingUserEcho = null;
+          _retirePendingUserEcho();
           _content.removeAt(provisional.index);
           provisional.submission.echoChunk = _messageChunkOrdinal;
         }
@@ -784,13 +807,13 @@ final class AcpConversationSession {
           submittedContent: submission?.item.submittedContent,
         );
       case AcpAgentMessageChunkView(:final chunk):
-        _pendingUserEcho = null;
+        _retirePendingUserEcho();
         _message(AcpConversationMessageKind.assistant, chunk);
       case AcpAgentThoughtChunkView(:final chunk):
-        _pendingUserEcho = null;
+        _retirePendingUserEcho();
         _message(AcpConversationMessageKind.thought, chunk);
       case AcpToolCallSessionUpdateView(:final toolCall):
-        _pendingUserEcho = null;
+        _retirePendingUserEcho();
         _tool(
           toolCall.toolCallId,
           AcpToolCallUpdateFieldsView(
@@ -807,7 +830,7 @@ final class AcpConversationSession {
           replace: true,
         );
       case AcpToolCallChangedView(:final toolCall):
-        _pendingUserEcho = null;
+        _retirePendingUserEcho();
         _tool(toolCall.toolCallId, toolCall.fields, toolCall.meta);
       case AcpPlanView():
         _plan = update;
@@ -823,7 +846,7 @@ final class AcpConversationSession {
           AcpCompactionSummaryChunkView():
         _content.add(AcpConversationUpdateItem._(update));
     }
-    if (isMessage && replaying) _restoreLocalBubbles();
+    if (replaying) _restoreLocalBubbles();
   }
 
   void _message(
@@ -904,6 +927,7 @@ final class AcpConversationSession {
     );
     if (index < 0) {
       _content.add(item);
+      _trailingTool = id;
     } else {
       _content[index] = item;
     }
@@ -952,7 +976,7 @@ final class AcpConversationSession {
     final generation = ++_sendGeneration;
     _sendPending = true;
     _finishMessage();
-    _pendingUserEcho = null;
+    _retirePendingUserEcho();
     _AcpLocalSubmission? submission;
     if (content.isNotEmpty) {
       final provisional = AcpConversationMessageItem._(
@@ -962,7 +986,7 @@ final class AcpConversationSession {
         ),
         submittedContent: List.unmodifiable(content),
       );
-      submission = _AcpLocalSubmission(provisional, _messageChunkOrdinal);
+      submission = _AcpLocalSubmission(provisional, _submissionAnchor);
       _localSubmissions.add(submission);
       _pendingUserEcho = (index: _content.length, submission: submission);
       _content.add(provisional);
@@ -972,7 +996,7 @@ final class AcpConversationSession {
       final run = await _client.prompt(
         AcpPromptRequestView(target: target, content: content),
       );
-      submission?.admitted = true;
+      submission?.admittedRun = run;
       if (!_disposing && generation == _sendGeneration) {
         _sendPending = false;
         if (_lastCompleted?.run != run) _activeRun = run;
@@ -984,7 +1008,7 @@ final class AcpConversationSession {
         _localSubmissions.remove(submission);
       }
       if (!_disposing && generation == _sendGeneration) {
-        _pendingUserEcho = null;
+        _retirePendingUserEcho();
         _sendPending = false;
         _error = error;
         _publish();

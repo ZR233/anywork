@@ -162,6 +162,30 @@ Future<AcpConversationSession> _open(AcpSessionClient client) async {
   return owner;
 }
 
+Future<AcpConversationSession> _reattach(
+  AcpSessionClient client,
+  ControlledAcpBusinessPort port,
+  ControlledAcpObservation source,
+  AcpConversationSession owner,
+  List<AcpSessionFrameView> frames,
+) async {
+  _push(source, _event(const AcpGapEventView(AcpObservationGapView.encoding)));
+  await owner.source.waitFor((state) => state.observationEnded);
+  final replacement = ControlledAcpObservation(frames);
+  port.sources.add(replacement);
+  final attached = await client.openConversation(
+    OpenAcpSessionRequestView(
+      accountId: _request.accountId,
+      expectedConnectionRevision: _request.expectedConnectionRevision,
+      workspaceId: _request.workspaceId,
+      threadId: _request.threadId,
+      intent: const AcpRecoverIntentView(_remote),
+    ),
+  );
+  await replacement.waitingForFrame.future;
+  return attached;
+}
+
 void main() {
   test('host skills follow the resident baseline and live updates', () async {
     final source = ControlledAcpObservation([
@@ -732,6 +756,224 @@ void main() {
         expect(users.first.submittedContent, [same(_input.single)]);
         expect(users.last.chunks.single, same(later));
         expect(users.last.submittedContent, isNull);
+      },
+    );
+  }
+
+  for (final patchFollowsAnotherMessage in [false, true]) {
+    test(
+      'reattachment preserves local insertion with a ${patchFollowsAnotherMessage ? 'patch to an earlier' : 'folded trailing'} tool',
+      () async {
+        const toolId = AcpToolCallId('old');
+        final tool = AcpToolCallSessionUpdateView(
+          AcpToolCallView(
+            toolCallId: toolId,
+            title: 'previous run tool',
+            kind: AcpToolKindView.read,
+            status: AcpToolCallStatusView.inProgress,
+          ),
+        );
+        final patch = AcpToolCallChangedView(
+          AcpToolCallUpdateView(
+            toolCallId: toolId,
+            fields: AcpToolCallUpdateFieldsView(
+              status: AcpToolCallStatusView.completed,
+            ),
+          ),
+        );
+        const olderReply = AcpAgentMessageChunkView(
+          AcpContentChunkView(content: AcpTextContentView(text: 'older reply')),
+        );
+        const laterReply = AcpAgentMessageChunkView(
+          AcpContentChunkView(content: AcpTextContentView(text: 'later reply')),
+        );
+        final source = ControlledAcpObservation([
+          _accepted,
+          _ready(),
+          _settled,
+          _page([
+            olderReply,
+            tool,
+            if (patchFollowsAnotherMessage) laterReply,
+            patch,
+          ]),
+        ]);
+        final port = _port(source);
+        final client = AcpSessionClient(port: port);
+        addTearDown(client.dispose);
+        final owner = await _open(client);
+        await source.waitingForFrame.future;
+        await owner.send(_input);
+
+        String label(AcpConversationContentItem item) => switch (item) {
+          AcpConversationToolItem(:final toolCallId, :final fields) =>
+            '${toolCallId.value} ${fields.status?.name}',
+          AcpConversationMessageItem(:final chunks) =>
+            (chunks.single.content as AcpTextContentView).text,
+          _ => throw StateError('Unexpected timeline item'),
+        };
+        final before = [
+          'older reply',
+          'old completed',
+          if (patchFollowsAnotherMessage) 'later reply',
+          'question',
+        ];
+        expect(owner.state.content.map(label), before);
+        final folded = AcpToolCallSessionUpdateView(
+          AcpToolCallView(
+            toolCallId: toolId,
+            title: 'previous run tool',
+            kind: AcpToolKindView.read,
+            status: AcpToolCallStatusView.completed,
+          ),
+        );
+        final attached = await _reattach(client, port, source, owner, [
+          AcpAcceptedFrameView(
+            target: _target,
+            hasObservation: true,
+            activeRun: _run,
+          ),
+          _page([]),
+          _page([
+            olderReply,
+            folded,
+            if (patchFollowsAnotherMessage) laterReply,
+          ]),
+          _ready(),
+          _settled,
+          _text('new reply'),
+        ]);
+        expect(attached.state.content.map(label), [...before, 'new reply']);
+        expect(port.calls.map((call) => call.$1), ['open', 'prompt', 'open']);
+      },
+    );
+  }
+
+  for (final (description, sameRun, sawReply) in [
+    ('binds late echo to its admitted run', true, false),
+    (
+      'keeps replay user messages independent for a different run',
+      false,
+      false,
+    ),
+    (
+      'keeps replay user messages independent after the handshake ended',
+      true,
+      true,
+    ),
+  ]) {
+    test('reattachment $description', () async {
+      const independent = AcpUserMessageChunkView(
+        AcpContentChunkView(content: AcpTextContentView(text: 'question')),
+      );
+      const lateEcho = AcpUserMessageChunkView(
+        AcpContentChunkView(
+          content: AcpTextContentView(text: 'peer echo with lost audience'),
+        ),
+      );
+      final matchEcho = sameRun && !sawReply;
+      const earlierReply = AcpAgentMessageChunkView(
+        AcpContentChunkView(content: AcpTextContentView(text: 'earlier reply')),
+      );
+      final source = ControlledAcpObservation([
+        _accepted,
+        _ready(),
+        _settled,
+        _page([independent]),
+      ]);
+      final port = _port(source);
+      final client = AcpSessionClient(port: port);
+      addTearDown(client.dispose);
+      final owner = await _open(client);
+      await source.waitingForFrame.future;
+      expect(await owner.send(_input), _run);
+      if (sawReply) {
+        _push(source, _page([earlierReply]));
+        await owner.source.waitFor((state) => state.content.length == 3);
+      }
+      final attached = await _reattach(client, port, source, owner, [
+        AcpAcceptedFrameView(
+          target: _target,
+          hasObservation: true,
+          activeRun: sameRun ? _run : _nextRun,
+        ),
+        _page([]),
+        _page([independent, if (sawReply) earlierReply, lateEcho]),
+        _ready(),
+        _settled,
+        _text('reply'),
+      ]);
+      final messages = attached.state.content
+          .cast<AcpConversationMessageItem>();
+      expect(messages, hasLength(matchEcho ? 3 : (sawReply ? 5 : 4)));
+      expect(messages.first.chunks.single, same(independent.chunk));
+      expect(messages.first.submittedContent, isNull);
+      if (matchEcho) {
+        expect(messages[1].chunks.single, same(lateEcho.chunk));
+        expect(messages[1].submittedContent, _input);
+      } else {
+        expect(messages[1].submittedContent, _input);
+        final independentEcho = messages[messages.length - 2];
+        expect(independentEcho.chunks.single, same(lateEcho.chunk));
+        expect(independentEcho.submittedContent, isNull);
+      }
+      expect(
+        (messages.last.chunks.single.content as AcpTextContentView).text,
+        'reply',
+      );
+      expect(port.calls.map((call) => call.$1), ['open', 'prompt', 'open']);
+    });
+  }
+
+  for (final endedBeforeCut in [true, false]) {
+    test(
+      'replacement Ready ${endedBeforeCut ? 'honors the replay tail boundary' : 'continues the same active message'}',
+      () async {
+        final source = ControlledAcpObservation([
+          _accepted,
+          _ready(),
+          _settled,
+        ]);
+        final port = _port(source);
+        final client = AcpSessionClient(port: port);
+        addTearDown(client.dispose);
+        final owner = await _open(client);
+        const prefix = AcpAgentMessageChunkView(
+          AcpContentChunkView(content: AcpTextContentView(text: 'before cut')),
+        );
+        final attached = await _reattach(client, port, source, owner, [
+          AcpAcceptedFrameView(
+            target: _target,
+            hasObservation: true,
+            activeRun: _nextRun,
+          ),
+          _page([]),
+          _page([prefix]),
+          if (endedBeforeCut) _page([]),
+          _event(AcpCompletedEventView(_completion(_run))),
+          _ready(),
+          _settled,
+          _text('after cut'),
+        ]);
+        final chunkTexts = attached.state.content
+            .cast<AcpConversationMessageItem>()
+            .map(
+              (message) => message.chunks
+                  .map((chunk) => (chunk.content as AcpTextContentView).text)
+                  .toList(),
+            );
+        expect(
+          chunkTexts,
+          endedBeforeCut
+              ? [
+                  ['before cut'],
+                  ['after cut'],
+                ]
+              : [
+                  ['before cut', 'after cut'],
+                ],
+        );
+        expect(attached.state.activeRun, _nextRun);
       },
     );
   }
