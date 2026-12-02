@@ -319,11 +319,18 @@ impl Feed {
             replay.next = position + 1;
             replay.previous_message = message;
         }
-        if page.is_empty() {
-            self.replay = None;
-            ReplayRead::End
+        if !page.is_empty() {
+            return ReplayRead::Page;
+        }
+        // Controls and folded tool patches consume positions even when they
+        // leave no replay entry. Preserve a trailing gap at the cut as well.
+        let tail_boundary = replay.previous_message && replay.next < replay.end;
+        self.previous_message = replay.previous_message && !tail_boundary;
+        self.replay = None;
+        if tail_boundary {
+            ReplayRead::MessageBoundary
         } else {
-            ReplayRead::Page
+            ReplayRead::End
         }
     }
 

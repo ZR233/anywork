@@ -3876,6 +3876,10 @@ mod tests {
             ));
             assert!(matches!(
                 receive(&mut restored).await,
+                Event::ContentPage { updates } if updates.is_empty()
+            ));
+            assert!(matches!(
+                receive(&mut restored).await,
                 Event::Completed(done) if done.run == run && done.completion_sequence == 1
             ));
             assert!(matches!(receive(&mut restored).await, Event::Ready(_)));
@@ -5020,6 +5024,10 @@ mod tests {
                 receive(&mut restored).await,
                 Event::ContentPage { updates } if updates == [offline_text]
             ));
+            assert!(
+                matches!(receive(&mut restored).await, Event::ContentPage { updates } if updates.is_empty()),
+                "the real completion separates the replayed message from the next run"
+            );
             let Event::Completed(recovered) = receive(&mut restored).await else {
                 panic!("the lost completion must be delivered before Ready");
             };
@@ -5071,6 +5079,72 @@ mod tests {
             );
             harness.finish().await;
         }
+    }
+
+    #[tokio::test]
+    async fn reattach_keeps_the_same_message_contiguous_across_ready() {
+        let mut harness = Harness::new(Open::New, Scenario::default());
+        harness.ready().await;
+        let earlier = harness.session.submit(input("earlier run")).await.unwrap();
+        harness.wait(|state| state.prompt_requests.len() == 1).await;
+        harness.complete(StopReason::EndTurn).await;
+        assert!(matches!(harness.event().await, Event::Completed(done) if done.run == earlier));
+
+        let active = harness.session.submit(input("active run")).await.unwrap();
+        harness.wait(|state| state.prompt_requests.len() == 2).await;
+        drop(std::mem::replace(
+            &mut harness.observer,
+            observe::channel().1,
+        ));
+        let before_cut = update("business", text("same message, first chunk"));
+        harness.updates(vec![before_cut.clone()]).await;
+        harness
+            .session
+            .list(ListSessionsRequest::new())
+            .await
+            .unwrap();
+        let (mut restored, cut) = harness.session.reobserve().unwrap().unwrap();
+        assert_eq!(cut.active_run, Some(active));
+        assert_eq!(cut.last_completed.unwrap().run, earlier);
+        let after_cut = update("business", text("same message, second chunk"));
+        harness.updates(vec![after_cut.clone()]).await;
+        harness
+            .session
+            .list(ListSessionsRequest::new())
+            .await
+            .unwrap();
+
+        assert!(matches!(
+            receive(&mut restored).await,
+            Event::Initialized { .. }
+        ));
+        assert!(matches!(
+            receive(&mut restored).await,
+            Event::ContentPage { updates } if updates.is_empty()
+        ));
+        assert!(matches!(
+            receive(&mut restored).await,
+            Event::ContentPage { updates } if updates == [before_cut]
+        ));
+        assert!(matches!(
+            receive(&mut restored).await,
+            Event::Completed(done) if done.run == earlier
+        ));
+        assert!(matches!(receive(&mut restored).await, Event::Ready(_)));
+        match receive(&mut restored).await {
+            Event::ContentPage { updates } => assert_eq!(updates, [after_cut]),
+            Event::Update(update, Some(sample)) => {
+                assert_eq!(update, after_cut);
+                assert_eq!(sample.run, active);
+            }
+            other => panic!("expected the continuation without a boundary page: {other:?}"),
+        }
+        harness.complete(StopReason::EndTurn).await;
+        assert!(matches!(
+            receive(&mut restored).await,
+            Event::Completed(done) if done.run == active
+        ));
+        harness.finish().await;
     }
 
     #[tokio::test]
