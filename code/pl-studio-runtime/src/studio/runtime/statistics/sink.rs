@@ -15,6 +15,7 @@ use pl_studio_statistics::{
 };
 
 use super::ServiceInner;
+use super::native::LiveForwarder;
 
 /// 每个执行实例为 AGY 补全保留的冻结终态数；与测量请求队列同量级，超出的最旧记录被淘汰。
 pub(crate) const MEASUREMENT_CANDIDATES: usize = 32;
@@ -25,6 +26,8 @@ pub(crate) struct Lease {
     root_thread_id: ThreadId,
     pub(super) service: Weak<ServiceInner>,
     state: Mutex<LeaseState>,
+    /// Native 执行的低层 Live 转发任务；绑定时安装，执行结束/关闭时 join。
+    pub(super) forwarder: Mutex<Option<LiveForwarder>>,
 }
 
 #[derive(Default)]
@@ -50,6 +53,7 @@ impl Lease {
             root_thread_id,
             service,
             state: Mutex::new(LeaseState::default()),
+            forwarder: Mutex::new(None),
         }
     }
 
@@ -126,13 +130,6 @@ impl StatisticsSink {
     }
 
     /// 同步受理一条事实；成功只代表 admission，durability 由唯一 writer 推进。
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "producers and readers are wired by the next stage"
-        )
-    )]
     pub(crate) fn try_submit(
         &self,
         input: StatisticsInput,
@@ -144,26 +141,12 @@ impl StatisticsSink {
     }
 
     /// 生产者自己发现的缺口（如 Live 订阅 Lagged、测量源不可用）；立即进入健康标记。
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "producers and readers are wired by the next stage"
-        )
-    )]
     pub(crate) fn mark_gap(&self, kind: StatisticsGapKind) {
         if let Some(service) = self.lease.service.upgrade() {
             service.producer_gap(&self.lease, kind);
         }
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "producers and readers are wired by the next stage"
-        )
-    )]
     pub(crate) fn execution(&self) -> &AgentExecutionKey {
         &self.lease.execution
     }

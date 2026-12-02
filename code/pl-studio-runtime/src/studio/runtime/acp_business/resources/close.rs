@@ -18,6 +18,9 @@ impl AcpResources {
         let mut host_mcp = self.host_mcp.lock().await;
         self.close_host_transport(&mut owned, &mut host_mcp).await;
         self.join_driver_and_reports(&mut owned).await;
+        // The protocol producer has settled (or exceeded its budget): close statistics
+        // admission only now, so the terminal of an interrupted prompt is still admitted.
+        self.end_statistics();
         let workspace_complete = self.join_workspace_close(&mut owned).await;
         if workspace_complete {
             self.close_host_tools(&mut owned, &mut host_mcp).await;
@@ -28,7 +31,7 @@ impl AcpResources {
             && owned.activity_join.is_none()
             && owned.title_join.is_none()
             && owned.report_join.is_none()
-            && owned.throughput_join.is_none()
+            && owned.measurement_join.is_none()
             && host_mcp.is_none()
             && workspace_complete;
         let closed_account = if local_complete {
@@ -56,12 +59,14 @@ impl AcpResources {
     }
 
     async fn close_unpublished_and_projections(&self, owned: &mut Owned) {
-        if let Some(join) = owned.throughput_join.as_mut()
+        // Measurement admission already stopped with the cancellation above; the in-flight
+        // read settles within the shared budget, otherwise the estimate simply remains.
+        if let Some(join) = owned.measurement_join.as_mut()
             && let Ok(result) = tokio::time::timeout_at(self.cleanup.deadline(), join).await
         {
-            owned.throughput_join = None;
+            owned.measurement_join = None;
             if let Err(error) = result {
-                owned.driver_error = Some(format!("ACP throughput projection failed: {error}"));
+                owned.driver_error = Some(format!("ACP measurement worker failed: {error}"));
             }
         }
         if let Some(join) = owned.activity_join.as_mut()

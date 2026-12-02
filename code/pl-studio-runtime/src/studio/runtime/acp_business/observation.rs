@@ -39,6 +39,8 @@ pub struct AcpSessionObservation {
     completion: AcpSessionCompletion,
     workflow_updates: Option<watch::Receiver<Option<AcpWorkflowStateSnapshot>>>,
     skill_updates: Option<watch::Receiver<Vec<String>>>,
+    /// 下一阶段删除：独立累计已停止，这个 watch 永远不会发布 `MeasuredThroughputUpdated`；
+    /// 实测速度由统计服务按 Agent 发布。
     throughput_updates: Option<watch::Receiver<Option<AcpMeasuredThroughput>>>,
     ended: bool,
 }

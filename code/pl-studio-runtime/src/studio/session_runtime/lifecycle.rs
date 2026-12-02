@@ -103,6 +103,9 @@ impl SessionRuntime {
         incarnation: &Arc<()>,
         purpose: ClosePurpose,
     ) -> Result<(), ThreadAssemblyError> {
+        // The core is closed and can no longer produce receipts or telemetry: end this
+        // execution's statistics binding before its storage and resources are released.
+        self.finish_execution_statistics(id).await;
         let services = self.0.state().agent_services.clone();
         if let Some(services) = services {
             services

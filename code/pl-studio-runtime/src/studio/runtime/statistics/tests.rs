@@ -160,6 +160,18 @@ async fn settle(store: &StudioStore) -> Result<()> {
     Ok(())
 }
 
+/// 原生回执先由 writer 任务从通道取走并受理（分配 ticket）再落库：等到预期条数全部受理后，
+/// 再等唯一 writer 处理到该水位。
+async fn settle_native(store: &StudioStore, admitted_before: u64, expected: u64) -> Result<()> {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while store.calls().admitted_ticket() < admitted_before + expected {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await?;
+    settle(store).await
+}
+
 async fn next_snapshot(
     subscription: &mut AgentStatisticsSubscription,
 ) -> Result<Arc<AgentStatisticsSnapshot>> {
@@ -192,6 +204,26 @@ async fn wait_drained(sink: &StatisticsSink) {
     .await
     .expect("live sample drained");
     tokio::time::sleep(Duration::from_millis(2)).await;
+}
+
+/// 等低层转发任务与投影把 Live 状态推进到满足条件；只读内存投影，不建立任何订阅者。
+async fn wait_live(
+    fixture: &Fixture,
+    agent: &AgentKey,
+    ready: impl Fn(&pl_studio_statistics::ActiveStatistics) -> bool,
+) -> Result<pl_studio_statistics::ActiveStatistics> {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Some(active) = fixture.service.inner.projection.live_active(agent)
+                && ready(&active)
+            {
+                return active;
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await
+    .context("live state did not reach the expected sample")
 }
 
 fn terminal(record: &str, output_tokens: u64, response_millis: u64) -> TerminalObservation {
@@ -948,6 +980,7 @@ async fn history_pages_by_keyset_without_gaps_or_repeats_within_one_second() -> 
 
 #[tokio::test]
 async fn ended_deleted_and_closed_executions_reject_every_input() -> Result<()> {
+    use any_agent::thread::ApiCallEventSink as _;
     let member = member("session-a", "agent-1", "thread-1", "root-1");
     let fixture = fixture(std::slice::from_ref(&member)).await?;
 
@@ -958,6 +991,8 @@ async fn ended_deleted_and_closed_executions_reject_every_input() -> Result<()> 
         80,
         2_000,
     ))))?;
+    // 删除前已交付的原生入口在删除后同样被墓碑拒绝：迟到回执不落账、不复活数据。
+    let native = sink.native_call_sink(Some("run-late".into()))?;
     fixture.service.revoke_agent(&member.agent);
     fixture
         ._directory
@@ -972,6 +1007,9 @@ async fn ended_deleted_and_closed_executions_reject_every_input() -> Result<()> 
         )
         .await?;
     settle(&fixture.store).await?;
+    let admitted = fixture.store.calls().admitted_ticket();
+    native.publish(native_event("attempt-late", 5, 0.5)?);
+    settle_native(&fixture.store, admitted, 1).await?;
     for input in [
         StatisticsInput::Terminal(Box::new(terminal("acp:gen:2", 1, 1))),
         StatisticsInput::Live(live_at("instance-1", 1, 1, 1, 1)),
@@ -989,7 +1027,17 @@ async fn ended_deleted_and_closed_executions_reject_every_input() -> Result<()> 
             .read_agent_material(&member.storage_key())
             .await?
             .exists,
-        "the admitted terminal never landed"
+        "neither the admitted terminal nor the late native receipt landed"
+    );
+    assert_eq!(
+        fixture
+            .store
+            .calls()
+            .list_run_ledger(member.thread_id.as_str(), "run-late", None)
+            .await?
+            .len(),
+        0,
+        "the late native receipt of a deleted thread never reaches the ledger"
     );
     // 删除之后的新绑定同样被墓碑拒绝。
     let rebound = fixture.service.bind(member.execution("instance-2"));
@@ -1173,12 +1221,22 @@ async fn subscribers_register_before_the_baseline_and_merge_live_samples() -> Re
 
 /// 与存储层测试相同的原生回执：`OpaquePayload` 信封内是一条成功子尝试的结算。
 fn native_event(attempt: &str, output: u64, amount: f64) -> Result<any_agent::model::ApiCallEvent> {
+    native_generation_event(attempt, 0, output, amount)
+}
+
+/// 同一 domain 请求的第 `generation` 次传输尝试的结算；账本身份是 `attempt + generation`。
+fn native_generation_event(
+    attempt: &str,
+    generation: u32,
+    output: u64,
+    amount: f64,
+) -> Result<any_agent::model::ApiCallEvent> {
     use pl_model::completion::{InferenceAttemptMetadata, InferenceAttemptOutcome};
     let receipt = pl_model::runtime::ModelSubAttemptReceipt {
         turn_id: None,
         attempt_id: attempt.into(),
         logical_request_id: attempt.into(),
-        generation: 0,
+        generation,
         retry: 0,
         provider_failure: None,
         message: None,
@@ -1186,12 +1244,12 @@ fn native_event(attempt: &str, output: u64, amount: f64) -> Result<any_agent::mo
             attempt: Some(InferenceAttemptMetadata {
                 logical_request_id: attempt.into(),
                 core_attempt_id: attempt.into(),
-                generation: 0,
+                generation,
                 stage: pl_protocol::ProviderFailureStage::Stream,
                 outcome: InferenceAttemptOutcome::Succeeded,
                 usage_is_terminal: true,
             }),
-            inference_id: pl_model::runtime::model_sub_attempt_id(attempt, 0),
+            inference_id: pl_model::runtime::model_sub_attempt_id(attempt, generation),
             purpose: Some("turn".into()),
             account_id: "account".into(),
             account_display_name: Some("Account".into()),
@@ -1234,7 +1292,7 @@ fn native_event(attempt: &str, output: u64, amount: f64) -> Result<any_agent::mo
     Ok(any_agent::model::ApiCallEvent {
         turn_id: None,
         attempt_id: attempt.into(),
-        generation: 0,
+        generation,
         payload: any_agent::context::OpaquePayload::new(
             "pl.model.sub-attempt-settlement",
             2,
@@ -1327,5 +1385,558 @@ async fn native_receipts_carry_the_bound_identity_into_the_agent_material() -> R
         Err(StatisticsAdmissionError::Closed)
     ));
     drop(sink);
+    fixture.close().await
+}
+
+/// 同一 domain 请求的两次传输尝试是两条独立账本行，身份列随绑定进入账本；相同回执重放只
+/// 结算一次，内容冲突的回执标记统计缺口且不覆盖已落库的金额。
+#[tokio::test]
+async fn native_transport_attempts_have_independent_rows_and_settle_once() -> Result<()> {
+    use any_agent::thread::ApiCallEventSink as _;
+    use pl_studio_statistics::StatisticsRecordKind;
+    let stranger = member("session-a", "agent-2", "thread-2", "root-1");
+    let member = member("session-a", "agent-1", "thread-1", "root-1");
+    let fixture = fixture(std::slice::from_ref(&member)).await?;
+    let sink = fixture.service.bind(member.execution("instance-1"));
+    let native = sink.native_call_sink(Some("run-1".into()))?;
+    let admitted = fixture.store.calls().admitted_ticket();
+    native.publish(native_generation_event("attempt-1", 0, 40, 0.4)?);
+    native.publish(native_generation_event("attempt-1", 1, 48, 0.5)?);
+    for _ in 0..100 {
+        native.publish(native_generation_event("attempt-1", 0, 40, 0.4)?);
+    }
+    native.publish(native_generation_event("attempt-1", 1, 48, 9.9)?);
+    settle_native(&fixture.store, admitted, 103).await?;
+    assert_eq!(
+        fixture.store.calls().admitted_ticket(),
+        admitted + 103,
+        "every receipt and replay is admitted; the writer deduplicates by inference identity"
+    );
+
+    let snapshot = fixture.service.query_agent(member.agent.clone()).await?;
+    assert_eq!(snapshot.totals.native_api_attempts.succeeded, 2);
+    assert_eq!(snapshot.totals.measured.output_tokens.known, 88);
+    assert_eq!(
+        snapshot.totals.measured.output_tokens.completeness,
+        Completeness::Complete
+    );
+    let usd = &snapshot.cost.currencies[0];
+    assert_eq!(usd.native_estimated, Some(0.9));
+    assert_eq!(usd.known_attributed_total, Some(0.9));
+    assert_eq!(usd.completeness, Completeness::Complete);
+    // 冲突回执由唯一 writer 标为账本级缺口并保留首条金额；原生回执不经统计服务受理，
+    // 因此缺口进入全局投影而不是这个 Agent 的 health（见终态报告）。
+    assert!(
+        fixture.store.calls().statistics_gap(),
+        "a conflicting receipt is a gap, never a silent overwrite"
+    );
+    assert!(!snapshot.health.statistics_gap);
+    let completed = snapshot.last_completed.as_ref().expect("native terminal");
+    assert_eq!(
+        completed.record_id,
+        pl_model::runtime::model_sub_attempt_id("attempt-1", 1)
+    );
+
+    let material = fixture
+        .store
+        .calls()
+        .read_agent_material(&member.storage_key())
+        .await?;
+    assert!(material.exists);
+    let latest = material.completed.as_ref().expect("ledger row");
+    assert_eq!(latest.kind, StatisticsRecordKind::Native);
+    assert_eq!(latest.instance_id.as_deref(), Some("instance-1"));
+    let rows = fixture
+        .store
+        .calls()
+        .read_agent_history(&member.storage_key(), None, 10)
+        .await?;
+    let mut record_ids = rows
+        .iter()
+        .map(|row| row.observation.record_id.clone())
+        .collect::<Vec<_>>();
+    record_ids.sort();
+    assert_eq!(
+        record_ids,
+        [
+            pl_model::runtime::model_sub_attempt_id("attempt-1", 0),
+            pl_model::runtime::model_sub_attempt_id("attempt-1", 1),
+        ],
+        "two transport attempts are two ledger rows and replays add none"
+    );
+    assert!(rows.iter().all(|row| {
+        row.kind == StatisticsRecordKind::Native
+            && row.observation.correlation.run_id.as_deref() == Some("run-1")
+    }));
+    let samples = fixture.store.calls().recent_performance_samples(10).await?;
+    assert_eq!(samples.len(), 2);
+    assert!(samples.iter().all(|sample| {
+        sample.session_id.as_deref() == Some("session-a")
+            && sample.agent_id.as_deref() == Some("agent-1")
+    }));
+    assert!(
+        !fixture
+            .store
+            .calls()
+            .read_agent_material(&stranger.storage_key())
+            .await?
+            .exists
+    );
+    drop(sink);
+    fixture.close().await
+}
+
+/// 脚本化模型：经 `progress.api_telemetry()` 发布传输层用量样本，每条样本等到测试放行后才
+/// 发下一条，差分序列对投影任务因此是确定的；模型本身不产生原生回执。
+struct TelemetryScript {
+    release: Option<tokio::sync::mpsc::Receiver<()>>,
+    attempt_id: Arc<Mutex<String>>,
+    /// `(transport_attempt, elapsed_ms, output_tokens)`；输入恒为 100 tokens。
+    samples: Vec<(u32, u64, u64)>,
+}
+
+fn live_usage(output_tokens: u64) -> any_agent::model::ModelUsage {
+    any_agent::model::ModelUsage {
+        input_tokens: Some(100),
+        cache_read_tokens: Some(0),
+        cache_write_tokens: Some(0),
+        output_tokens: Some(output_tokens),
+        reasoning_tokens: Some(0),
+        total_tokens: Some(100 + output_tokens),
+    }
+}
+
+impl any_agent::model::ModelSession for TelemetryScript {
+    async fn prepare(
+        &mut self,
+        request: any_agent::model::ModelRequest,
+    ) -> Result<any_agent::model::PreparedModelCall, any_agent::model::ModelError> {
+        use any_agent::model::{ApiStatsObservation, ModelStepOutput};
+        let telemetry = request
+            .progress
+            .as_ref()
+            .and_then(|progress| progress.api_telemetry().cloned());
+        *self
+            .attempt_id
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = request.attempt_id.clone();
+        let attempt_id = request.attempt_id.clone();
+        let revision = request.context.revision;
+        let mut release = self.release.take();
+        let samples = std::mem::take(&mut self.samples);
+        Ok(any_agent::model::PreparedModelCall::new(async move {
+            for (transport_attempt, elapsed_ms, output_tokens) in samples {
+                if let Some(telemetry) = &telemetry {
+                    telemetry.publish(
+                        transport_attempt,
+                        elapsed_ms,
+                        ApiStatsObservation::Usage {
+                            totals: live_usage(output_tokens),
+                            terminal: false,
+                        },
+                    );
+                }
+                if let Some(release) = release.as_mut() {
+                    let _ = release.recv().await;
+                }
+            }
+            Ok(ModelStepOutput {
+                turn_action: Default::default(),
+                attempt_id,
+                base_context_revision: revision,
+                content: vec![any_agent::context::ContextContent::Text {
+                    text: "telemetry fixture".into(),
+                }],
+                tool_calls: Vec::new(),
+                private_context: None,
+                usage: live_usage(36),
+            })
+        }))
+    }
+
+    async fn close(&mut self) -> Result<(), any_agent::model::ModelError> {
+        Ok(())
+    }
+}
+
+/// 真实 Core 路径：`bind_native_execution` 先订阅再执行，模型经 Core 的遥测总线发布的样本由
+/// 统计适配器的转发任务转为 Live；没有任何订阅者或 GUI 也在采集。差分 12@1000ms → 36@2000ms
+/// 得 24 t/s，换传输尝试后基线不沿用；执行结束时前台状态清除，迟到回执不复活。
+#[tokio::test]
+async fn native_live_forwarder_collects_without_observers_and_ends_with_the_execution() -> Result<()>
+{
+    use any_agent::context::ContextContent;
+    use any_agent::model::DynModelSession;
+    use any_agent::thread::{AgentHost, ModelStepLimit, TurnInput};
+    use tokio_util::sync::CancellationToken;
+
+    let member = member("session-a", "agent-1", "thread-1", "root-1");
+    let fixture = fixture(std::slice::from_ref(&member)).await?;
+    let execution = member.execution("instance-1");
+    let (release, release_rx) = tokio::sync::mpsc::channel(4);
+    let attempt_id = Arc::new(Mutex::new(String::new()));
+    let script = TelemetryScript {
+        release: Some(release_rx),
+        attempt_id: attempt_id.clone(),
+        samples: vec![(0, 1_000, 12), (0, 2_000, 36), (1, 100, 8), (1, 200, 16)],
+    };
+    let thread = AgentHost::start_current(
+        member.thread_id.as_str().into(),
+        Some(DynModelSession::new(script)),
+    )?;
+    let native =
+        fixture
+            .service
+            .bind_native_execution(execution.clone(), &thread, Some("run-1".into()))?;
+    thread.install_api_call_sink(Arc::new(native));
+    let run = tokio::spawn({
+        let thread = thread.clone();
+        async move {
+            thread
+                .run_turn(TurnInput {
+                    turn_id: "turn-1".into(),
+                    attempt_prefix: "turn-1".into(),
+                    content: vec![ContextContent::Text {
+                        text: "hello".into(),
+                    }],
+                    max_model_steps: ModelStepLimit::Limited(1_u32.try_into().unwrap()),
+                    cancellation: CancellationToken::new(),
+                })
+                .await
+        }
+    });
+
+    let agent = &member.agent;
+    // 模型一启动就发布第一条样本；之后每放行一次才发布下一条，投影因此逐条处理、不合并。
+    let first = wait_live(&fixture, agent, |active| active.elapsed_ms == 1_000).await?;
+    assert_eq!(
+        first.run_id,
+        *attempt_id
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    );
+    assert_eq!(first.transport_attempt, 0);
+    assert!(first.live_rate.is_none());
+    assert_eq!(first.context_used_tokens, Some(112));
+    release.send(()).await?;
+    let second = wait_live(&fixture, agent, |active| active.elapsed_ms == 2_000).await?;
+    assert!(rate_is(&second, 24, 1_000));
+    assert_eq!(second.context_used_tokens, Some(136));
+    assert!(second.source_sequence > first.source_sequence);
+    release.send(()).await?;
+    let third = wait_live(&fixture, agent, |active| {
+        active.transport_attempt == 1 && active.elapsed_ms == 100
+    })
+    .await?;
+    assert!(
+        third.live_rate.is_none(),
+        "a new transport attempt starts without the previous baseline"
+    );
+    release.send(()).await?;
+    let fourth = wait_live(&fixture, agent, |active| {
+        active.transport_attempt == 1 && active.elapsed_ms == 200
+    })
+    .await?;
+    assert!(rate_is(&fourth, 8, 100));
+    release.send(()).await?;
+    tokio::time::timeout(Duration::from_secs(10), run)
+        .await?
+        .expect("turn task")?;
+
+    // Live 只在内存：没有订阅者、没有 GUI，也没有任何账本写入。无观察者时读端不发布 Live
+    // 快照，但 reducer 已持有最新前台状态（订阅一建立即作为基线交付）。
+    assert!(
+        !fixture
+            .store
+            .calls()
+            .read_agent_material(&member.storage_key())
+            .await?
+            .exists
+    );
+    let snapshot = fixture.service.query_agent(member.agent.clone()).await?;
+    assert!(
+        snapshot.active.is_none(),
+        "Live is published to observers only"
+    );
+    assert!(snapshot.last_completed.is_none());
+    assert!(!snapshot.health.live_gap);
+    let collected = fixture
+        .service
+        .inner
+        .projection
+        .live_active(agent)
+        .expect("collected without observers");
+    assert!(rate_is(&collected, 8, 100));
+    assert_eq!(collected.context_used_tokens, Some(116));
+
+    // 目录是 thread → Agent 的权威解析：按 thread 订阅得到同一前台状态；未知 thread 不伪造订阅。
+    assert!(
+        fixture
+            .service
+            .subscribe_thread("thread-unknown")
+            .await?
+            .is_none()
+    );
+    let mut subscription = fixture
+        .service
+        .subscribe_thread(member.thread_id.as_str())
+        .await?
+        .expect("directory member");
+    let observed = next_snapshot(&mut subscription).await?;
+    let active = observed.active.as_ref().expect("foreground state");
+    assert!(rate_is(active, 8, 100));
+    assert_eq!(active.context_used_tokens, Some(116));
+
+    // 执行实例关闭：转发任务停止、前台状态清除；租约结束后 Live 输入被拒绝且不复活前台。
+    let sink = StatisticsSink::new(
+        fixture
+            .service
+            .inner
+            .leases
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&execution)
+            .cloned()
+            .expect("registered lease"),
+    );
+    fixture.service.end_native_execution(&execution).await;
+    let snapshot = fixture.service.query_agent(member.agent.clone()).await?;
+    assert!(snapshot.active.is_none());
+    let cleared = wait_for(&mut subscription, |snapshot| snapshot.active.is_none()).await?;
+    assert!(cleared.active.is_none());
+    assert!(!cleared.health.live_gap);
+    assert!(
+        !fixture
+            .store
+            .calls()
+            .read_agent_material(&member.storage_key())
+            .await?
+            .exists
+    );
+    assert_eq!(
+        sink.try_submit(StatisticsInput::Live(live_at(
+            "instance-1",
+            300,
+            3_000,
+            60,
+            1
+        ))),
+        Err(StatisticsAdmissionError::Closed)
+    );
+    thread.close().await?;
+    fixture.close().await
+}
+
+/// 转发任务对 Core 遥测总线的 `Lagged` 作废本实例的差分基线并标记 live gap：被跳过样本之后
+/// 首条样本只重建基线，再下一条重新差分；Core owner 关闭总线后任务自行结束租约并退出。
+#[tokio::test]
+async fn native_forwarder_drops_the_baseline_on_lag_and_ends_when_the_bus_closes() -> Result<()> {
+    use any_agent::thread::current::RuntimeEpoch;
+    use any_agent::thread::{ApiStatsBatch, ApiStatsObservation, ApiStatsSubscription};
+    use tokio::sync::broadcast;
+    use tokio_util::sync::CancellationToken;
+
+    let member = member("session-a", "agent-1", "thread-1", "root-1");
+    let fixture = fixture(std::slice::from_ref(&member)).await?;
+    let sink = fixture.service.bind(member.execution("instance-1"));
+    let (telemetry, receiver) = broadcast::channel::<Arc<ApiStatsBatch>>(1);
+    let forwarder = tokio::spawn(native::forward(
+        Arc::downgrade(sink.lease()),
+        Arc::downgrade(&fixture.service.inner),
+        ApiStatsSubscription {
+            runtime_epoch: RuntimeEpoch::new(),
+            last_api_seq: 0,
+            receiver,
+        },
+        CancellationToken::new(),
+    ));
+    let publish = |api_seq: u64, elapsed_ms: u64, output_tokens: u64| {
+        let _ = telemetry.send(Arc::new(ApiStatsBatch {
+            thread_id: member.thread_id.as_str().into(),
+            runtime_epoch: RuntimeEpoch::new(),
+            turn_id: "turn-1".into(),
+            request_id: "attempt-1".into(),
+            transport_attempt: 0,
+            api_seq,
+            elapsed_ms,
+            observation: ApiStatsObservation::Usage {
+                totals: live_usage(output_tokens),
+                terminal: false,
+            },
+        }));
+    };
+    let health = || {
+        fixture
+            .service
+            .inner
+            .projection
+            .current(&member.agent)
+            .map(|(snapshot, _)| snapshot.health)
+            .expect("bound slot")
+    };
+    let agent = &member.agent;
+
+    publish(1, 1_000, 1_000);
+    let first = wait_live(&fixture, agent, |active| active.elapsed_ms == 1_000).await?;
+    assert!(first.live_rate.is_none());
+    assert!(!health().live_gap);
+
+    // 转发任务停在 recv 上时一次灌满并溢出容量 1 的总线：它先收到 Lagged，再只拿到最新一条。
+    for api_seq in 2..=201 {
+        publish(api_seq, 2_000, 40);
+    }
+    let retained = wait_live(&fixture, agent, |active| active.elapsed_ms == 2_000).await?;
+    assert!(
+        retained.live_rate.is_none(),
+        "the sample after a lag only rebuilds the baseline"
+    );
+    assert!(health().live_gap);
+    publish(202, 2_100, 50);
+    let recomputed = wait_live(&fixture, agent, |active| active.elapsed_ms == 2_100).await?;
+    assert!(rate_is(&recomputed, 10, 100));
+    assert_eq!(recomputed.source_sequence, 202);
+
+    drop(telemetry);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while sink.try_submit(StatisticsInput::Live(live_at(
+            "instance-1",
+            300,
+            3_000,
+            60,
+            0,
+        ))) != Err(StatisticsAdmissionError::Closed)
+        {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await?;
+    assert!(
+        fixture
+            .service
+            .inner
+            .projection
+            .live_active(&member.agent)
+            .is_none(),
+        "a closed bus ends the execution's live state"
+    );
+    tokio::time::timeout(Duration::from_secs(10), forwarder)
+        .await?
+        .expect("forwarding task");
+    drop(sink);
+    fixture.close().await
+}
+
+/// 独立宿主成员：由持久化 id 显式构造的 session/agent/thread 三种身份字节互不相同，也不冒充
+/// Studio 目录成员；两个宿主的账本互不污染。
+#[tokio::test]
+async fn isolated_executions_have_typed_distinct_identities_and_never_share_material() -> Result<()>
+{
+    use any_agent::thread::ApiCallEventSink as _;
+    let fixture = fixture(&[]).await?;
+    let first = fixture.service.isolated_execution("connector-session-a")?;
+    let second = fixture.service.isolated_execution("connector-session-b")?;
+    for (execution, persisted) in [
+        (&first, "connector-session-a"),
+        (&second, "connector-session-b"),
+    ] {
+        let session = execution.agent.session_id.as_str();
+        let agent = execution.agent.agent_id.as_str();
+        let thread = execution.thread_id.as_str();
+        assert_eq!(session, format!("isolated-session:{persisted}"));
+        assert_eq!(agent, format!("isolated-agent:{persisted}"));
+        assert_eq!(thread, persisted);
+        assert_ne!(session, agent);
+        assert_ne!(session, thread);
+        assert_ne!(agent, thread);
+        assert!(!execution.instance_id.is_empty());
+    }
+    assert_ne!(first.agent, second.agent);
+    assert_ne!(first.thread_id, second.thread_id);
+    assert_ne!(first.instance_id, second.instance_id);
+    assert!(
+        fixture
+            ._directory
+            .resolve(first.thread_id.as_str())?
+            .is_none(),
+        "an isolated host never becomes a directory member"
+    );
+
+    let native_first = fixture
+        .service
+        .bind(first.clone())
+        .native_call_sink(Some("run-a".into()))?;
+    let native_second = fixture
+        .service
+        .bind(second.clone())
+        .native_call_sink(Some("run-b".into()))?;
+    let admitted = fixture.store.calls().admitted_ticket();
+    native_first.publish(native_event("attempt-a", 10, 0.1)?);
+    native_second.publish(native_event("attempt-b-1", 20, 0.2)?);
+    native_second.publish(native_event("attempt-b-2", 30, 0.3)?);
+    settle_native(&fixture.store, admitted, 3).await?;
+
+    let first_key = CallAgentKey::new(
+        first.agent.session_id.as_str(),
+        first.agent.agent_id.as_str(),
+    )?;
+    let second_key = CallAgentKey::new(
+        second.agent.session_id.as_str(),
+        second.agent.agent_id.as_str(),
+    )?;
+    let snapshot = fixture.service.query_agent(first.agent.clone()).await?;
+    assert_eq!(snapshot.totals.native_api_attempts.succeeded, 1);
+    assert_eq!(snapshot.totals.measured.output_tokens.known, 10);
+    assert_eq!(snapshot.cost.currencies[0].native_estimated, Some(0.1));
+    let snapshot = fixture.service.query_agent(second.agent.clone()).await?;
+    assert_eq!(snapshot.totals.native_api_attempts.succeeded, 2);
+    assert_eq!(snapshot.totals.measured.output_tokens.known, 50);
+    assert_eq!(snapshot.cost.currencies[0].native_estimated, Some(0.5));
+    let calls = fixture.store.calls();
+    assert_eq!(
+        calls
+            .list_run_ledger(first.thread_id.as_str(), "run-a", None)
+            .await?
+            .len(),
+        1
+    );
+    assert_eq!(
+        calls
+            .list_run_ledger(second.thread_id.as_str(), "run-b", None)
+            .await?
+            .len(),
+        2
+    );
+    assert!(
+        calls
+            .list_run_ledger(first.thread_id.as_str(), "run-b", None)
+            .await?
+            .is_empty()
+    );
+    let first_material = calls.read_agent_material(&first_key).await?;
+    let second_material = calls.read_agent_material(&second_key).await?;
+    assert!(first_material.exists && second_material.exists);
+    assert_eq!(
+        first_material
+            .completed
+            .as_ref()
+            .map(|row| row.instance_id.as_deref()),
+        Some(Some(first.instance_id.as_str()))
+    );
+    assert_eq!(
+        second_material
+            .completed
+            .as_ref()
+            .map(|row| row.instance_id.as_deref()),
+        Some(Some(second.instance_id.as_str()))
+    );
+    let samples = calls.recent_performance_samples(10).await?;
+    assert_eq!(samples.len(), 3);
+    assert_eq!(
+        samples
+            .iter()
+            .filter(|sample| sample.session_id.as_deref() == Some(first.agent.session_id.as_str()))
+            .count(),
+        1
+    );
     fixture.close().await
 }

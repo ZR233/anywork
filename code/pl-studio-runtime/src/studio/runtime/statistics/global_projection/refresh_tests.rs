@@ -102,7 +102,13 @@ async fn retry_receipts_reach_the_periodic_session_costs() -> anyhow::Result<()>
         ),
     )?;
     let sink = ThreadStorageSink::new(store.clone(), thread.clone()).await?;
-    thread_owner.install_api_call_sink(Arc::new(sink.native_call_sink()));
+    // The statistics sink is bound per Agent by the statistics service; this projection
+    // fixture only needs the store's unattributed Native receipt channel.
+    thread_owner.install_api_call_sink(Arc::new(store.calls().native_call_sink(
+        &thread.root_thread_id,
+        id,
+        None,
+    )));
     thread_owner
         .attach_history(HistorySinkHandle::new(sink))
         .await?;

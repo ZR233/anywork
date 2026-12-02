@@ -46,6 +46,19 @@ use agent_projection::{AgentProjection, Publication, cold_snapshot, fold_materia
 use ingress::Ingress;
 use sink::Lease;
 
+/// 每次物化执行唯一的实例 id；禁止用可重复的小序号。
+fn new_instance_id() -> String {
+    crate::studio::new_id("statistics-execution")
+}
+
+impl super::StudioRuntime {
+    /// 唯一统计服务的句柄；独立宿主与 connector 据此绑定成员执行，不再直接拿 `CallsStore`
+    /// 作为统计入口。
+    pub(crate) fn statistics(&self) -> &StatisticsService {
+        &self.statistics
+    }
+}
+
 /// 目录 owner 的只读身份切面：thread → 成员及其会话 root，以及成员是否存在于目录。
 ///
 /// 只读已提交的目录摘要，不激活任何成员、不启动 ACP 进程；独立宿主（无桌面目录）的
@@ -141,13 +154,6 @@ pub(crate) struct AgentStatisticsSubscription {
 }
 
 impl AgentStatisticsSubscription {
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "producers and readers are wired by the next stage"
-        )
-    )]
     pub(crate) async fn next(&mut self) -> Result<Option<AgentStatisticsEvent>, StatisticsError> {
         if let Some(baseline) = self.baseline.take() {
             self.last_revision = Some(baseline.revision);
@@ -204,6 +210,9 @@ struct ServiceInner {
     global: GlobalStatisticsProjection,
     /// 已登记的执行租约；永久删除、关闭按 Agent 撤销。
     leases: Mutex<HashMap<AgentExecutionKey, Arc<Lease>>>,
+    /// thread → Agent 的不可变绑定：同一 thread 在本 owner 内只能属于一个 Agent，
+    /// 目录或独立宿主给出不同成员时拒绝而不是悄悄改归属。
+    bindings: Mutex<HashMap<ThreadId, AgentKey>>,
     lifecycle: Mutex<Lifecycle>,
     wake: Arc<Notify>,
     cancellation: CancellationToken,
@@ -226,14 +235,7 @@ impl ServiceInner {
             .closed
     }
 
-    /// Native 原生回执通道：身份随终态一起落账本；本轮只准备入口，生产者下一轮接线。
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "Native producers bind through this in the next stage"
-        )
-    )]
+    /// Native 原生回执通道：身份随终态一起落账本，由绑定 sink 交付给 Core 的 API 回执入口。
     pub(crate) fn native_call_sink(
         &self,
         lease: &Lease,
@@ -395,6 +397,18 @@ impl StatisticsService {
         )
     }
 
+    /// 测试装配：以调用方的 store 建立自己的产品事件总线。独立宿主与 connector 的测试不在
+    /// `studio` 的可见范围内，拿不到总线与 write-behind writer 的私有构造。
+    #[cfg(test)]
+    pub(crate) fn open(store: StudioStore, owner_epoch: String) -> Self {
+        use crate::studio::storage::write_behind::ThreadWriteBehindWriter;
+        Self::new(
+            store.clone(),
+            ProductEventBus::new(store.clone(), ThreadWriteBehindWriter::new(store.clone())),
+            owner_epoch,
+        )
+    }
+
     /// 以给定的目录切面装配；生产固定使用产品目录，测试注入确定性身份。
     fn with_directory(
         store: StudioStore,
@@ -412,6 +426,7 @@ impl StatisticsService {
             calls,
             directory,
             leases: Mutex::new(HashMap::new()),
+            bindings: Mutex::new(HashMap::new()),
             lifecycle: Mutex::new(Lifecycle {
                 closed: false,
                 task: None,
@@ -445,14 +460,8 @@ impl StatisticsService {
     ///
     /// 会话 root 从目录解析，只作账本关联；目录不认识该 thread 时它是独立宿主的单成员
     /// 会话，自身的 thread 即 root。目录与调用方的 AgentKey 不一致时记录警告并以调用方
-    /// 为准，归属冲突由写入器在提交时显式拒绝。
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "producers and readers are wired by the next stage"
-        )
-    )]
+    /// 为准；同一 thread 若已绑定到另一个 Agent，租约被固定拒绝，归属冲突由写入器在
+    /// 提交时显式拒绝，不悄悄改写。
     pub(crate) fn bind(&self, execution: AgentExecutionKey) -> StatisticsSink {
         let resolved = match self.inner.directory.resolve(execution.thread_id.as_str()) {
             Ok(resolved) => resolved,
@@ -483,6 +492,31 @@ impl StatisticsService {
             lease.reject(StatisticsAdmissionError::Invalid {
                 reason: "agent execution instance identity must not be empty",
             });
+        }
+        {
+            let mut bindings = self
+                .inner
+                .bindings
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match bindings.get(&execution.thread_id) {
+                Some(bound) if *bound != execution.agent => {
+                    let bound = bound.agent_id.to_string();
+                    drop(bindings);
+                    tracing::warn!(
+                        thread = execution.thread_id.as_str(),
+                        bound = %bound,
+                        requested = %execution.agent.agent_id,
+                        "statistics thread is already bound to another agent; refusing the lease",
+                    );
+                    lease.reject(StatisticsAdmissionError::Conflict {
+                        reason: "thread is already bound to another agent",
+                    });
+                }
+                _ => {
+                    bindings.insert(execution.thread_id.clone(), execution.agent.clone());
+                }
+            }
         }
         let previous = self
             .inner
@@ -564,13 +598,6 @@ impl StatisticsService {
     }
 
     /// 注册订阅：先登记接收者，再在同一 revision 上读取基线，之后只等待更新。
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "producers and readers are wired by the next stage"
-        )
-    )]
     pub(crate) async fn subscribe_agent(
         &self,
         agent: AgentKey,
@@ -592,6 +619,30 @@ impl StatisticsService {
             baseline: Some(baseline),
             last_revision: None,
         })
+    }
+
+    /// 按 thread 经目录解析 Agent 身份后订阅其快照；目录不认识该 thread 时返回 `Ok(None)`，
+    /// 调用方按自己的降级语义处理（ThreadObservation 只是不显示实时用量）。thread → Agent
+    /// 的绑定不可变，因此一次解析对整个订阅有效。
+    pub(crate) async fn subscribe_thread(
+        &self,
+        thread_id: &str,
+    ) -> Result<Option<AgentStatisticsSubscription>, StatisticsQueryError> {
+        let agent = match self.inner.directory.resolve(thread_id) {
+            Ok(resolved) => resolved.map(|resolved| resolved.agent),
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    thread = thread_id,
+                    "statistics identity resolution failed"
+                );
+                None
+            }
+        };
+        let Some(agent) = agent else {
+            return Ok(None);
+        };
+        self.subscribe_agent(agent).await.map(Some)
     }
 
     /// 当前快照；未知 Agent 为 NotFound，存在但无数据为空快照（未知用量/费用，不伪造 0）。

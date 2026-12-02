@@ -38,6 +38,9 @@ pub(crate) struct AcpBusinessOwner {
     events: crate::studio::ProductEventBus,
     connections: crate::studio::runtime::acp_accounts::AcpAccountRuntime,
     thread_modes: crate::mode::ThreadModeManager,
+    /// 唯一统计服务的句柄。`None` 只出现在组合根（`lifecycle/builder.rs`）尚未把它交给
+    /// 安装到 `SessionTable` 的 owner 时：此时 ACP 照常执行，但 prompt 不会被记录。
+    statistics: Option<crate::studio::runtime::statistics::StatisticsService>,
 }
 
 enum OpenAttempt {
@@ -192,7 +195,8 @@ impl StudioRuntime {
             self.agent_facility.product_events.clone(),
             self.acp_accounts.clone(),
             self.thread_modes.clone(),
-        );
+        )
+        .with_statistics(self.statistics.clone());
         let cwd = match &previous {
             Some(agent) => match &agent.backend {
                 AgentBackend::Acp { reference } => Some(reference.cwd.clone()),

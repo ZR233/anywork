@@ -6,6 +6,7 @@ use futures::{
     FutureExt,
     future::{BoxFuture, Shared},
 };
+use pl_studio_statistics::{AgentExecutionKey, AgentKey};
 use std::sync::Arc;
 
 type AttachmentCompletion = Shared<BoxFuture<'static, Result<(), Arc<ThreadError>>>>;
@@ -21,6 +22,9 @@ pub(crate) enum CloseStorage {
         preparation_storage: Option<String>,
         observation_installed: bool,
         joined: bool,
+        /// 这次物化执行的统计绑定键：绑定 sink 与低层 Live 转发任务由统计服务持有，
+        /// 核心关闭后按它结束。
+        statistics: Option<AgentExecutionKey>,
     },
     Pending {
         record: Box<crate::Thread>,
@@ -240,7 +244,7 @@ impl SessionRuntime {
                 .map_err(preparation_storage_error)?;
             preparation_storage = Some(incarnation);
         }
-        let (thread, channel) = {
+        let (thread, channel, identity) = {
             let state = self.0.state();
             let entry = state
                 .members
@@ -253,6 +257,7 @@ impl SessionRuntime {
                     .agent_services
                     .as_ref()
                     .map(|services| services.store.thread_persistence().history_channel(id)),
+                entry.identity.clone(),
             )
         };
         let conversation = match services.as_ref() {
@@ -279,7 +284,9 @@ impl SessionRuntime {
         });
         let current = binding.as_ref().map(|binding| binding.conversation.clone());
         let attachment = self.0.state().close.attachment.clone();
-        thread.install_api_call_sink(Arc::new(storage.native_call_sink()));
+        // 统计绑定先于模型安装：绑定 sink 交付原生回执入口，Live 订阅在执行开始前建立。
+        let statistics =
+            Self::bind_execution_statistics(services.as_ref(), &identity, &thread, &storage)?;
         let completion = retain_attachment(attachment, thread, storage, current);
         self.0
             .state()
@@ -294,6 +301,7 @@ impl SessionRuntime {
             preparation_storage,
             observation_installed: false,
             joined: false,
+            statistics,
         });
         completion
             .await
@@ -301,6 +309,69 @@ impl SessionRuntime {
                 operation: "attach ordinary execution storage",
                 source: Box::new(source),
             })
+    }
+
+    /// 为这次物化执行绑定统计：成员身份取装配前解析的目录身份，不用 thread 字节冒充成员；
+    /// 原生回执入口与 Live 订阅都在任何模型调用之前就位。没有统计服务（非 Studio 装配）
+    /// 时明确告警并保持无统计，不退回无身份的账本写入。
+    fn bind_execution_statistics(
+        services: Option<&Arc<super::owner::StudioSessionOwner>>,
+        identity: &crate::AgentThreadIdentity,
+        thread: &any_agent::thread::AgentHost,
+        storage: &crate::studio::storage::thread_writer::ThreadStorageSink,
+    ) -> Result<Option<AgentExecutionKey>, ThreadAssemblyError> {
+        let Some(services) = services else {
+            tracing::warn!(
+                thread = %identity.thread_id,
+                "Native execution assembled without statistics services; its API calls are not recorded",
+            );
+            return Ok(None);
+        };
+        let execution = AgentExecutionKey {
+            agent: AgentKey {
+                session_id: identity.session_id.clone(),
+                agent_id: identity.agent_id.clone(),
+            },
+            thread_id: identity.thread_id.clone(),
+            instance_id: crate::studio::new_id("statistics-execution"),
+        };
+        let native = services
+            .statistics
+            .bind_native_execution(execution.clone(), thread, storage.export_run_id())
+            .map_err(|source| ThreadAssemblyError::Resource {
+                operation: "bind Native statistics sink",
+                source: Box::new(source),
+            })?;
+        thread.install_api_call_sink(Arc::new(native));
+        Ok(Some(execution))
+    }
+
+    /// 核心关闭后结束这次执行的统计绑定：停止 Live 转发、等待任务退出并结束租约。
+    /// 没有绑定（非 Studio 装配或已结束）时什么也不做；统计任务的问题只记录，不改变
+    /// 已经确认的核心关闭结果。
+    pub(crate) async fn finish_execution_statistics(&self, id: &str) {
+        let (statistics, service) = {
+            let mut state = self.0.state();
+            let statistics = state
+                .members
+                .entries
+                .get_mut(id)
+                .and_then(|entry| entry.native_mut().ok())
+                .and_then(|native| match native.close_storage.as_mut() {
+                    Some(CloseStorage::Execution { statistics, .. }) => statistics.take(),
+                    _ => None,
+                });
+            (
+                statistics,
+                state
+                    .agent_services
+                    .as_ref()
+                    .map(|services| services.statistics.clone()),
+            )
+        };
+        if let (Some(statistics), Some(service)) = (statistics, service) {
+            service.end_native_execution(&statistics).await;
+        }
     }
 
     pub(crate) async fn confirm_preparation_close(

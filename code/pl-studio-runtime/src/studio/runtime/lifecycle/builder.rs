@@ -128,19 +128,23 @@ impl StudioRuntime {
             product_events.clone(),
             acp_accounts.clone(),
             thread_modes.clone(),
-        );
+        )
+        .with_statistics(statistics.clone());
         let service_config = config_runtime.clone();
         let service_store = store.clone();
         let service_events = product_events.clone();
         let service_factory = thread_factory.clone();
-        let service_performance = model_performance.clone();
+        let service_accounting = crate::studio::session_runtime::owner::CallStatistics {
+            performance: model_performance.clone(),
+            statistics: statistics.clone(),
+        };
         let service_recovery = recovery.clone();
         sessions.push_assignment(crate::thread_assembler::SessionAssignment::services(
             service_config,
             service_store,
             service_events,
             service_factory,
-            service_performance,
+            service_accounting,
             service_recovery,
             acp_business,
         ))?;
@@ -153,6 +157,7 @@ impl StudioRuntime {
                 sessions: sessions.downgrade(),
                 writer: persistence.clone(),
                 recovery: recovery.clone(),
+                statistics: statistics.clone(),
                 run_export: run_export.clone(),
             },
         );

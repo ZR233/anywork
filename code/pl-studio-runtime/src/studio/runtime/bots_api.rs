@@ -14,9 +14,6 @@ fn bot_err(error: crate::connectors::manager::FeishuError) -> anyhow::Error {
 }
 
 impl StudioRuntime {
-    pub(crate) fn connector_calls(&self) -> crate::studio::storage::calls::CallsStore {
-        self.store.calls().clone()
-    }
 
     pub(crate) async fn connector_skills(
         &self,

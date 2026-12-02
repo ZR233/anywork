@@ -299,6 +299,16 @@ impl AgentProjection {
         let slot = slots
             .entry(agent.clone())
             .or_insert_with(|| AgentSlot::new(agent, &self.owner_epoch, ""));
+        // 无观察者期间收集的 Live 状态从未发布：新订阅者的基线必须带上当前前台状态，而不是
+        // 等到下一条传输层样本。
+        if slot.live.active().is_some()
+            && slot
+                .published
+                .as_ref()
+                .is_none_or(|published| published.active.is_none())
+        {
+            self.publish(slot, agent, true);
+        }
         slot.watch.subscribe()
     }
 
