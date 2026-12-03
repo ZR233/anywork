@@ -1101,13 +1101,15 @@ async fn interaction_during_model_preparation(
         }
     }
 
+    struct PreparationGate {
+        entered: oneshot::Sender<()>,
+        release: oneshot::Receiver<Result<(), ModelError>>,
+    }
+
     struct HeldPreparation {
         model: ScriptedModel,
         calls: usize,
-        gate: Option<(
-            oneshot::Sender<()>,
-            oneshot::Receiver<Result<(), ModelError>>,
-        )>,
+        gate: Option<PreparationGate>,
     }
     impl ModelSession for HeldPreparation {
         async fn prepare(
@@ -1117,7 +1119,7 @@ async fn interaction_during_model_preparation(
             self.calls += 1;
             let prepared = self.model.prepare(request).await?;
             if self.calls == 2 {
-                let (entered, release) = self.gate.take().unwrap();
+                let PreparationGate { entered, release } = self.gate.take().unwrap();
                 entered.send(()).unwrap();
                 release.await.unwrap()?;
             }
@@ -1137,7 +1139,10 @@ async fn interaction_during_model_preparation(
         DynModelSession::new(HeldPreparation {
             model: ScriptedModel(model_steps),
             calls: 0,
-            gate: Some((entered, released)),
+            gate: Some(PreparationGate {
+                entered,
+                release: released,
+            }),
         }),
     )
     .unwrap();
