@@ -63,6 +63,7 @@ pub(super) struct MeasuredAcpSample {
     pub(super) agent_id: String,
     pub(super) account_id: String,
     pub(super) account_display_name: String,
+    pub(super) reported_model: Option<String>,
     pub(super) effort: Option<String>,
     pub(super) output_tokens: i64,
     pub(super) response_millis: i64,
@@ -209,7 +210,7 @@ pub(super) async fn replace_with_measurement(
     let updated = db
         .execute_raw(statement(
             "UPDATE performance_samples SET
-                account_id=?,account_display_name=?,model_id=NULL,sent_model=NULL,reported_model=NULL,
+                account_id=?,account_display_name=?,model_id=NULL,sent_model=NULL,reported_model=?,
                 effort=?,output_tokens=?,ttft_millis=NULL,decode_millis=NULL,response_millis=?,
                 purpose=NULL,usage_status=?,first_output_source=?,throughput_valid=1,
                 requested_service_tier='notApplicable',session_id=?,agent_id=?,
@@ -218,6 +219,7 @@ pub(super) async fn replace_with_measurement(
             vec![
                 sample.account_id.clone().into(),
                 sample.account_display_name.clone().into(),
+                sample.reported_model.clone().into(),
                 sample.effort.clone().into(),
                 sample.output_tokens.into(),
                 sample.response_millis.into(),
@@ -251,7 +253,7 @@ pub(super) async fn replace_with_measurement(
             account_display_name: Some(sample.account_display_name.clone()),
             model_id: None,
             sent_model: None,
-            reported_model: None,
+            reported_model: sample.reported_model.clone(),
             effort: sample.effort.clone(),
             requested_service_tier: Some("notApplicable".into()),
             output_tokens: Some(sample.output_tokens),

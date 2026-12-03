@@ -795,9 +795,13 @@ fn history_sample(row: &PerformanceSampleRow) -> StudioModelPerformanceSample {
         account_display_name: row.account_display_name.clone(),
         model_id: row.model_id.clone(),
         sent_model: observation.as_ref().map(|value| value.sent_model.clone()),
-        reported_model: observation
-            .as_ref()
-            .and_then(|value| value.reported_model.clone()),
+        reported_model: if row.source == pl_studio_statistics::Source::AgYLog {
+            row.reported_model.clone()
+        } else {
+            observation
+                .as_ref()
+                .and_then(|value| value.reported_model.clone())
+        },
         model_match_state: observation
             .as_ref()
             .map_or(ModelMatchState::LegacyUnknown, |value| {

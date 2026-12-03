@@ -418,6 +418,7 @@ impl AcpStatistics {
             output_tokens: usage.output_tokens,
             response_millis: usage.response_millis,
             calls: usage.calls,
+            reported_model: usage.reported_model,
         };
         if let Err(error) = self
             .sink

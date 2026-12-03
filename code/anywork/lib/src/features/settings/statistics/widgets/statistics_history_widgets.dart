@@ -514,7 +514,7 @@ class _ModelIdentity extends StatelessWidget {
     final neutralStatus = switch (sample.modelMatchState) {
       StatisticsModelMatchState.unreported =>
         context.l10n.statisticsModelUnreported,
-      StatisticsModelMatchState.legacyUnknown =>
+      StatisticsModelMatchState.legacyUnknown when reported == null =>
         context.l10n.statisticsModelLegacyUnknown,
       _ => null,
     };

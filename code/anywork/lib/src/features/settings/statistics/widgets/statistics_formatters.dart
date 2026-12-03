@@ -113,8 +113,9 @@ String describeStatisticsModelIdentity(
       context.l10n.statisticsModelMismatched,
     StatisticsModelMatchState.unreported =>
       context.l10n.statisticsModelUnreported,
-    StatisticsModelMatchState.legacyUnknown =>
+    StatisticsModelMatchState.legacyUnknown when sample.reportedModel == null =>
       context.l10n.statisticsModelLegacyUnknown,
+    StatisticsModelMatchState.legacyUnknown => null,
   };
   final accountName = statisticsIdentityLabel(
     context,
@@ -130,7 +131,7 @@ String describeStatisticsModelIdentity(
     '${context.l10n.statisticsConfiguredModel}: ${sample.modelId == null ? unavailable : statisticsIdentityLabel(context, sample.modelId!)}',
     '${context.l10n.statisticsSentModel}: ${sample.sentModel == null ? unavailable : statisticsIdentityLabel(context, sample.sentModel!)}',
     '${context.l10n.statisticsReportedModel}: ${sample.reportedModel == null ? unavailable : statisticsIdentityLabel(context, sample.reportedModel!)}',
-    status,
+    if (status != null) status,
   ].join('\n');
 }
 
