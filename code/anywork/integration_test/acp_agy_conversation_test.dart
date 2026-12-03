@@ -108,6 +108,13 @@ void main() {
       // prepared under this isolated home's studio directory, never a raw command.
       final managed = Platform.environment['ANYWORK_AGY_MANAGED'] == '1';
       final verifySpeed = remote == null && !managed && !titleOnly;
+      final statisticsOnly =
+          Platform.environment['ANYWORK_AGY_STATISTICS_ONLY'] == '1';
+      if (statisticsOnly && !verifySpeed) {
+        throw StateError(
+          'Statistics-only acceptance requires the local AGY CLI',
+        );
+      }
       if (remote != null && managed) {
         throw StateError(
           'Remote process evidence requires an explicit local '
@@ -695,28 +702,28 @@ void main() {
           (user.chunks.first.content as AcpTextContentView).text,
           startupPrompt,
         );
-        final visiblePrompt = find
-            .descendant(
-              of: find.byWidgetPredicate(
-                (widget) =>
-                    widget is AcpTimelineEntryView &&
-                    widget.item is AcpTimelineUserMessage,
-              ),
-              matching: find.textContaining(startupPrompt, findRichText: true),
-            )
-            .first;
-        // A streamed reply can move the user's row outside the lazy list.
-        await tester.scrollUntilVisible(
-          visiblePrompt,
-          250,
-          scrollable: find
-              .descendant(
-                of: find.byType(AcpConversationContentView),
-                matching: find.byType(Scrollable),
-              )
-              .first,
-        );
-        expect(visiblePrompt, findsOneWidget);
+        if (!statisticsOnly) {
+          final visiblePrompt = find.descendant(
+            of: find.byWidgetPredicate(
+              (widget) =>
+                  widget is AcpTimelineEntryView &&
+                  widget.item is AcpTimelineUserMessage,
+            ),
+            matching: find.textContaining(startupPrompt, findRichText: true),
+          );
+          // A streamed reply can move the user's row outside the lazy list.
+          await tester.scrollUntilVisible(
+            visiblePrompt,
+            250,
+            scrollable: find
+                .descendant(
+                  of: find.byType(AcpConversationContentView),
+                  matching: find.byType(Scrollable),
+                )
+                .first,
+          );
+          expect(visiblePrompt, findsOneWidget);
+        }
         expect(owner.state.lastCompleted!.completionSequence, BigInt.one);
       }
       expect(
@@ -852,6 +859,15 @@ void main() {
         evidence['settingsHistoryRowVisible'] = true;
         evidence['measuredThroughputChannel'] = 'agent-statistics';
         await record('real-agy-speed-visible-and-recorded');
+        if (statisticsOnly) {
+          await closeHarness();
+          evidence['coverage'] =
+              'one real AGY prompt and production settings history';
+          evidence['verdict'] = 'passed';
+          evidence['shutdown'] = 'completed';
+          await record('statistics-acceptance-complete');
+          return;
+        }
       }
       final draft = graph.client.drafts.composer(threadId);
       expect(draft.state.draft, isEmpty);
