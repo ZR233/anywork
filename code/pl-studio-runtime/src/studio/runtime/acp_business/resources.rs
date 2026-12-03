@@ -1,5 +1,6 @@
 mod close;
 mod interaction_projection;
+mod statistics;
 mod throughput;
 mod wakeup;
 
@@ -20,9 +21,11 @@ use tokio_util::sync::CancellationToken;
 use crate::studio::WorkspaceUsageLease;
 use crate::studio::runtime::acp_accounts::AccountConnection;
 use crate::studio::runtime::acp_host_mcp::HostMcp;
+use crate::studio::storage::calls::AcpCostSessionOrigin;
 use crate::{
     AcpHostMcpSummary, AcpLatestTurnHostState, AcpSessionReference, studio::records::AcpPeerTitle,
 };
+use statistics::AcpStatistics;
 
 /// A thin delivery into the original parent's inbox, bound by the Session owner.
 pub(crate) type AcpReportDelivery = Arc<
@@ -56,10 +59,13 @@ struct Owned {
     activity_join: Option<JoinHandle<()>>,
     title_join: Option<JoinHandle<()>>,
     report_join: Option<JoinHandle<()>>,
-    throughput_join: Option<JoinHandle<()>>,
+    /// AGY 测量 worker：串行读同一远端库，把已受理终态补全为实测。
+    measurement_join: Option<JoinHandle<()>>,
     interaction_wakeup_join: Option<JoinHandle<Result<()>>>,
     workflow_persistence_close: Option<JoinHandle<Result<()>>>,
     workflow_persistence_closed: bool,
+    /// 统计准入只在全部生产者结算后封闭；未结算的 close 保留租约与事实待重试。
+    statistics_ended: bool,
     workspace_closed: bool,
 }
 
@@ -145,7 +151,8 @@ pub(crate) struct AcpResources {
     initial_configuration: AtomicBool,
     cleanup: pl_acp::auth::CleanupBudget,
     owned: Mutex<Owned>,
-    measured_throughput: watch::Sender<Option<crate::AcpMeasuredThroughput>>,
+    /// 绑定到本次执行的统计适配器；协议 hook 由此获得唯一统计 sink。
+    statistics: OnceLock<Arc<AcpStatistics>>,
     interaction_wakeup_error: watch::Sender<Option<String>>,
     association_gate: Mutex<()>,
     obligations: AtomicBool,
@@ -211,13 +218,14 @@ impl AcpResources {
                 activity_join: None,
                 title_join: None,
                 report_join: None,
-                throughput_join: None,
+                measurement_join: None,
                 interaction_wakeup_join: None,
                 workflow_persistence_close: None,
                 workflow_persistence_closed: false,
+                statistics_ended: false,
                 workspace_closed: false,
             }),
-            measured_throughput: watch::channel(None).0,
+            statistics: OnceLock::new(),
             interaction_wakeup_error: watch::channel(None).0,
             obligations: AtomicBool::new(true),
             association_gate: Mutex::new(()),
@@ -241,6 +249,43 @@ impl AcpResources {
 
     pub(crate) fn session(&self) -> Result<&Session> {
         self.session.get().context("ACP process is not initialized")
+    }
+
+    /// 把唯一统计服务绑定到这次执行并交付协议 hook；适配器只能绑定一次，由首次装配持有。
+    pub(in crate::studio::runtime::acp_business) fn bind_statistics(
+        &self,
+        service: &crate::studio::runtime::statistics::StatisticsService,
+        identity: &crate::AgentThreadIdentity,
+        definition: &crate::config::AcpServiceDefinition,
+        session_origin: AcpCostSessionOrigin,
+    ) -> Option<pl_acp::session::OnStatisticsObservation> {
+        let adapter = AcpStatistics::bind(
+            service,
+            identity,
+            &definition.id,
+            &definition.display_name,
+            &self.generation,
+            session_origin,
+            self.cancellation.clone(),
+        );
+        self.statistics.set(adapter).ok()?;
+        self.statistics.get().map(|adapter| adapter.hook())
+    }
+
+    pub(in crate::studio::runtime::acp_business::resources) fn statistics(
+        &self,
+    ) -> Option<&Arc<AcpStatistics>> {
+        self.statistics.get()
+    }
+
+    /// 远端会话 id 已知：之后的对端费用报告按它归属。
+    pub(in crate::studio::runtime::acp_business) fn retain_remote_session(
+        &self,
+        remote_session_id: &str,
+    ) {
+        if let Some(statistics) = self.statistics() {
+            statistics.retain_remote_session(remote_session_id);
+        }
     }
 
     pub(crate) fn begin_initial_configuration(&self) {
@@ -861,6 +906,9 @@ impl Drop for AcpResources {
         }
         if let Some(activity) = &self.owned.get_mut().activity_join {
             activity.abort();
+        }
+        if let Some(measurement) = &self.owned.get_mut().measurement_join {
+            measurement.abort();
         }
         if let Some(wakeup) = &self.owned.get_mut().interaction_wakeup_join {
             wakeup.abort();

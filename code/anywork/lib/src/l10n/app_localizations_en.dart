@@ -8820,6 +8820,36 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String get statisticsSource => 'Source';
+
+  @override
+  String get statisticsEvidence => 'Evidence';
+
+  @override
+  String get statisticsUnit => 'Unit';
+
+  @override
+  String get statisticsSourceNativeApi => 'Native API';
+
+  @override
+  String get statisticsSourceAcpProtocol => 'ACP protocol';
+
+  @override
+  String get statisticsSourceAgyLog => 'AGY log';
+
+  @override
+  String get statisticsEvidenceMeasured => 'Measured';
+
+  @override
+  String get statisticsEvidenceEstimated => 'Estimated';
+
+  @override
+  String get statisticsUnitApiAttempt => 'API attempt';
+
+  @override
+  String get statisticsUnitAcpPrompt => 'ACP prompt';
+
+  @override
   String get composerCancelPreparation => 'Cancel preparation';
 
   @override

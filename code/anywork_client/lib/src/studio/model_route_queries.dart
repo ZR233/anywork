@@ -285,42 +285,6 @@ abstract final class ModelRouteQueries {
     runtime: runtime,
   );
 
-  /// 实时吞吐为当前传输尝试的区间速度。
-  ///
-  /// A complete live pair replaces the display. Otherwise the canonical Turn
-  /// pair is adopted as a whole. The two samples are never mixed.
-  static double? throughput(ThreadRuntimeView runtime) {
-    return throughputSource(runtime)?.tokensPerSecond;
-  }
-
-  /// Live pair first, otherwise the canonical Turn pair. Never cross samples.
-  ///
-  /// 实时值使用同一尝试的区间；已结算轮次的平均值仍使用包含首字等待的总耗时。
-  static ({int outputTokens, int responseMillis, double tokensPerSecond})?
-  throughputSource(ThreadRuntimeView runtime) {
-    final live = runtime.liveUsage;
-    return _completeThroughputPair(
-          live?.completionTokens,
-          live?.responseMillis,
-        ) ??
-        _completeThroughputPair(
-          runtime.turnCompletionTokens,
-          runtime.turnResponseMillis,
-        );
-  }
-
-  static ({int outputTokens, int responseMillis, double tokensPerSecond})?
-  _completeThroughputPair(int? tokens, int? millis) {
-    if (tokens == null || millis == null) return null;
-    final speed = tokenThroughput(tokens, millis);
-    if (speed == null) return null;
-    return (
-      outputTokens: tokens,
-      responseMillis: millis,
-      tokensPerSecond: speed,
-    );
-  }
-
   /// 删除账号时若被删者仍是默认账号，按稳定顺序选择首个剩余账号。
   static String? accountAfterRemoval({
     required List<ModelSelectionAccount> accounts,

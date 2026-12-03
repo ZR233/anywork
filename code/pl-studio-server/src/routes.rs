@@ -438,6 +438,7 @@ pub(crate) fn api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(sse::product_events))
         .merge(crate::bots::bot_routes())
         .merge(crate::acp_business::routes())
+        .merge(crate::statistics::routes())
         .merge(attachment_upload)
 }
 

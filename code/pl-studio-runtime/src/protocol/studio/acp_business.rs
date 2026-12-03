@@ -210,15 +210,6 @@ pub struct AcpTextPerformanceSnapshot {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct AcpMeasuredThroughput {
-    pub run: AcpRunId,
-    pub output_tokens: u64,
-    pub response_millis: u64,
-    pub calls: u64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AcpServerInfoSnapshot {
     pub name: String,
     pub version: String,
@@ -248,8 +239,6 @@ pub struct AcpSessionInfoSnapshot {
     pub text_performance: Option<AcpTextPerformanceSnapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text_performance_run: Option<AcpRunId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub measured_throughput: Option<AcpMeasuredThroughput>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_stop_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -407,9 +396,6 @@ pub enum AcpSessionEvent {
     },
     Completed {
         completed: AcpCompletedRun,
-    },
-    MeasuredThroughputUpdated {
-        throughput: AcpMeasuredThroughput,
     },
     WorkflowStateUpdated {
         state: Box<AcpWorkflowStateSnapshot>,

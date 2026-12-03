@@ -8338,6 +8338,36 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String get statisticsSource => '来源';
+
+  @override
+  String get statisticsEvidence => '证据';
+
+  @override
+  String get statisticsUnit => '单位';
+
+  @override
+  String get statisticsSourceNativeApi => 'Native API';
+
+  @override
+  String get statisticsSourceAcpProtocol => 'ACP 协议';
+
+  @override
+  String get statisticsSourceAgyLog => 'AGY 日志';
+
+  @override
+  String get statisticsEvidenceMeasured => '实测';
+
+  @override
+  String get statisticsEvidenceEstimated => '估算';
+
+  @override
+  String get statisticsUnitApiAttempt => 'API 调用';
+
+  @override
+  String get statisticsUnitAcpPrompt => 'ACP 提示';
+
+  @override
   String get composerCancelPreparation => '取消发送准备';
 
   @override

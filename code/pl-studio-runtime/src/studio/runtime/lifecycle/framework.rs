@@ -121,8 +121,10 @@ impl StudioRuntime {
             self.agent_facility.persistence.lock().await.take();
         }
         // Call statistics are a lossy projection; they never hold up authoritative history.
+        // The one statistics service closes agent admission, settles the final agent snapshots
+        // and then closes the global projection it owns; no second owner closes it again.
         self.store.calls().stop_best_effort();
-        self.model_performance.close().await?;
+        self.statistics.close().await?;
         Ok(())
     }
 

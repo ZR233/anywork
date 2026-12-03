@@ -189,6 +189,9 @@ class StatisticsWideHistoryHeader extends StatelessWidget {
       children: [
         Text(context.l10n.statisticsCompletedAt),
         Text(context.l10n.statisticsHistoryModelHeader),
+        Text(context.l10n.statisticsSource),
+        Text(context.l10n.statisticsEvidence),
+        Text(context.l10n.statisticsUnit),
         Text(context.l10n.statisticsReasoningEffort),
         Text(context.l10n.statisticsRequestedServiceTier),
         Text(context.l10n.statisticsOutputTokens),
@@ -208,15 +211,16 @@ class StatisticsWideHistoryHeader extends StatelessWidget {
 }
 
 String _sampleSpeed(BuildContext context, StatisticsSample sample) {
-  final value = formatStatisticsSampleSpeed(context, sample.tokensPerSecond);
-  return sample.isAcpTextEstimate && sample.tokensPerSecond != null
-      ? '≈ $value'
-      : value;
+  return formatStatisticsSampleSpeed(
+    context,
+    sample.tokensPerSecond,
+    evidence: sample.evidence,
+  );
 }
 
 String _sampleTokens(StatisticsSample sample) {
   final value = formatTokenCount(sample.completionTokens);
-  return sample.isAcpTextEstimate ? '≈ $value' : value;
+  return sample.evidence == StatisticsEvidence.estimated ? '≈ $value' : value;
 }
 
 class StatisticsWideHistoryRow extends StatelessWidget {
@@ -230,6 +234,9 @@ class StatisticsWideHistoryRow extends StatelessWidget {
       children: [
         Text(formatStatisticsCompletedAt(context, sample.completedAt)),
         _ModelIdentity(sample: sample),
+        Text(formatStatisticsSource(context, sample.source)),
+        Text(formatStatisticsEvidence(context, sample.evidence)),
+        Text(formatStatisticsUnit(context, sample.unit)),
         Text(formatStatisticsReasoningEffort(context, sample.effort)),
         Text(
           formatStatisticsRequestedServiceTier(
@@ -254,8 +261,10 @@ class StatisticsWideHistoryRow extends StatelessWidget {
 class _WideCells extends StatelessWidget {
   const _WideCells({required this.children, this.emphasized = false});
 
-  // Shared by the header and rows: give the time, model name and TPS label more room.
-  static const _columnFlex = [4, 4, 2, 3, 2, 2, 3, 3, 4];
+  // Shared by the header and rows: give the time, model name and TPS label
+  // more room; the measurement columns from the output tokens on end-align.
+  static const _columnFlex = [4, 4, 2, 2, 2, 2, 3, 2, 2, 3, 3, 4];
+  static const _firstMeasurementColumn = 7;
 
   final List<Widget> children;
   final bool emphasized;
@@ -285,7 +294,9 @@ class _WideCells extends StatelessWidget {
                       : Theme.of(context).textTheme.bodySmall!,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  textAlign: index >= 4 ? TextAlign.end : TextAlign.start,
+                  textAlign: index >= _firstMeasurementColumn
+                      ? TextAlign.end
+                      : TextAlign.start,
                   child: Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 5),
                     child: children[index],
@@ -331,6 +342,18 @@ class StatisticsCompactHistoryCard extends StatelessWidget {
                 formatStatisticsReasoningEffort(context, sample.effort),
               ),
               SettingsMetric(
+                context.l10n.statisticsSource,
+                formatStatisticsSource(context, sample.source),
+              ),
+              SettingsMetric(
+                context.l10n.statisticsEvidence,
+                formatStatisticsEvidence(context, sample.evidence),
+              ),
+              SettingsMetric(
+                context.l10n.statisticsUnit,
+                formatStatisticsUnit(context, sample.unit),
+              ),
+              SettingsMetric(
                 context.l10n.statisticsRequestedServiceTier,
                 formatStatisticsRequestedServiceTier(
                   context,
@@ -374,6 +397,7 @@ class StatisticsCompactHistoryCard extends StatelessWidget {
 /// 历史行模型身份：第一行为请求（配置）模型，缺失时回退发送模型或历史模型；
 /// 仅在配置与发送模型都存在且不同时展示映射行，发送与响应模型都存在且不同时
 /// 展示橙色上游响应行并跟随不匹配徽标；未报告/未采集仅保留中性文字提示。
+/// 样本来源与证据由同一行的独立列呈现，这里不再重复。
 class _ModelIdentity extends StatelessWidget {
   const _ModelIdentity({required this.sample});
 
@@ -389,15 +413,13 @@ class _ModelIdentity extends StatelessWidget {
         sent != null && reported != null && reported != sent;
     final mismatched =
         sample.modelMatchState == StatisticsModelMatchState.mismatched;
-    final neutralStatus = sample.isAcpTextEstimate
-        ? context.l10n.statisticsAcpTextEstimate
-        : switch (sample.modelMatchState) {
-            StatisticsModelMatchState.unreported =>
-              context.l10n.statisticsModelUnreported,
-            StatisticsModelMatchState.legacyUnknown =>
-              context.l10n.statisticsModelLegacyUnknown,
-            _ => null,
-          };
+    final neutralStatus = switch (sample.modelMatchState) {
+      StatisticsModelMatchState.unreported =>
+        context.l10n.statisticsModelUnreported,
+      StatisticsModelMatchState.legacyUnknown =>
+        context.l10n.statisticsModelLegacyUnknown,
+      _ => null,
+    };
     final detailStyle = context.text.labelSmall?.copyWith(
       color: context.colors.onSurfaceVariant,
     );

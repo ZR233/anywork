@@ -1,0 +1,478 @@
+import 'dart:async';
+
+import 'package:anywork/src/infrastructure/frb/statistics/frb_agent_statistics_converters.dart';
+import 'package:anywork/src/infrastructure/frb/statistics/frb_agent_statistics_port.dart';
+import 'package:anywork/src/rust/api/studio/statistics/agent.dart'
+    as frb_statistics;
+import 'package:anywork/src/rust/api/studio/statistics/types/agent.dart' as frb;
+import 'package:anywork/src/rust/api/studio/types/error.dart' as frb_error;
+import 'package:anywork/src/rust/api/studio/types/thread_stream.dart' as frb;
+import 'package:anywork_client/statistics.dart';
+import 'package:anywork_client/statistics_ports.dart';
+import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
+    show PlatformInt64Util;
+import 'package:flutter_test/flutter_test.dart';
+
+const _agent = AgentKey(sessionId: 'session', agentId: 'agent');
+const _bridgeAgent = frb.BridgeAgentKey(sessionId: 'session', agentId: 'agent');
+
+const _complete = frb.BridgeStatisticsCompleteness.complete;
+const _unknown = frb.BridgeStatisticsCompleteness.unknown;
+
+frb.BridgeKnownCounter _counter(
+  int known, [
+  frb.BridgeStatisticsCompleteness? c,
+]) => frb.BridgeKnownCounter(
+  known: BigInt.from(known),
+  completeness: c ?? _complete,
+);
+
+/// One measured ACP prompt with a complete terminal report.
+final _bridgeTerminal = frb.BridgeTerminalObservation(
+  recordId: 'record-1',
+  unit: frb.BridgeStatisticsUnit.acpPrompt,
+  source: frb.BridgeStatisticsSource.acpProtocol,
+  outcome: frb.BridgeStatisticsOutcome.succeeded,
+  completedAt: PlatformInt64Util.from(1700000000),
+  purpose: 'primary',
+  accountId: 'account',
+  accountName: 'Account',
+  configuredModel: 'model',
+  sentModel: 'model',
+  reportedModel: 'model',
+  effort: 'high',
+  requestedServiceTier: 'standard',
+  correlation: const frb.BridgeRunCorrelation(turnId: 'turn', runId: 'run'),
+  callCount: BigInt.one,
+  usage: frb.BridgeUsageCounters(
+    inputTokens: BigInt.from(100),
+    outputTokens: BigInt.from(320),
+    totalTokens: BigInt.from(420),
+  ),
+  timing: frb.BridgeTimingObservation(
+    ttftMillis: BigInt.from(300),
+    decodeMillis: BigInt.from(3700),
+    responseMillis: BigInt.from(4000),
+    firstOutputSource: frb.BridgeFirstOutputSource.incremental,
+  ),
+  usageStatus: frb.BridgeUsageReportStatus.reported,
+  evidence: frb.BridgeStatisticsEvidence.measured,
+  cost: const frb.BridgeStatisticsCostObservation(
+    amount: 0.25,
+    currency: 'USD',
+    source: frb.BridgeStatisticsCostSource.priceEstimate,
+  ),
+);
+
+/// A running attempt with a measured live rate above the last completed
+/// prompt; the agent has one currency with partial cost coverage.
+final _bridgeSnapshot = frb.BridgeAgentStatisticsSnapshot(
+  agent: _bridgeAgent,
+  ownerEpoch: 'owner-1',
+  revision: BigInt.from(7),
+  updatedAt: PlatformInt64Util.from(1700000000),
+  active: frb.BridgeActiveStatistics(
+    instanceId: 'instance',
+    runId: 'run',
+    transportAttempt: 2,
+    phase: frb.BridgeStatisticsPhase.running,
+    liveRate: frb.BridgeLiveRate(
+      tokensPerSecond: 150,
+      intervalTokens: BigInt.from(90),
+      intervalMillis: BigInt.from(600),
+      evidence: frb.BridgeStatisticsEvidence.measured,
+    ),
+    contextUsedTokens: BigInt.from(1200),
+    contextSizeTokens: BigInt.from(200000),
+    evidence: frb.BridgeStatisticsEvidence.measured,
+    sourceSequence: BigInt.from(4),
+    elapsedMs: BigInt.from(900),
+  ),
+  lastCompleted: frb.BridgeCompletedStatistics(
+    recordId: 'record-1',
+    source: frb.BridgeStatisticsSource.acpProtocol,
+    unit: frb.BridgeStatisticsUnit.acpPrompt,
+    outcome: frb.BridgeStatisticsOutcome.succeeded,
+    completedAt: PlatformInt64Util.from(1700000000),
+    tokensPerSecond: 80,
+    ttftMillis: BigInt.from(300),
+    responseMillis: BigInt.from(4000),
+    usage: frb.BridgeUsageCounters(outputTokens: BigInt.from(320)),
+    usageStatus: frb.BridgeUsageReportStatus.reported,
+    evidence: frb.BridgeStatisticsEvidence.measured,
+  ),
+  totals: frb.BridgeAgentUsageTotals(
+    measured: frb.BridgeTokenCounters(
+      inputTokens: _counter(100),
+      outputTokens: _counter(320),
+      cacheReadTokens: _counter(0, _unknown),
+      cacheWriteTokens: _counter(0, _unknown),
+      reasoningTokens: _counter(0, _unknown),
+    ),
+    estimated: frb.BridgeTokenCounters(
+      inputTokens: _counter(12),
+      outputTokens: _counter(34),
+      cacheReadTokens: _counter(0, _unknown),
+      cacheWriteTokens: _counter(0, _unknown),
+      reasoningTokens: _counter(0, _unknown),
+    ),
+    nativeApiAttempts: frb.BridgeOutcomeCounts(
+      succeeded: BigInt.one,
+      failed: BigInt.zero,
+      cancelled: BigInt.zero,
+      unknown: BigInt.zero,
+    ),
+    acpPrompts: frb.BridgeOutcomeCounts(
+      succeeded: BigInt.zero,
+      failed: BigInt.zero,
+      cancelled: BigInt.zero,
+      unknown: BigInt.zero,
+    ),
+    knownInternalApiCalls: _counter(0, _unknown),
+  ),
+  cost: frb.BridgeAgentCostSummary(
+    currencies: [
+      frb.BridgeCurrencyCost(
+        currency: 'USD',
+        nativeEstimated: 0.25,
+        knownAttributedTotal: 0.25,
+        completeness: frb.BridgeStatisticsCompleteness.partial,
+      ),
+    ],
+    observationsWithoutCost: BigInt.one,
+  ),
+  health: const frb.BridgeStatisticsHealth(
+    liveGap: false,
+    statisticsPending: false,
+    statisticsGap: true,
+    readFailed: false,
+    measurementUnavailable: false,
+  ),
+);
+
+/// One bridge feed whose producer keeps emitting until the test ends it.
+final class _FakeBridgeFeed
+    implements frb_statistics.BridgeAgentStatisticsFeed {
+  final _events = StreamController<frb.BridgeAgentStatisticsFeedEvent>();
+  int requestCloseCalls = 0;
+  int closeCalls = 0;
+  int closeFailures = 0;
+  bool _disposed = false;
+
+  void emit(frb.BridgeAgentStatisticsFeedEvent event) => _events.add(event);
+
+  @override
+  Future<frb.BridgeAgentKey> agent() async => _bridgeAgent;
+
+  @override
+  Stream<frb.BridgeAgentStatisticsFeedEvent> events() => _events.stream;
+
+  @override
+  Future<void> requestClose() async {
+    requestCloseCalls++;
+  }
+
+  @override
+  Future<void> close() async {
+    closeCalls++;
+    if (closeFailures > 0) {
+      closeFailures--;
+      throw const frb_error.BridgeError(
+        code: frb_error.BridgeErrorCode.runtimeStopped,
+        message: 'close failed',
+        retryable: true,
+        correlationId: 'correlation-2',
+      );
+    }
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+  }
+
+  @override
+  bool get isDisposed => _disposed;
+}
+
+Matcher _failureWithCategory(StatisticsFailureCategory category) => throwsA(
+  isA<StatisticsFailure>().having(
+    (failure) => failure.category,
+    'category',
+    category,
+  ),
+);
+
+void main() {
+  group('converters', () {
+    test('snapshot keeps identity, live rate, terminal facts and unknowns', () {
+      final snapshot = agentSnapshotFromFrb(_bridgeSnapshot);
+      expect(snapshot.agent, _agent);
+      expect(snapshot.ownerEpoch, 'owner-1');
+      expect(snapshot.revision, 7);
+      expect(snapshot.updatedAt, 1700000000);
+
+      final active = snapshot.active!;
+      expect(active.liveRate!.tokensPerSecond, 150);
+      expect(active.liveRate!.intervalTokens, 90);
+      expect(active.liveRate!.intervalMillis, 600);
+      expect(active.liveRate!.evidence, StatisticsEvidence.measured);
+      expect(active.phase, StatisticsPhase.running);
+      expect(active.transportAttempt, 2);
+      expect(active.contextUsedTokens, 1200);
+      expect(active.contextSizeTokens, 200000);
+      expect(active.sourceSequence, 4);
+      expect(active.elapsedMs, 900);
+
+      final completed = snapshot.lastCompleted!;
+      expect(completed.source, StatisticsSource.acpProtocol);
+      expect(completed.unit, ObservationUnit.acpPrompt);
+      expect(completed.outcome, ObservationOutcome.succeeded);
+      expect(completed.tokensPerSecond, 80);
+      expect(completed.ttftMillis, 300);
+      expect(completed.responseMillis, 4000);
+      expect(completed.usage.outputTokens, 320);
+      expect(completed.usageStatus, UsageReportStatus.reported);
+      expect(completed.evidence, StatisticsEvidence.measured);
+
+      expect(snapshot.totals.measured.inputTokens.known, 100);
+      expect(
+        snapshot.totals.measured.inputTokens.completeness,
+        StatisticsCompleteness.complete,
+      );
+      expect(snapshot.totals.measured.cacheReadTokens.isKnown, isFalse);
+      expect(snapshot.totals.estimated.outputTokens.known, 34);
+      expect(snapshot.totals.nativeApiAttempts.succeeded, 1);
+      expect(snapshot.totals.knownInternalApiCalls.isKnown, isFalse);
+      expect(snapshot.cost.currencies.single.knownAttributedTotal, 0.25);
+      expect(
+        snapshot.cost.currencies.single.completeness,
+        StatisticsCompleteness.partial,
+      );
+      expect(snapshot.cost.observationsWithoutCost, 1);
+      expect(snapshot.health.statisticsGap, isTrue);
+      expect(snapshot.health.liveGap, isFalse);
+    });
+
+    test('history cursors and record kinds round-trip through the bridge', () {
+      expect(historyCursorToFrb(null), isNull);
+      for (final kind in StatisticsRecordKind.values) {
+        final cursor = HistoryCursor(
+          recordedAt: 1700000000,
+          recordId: 'record-1',
+          kind: kind,
+        );
+        final bridge = historyCursorToFrb(cursor)!;
+        expect(bridge.recordId, 'record-1');
+        expect(bridge.recordedAt, 1700000000);
+        expect(historyCursorFromFrb(bridge), cursor);
+      }
+    });
+
+    test('page keeps ledger order, terminal facts and the next cursor', () {
+      final page = agentPageFromFrb(
+        frb.BridgeAgentStatisticsPage(
+          items: [
+            frb.BridgeAgentStatisticsRecord(
+              recordedAt: PlatformInt64Util.from(1700000001),
+              kind: frb.BridgeStatisticsRecordKind.acp,
+              observation: _bridgeTerminal,
+            ),
+            frb.BridgeAgentStatisticsRecord(
+              recordedAt: PlatformInt64Util.from(1700000000),
+              kind: frb.BridgeStatisticsRecordKind.native,
+              observation: _bridgeTerminal,
+            ),
+          ],
+          nextCursor: frb.BridgeHistoryCursor(
+            recordedAt: PlatformInt64Util.from(1700000000),
+            kind: frb.BridgeStatisticsRecordKind.native,
+            recordId: 'record-1',
+          ),
+        ),
+      );
+      expect(page.items.map((item) => item.kind), [
+        StatisticsRecordKind.acp,
+        StatisticsRecordKind.native,
+      ]);
+      expect(page.items.first.recordedAt, 1700000001);
+      expect(page.items.first.cursor, isA<HistoryCursor>());
+      final observation = page.items.first.observation;
+      expect(observation.accountId, 'account');
+      expect(observation.configuredModel, 'model');
+      expect(observation.effort, 'high');
+      expect(observation.requestedServiceTier, 'standard');
+      expect(
+        observation.correlation,
+        const RunCorrelation(turnId: 'turn', runId: 'run'),
+      );
+      expect(observation.callCount, 1);
+      expect(observation.usage.totalTokens, 420);
+      expect(observation.timing.decodeMillis, 3700);
+      expect(
+        observation.timing.firstOutputSource,
+        FirstOutputSource.incremental,
+      );
+      expect(observation.usageStatus, UsageReportStatus.reported);
+      expect(observation.evidence, StatisticsEvidence.measured);
+      expect(observation.cost!.amount, 0.25);
+      expect(observation.cost!.source, CostSource.priceEstimate);
+      expect(page.nextCursor!.recordId, 'record-1');
+    });
+
+    test('cost summary keeps unknown amounts as unknown', () {
+      final summary = costSummaryFromFrb(
+        frb.BridgeAgentCostSummary(
+          currencies: [
+            frb.BridgeCurrencyCost(
+              currency: 'CNY',
+              completeness: frb.BridgeStatisticsCompleteness.unknown,
+            ),
+          ],
+          observationsWithoutCost: BigInt.from(3),
+        ),
+      );
+      expect(summary.currencies.single.knownAttributedTotal, isNull);
+      expect(
+        summary.currencies.single.completeness,
+        StatisticsCompleteness.unknown,
+      );
+      expect(summary.observationsWithoutCost, 3);
+    });
+  });
+
+  group('FrbAgentStatisticsFeed', () {
+    late _FakeBridgeFeed bridge;
+    late FrbAgentStatisticsFeed feed;
+
+    setUp(() {
+      bridge = _FakeBridgeFeed();
+      feed = FrbAgentStatisticsFeed(bridge);
+    });
+
+    test('maps snapshots and deletions and ends on Closed', () async {
+      final received = <AgentStatisticsEvent>[];
+      final done = feed.events().forEach(received.add);
+      bridge.emit(
+        frb.BridgeAgentStatisticsFeedEvent.snapshot(snapshot: _bridgeSnapshot),
+      );
+      bridge.emit(
+        frb.BridgeAgentStatisticsFeedEvent.deleted(
+          agent: _bridgeAgent,
+          revision: BigInt.from(9),
+        ),
+      );
+      bridge.emit(const frb.BridgeAgentStatisticsFeedEvent.closed());
+      await done;
+      expect(received, hasLength(2));
+      expect(
+        received[0],
+        isA<AgentStatisticsSnapshotEvent>()
+            .having((event) => event.snapshot.agent, 'agent', _agent)
+            .having((event) => event.snapshot.revision, 'revision', 7),
+      );
+      expect(
+        received[1],
+        isA<AgentStatisticsDeletedEvent>()
+            .having((event) => event.agent, 'agent', _agent)
+            .having((event) => event.revision, 'revision', 9),
+      );
+      expect(bridge.requestCloseCalls, 0);
+    });
+
+    test('a failure event surfaces as the mapped StatisticsFailure', () async {
+      bridge.emit(
+        const frb.BridgeAgentStatisticsFeedEvent.failure(
+          error: frb_error.BridgeError(
+            code: frb_error.BridgeErrorCode.protocol,
+            message: 'bad frame',
+            retryable: false,
+            correlationId: 'correlation-1',
+          ),
+        ),
+      );
+      await expectLater(
+        feed.events().toList(),
+        throwsA(
+          isA<StatisticsFailure>()
+              .having(
+                (failure) => failure.category,
+                'category',
+                StatisticsFailureCategory.protocol,
+              )
+              .having((failure) => failure.message, 'message', 'bad frame')
+              .having(
+                (failure) => failure.correlationId,
+                'correlationId',
+                'correlation-1',
+              ),
+        ),
+      );
+    });
+
+    test(
+      'requestClose seals admission: a late event is not delivered',
+      () async {
+        final received = <AgentStatisticsEvent>[];
+        final done = feed.events().forEach(received.add);
+        bridge.emit(
+          frb.BridgeAgentStatisticsFeedEvent.snapshot(
+            snapshot: _bridgeSnapshot,
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+        expect(received, hasLength(1));
+
+        feed.requestClose();
+        feed.requestClose();
+        bridge.emit(
+          frb.BridgeAgentStatisticsFeedEvent.snapshot(
+            snapshot: frb.BridgeAgentStatisticsSnapshot(
+              agent: _bridgeAgent,
+              ownerEpoch: 'owner-1',
+              revision: BigInt.from(8),
+              updatedAt: PlatformInt64Util.from(1700000001),
+              totals: _bridgeSnapshot.totals,
+              cost: _bridgeSnapshot.cost,
+              health: _bridgeSnapshot.health,
+            ),
+          ),
+        );
+        await done;
+        expect(received, hasLength(1));
+        expect(bridge.requestCloseCalls, 1);
+        expect(bridge.closeCalls, 0);
+      },
+    );
+
+    test('close joins the sealed handle once and disposes it', () async {
+      final closing = feed.close();
+      expect(identical(feed.close(), closing), isTrue);
+      await closing;
+      expect(bridge.requestCloseCalls, 1);
+      expect(bridge.closeCalls, 1);
+      expect(bridge.isDisposed, isTrue);
+      await expectLater(
+        feed.events().toList(),
+        _failureWithCategory(StatisticsFailureCategory.closed),
+      );
+    });
+
+    test('a failed close keeps the same handle for the retry', () async {
+      bridge.closeFailures = 1;
+      await expectLater(
+        feed.close(),
+        _failureWithCategory(StatisticsFailureCategory.closed),
+      );
+      expect(bridge.isDisposed, isFalse);
+      await expectLater(
+        feed.events().toList(),
+        _failureWithCategory(StatisticsFailureCategory.closed),
+      );
+      await feed.close();
+      expect(bridge.requestCloseCalls, 1, reason: 'the handle stays sealed');
+      expect(bridge.closeCalls, 2);
+      expect(bridge.isDisposed, isTrue);
+    });
+  });
+}

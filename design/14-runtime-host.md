@@ -131,6 +131,8 @@ Owner 完成整批工具编排后，通过同一个事件等待决定是否发�
 
 实时状态订阅消费 `CurrentReader` 的 tiny snapshot/watch；History 通过独立 `HistoryReader` 直接读取 schema 25，即使执行 owner 已关闭仍可查询已 flush facts。启用命令行运行归档（见 [29.6](./29-cli-harbor.md#296-运行轨迹用量与关闭结果导出)）时，`RunExporter` 使用登记时保留的 HistoryReader cut，从 canonical originals 读取；它不重建 current 或激活执行 owner。Current/History writer 的失败与未保存事实分别可见，目录写入器不代理会话 History、Current 或通用 Core checkpoint。
 
+模型适配器将传输观测按会话、逻辑请求和实际尝试发到独立广播。Studio 为每个物化执行绑定统计输入，将这些观测转发到唯一统计服务。转发落后时清除该执行的差分基线，已持久化的调用记录仍可读取。实时与历史速度的读数见 [18.8](./18-studio-state.md#188-产品投影与观察)。
+
 ## 14.7 交互与业务状态的宿主侧路由
 
 Studio 从内核通用的交互与权限快照（`interaction`/`permission` snapshot）投影产品层提问卡片，并依据编码了会话归属的不透明交互 ID 路由用户回答。计划（Plan）与工作流（workflow）状态由 Studio 负责解释，状态更新采用扩展 CAS 机制；用户回答、扩展状态变更、模型可见上下文投影与续接输入（`continuation` input）在同一内核提交中原子生效。重复提交相同回答仅返回幂等回执，不重复入队或自动触发驱动。

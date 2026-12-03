@@ -1,161 +1,9 @@
-use std::path::PathBuf;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use sea_orm::sqlx::query;
 
-use pl_acp::session::PromptTextFingerprint;
-use sea_orm::sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
-use sea_orm::sqlx::{Connection, query};
-use sha2::{Digest, Sha256};
-use tempfile::TempDir;
-
+use super::fixture::{FINISH, Fixture, START, TEXT, at, fingerprint, usage};
 use super::{PromptMatch, TurnUsage, read_turn};
 
-const CONVERSATION_ID: &str = "9d42a54b-f216-4ca3-bea2-11c23345f678";
-const START: u64 = 100;
-const FINISH: u64 = 115;
-const TEXT: &str = "一个合成请求";
-
-struct Fixture {
-    directory: TempDir,
-    database: PathBuf,
-    writer: SqliteConnection,
-}
-
 impl Fixture {
-    async fn new() -> Self {
-        let directory = tempfile::tempdir().unwrap();
-        let database = directory.path().join(format!("{CONVERSATION_ID}.db"));
-        let mut writer = SqliteConnection::connect_with(
-            &SqliteConnectOptions::new()
-                .filename(&database)
-                .create_if_missing(true)
-                .pragma("synchronous", "OFF"),
-        )
-        .await
-        .unwrap();
-        query("CREATE TABLE trajectory_meta (cascade_id TEXT NOT NULL)")
-            .execute(&mut writer)
-            .await
-            .unwrap();
-        query("INSERT INTO trajectory_meta VALUES (?)")
-            .bind(CONVERSATION_ID)
-            .execute(&mut writer)
-            .await
-            .unwrap();
-        query(
-            "CREATE TABLE steps (
-                idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB,
-                step_payload BLOB, step_format INTEGER DEFAULT 0
-            )",
-        )
-        .execute(&mut writer)
-        .await
-        .unwrap();
-        query("CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB)")
-            .execute(&mut writer)
-            .await
-            .unwrap();
-        Self {
-            directory,
-            database,
-            writer,
-        }
-    }
-
-    async fn step(&mut self, idx: i64, step_type: i64, status: i64, metadata: &[u8]) {
-        query("INSERT INTO steps (idx, step_type, status, metadata) VALUES (?, ?, ?, ?)")
-            .bind(idx)
-            .bind(step_type)
-            .bind(status)
-            .bind(metadata)
-            .execute(&mut self.writer)
-            .await
-            .unwrap();
-    }
-
-    async fn prompt(&mut self, idx: i64, seconds: u8) {
-        self.step(idx, 14, 3, &[0x0a, 2, 0x08, seconds]).await;
-        self.set_prompt_payload(idx, TEXT, &[]).await;
-    }
-
-    async fn set_prompt_payload(&mut self, idx: i64, response: &str, items: &[&str]) {
-        // Compose an independent wire fixture for Step.userInput (#19),
-        // UserInput.userResponse (#2) and UserInput.items (#3).
-        let mut input = vec![0x12, u8::try_from(response.len()).unwrap()];
-        input.extend_from_slice(response.as_bytes());
-        for item in items {
-            let len = u8::try_from(item.len()).unwrap();
-            input.extend_from_slice(&[0x1a, len + 2, 0x0a, len]);
-            input.extend_from_slice(item.as_bytes());
-        }
-        assert!(input.len() < 128);
-        let mut payload = vec![0x9a, 0x01, u8::try_from(input.len()).unwrap()];
-        payload.extend(input);
-        query("UPDATE steps SET step_payload = ? WHERE idx = ?")
-            .bind(payload)
-            .bind(idx)
-            .execute(&mut self.writer)
-            .await
-            .unwrap();
-    }
-
-    async fn model(&mut self, idx: i64, start: u8, finish: u8, output: u8) {
-        let metadata = [
-            0x0a,
-            2,
-            0x08,
-            start, // createdAt
-            0x3a,
-            2,
-            0x08,
-            finish, // finishedGeneratingAt
-            0x42,
-            2,
-            0x08,
-            finish + 1, // completedAt
-            0x4a,
-            6,
-            0x18,
-            output,
-            0x48,
-            10,
-            0x50,
-            output - 10, // ModelUsageStats
-        ];
-        self.step(idx, 15, 3, &metadata).await;
-    }
-
-    async fn generation(&mut self, idx: i64, steps: &[u8], output: u8) {
-        let mut data = vec![
-            0x0a,
-            16, // chatModel
-            0x22,
-            6,
-            0x18,
-            output,
-            0x48,
-            10,
-            0x50,
-            output - 10, // ModelUsageStats
-            0x5a,
-            2,
-            0x08,
-            1, // TTFT (one second)
-            0x62,
-            2,
-            0x08,
-            1, // streaming duration (one second)
-            0x12,
-            u8::try_from(steps.len()).unwrap(), // packed stepIndices
-        ];
-        data.extend_from_slice(steps);
-        query("INSERT INTO gen_metadata VALUES (?, ?)")
-            .bind(idx)
-            .bind(data)
-            .execute(&mut self.writer)
-            .await
-            .unwrap();
-    }
-
     async fn read(&self) -> Option<TurnUsage> {
         self.read_prompt(PromptMatch::LastUserText(fingerprint(TEXT)))
             .await
@@ -164,17 +12,6 @@ impl Fixture {
     async fn read_prompt(&self, prompt: PromptMatch) -> Option<TurnUsage> {
         read_turn(&self.database, at(START), at(FINISH), prompt).await
     }
-}
-
-fn fingerprint(text: &str) -> PromptTextFingerprint {
-    PromptTextFingerprint {
-        bytes: text.len(),
-        sha256: Sha256::digest(text.as_bytes()).into(),
-    }
-}
-
-fn at(seconds: u64) -> SystemTime {
-    UNIX_EPOCH + Duration::from_secs(seconds)
 }
 
 #[tokio::test]
@@ -196,11 +33,8 @@ async fn aggregates_only_current_models_using_total_generation_time() {
 
     assert_eq!(
         fixture.read().await,
-        Some(TurnUsage {
-            output_tokens: 90,
-            response_millis: 11_000,
-            calls: 2,
-        }),
+        Some(usage(90, 11_000, 2, 2)),
+        "the prompt index is the user-input step that opened the measured turn",
     );
 }
 
@@ -292,14 +126,7 @@ async fn verifies_the_terminal_text_item_without_an_arbitrary_suffix_match() {
     fixture
         .set_prompt_payload(0, &joined, &["Synthetic context", TEXT])
         .await;
-    assert_eq!(
-        fixture.read().await,
-        Some(TurnUsage {
-            output_tokens: 40,
-            response_millis: 4_000,
-            calls: 1,
-        }),
-    );
+    assert_eq!(fixture.read().await, Some(usage(40, 4_000, 1, 0)));
 }
 
 #[tokio::test]
@@ -314,11 +141,7 @@ async fn standalone_archive_requires_the_complete_space_joined_request() {
     fixture.set_prompt_payload(0, &joined, &[&joined]).await;
     assert_eq!(
         fixture.read_prompt(prompt).await,
-        Some(TurnUsage {
-            output_tokens: 40,
-            response_millis: 4_000,
-            calls: 1,
-        }),
+        Some(usage(40, 4_000, 1, 0))
     );
     assert_eq!(fixture.read().await, None);
 
@@ -353,14 +176,7 @@ async fn reads_only_the_committed_pair_from_a_live_wal_database() {
         .execute(&mut fixture.writer)
         .await
         .unwrap();
-    assert_eq!(
-        fixture.read().await,
-        Some(TurnUsage {
-            output_tokens: 40,
-            response_millis: 4_000,
-            calls: 1,
-        }),
-    );
+    assert_eq!(fixture.read().await, Some(usage(40, 4_000, 1, 0)));
     query("COMMIT").execute(&mut fixture.writer).await.unwrap();
     assert_eq!(fixture.read().await, None);
 }

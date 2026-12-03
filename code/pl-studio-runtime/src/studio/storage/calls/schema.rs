@@ -174,6 +174,35 @@ async fn admitted_version(db: &DatabaseConnection) -> Result<Option<i64>> {
                 "current calls ledger is missing; existing data preserved"
             );
         }
+        if version >= 13 {
+            ensure!(
+                manager.has_table("acp_cost_state").await?,
+                "current ACP cost state is missing; existing data preserved"
+            );
+            let ledger = table_columns(db, "api_call_ledger").await?;
+            ensure!(
+                [
+                    "kind",
+                    "session_id",
+                    "agent_id",
+                    "observation_json",
+                    "agy_prompt_index"
+                ]
+                .into_iter()
+                .all(|column| ledger.contains(column)),
+                "current ledger identity columns are missing; existing data preserved"
+            );
+            for (table, column) in [
+                ("call_usage_summary", "session_id"),
+                ("call_usage_totals", "agent_id"),
+                ("performance_samples", "source"),
+            ] {
+                ensure!(
+                    table_columns(db, table).await?.contains(column),
+                    "current {table} identity column is missing; existing data preserved"
+                );
+            }
+        }
         Ok(Some(version))
     } else {
         ensure!(db.query_one_raw(statement("SELECT 1 FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name<>'seaql_migrations' LIMIT 1", vec![])).await?.is_none(), "unversioned nonempty calls database; existing data preserved");
@@ -199,14 +228,23 @@ async fn pending_matches(db: &DatabaseConnection, version: Option<i64>) -> Resul
     let names: Vec<_> = pending.iter().map(|step| step.name()).collect();
     let matches = match version {
         Some(CALLS_SCHEMA_VERSION) => names.is_empty(),
-        Some(11) => names == [ApiCallLedger.name()],
-        Some(10) => names == [HistorySummaryPosition.name(), ApiCallLedger.name()],
+        Some(12) => names == [AgentLedger.name()],
+        Some(11) => names == [ApiCallLedger.name(), AgentLedger.name()],
+        Some(10) => {
+            names
+                == [
+                    HistorySummaryPosition.name(),
+                    ApiCallLedger.name(),
+                    AgentLedger.name(),
+                ]
+        }
         Some(9) => {
             names
                 == [
                     RequestedServiceTier.name(),
                     HistorySummaryPosition.name(),
                     ApiCallLedger.name(),
+                    AgentLedger.name(),
                 ]
         }
         _ => !names.is_empty(),
@@ -250,6 +288,7 @@ impl MigratorTraitSelf for Migrator {
             Box::new(RequestedServiceTier),
             Box::new(HistorySummaryPosition),
             Box::new(ApiCallLedger),
+            Box::new(AgentLedger),
         ]
     }
 }
@@ -580,6 +619,170 @@ impl MigrationTrait for ApiCallLedger {
             .await?;
         Ok(())
     }
+}
+
+/// schema 13：广义终态账本、Agent 身份列、样本来源分类与对端累计费用状态。
+///
+/// 全部结构在一个事务内完成，`schema_version` 最后推进；中途失败时旧结构与数据原样保留，
+/// 重试从同一版本继续。旧账本不重放、历史费用不重算、样本不清空，未知旧用量不升级为实测。
+struct AgentLedger;
+impl MigrationName for AgentLedger {
+    fn name(&self) -> &str {
+        "m20261202_000011_calls_agent_ledger"
+    }
+}
+
+#[sea_orm_migration::async_trait::async_trait]
+impl MigrationTrait for AgentLedger {
+    fn use_transaction(&self) -> Option<bool> {
+        Some(true)
+    }
+
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        let db = manager.get_connection();
+        rebuild_terminal_ledger(db).await.map_err(conversion)?;
+        add_agent_identity_columns(db).await.map_err(conversion)?;
+        classify_legacy_samples(db).await.map_err(conversion)?;
+        create_acp_cost_state(db).await.map_err(conversion)?;
+        db.execute_unprepared("UPDATE calls_meta SET schema_version=13 WHERE id=1;")
+            .await?;
+        Ok(())
+    }
+}
+
+/// 原地重建账本：旧 native 行逐列保留原值（含 `billing_json` 原字节），新列以 `NULL` 起步。
+///
+/// 主键改为 `(kind,inference_id)`；Native 的 `billing_json` 必填而 ACP 为 `NULL`，ACP 的
+/// `observation_json` 必填而 Native 不重复持久化回执，两者都由 CHECK 约束表达。
+async fn rebuild_terminal_ledger(db: &impl ConnectionTrait) -> Result<()> {
+    db.execute_unprepared(
+        "CREATE TABLE api_call_ledger_agent (
+            kind TEXT NOT NULL CHECK(kind IN ('native','acp')),
+            inference_id TEXT NOT NULL,
+            root_thread_id TEXT NOT NULL,
+            thread_id TEXT NOT NULL,
+            run_id TEXT,
+            recorded_at INTEGER NOT NULL,
+            content_hash TEXT NOT NULL,
+            billing_json TEXT CHECK((kind='acp')=(billing_json IS NULL)),
+            session_id TEXT,
+            agent_id TEXT,
+            instance_id TEXT,
+            observation_json TEXT CHECK(kind='acp' OR observation_json IS NULL),
+            agy_conversation_id TEXT,
+            agy_prompt_index INTEGER,
+            agy_account_id TEXT,
+            PRIMARY KEY(kind,inference_id),
+            CHECK((session_id IS NULL)=(agent_id IS NULL))
+        );
+        INSERT INTO api_call_ledger_agent
+            SELECT 'native',inference_id,root_thread_id,thread_id,run_id,recorded_at,content_hash,
+                   billing_json,NULL,NULL,NULL,NULL,NULL,NULL,NULL
+            FROM api_call_ledger;
+        DROP TABLE api_call_ledger;
+        ALTER TABLE api_call_ledger_agent RENAME TO api_call_ledger;
+        CREATE INDEX api_call_ledger_by_thread
+            ON api_call_ledger(thread_id, recorded_at, inference_id);
+        CREATE INDEX api_call_ledger_by_root
+            ON api_call_ledger(root_thread_id, recorded_at, inference_id);
+        CREATE INDEX api_call_ledger_by_run
+            ON api_call_ledger(thread_id, run_id, recorded_at, inference_id);
+        CREATE INDEX api_call_ledger_by_agent
+            ON api_call_ledger(session_id, agent_id, recorded_at DESC, kind, inference_id DESC);
+        CREATE UNIQUE INDEX api_call_ledger_by_agy_evidence
+            ON api_call_ledger(agy_account_id, agy_conversation_id, agy_prompt_index)
+            WHERE agy_account_id IS NOT NULL AND agy_conversation_id IS NOT NULL
+                AND agy_prompt_index IS NOT NULL;",
+    )
+    .await?;
+    Ok(())
+}
+
+/// 为累计摘要、线程用量与性能样本增加可空身份列；列已存在时跳过，保证重试幂等。
+async fn add_agent_identity_columns(db: &impl ConnectionTrait) -> Result<()> {
+    for table in ["call_usage_summary", "call_usage_totals"] {
+        ensure_columns(db, table, &[("session_id", "TEXT"), ("agent_id", "TEXT")]).await?;
+        db.execute_unprepared(&format!(
+            "CREATE INDEX IF NOT EXISTS {table}_by_agent ON {table}(session_id, agent_id);"
+        ))
+        .await?;
+    }
+    let unknown_evidence = format!("TEXT NOT NULL DEFAULT '{}'", performance::EVIDENCE_UNKNOWN);
+    let unknown_unit = format!("TEXT NOT NULL DEFAULT '{}'", performance::UNIT_UNKNOWN);
+    ensure_columns(
+        db,
+        "performance_samples",
+        &[
+            ("session_id", "TEXT"),
+            ("agent_id", "TEXT"),
+            ("source", "TEXT NOT NULL DEFAULT 'legacyUnknown'"),
+            ("evidence", unknown_evidence.as_str()),
+            ("unit", unknown_unit.as_str()),
+            ("call_count", "INTEGER"),
+        ],
+    )
+    .await?;
+    db.execute_unprepared(
+        "CREATE INDEX IF NOT EXISTS performance_samples_by_agent
+            ON performance_samples(session_id, agent_id, completed_at DESC, call_id DESC);",
+    )
+    .await?;
+    Ok(())
+}
+
+/// 一次性写出旧样本的来源分类；只更新尚未分类的行，重试不会改写已分类结果。
+///
+/// `purpose='acpTextEstimate'` 是旧 ACP 文本估算的唯一写入痕迹；其余样本只有当前 Native
+/// 终态路径能写出已分析的使用状态与首次内容来源。两者都不满足时来源无法判定，保持未知。
+async fn classify_legacy_samples(db: &impl ConnectionTrait) -> Result<()> {
+    db.execute_raw(statement(
+        "UPDATE performance_samples
+         SET source=?,evidence=?,unit=?
+         WHERE source=? AND purpose=?",
+        vec![
+            performance::SOURCE_ACP_TEXT_ESTIMATE.into(),
+            performance::EVIDENCE_ESTIMATED.into(),
+            performance::UNIT_ACP_PROMPT.into(),
+            performance::SOURCE_LEGACY_UNKNOWN.into(),
+            ACP_TEXT_ESTIMATE.into(),
+        ],
+    ))
+    .await?;
+    db.execute_raw(statement(
+        "UPDATE performance_samples
+         SET source=?,evidence=?,unit=?
+         WHERE source=? AND usage_status<>? AND first_output_source<>?",
+        vec![
+            performance::SOURCE_NATIVE_API.into(),
+            performance::EVIDENCE_MEASURED.into(),
+            performance::UNIT_API_ATTEMPT.into(),
+            performance::SOURCE_LEGACY_UNKNOWN.into(),
+            "legacyUnknown".into(),
+            "legacyUnknown".into(),
+        ],
+    ))
+    .await?;
+    Ok(())
+}
+
+/// 对端累计费用的最新状态；不是每次调用账单，重复通知不相加。
+async fn create_acp_cost_state(db: &impl ConnectionTrait) -> Result<()> {
+    db.execute_unprepared(
+        "CREATE TABLE IF NOT EXISTS acp_cost_state (
+            session_id TEXT NOT NULL, agent_id TEXT NOT NULL,
+            account_id TEXT NOT NULL, external_session_id TEXT NOT NULL,
+            currency TEXT NOT NULL,
+            baseline_amount REAL, reported_amount REAL NOT NULL,
+            attributed_amount REAL NOT NULL DEFAULT 0,
+            incomplete INTEGER NOT NULL CHECK(incomplete IN (0,1)),
+            instance_id TEXT NOT NULL, source_sequence INTEGER NOT NULL,
+            observed_at INTEGER NOT NULL,
+            PRIMARY KEY(session_id,agent_id,account_id,external_session_id,currency),
+            UNIQUE(account_id,external_session_id,currency)
+        );",
+    )
+    .await?;
+    Ok(())
 }
 
 struct RequestedServiceTier;
@@ -1408,9 +1611,10 @@ pub(super) async fn seed_version_for_test(
     .await?;
     options.sqlx_logging(false);
     let db = Database::connect(options).await?;
-    if (8..=11).contains(&schema_version) {
+    if (8..CALLS_SCHEMA_VERSION).contains(&schema_version) {
         // Build the published schema through its real migrations, including bookkeeping.
         // This keeps current auxiliary payloads out of the historical v7 conversion.
+        // Each published version since v8 maps to one migration step (v8 -> step 6).
         Migrator {
             log_dir: path.parent().unwrap().join(CALL_LOG_DIR_NAME),
         }
@@ -1795,6 +1999,23 @@ mod storage_fault_tests {
         Ok(db)
     }
 
+    /// 后续迁移新增的列不参与跨版本材料对比，由各自的迁移回归测试覆盖
+    /// （请求服务层级/不完整用量/遗留导入资格，以及 schema 13 的 Agent 身份与样本来源列）。
+    fn compared_column(column: &str) -> bool {
+        !matches!(
+            column,
+            "requested_service_tier"
+                | "has_incomplete_usage"
+                | "legacy_import_eligible"
+                | "session_id"
+                | "agent_id"
+                | "source"
+                | "evidence"
+                | "unit"
+                | "call_count"
+        )
+    }
+
     // Compare stored material, including hashes, locators, raw sample provenance,
     // legacy payloads and fences. New columns are checked in their migration regressions.
     async fn material_snapshot(
@@ -1816,14 +2037,7 @@ mod storage_fault_tests {
             let columns: Vec<_> = table_columns(db, table)
                 .await?
                 .into_iter()
-                .filter(|column| {
-                    !matches!(
-                        column.as_str(),
-                        "requested_service_tier"
-                            | "has_incomplete_usage"
-                            | "legacy_import_eligible"
-                    )
-                })
+                .filter(|column| compared_column(column))
                 .collect();
             let selection = columns
                 .iter()
@@ -1877,12 +2091,8 @@ mod storage_fault_tests {
         let columns: Vec<_> = table_columns(db, "call_usage_summary")
             .await?
             .into_iter()
-            .filter(|column| {
-                !matches!(
-                    column.as_str(),
-                    "has_incomplete_usage" | "legacy_import_eligible"
-                )
-            })
+            // 与 `material_snapshot` 保持同一列集合，下标才能对上行数据。
+            .filter(|column| compared_column(column))
             .collect();
         for (index, column) in columns.iter().enumerate() {
             if matches!(column.as_str(), "content_hash" | "revision") {
@@ -2069,6 +2279,17 @@ mod storage_fault_tests {
         );
         let mut expected_columns = columns;
         expected_columns.insert("requested_service_tier".into());
+        // schema 13 的身份与来源列；取值由 agent_tests 的迁移回归覆盖。
+        for column in [
+            "session_id",
+            "agent_id",
+            "source",
+            "evidence",
+            "unit",
+            "call_count",
+        ] {
+            expected_columns.insert(column.into());
+        }
         assert_eq!(
             table_columns(&db, "performance_samples").await?,
             expected_columns

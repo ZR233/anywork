@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import '../../app/app_graph.dart';
+import '../../presentation/providers/agent_statistics_providers.dart';
 import '../../presentation/providers/client_provider.dart';
 import '../../presentation/providers/account_domains.dart';
 import '../../presentation/providers/mcp_store.dart';
@@ -363,20 +364,13 @@ StudioContextProjection? statusContextProjection(Ref ref, String threadId) {
   );
 }
 
+/// The runtime's rate of the current member; see [agentTokenSpeedProvider].
 @riverpod
 StudioThroughputProjection? statusThroughputProjection(
   Ref ref,
   String threadId,
 ) {
-  return _observeSession(ref, threadId, (session) {
-    final runtime = session.runtime ?? statusEmptyRuntime;
-    final source = ModelRouteQueries.throughputSource(runtime);
-    return StudioThroughputProjection(
-      threadId: threadId,
-      completionTokens: source?.outputTokens ?? 0,
-      responseMillis: source?.responseMillis ?? 0,
-    );
-  });
+  return ref.watch(agentTokenSpeedProvider(threadId));
 }
 
 typedef _StatusChrome = ({bool isBusy, ThreadModelRouteView? modelRoute});

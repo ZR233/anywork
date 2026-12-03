@@ -47,7 +47,7 @@ impl StudioRuntime {
 mod projection {
     use crate::config::{ConfigPaths, ConfigRuntime, ConfigStore, StudioConfig};
     use crate::studio::storage::write_behind::ThreadWriteBehindWriter;
-    use crate::studio::{ModelPerformanceOwner, ProductEventBus, StudioStore};
+    use crate::studio::{GlobalStatisticsProjection, ProductEventBus, StudioStore};
     use crate::thread_assembler::delegation_models::DelegationModels;
     use crate::{
         DelegationModelResult, GetDelegationModelRequest, GetDelegationModelsRequest,
@@ -128,7 +128,7 @@ mod projection {
         let events =
             ProductEventBus::new(store.clone(), ThreadWriteBehindWriter::new(store.clone()));
         let performance =
-            ModelPerformanceOwner::new(store.clone(), events, "projection-test".into());
+            GlobalStatisticsProjection::new(store.clone(), events, "projection-test".into());
         Ok(Projection {
             models: DelegationModels {
                 config,

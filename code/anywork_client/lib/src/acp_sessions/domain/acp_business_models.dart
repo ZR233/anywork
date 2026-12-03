@@ -220,13 +220,6 @@ typedef AcpTextPerformanceView = ({
   int responseMillis,
 });
 
-typedef AcpMeasuredThroughputView = ({
-  AcpRunIdView run,
-  BigInt outputTokens,
-  BigInt responseMillis,
-  BigInt calls,
-});
-
 final class AcpUsageSnapshotView {
   const AcpUsageSnapshotView({
     required this.used,
@@ -350,7 +343,6 @@ final class AcpSessionInfoSnapshotView {
     this.cost,
     this.textPerformance,
     this.textPerformanceRun,
-    this.measuredThroughput,
     this.lastStopReason,
     this.serverInfo,
     Iterable<AcpConfigItemSnapshotView> activeConfig = const [],
@@ -362,7 +354,6 @@ final class AcpSessionInfoSnapshotView {
   final AcpCostSnapshotView? cost;
   final AcpTextPerformanceSnapshotView? textPerformance;
   final AcpRunIdView? textPerformanceRun;
-  final AcpMeasuredThroughputView? measuredThroughput;
   final String? lastStopReason;
   final AcpServerInfoView? serverInfo;
   final List<AcpConfigItemSnapshotView> activeConfig;
@@ -377,7 +368,6 @@ final class AcpSessionInfoSnapshotView {
         cost != other.cost ||
         textPerformance != other.textPerformance ||
         textPerformanceRun != other.textPerformanceRun ||
-        measuredThroughput != other.measuredThroughput ||
         lastStopReason != other.lastStopReason ||
         serverInfo != other.serverInfo ||
         completedTurns != other.completedTurns ||
@@ -397,7 +387,6 @@ final class AcpSessionInfoSnapshotView {
     cost,
     textPerformance,
     textPerformanceRun,
-    measuredThroughput,
     lastStopReason,
     serverInfo,
     Object.hashAll(activeConfig),
@@ -591,11 +580,6 @@ final class AcpHostPromptStartedEventView extends AcpSessionEventView {
 final class AcpCompletedEventView extends AcpSessionEventView {
   const AcpCompletedEventView(this.completed);
   final AcpCompletedRunView completed;
-}
-
-final class AcpMeasuredThroughputUpdatedEventView extends AcpSessionEventView {
-  const AcpMeasuredThroughputUpdatedEventView(this.throughput);
-  final AcpMeasuredThroughputView throughput;
 }
 
 final class AcpWorkflowStateUpdatedEventView extends AcpSessionEventView {

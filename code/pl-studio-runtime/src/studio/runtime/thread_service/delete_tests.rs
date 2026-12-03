@@ -154,6 +154,101 @@ async fn host_execution_journal_preserves_artifacts_and_fences_delete_after_rest
     Ok(())
 }
 
+/// 永久删除经真实入口撤销该 Agent 的统计租约：删除后目录不再认识该 Agent、订阅以
+/// `Deleted` 结束、删除前绑定的租约与删除后的新绑定都拒绝输入，迟到写入不复活数据。
+#[tokio::test]
+async fn permanent_delete_revokes_agent_statistics_before_removing_the_ledger() -> Result<()> {
+    use super::super::AgentStatisticsEvent;
+    use pl_protocol::{AgentId, SessionId, ThreadId};
+    use pl_studio_statistics::{
+        AgentExecutionKey, AgentKey, Evidence, LiveObservation, StatisticsAdmissionError,
+        StatisticsInput, StatisticsPhase, UsageReportStatus,
+    };
+
+    let temp = tempfile::tempdir()?;
+    let home = temp.path().join("home");
+    let _endpoint = configure(&home).await?;
+    let workspace = temp.path().join("workspace");
+    tokio::fs::create_dir_all(&workspace).await?;
+    let runtime = StudioRuntime::initialize(options(&home)).await?;
+    let project = runtime.open_project(&workspace).await?;
+    let root = runtime
+        .create_thread_with_id("statistics-delete-root", &project.id, "root")
+        .await?;
+    runtime.ensure_thread_owner(&root.id).await?.flush().await?;
+    // 目录首版：成员 id 复用其 thread id 字节，会话 id 复用 root thread id 字节。
+    let agent = AgentKey {
+        session_id: SessionId::new(root.id.clone())?,
+        agent_id: AgentId::new(root.id.clone())?,
+    };
+    let thread_id = ThreadId::new(root.id.clone())?;
+    let execution = |instance: &str| AgentExecutionKey {
+        agent: agent.clone(),
+        thread_id: thread_id.clone(),
+        instance_id: instance.into(),
+    };
+    let live = |instance: &str| {
+        StatisticsInput::Live(LiveObservation {
+            instance_id: instance.into(),
+            run_id: "run-live".into(),
+            turn_id: None,
+            purpose: None,
+            transport_attempt: 1,
+            source_sequence: 1,
+            elapsed_ms: 1,
+            output_tokens: Some(1),
+            context_used_tokens: None,
+            context_size_tokens: None,
+            phase: StatisticsPhase::Running,
+            usage_status: UsageReportStatus::Partial,
+            evidence: Evidence::Estimated,
+        })
+    };
+    let before = runtime.query_agent_statistics(agent.clone()).await?;
+    assert_eq!(before.agent, agent, "the member resolves before deletion");
+    let lease = runtime.statistics().bind(execution("instance-1"));
+    lease.try_submit(live("instance-1"))?;
+    let feed = runtime.open_agent_statistics_feed(agent.clone()).await?;
+    assert!(matches!(
+        feed.next().await?,
+        Some(AgentStatisticsEvent::Snapshot(_))
+    ));
+
+    runtime
+        .delete_thread("delete-statistics-root".into(), root.id.clone())
+        .await?;
+
+    let revoked = runtime
+        .query_agent_statistics(agent.clone())
+        .await
+        .err()
+        .context("the deleted agent still resolves to statistics")?;
+    assert_eq!(revoked.code, crate::StudioErrorCode::NotFound);
+    assert!(
+        matches!(
+            feed.next().await?,
+            Some(AgentStatisticsEvent::Deleted { agent: deleted, .. }) if deleted == agent
+        ),
+        "the subscriber learns about the permanent deletion"
+    );
+    assert!(feed.next().await?.is_none());
+    assert_eq!(
+        lease.try_submit(live("instance-1")),
+        Err(StatisticsAdmissionError::Closed),
+        "a lease bound before the deletion rejects late input"
+    );
+    assert_eq!(
+        runtime
+            .statistics()
+            .bind(execution("instance-2"))
+            .try_submit(live("instance-2")),
+        Err(StatisticsAdmissionError::Closed),
+        "a late rebind cannot revive the deleted agent"
+    );
+    runtime.shutdown_runtime().await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn permanent_delete_inherits_unacknowledged_archive_temp_and_preserves_replacement()
 -> Result<()> {

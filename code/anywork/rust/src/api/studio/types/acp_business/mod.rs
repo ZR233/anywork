@@ -379,13 +379,6 @@ pub struct BridgeAcpTextPerformance {
     pub response_millis: u64,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BridgeAcpMeasuredThroughput {
-    pub run: BridgeAcpRunId,
-    pub output_tokens: u64,
-    pub response_millis: u64,
-    pub calls: u64,
-}
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BridgeAcpUsageSnapshot {
     pub used: u64,
     pub size: u64,
@@ -423,7 +416,6 @@ pub struct BridgeAcpSessionInfoSnapshot {
     pub cost: Option<BridgeAcpCostSnapshot>,
     pub text_performance: Option<BridgeAcpTextPerformanceSnapshot>,
     pub text_performance_run: Option<BridgeAcpRunId>,
-    pub measured_throughput: Option<BridgeAcpMeasuredThroughput>,
     pub last_stop_reason: Option<String>,
     pub server_info: Option<BridgeAcpServerInfoSnapshot>,
     pub active_config: Vec<BridgeAcpConfigItemSnapshot>,
@@ -544,9 +536,6 @@ pub enum BridgeAcpSessionEvent {
     },
     Completed {
         completed: BridgeAcpCompletedRun,
-    },
-    MeasuredThroughputUpdated {
-        throughput: BridgeAcpMeasuredThroughput,
     },
     WorkflowStateUpdated {
         state: Box<BridgeAcpWorkflowStateSnapshot>,

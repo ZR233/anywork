@@ -11,6 +11,7 @@ use any_agent::{
     },
 };
 use anyhow::{Context, Result, ensure};
+use pl_studio_statistics::AgentExecutionKey;
 use std::{
     num::NonZeroUsize,
     path::PathBuf,
@@ -26,15 +27,16 @@ use super::{
 use crate::{
     history::{HistoryLimits, HistoryStore},
     resource_store::FileResourceStore,
-    studio::storage::{
-        calls::CallsStore,
-        thread_writer::{FileDisplayFact, HistoryChannel, ThreadStorageSink},
-    },
+    studio::runtime::StatisticsService,
+    studio::storage::thread_writer::{FileDisplayFact, HistoryChannel, ThreadStorageSink},
     thread_assembler::{ClosePurpose, StudioThreadTools},
 };
 
 pub(crate) struct ComposedAgentSession {
     thread: AgentHost,
+    /// 唯一统计服务与本次执行的绑定身份：原生回执与 Live 都经它归属到这个独立宿主。
+    statistics: StatisticsService,
+    execution: AgentExecutionKey,
     current: Arc<CurrentWriter>,
     history: HistoryStore,
     channel: Arc<HistoryChannel>,
@@ -95,7 +97,7 @@ impl ComposedAgentSession {
         id: String,
         directory: PathBuf,
         history_budget: Arc<AtomicU64>,
-        calls: &CallsStore,
+        statistics: &StatisticsService,
         resources: FileResourceStore,
         files: tokio::sync::mpsc::UnboundedSender<FileDisplayFact>,
         commands: crate::thread_assembler::host_workspace_tools::CommandProcesses,
@@ -114,7 +116,15 @@ impl ComposedAgentSession {
         }?
         .host()
         .clone();
-        thread.install_api_call_sink(Arc::new(calls.native_call_sink(&id, &id, None)));
+        // 独立宿主没有桌面目录：按其持久化 id 显式构造三种类型身份（session/agent/thread
+        // 字节互不相同），经唯一统计服务绑定；订阅先于任何模型调用建立。
+        let execution = statistics.isolated_execution(&id)?;
+        let native = statistics
+            .bind_native_execution(execution.clone(), &thread, None)
+            .map_err(|error| {
+                anyhow::Error::from(error).context("bind isolated Native statistics sink")
+            })?;
+        thread.install_api_call_sink(Arc::new(native));
         let current = CurrentWriter::with_saved_hook(current_file, || {}, |_| {});
         let epoch = thread.runtime_epoch();
         if let Err(error) = current
@@ -122,6 +132,7 @@ impl ComposedAgentSession {
             .await
         {
             current.close(epoch, ClosePurpose::Preserve).await?;
+            statistics.end_native_execution(&execution).await;
             return Err(error);
         }
         let completion = Arc::new(ConnectorCompletion::default());
@@ -137,11 +148,14 @@ impl ComposedAgentSession {
             Ok(channel) => channel,
             Err(error) => {
                 current.close(epoch, ClosePurpose::Preserve).await?;
+                statistics.end_native_execution(&execution).await;
                 return Err(error);
             }
         };
         let mut session = Self {
             thread,
+            statistics: statistics.clone(),
+            execution,
             current,
             history,
             channel,
@@ -336,6 +350,8 @@ impl ComposedAgentSession {
             })
             .await?
             .context("close isolated Core owner")?;
+        // Core 已关闭：停止本执行的 Live 转发并结束租约，之后不再受理该实例的任何输入。
+        self.statistics.end_native_execution(&self.execution).await;
         self.commands.stop_and_join().await;
         self.current
             .close(self.thread.runtime_epoch(), ClosePurpose::Preserve)
@@ -456,14 +472,19 @@ mod tests {
     #[tokio::test]
     async fn connector_receives_exact_terminal_after_history_releases_window() -> Result<()> {
         let directory = tempfile::tempdir()?;
-        let calls = CallsStore::open(&directory.path().join("calls.sqlite")).await?;
+        let store =
+            crate::studio::StudioStore::open(directory.path().join("data/studio.sqlite")).await?;
+        let statistics = crate::studio::runtime::StatisticsService::open(
+            store.clone(),
+            "connector-session-test".into(),
+        );
         let resources = FileResourceStore::new(directory.path().join("resources"));
         let (file_tx, _files) = tokio::sync::mpsc::unbounded_channel();
         let mut session = ComposedAgentSession::open(
             "held-session".into(),
             directory.path().to_owned(),
             Arc::default(),
-            &calls,
+            &statistics,
             resources.clone(),
             file_tx,
             Arc::new(pl_tool::command::CommandProcessManager::unbound()),
@@ -527,10 +548,12 @@ mod tests {
         }).await;
         model.release.cancel();
         let closed = session.close().await;
-        let calls_closed = calls.close().await;
+        let statistics_closed = statistics.close().await;
+        let store_closed = store.close().await;
         result??;
         closed?;
-        calls_closed?;
+        statistics_closed?;
+        store_closed?;
         Ok(())
     }
 }
