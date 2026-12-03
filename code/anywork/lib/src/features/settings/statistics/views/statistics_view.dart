@@ -19,6 +19,7 @@ class StatisticsView extends StatefulWidget {
     required this.onModelChanged,
     required this.onEffortChanged,
     this.onServiceTierChanged,
+    this.onObservationFiltersChanged,
     required this.onMismatchesOnlyChanged,
     required this.onRefresh,
     required this.onSectionChanged,
@@ -31,6 +32,7 @@ class StatisticsView extends StatefulWidget {
   final ValueChanged<String?> onModelChanged;
   final ValueChanged<String?> onEffortChanged;
   final ValueChanged<String?>? onServiceTierChanged;
+  final ValueChanged<StatisticsObservationFilters>? onObservationFiltersChanged;
   final ValueChanged<bool> onMismatchesOnlyChanged;
   final VoidCallback onRefresh;
   final ValueChanged<StatisticsSection> onSectionChanged;
@@ -56,6 +58,7 @@ class _StatisticsViewState extends State<StatisticsView> {
         before.modelFilter != after.modelFilter ||
         before.effortFilter != after.effortFilter ||
         before.serviceTierFilter != after.serviceTierFilter ||
+        before.observationFilters != after.observationFilters ||
         before.mismatchesOnly != after.mismatchesOnly) {
       if (_scroll.hasClients) _scroll.jumpTo(0);
     }
@@ -167,6 +170,9 @@ class _StatisticsViewState extends State<StatisticsView> {
                   onEffortChanged: widget.onEffortChanged,
                   serviceTierValue: state.serviceTierFilter,
                   onServiceTierChanged: widget.onServiceTierChanged,
+                  observationFilters: state.observationFilters,
+                  onObservationFiltersChanged:
+                      widget.onObservationFiltersChanged,
                   mismatchesOnly: state.mismatchesOnly,
                   onMismatchesOnlyChanged: widget.onMismatchesOnlyChanged,
                 ),

@@ -252,7 +252,10 @@ pub(super) async fn apply_terminal(
         return Ok(MaterialChanges::default());
     }
     let Some(estimate) = &fact.estimate else {
-        return Ok(MaterialChanges::default());
+        return Ok(MaterialChanges {
+            agent_ledger: true,
+            ..Default::default()
+        });
     };
     performance::record(
         db,
@@ -385,7 +388,10 @@ pub(super) async fn apply_measurement(
     ))
     .await?;
     let Some(sample) = &fact.sample else {
-        return Ok(MaterialChanges::default());
+        return Ok(MaterialChanges {
+            agent_ledger: true,
+            ..Default::default()
+        });
     };
     performance::replace_with_measurement(
         db,
@@ -419,12 +425,11 @@ pub(super) async fn apply_cost(
     let owner = db
         .query_one_raw(statement(
             "SELECT session_id,agent_id FROM acp_cost_state
-             WHERE account_id=? AND external_session_id=? AND currency=?
+             WHERE account_id=? AND external_session_id=?
                AND (session_id<>? OR agent_id<>?)",
             vec![
                 fact.account_id.clone().into(),
                 fact.external_session_id.clone().into(),
-                fact.currency.clone().into(),
                 fact.agent.session_id.clone().into(),
                 fact.agent.agent_id.clone().into(),
             ],
@@ -432,9 +437,8 @@ pub(super) async fn apply_cost(
         .await?;
     ensure!(
         owner.is_none(),
-        "ACP remote session {} ({}) is already attributed to another agent",
-        fact.external_session_id,
-        fact.currency
+        "ACP remote session {} is already attributed to another agent",
+        fact.external_session_id
     );
     let existing = db
         .query_one_raw(statement(
@@ -456,21 +460,17 @@ pub(super) async fn apply_cost(
             AcpCostSessionOrigin::Adopted => (fact.reported_amount, 1),
         };
         // 另一币种的累计无法判断是否与本次重叠：独立记录并显式标记不完整，绝不相加。
-        let currency_switched = db
-            .query_one_raw(statement(
-                "SELECT 1 AS present FROM acp_cost_state
-                 WHERE session_id=? AND agent_id=? AND account_id=? AND external_session_id=? AND currency<>?
-                 LIMIT 1",
-                vec![
-                    fact.agent.session_id.clone().into(),
-                    fact.agent.agent_id.clone().into(),
-                    fact.account_id.clone().into(),
-                    fact.external_session_id.clone().into(),
-                    fact.currency.clone().into(),
-                ],
-            ))
-            .await?
-            .is_some();
+        let currency_switched = db.execute_raw(statement(
+            "UPDATE acp_cost_state SET incomplete=1
+             WHERE session_id=? AND agent_id=? AND account_id=? AND external_session_id=? AND currency<>?",
+            vec![
+                fact.agent.session_id.clone().into(),
+                fact.agent.agent_id.clone().into(),
+                fact.account_id.clone().into(),
+                fact.external_session_id.clone().into(),
+                fact.currency.clone().into(),
+            ],
+        )).await?.rows_affected() > 0;
         db.execute_raw(statement(
             "INSERT INTO acp_cost_state(
                 session_id,agent_id,account_id,external_session_id,currency,baseline_amount,
@@ -499,8 +499,10 @@ pub(super) async fn apply_cost(
     };
     let stored_sequence: i64 = existing.try_get("", "source_sequence")?;
     let stored_observed_at: i64 = existing.try_get("", "observed_at")?;
+    let same_instance = existing.try_get::<String>("", "instance_id")? == fact.instance_id;
     ensure!(
-        (fact.observed_at, fact.source_sequence) >= (stored_observed_at, stored_sequence),
+        fact.observed_at >= stored_observed_at
+            && (!same_instance || fact.source_sequence >= stored_sequence),
         "ACP cost report for remote session {} arrived out of order",
         fact.external_session_id
     );

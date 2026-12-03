@@ -6,6 +6,7 @@ pub(super) enum CallMutation {
     #[cfg(test)]
     Records(Vec<PreparedRecord>),
     Billing(Box<PreparedRecord>),
+    Native(Box<native::NativeCall>),
     /// 一个 ACP prompt 的终态（含可选正文估算样本）。
     AcpTerminal(Box<acp::AcpTerminalFact>),
     /// 同一 ACP 终态的 AGY 实测补全。
@@ -15,6 +16,18 @@ pub(super) enum CallMutation {
 }
 
 impl CallMutation {
+    pub(super) fn agent(&self) -> Option<&CallAgentKey> {
+        match self {
+            Self::Native(event) => event.identity.as_ref().map(|identity| &identity.agent),
+            Self::Billing(record) => record.identity.as_ref().map(|identity| &identity.agent),
+            Self::AcpTerminal(fact) => Some(&fact.agent),
+            Self::AcpMeasurement(fact) => Some(&fact.agent),
+            Self::AcpCost(fact) => Some(&fact.agent),
+            #[cfg(test)]
+            Self::Records(_) => None,
+        }
+    }
+
     /// 估算条目保留字节，用于队列与批次的压力预算；只序列化轻量记录。
     pub(super) fn estimated_bytes(&self) -> usize {
         match self {
@@ -26,6 +39,7 @@ impl CallMutation {
                     .sum::<usize>()
             }
             Self::Billing(record) => record.retained_bytes(),
+            Self::Native(event) => event.retained_bytes(),
             Self::AcpTerminal(fact) => fact.retained_bytes(),
             Self::AcpMeasurement(fact) => fact.retained_bytes(),
             Self::AcpCost(fact) => fact.retained_bytes(),
@@ -186,7 +200,12 @@ pub(super) struct QueuePressure {
 }
 
 /// 从队首按条目/字节预算取一批 entry；保持 FIFO 顺序。
+#[cfg(test)]
 pub(super) fn drain_batch(shared: &CallsWriter) -> Vec<QueuedCallMutation> {
+    take_batch(shared, false)
+}
+
+pub(super) fn take_batch(shared: &CallsWriter, reserve: bool) -> Vec<QueuedCallMutation> {
     let mut queue = shared
         .queue
         .lock()
@@ -206,6 +225,14 @@ pub(super) fn drain_batch(shared: &CallsWriter) -> Vec<QueuedCallMutation> {
         shared.observation.dequeued(front.accepted_at.elapsed());
         entries.push(queue.pop_front().expect("front entry checked"));
     }
+    if reserve {
+        shared
+            .in_flight_mutations
+            .store(entries.len() as u64, Ordering::Release);
+        shared
+            .in_flight_bytes
+            .store(bytes as u64, Ordering::Release);
+    }
     entries
 }
 
@@ -215,13 +242,15 @@ pub(super) fn requeue(shared: &CallsWriter, entries: VecDeque<QueuedCallMutation
         .queue
         .lock()
         .unwrap_or_else(|error| error.into_inner());
+    clear_reservation(shared);
     for entry in entries.into_iter().rev() {
         queue.push_front(entry);
     }
 }
 
-pub(super) fn queue_bytes(queue: &MutationQueue) -> usize {
-    queue.bytes
+pub(super) fn clear_reservation(shared: &CallsWriter) {
+    shared.in_flight_bytes.store(0, Ordering::Release);
+    shared.in_flight_mutations.store(0, Ordering::Release);
 }
 
 pub(super) fn queue_pressure(shared: &CallsWriter) -> QueuePressure {

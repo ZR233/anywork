@@ -25,7 +25,7 @@
 //! 不比它新的 start/进度/占用，以及比当前 run 更旧的同类事实，都是迟到旧事实，不报告
 //! 也不改基线。
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -72,7 +72,6 @@ pub(super) struct AcpStatistics {
     /// 当前 run 的 Live 基线：最近一次报告的 elapsed 与缺 start 时暂存的上下文占用。
     live: Mutex<LiveBaseline>,
     /// 接管会话是否已经报告过一次费用。
-    cost_reported: AtomicBool,
     /// AGY 测量 worker 的有界队列；`None` 表示源不可识别或 worker 尚未就位。
     measurement: OnceLock<mpsc::Sender<MeasurementRequest>>,
     /// 执行实例的取消令牌：关闭开始后不再准入新的测量申请。
@@ -106,7 +105,6 @@ impl AcpStatistics {
             remote_session: OnceLock::new(),
             sequence: AtomicU64::new(0),
             live: Mutex::new(LiveBaseline::default()),
-            cost_reported: AtomicBool::new(false),
             measurement: OnceLock::new(),
             cancellation,
         })
@@ -341,8 +339,8 @@ impl AcpStatistics {
         let Some(remote_session_id) = self.remote_session.get() else {
             return;
         };
-        let first_report = self.session_origin == AcpCostSessionOrigin::Adopted
-            && !self.cost_reported.swap(true, Ordering::AcqRel);
+        // The writer establishes the baseline for the first admitted report of each currency.
+        let first_report = self.session_origin == AcpCostSessionOrigin::Adopted;
         let observation = AcpCostObservation {
             account_id: self.account_id.clone(),
             external_session_id: remote_session_id.clone(),

@@ -37,6 +37,7 @@ fn snapshot() -> StudioModelPerformanceSnapshot {
         effort_breakdowns: vec![effort; 2],
     };
     let sample = StudioModelPerformanceSample {
+        agent: None,
         thread_id: "thread".into(),
         call_id: "call".into(),
         purpose: None,

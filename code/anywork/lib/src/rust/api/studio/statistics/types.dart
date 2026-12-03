@@ -271,6 +271,7 @@ enum BridgeStatisticsModelMatchState {
 class BridgeStatisticsSample {
   final String threadId;
   final String callId;
+  final BridgeAgentKey? agent;
   final String? purpose;
   final BridgeStatisticsSource source;
   final BridgeStatisticsEvidence evidence;
@@ -298,6 +299,7 @@ class BridgeStatisticsSample {
   const BridgeStatisticsSample({
     required this.threadId,
     required this.callId,
+    this.agent,
     this.purpose,
     required this.source,
     required this.evidence,
@@ -327,6 +329,7 @@ class BridgeStatisticsSample {
   int get hashCode =>
       threadId.hashCode ^
       callId.hashCode ^
+      agent.hashCode ^
       purpose.hashCode ^
       source.hashCode ^
       evidence.hashCode ^
@@ -358,6 +361,7 @@ class BridgeStatisticsSample {
           runtimeType == other.runtimeType &&
           threadId == other.threadId &&
           callId == other.callId &&
+          agent == other.agent &&
           purpose == other.purpose &&
           source == other.source &&
           evidence == other.evidence &&

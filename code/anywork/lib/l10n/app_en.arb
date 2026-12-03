@@ -4439,6 +4439,12 @@
       }
     }
   },
+  "statisticsAllSources": "All sources",
+  "statisticsAllEvidence": "All evidence",
+  "statisticsAllAccounts": "All accounts",
+  "statisticsAllAgents": "All agents",
+  "statisticsUnitAcpPromptCalls": "ACP prompt · {count, plural, one{1 call} other{{count} calls}}",
+  "@statisticsUnitAcpPromptCalls": {"placeholders": {"count": {"type": "int"}}},
   "statisticsSource": "Source",
   "statisticsEvidence": "Evidence",
   "statisticsUnit": "Unit",

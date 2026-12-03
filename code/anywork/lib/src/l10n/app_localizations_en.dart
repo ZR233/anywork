@@ -8820,6 +8820,29 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String get statisticsAllSources => 'All sources';
+
+  @override
+  String get statisticsAllEvidence => 'All evidence';
+
+  @override
+  String get statisticsAllAccounts => 'All accounts';
+
+  @override
+  String get statisticsAllAgents => 'All agents';
+
+  @override
+  String statisticsUnitAcpPromptCalls(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count calls',
+      one: '1 call',
+    );
+    return 'ACP prompt · $_temp0';
+  }
+
+  @override
   String get statisticsSource => 'Source';
 
   @override

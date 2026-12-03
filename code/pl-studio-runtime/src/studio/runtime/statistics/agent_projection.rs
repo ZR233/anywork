@@ -4,7 +4,7 @@
 //! revision 随每次材料变化推进；没有观察者时只记 dirty、不读库，空闲槽整体释放。
 //! 终态、错误、删除立即发布，Live 合并并最多每 100ms 发布一次，最后状态不丢。
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -73,13 +73,6 @@ impl CompletedRun {
     }
 }
 
-/// 一条已受理、尚未得到结论的事实，连同受理时写入器的全局状态。
-struct PendingTicket {
-    ticket: u64,
-    gap: bool,
-    error: Option<String>,
-}
-
 struct AgentSlot {
     /// 同一槽的读事务到发布共用此锁；Live、删除及其他 Agent 不等待该槽的 I/O。
     refresh_lock: Arc<tokio::sync::Mutex<()>>,
@@ -88,15 +81,14 @@ struct AgentSlot {
     instance: Option<String>,
     committed: Committed,
     health: StatisticsHealth,
-    /// 已受理、尚未得到结论的 ticket；非空即 `statistics_pending`。
-    pending: VecDeque<PendingTicket>,
+    storage_key: CallAgentKey,
+    loaded_commit: u64,
     revision: u64,
     published: Option<Arc<AgentStatisticsSnapshot>>,
     /// 至少成功读过一次已提交材料；之前的发布只是绑定时的空快照。
     refreshed: bool,
     watch: watch::Sender<Publication>,
     leases: usize,
-    dirty: bool,
     live_dirty: bool,
     flush_due: bool,
     last_live_publish: Option<Instant>,
@@ -112,7 +104,11 @@ impl AgentSlot {
             instance: Some(instance_id.to_owned()),
             committed: Committed::default(),
             health: StatisticsHealth::default(),
-            pending: VecDeque::new(),
+            storage_key: CallAgentKey {
+                session_id: agent.session_id.as_str().to_owned(),
+                agent_id: agent.agent_id.as_str().to_owned(),
+            },
+            loaded_commit: 0,
             revision: 0,
             refreshed: false,
             published: Some(Arc::new(AgentStatisticsSnapshot::empty(
@@ -125,7 +121,6 @@ impl AgentSlot {
             )))
             .0,
             leases: 0,
-            dirty: false,
             live_dirty: false,
             flush_due: false,
             last_live_publish: None,
@@ -133,18 +128,16 @@ impl AgentSlot {
     }
 
     fn snapshot(&self, agent: &AgentKey, owner_epoch: &str, now: i64) -> AgentStatisticsSnapshot {
-        let mut health = self.health;
-        health.statistics_pending = !self.pending.is_empty();
         AgentStatisticsSnapshot {
             agent: agent.clone(),
             owner_epoch: owner_epoch.to_owned(),
             revision: self.revision,
             updated_at: now,
-            active: self.live.active().cloned(),
+            active: self.live.active().filter(|_| self.observed()).cloned(),
             last_completed: self.committed.last_completed.clone(),
             totals: self.committed.totals,
             cost: self.committed.cost.clone(),
-            health,
+            health: self.health,
         }
     }
 
@@ -153,7 +146,7 @@ impl AgentSlot {
     }
 
     fn retainable(&self) -> bool {
-        self.leases > 0 || self.observed() || !self.pending.is_empty()
+        self.leases > 0 || self.observed()
     }
 }
 
@@ -224,6 +217,20 @@ impl AgentProjection {
         }
     }
 
+    /// 绑定切换与费用受理共用槽锁，旧执行不能在新绑定之后排入累计报告。
+    pub(super) fn for_current_execution<T>(
+        &self,
+        agent: &AgentKey,
+        instance_id: &str,
+        submit: impl FnOnce() -> Result<T, pl_studio_statistics::StatisticsAdmissionError>,
+    ) -> Result<T, pl_studio_statistics::StatisticsAdmissionError> {
+        let slots = self.lock();
+        if slots.get(agent).and_then(|slot| slot.instance.as_deref()) != Some(instance_id) {
+            return Err(pl_studio_statistics::StatisticsAdmissionError::Closed);
+        }
+        submit()
+    }
+
     /// 最后一个 sink clone 释放：登记计数减一；仍是当前实例时结束其 live 状态。
     pub(super) fn release(&self, agent: &AgentKey, instance_id: &str) {
         let mut slots = self.lock();
@@ -232,6 +239,7 @@ impl AgentProjection {
         };
         slot.leases = slot.leases.saturating_sub(1);
         if slot.instance.as_deref() == Some(instance_id) {
+            slot.instance = None;
             slot.live.end_execution();
             self.publish(slot, agent, true);
         }
@@ -247,6 +255,7 @@ impl AgentProjection {
             return;
         };
         if slot.instance.as_deref() == Some(instance_id) {
+            slot.instance = None;
             slot.live.end_execution();
             self.publish(slot, agent, true);
         }
@@ -289,24 +298,6 @@ impl AgentProjection {
         self.publish(slot, agent, true);
     }
 
-    /// 一条事实已受理：ticket 连同此刻写入器的全局缺口/错误进入待结算集合，pending
-    /// 状态立即对观察者可见。
-    pub(super) fn record_admitted(&self, agent: &AgentKey, ticket: u64) {
-        let (gap, error) = self.writer_status();
-        let mut slots = self.lock();
-        let Some(slot) = slots.get_mut(agent) else {
-            return;
-        };
-        slot.pending.push_back(PendingTicket { ticket, gap, error });
-        self.publish(slot, agent, true);
-    }
-
-    fn writer_status(&self) -> (bool, Option<String>) {
-        let progress = self.calls.subscribe_materials();
-        let progress = progress.borrow();
-        (progress.statistics_gap, progress.last_error.clone())
-    }
-
     /// 生产者侧或受理失败的缺口；永久标记不因之后的成功读取而清除。
     pub(super) fn mark_gap(&self, agent: &AgentKey, kind: StatisticsGapKind) {
         let mut slots = self.lock();
@@ -333,6 +324,7 @@ impl AgentProjection {
         let slot = slots
             .entry(agent.clone())
             .or_insert_with(|| AgentSlot::new(agent, &self.owner_epoch, ""));
+        let receiver = slot.watch.subscribe();
         // 无观察者期间收集的 Live 状态从未发布：新订阅者的基线必须带上当前前台状态，而不是
         // 等到下一条传输层样本。
         if slot.live.active().is_some()
@@ -343,17 +335,15 @@ impl AgentProjection {
         {
             self.publish(slot, agent, true);
         }
-        slot.watch.subscribe()
+        receiver
     }
 
     fn apply(&self, slot: &mut AgentSlot, agent: &AgentKey, material: &AgentMaterial) {
         if !material.exists {
             // 已知但尚无账本行，或删除通知尚未到达。读成功可恢复健康标记，保留最后已知材料。
-            slot.dirty = false;
-            if slot.health.read_failed {
-                slot.health.read_failed = false;
-                self.publish(slot, agent, true);
-            }
+            slot.refreshed = true;
+            slot.health.read_failed = false;
+            self.publish(slot, agent, true);
             return;
         }
         let mut overflow = false;
@@ -388,7 +378,6 @@ impl AgentProjection {
         slot.committed.totals = totals;
         slot.committed.cost = cost;
         slot.health.read_failed = false;
-        slot.dirty = false;
         slot.refreshed = true;
         if let (Some(active), Some(run)) = (slot.live.active().cloned(), completed_run.as_ref())
             && run.covers(&active.instance_id, &active.run_id)
@@ -401,66 +390,46 @@ impl AgentProjection {
         self.publish(slot, agent, true);
     }
 
-    /// 写入水位前进：结算各槽已得到结论的 ticket。受理与结算之间全局缺口/错误发生
-    /// 变化的 ticket 归属为本槽的 `StatisticsGap`：累计摘要无法按 Agent 区分失败，这是
-    /// 唯一 writer 下的最近似归属，不改写任何已提交事实。
-    pub(super) fn on_progress(&self, processed: u64, gap: bool, error: Option<&str>) {
-        let mut slots = self.lock();
-        for (agent, slot) in slots.iter_mut() {
-            let mut settled = false;
-            let mut writer_degraded = false;
-            while let Some(pending) = slot.pending.front()
-                && pending.ticket <= processed
-            {
-                writer_degraded |= (gap && !pending.gap) || pending.error.as_deref() != error;
-                slot.pending.pop_front();
-                settled = true;
-            }
-            if settled && writer_degraded {
-                slot.health.mark(StatisticsGapKind::StatisticsGap);
-            }
-            if settled {
-                slot.dirty = true;
-                self.publish(slot, agent, true);
-            }
+    /// 根据各 Agent 的绝对水位更新健康状态。即使全局通知被合并，也能定位变化的成员。
+    fn sync_progress(&self, slot: &mut AgentSlot) -> bool {
+        let processed = self.calls.processed_ticket();
+        let progress = self.calls.agent_progress(&slot.storage_key);
+        let pending = progress.admitted > processed || progress.committed > slot.loaded_commit;
+        if progress.gap {
+            slot.health.mark(StatisticsGapKind::StatisticsGap);
         }
-        slots.retain(|_, slot| slot.retainable());
+        slot.health.statistics_pending = pending;
+        progress.committed > slot.loaded_commit
     }
 
-    /// 全局材料版本变化：所有被观察的槽都要重读，直接写入账本的其他生产者也能被看到。
-    pub(super) fn materials_changed(&self) {
-        let mut slots = self.lock();
-        for slot in slots.values_mut() {
-            if slot.observed() {
-                slot.dirty = true;
-            }
-        }
-    }
-
-    /// 有观察者的脏槽；无观察者时只保留脏标记，不读库。
     pub(super) fn take_dirty(&self) -> Vec<AgentKey> {
         let mut slots = self.lock();
+        slots.retain(|_, slot| slot.retainable());
         slots
             .iter_mut()
-            .filter(|(_, slot)| slot.dirty && slot.observed())
-            .map(|(agent, slot)| {
-                slot.dirty = false;
-                agent.clone()
+            .filter_map(|(agent, slot)| {
+                let health = slot.health;
+                let dirty = self.sync_progress(slot);
+                if health != slot.health {
+                    self.publish(slot, agent, true);
+                }
+                (slot.observed() && dirty).then(|| agent.clone())
             })
             .collect()
     }
 
-    /// 当前已发布的快照；脏或有未结算 ticket 时由调用方先刷新。
+    /// 查询使用同一槽与已提交水位，且可以重试之前失败的读取。
     pub(super) fn current(&self, agent: &AgentKey) -> Option<(Arc<AgentStatisticsSnapshot>, bool)> {
-        let slots = self.lock();
-        slots.get(agent).map(|slot| {
-            let snapshot = match slot.published.as_ref() {
-                Some(published) => published.clone(),
-                None => Arc::new(slot.snapshot(agent, &self.owner_epoch, unix_seconds())),
-            };
-            // 绑定时发布的空快照不是材料：未刷新过的槽总要先读一次。
-            (snapshot, slot.dirty || !slot.refreshed)
-        })
+        let mut slots = self.lock();
+        let slot = slots.get_mut(agent)?;
+        let health = slot.health;
+        let dirty = self.sync_progress(slot);
+        if health != slot.health {
+            self.publish(slot, agent, true);
+        }
+        let snapshot = slot.published.as_ref()?.clone();
+        let needs_read = !slot.refreshed || slot.health.read_failed || dirty;
+        Some((snapshot, needs_read))
     }
 
     /// Live 节流发布；返回最近一个待刷新槽还需要等待的时间。
@@ -499,31 +468,13 @@ impl AgentProjection {
         }
     }
 
-    /// 用写入器当前水位结算各槽 ticket；读端查询前调用，不等待后台投影循环。
-    pub(super) fn settle_current(&self) {
-        let progress = self.calls.subscribe_materials();
-        let progress = progress.borrow();
-        self.on_progress(
-            progress.processed_ticket,
-            progress.statistics_gap,
-            progress.last_error.as_deref(),
-        );
-    }
-
-    /// 关闭前：用最终水位结算 ticket，并返回仍被观察、需要最后一次读取的槽。
+    /// 关闭前仍有观察者的槽需要读取最后一份已提交材料。
     pub(super) fn settle(&self) -> Vec<AgentKey> {
-        self.settle_current();
-        self.materials_changed();
-        let mut slots = self.lock();
-        let agents = slots
+        self.lock()
             .iter()
             .filter(|(_, slot)| slot.observed())
             .map(|(agent, _)| agent.clone())
-            .collect();
-        for slot in slots.values_mut() {
-            slot.dirty = false;
-        }
-        agents
+            .collect()
     }
 
     /// 关闭：结束全部 live 状态并发最后快照，随后释放槽让订阅流自然结束。
@@ -582,17 +533,20 @@ impl AgentProjection {
         };
         // 先取得本槽的发布权，再启动读事务。同一终态的补证或费用变化也按快照顺序生效。
         let _guard = refresh_lock.lock().await;
+        // Capture the watermark before starting the read. A commit during the read stays dirty.
+        let commit = self.calls.agent_progress(&storage_key(agent)?).committed;
         let result = read.await;
         let mut slots = self.lock();
         // 删除或释放后即使同键已重新建槽，旧读取的成功和失败都只属于原槽。
         if let Some(slot) = slots.get_mut(agent)
             && Arc::ptr_eq(&slot.refresh_lock, &refresh_lock)
         {
+            slot.loaded_commit = commit;
+            self.sync_progress(slot);
             match &result {
                 Ok(material) => self.apply(slot, agent, material),
                 Err(_) => {
                     slot.health.mark(StatisticsGapKind::ReadFailed);
-                    slot.dirty = false;
                     self.publish(slot, agent, true);
                 }
             }

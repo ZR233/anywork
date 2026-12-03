@@ -240,6 +240,14 @@ pub(crate) struct CallsMaterialProgress {
     pub(crate) last_error: Option<String>,
 }
 
+/// Process-local writer watermarks for one Agent. Reading these never touches SQLite.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct CallAgentProgress {
+    pub(crate) admitted: u64,
+    pub(crate) committed: u64,
+    pub(crate) gap: bool,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct StatisticsReadRequest {
     pub(crate) costs: bool,
@@ -266,9 +274,8 @@ struct CallsWriter {
     observation: Arc<observation::Observation>,
     log: tokio::sync::Mutex<CallLog>,
     queue: Mutex<MutationQueue>,
-    native_tx: tokio::sync::mpsc::Sender<native::NativeCall>,
-    native_rx: tokio::sync::Mutex<tokio::sync::mpsc::Receiver<native::NativeCall>>,
-    native_gap: AtomicBool,
+    agent_progress: Mutex<BTreeMap<CallAgentKey, CallAgentProgress>>,
+    in_flight_mutations: AtomicU64,
     work_notify: Notify,
     retry_notify: Notify,
     admitted_ticket: AtomicU64,
@@ -289,6 +296,75 @@ struct CallsWriter {
 pub(crate) struct CallsStore {
     writer: Arc<CallsWriter>,
     task: Arc<tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>,
+}
+
+impl CallsWriter {
+    fn agent_progress(
+        &self,
+    ) -> std::sync::MutexGuard<'_, BTreeMap<CallAgentKey, CallAgentProgress>> {
+        self.agent_progress
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn admit_mutation(&self, mutation: CallMutation) -> Result<u64> {
+        let mut queue = self
+            .queue
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        ensure!(
+            !mutation
+                .agent()
+                .is_some_and(|agent| deleted_agent(self, agent)),
+            "agent statistics were deleted"
+        );
+        let bytes = mutation.estimated_bytes();
+        let stopping = self.stopping.load(Ordering::Acquire);
+        if stopping
+            || queue.len() as u64 + self.in_flight_mutations.load(Ordering::Acquire)
+                >= MAX_QUEUE_MUTATIONS as u64
+            || queue.bytes.saturating_add(bytes) as u64
+                + self.in_flight_bytes.load(Ordering::Acquire)
+                > MAX_QUEUE_BYTES as u64
+        {
+            if let Some(agent) = mutation.agent() {
+                self.agent_progress().entry(agent.clone()).or_default().gap = true;
+            }
+            drop(queue);
+            self.statistics_gap.store(true, Ordering::Release);
+            publish_status(self);
+            self.materials.send_modify(|_| {});
+            bail!(if stopping {
+                "call writer is stopping"
+            } else {
+                "call writer queue is full"
+            });
+        }
+        let ticket = self.admitted_ticket.fetch_add(1, Ordering::AcqRel) + 1;
+        let attributed = if let Some(agent) = mutation.agent() {
+            self.agent_progress()
+                .entry(agent.clone())
+                .or_default()
+                .admitted = ticket;
+            true
+        } else {
+            false
+        };
+        queue.push_back(QueuedCallMutation {
+            ticket,
+            accepted_at: tokio::time::Instant::now(),
+            bytes,
+            mutation,
+        });
+        #[cfg(feature = "benchmarks")]
+        self.observation.queue(queue.len(), queue.bytes);
+        drop(queue);
+        if attributed {
+            self.materials.send_modify(|_| {});
+        }
+        self.work_notify.notify_one();
+        Ok(ticket)
+    }
 }
 
 impl CallsStore {
@@ -368,16 +444,14 @@ impl CallsStore {
             tracing::warn!(%error, "调用日志启动清理失败，稍后重试");
         }
         let (processed_ticket, _) = watch::channel(0u64);
-        let (native_tx, native_rx) = tokio::sync::mpsc::channel(MAX_QUEUE_MUTATIONS);
         let writer = Arc::new(CallsWriter {
             db,
             #[cfg(feature = "benchmarks")]
             observation: log.observation.clone(),
             log: tokio::sync::Mutex::new(log),
             queue: Mutex::new(MutationQueue::default()),
-            native_tx,
-            native_rx: tokio::sync::Mutex::new(native_rx),
-            native_gap: AtomicBool::new(false),
+            agent_progress: Mutex::default(),
+            in_flight_mutations: AtomicU64::new(0),
             work_notify: Notify::new(),
             retry_notify: Notify::new(),
             admitted_ticket: AtomicU64::new(0),
@@ -530,6 +604,10 @@ impl CallsStore {
                 }
                 acp::delete_cost_state(&tx, &agents).await?;
                 tx.commit().await?;
+                let mut progress = writer.agent_progress();
+                for agent in &agents {
+                    progress.remove(agent);
+                }
                 Ok::<_, anyhow::Error>(())
             }
             .instrument(span),
@@ -699,40 +777,15 @@ impl CallsStore {
 
     /// 同步受理一条统计事实并交回 ticket；队列满或写入器停机时标记统计缺口并返回错误。
     fn admit_mutation(&self, mutation: CallMutation) -> Result<u64> {
-        let bytes = mutation.estimated_bytes();
-        let ticket = {
-            let mut queue = self
-                .writer
-                .queue
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            if self.writer.stopping.load(Ordering::Acquire) {
-                drop(queue);
-                record_statistics_gap(&self.writer, "call writer is stopping".to_owned());
-                bail!("call writer is stopping");
-            }
-            if queue.len() >= MAX_QUEUE_MUTATIONS
-                || queue_bytes(&queue).saturating_add(bytes) > MAX_QUEUE_BYTES
-            {
-                self.writer.statistics_gap.store(true, Ordering::Release);
-                publish_status(&self.writer);
-                bail!("call writer queue is full");
-            }
-            let ticket = self.next_ticket();
-            queue.push_back(QueuedCallMutation {
-                ticket,
-                accepted_at: tokio::time::Instant::now(),
-                bytes,
-                mutation,
-            });
-            #[cfg(feature = "benchmarks")]
-            self.writer
-                .observation
-                .queue(queue.len(), queue_bytes(&queue));
-            ticket
-        };
-        self.writer.work_notify.notify_one();
-        Ok(ticket)
+        self.writer.admit_mutation(mutation)
+    }
+
+    pub(crate) fn agent_progress(&self, agent: &CallAgentKey) -> CallAgentProgress {
+        self.writer
+            .agent_progress()
+            .get(agent)
+            .copied()
+            .unwrap_or_default()
     }
 
     /// 按目录 owner 给出的明确映射回填旧记录的 Agent 身份；幂等、单事务。
@@ -804,41 +857,7 @@ impl CallsStore {
     /// [`Self::record_effect`]。
     #[cfg(test)]
     fn enqueue_best_effort(&self, mutation: CallMutation) {
-        let bytes = mutation.estimated_bytes();
-        let admitted = {
-            let mut queue = self
-                .writer
-                .queue
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            if self.writer.stopping.load(Ordering::Acquire)
-                || queue.len() >= MAX_QUEUE_MUTATIONS
-                || queue_bytes(&queue).saturating_add(bytes) > MAX_QUEUE_BYTES
-            {
-                false
-            } else {
-                let ticket = self.next_ticket();
-                queue.push_back(QueuedCallMutation {
-                    ticket,
-                    accepted_at: tokio::time::Instant::now(),
-                    bytes,
-                    mutation,
-                });
-                #[cfg(feature = "benchmarks")]
-                self.writer
-                    .observation
-                    .queue(queue.len(), queue_bytes(&queue));
-                true
-            }
-        };
-        if admitted {
-            self.writer.work_notify.notify_one();
-        } else {
-            record_statistics_gap(
-                &self.writer,
-                "call statistics queue is full; statistics gap".to_owned(),
-            );
-        }
+        let _ = self.admit_mutation(mutation);
     }
 
     /// 同步受理一次计费观察并把其 ticket 交回调用方。
@@ -889,13 +908,6 @@ impl CallsStore {
         }
         self.writer.work_notify.notify_one();
         self.writer.retry_notify.notify_one();
-    }
-
-    fn next_ticket(&self) -> u64 {
-        self.writer
-            .admitted_ticket
-            .fetch_add(1, Ordering::AcqRel)
-            .wrapping_add(1)
     }
 
     /// 按 root 会话聚合费用；摘要由可靠 writer 供给，不依赖已被清理的日志正文。
