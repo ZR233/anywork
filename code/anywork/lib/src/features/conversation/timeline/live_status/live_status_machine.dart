@@ -212,7 +212,7 @@ abstract final class LiveStatusMachine {
 
   static String? _contractForTask(feed.ThreadActivityTaskKind kind) =>
       switch (kind) {
-        feed.ThreadActivityTaskKind.program => 'builtin.run_code@2',
+        feed.ThreadActivityTaskKind.program => 'builtin.run_code@3',
         feed.ThreadActivityTaskKind.process => 'builtin.exec@3',
         feed.ThreadActivityTaskKind.tool => null,
       };

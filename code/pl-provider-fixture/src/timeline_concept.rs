@@ -398,7 +398,7 @@ impl Control {
                     item_id: ["concept-image-a-item", "concept-image-b-item", "concept-image-c-item", "concept-image-failed-item"][index],
                     call_id: ["concept-image-a", "concept-image-b", "concept-image-c", "concept-image-failed"][index],
                     name: "run_code",
-                    arguments: if index == 3 { lua::expected_failure_arguments("view_image", &input) } else { lua::arguments("view_image", &input) }.to_string(),
+                    arguments: if index == 3 { json!({"input": lua::expected_failure_source("view_image", &input)}) } else { lua::program_input("view_image", &input) }.to_string(),
                 }
             }).collect::<Vec<_>>();
             let mut events = vec![json!({"type":"response.created","response":{"id":"concept-images","model":"fixture-model"}})];
@@ -1056,7 +1056,10 @@ mod tests {
         assert_eq!(calls[3]["name"], "run_code");
         assert_eq!(
             calls[3]["arguments"],
-            lua::expected_failure_arguments("view_image", &json!({"path":"."})).to_string()
+            lua::function_input(&lua::expected_failure_source(
+                "view_image",
+                &json!({"path":"."})
+            ))
         );
         let report = fixture.shutdown().await.unwrap();
         assert_eq!(report.consumed_steps, 1);
@@ -1490,7 +1493,7 @@ mod tests {
                 assert_eq!(call["name"], "run_code");
                 assert_eq!(
                     call["arguments"],
-                    lua::arguments(
+                    lua::program_input(
                         "exec",
                         &json!({"command":realtime_parallel_command(tag, lines)})
                     )
@@ -1583,7 +1586,7 @@ mod tests {
         assert_eq!(calls[0]["name"], "run_code");
         assert_eq!(
             calls[0]["arguments"],
-            lua::arguments(
+            lua::program_input(
                 "exec",
                 &json!({"command":realtime_host_cwd_command(),"domain":"host","cwd":host_cwd})
             )

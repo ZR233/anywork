@@ -45,15 +45,10 @@ impl ModelSession for PlanningModel {
             (
                 "transition-plan",
                 "run_code",
-                json!({
-                    "code": "return tools.plan_transition(args)",
-                    "wakeIntervalMs": -1,
-                    "args": {
-                        "targetState": "awaitingConfirmation",
-                        "expectedRevision": 0,
-                        "content": DOCUMENT
-                    }
-                }),
+                json!(format!(
+                    "--! wake_ms=-1\nreturn tools.plan_transition{{targetState='awaitingConfirmation', expectedRevision=0, content={}}}",
+                    pl_provider_fixture::lua_string(DOCUMENT)
+                )),
             )
         };
         Ok(PreparedModelCall::new(async move {
@@ -71,8 +66,11 @@ impl ModelSession for PlanningModel {
                 tool_calls: vec![ModelToolCall {
                     call_id: call_id.into(),
                     tool_id: tool_id.into(),
-                    arguments: OpaquePayload::new("application/json", 1, arguments.to_string())
-                        .unwrap(),
+                    arguments: if let Some(source) = arguments.as_str() {
+                        OpaquePayload::text(source.to_owned())
+                    } else {
+                        OpaquePayload::new("application/json", 1, arguments.to_string()).unwrap()
+                    },
                     presentation_contract: None,
                     rejection: None,
                 }],
@@ -247,10 +245,15 @@ impl ModelSession for ConfirmationModel {
 }
 
 fn confirmation_call(id: &str, tool_id: &str, arguments: serde_json::Value) -> ModelToolCall {
+    let arguments = match arguments {
+        serde_json::Value::String(source) => OpaquePayload::new("text/plain", 1, source),
+        arguments => OpaquePayload::new("application/json", 1, arguments.to_string()),
+    }
+    .unwrap();
     ModelToolCall {
         call_id: id.into(),
         tool_id: tool_id.into(),
-        arguments: OpaquePayload::new("application/json", 1, arguments.to_string()).unwrap(),
+        arguments,
         presentation_contract: None,
         rejection: None,
     }
@@ -382,7 +385,9 @@ async fn plan_confirmation_parks_deadline_and_background_until_user_decision() -
                 confirmation_call(
                     "background",
                     "run_code",
-                    json!({"code":"return tools.confirmation_background({stage='background'})", "wakeIntervalMs":-1}),
+                    json!(
+                        "--! wake_ms=-1\nreturn tools.confirmation_background({stage='background'})"
+                    ),
                 ),
                 confirmation_call(
                     "discover-plan",
@@ -395,11 +400,13 @@ async fn plan_confirmation_parks_deadline_and_background_until_user_decision() -
         entered.notified().await;
         stage = "plan submission model request";
         steps.recv().await.context("plan submission model request")?.respond.send(vec![
-            confirmation_call("transition-plan", "run_code", json!({
-                "code":"local answer = tools.plan_transition(args); tools.confirmation_background({stage='resumed'}); return {answer=answer, current=tools.plan_current({})}",
-                "wakeIntervalMs":-1, "timeoutMs":TIMEOUT_MS,
-                "args":{"targetState":"awaitingConfirmation", "expectedRevision":0, "content":DOCUMENT}
-            })),
+            confirmation_call("transition-plan", "run_code", json!(format!(
+                "--! wake_ms=-1\n--! timeout_ms={TIMEOUT_MS}\n{}",
+                pl_provider_fixture::source_with_args(
+                    "local answer = tools.plan_transition(args); tools.confirmation_background({stage='resumed'}); return {answer=answer, current=tools.plan_current({})}",
+                    &json!({"targetState":"awaitingConfirmation", "expectedRevision":0, "content":DOCUMENT}),
+                ),
+            ))),
         ]).unwrap();
         stage = "confirmation commit";
         let submitted = confirmation_snapshot(&thread, |s| !s.interactions.is_empty()).await?;

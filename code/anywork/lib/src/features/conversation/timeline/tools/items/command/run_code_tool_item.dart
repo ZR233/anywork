@@ -12,30 +12,23 @@ import '../../support/tool_detail_values.dart';
 import '../../tool_item_adapter.dart';
 
 /// Presents asynchronous Lua programs and their authored results.
-///
-/// `@1` and code-bearing historical `exec` entries are render-only support.
-/// Matching them here does not make those names available for execution.
 class RunCodeToolItem extends StructuredTimelineToolAdapter {
   const RunCodeToolItem();
 
-  static const String contractId = 'builtin.run_code@2';
+  static const String contractId = 'builtin.run_code@3';
 
   @override
   String get id => contractId;
 
   @override
-  TimelineToolMatcher get matcher => TimelineToolMatcher.anyOf([
-    const TimelineToolMatcher.contract(contractId),
-    const TimelineToolMatcher.contract('builtin.run_code@1'),
-    const TimelineToolMatcher.toolName('run_code', requireEmptyContract: true),
-    TimelineToolMatcher.custom(
-      (context) =>
-          context.toolName == 'exec' &&
-          (context.presentationContract == null ||
-              context.presentationContract!.isEmpty) &&
-          context.hasCodeArgument,
-    ),
-  ]);
+  TimelineToolMatcher get matcher =>
+      const TimelineToolMatcher.contract(contractId);
+
+  @override
+  TimelineToolBodyPolicy get bodyPolicy => const TimelineToolBodyPolicy(
+    requiresJsonObjectArguments: false,
+    readsArgumentsWindow: true,
+  );
 
   @override
   bool get showsElapsedDuration => true;
@@ -62,9 +55,7 @@ class RunCodeToolItem extends StructuredTimelineToolAdapter {
         true,
       _ => false,
     };
-    if (context.item.presentationContract != contractId ||
-        context.item.statusString != 'succeeded' ||
-        !isReceipt) {
+    if (context.item.statusString != 'succeeded' || !isReceipt) {
       return base;
     }
     final target = rowTarget(context.l10n, context.item);
@@ -88,12 +79,10 @@ class RunCodeToolItem extends StructuredTimelineToolAdapter {
 
   @override
   List<ToolDetailValue> input(AppLocalizations l10n, String text) {
-    final decoded = decodeRunCodeArguments(text);
-    final code = decoded.code?.trimRight();
-    if (code == null || code.isEmpty) {
+    if (text.trim().isEmpty) {
       return const [];
     }
-    return [ToolDetailText('lua', code, code: true)];
+    return [ToolDetailText('lua', text, code: true)];
   }
 
   @override
@@ -121,8 +110,7 @@ class RunCodeToolItem extends StructuredTimelineToolAdapter {
     final item = context.item;
     final data = context.controller.toolData;
     final hasAuthoredData =
-        item.presentationContract == contractId &&
-        (data is ToolDataArtifactPresent || data is ToolDataArtifactInvalid);
+        data is ToolDataArtifactPresent || data is ToolDataArtifactInvalid;
     final hasCode = item.arguments.trim().isNotEmpty;
     final decodedOutput = decodeRunCodeOutput(item.output);
     final hasOut =
@@ -132,6 +120,7 @@ class RunCodeToolItem extends StructuredTimelineToolAdapter {
     if (!hasCode && !hasOut) return null;
     return RunCodeDetailBody(
       arguments: item.arguments,
+      rawSource: true,
       output: item.output,
       showOutput: !hasAuthoredData,
       includeError:
@@ -145,10 +134,6 @@ class RunCodeToolItem extends StructuredTimelineToolAdapter {
     TimelineToolItemContext context, {
     ToolAcceptanceProjection? acceptance,
   }) {
-    if (context.item.presentationContract != contractId) {
-      // Historical Lua records kept the visible result in the text body.
-      return null;
-    }
     final data = context.controller.toolData;
     if (data case ToolDataArtifactPresent(:final value)) {
       // Only the explicit producer value is a program result. A receipt keeps
@@ -160,7 +145,6 @@ class RunCodeToolItem extends StructuredTimelineToolAdapter {
 
   @override
   bool showsOutputWindow(TimelineToolItemContext context) =>
-      context.item.presentationContract != contractId ||
       context.controller.toolData is! ToolDataArtifactPresent;
 
   @override
@@ -171,6 +155,7 @@ class RunCodeToolItem extends StructuredTimelineToolAdapter {
     ToolAcceptanceProjection? acceptance,
   }) => RunCodeDetailBody(
     arguments: isInput ? windowText : '',
+    rawSource: true,
     output: isInput ? '' : windowText,
     showCode: isInput,
     showOutput: !isInput,

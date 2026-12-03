@@ -119,7 +119,10 @@ fn args(value: Value) -> OpaquePayload {
 fn program_call(code: &str, args: Value) -> (String, String) {
     (
         "run_code".into(),
-        json!({"code":code, "args":args, "wakeIntervalMs":-1}).to_string(),
+        format!(
+            "--! wake_ms=-1\n{}",
+            pl_provider_fixture::source_with_args(code, &args)
+        ),
     )
 }
 #[tokio::test]

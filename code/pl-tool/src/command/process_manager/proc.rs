@@ -441,7 +441,11 @@ impl<B: CommandBackend> ProcessControl for CommandProcessManager<B> {
             }
             return Err(ProcessError::new(
                 ProcessErrorCode::NotAvailable,
-                "stdin is closed or process exited",
+                if access.interactive {
+                    "process has exited and cannot accept stdin"
+                } else {
+                    "process was started without interactive stdin; a new process needs interactive=true for proc.write"
+                },
             ));
         };
         let mut input = tokio::select! {
@@ -452,6 +456,12 @@ impl<B: CommandBackend> ProcessControl for CommandProcessManager<B> {
         entry.target.check_available().map_err(|error| {
             ProcessError::new(ProcessErrorCode::DomainUnavailable, error.to_string())
         })?;
+        if !entry.interactive {
+            return Err(ProcessError::new(
+                ProcessErrorCode::NotAvailable,
+                "process was started without interactive stdin; a new process needs interactive=true for proc.write",
+            ));
+        }
         if input.close_state != crate::command::StdinCloseState::Open
             || !entry.can_accept_input().await
         {
@@ -463,7 +473,7 @@ impl<B: CommandBackend> ProcessControl for CommandProcessManager<B> {
         let writer = input.writer.as_mut().ok_or_else(|| {
             ProcessError::new(
                 ProcessErrorCode::NotAvailable,
-                "process has no interactive stdin",
+                "process no longer has a writable stdin pipe",
             )
         })?;
         // AsyncWriteExt::write is cancellation safe. Exactly one write: never resend accepted bytes.

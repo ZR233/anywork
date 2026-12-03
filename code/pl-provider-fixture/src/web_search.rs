@@ -976,7 +976,14 @@ pub(super) async fn responses(
         call.name = name;
         call.arguments = arguments;
     }
-    record(&state, "POST", "/v1/responses", body, accepted, note);
+    record(
+        &state,
+        "POST",
+        "/v1/responses",
+        body.clone(),
+        accepted,
+        note,
+    );
     if slow {
         return sse_reply(
             vec![
@@ -993,20 +1000,18 @@ pub(super) async fn responses(
             item_id,
             call_id,
         } = call;
-        return sse_reply(
-            responses_tool_calls(
-                "fixture-web-search",
-                "fixture-model",
-                &[RealtimeToolCall {
-                    item_id: &item_id,
-                    call_id: &call_id,
-                    name: &name,
-                    arguments,
-                }],
-            ),
-            false,
-            state.stopping.clone(),
+        let mut events = responses_tool_calls(
+            "fixture-web-search",
+            "fixture-model",
+            &[RealtimeToolCall {
+                item_id: &item_id,
+                call_id: &call_id,
+                name: &name,
+                arguments,
+            }],
         );
+        crate::tool_directory::project_programs(&body, &mut events);
+        return sse_reply(events, false, state.stopping.clone());
     }
     let answer = if prompt.trim().is_empty() {
         "fixture answer".to_owned()

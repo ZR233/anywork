@@ -73,9 +73,13 @@ pub fn program_reply(name: &str, call: &str, args: serde_json::Value) -> Reply {
 pub fn program_error_reply(name: &str, call: &str, args: serde_json::Value) -> Reply {
     let mut invocation = program_call(name, call, args);
     let mut input: serde_json::Value = serde_json::from_str(&invocation.arguments).unwrap();
-    let code = input["code"].as_str().unwrap();
-    input["code"] = format!(
-        "local ok, err = pcall(function() {code} end); \
+    let (directives, invocation_source) = input["input"]
+        .as_str()
+        .unwrap()
+        .rsplit_once("\nreturn ")
+        .unwrap();
+    input["input"] = format!(
+        "{directives}\nlocal ok, err = pcall(function() return {invocation_source} end); \
          assert(not ok, 'expected business tool failure'); return tostring(err)"
     )
     .into();

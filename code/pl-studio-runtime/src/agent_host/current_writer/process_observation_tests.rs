@@ -89,11 +89,7 @@ async fn exercise_lua_wait(nested: bool, installed: bool, cancel: bool) -> Resul
     let thread = AgentHost::start_current(
         id.into(),
         Some(DynModelSession::new(binding_host::Calls {
-            calls: [(
-                "run_code".into(),
-                json!({"code":code, "wakeIntervalMs":-1}).to_string(),
-            )]
-            .into(),
+            calls: [("run_code".into(), format!("--! wake_ms=-1\n{code}"))].into(),
             requests: Default::default(),
         })),
     )?;

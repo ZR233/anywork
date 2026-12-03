@@ -120,7 +120,7 @@ fn note_call(kind: SessionNoteToolKind, id: &str, arguments: Value) -> Reply {
             item_id: id,
             call_id: id,
             name: "run_code",
-            arguments: json!({"code": code, "args": arguments, "wakeIntervalMs": -1}).to_string(),
+            arguments: json!({"input": format!("--! wake_ms=-1\n{}", pl_provider_fixture::source_with_args(code, &arguments))}).to_string(),
         }],
     ))
 }

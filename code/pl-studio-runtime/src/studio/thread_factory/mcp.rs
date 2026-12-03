@@ -1790,17 +1790,14 @@ mod refresh_tests {
                     tool.definition(),
                     ToolCallPolicy::DirectOnly,
                 )?;
-                let call = pl_provider_fixture::RealtimeToolCall {
-                    item_id: "late-call",
-                    call_id: "late-call",
-                    name: &descriptor.exposed_name,
-                    arguments: "{}".into(),
-                }
-                .program(&descriptor.exposed_name);
+                let source = pl_provider_fixture::lua_program_source(
+                    &descriptor.exposed_name,
+                    &serde_json::json!({}),
+                );
                 thread = Some(AgentHost::start(
                     owner.thread_id.clone(),
                     DynModelSession::new(binding_host::Calls {
-                        calls: [(call.name.into(), call.arguments)].into(),
+                        calls: [("run_code".into(), source)].into(),
                         requests: Default::default(),
                     }),
                 )?);
@@ -1940,17 +1937,12 @@ mod refresh_tests {
             registration: Registration,
             raw: &str,
         ) -> anyhow::Result<String> {
-            let call = pl_provider_fixture::RealtimeToolCall {
-                item_id: "probe",
-                call_id: "probe",
-                name: tool_id,
-                arguments: raw.to_owned(),
-            }
-            .program(tool_id);
+            let source =
+                pl_provider_fixture::lua_program_source(tool_id, &serde_json::from_str(raw)?);
             let thread = AgentHost::start(
                 id.into(),
                 DynModelSession::new(binding_host::Calls {
-                    calls: [(call.name.into(), call.arguments)].into(),
+                    calls: [("run_code".into(), source)].into(),
                     requests: Default::default(),
                 }),
             )?;

@@ -239,7 +239,7 @@ void main() {
                       seq: 1,
                       callId: 'call-run-code',
                       toolName: 'run_code',
-                      presentationContract: 'builtin.run_code@2',
+                      presentationContract: 'builtin.run_code@3',
                       status: 'succeeded',
                       summary: 'run_code',
                       payloadJson: '{}',

@@ -29,7 +29,7 @@ pub const MAX_QUEUED_METADATA_BYTES: usize = 16 * 1024 * 1024;
 pub const CONTENT_EXPORT_CHUNK_BYTES: u32 = 64 * 1024;
 
 /// Host configuration enabling atomic run artifact export.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct RunExportOptions {
     pub output_dir: PathBuf,
     pub run_id: String,
@@ -42,7 +42,18 @@ pub struct RunExportOptions {
     pub max_model_steps: Option<u32>,
     pub prompt_sha256: String,
     pub skill_search: pl_tool::skill::SkillSearchOptions,
+    pub read_user_configuration: bool,
     pub config: Option<crate::config::StudioConfig>,
+}
+
+impl std::fmt::Debug for RunExportOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RunExportOptions")
+            .field("run_id", &self.run_id)
+            .field("output_dir", &self.output_dir)
+            .field("read_user_configuration", &self.read_user_configuration)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Exporter build metadata recorded in `run.json`, `runStarted`, and `result.json`.

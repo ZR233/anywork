@@ -49,7 +49,7 @@ impl TaskControl {
 
 impl pl_agent_tool::typed::TypedTool for TaskControl {
     const NAME: &'static str = "task";
-    const DESCRIPTION: &'static str = "List, inspect, read a result page for, or request cancellation of an admitted Lua program, or wait for the next deliverable Thread event with op: wait.";
+    const DESCRIPTION: &'static str = r#"Manage admitted Lua programs through this top-level tool. List, get, read, or request cancellation. For get/read/cancel, use the complete id from the Program receipt. If an event wakes you while a needed result is still pending, call {"op":"wait"} to wait for the next deliverable Thread event."#;
     type Args = TaskInput;
     type Context = CallContext;
     type Output = ToolOutput;

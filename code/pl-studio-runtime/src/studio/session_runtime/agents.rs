@@ -2724,20 +2724,11 @@ mod control_tests {
                         .iter()
                         .find(|tool| tool.tool_id == "run_code")
                         .expect("Native Program declaration");
-                    let input = serde_json::json!({
-                        "code": "return tools.spawn_agent(args)",
-                        "wakeIntervalMs": -1,
-                        "args": {
-                            "profileId": "fixture",
-                            "taskSummary": "publication failure",
-                            "message": "must not be admitted",
-                        }
-                    });
+                    let input = "--! wake_ms=-1\nreturn tools.spawn_agent{profileId='fixture', taskSummary='publication failure', message='must not be admitted'}";
                     vec![ModelToolCall {
                         call_id: "publish-commit".into(),
                         tool_id: "run_code".into(),
-                        arguments: OpaquePayload::new("application/json", 1, input.to_string())
-                            .unwrap(),
+                        arguments: OpaquePayload::text(input.to_owned()),
                         rejection: None,
                         presentation_contract: program.presentation_contract.clone(),
                     }]

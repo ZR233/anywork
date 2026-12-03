@@ -464,6 +464,9 @@ impl McpCatalogResource {
         paths: &ConfigPaths,
         document: &McpDocumentRef,
     ) -> std::result::Result<McpDocumentContent, McpDocumentError> {
+        paths
+            .ensure_user_configuration()
+            .map_err(|error| McpDocumentError::ValidationFailed(error.to_string()))?;
         let path = resolve_document_path(paths, document)?;
         let bytes = read_document_bytes(&path, document)?;
         let revision = document_revision(&document.relative_path, &bytes);
@@ -527,6 +530,9 @@ impl McpCatalogResource {
         models: &pl_model::config::AgentModelConfig,
         request: &CreateMcpDocumentRequest,
     ) -> std::result::Result<(McpDocumentCommitReceipt, Vec<McpScope>), McpDocumentError> {
+        paths
+            .ensure_user_configuration()
+            .map_err(|error| McpDocumentError::ValidationFailed(error.to_string()))?;
         let _write_guard = self
             .write_lock
             .lock()
@@ -583,6 +589,9 @@ impl McpCatalogResource {
         models: &pl_model::config::AgentModelConfig,
         request: &UpdateMcpDocumentRequest,
     ) -> std::result::Result<(McpDocumentCommitReceipt, Vec<McpScope>), McpDocumentError> {
+        paths
+            .ensure_user_configuration()
+            .map_err(|error| McpDocumentError::ValidationFailed(error.to_string()))?;
         let _write_guard = self
             .write_lock
             .lock()
@@ -659,6 +668,9 @@ impl McpCatalogResource {
         models: &pl_model::config::AgentModelConfig,
         request: &DeleteMcpDocumentRequest,
     ) -> std::result::Result<(McpDocumentCommitReceipt, Vec<McpScope>), McpDocumentError> {
+        paths
+            .ensure_user_configuration()
+            .map_err(|error| McpDocumentError::ValidationFailed(error.to_string()))?;
         let _write_guard = self
             .write_lock
             .lock()
@@ -897,6 +909,14 @@ pub fn scan_scope_catalog(
     models: &pl_model::config::AgentModelConfig,
     scope: &McpScope,
 ) -> Result<ScopedMcpScan> {
+    if !paths.reads_user_configuration() {
+        return Ok(ScopedMcpScan {
+            entries: Vec::new(),
+            diagnostics: Vec::new(),
+            effective_servers: BTreeMap::new(),
+            document_revisions: BTreeMap::new(),
+        });
+    }
     let host_scan = scan_host_directory(paths, models).unwrap_or_else(|error| {
         let mut scan = HostScanInternal::default();
         scan.diagnostics.push(scope_read_error(

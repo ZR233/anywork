@@ -468,7 +468,7 @@ fn original<T: DeserializeOwned>(flow: &Flow<'_>, label: &str, tool: &str) -> Pr
     let call = flow.request.input[..start]
         .iter()
         .rfind(|item| {
-            item.kind == "function_call"
+            item.is_call()
                 && item.name.as_deref() == Some(tool)
                 && item
                     .call_id
@@ -481,7 +481,7 @@ fn original<T: DeserializeOwned>(flow: &Flow<'_>, label: &str, tool: &str) -> Pr
         .as_deref()
         .context("original recovery call lacks identity")?;
     let arguments: serde_json::Value = serde_json::from_str(
-        call.arguments
+        call.wire_arguments()
             .as_deref()
             .context("original recovery call lacks arguments")?,
     )

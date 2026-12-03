@@ -102,48 +102,62 @@ pub(crate) fn invocation(body: &Value, name: &str, input: &Value) -> (String, St
         };
         (name.into(), arguments)
     } else {
-        ("run_code".into(), arguments(name, input).to_string())
+        (
+            "run_code".into(),
+            function_input(&program_source(name, input)),
+        )
     }
 }
 
-pub(crate) fn arguments(name: &str, input: &Value) -> Value {
-    let (code, args) = if name.starts_with("mcp__") {
+/// Generates a complete model-facing Lua source for scripted business calls.
+/// JSON serialization here belongs to the fixture, not the model or the host.
+pub fn program_source(name: &str, input: &Value) -> String {
+    let binding = lua_string(name);
+    let call = if name.starts_with("mcp__") {
         assert!(input.is_object(), "MCP arguments must be a JSON object");
-        (
-            format!(
-                "return mcp.call({}, args_json)",
-                value(&Value::String(name.into()))
-            ),
-            input.clone(),
-        )
-    } else if name == "exec" {
-        ("return proc.wait(tools.exec(args))".into(), input.clone())
+        let payload = lua_string(&input.to_string());
+        format!("return mcp.call({binding}, {payload})")
     } else {
-        let (argument, args) = if input.is_string() {
-            ("args.text", json!({"text":input}))
+        let argument = if input.is_string() {
+            lua_string(input.as_str().expect("text input"))
         } else {
-            ("args", input.clone())
+            let payload = lua_string(&input.to_string());
+            format!("json.decode({payload})")
         };
-        (
-            format!(
-                "return tools[{}]({argument})",
-                value(&Value::String(name.into()))
-            ),
-            args,
-        )
+        if name == "exec" {
+            format!("return proc.wait(tools.exec({argument}))")
+        } else {
+            format!("return tools[{binding}]({argument})")
+        }
     };
-    json!({"code":code,"args":args,"wakeIntervalMs":-1,"maxOutputBytes":65536})
+    format!("--! wake_ms=-1\n--! max_output_bytes=65536\n{call}")
 }
 
-pub(crate) fn expected_failure_arguments(name: &str, args: &Value) -> Value {
-    let binding = value(&Value::String(name.to_owned()));
-    json!({"code":format!("local ok, err = pcall(tools[{binding}], args); assert(not ok); return tostring(err)"), "args":args,"wakeIntervalMs":-1})
+pub(crate) fn expected_failure_source(name: &str, args: &Value) -> String {
+    let binding = lua_string(name);
+    source_with_args(
+        format!(
+            "local ok, err = pcall(tools[{binding}], args); assert(not ok); return tostring(err)"
+        ),
+        args,
+    )
 }
 
-fn value(input: &Value) -> String {
-    let Value::String(value) = input else {
-        unreachable!("binding name is text")
-    };
+/// Embed data in the fixture source as an ordinary Lua local.
+pub fn source_with_args(source: impl AsRef<str>, args: &Value) -> String {
+    let json_args = lua_string(&args.to_string());
+    format!("local args = json.decode({json_args})\n{}", source.as_ref())
+}
+
+pub(crate) fn function_input(source: &str) -> String {
+    json!({"input":source}).to_string()
+}
+
+pub(crate) fn program_input(name: &str, args: &Value) -> Value {
+    json!({"input":program_source(name, args)})
+}
+
+pub fn lua_string(value: &str) -> String {
     let mut quoted = String::from("\"");
     for character in value.chars() {
         match character {
@@ -182,8 +196,8 @@ mod tests {
         let (name, input) = invocation(&body, "lsp_query", &json!({"operation":"hover"}));
         assert_eq!(name, "run_code");
         assert_eq!(
-            serde_json::from_str::<Value>(&input).unwrap()["args"]["operation"],
-            "hover"
+            serde_json::from_str::<Value>(&input).unwrap(),
+            json!({"input":program_source("lsp_query", &json!({"operation":"hover"}))})
         );
         body["input"][1]["call_id"] = json!("other");
         assert_eq!(catalogue(&body), ["run_code"]);
@@ -210,8 +224,11 @@ mod tests {
             ("apply_patch".into(), patch.into())
         );
         assert_eq!(
-            arguments("apply_patch", &json!(patch))["args"]["text"],
-            patch
+            program_source("apply_patch", &json!(patch)),
+            format!(
+                "--! wake_ms=-1\n--! max_output_bytes=65536\nreturn tools[\"apply_patch\"]({})",
+                lua_string(patch)
+            )
         );
     }
 }

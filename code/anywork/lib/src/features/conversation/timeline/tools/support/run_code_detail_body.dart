@@ -18,12 +18,12 @@ bool hasCodeExecutionPayload(String rawArguments) {
       !(command is String && command.trim().isNotEmpty);
 }
 
-/// Extracts a concise single-line target from Lua `run_code` JSON arguments.
-String extractRunCodeTarget(String rawArguments) {
-  final map = _decodeJsonObject(rawArguments);
-  final code = map?['code'];
-  if (code is! String) return '';
-  for (final line in code.split('\n')) {
+/// Extracts the first nonblank source line after the leading directives.
+String extractRunCodeTarget(String source) {
+  var leadingDirectives = true;
+  for (final line in source.split('\n')) {
+    if (leadingDirectives && line.startsWith('--!')) continue;
+    leadingDirectives = false;
     final trimmed = line.trim();
     if (trimmed.isNotEmpty) return trimmed;
   }
@@ -110,6 +110,7 @@ String extractRunCodeTarget(String rawArguments) {
 class RunCodeDetailBody extends StatelessWidget {
   const RunCodeDetailBody({
     this.arguments = '',
+    this.rawSource = false,
     this.output = '',
     this.error,
     this.showCode = true,
@@ -121,6 +122,7 @@ class RunCodeDetailBody extends StatelessWidget {
   });
 
   final String arguments;
+  final bool rawSource;
   final String output;
   final String? error;
   final bool showCode;
@@ -135,9 +137,15 @@ class RunCodeDetailBody extends StatelessWidget {
     final codeBg = codeBackgroundColor ?? colors.surfaceContainerHighest;
     final outBg = outputBackgroundColor ?? colors.surface;
 
-    final decodedArgs = showCode ? decodeRunCodeArguments(arguments) : null;
-    final codeText = decodedArgs?.code?.trimRight();
-    final hasCode = codeText != null && codeText.isNotEmpty;
+    final decodedArgs = !showCode
+        ? null
+        : rawSource
+        ? (code: arguments, args: null)
+        : decodeRunCodeArguments(arguments);
+    final codeText = rawSource
+        ? decodedArgs?.code
+        : decodedArgs?.code?.trimRight();
+    final hasCode = codeText != null && codeText.trim().isNotEmpty;
     final argsText = decodedArgs?.args != null
         ? _prettyJson(decodedArgs!.args)
         : null;
@@ -162,7 +170,7 @@ class RunCodeDetailBody extends StatelessWidget {
           text: codeText,
           language: 'lua',
           backgroundColor: codeBg,
-          showHorizontalScrollbar: true,
+          horizontalScroll: false,
         ),
       if (argsText != null)
         StudioCodeBlock(
@@ -183,7 +191,7 @@ class RunCodeDetailBody extends StatelessWidget {
           text: outputText,
           language: null,
           backgroundColor: outBg,
-          showHorizontalScrollbar: true,
+          horizontalScroll: false,
         ),
       if (showErrorBlock)
         StudioCodeBlock(
@@ -198,7 +206,7 @@ class RunCodeDetailBody extends StatelessWidget {
             Color.alphaBlend(colors.error.withValues(alpha: .08), outBg),
           ),
           borderColor: colors.error.withValues(alpha: .35),
-          showHorizontalScrollbar: true,
+          horizontalScroll: false,
         ),
     ];
 

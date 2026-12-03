@@ -19,23 +19,25 @@ pub(crate) fn prepare(reply: &mut Reply, body: &Value, scope: &str) -> Result<Op
     );
     let mut calls = BTreeMap::new();
     for frame in frames(reply) {
-        if frame["type"] == "response.output_item.done" {
-            let item = &frame["item"];
-            if item["type"] == "function_call" {
-                let id = item["id"].as_str().context("fixture tool item id")?;
-                let name = item["name"].as_str().context("fixture tool name")?;
-                if matches!(name, "run_code" | "discover_tools" | "task") {
-                    continue;
-                }
-                let input = item["arguments"]
-                    .as_str()
-                    .context("fixture tool arguments")?;
-                calls.insert(
-                    id.to_owned(),
-                    (name.to_owned(), serde_json::from_str::<Value>(input)?),
-                );
-            }
+        if frame["type"] != "response.output_item.done" {
+            continue;
         }
+        let item = &frame["item"];
+        if item["type"] != "function_call" {
+            continue;
+        }
+        let name = item["name"].as_str().context("fixture tool name")?;
+        if matches!(name, "run_code" | "discover_tools" | "task") {
+            continue;
+        }
+        let id = item["id"].as_str().context("fixture tool item id")?;
+        let input = item["arguments"]
+            .as_str()
+            .context("fixture tool arguments")?;
+        calls.insert(
+            id.to_owned(),
+            (name.to_owned(), serde_json::from_str::<Value>(input)?),
+        );
     }
     let names = calls
         .values()
@@ -50,14 +52,59 @@ pub(crate) fn prepare(reply: &mut Reply, body: &Value, scope: &str) -> Result<Op
             _ => selection,
         }));
     }
-    let arguments = calls
-        .into_iter()
-        .map(|(id, (name, input))| (id, lua::arguments(&name, &input).to_string()))
-        .collect::<BTreeMap<_, _>>();
-    for frame in frames(reply) {
-        rewrite(frame, &arguments);
+    let mut arguments = authored_programs(body, frames(reply).into_iter().map(|item| &*item));
+    let custom = custom_program(body);
+    for (id, (name, input)) in calls {
+        let source = lua::program_source(&name, &input);
+        arguments.insert(
+            id,
+            if custom {
+                source
+            } else {
+                lua::function_input(&source)
+            },
+        );
     }
+    rewrite(frames(reply), &arguments, custom);
     Ok(None)
+}
+
+fn custom_program(body: &Value) -> bool {
+    lua::declarations(body).any(|tool| tool["name"] == "run_code" && tool["type"] == "custom")
+}
+
+fn authored_programs<'a>(
+    body: &Value,
+    frames: impl IntoIterator<Item = &'a Value>,
+) -> BTreeMap<String, String> {
+    if !custom_program(body) {
+        return BTreeMap::new();
+    }
+    frames
+        .into_iter()
+        .filter_map(|frame| {
+            let item = &frame["item"];
+            if frame["type"] != "response.output_item.done"
+                || item["type"] != "function_call"
+                || item["name"] != "run_code"
+            {
+                return None;
+            }
+            let id = item["id"].as_str()?.to_owned();
+            let input = serde_json::from_str::<Value>(item["arguments"].as_str()?).ok()?;
+            Some((id, input["input"].as_str()?.to_owned()))
+        })
+        .collect()
+}
+
+pub(crate) fn project_authored(body: &Value, reply: &mut Reply) {
+    let programs = authored_programs(body, frames(reply).into_iter().map(|frame| &*frame));
+    rewrite(frames(reply), &programs, true);
+}
+
+pub(crate) fn project_programs(body: &Value, events: &mut [Value]) {
+    let programs = authored_programs(body, events.iter());
+    rewrite(events.iter_mut().collect(), &programs, true);
 }
 
 pub(crate) fn select_missing(body: &Value, names: &[&str], scope: &str) -> Result<Option<Reply>> {
@@ -110,20 +157,83 @@ fn frames(reply: &mut Reply) -> Vec<&mut Value> {
     }
 }
 
-fn rewrite(frame: &mut Value, calls: &BTreeMap<String, String>) {
-    if let Some(item) = frame.get_mut("item")
-        && let Some(input) = item["id"].as_str().and_then(|id| calls.get(id))
-    {
-        item["name"] = "run_code".into();
-        if item.get("arguments").is_some() {
-            item["arguments"] = input.clone().into();
+fn rewrite(frames: Vec<&mut Value>, calls: &BTreeMap<String, String>, custom: bool) {
+    if calls.is_empty() {
+        return;
+    }
+    let mut remaining = BTreeMap::<String, usize>::new();
+    let mut written = BTreeMap::<String, usize>::new();
+    for frame in &frames {
+        if frame["type"] == "response.function_call_arguments.delta"
+            && let Some(id) = frame["item_id"]
+                .as_str()
+                .filter(|id| calls.contains_key(*id))
+        {
+            *remaining.entry(id.to_owned()).or_default() += 1;
         }
     }
-    if let Some(input) = frame["item_id"].as_str().and_then(|id| calls.get(id)) {
+    let rewrite_item = |item: &mut Value| {
+        let Some(input) = item["id"].as_str().and_then(|id| calls.get(id)) else {
+            return;
+        };
+        item["name"] = "run_code".into();
+        if custom {
+            item["type"] = "custom_tool_call".into();
+            if let Some(arguments) = item.as_object_mut().expect("tool item").remove("arguments") {
+                item["input"] = if arguments == "" {
+                    "".into()
+                } else {
+                    input.clone().into()
+                };
+            }
+        } else if item
+            .get("arguments")
+            .is_some_and(|arguments| arguments != "")
+        {
+            item["arguments"] = input.clone().into();
+        }
+    };
+    for frame in frames {
+        if let Some(item) = frame.get_mut("item") {
+            rewrite_item(item);
+        }
+        if let Some(items) = frame
+            .pointer_mut("/response/output")
+            .and_then(Value::as_array_mut)
+        {
+            items.iter_mut().for_each(&rewrite_item);
+        }
+        let Some(id) = frame["item_id"].as_str() else {
+            continue;
+        };
+        let Some(input) = calls.get(id) else { continue };
         match frame["type"].as_str() {
-            Some("response.function_call_arguments.delta") => frame["delta"] = input.clone().into(),
+            Some("response.function_call_arguments.delta") => {
+                let offset = written.entry(id.to_owned()).or_default();
+                let chunks = remaining.get_mut(id).expect("counted delta");
+                let mut end = *offset + (input.len() - *offset).div_ceil(*chunks);
+                while !input.is_char_boundary(end) {
+                    end += 1;
+                }
+                *chunks -= 1;
+                let delta = Value::String(input[*offset..end].to_owned());
+                *offset = end;
+                if custom {
+                    frame["type"] = "response.custom_tool_call_input.delta".into();
+                }
+                frame["delta"] = delta;
+            }
             Some("response.function_call_arguments.done") => {
-                frame["arguments"] = input.clone().into()
+                if custom {
+                    frame["type"] = "response.custom_tool_call_input.done".into();
+                    frame
+                        .as_object_mut()
+                        .expect("tool frame")
+                        .remove("arguments");
+                    frame["input"] = input.clone().into();
+                } else {
+                    frame["arguments"] = input.clone().into();
+                }
             }
             _ => {}
         }
@@ -145,6 +255,47 @@ mod tests {
                 arguments: input.to_string(),
             }],
         ))
+    }
+
+    #[test]
+    fn selected_business_call_uses_the_declared_program_wire_shape() -> Result<()> {
+        let input = json!({"operation":"hover"});
+        let source = lua::program_source("lsp_query", &input);
+        for custom in [false, true] {
+            let declaration = if custom {
+                json!({"type":"custom","name":"run_code","format":{"type":"text"}})
+            } else {
+                json!({"type":"function","name":"run_code","parameters":{"type":"object","properties":{"input":{"type":"string"}}}})
+            };
+            let body = json!({"tools":[declaration,{"name":"discover_tools"},{"name":"task"}],"input":[
+                {"type":"function_call","name":"discover_tools","call_id":"select","arguments":"{\"ids\":[\"lsp_query\"]}"},
+                {"type":"function_call_output","call_id":"select","output":"{\"tools\":[{\"id\":\"lsp_query\",\"name\":\"lsp_query\",\"call\":\"tools.lsp_query(args)\"}],\"unavailableIds\":[]}"}
+            ]});
+            let mut business = reply("lsp_query", input.clone());
+            assert!(prepare(&mut business, &body, "0")?.is_none());
+            let events = frames(&mut business);
+            let item = &events
+                .iter()
+                .find(|frame| frame["type"] == "response.output_item.done")
+                .unwrap()["item"];
+            assert_eq!(item["name"], "run_code");
+            assert_eq!(item["call_id"], "call");
+            if custom {
+                assert_eq!(item["type"], "custom_tool_call");
+                assert_eq!(item["input"], source);
+                assert!(item.get("arguments").is_none());
+                assert!(events.iter().any(|event| event["type"]
+                    == "response.custom_tool_call_input.delta"
+                    && event["delta"] == source));
+            } else {
+                assert_eq!(item["type"], "function_call");
+                assert_eq!(
+                    serde_json::from_str::<Value>(item["arguments"].as_str().unwrap())?,
+                    json!({"input":source})
+                );
+            }
+        }
+        Ok(())
     }
 
     #[test]
@@ -235,7 +386,7 @@ mod tests {
             let second = send(body.clone()).await?.error_for_status()?.text().await?;
             ensure!(second.contains("lsp_query") && second.contains("hover") && second.contains("run_code"));
             body["input"].as_array_mut().unwrap().extend([
-                json!({"type":"function_call","name":"run_code","call_id":"call","arguments":lua::arguments("lsp_query", &json!({"operation":"hover"})).to_string()}),
+                json!({"type":"function_call","name":"run_code","call_id":"call","arguments":lua::program_input("lsp_query", &json!({"operation":"hover"})).to_string()}),
                 json!({"type":"function_call_output","call_id":"call","output":crate::tool_running_receipt("call")}),
                 crate::test_completion("task:call", "succeeded", "fixture hover"),
             ]);

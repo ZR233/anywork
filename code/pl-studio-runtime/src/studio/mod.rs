@@ -54,7 +54,9 @@ pub use recovery_registry::{
 };
 pub use runtime::StudioProductTopicSubscription;
 pub use runtime::*;
-pub use runtime_options::{StudioHostKind, StudioRuntimeOptions, StudioStartupPolicy};
+pub use runtime_options::{
+    StudioConfigurationSource, StudioHostKind, StudioRuntimeOptions, StudioStartupPolicy,
+};
 pub use runtime_state::*;
 pub use startup::{StudioStartupError, StudioStartupErrorKind, StudioStartupRecovery};
 pub(crate) use storage::thread_writer::{HistoryChannel, ThreadStorageBinding};

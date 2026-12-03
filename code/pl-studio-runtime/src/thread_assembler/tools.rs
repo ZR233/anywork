@@ -472,7 +472,11 @@ mod tests {
         let call = ModelToolCall {
             call_id: id.into(),
             tool_id: tool.into(),
-            arguments: OpaquePayload::new("application/json", 1, args.to_string()).unwrap(),
+            arguments: if let Some(source) = args.as_str() {
+                OpaquePayload::new("text/plain", 1, source).unwrap()
+            } else {
+                OpaquePayload::new("application/json", 1, args.to_string()).unwrap()
+            },
             presentation_contract: None,
             rejection: None,
         };
@@ -583,7 +587,10 @@ mod tests {
                 request,
                 call_id,
                 "run_code",
-                json!({"code":code,"args":{"workspacePid":workspace_pid}}),
+                json!(pl_provider_fixture::source_with_args(
+                    code,
+                    &json!({"workspacePid":workspace_pid})
+                )),
             ))
         }
 
@@ -820,7 +827,7 @@ mod tests {
             request: ModelRequest,
         ) -> Result<PreparedModelCall, ModelError> {
             let (id, tool, args) = match request.attempt_id.as_str() {
-                "start" => ("timer", "run_code", json!({"code":"sleep(60000)"})),
+                "start" => ("timer", "run_code", json!("sleep(60000)")),
                 "cancel" => ("cancel", "task", json!({"op":"cancel","id":"task:timer"})),
                 other => panic!("unexpected attempt {other}"),
             };
@@ -878,14 +885,18 @@ mod tests {
                 ),
                 "program-patch" => (
                     "run_code",
-                    json!({
-                        "code":"return tools.apply_patch(args.patch).added[1]",
-                        "args":{"patch":"*** Begin Patch\n*** Add File: added.txt\n+hi\n*** End Patch"}
-                    }),
+                    json!(
+                        r#"return tools.apply_patch([=[*** Begin Patch
+*** Add File: added.txt
++hi
+*** End Patch]=]).added[1]"#
+                    ),
                 ),
                 "review-report" => (
                     "run_code",
-                    json!({"code":r#"return tools.submit_report({message="Reviewed the original diff", review={disposition="approved", summary="Verified", reviewedVersion="a1b2c3"}})"#}),
+                    json!(
+                        r#"return tools.submit_report({message="Reviewed the original diff", review={disposition="approved", summary="Verified", reviewedVersion="a1b2c3"}})"#
+                    ),
                 ),
                 _ => panic!("unexpected attempt {attempt}"),
             };

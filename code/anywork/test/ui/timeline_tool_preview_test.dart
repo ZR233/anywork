@@ -19,7 +19,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 const _expectedReadableText = <String, String>{
-  'builtin.run_code@1': 'local res = tools.exec_command({ command = "pwd" })',
+  'builtin.run_code@3': 'local res = proc.wait(tools.exec{command="pwd"})',
   'builtin.exec@2': 'cargo test -p pl-core',
   'builtin.write_stdin@1': 'continue',
   'builtin.read_session_note@1': '会话约定：先验证调用方，再更新行为。',
@@ -373,7 +373,7 @@ void main() {
           findsOneWidget,
         );
       }
-      if (fixture.contract == 'builtin.run_code@1') {
+      if (fixture.contract == 'builtin.run_code@3') {
         expect(find.text('lua'), findsOneWidget);
         expect(
           find.textContaining('/workspace/sample-project'),

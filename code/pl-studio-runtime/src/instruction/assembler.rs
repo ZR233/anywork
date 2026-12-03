@@ -14,7 +14,7 @@ const DEFAULT_BASE_INSTRUCTIONS: &str = include_str!("../prompts/system.md");
 const OUTPUT_CHANNEL_PLACEHOLDER: &str = "{{OUTPUT_CHANNEL_RULE}}";
 const NATIVE_PHASES_CHANNEL_RULE: &str = "输出通道：在发起 `run_code`、`task` 等工具调用的同一轮回复中，直接以正常可见文本输出过程说明（支持原生 `phase` 的模型分别使用 `commentary` 与 `final_answer` 通道），不要输出字面 `<commentary>` 或 `<final>` 标签，也不要把过程说明作为无工具调用的独立结束回复发出；隐藏推理留在内部。";
 const TAGGED_TEXT_CHANNEL_RULE: &str = "输出通道：在发起工具调用的同轮或过程阶段使用 `<commentary>...</commentary>` 包裹过程说明，仅在全部完成准备收尾时使用 `<final>...</final>` 包裹最终答复；隐藏推理留在内部。";
-pub(super) const DELEGATION_START_MARKER: &str = "\n## 子代理协作（跨角色合同）";
+pub(super) const DELEGATION_START_MARKER: &str = "\n子代理协作（跨角色合同）：";
 const DELEGATION_END_MARKER: &str = "\n## 增量验证建议";
 pub struct InstructionAssembler;
 
@@ -267,12 +267,7 @@ mod tests {
             delegation_available: false,
         })
         .unwrap();
-        assert!(
-            !snapshot
-                .base
-                .content
-                .contains("## 子代理协作（跨角色合同）")
-        );
+        assert!(!snapshot.base.content.contains("子代理协作（跨角色合同）："));
         assert!(snapshot.base.content.contains("## 增量验证建议"));
         assert!(snapshot.base.content.contains("## 工作过程与沟通"));
         assert!(!snapshot.base.content.contains(OUTPUT_CHANNEL_PLACEHOLDER));
@@ -393,12 +388,7 @@ mod tests {
                 .content
                 .contains("使用 `<commentary>...</commentary>` 包裹过程说明")
         );
-        assert!(
-            !snapshot
-                .base
-                .content
-                .contains("## 子代理协作（跨角色合同）")
-        );
+        assert!(!snapshot.base.content.contains("子代理协作（跨角色合同）："));
 
         assert!(snapshot.rebind_model_base("", WireApi::ChatCompletions));
         assert!(
@@ -413,12 +403,7 @@ mod tests {
                 .content
                 .contains("不要输出字面 `<commentary>` 或 `<final>` 标签")
         );
-        assert!(
-            !snapshot
-                .base
-                .content
-                .contains("## 子代理协作（跨角色合同）")
-        );
+        assert!(!snapshot.base.content.contains("子代理协作（跨角色合同）："));
 
         assert!(!snapshot.rebind_model_base("", WireApi::GeminiGenerateContent));
         assert!(snapshot.rebind_model_base("", WireApi::Responses));

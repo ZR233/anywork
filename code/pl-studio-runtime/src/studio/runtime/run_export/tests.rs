@@ -34,6 +34,7 @@ fn export_options(
     output_dir: PathBuf,
 ) -> RunExportOptions {
     RunExportOptions {
+        read_user_configuration: true,
         output_dir,
         run_id: uuid::Uuid::new_v4().to_string(),
         cwd: cwd.to_path_buf(),
