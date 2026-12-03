@@ -197,7 +197,7 @@ HTTP/SSE 的协议级续接沿用 SDK 与原传输的预算；协议会话无法
 
 媒体家族中的独立作者持有参数校验、逐项编排、文件分类和领域结果。宿主注入已授权的元数据、可信定位、字节读取、归档成员查找与可靠媒体保留能力。产品回执、模型摘要及协议模态由宿主映射。归档成员查找只接收当前 Thread 内的资源身份。可靠保留成功并验证引用后发布归档项。
 
-`show_files` 是向用户展示文件的唯一现役工具，输入为有序 `files` 和可选简短 `caption`。`kind=workspace` 加 `path` 选择工作区常规文件，`kind=attachment` 加 `attachmentId` 选择当前 Thread 的已归档资源，`kind=networkImage` 加 `url` 选择 HTTPS 图片。空列表、非法输入及过长说明在执行前拒绝。工具向模型提供有界摘要，模型主动读取图像仍使用 `view_image`。
+`show_files` 是向用户展示文件的唯一现役工具，输入为有序 `files` 和可选简短 `caption`。`kind=workspace` 加 `path` 选择工作区常规文件，`kind=attachment` 加 `attachmentId` 选择当前 Thread 的已归档资源，`kind=networkImage` 加 `url` 选择 HTTPS 图片。空列表、非法输入及过长说明在执行前拒绝。工具向模型提供有界摘要，Native 模型主动读取图像使用 `view_image`，ACP 图片查看遵循[外部智能体的能力边界](./28-acp.md)。
 
 原生会话的内置提示与工具描述明确引导模型在向用户交付新生成或关键的文件、图片、图表与导出产物时，主动通过 `discover_tools` 获取并在 `run_code` 中一次性批量调用 `show_files` 渲染可交互卡片，无需等待用户提醒，也不只在正文中罗列路径。发现工具每次接受根对象中的 `query` 或 `ids` 之一。
 

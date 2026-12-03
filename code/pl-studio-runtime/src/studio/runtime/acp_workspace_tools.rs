@@ -160,18 +160,19 @@ impl WorkspaceTools {
             .await?;
         }
         if self.capabilities.workspace_files {
-            for registration in crate::thread_assembler::media_tools(
+            let registration = crate::thread_assembler::show_files_tool(
                 resources.files,
-                workspace.clone(),
+                workspace,
                 Arc::new(crate::thread_assembler::media::MediaHost(
                     self.binding.store.clone(),
                 )),
-            )? {
-                let access = policy(registration.tool_id(), OperationDomain::Workspace);
-                registrations.push(registration.with_execution_policy(access).with_exposure(
+            )?;
+            let access = policy(registration.tool_id(), OperationDomain::Workspace);
+            registrations.push(
+                registration.with_execution_policy(access).with_exposure(
                     any_agent::tool::opaque::ToolExposure::Program { parallel: false },
-                ));
-            }
+                ),
+            );
         }
         let mut lua = pl_tool::lua::LuaTool::new();
         if self.capabilities.exec {

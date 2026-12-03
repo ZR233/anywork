@@ -179,7 +179,8 @@ async fn workspace_instructions(
          These host tools retain the real execution identity, permissions, captures and cleanup owner. \
          Do not infer business paths from host cwd or use local tools for an SSH workspace. \
          When presenting or delivering workspace files, reports, exports, or images to the user, proactively call tools.show_files within a single Lua Program so interactive file/image cards appear directly in the timeline without waiting to be asked (do not merely list paths in prose). \
-         Use tools.view_image when you need to inspect an image yourself. \
+         Use your own image capabilities to inspect local images when available. \
+         For an SSH workspace, a remote image path is not a local path. If transfer_file is enabled and authorized, first transfer the image to an authorized Studio host session directory, then inspect the transferred file using your own capabilities. \
          Use tools.exec and the Lua proc functions for directory listing, file reading, and search when enabled. \
          Absent commands grant no execution capability. Accepted executions remain owned by this instance. \
          Use anywork_wait to observe events and anywork_task to read the original Program result. \
@@ -1676,7 +1677,7 @@ mod tests {
 
     use crate::acp_transport_fixture::AcpTransportFixture as Fixture;
 
-    use super::{HostMcp, StudioAgentHost};
+    use super::{HostMcp, StudioAgentHost, workspace_instructions};
     use crate::studio::runtime::acp_workspace_tools::WorkspaceTools;
     use crate::studio::thread_factory::PreparedAcpWorkspace;
     use pl_tool::{
@@ -2336,6 +2337,131 @@ mod tests {
         closed?;
         helper???;
         shutdown?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn acp_delivers_workspace_images_without_exposing_image_inspection() -> Result<()> {
+        for remote in [false, true] {
+            with_ssh_workspace(|workspace| {
+                Box::pin(async move {
+                    if remote {
+                        workspace.fixture.runtime.commit_acp_draft(
+                            workspace.target.clone(), "Image delivery and transfer"
+                        ).await?;
+                        workspace.binding = workspace.transfer_binding()?;
+                    } else {
+                        workspace.binding.execution = WorkspaceExecutionBinding::new(
+                            pl_remote_helper::Executor::local()?,
+                            workspace.root.to_str().context("business root")?,
+                        )?;
+                        workspace.binding.environment = ExecutionEnvironment::detect_local();
+                        workspace.binding.remote = None;
+                    }
+                    let mut png = std::io::Cursor::new(Vec::new());
+                    image::DynamicImage::new_rgb8(2, 2)
+                        .write_to(&mut png, image::ImageFormat::Png)?;
+                    let png = png.into_inner();
+                    tokio::fs::write(workspace.root.join("capture.png"), &png).await?;
+                    let mut peer = workspace.start_default().await?;
+                    let (service, tools) = workspace.services.last().context("Host MCP service")?;
+                    let instructions = workspace_instructions(
+                        &workspace.config.instructions,
+                        &workspace.host.identity,
+                        workspace.root.to_str().context("business root")?,
+                        tools,
+                    )
+                    .await?;
+                    assert!(!instructions.contains("view_image"));
+                    assert!(instructions.contains("tools.show_files"));
+                    assert!(instructions.contains("If transfer_file is enabled and authorized"));
+
+                    let discovered = peer
+                        .tool(
+                            "anywork_discover_tools",
+                            json!({"ids":["view_image","show_files"]}),
+                        )
+                        .await?;
+                    let [show] = discovered["tools"]
+                        .as_array()
+                        .context("tool catalog")?
+                        .as_slice()
+                    else {
+                        anyhow::bail!("expected only show_files: {discovered}");
+                    };
+                    assert_eq!(show["id"], "show_files");
+
+                    let program = peer
+                        .tool(
+                            "anywork_run_code",
+                            json!({"input": r#"
+local name = table.concat({"view", "image"}, "_")
+for _, call in ipairs({
+    function() return tools.view_image({path="capture.png"}) end,
+    function() return tools[name]({path="capture.png"}) end,
+    function() return mcp.call(name, "{}") end,
+}) do
+    local ok, err = pcall(call)
+    assert(not ok and string.find(tostring(err), "absent from this program", 1, true), tostring(err))
+end
+return tools.show_files({files={{kind="workspace", path="capture.png"}}})
+"#}),
+                        )
+                        .await?;
+                    let owner = service.program_owner().context("Program owner")?;
+                    let id = program["id"].as_str().context("Program id")?;
+                    let result = owner.wait_task(id, CancellationToken::new()).await?;
+                    ensure!(
+                        matches!(result.outcome, any_agent::thread::ToolOutcome::Succeeded),
+                        "image delivery Program failed: {:?}",
+                        result.outcome
+                    );
+                    let snapshot = owner.snapshot();
+                    let task = snapshot
+                        .terminal_tasks
+                        .iter()
+                        .find(|task| {
+                            task.tool_id == "show_files"
+                                && task.origin_program_id.as_deref() == Some(id)
+                        })
+                        .context("show_files task")?;
+                    let delivery = owner.wait_task(&task.id, CancellationToken::new()).await?;
+                    let receipt = pl_tool::file_display::saved_file_display_receipt(
+                        delivery.output.details(),
+                    )?
+                    .context("image delivery receipt")?;
+                    assert!(matches!(
+                        receipt.files.as_slice(),
+                        [pl_tool::file_display::FileDisplayResult::Ready {
+                            modality: crate::AttachmentModality::Image,
+                            ..
+                        }]
+                    ));
+
+                    if remote {
+                        let program = peer.tool("anywork_run_code", json!({"input": r#"
+return tools.transfer_file({
+    action="start",
+    source={kind="session_path", domain="workspace", path="capture.png"},
+    destination={domain="host"},
+})
+"#})).await?;
+                        let id = program["id"].as_str().context("transfer Program id")?;
+                        let result = owner.wait_task(id, CancellationToken::new()).await?;
+                        ensure!(
+                            matches!(result.outcome, any_agent::thread::ToolOutcome::Succeeded),
+                            "image transfer Program failed: {:?}", result.outcome
+                        );
+                        let uploads = workspace.fixture.runtime.store.paths().home()
+                            .join("transfer-host")
+                            .join(SessionFiles::flat(&workspace.target.thread_id).uploads());
+                        assert_eq!(tokio::fs::read(uploads.join("capture.png")).await?, png);
+                    }
+                    Ok(())
+                })
+            })
+            .await?;
+        }
         Ok(())
     }
 

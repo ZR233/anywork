@@ -124,11 +124,13 @@ impl StudioThreadTools {
             commands,
         )?;
         if capabilities.workspace_files {
-            registrations.extend(media_tools(
-                resources.files,
-                workspace,
-                Arc::new(super::media::MediaHost(store.clone())),
+            let media = Arc::new(super::media::MediaHost(store.clone()));
+            registrations.push(view_image_tool(
+                resources.files.clone(),
+                &workspace,
+                media.clone(),
             )?);
+            registrations.push(show_files_tool(resources.files, &workspace, media)?);
         }
         if capabilities.ask_user {
             let ask_user = prepare_native_tool::<pl_tool::request_user_input::AskUserTool>()?;
@@ -329,12 +331,11 @@ impl StudioThreadTools {
     }
 }
 
-pub(crate) fn media_tools<B: pl_tool::workspace_file::WorkspaceFileBackend + 'static>(
+fn view_image_tool<B: pl_tool::workspace_file::WorkspaceFileBackend + 'static>(
     backend: Arc<B>,
-    workspace: pl_tool::workspace::ToolWorkspace,
+    workspace: &pl_tool::workspace::ToolWorkspace,
     media: Arc<super::media::MediaHost>,
-) -> Result<Vec<Registration>, ThreadAssemblyError> {
-    let mut tools = Vec::new();
+) -> Result<Registration, ThreadAssemblyError> {
     let view_image =
         prepare_native_tool::<pl_tool::image::ThreadViewImageTool<B, super::media::MediaHost>>()?
             .with_output_schema(
@@ -348,6 +349,19 @@ pub(crate) fn media_tools<B: pl_tool::workspace_file::WorkspaceFileBackend + 'st
         view_image.definition(),
         ToolCallPolicy::DirectOnly,
     )?;
+    Ok(view_registration
+        .attach(ToolHandle::new(view_image.attach(
+            pl_tool::image::ThreadViewImageTool::new(backend, media),
+        )))
+        .with_presentation_contract(ToolPresentationContract::new("builtin.view_image@1"))
+        .with_authorization(workspace.authorization()))
+}
+
+pub(crate) fn show_files_tool<B: pl_tool::workspace_file::WorkspaceFileBackend + 'static>(
+    backend: Arc<B>,
+    workspace: &pl_tool::workspace::ToolWorkspace,
+    media: Arc<super::media::MediaHost>,
+) -> Result<Registration, ThreadAssemblyError> {
     let show_files = prepare_native_tool::<
         pl_tool::file_display::ThreadShowFilesTool<B, super::media::MediaHost>,
     >()?
@@ -362,25 +376,14 @@ pub(crate) fn media_tools<B: pl_tool::workspace_file::WorkspaceFileBackend + 'st
         show_files.definition(),
         ToolCallPolicy::DirectOnly,
     )?;
-    tools.push(
-        view_registration
-            .attach(ToolHandle::new(view_image.attach(
-                pl_tool::image::ThreadViewImageTool::new(backend.clone(), media.clone()),
-            )))
-            .with_presentation_contract(ToolPresentationContract::new("builtin.view_image@1"))
-            .with_authorization(workspace.authorization()),
-    );
-    tools.push(
-        show_registration
-            .attach(ToolHandle::new(show_files.attach(
-                pl_tool::file_display::ThreadShowFilesTool::new(backend.clone(), media),
-            )))
-            .with_presentation_contract(ToolPresentationContract::new(
-                pl_tool::file_display::FILE_DISPLAY_PRESENTATION,
-            ))
-            .with_authorization(workspace.authorization()),
-    );
-    Ok(tools)
+    Ok(show_registration
+        .attach(ToolHandle::new(show_files.attach(
+            pl_tool::file_display::ThreadShowFilesTool::new(backend, media),
+        )))
+        .with_presentation_contract(ToolPresentationContract::new(
+            pl_tool::file_display::FILE_DISPLAY_PRESENTATION,
+        ))
+        .with_authorization(workspace.authorization()))
 }
 
 /// Native-only policy projection, after the shared family has selected its author.
