@@ -306,6 +306,7 @@ pub(crate) struct HostMcp {
     tools: Arc<BTreeMap<String, HostBinding>>,
     interactions: Arc<InteractionCalls>,
     protocol_closed: bool,
+    workspace_id: Option<String>,
     program_owner: Option<any_agent::thread::AgentHost>,
     program_history: Option<Arc<crate::studio::storage::thread_writer::HistoryChannel>>,
 }
@@ -316,6 +317,7 @@ impl HostMcp {
         host: StudioAgentHost,
         caller: crate::AgentId,
         domain_closed: CancellationToken,
+        workspace_id: Option<String>,
     ) -> Self {
         Self {
             shutdown: CancellationToken::new(),
@@ -330,6 +332,7 @@ impl HostMcp {
             tools: Arc::new(BTreeMap::new()),
             interactions: Arc::new(InteractionCalls::default()),
             protocol_closed: false,
+            workspace_id,
             program_owner: None,
             program_history: None,
         }
@@ -359,7 +362,14 @@ impl HostMcp {
             if let Some(store) = &workspace.binding.studio_store {
                 self.program_history = Some(
                     crate::studio::storage::thread_writer::ThreadStorageSink::attach_external(
-                        store.history(self.host.identity.thread_id.as_str()).await?,
+                        store
+                            .history_for(
+                                self.workspace_id
+                                    .as_deref()
+                                    .context("ACP workspace identity is missing")?,
+                                self.host.identity.thread_id.as_str(),
+                            )
+                            .await?,
                         &program_owner,
                     )
                     .await?,
@@ -1663,16 +1673,6 @@ mod tests {
     use std::{path::PathBuf, time::Duration};
 
     impl HostMcp {
-        async fn start(
-            host: StudioAgentHost,
-            caller: crate::AgentId,
-            domain_closed: CancellationToken,
-            is_root: bool,
-            frontend: Option<&std::path::Path>,
-        ) -> Result<(Self, schema::McpServer)> {
-            Self::start_bound(host, caller, domain_closed, is_root, frontend, None).await
-        }
-
         async fn start_with_workflow(
             host: StudioAgentHost,
             caller: crate::AgentId,
@@ -1722,7 +1722,7 @@ mod tests {
             workspace: Option<Arc<WorkspaceTools>>,
             workflow_plan: Option<Arc<crate::studio::runtime::acp_business::AcpWorkflowPlanOwner>>,
         ) -> Result<(Self, schema::McpServer)> {
-            let mut service = Self::pending(host, caller, domain_closed);
+            let mut service = Self::pending(host, caller, domain_closed, None);
             match service
                 .launch(is_root, frontend, workspace, workflow_plan)
                 .await
@@ -1974,10 +1974,7 @@ mod tests {
     }
 
     impl SshWorkspaceMcp<'_> {
-        fn transfer_binding(
-            &self,
-            pause: Option<Arc<crate::studio::transfer::TestPause>>,
-        ) -> Result<PreparedAcpWorkspace> {
+        fn transfer_binding(&self) -> Result<PreparedAcpWorkspace> {
             use crate::studio::{
                 transfer::{Remote, TransferBinding},
                 worktree::worktree_lease::{WorkspaceEndpoint, WorkspaceIdentity},
@@ -2005,9 +2002,6 @@ mod tests {
                         .paths()
                         .home()
                         .join("transfer-host"),
-                    pause,
-                    drop_checkpoint_ack: None,
-                    cancel_after_bind: None,
                 },
             });
             Ok(binding)
@@ -2138,7 +2132,7 @@ mod tests {
             let bytes = b"native catalog transfer";
             tokio::fs::write(&source, bytes).await?;
             let id = h.authorize_transfer_source(&source).await?;
-            let binding = h.transfer_binding(None)?.transfer.context("Native transfer binding")?;
+            let binding = h.transfer_binding()?.transfer.context("Native transfer binding")?;
             let mut registrations = Vec::new();
             crate::studio::thread_factory::bind_native_transfer(
                 &mut registrations, binding, any_agent::tool::opaque::ToolAuthorization::unique(),

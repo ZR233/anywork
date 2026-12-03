@@ -396,7 +396,12 @@ impl AcpResources {
         );
         // Keep partial registrations and transport handles in the original owner even
         // if preparation fails or the waiting future is cancelled.
-        *current = Some(HostMcp::pending(host, caller, self.cancellation.clone()));
+        *current = Some(HostMcp::pending(
+            host,
+            caller,
+            self.cancellation.clone(),
+            Some(self.workspace_id.clone()),
+        ));
         let service = current.as_mut().expect("attached Host MCP owner");
         let definition = service
             .launch(

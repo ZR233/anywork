@@ -905,7 +905,7 @@ impl Owner {
                     for call in &output.tool_calls {
                         if call.rejection.is_none() {
                             let _ = self.stage_top_level_call(
-                                &plan,
+                                plan,
                                 call.clone(),
                                 input.turn_id.clone(),
                                 tool_context.clone(),
