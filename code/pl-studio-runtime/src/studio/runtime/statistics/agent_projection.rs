@@ -79,6 +79,7 @@ struct AgentSlot {
     live: LiveRateReducer,
     /// 当前绑定到 reducer 的执行实例；只有它的 `ExecutionEnded` 才能结束 live 状态。
     instance: Option<String>,
+    last_ended_instance: Option<String>,
     committed: Committed,
     health: StatisticsHealth,
     storage_key: CallAgentKey,
@@ -102,6 +103,7 @@ impl AgentSlot {
             refresh_lock: Arc::default(),
             live,
             instance: Some(instance_id.to_owned()),
+            last_ended_instance: None,
             committed: Committed::default(),
             health: StatisticsHealth::default(),
             storage_key: CallAgentKey {
@@ -207,6 +209,7 @@ impl AgentProjection {
             Some(slot) => {
                 slot.live.start_execution(instance_id);
                 slot.instance = Some(instance_id.to_owned());
+                slot.last_ended_instance = None;
                 slot.leases += 1;
             }
             None => {
@@ -239,7 +242,7 @@ impl AgentProjection {
         };
         slot.leases = slot.leases.saturating_sub(1);
         if slot.instance.as_deref() == Some(instance_id) {
-            slot.instance = None;
+            slot.last_ended_instance = slot.instance.take();
             slot.live.end_execution();
             self.publish(slot, agent, true);
         }
@@ -255,7 +258,7 @@ impl AgentProjection {
             return;
         };
         if slot.instance.as_deref() == Some(instance_id) {
-            slot.instance = None;
+            slot.last_ended_instance = slot.instance.take();
             slot.live.end_execution();
             self.publish(slot, agent, true);
         }
@@ -293,7 +296,14 @@ impl AgentProjection {
         let Some(slot) = slots.get_mut(agent) else {
             return;
         };
-        if slot.instance.as_deref() != Some(instance_id) {
+        // An ended execution may still report a late sample as a gap until
+        // another execution takes over, even if that replacement later ends.
+        if slot
+            .instance
+            .as_deref()
+            .or(slot.last_ended_instance.as_deref())
+            != Some(instance_id)
+        {
             return;
         }
         slot.live.mark_lag();

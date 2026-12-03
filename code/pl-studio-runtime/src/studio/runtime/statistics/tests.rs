@@ -466,6 +466,20 @@ async fn lag_from_a_replaced_execution_does_not_clear_the_current_baseline() -> 
     .await?;
     assert!(!frame.health.live_gap);
     assert!(rate_is(frame.active.as_ref().unwrap(), 30, 1_000));
+    current.try_submit(StatisticsInput::ExecutionEnded)?;
+    wait_for(&mut feed, |snapshot| snapshot.active.is_none()).await?;
+    old.mark_gap(StatisticsGapKind::LiveGap);
+    assert!(
+        !fixture
+            .service
+            .query_agent(member.agent.clone())
+            .await?
+            .health
+            .live_gap
+    );
+    current.mark_gap(StatisticsGapKind::LiveGap);
+    wait_for(&mut feed, |snapshot| snapshot.health.live_gap).await?;
+
     fixture.close().await?;
     Ok(())
 }
