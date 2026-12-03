@@ -1,5 +1,5 @@
 use crate::Result;
-use pl_model::model::ModelDefinition;
+use pl_model::{model::ModelDefinition, protocol::WireApi};
 
 use crate::config::InstructionsConfig;
 use pl_tool::workspace::WorkspaceInstructions;
@@ -11,6 +11,11 @@ use super::{
 };
 
 const DEFAULT_BASE_INSTRUCTIONS: &str = include_str!("../prompts/system.md");
+const OUTPUT_CHANNEL_PLACEHOLDER: &str = "{{OUTPUT_CHANNEL_RULE}}";
+const NATIVE_PHASES_CHANNEL_RULE: &str = "输出通道：在发起 `run_code`、`task` 等工具调用的同一轮回复中，直接以正常可见文本输出过程说明（支持原生 `phase` 的模型分别使用 `commentary` 与 `final_answer` 通道），不要输出字面 `<commentary>` 或 `<final>` 标签，也不要把过程说明作为无工具调用的独立结束回复发出；隐藏推理留在内部。";
+const TAGGED_TEXT_CHANNEL_RULE: &str = "输出通道：在发起工具调用的同轮或过程阶段使用 `<commentary>...</commentary>` 包裹过程说明，仅在全部完成准备收尾时使用 `<final>...</final>` 包裹最终答复；隐藏推理留在内部。";
+pub(super) const DELEGATION_START_MARKER: &str = "\n## 子代理协作（跨角色合同）";
+const DELEGATION_END_MARKER: &str = "\n## 增量验证建议";
 pub struct InstructionAssembler;
 
 impl InstructionAssembler {
@@ -21,10 +26,11 @@ impl InstructionAssembler {
     pub fn assemble(request: InstructionAssemblyRequest<'_>) -> Result<InstructionSnapshot> {
         let config_instructions = request.instructions;
         let agent = request.agent;
-        let mut base = base_block(config_instructions, request.model);
-        if !request.delegation_available && base.source.kind == InstructionSourceKind::BuiltInBase {
-            base.content = trim_base_delegation_contract(&base.content);
-        }
+        let base = base_block(
+            config_instructions,
+            request.model,
+            request.delegation_available,
+        );
         let mut snapshot = InstructionSnapshot {
             agent: agent.identity().clone(),
             agent_shape: AgentInstructionShape::Absent,
@@ -107,7 +113,11 @@ impl InstructionAssembler {
     }
 }
 
-fn base_block(config: Option<&InstructionsConfig>, model: &ModelDefinition) -> InstructionBlock {
+fn base_block(
+    config: Option<&InstructionsConfig>,
+    model: &ModelDefinition,
+    delegation_available: bool,
+) -> InstructionBlock {
     if let Some(base_override) = config
         .map(|config| config.base_override.trim())
         .filter(|content| !content.is_empty())
@@ -120,10 +130,18 @@ fn base_block(config: Option<&InstructionsConfig>, model: &ModelDefinition) -> I
             content: base_override.to_string(),
         };
     }
-    model_base_block(&model.base.model_messages.instructions_template)
+    model_base_block(
+        &model.base.model_messages.instructions_template,
+        model.extra.binding.transport.protocol,
+        delegation_available,
+    )
 }
 
-pub(super) fn model_base_block(instructions: &str) -> InstructionBlock {
+pub(super) fn model_base_block(
+    instructions: &str,
+    wire_api: WireApi,
+    delegation_available: bool,
+) -> InstructionBlock {
     if !instructions.trim().is_empty() {
         return InstructionBlock {
             source: InstructionSource::new(InstructionSourceKind::ModelBase, "model base"),
@@ -132,7 +150,22 @@ pub(super) fn model_base_block(instructions: &str) -> InstructionBlock {
     }
     InstructionBlock {
         source: InstructionSource::new(InstructionSourceKind::BuiltInBase, "built-in base"),
-        content: DEFAULT_BASE_INSTRUCTIONS.trim().to_string(),
+        content: render_builtin_base(wire_api, delegation_available),
+    }
+}
+
+fn render_builtin_base(wire_api: WireApi, delegation_available: bool) -> String {
+    let channel_rule = match wire_api {
+        WireApi::Responses => NATIVE_PHASES_CHANNEL_RULE,
+        WireApi::ChatCompletions | WireApi::GeminiGenerateContent => TAGGED_TEXT_CHANNEL_RULE,
+    };
+    let rendered = DEFAULT_BASE_INSTRUCTIONS
+        .trim()
+        .replace(OUTPUT_CHANNEL_PLACEHOLDER, channel_rule);
+    if delegation_available {
+        rendered
+    } else {
+        trim_base_delegation_contract(&rendered)
     }
 }
 
@@ -164,12 +197,10 @@ fn trim_agent_skill_guidance(
 }
 
 fn trim_base_delegation_contract(base: &str) -> String {
-    const START_MARKER: &str = "\n子代理协作（跨角色合同）：";
-    const END_MARKER: &str = "\n## 增量验证建议";
-    let Some(start) = base.find(START_MARKER) else {
+    let Some(start) = base.find(DELEGATION_START_MARKER) else {
         return base.to_string();
     };
-    let Some(rel_end) = base[start..].find(END_MARKER) else {
+    let Some(rel_end) = base[start..].find(DELEGATION_END_MARKER) else {
         return base.to_string();
     };
     let end = start + rel_end;
@@ -236,8 +267,15 @@ mod tests {
             delegation_available: false,
         })
         .unwrap();
-        assert!(!snapshot.base.content.contains("子代理协作（跨角色合同）："));
+        assert!(
+            !snapshot
+                .base
+                .content
+                .contains("## 子代理协作（跨角色合同）")
+        );
         assert!(snapshot.base.content.contains("## 增量验证建议"));
+        assert!(snapshot.base.content.contains("## 工作过程与沟通"));
+        assert!(!snapshot.base.content.contains(OUTPUT_CHANNEL_PLACEHOLDER));
         let text = snapshot.trusted_text();
         assert!(!text.contains("`project-communication`"));
         assert!(!text.contains("`subagent-workflow`"));
@@ -315,6 +353,80 @@ mod tests {
                 &[],
             )
             .is_some()
+        );
+    }
+
+    #[test]
+    fn builtin_base_renders_channel_rule_per_wire_api_and_preserves_trim_on_rebind() {
+        let mut responses_model = ModelDefinition::compatible("gpt-6-luna");
+        responses_model.extra.binding.transport =
+            pl_model::model::ModelTransportProfile::responses_http();
+        let agent = ResolvedAgentDefinition::root(AgentRootEntry::Studio).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+
+        let mut snapshot = InstructionAssembler::assemble(InstructionAssemblyRequest {
+            instructions: None,
+            skills: None,
+            skill_catalog: None,
+            agent: &agent,
+            mode: None,
+            model: &responses_model,
+            workspace_root: dir.path(),
+            current_dir: dir.path(),
+            workspace_documents: None,
+            delegation_preference: None,
+            non_interactive: false,
+            delegation_available: false,
+        })
+        .unwrap();
+
+        assert!(!snapshot.base.content.contains(OUTPUT_CHANNEL_PLACEHOLDER));
+        assert!(
+            snapshot
+                .base
+                .content
+                .contains("不要输出字面 `<commentary>` 或 `<final>` 标签")
+        );
+        assert!(
+            !snapshot
+                .base
+                .content
+                .contains("使用 `<commentary>...</commentary>` 包裹过程说明")
+        );
+        assert!(
+            !snapshot
+                .base
+                .content
+                .contains("## 子代理协作（跨角色合同）")
+        );
+
+        assert!(snapshot.rebind_model_base("", WireApi::ChatCompletions));
+        assert!(
+            snapshot
+                .base
+                .content
+                .contains("使用 `<commentary>...</commentary>` 包裹过程说明")
+        );
+        assert!(
+            !snapshot
+                .base
+                .content
+                .contains("不要输出字面 `<commentary>` 或 `<final>` 标签")
+        );
+        assert!(
+            !snapshot
+                .base
+                .content
+                .contains("## 子代理协作（跨角色合同）")
+        );
+
+        assert!(!snapshot.rebind_model_base("", WireApi::GeminiGenerateContent));
+        assert!(snapshot.rebind_model_base("", WireApi::Responses));
+        assert!(
+            snapshot
+                .base
+                .content
+                .contains("不要输出字面 `<commentary>` 或 `<final>` 标签")
         );
     }
 }

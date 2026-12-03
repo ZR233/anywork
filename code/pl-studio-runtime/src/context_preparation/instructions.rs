@@ -52,6 +52,7 @@ pub(crate) fn decode_instruction_binding(
 pub(super) fn restore_current_instructions(
     request: &mut ContextPreparationRequest,
     base_instructions: &str,
+    wire_api: pl_model::protocol::WireApi,
     binding: &InstructionBinding,
     mode: Option<&crate::mode::RegisteredThreadMode>,
     mut mutations: Vec<ExtensionMutation>,
@@ -100,7 +101,8 @@ pub(super) fn restore_current_instructions(
             .map_err(receipt_error)?,
         });
     }
-    let changed_instruction = snapshot.rebind_model_base(base_instructions) | profile_changed;
+    let changed_instruction =
+        snapshot.rebind_model_base(base_instructions, wire_api) | profile_changed;
     if changed_instruction {
         let expected_revision = record.revision;
         record.payload = crate::instruction::encode_snapshot(&snapshot).map_err(receipt_error)?;
