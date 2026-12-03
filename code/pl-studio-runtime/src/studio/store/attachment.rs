@@ -252,20 +252,30 @@ impl StudioStore {
         &self,
         thread_id: &str,
         attachment_id: &str,
-    ) -> Result<Vec<u8>> {
-        use any_agent::context::ResourceReader;
+    ) -> Result<(Vec<u8>, String)> {
+        use tokio::io::AsyncReadExt;
         let record = self
             .load_attachments(thread_id, &[attachment_id.into()])
             .await?
             .pop()
             .context("attachment is unavailable")?;
-        let AttachmentStorage::Snapshot {
-            content_sha256,
-            byte_size,
-            ..
-        } = record.storage
-        else {
-            return Err(crate::StudioError::invalid_argument("位置附件没有归档预览。").into());
+        let (content_sha256, byte_size, media_type) = match record.storage {
+            AttachmentStorage::Snapshot {
+                content_sha256,
+                byte_size,
+                ..
+            } => (content_sha256, byte_size, record.media_type),
+            AttachmentStorage::Location {
+                preview: Some(preview),
+                ..
+            } => (
+                preview.content_sha256,
+                preview.byte_size,
+                preview.media_type,
+            ),
+            AttachmentStorage::Location { preview: None, .. } => {
+                return Err(crate::StudioError::invalid_argument("位置附件没有归档预览。").into());
+            }
         };
         let store =
             crate::resource_store::FileResourceStore::new(self.session_resources_dir(thread_id)?);
@@ -276,12 +286,19 @@ impl StudioStore {
             ),
             format!("sha256:{content_sha256}"),
             byte_size,
-            record.media_type,
+            media_type.clone(),
         )?;
-        Ok(store
-            .read(reference, tokio_util::sync::CancellationToken::new())
-            .await?
-            .to_vec())
+        let cancellation = tokio_util::sync::CancellationToken::new();
+        // Verify the regular file and its declared length before buffering any bytes.
+        // Keep the read bounded if that same file grows after verification.
+        let file = store.verified_file(reference.clone(), cancellation).await?;
+        let mut bytes = Vec::with_capacity(usize::try_from(byte_size)?);
+        tokio::fs::File::from_std(file)
+            .take(byte_size.saturating_add(1))
+            .read_to_end(&mut bytes)
+            .await?;
+        reference.verify(&bytes)?;
+        Ok((bytes, media_type))
     }
 
     async fn load_attachment_catalog(&self, thread_id: &str) -> Result<AttachmentCatalog> {
@@ -357,22 +374,51 @@ impl StudioStore {
                     content_sha256,
                     ..
                 } => {
-                    let path = resolve_attachment_host_path(session, storage_path)?;
-                    anyhow::ensure!(
-                        *storage_path == format!("resources/{content_sha256}"),
-                        "attachment resource/digest mismatch"
-                    );
-                    super::session_layout::safe_path(&self.paths, &path).await?;
+                    self.validate_attachment_resource(session, storage_path, content_sha256)
+                        .await?;
                 }
-                AttachmentStorage::Location { locator_id, .. } => {
+                AttachmentStorage::Location {
+                    locator_id,
+                    preview,
+                    ..
+                } => {
                     anyhow::ensure!(
                         authorities.get(locator_id.as_str()) == Some(&record.id.as_str()),
                         "attachment location authority is missing"
                     );
+                    if let Some(preview) = preview {
+                        anyhow::ensure!(
+                            record.modality == crate::StudioAttachmentModality::Image
+                                && preview.byte_size > 0
+                                && preview.byte_size <= MAX_PREVIEW_BYTES as u64
+                                && is_common_image_media_type(&preview.media_type),
+                            "invalid attachment preview metadata"
+                        );
+                        self.validate_attachment_resource(
+                            session,
+                            &preview.storage_path,
+                            &preview.content_sha256,
+                        )
+                        .await?;
+                    }
                 }
             }
         }
         Ok(())
+    }
+
+    async fn validate_attachment_resource(
+        &self,
+        session: &crate::studio::paths::SessionPaths,
+        storage_path: &str,
+        content_sha256: &str,
+    ) -> Result<()> {
+        let path = resolve_attachment_host_path(session, storage_path)?;
+        anyhow::ensure!(
+            storage_path == format!("resources/{content_sha256}"),
+            "attachment resource/digest mismatch"
+        );
+        super::session_layout::safe_path(&self.paths, &path).await
     }
 
     async fn save_attachment_catalog(&self, catalog: &AttachmentCatalog) -> Result<()> {
@@ -471,67 +517,133 @@ pub(in crate::studio) async fn write_migrated_attachment_catalog(
 
 pub(super) const MAX_IMAGE_SIDE: u32 = 2000;
 pub(super) const MAX_BASE64_IMAGE_BYTES: usize = 5 * 1024 * 1024;
+const MAX_PREVIEW_SIDE: u32 = 1280;
+const MAX_PREVIEW_BYTES: usize = 512 * 1024;
 const JPEG_COMPRESSION_QUALITIES: [u8; 6] = [85, 75, 65, 55, 45, 35];
 const JPEG_COMPRESSION_MAX_SIDES: [u32; 6] = [2000, 1600, 1280, 1024, 768, 512];
 
-pub(in crate::studio) struct NormalizedImageAttachment {
+pub(in crate::studio) struct EncodedImageAttachment {
     pub(in crate::studio) media_type: &'static str,
-    pub(in crate::studio) bytes: Vec<u8>,
+    pub(in crate::studio) bytes: Arc<[u8]>,
     pub(in crate::studio) dimensions: (u32, u32),
 }
 
 pub(in crate::studio) fn normalize_image_attachment(
     media_type: &'static str,
-    bytes: Vec<u8>,
-    decoded_image: image::DynamicImage,
-) -> Result<NormalizedImageAttachment> {
+    bytes: Arc<[u8]>,
+    decoded_image: &image::DynamicImage,
+) -> Result<EncodedImageAttachment> {
     let dimensions = decoded_image.dimensions();
-    if image_within_limits(&bytes, dimensions) {
-        return Ok(NormalizedImageAttachment {
-            media_type,
-            bytes,
-            dimensions,
-        });
+    if dimensions.0.max(dimensions.1) <= MAX_IMAGE_SIDE {
+        let (media_type, candidate) = if is_common_image_media_type(media_type) {
+            (media_type, Some(bytes))
+        } else {
+            ("image/png", try_encode_png(decoded_image).map(Arc::from))
+        };
+        if let Some(bytes) = candidate.filter(|bytes| model_image_size_fits(bytes.len())) {
+            return Ok(EncodedImageAttachment {
+                media_type,
+                bytes,
+                dimensions,
+            });
+        }
     }
 
-    let (compressed, dimensions) = compress_image_attachment(&decoded_image)?;
-    Ok(NormalizedImageAttachment {
-        media_type: "image/jpeg",
-        bytes: compressed,
-        dimensions,
-    })
+    compress_image_attachment(decoded_image, MAX_IMAGE_SIDE, model_image_size_fits)
 }
 
-fn image_within_limits(bytes: &[u8], dimensions: (u32, u32)) -> bool {
-    dimensions.0 <= MAX_IMAGE_SIDE
-        && dimensions.1 <= MAX_IMAGE_SIDE
-        && base64_encoded_len(bytes.len()) <= MAX_BASE64_IMAGE_BYTES
+/// Derives a bounded presentation image from bytes already decoded under Composer limits.
+pub(in crate::studio) fn prepare_image_preview_bytes(
+    source: &EncodedImageAttachment,
+    decoded_image: &image::DynamicImage,
+) -> Result<EncodedImageAttachment> {
+    let (width, height) = source.dimensions;
+    if width.max(height) <= MAX_PREVIEW_SIDE && source.bytes.len() <= MAX_PREVIEW_BYTES {
+        return Ok(EncodedImageAttachment {
+            media_type: source.media_type,
+            bytes: source.bytes.clone(),
+            dimensions: source.dimensions,
+        });
+    }
+    let thumbnail;
+    let candidate = if decoded_image.width().max(decoded_image.height()) > MAX_PREVIEW_SIDE {
+        thumbnail = decoded_image.thumbnail(MAX_PREVIEW_SIDE, MAX_PREVIEW_SIDE);
+        &thumbnail
+    } else {
+        decoded_image
+    };
+    if candidate.color().has_alpha()
+        && let Some(bytes) =
+            try_encode_png(candidate).filter(|bytes| bytes.len() <= MAX_PREVIEW_BYTES)
+    {
+        return Ok(EncodedImageAttachment {
+            media_type: "image/png",
+            bytes: bytes.into(),
+            dimensions: candidate.dimensions(),
+        });
+    }
+    compress_image_attachment(candidate, MAX_PREVIEW_SIDE, |len| len <= MAX_PREVIEW_BYTES)
+}
+
+fn is_common_image_media_type(media_type: &str) -> bool {
+    matches!(
+        media_type,
+        "image/png" | "image/jpeg" | "image/webp" | "image/gif"
+    )
+}
+
+fn model_image_size_fits(byte_size: usize) -> bool {
+    base64_encoded_len(byte_size) <= MAX_BASE64_IMAGE_BYTES
 }
 
 pub(super) fn base64_encoded_len(byte_len: usize) -> usize {
     byte_len.div_ceil(3) * 4
 }
 
-fn compress_image_attachment(decoded_image: &image::DynamicImage) -> Result<(Vec<u8>, (u32, u32))> {
-    for max_side in JPEG_COMPRESSION_MAX_SIDES {
+fn compress_image_attachment(
+    decoded_image: &image::DynamicImage,
+    side_limit: u32,
+    size_fits: impl Fn(usize) -> bool,
+) -> Result<EncodedImageAttachment> {
+    for max_side in JPEG_COMPRESSION_MAX_SIDES
+        .into_iter()
+        .filter(|side| *side <= side_limit)
+    {
+        let thumbnail;
         let candidate = if decoded_image.width() > max_side || decoded_image.height() > max_side {
-            decoded_image.thumbnail(max_side, max_side)
+            thumbnail = decoded_image.thumbnail(max_side, max_side);
+            &thumbnail
         } else {
-            decoded_image.clone()
+            decoded_image
         };
         let dimensions = candidate.dimensions();
+        let rgb = candidate.to_rgb8();
         for quality in JPEG_COMPRESSION_QUALITIES {
-            let bytes = encode_jpeg(&candidate, quality)?;
-            if image_within_limits(&bytes, dimensions) {
-                return Ok((bytes, dimensions));
+            let bytes = encode_jpeg(&rgb, quality)?;
+            if size_fits(bytes.len()) {
+                return Ok(EncodedImageAttachment {
+                    media_type: "image/jpeg",
+                    bytes: bytes.into(),
+                    dimensions,
+                });
             }
         }
     }
     bail!("image attachment is too large after compression")
 }
 
-fn encode_jpeg(image: &image::DynamicImage, quality: u8) -> Result<Vec<u8>> {
-    let rgb = image.to_rgb8();
+fn try_encode_png(image: &image::DynamicImage) -> Option<Vec<u8>> {
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    match image.write_to(&mut bytes, image::ImageFormat::Png) {
+        Ok(()) => Some(bytes.into_inner()),
+        Err(error) => {
+            tracing::debug!(%error, "Image attachment PNG encoding unavailable; trying JPEG");
+            None
+        }
+    }
+}
+
+fn encode_jpeg(rgb: &image::RgbImage, quality: u8) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, quality);
     encoder
@@ -554,11 +666,14 @@ pub(crate) fn thread_attachment(record: &AttachmentRecord) -> ThreadAttachment {
         width: record.width,
         height: record.height,
         byte_size: record.storage.byte_size(),
-        storage: match record.storage {
+        storage: match &record.storage {
             AttachmentStorage::Snapshot { .. } => AttachmentPresentationStorage::Snapshot,
-            AttachmentStorage::Location { domain, .. } => {
-                AttachmentPresentationStorage::Location { domain }
-            }
+            AttachmentStorage::Location {
+                domain, preview, ..
+            } => AttachmentPresentationStorage::Location {
+                domain: *domain,
+                has_preview: preview.is_some(),
+            },
         },
     }
 }

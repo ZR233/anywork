@@ -13,6 +13,8 @@ import '../../../../l10n/app_localizations.dart';
 import '../../../../l10n/studio_l10n.dart';
 import '../../../../shared/studio_chrome.dart';
 import '../../../../shared/studio_driver_keys.dart';
+import '../../../../shared/widgets/attachment_display.dart';
+import '../../../../shared/widgets/attachment_lightbox.dart';
 import '../../timeline/widgets/timeline_activity_row.dart';
 import '../../timeline/widgets/timeline_reasoning_view.dart';
 import '../state/acp_timeline_row.dart';
@@ -546,7 +548,8 @@ class AcpTimelineEntryView extends StatelessWidget {
     this.isSafeLink,
     this.onOpenLink,
     this.imageBuilder,
-    this.attachmentBuilder,
+    this.userImageBuilder,
+    this.submittedImageBuilder,
     this.onOpenMarkdownResource,
     this.padding = const EdgeInsets.only(bottom: 14),
   });
@@ -555,7 +558,8 @@ class AcpTimelineEntryView extends StatelessWidget {
   final bool Function(String url)? isSafeLink;
   final ValueChanged<String>? onOpenLink;
   final AcpImageWidgetBuilder? imageBuilder;
-  final AcpSubmittedAttachmentWidgetBuilder? attachmentBuilder;
+  final AcpUserImageBuilder? userImageBuilder;
+  final AcpSubmittedImageBuilder? submittedImageBuilder;
   final void Function(String uri, String text)? onOpenMarkdownResource;
   final EdgeInsetsGeometry padding;
 
@@ -569,10 +573,10 @@ class AcpTimelineEntryView extends StatelessWidget {
     final child = switch (item) {
       final AcpTimelineUserMessage user => _UserMessageBubble(
         item: user,
-        attachmentBuilder: attachmentBuilder,
+        userImageBuilder: userImageBuilder,
+        submittedImageBuilder: submittedImageBuilder,
         isSafeLink: isSafeLink,
         onOpenLink: onOpenLink,
-        imageBuilder: imageBuilder,
         onOpenMarkdownResource: onOpenMarkdownResource,
       ),
       final AcpTimelineAssistantMessage assistant => _AssistantProseBlock(
@@ -663,22 +667,65 @@ class _UserMessageBubble extends StatelessWidget {
     required this.item,
     this.isSafeLink,
     this.onOpenLink,
-    this.imageBuilder,
-    this.attachmentBuilder,
+    this.userImageBuilder,
+    this.submittedImageBuilder,
     this.onOpenMarkdownResource,
   });
 
   final AcpTimelineUserMessage item;
   final bool Function(String url)? isSafeLink;
   final ValueChanged<String>? onOpenLink;
-  final AcpImageWidgetBuilder? imageBuilder;
-  final AcpSubmittedAttachmentWidgetBuilder? attachmentBuilder;
+  final AcpUserImageBuilder? userImageBuilder;
+  final AcpSubmittedImageBuilder? submittedImageBuilder;
   final void Function(String uri, String text)? onOpenMarkdownResource;
 
   @override
   Widget build(BuildContext context) {
     final bubbleColor = context.colors.surfaceContainerHigh;
     final copyText = _plainCopyText(item.blocks);
+    final images = <AttachmentImage>[];
+    final files = <Widget>[];
+    final body = <Widget>[];
+    for (final (index, block) in item.blocks.indexed) {
+      final id = '${item.id}:$index';
+      final image = acpUserAttachmentImage(
+        block,
+        id: id,
+        userImageBuilder: userImageBuilder,
+        submittedImageBuilder: submittedImageBuilder,
+      );
+      if (image != null) {
+        images.add(image);
+      } else if (block case AcpSubmittedAttachmentBlockPresentation(
+        :final attachment,
+        :final pending,
+      )) {
+        files.add(
+          AcpSubmittedAttachmentPill(attachment: attachment, pending: pending),
+        );
+      } else {
+        if (body.isNotEmpty) body.add(const SizedBox(height: 8));
+        body.add(
+          AcpContentBlockView(
+            id: id,
+            block: block,
+            isSafeLink: isSafeLink ?? _defaultSafeLink,
+            onOpenLink: onOpenLink,
+            onOpenMarkdownResource: onOpenMarkdownResource,
+          ),
+        );
+      }
+    }
+    if (images.isNotEmpty || files.isNotEmpty) {
+      if (body.isNotEmpty) body.add(const SizedBox(height: 8));
+      body.add(
+        MessageAttachments(
+          images: images,
+          files: files,
+          closeKey: StudioDriverKeys.timelineImageClose,
+        ),
+      );
+    }
     return Align(
       alignment: Alignment.centerRight,
       child: ConstrainedBox(
@@ -710,20 +757,7 @@ class _UserMessageBubble extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     mainAxisSize: MainAxisSize.min,
-                    children: [
-                      for (var i = 0; i < item.blocks.length; i++) ...[
-                        if (i > 0) const SizedBox(height: 8),
-                        AcpContentBlockView(
-                          id: '${item.id}:$i',
-                          block: item.blocks[i],
-                          attachmentBuilder: attachmentBuilder,
-                          isSafeLink: isSafeLink ?? _defaultSafeLink,
-                          onOpenLink: onOpenLink,
-                          imageBuilder: imageBuilder,
-                          onOpenMarkdownResource: onOpenMarkdownResource,
-                        ),
-                      ],
-                    ],
+                    children: body,
                   ),
                 ),
               ),

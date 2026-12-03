@@ -1011,7 +1011,7 @@ return blobResource(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( AcpSubmittedAttachment attachment,  bool pending)?  submittedAttachment,TResult Function( String text)?  text,TResult Function( String cacheKey,  String dataBase64,  String mimeType,  String? uri)?  image,TResult Function( String mimeType)?  audio,TResult Function( String label,  String uri,  String? description,  String? mimeType,  bool canOpenExternal)?  resourceLink,TResult Function( String uri,  String text,  String? mimeType)?  textResource,TResult Function( String uri,  String? mimeType,  int byteCount)?  blobResource,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( AcpSubmittedAttachment attachment,  bool pending)?  submittedAttachment,TResult Function( String text)?  text,TResult Function( String cacheKey,  String dataBase64,  String mimeType,  String? uri)?  image,TResult Function( String mimeType)?  audio,TResult Function( String label,  String uri,  String? description,  String? mimeType,  bool canOpenExternal)?  resourceLink,TResult Function( String uri,  String text,  String? mimeType)?  textResource,TResult Function( String uri,  String? mimeType,  int byteCount,  String? imageDataBase64)?  blobResource,required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case AcpSubmittedAttachmentBlockPresentation() when submittedAttachment != null:
 return submittedAttachment(_that.attachment,_that.pending);case AcpTextBlockPresentation() when text != null:
@@ -1020,7 +1020,7 @@ return image(_that.cacheKey,_that.dataBase64,_that.mimeType,_that.uri);case AcpA
 return audio(_that.mimeType);case AcpResourceLinkBlockPresentation() when resourceLink != null:
 return resourceLink(_that.label,_that.uri,_that.description,_that.mimeType,_that.canOpenExternal);case AcpTextResourceBlockPresentation() when textResource != null:
 return textResource(_that.uri,_that.text,_that.mimeType);case AcpBlobResourceBlockPresentation() when blobResource != null:
-return blobResource(_that.uri,_that.mimeType,_that.byteCount);case _:
+return blobResource(_that.uri,_that.mimeType,_that.byteCount,_that.imageDataBase64);case _:
   return orElse();
 
 }
@@ -1038,7 +1038,7 @@ return blobResource(_that.uri,_that.mimeType,_that.byteCount);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( AcpSubmittedAttachment attachment,  bool pending)  submittedAttachment,required TResult Function( String text)  text,required TResult Function( String cacheKey,  String dataBase64,  String mimeType,  String? uri)  image,required TResult Function( String mimeType)  audio,required TResult Function( String label,  String uri,  String? description,  String? mimeType,  bool canOpenExternal)  resourceLink,required TResult Function( String uri,  String text,  String? mimeType)  textResource,required TResult Function( String uri,  String? mimeType,  int byteCount)  blobResource,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( AcpSubmittedAttachment attachment,  bool pending)  submittedAttachment,required TResult Function( String text)  text,required TResult Function( String cacheKey,  String dataBase64,  String mimeType,  String? uri)  image,required TResult Function( String mimeType)  audio,required TResult Function( String label,  String uri,  String? description,  String? mimeType,  bool canOpenExternal)  resourceLink,required TResult Function( String uri,  String text,  String? mimeType)  textResource,required TResult Function( String uri,  String? mimeType,  int byteCount,  String? imageDataBase64)  blobResource,}) {final _that = this;
 switch (_that) {
 case AcpSubmittedAttachmentBlockPresentation():
 return submittedAttachment(_that.attachment,_that.pending);case AcpTextBlockPresentation():
@@ -1047,7 +1047,7 @@ return image(_that.cacheKey,_that.dataBase64,_that.mimeType,_that.uri);case AcpA
 return audio(_that.mimeType);case AcpResourceLinkBlockPresentation():
 return resourceLink(_that.label,_that.uri,_that.description,_that.mimeType,_that.canOpenExternal);case AcpTextResourceBlockPresentation():
 return textResource(_that.uri,_that.text,_that.mimeType);case AcpBlobResourceBlockPresentation():
-return blobResource(_that.uri,_that.mimeType,_that.byteCount);}
+return blobResource(_that.uri,_that.mimeType,_that.byteCount,_that.imageDataBase64);}
 }
 /// A variant of `when` that fallback to returning `null`
 ///
@@ -1061,7 +1061,7 @@ return blobResource(_that.uri,_that.mimeType,_that.byteCount);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( AcpSubmittedAttachment attachment,  bool pending)?  submittedAttachment,TResult? Function( String text)?  text,TResult? Function( String cacheKey,  String dataBase64,  String mimeType,  String? uri)?  image,TResult? Function( String mimeType)?  audio,TResult? Function( String label,  String uri,  String? description,  String? mimeType,  bool canOpenExternal)?  resourceLink,TResult? Function( String uri,  String text,  String? mimeType)?  textResource,TResult? Function( String uri,  String? mimeType,  int byteCount)?  blobResource,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( AcpSubmittedAttachment attachment,  bool pending)?  submittedAttachment,TResult? Function( String text)?  text,TResult? Function( String cacheKey,  String dataBase64,  String mimeType,  String? uri)?  image,TResult? Function( String mimeType)?  audio,TResult? Function( String label,  String uri,  String? description,  String? mimeType,  bool canOpenExternal)?  resourceLink,TResult? Function( String uri,  String text,  String? mimeType)?  textResource,TResult? Function( String uri,  String? mimeType,  int byteCount,  String? imageDataBase64)?  blobResource,}) {final _that = this;
 switch (_that) {
 case AcpSubmittedAttachmentBlockPresentation() when submittedAttachment != null:
 return submittedAttachment(_that.attachment,_that.pending);case AcpTextBlockPresentation() when text != null:
@@ -1070,7 +1070,7 @@ return image(_that.cacheKey,_that.dataBase64,_that.mimeType,_that.uri);case AcpA
 return audio(_that.mimeType);case AcpResourceLinkBlockPresentation() when resourceLink != null:
 return resourceLink(_that.label,_that.uri,_that.description,_that.mimeType,_that.canOpenExternal);case AcpTextResourceBlockPresentation() when textResource != null:
 return textResource(_that.uri,_that.text,_that.mimeType);case AcpBlobResourceBlockPresentation() when blobResource != null:
-return blobResource(_that.uri,_that.mimeType,_that.byteCount);case _:
+return blobResource(_that.uri,_that.mimeType,_that.byteCount,_that.imageDataBase64);case _:
   return null;
 
 }
@@ -1510,12 +1510,13 @@ as String?,
 
 
 class AcpBlobResourceBlockPresentation implements AcpContentBlockPresentation {
-  const AcpBlobResourceBlockPresentation({required this.uri, this.mimeType, required this.byteCount});
+  const AcpBlobResourceBlockPresentation({required this.uri, this.mimeType, required this.byteCount, this.imageDataBase64});
 
 
  final  String uri;
  final  String? mimeType;
  final  int byteCount;
+ final  String? imageDataBase64;
 
 /// Create a copy of AcpContentBlockPresentation
 /// with the given fields replaced by the non-null parameter values.
@@ -1527,18 +1528,18 @@ $AcpBlobResourceBlockPresentationCopyWith<AcpBlobResourceBlockPresentation> get 
 
 @override
 bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is AcpBlobResourceBlockPresentation&&(identical(other.uri, uri) || other.uri == uri)&&(identical(other.mimeType, mimeType) || other.mimeType == mimeType)&&(identical(other.byteCount, byteCount) || other.byteCount == byteCount));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is AcpBlobResourceBlockPresentation&&(identical(other.uri, uri) || other.uri == uri)&&(identical(other.mimeType, mimeType) || other.mimeType == mimeType)&&(identical(other.byteCount, byteCount) || other.byteCount == byteCount)&&(identical(other.imageDataBase64, imageDataBase64) || other.imageDataBase64 == imageDataBase64));
 }
 
 
 @override
 int get hashCode {
-    return Object.hash(runtimeType,uri,mimeType,byteCount);
+    return Object.hash(runtimeType,uri,mimeType,byteCount,imageDataBase64);
 }
 
 @override
 String toString() {
-    return 'AcpContentBlockPresentation.blobResource(uri: $uri, mimeType: $mimeType, byteCount: $byteCount)';
+    return 'AcpContentBlockPresentation.blobResource(uri: $uri, mimeType: $mimeType, byteCount: $byteCount, imageDataBase64: $imageDataBase64)';
 }
 
 
@@ -1549,7 +1550,7 @@ abstract mixin class $AcpBlobResourceBlockPresentationCopyWith<$Res> implements 
   factory $AcpBlobResourceBlockPresentationCopyWith(AcpBlobResourceBlockPresentation value, $Res Function(AcpBlobResourceBlockPresentation) _then) = _$AcpBlobResourceBlockPresentationCopyWithImpl;
 @useResult
 $Res call({
- String uri, String? mimeType, int byteCount
+ String uri, String? mimeType, int byteCount, String? imageDataBase64
 });
 
 
@@ -1566,12 +1567,13 @@ class _$AcpBlobResourceBlockPresentationCopyWithImpl<$Res>
 
 /// Create a copy of AcpContentBlockPresentation
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') $Res call({Object? uri = null,Object? mimeType = freezed,Object? byteCount = null,}) {
+@pragma('vm:prefer-inline') $Res call({Object? uri = null,Object? mimeType = freezed,Object? byteCount = null,Object? imageDataBase64 = freezed,}) {
   return _then(AcpBlobResourceBlockPresentation(
 uri: null == uri ? _self.uri : uri // ignore: cast_nullable_to_non_nullable
 as String,mimeType: freezed == mimeType ? _self.mimeType : mimeType // ignore: cast_nullable_to_non_nullable
 as String?,byteCount: null == byteCount ? _self.byteCount : byteCount // ignore: cast_nullable_to_non_nullable
-as int,
+as int,imageDataBase64: freezed == imageDataBase64 ? _self.imageDataBase64 : imageDataBase64 // ignore: cast_nullable_to_non_nullable
+as String?,
   ));
 }
 

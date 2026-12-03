@@ -65,17 +65,14 @@ final class AttachmentReferencesImpl extends ReadModel<AttachmentReferenceBoard>
       BytesAttachmentSource(:final filename) => filename,
     };
     final extension = filename.split('.').last.toLowerCase();
-    final mime = switch (extension) {
-      'png' => 'image/png',
-      'jpg' || 'jpeg' => 'image/jpeg',
-      'gif' => 'image/gif',
-      'webp' => 'image/webp',
-      'bmp' => 'image/bmp',
-      'tiff' => 'image/tiff',
-      'mp4' => 'video/mp4',
-      'pdf' => 'application/pdf',
-      _ => 'application/octet-stream',
-    };
+    final bytes = source is BytesAttachmentSource ? source.bytes : null;
+    final mime =
+        attachmentImageMediaType(filename, bytes: bytes) ??
+        switch (extension) {
+          'mp4' => 'video/mp4',
+          'pdf' => 'application/pdf',
+          _ => 'application/octet-stream',
+        };
     return AttachmentRef(
       id: 'attachment-${++_sequence}-0',
       filename: filename,
@@ -85,8 +82,8 @@ final class AttachmentReferencesImpl extends ReadModel<AttachmentReferenceBoard>
           : mime.startsWith('video/')
           ? AttachmentModalityView.video
           : AttachmentModalityView.file,
-      byteSize: source is BytesAttachmentSource ? source.bytes.length : 0,
-      previewBytes: source is BytesAttachmentSource ? source.bytes : null,
+      byteSize: bytes?.length ?? 0,
+      previewBytes: bytes,
       source: source,
     );
   }

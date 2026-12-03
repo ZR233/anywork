@@ -5,9 +5,13 @@ import 'dart:typed_data';
 import 'package:anywork_client/models.dart';
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
 
 import '../../../../l10n/studio_l10n.dart';
 import '../../../../platform/local_file_dialogs.dart';
+import '../../../../shared/studio_driver_keys.dart';
+import '../../../../shared/widgets/attachment_display.dart';
+import '../../../../shared/widgets/attachment_lightbox.dart';
 import '../state/chat_item_presentation.dart';
 import '../state/timeline_display_unit.dart';
 import '../state/timeline_file_presentation.dart';
@@ -31,6 +35,7 @@ class TimelineImageConnector extends StatefulWidget {
     required this.resources,
     required this.readBytes,
     required this.isActive,
+    this.content,
   });
 
   final String itemId;
@@ -39,6 +44,7 @@ class TimelineImageConnector extends StatefulWidget {
   final TimelineImageResources resources;
   final Future<Uint8List> Function() readBytes;
   final bool Function() isActive;
+  final AttachmentImageContent? content;
 
   @override
   State<TimelineImageConnector> createState() => _TimelineImageConnectorState();
@@ -119,6 +125,15 @@ class _TimelineImageConnectorState extends State<TimelineImageConnector> {
     return FutureBuilder<Uint8List>(
       future: _read,
       builder: (context, snapshot) {
+        if (widget.content case final content?) {
+          final bytes = snapshot.connectionState == ConnectionState.done
+              ? snapshot.data
+              : null;
+          return content(
+            bytes == null ? null : MemoryImage(bytes),
+            snapshot.hasError,
+          );
+        }
         return TimelineImageView(
           itemId: widget.itemId,
           attachment: _attachment,
@@ -200,7 +215,10 @@ class _TimelineAttachmentsConnectorState
     attachment.width,
     attachment.height,
     switch (attachment.storage) {
-      LocationAttachmentStorage(:final domain) => domain,
+      LocationAttachmentStorage(:final domain, :final hasPreview) => (
+        domain,
+        hasPreview,
+      ),
       SnapshotAttachmentStorage() => null,
     },
   );
@@ -402,6 +420,9 @@ class _TimelineAttachmentsConnectorState
         ],
       );
     }
+    if (widget.item.type == 'text' && widget.item.authorId == 'user') {
+      return _userAttachments(context, current, active);
+    }
     return TimelineAttachmentsView(
       key: ValueKey(_generation),
       attachments: _attachments,
@@ -475,6 +496,156 @@ class _TimelineAttachmentsConnectorState
     );
   }
 
+  Widget _userAttachments(
+    BuildContext context,
+    bool Function() current,
+    bool Function() active,
+  ) {
+    final images = <AttachmentImage>[];
+    final files = <Widget>[];
+    final read = widget.readAttachment;
+    final readLocation = widget.readLocation;
+    final scope = FileReadingScope.maybeOf(context);
+
+    for (final attachment in _attachments) {
+      final file = TimelineFileEntry.archived(attachment);
+      final id = attachment.id;
+      final location = attachment.storage;
+      final image = attachment.modality == AttachmentModalityView.image;
+      final save = read != null && location is SnapshotAttachmentStorage
+          ? IconButton(
+              tooltip: context.l10n.timelineFileDownload,
+              visualDensity: VisualDensity.compact,
+              icon: const Icon(Icons.download_outlined, size: 18),
+              onPressed: current() && !_busyIds.contains(id)
+                  ? () => _operate(file, false, current)
+                  : null,
+            )
+          : null;
+      Widget locationWidget({bool actionOnly = false}) =>
+          TimelineLocationConnector(
+            key: ValueKey((widget.resources, _generation, id)),
+            attachment: attachment,
+            filename: file.filename,
+            readLocation: () => readLocation!(id),
+            isActive: current,
+            compact: !actionOnly,
+            actionOnly: actionOnly,
+          );
+
+      if (image &&
+          (location is SnapshotAttachmentStorage ||
+              location is LocationAttachmentStorage && location.hasPreview)) {
+        images.add(
+          AttachmentImage(
+            filename: file.filename,
+            isActive: current,
+            thumbnailKey: StudioDriverKeys.viewImageThumbnail(id),
+            dialogKey: StudioDriverKeys.timelineImageDialog(id),
+            retryKey: StudioDriverKeys.timelineImageRetry(id),
+            placeholderSize: _imageSize(attachment),
+            actions: [
+              ?save,
+              if (readLocation != null && location is LocationAttachmentStorage)
+                locationWidget(actionOnly: true),
+            ],
+            onRetry: read == null
+                ? null
+                : () {
+                    if (!current()) return;
+                    widget.resources.borrow(id).retry(() => read(id));
+                  },
+            resolve: (content) => read == null
+                ? content(null, true)
+                : TimelineImageConnector(
+                    key: ValueKey((widget.resources, id)),
+                    itemId: widget.item.id,
+                    attachment: attachment,
+                    isTool: false,
+                    resources: widget.resources,
+                    readBytes: () => read(id),
+                    isActive: current,
+                    content: content,
+                  ),
+          ),
+        );
+        continue;
+      }
+
+      if (location is LocationAttachmentStorage && readLocation != null) {
+        files.add(locationWidget());
+        continue;
+      }
+      files.add(
+        AttachmentFilePill(
+          key: ValueKey(id),
+          filename: file.filename,
+          byteSize: attachment.byteSize,
+          icon: image ? Icons.image_outlined : null,
+          status:
+              _operationErrors[id] ??
+              (location is LocationAttachmentStorage
+                  ? context.l10n.attachmentLocationUnavailable
+                  : null),
+          action: save,
+          onTap:
+              file.isMarkdown &&
+                  scope != null &&
+                  read != null &&
+                  location is SnapshotAttachmentStorage
+              ? () {
+                  if (!current()) return;
+                  scope.onOpen(
+                    FileReadingRequest(
+                      identity: (widget.resources.threadId, widget.item.id, id),
+                      filename: file.filename,
+                      readBytes: () => read(id),
+                      isActive: active,
+                    ),
+                  );
+                }
+              : null,
+        ),
+      );
+    }
+    return MessageAttachments(
+      key: ValueKey(_generation),
+      images: images,
+      files: files,
+      closeKey: StudioDriverKeys.timelineImageClose,
+    );
+  }
+
+  static Size? _imageSize(ThreadAttachmentView attachment) {
+    final width = attachment.width;
+    final height = attachment.height;
+    if (width == null || height == null || width <= 0 || height <= 0) {
+      return null;
+    }
+    return Size(width.toDouble(), height.toDouble());
+  }
+
+  static String _suggestedSaveFilename(TimelineFileEntry file) {
+    final filename = file.filename;
+    final attachment = file.attachment;
+    if (attachment == null ||
+        attachment.storage is! SnapshotAttachmentStorage ||
+        attachment.modality != AttachmentModalityView.image ||
+        !const {
+          '.bmp',
+          '.ico',
+          '.tif',
+          '.tiff',
+        }.contains(p.extension(filename).toLowerCase())) {
+      return filename;
+    }
+    return switch (attachment.mediaType.toLowerCase()) {
+      'image/png' => '${p.withoutExtension(filename)}.png',
+      'image/jpeg' => '${p.withoutExtension(filename)}.jpg',
+      _ => filename,
+    };
+  }
+
   Future<void> _operate(
     TimelineFileEntry file,
     bool reveal,
@@ -495,7 +666,7 @@ class _TimelineAttachmentsConnectorState
       } else {
         final read = widget.readAttachment!;
         await saveArchivedFile(
-          filename: file.filename,
+          filename: _suggestedSaveFilename(file),
           readBytes: () => read(id),
           isActive: current,
         );

@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:anywork_client/models.dart';
 
 import '../../../../app/theme/studio_tokens.dart';
 import '../../../../l10n/studio_l10n.dart';
@@ -18,6 +19,12 @@ class AcpStartComposerView extends StatelessWidget {
     this.onRetryPreparation,
     this.onAcceptConfiguration,
     this.onRemoveAttachment,
+    this.localCapabilities = const [],
+    this.remoteCapabilities = const [],
+    this.onPickLocal,
+    this.onAddUrl,
+    this.onPaste,
+    this.onDropFiles,
   });
 
   final AcpStartComposerViewState state;
@@ -27,6 +34,13 @@ class AcpStartComposerView extends StatelessWidget {
   final VoidCallback? onRetryPreparation;
   final VoidCallback? onAcceptConfiguration;
   final ValueChanged<String>? onRemoveAttachment;
+  final List<ModelInputCapabilityView> localCapabilities;
+  final List<ModelInputCapabilityView> remoteCapabilities;
+  final Future<void> Function(List<ModelInputCapabilityView>, bool Function())?
+  onPickLocal;
+  final Future<void> Function(String, bool Function())? onAddUrl;
+  final void Function(Future<void> Function(), bool Function())? onPaste;
+  final ComposerDropHandler? onDropFiles;
 
   @override
   Widget build(BuildContext context) {
@@ -43,6 +57,13 @@ class AcpStartComposerView extends StatelessWidget {
       configuration: configurationBar,
       attachments: state.stagedAttachments,
       onRemoveAttachment: state.submitting ? null : onRemoveAttachment,
+      canAttach: state.canEditDraft && !state.submitting && onPickLocal != null,
+      localCapabilities: localCapabilities,
+      remoteCapabilities: remoteCapabilities,
+      onPickLocal: onPickLocal,
+      onAddUrl: onAddUrl,
+      onPaste: onPaste,
+      onDropFiles: onDropFiles,
       primaryAction: ComposerActionPresentation(
         buttonKey: ValueKey(AcpViewKeyValues.startSubmit(state.workspaceId)),
         state: state.submitting || state.preparing

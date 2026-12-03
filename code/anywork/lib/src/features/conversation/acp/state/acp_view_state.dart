@@ -173,6 +173,7 @@ sealed class AcpContentBlockPresentation with _$AcpContentBlockPresentation {
     required String uri,
     String? mimeType,
     required int byteCount,
+    String? imageDataBase64,
   }) = AcpBlobResourceBlockPresentation;
 }
 

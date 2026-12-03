@@ -580,6 +580,63 @@ StudioTurnView _inputTurn(
 );
 
 void main() {
+  test('workspace-scoped image drafts recognize local, drop, URL and clipboard sources', () async {
+    final transport = _DraftTransport();
+    final client = await _client(transport);
+    addTearDown(() => _close(client, transport));
+    final drafts = client.drafts.attachments;
+    final workspaceId = _project.id;
+    const mode = ThreadModeId.auto;
+
+    await drafts.admitNewThread(
+      workspaceId: workspaceId,
+      mode: mode,
+      sources: [
+        const AttachmentSource.localFile('/picked/SCREEN.BMP'),
+        const AttachmentSource.localFile('/dropped/icon.ico'),
+        const AttachmentSource.localFile('/dropped/scan.tif'),
+        const AttachmentSource.localFile('/dropped/mobile.wbmp'),
+        AttachmentSource.bytes(
+          'unknown.bin',
+          Uint8List.fromList([77, 77, 0, 42]),
+        ),
+      ],
+    );
+    await drafts.addNewThreadRemote(
+      workspaceId: workspaceId,
+      mode: mode,
+      url: 'https://example.test/scan.tiff?version=1',
+    );
+    await drafts.addNewThreadClipboard(
+      workspaceId: workspaceId,
+      mode: mode,
+      pngBytes: Uint8List.fromList([0, 0, 1, 0, 1, 0]),
+    );
+    final attachments = drafts.state.newThread(workspaceId).attachments;
+    expect(
+      attachments.map((ref) => ref.modality),
+      everyElement(AttachmentModalityView.image),
+    );
+    expect(attachments.map((ref) => ref.mediaType), [
+      'image/bmp',
+      'image/x-icon',
+      'image/tiff',
+      'image/vnd.wap.wbmp',
+      'image/tiff',
+      'image/tiff',
+      'image/x-icon',
+    ]);
+    expect(attachments.last.filename, 'clipboard-image.ico');
+    expect(attachments.last.previewBytes, [0, 0, 1, 0, 1, 0]);
+    expect(drafts.state.newThread('other-workspace').attachments, isEmpty);
+    await drafts.removeNewThreadDraft(workspaceId, attachments.last.id);
+    expect(
+      drafts.state.newThread(workspaceId).attachments,
+      attachments.take(6),
+    );
+    expect(transport.attachmentRpcCalls, 0);
+  });
+
   test('confirmed Native cancellation settles an earlier unknown transport failure and releases its echo', () async {
     final transport = _DraftTransport()..cancellationReply = Completer<bool>();
     final client = await _client(transport);

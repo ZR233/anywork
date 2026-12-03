@@ -530,10 +530,11 @@ async fn prepare_native_part(
     };
     let thread_id = &io.fence.thread_id;
     let cancel = &io.fence.operation_cancel;
+    let store = FileResourceStore::new(destination.resources.clone());
     let (storage, content, authorities, temporary) = if location {
         let prepared = source.location(destination, thread_id, cancel).await?;
         prepared.note(destination.remote)?;
-        let storage = source.position_storage(&prepared);
+        let storage = source.position_storage(&prepared, &store).await?;
         let content = pl_model::runtime::location_attachment_content(
             source.id.clone(),
             media_type.into(),
@@ -546,7 +547,6 @@ async fn prepare_native_part(
             prepared.temporary,
         )
     } else {
-        let store = FileResourceStore::new(destination.resources.clone());
         let reference = source.retain(&store, cancel.clone()).await?;
         let hash = reference
             .content_digest()

@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'attachment_models.dart';
 
 /// Compact display values shared by the ACP owner and pure UI projections.
@@ -15,6 +17,8 @@ final class AcpSubmittedAttachment {
     this.previewAttachmentId,
     this.domain,
     this.location,
+    this.localPath,
+    this.previewBytes,
   });
   final int slot;
   final String filename;
@@ -24,4 +28,8 @@ final class AcpSubmittedAttachment {
   final String? previewAttachmentId;
   final AttachmentDomain? domain;
   final String? location;
+
+  /// Draft image data retained by the local pending presentation until receipt.
+  final String? localPath;
+  final Uint8List? previewBytes;
 }

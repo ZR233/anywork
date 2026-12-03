@@ -4,6 +4,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../l10n/studio_l10n.dart';
+import '../../../../platform/clipboard_attachments.dart';
+import '../../../../platform/dropped_attachments.dart';
+import '../../../../platform/dropped_file.dart';
+import '../../../../platform/file_picking.dart';
 import '../../../../presentation/providers/client_provider.dart';
 import '../../../../presentation/providers/mode_catalog_store.dart';
 import '../../../../presentation/providers/start_session_controller.dart';
@@ -30,6 +34,8 @@ class AcpStartComposerConnector extends ConsumerStatefulWidget {
 
 class _AcpStartComposerConnectorState
     extends ConsumerState<AcpStartComposerConnector> {
+  int _attachmentGeneration = 0;
+
   @override
   void initState() {
     super.initState();
@@ -39,7 +45,53 @@ class _AcpStartComposerConnectorState
   @override
   void didUpdateWidget(covariant AcpStartComposerConnector oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.workspaceId != widget.workspaceId) _prepare();
+    if (oldWidget.workspaceId != widget.workspaceId) {
+      _attachmentGeneration++;
+      _prepare();
+    }
+  }
+
+  Future<void> _paste(
+    AcpStartComposerViewModel notifier,
+    ThreadModeId mode,
+    Future<void> Function() pasteText,
+    bool Function() isCurrent,
+  ) async {
+    if (!isCurrent()) return;
+    final failure = context.l10n.composerClipboardReadFailed;
+    try {
+      final attachment = await ref
+          .read(clipboardAttachmentReaderProvider)
+          .read();
+      if (!isCurrent()) return;
+      switch (attachment) {
+        case ClipboardAttachmentFiles(:final paths):
+          await notifier.addLocalAttachments(paths, mode, isCurrent);
+        case ClipboardAttachmentImage(:final pngBytes):
+          await notifier.pasteImage(pngBytes, mode, isCurrent);
+        case null:
+          await pasteText();
+      }
+    } catch (_) {
+      if (isCurrent()) notifier.reportFailure(StateError(failure));
+    }
+  }
+
+  Future<void> _drop(
+    AcpStartComposerViewModel notifier,
+    ThreadModeId mode,
+    List<DroppedFileTransfer> files,
+    bool Function() isCurrent,
+  ) async {
+    if (!isCurrent()) return;
+    try {
+      await captureDroppedAttachments(
+        files,
+        (sources) => notifier.addAttachmentSources(sources, mode, isCurrent),
+      );
+    } catch (error) {
+      if (isCurrent()) notifier.reportFailure(error);
+    }
   }
 
   void _prepare() {
@@ -62,17 +114,36 @@ class _AcpStartComposerConnectorState
     final workspaceId = widget.workspaceId;
     final provider = acpStartComposerViewModelProvider(workspaceId);
     final state = ref.watch(provider);
-    final needsConfiguration = ref.watch(
+    final preparation = ref.watch(
       startSessionControllerProvider.select(
-        (value) =>
-            value.acpPreparations[workspaceId] is AcpDraftNeedsConfiguration,
+        (value) => value.acpPreparations[workspaceId],
       ),
     );
+    final needsConfiguration = preparation is AcpDraftNeedsConfiguration;
     final selectedMode = ref.watch(
       startSessionControllerProvider.select(
         (value) => value.forProject(workspaceId).mode,
       ),
     );
+    ref.listen(
+      startSessionControllerProvider.select((value) {
+        final project = value.forProject(workspaceId);
+        return (project.mode, project.acpAccountId, value.submitting);
+      }),
+      (_, _) => _attachmentGeneration++,
+    );
+    final startDraft = ref.read(anyworkClientProvider).drafts.startDraft;
+    final preparationGeneration = preparation?.generation;
+    final generation = _attachmentGeneration;
+    bool Function() qualify(bool Function() isInputCurrent) =>
+        () =>
+            mounted &&
+            widget.workspaceId == workspaceId &&
+            generation == _attachmentGeneration &&
+            preparationGeneration ==
+                startDraft.state.acpPreparations[workspaceId]?.generation &&
+            !state.submitting &&
+            isInputCurrent();
     final modeCatalog =
         ref.watch(modeCatalogStoreProvider).value ??
         const ThreadModeCatalogView(modes: []);
@@ -103,6 +174,34 @@ class _AcpStartComposerConnectorState
     );
     return AcpStartComposerView(
       state: state,
+      localCapabilities: const [
+        ModelInputCapabilityView(
+          modality: ModelModalityView.image,
+          sources: [ModelInputSourceView.local],
+        ),
+        ModelInputCapabilityView(
+          modality: ModelModalityView.file,
+          sources: [ModelInputSourceView.local],
+        ),
+      ],
+      remoteCapabilities: const [
+        ModelInputCapabilityView(
+          modality: ModelModalityView.file,
+          sources: [ModelInputSourceView.remoteUrl],
+        ),
+      ],
+      onPickLocal: (_, isCurrent) => notifier.pickLocalAttachments(
+        () => ref.read(attachmentPathPickerProvider)(extensions: const []),
+        selectedMode,
+        qualify(isCurrent),
+      ),
+      onAddUrl: (url, isCurrent) =>
+          notifier.addRemoteAttachment(url, selectedMode, qualify(isCurrent)),
+      onPaste: (pasteText, isCurrent) => unawaited(
+        _paste(notifier, selectedMode, pasteText, qualify(isCurrent)),
+      ),
+      onDropFiles: (files, isCurrent) =>
+          _drop(notifier, selectedMode, files, qualify(isCurrent)),
       configurationBar: state.preparedThreadId == null
           ? ComposerConfigurationBar(
               entries: [modeEntry, serviceEntry],

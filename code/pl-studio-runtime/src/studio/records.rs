@@ -555,7 +555,19 @@ pub enum AttachmentStorage {
         byte_size: Option<u64>,
         origin_kind: crate::AttachmentOriginKind,
         lifetime: crate::AttachmentLocationLifetime,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        preview: Option<LocationPreviewSnapshot>,
     },
+}
+
+/// A display-only image in the owning Thread's content-addressed resources.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LocationPreviewSnapshot {
+    pub storage_path: String,
+    pub content_sha256: String,
+    pub media_type: String,
+    pub byte_size: u64,
 }
 
 impl AttachmentStorage {

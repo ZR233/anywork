@@ -15529,6 +15529,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       case 1:
         return BridgeAttachmentStorage_Location(
           domain: dco_decode_bridge_attachment_domain(raw[1]),
+          hasPreview: dco_decode_bool(raw[2]),
         );
       default:
         throw Exception("unreachable");
@@ -33205,7 +33206,11 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         return BridgeAttachmentStorage_Snapshot();
       case 1:
         var var_domain = sse_decode_bridge_attachment_domain(deserializer);
-        return BridgeAttachmentStorage_Location(domain: var_domain);
+        var var_hasPreview = sse_decode_bool(deserializer);
+        return BridgeAttachmentStorage_Location(
+          domain: var_domain,
+          hasPreview: var_hasPreview,
+        );
       default:
         throw UnimplementedError('');
     }
@@ -53587,9 +53592,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     switch (self) {
       case BridgeAttachmentStorage_Snapshot():
         sse_encode_i_32(0, serializer);
-      case BridgeAttachmentStorage_Location(domain: final domain):
+      case BridgeAttachmentStorage_Location(
+        domain: final domain,
+        hasPreview: final hasPreview,
+      ):
         sse_encode_i_32(1, serializer);
         sse_encode_bridge_attachment_domain(domain, serializer);
+        sse_encode_bool(hasPreview, serializer);
     }
   }
 

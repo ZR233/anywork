@@ -845,9 +845,9 @@ final class AcpConversationSession {
   /// Cancels the exact operation in this owner, including one awaiting prepare.
   Future<bool> cancelComposer(String operationId) async {
     final operation = _composerOperations[operationId];
-    if (operation == null || operation.receipt != null) return false;
+    if (operation == null || operation._receipt != null) return false;
     final confirmed = await operation.cancel();
-    if (!confirmed || operation.receipt != null) return false;
+    if (!confirmed || operation._receipt != null) return false;
     if (operation.result.isCompleted &&
         identical(_composerOperations[operationId], operation)) {
       _removeComposer(operationId, operation);
@@ -926,7 +926,7 @@ final class AcpConversationSession {
           'ACP composer receipt does not match the submitted operation',
         );
       }
-      operation.receipt = receipt;
+      operation.acceptReceipt(receipt);
       operation.preparation = null;
       if (!_disposing && _target == target) {
         _refreshComposer(operation);
@@ -1259,13 +1259,19 @@ final class _ComposerPresentation {
       submittedContent = List.unmodifiable([
         if (request.text.isNotEmpty) AcpTextContentView(text: request.text),
       ]),
-      pendingAttachments = List.unmodifiable([
+      _pendingAttachments = List.unmodifiable([
         for (final (slot, attachment) in request.attachments.indexed)
           AcpSubmittedAttachment(
             slot: slot,
             filename: attachment.filename,
             mediaType: attachment.mediaType,
             delivery: AcpAttachmentDelivery.direct,
+            localPath: attachment.modality == AttachmentModalityView.image
+                ? attachment.localPath
+                : null,
+            previewBytes: attachment.modality == AttachmentModalityView.image
+                ? attachment.previewBytes
+                : null,
           ),
       ]) {
     unawaited(
@@ -1275,12 +1281,17 @@ final class _ComposerPresentation {
   final String operationId;
   final BigInt targetInstance;
   final List<AcpContentBlockView> submittedContent;
-  final List<AcpSubmittedAttachment> pendingAttachments;
+  List<AcpSubmittedAttachment> _pendingAttachments;
   int? entryIndex;
-  AcpComposerReceipt? receipt;
+  AcpComposerReceipt? _receipt;
   Completer<AcpPreparedComposer?>? preparation = Completer();
   Future<bool>? cancellation;
   final result = Completer<AcpComposerReceipt>();
+
+  void acceptReceipt(AcpComposerReceipt receipt) {
+    _receipt = receipt;
+    _pendingAttachments = const [];
+  }
 
   Future<bool> cancel() => cancellation ??= _cancel();
 
@@ -1300,8 +1311,9 @@ final class _ComposerPresentation {
     operationId: operationId,
     targetInstance: targetInstance,
     submittedContent: submittedContent,
-    submittedAttachments: receipt?.submittedPresentation ?? pendingAttachments,
-    run: receipt?.run,
+    submittedAttachments:
+        _receipt?.submittedPresentation ?? _pendingAttachments,
+    run: _receipt?.run,
   );
 }
 

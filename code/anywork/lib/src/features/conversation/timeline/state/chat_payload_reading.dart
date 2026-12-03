@@ -47,6 +47,7 @@ List<ThreadAttachmentView> chatAttachments(Object? value) {
   return List.unmodifiable(
     value.map((entry) {
       final item = chatObject(entry, 'attachment');
+      final storage = item['storage'];
       return ThreadAttachmentView(
         id: chatString(item['id'], 'attachment.id'),
         modality: chatEnum(
@@ -58,9 +59,12 @@ List<ThreadAttachmentView> chatAttachments(Object? value) {
         byteSize: item['byteSize'] == null
             ? null
             : chatInteger(item['byteSize'], 'attachment.byteSize'),
-        storage: switch (item['storage']) {
+        storage: switch (storage) {
           {'kind': 'location', 'domain': final String domain} =>
-            LocationAttachmentStorage(AttachmentDomain.values.byName(domain)),
+            LocationAttachmentStorage(
+              AttachmentDomain.values.byName(domain),
+              hasPreview: storage['hasPreview'] as bool? ?? false,
+            ),
           null || {'kind': 'snapshot'} => const SnapshotAttachmentStorage(),
           _ => throw const FormatException('Unknown attachment storage'),
         },
