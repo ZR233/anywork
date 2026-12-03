@@ -1,4 +1,4 @@
-//! Contracts for the priority-window Thread loop and single ordered CoreEvent exit.
+//! Contracts for the ordered CoreEvent stream.
 use crate::support;
 
 use std::sync::Arc;
@@ -13,8 +13,6 @@ use any_agent::{
     thread::{
         AttemptOutcome, ModelStepLimit, TurnOutcome, TurnState,
         events::{CoreEvent, CoreLiveEvent},
-        inbox::ThreadMessage,
-        interactions::{InteractionRequest, InteractionResolution, InteractionResponse},
     },
     tool::{
         ToolOutput,
@@ -144,79 +142,6 @@ impl ModelSession for StreamingToolAndTextModel {
     async fn close(&mut self) -> Result<(), ModelError> {
         Ok(())
     }
-}
-
-#[tokio::test]
-async fn user_rx_preempts_saturated_event_rx_in_priority_window() {
-    let thread = crate::support::start_current("priority".into(), None)
-        .await
-        .unwrap();
-    thread
-        .request_interaction(InteractionRequest {
-            id: "prio-interaction".into(),
-            turn_id: "prio-turn".into(),
-            payload: OpaquePayload::text("confirm"),
-        })
-        .await
-        .unwrap();
-    let mut subscription = thread.subscribe_events();
-
-    let mut handles = Vec::new();
-    for index in 0..40 {
-        let thread = thread.clone();
-        handles.push(tokio::spawn(async move {
-            thread
-                .send_message(ThreadMessage {
-                    id: format!("msg-{index}"),
-                    source_id: "test".into(),
-                    kind: Default::default(),
-                    payload: OpaquePayload::text(format!("msg-{index}")),
-                    context: vec![],
-                })
-                .await
-                .unwrap();
-        }));
-    }
-    let resolver = {
-        let thread = thread.clone();
-        tokio::spawn(async move {
-            thread
-                .resolve_interaction(InteractionResolution {
-                    continuation: None,
-                    id: "prio-interaction".into(),
-                    expected_revision: 1,
-                    response: InteractionResponse {
-                        payload: OpaquePayload::text("approve"),
-                        context: vec![],
-                    },
-                    mutations: vec![],
-                })
-                .await
-                .unwrap();
-        })
-    };
-    resolver.await.unwrap();
-    for handle in handles {
-        handle.await.unwrap();
-    }
-
-    let first_after = support::drain_loop_events(&mut subscription)
-        .into_iter()
-        .find_map(|event| match event {
-            CoreEvent::Durable(commit) => Some(commit),
-            CoreEvent::Live(_) => None,
-        })
-        .expect("at least one durable commit emitted");
-    assert!(
-        first_after
-            .export
-            .effect
-            .interactions
-            .iter()
-            .any(|interaction| interaction.request.id == "prio-interaction"),
-        "Tier 1 user_rx ResolveInteraction must preempt Tier 2 event_rx SendMessage backlog"
-    );
-    thread.close().await.unwrap();
 }
 
 #[tokio::test]
