@@ -1,8 +1,11 @@
 import 'package:anywork/src/app/theme/material3_theme.dart';
 import 'package:anywork/src/features/conversation/timeline/timeline_views.dart';
+import 'package:anywork/src/features/conversation/timeline/widgets/timeline_markdown.dart';
+import 'package:anywork/src/features/conversation/timeline/widgets/timeline_reasoning_view.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_resting_cat.dart';
 import 'package:anywork/src/features/conversation/timeline/work_group/work_group_member_view.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
+import 'package:anywork/src/shared/studio_chrome.dart';
 import 'package:anywork_client/models.dart' as feed;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -538,4 +541,63 @@ void main() {
     expect(find.byIcon(Icons.error_outline), findsOneWidget);
     expect(find.text('写入失败'), findsOneWidget);
   });
+
+  testWidgets(
+    'single-line reasoning summary and markdown never render StudioCodeBlock containers',
+    (tester) async {
+      Future<void> pumpSummary(String text) => tester.pumpWidget(
+        MaterialApp(
+          theme: pureStudioTheme(),
+          home: Scaffold(
+            body: Center(
+              child: SizedBox(
+                width: 480,
+                child: TimelineReasoningSummary(text: text),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await pumpSummary('```lua');
+      expect(find.byType(StudioCodeBlock), findsNothing);
+
+      await pumpSummary('```lua\nlocal r = 1\n```');
+      expect(find.byType(StudioCodeBlock), findsNothing);
+      expect(
+        find.textContaining('local r = 1', findRichText: true),
+        findsOneWidget,
+      );
+
+      await pumpSummary('---');
+      expect(find.byType(StudioCodeBlock), findsNothing);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: pureStudioTheme(),
+          home: Scaffold(
+            body: Center(
+              child: SizedBox(
+                width: 480,
+                child: TimelineMarkdown(
+                  id: 'single-line-fenced',
+                  text: '```lua\nlocal r = 1\n```',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  onLink: (_) {},
+                  isSafeLink: (_) => false,
+                  imageBuilder: (_, url) => Text(url),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(find.byType(StudioCodeBlock), findsNothing);
+      expect(
+        find.textContaining('local r = 1', findRichText: true),
+        findsOneWidget,
+      );
+    },
+  );
 }

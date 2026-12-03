@@ -2101,6 +2101,23 @@ fn latest_reasoning_summary_preview_extracts_latest_bold_segment_and_truncates_r
     assert!(preview.starts_with("**"));
     assert!(preview.ends_with("…**"));
     assert_eq!(preview.matches("**").count() % 2, 0);
+
+    assert_eq!(
+        latest_reasoning_summary_preview("Now I need to run:\n```lua").as_deref(),
+        Some("Now I need to run:")
+    );
+    assert_eq!(
+        latest_reasoning_summary_preview("```lua\nlocal x = 1\n```").as_deref(),
+        Some("local x = 1")
+    );
+    assert_eq!(latest_reasoning_summary_preview("```lua"), None);
+    assert_eq!(latest_reasoning_summary_preview("~~~rust"), None);
+    assert_eq!(latest_reasoning_summary_preview("---"), None);
+    assert_eq!(latest_reasoning_summary_preview(">"), None);
+    assert_eq!(
+        latest_reasoning_summary_preview("Use ```foo``` here").as_deref(),
+        Some("Use ```foo``` here")
+    );
 }
 
 #[test]

@@ -246,7 +246,7 @@ pub fn latest_reasoning_summary_preview(text: &str) -> Option<String> {
     let line = text
         .rsplit(['\n', '\r'])
         .map(str::trim)
-        .find(|line| !line.is_empty())?;
+        .find(|line| !line.is_empty() && !is_markdown_structural_noise(line))?;
     let segment = extract_latest_bold_segment(line).trim();
     if segment.is_empty() {
         return None;
@@ -275,6 +275,46 @@ pub fn latest_reasoning_summary_preview(text: &str) -> Option<String> {
         }
         Some(format!("{head}…"))
     }
+}
+
+fn is_markdown_structural_noise(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+
+    for fence in ['`', '~'] {
+        let count = trimmed.chars().take_while(|&ch| ch == fence).count();
+        if count >= 3 {
+            let rest = &trimmed[count..];
+            if !rest.contains(fence) {
+                return true;
+            }
+        }
+    }
+
+    let non_ws: String = trimmed.chars().filter(|ch| !ch.is_whitespace()).collect();
+    if non_ws.chars().count() >= 3
+        && let Some(first) = non_ws.chars().next()
+        && matches!(first, '-' | '*' | '_')
+        && non_ws.chars().all(|ch| ch == first)
+    {
+        return true;
+    }
+
+    let without_quotes = trimmed.trim_start_matches(['>', ' ', '\t']);
+    if without_quotes.is_empty() || matches!(without_quotes, "-" | "*" | "+") {
+        return true;
+    }
+
+    if let Some(prefix) = without_quotes.strip_suffix('.')
+        && !prefix.is_empty()
+        && prefix.chars().all(|ch| ch.is_ascii_digit())
+    {
+        return true;
+    }
+
+    false
 }
 
 fn has_meaningful_content(slice: &str) -> bool {
