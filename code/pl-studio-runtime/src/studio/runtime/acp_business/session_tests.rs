@@ -1068,6 +1068,184 @@ async fn draft_worktree_is_prepared_at_first_input_and_recovered_after_restart()
 }
 
 #[tokio::test]
+#[ignore = "requires an explicitly provisioned disposable SSH Git project"]
+async fn first_draft_input_uses_the_target_workspace_on_local_and_ssh_projects() -> Result<()> {
+    let fixture = Fixture::new("config").await?;
+    let home = fixture.home.path().join("studio");
+    fixture.runtime.shutdown_runtime().await?;
+    let _provider = crate::studio::runtime::thread_service::test_support::configure(&home).await?;
+    let configuration = std::env::var_os("ANYWORK_DRAFT_TEST_SSH_CONFIG")
+        .context("supply a dedicated SSH config")?;
+    let helpers = std::env::var_os("ANYWORK_DRAFT_TEST_REMOTE_HELPERS")
+        .context("supply the packaged remote helpers")?;
+    let remote_path = std::env::var("ANYWORK_DRAFT_TEST_REMOTE_PROJECT")?;
+    let remote_path_name = std::path::Path::new(&remote_path);
+    anyhow::ensure!(
+        remote_path_name.is_absolute()
+            && remote_path_name
+                .file_name()
+                .is_some_and(|name| { name.to_string_lossy().starts_with("anywork-draft-") }),
+        "the SSH project must be a dedicated anywork-draft-* Git fixture"
+    );
+    for arguments in [
+        vec!["init", "--quiet"],
+        vec![
+            "-c",
+            "user.name=Draft",
+            "-c",
+            "user.email=draft@example.invalid",
+            "commit",
+            "--allow-empty",
+            "--quiet",
+            "-m",
+            "fixture",
+        ],
+    ] {
+        let status = std::process::Command::new("git")
+            .current_dir(&fixture.workspace.path)
+            .args(arguments)
+            .status()?;
+        anyhow::ensure!(status.success(), "prepare local Git fixture");
+    }
+    let runtime = crate::StudioRuntime::initialize(crate::StudioRuntimeOptions {
+        studio_home: Some(home),
+        host: crate::StudioHostKind::Test,
+        helper_source: crate::RemoteHelperSource::Bundled(helpers.into()),
+        ssh_config: Some(crate::SshConfigFile::at(configuration)),
+        ..crate::StudioRuntimeOptions::desktop()
+    })
+    .await?;
+    let result = async {
+        let remote = runtime
+            .open_remote_project("anywork-709-loopback", remote_path)
+            .await?;
+        let revision = runtime
+            .read_acp_auth_state()
+            .accounts
+            .into_iter()
+            .find(|account| account.account_id == "business-peer")
+            .context("fixture ACP account")?
+            .connection_revision;
+        for project in [&fixture.workspace, &remote] {
+            for mode in [
+                crate::ThreadWorkspaceMode::Local,
+                crate::ThreadWorkspaceMode::Worktree,
+            ] {
+                for acp in [false, true] {
+                    let draft = runtime.get_or_create_session_draft().await?;
+                    let draft = runtime
+                        .save_session_draft(
+                            draft.identity.thread_id.clone(),
+                            draft.revision,
+                            crate::SessionDraftContent {
+                                workspace_id: Some(project.id.clone()),
+                                workspace_mode: mode,
+                                text: "first workspace input".into(),
+                                backend: if acp {
+                                    crate::DraftBackend::Acp {
+                                        account_id: "business-peer".into(),
+                                        expected_connection_revision: revision,
+                                        selections: Vec::new(),
+                                        legacy_mode: None,
+                                    }
+                                } else {
+                                    crate::DraftBackend::Native {
+                                        route: Some(crate::NewThreadModelRoute {
+                                            account_id: "standalone-fixture".into(),
+                                            model_id: "standalone-model".into(),
+                                            effort: None,
+                                        }),
+                                        service_tier: None,
+                                    }
+                                },
+                                ..Default::default()
+                            },
+                        )
+                        .await?;
+                    let thread = draft.identity.thread_id.as_str();
+                    let events = &runtime.agent_facility.product_events;
+                    let worktrees = &runtime.agent_facility.worktrees;
+                    assert!(events.directory_facts(thread).is_none());
+                    assert!(worktrees.get(thread).is_none());
+                    let state = runtime
+                        .submit_session_draft(
+                            crate::DraftStartRequest {
+                                thread_id: draft.identity.thread_id.clone(),
+                                workspace_id: project.id.clone(),
+                                expected_revision: draft.revision,
+                                operation_id: format!("workspace-{thread}"),
+                            },
+                            None,
+                        )
+                        .await?;
+                    let (session, agent) =
+                        events.directory_facts(thread).context("published member")?;
+                    assert_eq!(session.workspace_mode, mode);
+                    assert_eq!(session.session_id, draft.identity.session_id.as_str());
+                    assert_eq!(agent.agent_id, draft.identity.agent_id.as_str());
+                    if mode == crate::ThreadWorkspaceMode::Worktree {
+                        let lease = worktrees.get(thread).context("worktree lease")?;
+                        assert_eq!(session.workspace_path, lease.path);
+                        assert_ne!(session.workspace_path, project.path);
+                    } else {
+                        assert_eq!(session.workspace_path, project.path);
+                        assert!(worktrees.get(thread).is_none());
+                    }
+                    match (state, agent.backend) {
+                        (
+                            crate::DraftStartState::Settled { .. },
+                            crate::AgentBackend::Native { .. },
+                        ) if !acp => {}
+                        (
+                            crate::DraftStartState::AcpSettled { .. },
+                            crate::AgentBackend::Acp { reference },
+                        ) if acp => {
+                            let business = fixture.business_sessions()?;
+                            assert_eq!(
+                                business.last().context("business session/new")?["cwd"],
+                                reference.cwd
+                            );
+                            if project.ssh_alias.is_some() {
+                                assert_ne!(reference.cwd, session.workspace_path);
+                                assert!(std::path::Path::new(&reference.cwd).ends_with("acp-cwd"));
+                            } else {
+                                assert_eq!(reference.cwd, session.workspace_path);
+                            }
+                        }
+                        (other, backend) => {
+                            anyhow::bail!("unexpected result: {other:?}, {backend:?}")
+                        }
+                    }
+                }
+            }
+        }
+        let calls = std::fs::read_to_string(fixture.home.path().join("business-calls"))?;
+        assert_eq!(
+            calls.lines().filter(|line| *line == "session/new").count(),
+            4
+        );
+        assert_eq!(
+            calls
+                .lines()
+                .filter(|line| *line == "session/prompt")
+                .count(),
+            4
+        );
+        assert!(
+            !calls
+                .lines()
+                .any(|line| line == "session/set_config_option")
+        );
+        Ok(())
+    }
+    .await;
+    let shutdown = runtime.shutdown_runtime().await;
+    result?;
+    shutdown?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn factory_stream_publication_prompt_and_real_reclamation() -> Result<()> {
     let fixture = Fixture::new("replay").await?;
     assert!(

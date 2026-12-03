@@ -269,6 +269,7 @@ mod tests {
                 .context("published membership")?
                 .resident_acp(&target.thread_id)?
                 .context("published resources")?;
+            stop_idle_wakeup(&resources).await?;
             resources
                 .start_wakeup_driver(|resources, content| async move {
                     assert!(matches!(
@@ -412,6 +413,29 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
+    async fn stop_idle_wakeup(resources: &AcpResources) -> Result<()> {
+        use anyhow::Context;
+
+        // The ordinary published session owns a driver. These fixtures replace
+        // it before any prompt or interaction can queue a wakeup.
+        let handle = resources
+            .owned
+            .lock()
+            .await
+            .interaction_wakeup_join
+            .take()
+            .context("published session's idle wakeup driver")?;
+        handle.abort();
+        assert!(
+            handle
+                .await
+                .expect_err("the idle driver stopped")
+                .is_cancelled()
+        );
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
     async fn exercise_busy_recovery(close_during_repair: bool) -> Result<()> {
         use anyhow::Context;
 
@@ -436,6 +460,7 @@ mod tests {
                 .context("published membership")?
                 .resident_acp(&target.thread_id)?
                 .context("published resources")?;
+            stop_idle_wakeup(&resources).await?;
             let plan = resources.workflow_plan.get().context("workflow owner")?;
             let plan_file = runtime
                 .store

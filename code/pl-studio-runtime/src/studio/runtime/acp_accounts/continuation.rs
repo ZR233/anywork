@@ -221,6 +221,10 @@ with open(sys.argv[1], 'a', buffering=1) as log:
         })?;
         let saved = runtime.config_runtime.read()?;
         let revision = saved.acp.definitions["generic"].connection_revision;
+        assert!(!requests.exists(), "saving the account must remain idle");
+        runtime
+            .read_acp_initial_configuration("generic", revision, false)
+            .await?;
         let error = runtime
             .acp_accounts
             .start(crate::StartAcpAuthRequest {
@@ -235,8 +239,8 @@ with open(sys.argv[1], 'a', buffering=1) as log:
             crate::error_mapping::studio_error_from_anyhow(error).code,
             StudioErrorCode::InvalidArgument
         );
-        // Saving an enabled generic account already admitted the original background check.
-        // Unsupported usage must not add a second check, login or prompt.
+        // The configuration read owns the one probe. Unsupported usage must
+        // leave that operation and its protocol calls alone.
         let joined = tokio::time::timeout(std::time::Duration::from_secs(15), async {
             loop {
                 let state = runtime.acp_accounts.read_state();
