@@ -386,6 +386,12 @@ pub(crate) trait ErasedStorage: Send + Sync + fmt::Debug {
         thread: &'a str,
         id: &'a str,
     ) -> BoxFuture<'a, Result<Option<DurableToolTask>, ColdStoreError>>;
+    fn read_saved_inbox_message<'a>(
+        &'a self,
+        thread: &'a str,
+        epoch: current::RuntimeEpoch,
+        sequence: u64,
+    ) -> BoxFuture<'a, Result<Option<inbox::InboxRecord>, ColdStoreError>>;
     fn read_saved_process_capture<'a>(
         &'a self,
         thread: &'a str,

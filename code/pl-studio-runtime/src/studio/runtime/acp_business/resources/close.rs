@@ -3,11 +3,16 @@
 use std::sync::atomic::Ordering;
 
 use super::{AcpCloseOutcome, AcpResources, HostMcp, Owned};
+use crate::thread_assembler::ClosePurpose;
 
 impl AcpResources {
     /// The join is borrowed in place throughout every await. Cancelling a waiter
     /// cannot take it from this owner; Pending keeps worker and usage for retry.
     pub(crate) async fn close(&self) -> AcpCloseOutcome {
+        self.close_with_purpose(ClosePurpose::Preserve).await
+    }
+
+    pub(crate) async fn close_with_purpose(&self, purpose: ClosePurpose) -> AcpCloseOutcome {
         self.cancel();
         let _gate = self.association_gate.lock().await;
         // Releases only the original observation; SDK cancellation settles pending permissions.
@@ -27,17 +32,21 @@ impl AcpResources {
         let program_complete = match host_mcp.as_ref() {
             None => true,
             Some(service) => {
-                match tokio::time::timeout_at(self.cleanup.deadline(), service.close_program())
-                    .await
+                match tokio::time::timeout_at(
+                    self.cleanup.deadline(),
+                    service.close_program(purpose),
+                )
+                .await
                 {
                     Ok(Ok(())) => true,
                     Ok(Err(error)) => {
-                        owned.driver_error = Some(error.to_string());
+                        owned.driver_error.get_or_insert_with(|| error.to_string());
                         false
                     }
                     Err(_) => {
-                        owned.driver_error =
-                            Some("ACP Program owner shutdown remains pending".into());
+                        owned.driver_error.get_or_insert_with(|| {
+                            "ACP Program owner shutdown remains pending".into()
+                        });
                         false
                     }
                 }

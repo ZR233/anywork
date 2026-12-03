@@ -273,7 +273,7 @@ impl Owner {
         loop {
             self.wait_model_boundary(io, false).await?;
             if seed.retry_of.is_none() {
-                self.materialize_program_ticks()?;
+                self.prepare_inbox_delivery()?;
             }
             self.apply_pending_runtime_facts()
                 .map_err(|error| with_model_repair(seed.recovery_error.clone(), error))?;
@@ -769,7 +769,7 @@ impl Owner {
                         .iter()
                         .any(|record| record.input.id == *id && record.input.purpose.is_message())
                 });
-            self.state.consumed_messages = consumed_messages;
+            inbox::consume_through(&mut self.state, consumed_messages)?;
             // Actual submitted content supersedes owed work when its frozen batch is admitted.
             // Resume already consumed its one-shot token when reserving this execution.
             if ran_queued_work {

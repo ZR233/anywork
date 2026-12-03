@@ -388,6 +388,7 @@ impl AcpResources {
         is_root: bool,
         frontend: Option<crate::host_mcp_assets::HostMcpAsset>,
         mut instructions: String,
+        history: crate::history::HistoryStore,
     ) -> Result<OpenSetup> {
         let mut current = self.host_mcp.lock().await;
         ensure!(
@@ -396,12 +397,7 @@ impl AcpResources {
         );
         // Keep partial registrations and transport handles in the original owner even
         // if preparation fails or the waiting future is cancelled.
-        *current = Some(HostMcp::pending(
-            host,
-            caller,
-            self.cancellation.clone(),
-            Some(self.workspace_id.clone()),
-        ));
+        *current = Some(HostMcp::pending(host, caller, self.cancellation.clone()));
         let service = current.as_mut().expect("attached Host MCP owner");
         let definition = service
             .launch(
@@ -409,6 +405,7 @@ impl AcpResources {
                 frontend.as_ref().map(AsRef::as_ref),
                 self.workspace_tools.get().cloned(),
                 self.workflow_plan.get().cloned(),
+                Some(history),
             )
             .await?;
         self.program_owner

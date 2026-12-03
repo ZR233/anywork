@@ -205,6 +205,12 @@ pub enum HostCallState {
     AwaitingInteraction(HostResult),
     Complete(HostResult),
     Failed(HostError),
+    ExecutionFailed {
+        status: String,
+        code: String,
+        message: String,
+        original: HostResult,
+    },
     Cancelled {
         partial_result: Option<HostResult>,
     },

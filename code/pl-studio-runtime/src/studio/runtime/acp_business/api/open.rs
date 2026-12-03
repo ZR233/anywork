@@ -551,6 +551,7 @@ impl AcpBusinessOwner {
                         identity,
                         resources,
                         &self.config,
+                        &self.store,
                         cwd,
                         delegation,
                     )

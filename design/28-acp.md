@@ -303,12 +303,12 @@ initialize 后，真实声明 `mcpCapabilities.http` 时准备实例独占的 rm
 | --- | --- |
 | `anywork_discover_tools` | 列举或查询当前授权的 Lua 调用形式及输入。 |
 | `anywork_run_code` | 以 `input` 字符串提交 Lua 原文。准入后立即返回 `id` 和 `status`。同一实例内用相同 `clientRequestId` 和原文重试得到原任务。键限 1–128 个 ASCII 字母、数字或 `._:-`。 |
-| `anywork_task` | 使用 `list`、`get`、`read`、`cancel` 操作原 Program。分页游标为 UTF-8 字节偏移，`list` 可按 `clientRequestId` 精确查找。 |
+| `anywork_task` | 使用 `list`、`get`、`read`、`cancel` 操作原 Program。用 `readEvent` 和普通消息的 `messageRef` 读取 Inbox 原件。结果页的游标为 UTF-8 字节偏移，`list` 可按 `clientRequestId` 精确查找。 |
 | `anywork_wait` | 观察同一会话下一批可交付事件。`timeoutMs` 默认为 5000，范围 1–10000。回包包含 `events`、`timedOut`、`cursor` 和 `hasMore`。 |
 
-观察从公共 Inbox 的已确认水位开始。回包丢失时，以此前游标或省略游标重取已发批次。客户端在收到批次后，将其游标放入下一次请求，所有者才确认该批。游标绑定实例，过期或未发行的边界会被明确拒绝。超时回原确认游标；RPC 取消或传输断开只结束本次观察。批次涵盖 Program 周期提示、终态、独立进程完成及已接收的会话消息，终态携带有界预览和原件引用。Native 在模型 Step 准入时消费同一类消息，ACP 用游标确认。普通结束不触发新的 ACP prompt。
+观察从公共 Inbox 的已确认水位开始。回包丢失时，以此前游标或省略游标重取已发批次。客户端在收到批次后，将其游标放入下一次请求，所有者才确认该批。游标绑定实例，过期或未发行的边界会被明确拒绝。一次观察的期限覆盖 Owner 排队、回复和等待新事件。期限内已确认游标且没有事件时返回原确认游标。尚未确认时返回 `observation_timeout`，客户端用同一游标重试。RPC 取消或传输断开只结束本次观察。批次涵盖 Program 周期提示、终态、独立进程完成及已接收的会话消息。Native 在模型 Step 准入时消费同一类消息，ACP 用游标确认。普通结束不触发新的 ACP prompt。
 
-任务完成事实由公共运行时写入会话历史，完整原件通过原任务读取。每个 External 实例使用新的运行代次。关闭或崩溃后可查已保存的审计事实，新实例的普通查询不恢复旧实例的运行任务、键或游标。四个入口都以普通 MCP `tools/call` 返回；现代 Tasks 协商不会把 Program 回执转换成长轮询。交互回执另循下文的业务协议。
+序列化后不超过 8 KiB 的普通消息完整返回。超出单条预算的消息只返回有界预览并标记 `truncated`，客户端用 `messageRef` 和 `readEvent` 分页还原原始 payload、内容块和资源引用。确认批次后仍能按同一实例身份读取历史原件，缺失和存储故障明确报错。Program 终态仍通过 `read` 读取原任务结果，进程结果以原 PID 通过 Lua `proc` 读取。每个 External 实例使用新的运行代次。关闭或崩溃后可查已保存的审计事实，新实例的普通查询不恢复旧实例的运行任务、键或游标。四个入口都以普通 MCP `tools/call` 返回；现代 Tasks 协商不会把 Program 回执转换成长轮询。标准 `tasks/get` 将硬超时、中断和执行失败投影为失败，保留类型化原状态及部分输出。取消维持标准取消状态。交互回执另循下文的业务协议。
 
 Host MCP 注入成功时，Studio 以同一份实例目录提供 ACP 权限过滤。它仅检验对端提供的结构化工具身份：包括按常见 MCP 命名空间分隔符（`__`、`_`、`:`、`/`、`.`、`-`）解析 `mcp<sep>anywork<sep><tool>` 或 `anywork<sep><tool>` 中的程序化 `name`，以及结构化 `_meta.mcp`（要求 `server == "anywork"`、目录内精确 `tool`，且若存在 `is_mcp_tool_call` 则必须为 `true`）。当 `name` 与 `_meta.mcp` 同时存在时两者必须指向同一目录工具；显式非宿主 `name`、非法或冲突的 `_meta`、显示标题（`title`）、裸工具名、未知命名形式及目录外工具继续走待确认流程。自动答复只处理 ACP 对端的一次许可。实际 MCP 请求仍由实例凭据、原会话绑定和业务权限校验。
 

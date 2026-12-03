@@ -27,15 +27,27 @@ pub struct InboxRecord {
 pub(super) const PROGRAM_TICK_FORMAT: &str = "pl.core.task-tick";
 
 impl InboxRecord {
-    pub(super) fn is_task_completion(&self) -> bool {
+    pub fn is_task_completion(&self) -> bool {
         self.message.payload.format() == "pl.core.tool-result-reference"
             && self.message.id.strip_prefix("task-result:") == Some(&self.message.source_id)
     }
 
-    pub(super) fn is_program_tick(&self) -> bool {
+    pub fn is_program_tick(&self) -> bool {
         self.message.payload.format() == PROGRAM_TICK_FORMAT
             && self.message.id == format!("task-tick:{}", self.sequence)
     }
+}
+
+/// Validates consumption at both the Native admission and External ACK commit points.
+pub(super) fn consume_through(
+    state: &mut ThreadSnapshot,
+    sequence: u64,
+) -> Result<(), ThreadError> {
+    if sequence < state.consumed_messages || sequence > state.inbox_sequence {
+        return Err(ThreadError::InvalidIdentity);
+    }
+    state.consumed_messages = sequence;
+    Ok(())
 }
 
 impl ThreadMessage {

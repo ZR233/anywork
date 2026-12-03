@@ -32,6 +32,14 @@ struct WaitInput {
     timeout_ms: Option<u64>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReadEventInput {
+    id: String,
+    cursor: Option<usize>,
+    limit: Option<usize>,
+}
+
 impl Operation {
     fn definition(self) -> Result<ToolDefinition> {
         Ok(match self {
@@ -47,6 +55,14 @@ impl Operation {
                 for union in ["oneOf", "anyOf"] {
                     if let Some(variants) = fields.get_mut(union).and_then(Value::as_array_mut) {
                         variants.retain(|item| item["properties"]["op"]["const"] != "wait");
+                        if let Some(mut read_event) = variants
+                            .iter()
+                            .find(|item| item["properties"]["op"]["const"] == "read")
+                            .cloned()
+                        {
+                            read_event["properties"]["op"]["const"] = json!("readEvent");
+                            variants.push(read_event);
+                        }
                         for list in variants
                             .iter_mut()
                             .filter(|item| item["properties"]["op"]["const"] == "list")
@@ -61,6 +77,7 @@ impl Operation {
                     .and_then(|p| p["op"]["enum"].as_array_mut())
                 {
                     ops.retain(|op| op != "wait");
+                    ops.push(json!("readEvent"));
                 }
                 if let Some(properties) =
                     fields.get_mut("properties").and_then(Value::as_object_mut)
@@ -72,7 +89,7 @@ impl Operation {
                 }
                 ToolDefinition::json(
                     "task",
-                    "List Programs, inspect status, read original output pages or request cancellation. Use wait to observe new events.",
+                    "List Programs, inspect status, read original output pages or request cancellation. Use readEvent with the messageRef to read an Inbox original. Use wait to observe new events.",
                     schema,
                 )?
             }
@@ -138,6 +155,25 @@ impl Tool for ProgramControl {
             }
             Operation::Task => {
                 let mut arguments: serde_json::Map<String, Value> = input.decode()?;
+                if arguments.get("op").and_then(Value::as_str) == Some("readEvent") {
+                    arguments.remove("op");
+                    let request: ReadEventInput =
+                        serde_json::from_value(Value::Object(arguments)).map_err(ToolError::new)?;
+                    let limit = request.limit.unwrap_or(32 * 1024);
+                    let original = self
+                        .owner
+                        .read_external_event(&request.id, context.cancellation)
+                        .await
+                        .map_err(ToolError::new)?;
+                    let text = serde_json::to_string(&original).map_err(ToolError::new)?;
+                    let page = task_control::utf8_page(
+                        &request.id,
+                        &text,
+                        request.cursor.unwrap_or_default(),
+                        limit,
+                    )?;
+                    return crate::tool_json::json_output(&page);
+                }
                 let key = arguments
                     .remove("clientRequestId")
                     .map(serde_json::from_value)
@@ -274,31 +310,41 @@ pub(super) async fn get_call(
     id: String,
     observer: CancellationToken,
 ) -> Result<HostCall, HostError> {
-    use any_agent::thread::{ToolOutcome, task::TaskStatus};
+    use any_agent::thread::task::TaskStatus;
     let (task, delivery) = task_control::query_external_program(owner, &id, observer)
         .await
         .map_err(task_query_error)?;
-    let terminal = delivery.map(|delivery| match delivery.outcome {
-        ToolOutcome::Succeeded => host_result(Ok(delivery.output)),
-        ToolOutcome::Failed(error) => {
-            let mut result = host_result(Ok(delivery.output));
-            result.is_error = true;
-            let mut content = result.result.content().to_vec();
-            content.push(HostContent::Text(error.to_string()));
-            result.result = ToolResult::new(result.result.tool_data().clone(), content);
-            result
-        }
-        _ => host_result(Ok(delivery.output)),
-    });
+    let failure = task_control::task_failure(&task, delivery.as_ref());
+    let original = delivery.map(|delivery| host_result(Ok(delivery.output)));
     let state = match task.status {
-        TaskStatus::Running | TaskStatus::Cancelling => HostCallState::Pending,
-        TaskStatus::Cancelled => HostCallState::Cancelled {
-            partial_result: terminal,
-        },
-        _ => terminal.map_or(
+        TaskStatus::Queued | TaskStatus::Running | TaskStatus::Cancelling => HostCallState::Pending,
+        TaskStatus::Succeeded => original.map_or(
             HostCallState::Failed(HostError::ResultUnavailable),
             HostCallState::Complete,
         ),
+        TaskStatus::Cancelled => HostCallState::Cancelled {
+            partial_result: original.map(|mut original| {
+                original.is_error = true;
+                original
+            }),
+        },
+        TaskStatus::Failed | TaskStatus::TimedOut | TaskStatus::Interrupted => {
+            match (failure, original) {
+                (Some(failure), Some(mut original)) => {
+                    original.is_error = true;
+                    HostCallState::ExecutionFailed {
+                        status: serde_json::to_value(task.status)
+                            .ok()
+                            .and_then(|value| value.as_str().map(str::to_owned))
+                            .ok_or(HostError::ResultUnavailable)?,
+                        code: failure.code.to_owned(),
+                        message: failure.message,
+                        original,
+                    }
+                }
+                _ => HostCallState::Failed(HostError::ResultUnavailable),
+            }
+        }
     };
     let time = |ms: Option<u64>| {
         super::super::format_export_utc_rfc3339(
@@ -344,5 +390,82 @@ fn task_query_error(error: any_agent::thread::ThreadError) -> HostError {
         ThreadError::TaskNotFound { .. } | ThreadError::InvalidDriver => HostError::CallUnavailable,
         ThreadError::Closed | ThreadError::Cancelled => HostError::Closed,
         _ => HostError::ResultUnavailable,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use any_agent::{
+        control::{ProgramTiming, register_run_code},
+        thread::ThreadError,
+        tool::opaque::{CallContext, Registration},
+    };
+    use pl_agent_tool::ToolHandle;
+
+    struct InterruptedProgram(ToolDefinition);
+
+    impl Tool for InterruptedProgram {
+        type Input = OpaquePayload;
+        type Context = CallContext;
+        type Output = ToolOutput;
+        type Error = ToolError;
+
+        fn definition(&self) -> &ToolDefinition {
+            &self.0
+        }
+
+        async fn execute(&self, _: OpaquePayload, _: CallContext) -> Result<ToolOutput, ToolError> {
+            Err(ToolError::new(ThreadError::TaskInterrupted)
+                .with_output(ToolOutput::json(json!({"partial": "retained"}))))
+        }
+    }
+
+    #[tokio::test]
+    async fn interrupted_program_keeps_the_typed_failure_and_author_data() -> Result<()> {
+        let owner = AgentHost::start_external("interrupted-program".into())?;
+        let definition = ToolDefinition::text("run_code", "Interrupt with partial output")?;
+        owner
+            .register_tools(vec![register_run_code(
+                Registration::prepare("run_code".into(), definition.clone(), false)?
+                    .attach(ToolHandle::new(InterruptedProgram(definition))),
+                |_| {
+                    Ok(ProgramTiming {
+                        wake_interval: None,
+                        timeout: None,
+                    })
+                },
+            )?])
+            .await?;
+        let receipt = owner
+            .submit_external(
+                ExternalProgram {
+                    input: OpaquePayload::text("interrupted"),
+                    client_request_id: None,
+                    prompt_id: None,
+                },
+                CancellationToken::new(),
+            )
+            .await?;
+        let original = owner
+            .wait_task(&receipt.id, CancellationToken::new())
+            .await?;
+        assert_eq!(original.output.data(), Some(&json!({"partial":"retained"})));
+        let call = get_call(&owner, receipt.id, CancellationToken::new()).await?;
+        let HostCallState::ExecutionFailed {
+            status,
+            code,
+            original,
+            ..
+        } = call.state
+        else {
+            anyhow::bail!("expected a failed Program query");
+        };
+        assert_eq!(status, "interrupted");
+        assert_eq!(code, "interrupted");
+        assert!(original.is_error);
+        assert_eq!(original.result.data(), Some(&json!({"partial":"retained"})));
+        owner.close().await?;
+        Ok(())
     }
 }

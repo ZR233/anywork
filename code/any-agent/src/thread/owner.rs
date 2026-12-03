@@ -495,7 +495,7 @@ impl Owner {
             self.fail_owner_work(error);
         }
         if self.driver_mode.is_external()
-            && let Err(error) = self.prepare_external_events()
+            && let Err(error) = self.prepare_inbox_delivery()
         {
             self.fail_owner_work(error);
         }
@@ -672,9 +672,14 @@ impl Owner {
             UserCommand::DiscoverExternal(input, reply) => {
                 let _ = reply.send(self.discover_external(input));
             }
-            UserCommand::ReadExternalEvents(cursor, reply) => {
+            UserCommand::ReadExternalEvents(observation, reply) => {
                 if !reply.is_closed() {
-                    let _ = reply.send(self.read_external_events(cursor));
+                    let _ = reply.send(self.read_external_events(observation));
+                }
+            }
+            UserCommand::ExternalEventOriginal(sequence, reply) => {
+                if !reply.is_closed() {
+                    let _ = reply.send(self.external_event_original(sequence));
                 }
             }
             UserCommand::StopExternalScope(scope, reply) => {

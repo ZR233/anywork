@@ -343,7 +343,7 @@ async fn production_stdio_interaction_state_uses_the_current_request_version() {
             );
             assert!(result.content.iter().any(|content| {
                 content.as_text().is_some_and(|text| {
-                    text.text.contains("anywork_get_tool_task")
+                    text.text.contains("anywork_interaction_status")
                         && text.text.contains(INTERACTION_CALL_ID)
                 })
             }));
@@ -401,7 +401,7 @@ async fn production_stdio_hands_off_only_when_modern_requests_declare_tasks() {
                 json!({"result": {
                     "taskId": id,
                     "status": "running",
-                    "message": "Execution is owned by this instance; observe with anywork_wait and anywork_get_tool_task."
+                    "message": "Execution is owned by this instance. Query its original task through this MCP session."
                 }})
             );
             let meta = result.meta.unwrap();

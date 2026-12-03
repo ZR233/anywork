@@ -829,7 +829,24 @@ async fn factory_stream_publication_prompt_and_real_reclamation() -> Result<()> 
         .store
         .paths()
         .session_paths(&fixture.workspace.id, &target.thread_id)?;
-    assert!(!native_paths.history_database().exists());
+    let tool_history = fixture.runtime.store.history(&target.thread_id).await?;
+    let reader = tool_history.reader();
+    let demand = crate::history::HistoryDemand::default();
+    assert!(
+        reader
+            .turns_page(None, None, demand.clone())
+            .await?
+            .entries
+            .is_empty()
+    );
+    assert!(
+        reader
+            .costs_page(None, None, demand)
+            .await?
+            .entries
+            .is_empty()
+    );
+    reader.close().await;
     assert!(!native_paths.session_manifest().exists());
     let reused = fixture
         .runtime

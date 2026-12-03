@@ -45,6 +45,7 @@ pub(crate) async fn prepare_open(
     identity: &crate::AgentThreadIdentity,
     resources: &Arc<AcpResources>,
     config: &ConfigRuntime,
+    store: &crate::studio::StudioStore,
     cwd: &str,
     selection: crate::DelegationSettings,
 ) -> Result<PrepareOpen> {
@@ -58,12 +59,16 @@ pub(crate) async fn prepare_open(
     };
     let caller = identity.agent_id.clone();
     let is_root = identity.parent_agent_id.is_none();
+    let history = store
+        .history_for(&resources.workspace_id, identity.thread_id.as_str())
+        .await?;
     let resources = Arc::downgrade(resources);
     Ok(Arc::new(move |capabilities| {
         let resources = resources.clone();
         let host = host.clone();
         let caller = caller.clone();
-        let mut instructions = instructions.clone();
+        let instructions = instructions.clone();
+        let history = history.clone();
         Box::pin(async move {
             let resources = resources.upgrade().ok_or(pl_acp::session::Error::Closed)?;
             let frontend = if capabilities.mcp_capabilities.http {
@@ -76,19 +81,8 @@ pub(crate) async fn prepare_open(
                         .map_err(|error| pl_acp::session::Error::Preparation(error.to_string()))?,
                 )
             };
-            instructions.push_str(
-                "\nDiscover host-managed agent delegation, member queries, report waiting, \
-                 interruption and closing with `anywork_discover_tools`. Call the discovered \
-                 tools in a Program. Use the returned agent and profile IDs. A spawn receipt \
-                 confirms acceptance; use `tools.wait_agent` and its report cursor to observe \
-                 the child's actual completion.\n\
-                 Use `anywork_plan_current`, `anywork_plan_next`, and `anywork_plan_history` to \
-                 inspect your own Plan.\n\
-                 These host MCP tools do not grant recursive child-agent spawning or override \
-                 configured filesystem restrictions.\n",
-            );
             resources
-                .prepare_host_mcp(host, caller, is_root, frontend, instructions)
+                .prepare_host_mcp(host, caller, is_root, frontend, instructions, history)
                 .await
                 .map_err(|error| pl_acp::session::Error::Preparation(error.to_string()))
         })
@@ -307,7 +301,6 @@ pub(crate) struct HostMcp {
     tools: Arc<BTreeMap<String, HostBinding>>,
     interactions: Arc<InteractionCalls>,
     protocol_closed: bool,
-    workspace_id: Option<String>,
     program_owner: Option<any_agent::thread::AgentHost>,
     program_history: Option<Arc<crate::studio::storage::thread_writer::HistoryChannel>>,
 }
@@ -318,7 +311,6 @@ impl HostMcp {
         host: StudioAgentHost,
         caller: crate::AgentId,
         domain_closed: CancellationToken,
-        workspace_id: Option<String>,
     ) -> Self {
         Self {
             shutdown: CancellationToken::new(),
@@ -333,7 +325,6 @@ impl HostMcp {
             tools: Arc::new(BTreeMap::new()),
             interactions: Arc::new(InteractionCalls::default()),
             protocol_closed: false,
-            workspace_id,
             program_owner: None,
             program_history: None,
         }
@@ -345,6 +336,7 @@ impl HostMcp {
         frontend: Option<&std::path::Path>,
         workspace: Option<Arc<super::acp_workspace_tools::WorkspaceTools>>,
         workflow_plan: Option<Arc<super::acp_business::AcpWorkflowPlanOwner>>,
+        history: Option<crate::history::HistoryStore>,
     ) -> Result<schema::McpServer> {
         let tools = Arc::get_mut(&mut self.tools).context("Host MCP tools already published")?;
         Arc::get_mut(&mut self.interactions)
@@ -358,24 +350,17 @@ impl HostMcp {
             self.host.identity.thread_id.as_str().to_owned(),
         )?;
         self.program_owner = Some(program_owner.clone());
+        if let Some(history) = history {
+            self.program_history = Some(
+                crate::studio::storage::thread_writer::ThreadStorageSink::attach_external(
+                    history,
+                    &program_owner,
+                )
+                .await?,
+            );
+        }
         let mut registrations = if let Some(workspace) = workspace.as_ref() {
             workspace.attach_program_resources(&program_owner).await?;
-            if let Some(store) = &workspace.binding.studio_store {
-                self.program_history = Some(
-                    crate::studio::storage::thread_writer::ThreadStorageSink::attach_external(
-                        store
-                            .history_for(
-                                self.workspace_id
-                                    .as_deref()
-                                    .context("ACP workspace identity is missing")?,
-                                self.host.identity.thread_id.as_str(),
-                            )
-                            .await?,
-                        &program_owner,
-                    )
-                    .await?,
-                );
-            }
             workspace.registrations().await?
         } else {
             vec![pl_tool::lua::LuaTool::new().registration()?]
@@ -507,8 +492,23 @@ impl HostMcp {
              source and key. Wait for events with anywork_wait, and pass its cursor in the next \
              wait only after receiving the events. An observation timeout does not stop a Program. \
              Use anywork_task get/read for the original result and cancel to request cancellation. \
+             A truncated Inbox message includes a messageRef. Use anywork_task with op=readEvent \
+             and that id, following nextCursor to recover the original after ACK. \
              A completed Program does not start a new prompt.\n",
         );
+        instructions.push_str(
+            "\nDiscover host-managed agent delegation, member queries, report waiting, \
+             interruption and closing with `anywork_discover_tools`. Call the discovered \
+             tools in a Program. Use the returned agent and profile IDs. A spawn receipt \
+             confirms acceptance; use `tools.wait_agent` and its report cursor to observe \
+             the child's actual completion.\n",
+        );
+        if self.tools.contains_key("anywork_plan_current") {
+            instructions.push_str(
+                "\nUse `anywork_plan_current`, `anywork_plan_next`, and `anywork_plan_history` \
+                 to inspect your own Plan.\n",
+            );
+        }
         if self.tools.contains_key("anywork_request_user_input") {
             instructions.push_str(
                 "\nCall `anywork_request_user_input` for questions requiring the user's answer. \
@@ -531,16 +531,28 @@ impl HostMcp {
         }
     }
 
-    pub(super) async fn close_program(&self) -> Result<()> {
+    pub(super) async fn close_program(
+        &self,
+        purpose: crate::thread_assembler::ClosePurpose,
+    ) -> Result<()> {
+        use crate::thread_assembler::ClosePurpose;
         if let Some(owner) = &self.program_owner {
             if owner.snapshot().lifecycle != any_agent::thread::ThreadLifecycle::Closed {
-                owner.close().await?;
+                match purpose {
+                    ClosePurpose::Preserve => owner.close().await?,
+                    ClosePurpose::Delete => owner.close_for_deletion().await?,
+                }
             }
             if let Some(history) = &self.program_history {
-                history
-                    .drain_isolated_for_close(self.host.identity.thread_id.as_str())
-                    .await?;
-                history.stop_and_join().await?;
+                match purpose {
+                    ClosePurpose::Preserve => {
+                        history
+                            .drain_isolated_for_close(self.host.identity.thread_id.as_str())
+                            .await?;
+                        history.stop_and_join().await?;
+                    }
+                    ClosePurpose::Delete => history.stop_and_join_for_deletion().await?,
+                }
             }
         }
         Ok(())
@@ -1489,6 +1501,7 @@ impl HostTools for Handler {
                 }
                 HostCallState::Cancelled { partial_result } => (partial_result.as_ref(), None),
                 HostCallState::Pending => (None, Some(call.call_id.as_str())),
+                HostCallState::ExecutionFailed { original, .. } => (Some(original), None),
                 HostCallState::Failed(_) => (None, None),
             },
         };
@@ -1652,10 +1665,11 @@ impl Handler {
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
-    use std::sync::Arc;
+    use std::sync::{Arc, atomic::Ordering};
 
     use anyhow::{Context, Result, ensure};
     use pl_acp::session::schema;
+    use pl_studio_mcp::{HostCallOutcome, HostInvocation, HostTools};
     use reqwest::{Client, header};
     use serde_json::{Value, json};
     use tokio_util::sync::CancellationToken;
@@ -1723,9 +1737,9 @@ mod tests {
             workspace: Option<Arc<WorkspaceTools>>,
             workflow_plan: Option<Arc<crate::studio::runtime::acp_business::AcpWorkflowPlanOwner>>,
         ) -> Result<(Self, schema::McpServer)> {
-            let mut service = Self::pending(host, caller, domain_closed, None);
+            let mut service = Self::pending(host, caller, domain_closed);
             match service
-                .launch(is_root, frontend, workspace, workflow_plan)
+                .launch(is_root, frontend, workspace, workflow_plan, None)
                 .await
             {
                 Ok(definition) => Ok((service, definition)),
@@ -2275,7 +2289,6 @@ mod tests {
                     .store
                     .session_scratch_dir_for(&fixture.workspace.id, &open.target.thread_id)?,
                 transfer: None,
-                studio_store: None,
             };
             let mut workspace = SshWorkspaceMcp {
                 fixture: &fixture,
@@ -2296,7 +2309,9 @@ mod tests {
         for (mut service, tools) in services {
             for closed in [
                 service.close().await,
-                service.close_program().await,
+                service
+                    .close_program(crate::thread_assembler::ClosePurpose::Preserve)
+                    .await,
                 tools.close().await,
                 service.close_tools().await,
             ] {
@@ -2345,16 +2360,26 @@ mod tests {
                     ]
                     .into()
                 );
+                let mut instructions = String::new();
+                workspace.services.last().context("Host MCP service")?.0
+                    .append_tool_instructions(&mut instructions);
+                let named_tools: std::collections::BTreeSet<_> = instructions
+                    .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                    .filter(|word| word.starts_with("anywork_") && *word != "anywork_")
+                    .collect();
+                assert_eq!(named_tools, advertised);
+                assert!(instructions.contains("tools.wait_agent"));
                 let discovery = peer
                     .tool(
                         "anywork_discover_tools",
                         json!({"ids":["exec","git_status"]}),
                     )
                     .await?;
-                assert!(discovery.to_string().contains("tools.exec"));
+                assert_eq!(discovery["tools"][0]["id"], "exec");
+                assert_eq!(discovery["tools"][0]["call"], r#"tools["exec"](args)"#);
 
                 let source = r#"--! wake_ms=-1
-local pid = tools.exec({command="printf marker >> marker.txt; printf output"})
+local pid = tools.exec({command="printf marker >> marker.txt; while [ ! -f release.txt ]; do sleep 0.02; done; printf output"})
 return proc.wait(pid)"#;
                 let args = json!({"input":source, "clientRequestId":"once"});
                 peer.discard_tool_response("anywork_run_code", args.clone())
@@ -2370,8 +2395,50 @@ return proc.wait(pid)"#;
                     .await?;
                 assert_eq!(receipt["id"], recovered["tasks"][0]["id"]);
                 assert_eq!(recovered["tasks"].as_array().unwrap().len(), 1);
+                let mut cursor = Value::Null;
+                for _ in 0..2 {
+                    let empty = peer.tool("anywork_wait", json!({
+                        "cursor":cursor, "timeoutMs":100
+                    })).await?;
+                    assert_eq!(empty["timedOut"], true);
+                    assert_eq!(empty["events"], json!([]));
+                    cursor = empty["cursor"].clone();
+                    let running = peer.tool("anywork_task", json!({
+                        "op":"get", "id":receipt["id"]
+                    })).await?;
+                    assert_eq!(running["status"], "running");
+                }
+                let read_id = peer.next_id;
+                peer.next_id += 1;
+                let counter = workspace.services.last().context("Host MCP service")?.0.observed_counter();
+                let before = counter.load(Ordering::Acquire);
+                let waiting_peer = peer.clone();
+                let wait_cursor = cursor.clone();
+                let awaiting = tokio::spawn(async move {
+                    waiting_peer.post(json!({
+                        "jsonrpc":"2.0", "id":read_id, "method":"tools/call",
+                        "params":{"name":"anywork_wait","arguments":{"cursor":wait_cursor,"timeoutMs":10000}}
+                    }), Some(&waiting_peer.bearer)).await
+                });
+                tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                    while counter.load(Ordering::Acquire) == before {
+                        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                    }
+                }).await?;
+                let cancellation = peer.post(json!({
+                    "jsonrpc":"2.0","method":"notifications/cancelled",
+                    "params":{"requestId":read_id,"reason":"fixture disconnects the observer"}
+                }), Some(&peer.bearer)).await?;
+                assert!(cancellation.status().is_success());
+                awaiting.abort();
+                let _ = awaiting.await;
+                let running = reconnect.tool("anywork_task", json!({
+                    "op":"get","id":receipt["id"]
+                })).await?;
+                assert_eq!(running["status"], "running");
+                tokio::fs::write(workspace.root.join("release.txt"), b"release").await?;
 
-                let wait = json!({"timeoutMs":10000});
+                let wait = json!({"cursor":cursor,"timeoutMs":10000});
                 reconnect
                     .discard_tool_response("anywork_wait", wait.clone())
                     .await?;
@@ -2382,7 +2449,7 @@ return proc.wait(pid)"#;
                 let empty = peer
                     .tool(
                         "anywork_wait",
-                        json!({"cursor":offered["cursor"],"timeoutMs":5}),
+                        json!({"cursor":offered["cursor"],"timeoutMs":100}),
                     )
                     .await?;
                 assert_eq!(empty["events"], json!([]));
@@ -2402,6 +2469,171 @@ return proc.wait(pid)"#;
             })
         })
         .await
+    }
+
+    #[tokio::test]
+    async fn modern_tasks_report_the_original_program_terminal_status() -> Result<()> {
+        use any_agent::thread::task::TaskStatus;
+        with_ssh_workspace(|workspace| {
+            Box::pin(async move {
+                let mut peer = workspace.start_default().await?;
+                let owner = workspace
+                    .services
+                    .last()
+                    .context("Host MCP service")?
+                    .0
+                    .program_owner()
+                    .context("Program owner")?
+                    .clone();
+                let mut modern = peer.clone();
+                modern.modern = true;
+                modern.task_capability = true;
+                for (source, status, protocol_status) in [
+                    ("return 'success'", TaskStatus::Succeeded, "completed"),
+                    ("error('original failure')", TaskStatus::Failed, "failed"),
+                    (
+                        "--! wake_ms=-1\nsleep(10000)",
+                        TaskStatus::Cancelled,
+                        "cancelled",
+                    ),
+                    (
+                        "--! wake_ms=-1\n--! timeout_ms=100\nsleep(10000)",
+                        TaskStatus::TimedOut,
+                        "failed",
+                    ),
+                ] {
+                    let accepted = peer
+                        .tool("anywork_run_code", json!({"input":source}))
+                        .await?;
+                    let id = accepted["id"].as_str().context("Program receipt id")?;
+                    if status == TaskStatus::Cancelled {
+                        peer.tool("anywork_task", json!({"op":"cancel","id":id}))
+                            .await?;
+                    }
+                    owner.wait_task(id, CancellationToken::new()).await?;
+                    let task = peer
+                        .tool("anywork_task", json!({"op":"get","id":id}))
+                        .await?;
+                    assert_eq!(task["status"], json!(status));
+                    let original = peer
+                        .tool("anywork_task", json!({"op":"read","id":id}))
+                        .await?;
+                    assert_eq!(original["terminal"], true);
+                    assert!(
+                        !original["content"]
+                            .as_str()
+                            .context("original result")?
+                            .is_empty()
+                    );
+                    let queried = modern.request("tasks/get", json!({"taskId":id})).await?;
+                    let result = &queried["result"];
+                    assert_eq!(result["status"], protocol_status, "{queried}");
+                    match status {
+                        TaskStatus::Succeeded => assert_eq!(result["result"]["isError"], false),
+                        TaskStatus::Failed | TaskStatus::TimedOut => {
+                            assert_eq!(result["error"]["data"]["taskStatus"], json!(status));
+                            assert_eq!(result["error"]["data"]["code"], task["error"]["code"]);
+                            assert_eq!(
+                                result["_meta"]["io.anywork/partialResult"]["isError"],
+                                true
+                            );
+                        }
+                        TaskStatus::Cancelled => {
+                            assert_eq!(
+                                result["_meta"]["io.anywork/partialResult"]["isError"],
+                                true
+                            );
+                        }
+                        other => panic!("unexpected fixture outcome {other:?}"),
+                    }
+                }
+                Ok(())
+            })
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn ipc_disconnect_ends_wait_and_reconnect_reads_original_program() -> Result<()> {
+        use pl_studio_mcp::ipc::IpcClient;
+
+        async fn tool(peer: &IpcClient, tool_id: &str, arguments: Value) -> Result<Value> {
+            let outcome = peer
+                .invoke(
+                    HostInvocation {
+                        tool_id: tool_id.into(),
+                        arguments: serde_json::from_value(arguments)?,
+                        request_state: None,
+                    },
+                    CancellationToken::new(),
+                )
+                .await?;
+            let HostCallOutcome::Direct(reply) = outcome else {
+                anyhow::bail!("Program controls must reply directly");
+            };
+            ensure!(!reply.is_error, "Program control returned a tool error");
+            reply
+                .result
+                .data()
+                .cloned()
+                .context("Program control returned no structured data")
+        }
+
+        with_ssh_workspace(|workspace| {
+            Box::pin(async move {
+                let tools = WorkspaceTools::new(workspace.binding.clone(), &workspace.config);
+                let frontend = std::env::current_exe()?;
+                let (service, _) = HostMcp::start_bound(
+                    workspace.host.clone(), workspace.caller.clone(), workspace.cancellation.clone(),
+                    true, Some(&frontend), Some(tools.clone()),
+                ).await?;
+                let ipc = service.ipc.as_ref().context("stdio IPC endpoint")?;
+                let (endpoint, capability) = (ipc.endpoint().to_owned(), ipc.capability().to_owned());
+                let counter = service.observed_counter();
+                workspace.services.push((service, tools));
+                let peer = IpcClient::connect(endpoint.clone(), capability.clone()).await?;
+                let source = r#"--! wake_ms=-1
+local pid = tools.exec({command="printf ipc >> ipc-marker.txt; while [ ! -f ipc-release.txt ]; do sleep 0.02; done; printf original"})
+return proc.wait(pid)"#;
+                let receipt = tool(&peer, "anywork_run_code", json!({
+                    "input":source, "clientRequestId":"ipc-thread-once",
+                })).await?;
+                let empty = tool(&peer, "anywork_wait", json!({"timeoutMs":100})).await?;
+                assert_eq!(empty["timedOut"], true);
+                let before = counter.load(Ordering::Acquire);
+                let awaiting = peer.clone();
+                let cursor = empty["cursor"].clone();
+                let waiter = tokio::spawn(async move {
+                    tool(&awaiting, "anywork_wait", json!({"cursor":cursor, "timeoutMs":10000})).await
+                });
+                tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                    while counter.load(Ordering::Acquire) == before {
+                        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                    }
+                }).await?;
+                peer.close().await?;
+                assert!(waiter.await?.is_err());
+
+                let peer = IpcClient::connect(endpoint, capability).await?;
+                let pending = tool(&peer, "anywork_task", json!({
+                    "op":"get","id":receipt["id"],
+                })).await?;
+                assert_eq!(pending["status"], "running");
+                tokio::fs::write(workspace.root.join("ipc-release.txt"), b"release").await?;
+                let restored = tool(&peer, "anywork_wait", json!({
+                    "cursor":empty["cursor"],"timeoutMs":10000,
+                })).await?;
+                assert_eq!(restored["events"][0]["id"], receipt["id"]);
+                assert_eq!(restored["events"][0]["status"], "succeeded");
+                let original = tool(&peer, "anywork_task", json!({
+                    "op":"read","id":receipt["id"],
+                })).await?;
+                assert!(original["content"].as_str().context("original result")?.contains("original"));
+                assert_eq!(tokio::fs::read_to_string(workspace.root.join("ipc-marker.txt")).await?, "ipc");
+                peer.close().await?;
+                Ok(())
+            })
+        }).await
     }
 
     #[tokio::test]
@@ -2464,7 +2696,9 @@ return proc.wait(pid)"#;
         }
         .await;
         service.close().await?;
-        service.close_program().await?;
+        service
+            .close_program(crate::thread_assembler::ClosePurpose::Preserve)
+            .await?;
         service.close_tools().await?;
         fixture.runtime.close_acp_session(target).await?;
         fixture.runtime.shutdown_runtime().await?;

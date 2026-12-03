@@ -226,14 +226,9 @@ async fn execute(
             );
             result["preview"] = json!(preview);
             result["resultAvailable"] = json!(delivery.is_some());
-            let error = match delivery.as_ref().map(|delivery| &delivery.outcome) {
-                Some(ToolOutcome::Failed(error)) => {
-                    Some(json!({"code": error.control_error_code(), "message": error.to_string()}))
-                }
-                _ => task_status_error(task.status),
-            };
+            let error = task_failure(&task, delivery.as_ref());
             if let Some(error) = error {
-                result["error"] = error;
+                result["error"] = json!(error);
             }
             result
         }
@@ -262,25 +257,9 @@ async fn execute(
                 }
                 let text =
                     serde_json::to_string(delivery.output.result()).map_err(ToolError::new)?;
-                if start > text.len() || !text.is_char_boundary(start) {
-                    return Err(ToolError::new(super::ControlInputError::InvalidArgument));
-                }
-                let end = if start < text.len() {
-                    // A page must make progress even when the next scalar exceeds the limit.
-                    let width = text[start..]
-                        .chars()
-                        .next()
-                        .expect("nonempty suffix")
-                        .len_utf8();
-                    let mut end = start.saturating_add(limit.max(width)).min(text.len());
-                    while !text.is_char_boundary(end) {
-                        end -= 1;
-                    }
-                    end
-                } else {
-                    start
-                };
-                json!({"id": id, "cursor": start, "nextCursor": (end < text.len()).then_some(end), "content": &text[start..end], "terminal": true})
+                let mut page = utf8_page(&id, &text, start, limit)?;
+                page["terminal"] = json!(true);
+                page
             } else {
                 json!({"id": id, "cursor": start, "nextCursor": null, "content": "", "terminal": false})
             }
@@ -305,6 +284,26 @@ async fn execute(
     Ok(ToolOutput::from_data(result, media))
 }
 
+/// Projects a page of an original, with byte offsets and progress at UTF-8 boundaries.
+pub fn utf8_page(id: &str, text: &str, start: usize, limit: usize) -> Result<Value, ToolError> {
+    if !(1..=65536).contains(&limit) || start > text.len() || !text.is_char_boundary(start) {
+        return Err(ToolError::new(super::ControlInputError::InvalidArgument));
+    }
+    let end = if let Some(next) = text[start..].chars().next() {
+        text.floor_char_boundary(
+            start
+                .saturating_add(limit.max(next.len_utf8()))
+                .min(text.len()),
+        )
+    } else {
+        start
+    };
+    Ok(json!({
+        "id": id, "cursor": start, "nextCursor": (end < text.len()).then_some(end),
+        "content": &text[start..end],
+    }))
+}
+
 fn task_order(task: &TaskRecord) -> (u64, &str) {
     (task.started_sequence.unwrap_or_default(), &task.id)
 }
@@ -316,14 +315,41 @@ fn summary(task: &TaskRecord) -> Value {
     json!({"id": task.id, "status": task.status, "elapsedMs": task.elapsed_ms(), "wakeIntervalMs": wake, "cancelRequested": task.cancel_requested})
 }
 
-fn task_status_error(status: TaskStatus) -> Option<Value> {
-    let error = match status {
+#[derive(Debug, serde::Serialize)]
+pub struct TaskFailure {
+    pub code: &'static str,
+    pub message: String,
+}
+
+/// The committed execution failure, shared by ordinary and protocol task queries.
+pub fn task_failure(
+    task: &TaskRecord,
+    delivery: Option<&crate::thread::ToolDelivery>,
+) -> Option<TaskFailure> {
+    let error = match task.status {
         TaskStatus::Cancelled => ThreadError::Cancelled,
         TaskStatus::TimedOut => ThreadError::TaskTimedOut,
         TaskStatus::Interrupted => ThreadError::TaskInterrupted,
-        _ => return None,
+        TaskStatus::Failed => {
+            let Some(ToolOutcome::Failed(error)) = delivery.map(|item| &item.outcome) else {
+                return None;
+            };
+            return Some(TaskFailure {
+                code: error.control_error_code(),
+                message: error.to_string(),
+            });
+        }
+        TaskStatus::Queued
+        | TaskStatus::Running
+        | TaskStatus::Cancelling
+        | TaskStatus::Succeeded => {
+            return None;
+        }
     };
-    Some(json!({"code": error.control_error_code(), "message": error.to_string()}))
+    Some(TaskFailure {
+        code: error.control_error_code(),
+        message: error.to_string(),
+    })
 }
 
 async fn program(

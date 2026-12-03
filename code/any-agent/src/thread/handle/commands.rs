@@ -14,8 +14,12 @@ pub(in crate::thread) enum UserCommand {
         oneshot::Sender<Result<crate::tool::ToolOutput, ThreadError>>,
     ),
     ReadExternalEvents(
-        Option<String>,
+        external::EventObservation,
         oneshot::Sender<Result<external::EventBatch, ThreadError>>,
+    ),
+    ExternalEventOriginal(
+        u64,
+        oneshot::Sender<Result<external::EventOriginal, ThreadError>>,
     ),
     StopExternalScope(String, oneshot::Sender<Result<(), ThreadError>>),
     ExternalTaskReader(
@@ -119,6 +123,9 @@ impl UserCommand {
                 let _ = reply.send(Err(error));
             }
             Self::ReadExternalEvents(_, reply) => {
+                let _ = reply.send(Err(error));
+            }
+            Self::ExternalEventOriginal(_, reply) => {
                 let _ = reply.send(Err(error));
             }
             Self::StopExternalScope(_, reply) => {

@@ -13,6 +13,7 @@ const MAX_PROGRAMS: usize = 64;
 const MAX_REQUEST_KEYS: usize = 4096;
 const MAX_PAGE_BYTES: usize = 32 * 1024;
 const MAX_PAGE_EVENTS: usize = 32;
+const MAX_INLINE_MESSAGE_BYTES: usize = 8 * 1024;
 
 /// A trusted host submits original Program input under its current prompt scope.
 #[derive(Debug)]
@@ -29,6 +30,25 @@ pub struct EventBatch {
     pub timed_out: bool,
     pub cursor: String,
     pub has_more: bool,
+}
+
+#[derive(Debug)]
+pub(in crate::thread) struct EventObservation {
+    cursor: Option<String>,
+    deadline: Instant,
+    cancellation: CancellationToken,
+}
+
+impl EventObservation {
+    fn check(&self) -> Result<(), ThreadError> {
+        if self.cancellation.is_cancelled() {
+            return Err(ThreadError::Cancelled);
+        }
+        if Instant::now() >= self.deadline {
+            return Err(ThreadError::EventObservationTimeout);
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug)]
@@ -64,6 +84,12 @@ struct OfferedBatch {
     cursor: String,
     sequences: Vec<u64>,
     has_more: bool,
+}
+
+#[derive(Debug)]
+pub(super) enum EventOriginal {
+    Live(inbox::ThreadMessage),
+    Stored(cold::StorageHandle, String),
 }
 
 impl AgentHost {
@@ -154,6 +180,49 @@ impl AgentHost {
             .is_some_and(|suffix| uuid::Uuid::parse_str(suffix).is_ok())
     }
 
+    /// Reads the original of an offered ordinary Inbox message, including after ACK.
+    pub async fn read_external_event(
+        &self,
+        reference: &str,
+        observer: CancellationToken,
+    ) -> Result<inbox::ThreadMessage, ThreadError> {
+        let sequence = reference
+            .split_once(':')
+            .filter(|(epoch, _)| {
+                epoch.parse::<current::RuntimeEpoch>().ok() == Some(self.runtime_epoch)
+            })
+            .and_then(|(_, sequence)| sequence.parse::<u64>().ok())
+            .filter(|&sequence| sequence != 0)
+            .ok_or(ThreadError::InvalidEventReference)?;
+        let (reply, response) = oneshot::channel();
+        let read = async {
+            self.user_commands
+                .send(UserCommand::ExternalEventOriginal(sequence, reply))
+                .await
+                .map_err(|_| ThreadError::Closed)?;
+            match response.await.map_err(|_| ThreadError::Closed)?? {
+                EventOriginal::Live(message) => Ok(message),
+                EventOriginal::Stored(store, thread) => store
+                    .0
+                    .read_saved_inbox_message(&thread, self.runtime_epoch, sequence)
+                    .await
+                    .map_err(|error| ThreadError::Storage(Arc::new(error)))?
+                    .filter(|record| {
+                        record.sequence == sequence
+                            && !record.is_task_completion()
+                            && !record.is_program_tick()
+                    })
+                    .map(|record| record.message)
+                    .ok_or(ThreadError::EventOriginalUnavailable),
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = observer.cancelled() => Err(ThreadError::Cancelled),
+            result = read => result,
+        }
+    }
+
     /// Each read is serialized with publication and ACK. The mailbox never waits for an event.
     pub async fn observe_next_event(
         &self,
@@ -162,12 +231,23 @@ impl AgentHost {
         observer: CancellationToken,
     ) -> Result<EventBatch, ThreadError> {
         let mut updates = self.snapshots.clone();
+        let cancellation = observer.child_token();
+        let _cancel_on_drop = cancellation.clone().drop_guard();
+        let mut confirmed = None;
         loop {
+            if Instant::now() >= deadline {
+                return confirmed.ok_or(ThreadError::EventObservationTimeout);
+            }
             updates.mark_unchanged();
             let (reply, response) = oneshot::channel();
+            let observation = EventObservation {
+                cursor: cursor.clone(),
+                deadline,
+                cancellation: cancellation.clone(),
+            };
             let read = async {
                 self.user_commands
-                    .send(UserCommand::ReadExternalEvents(cursor.clone(), reply))
+                    .send(UserCommand::ReadExternalEvents(observation, reply))
                     .await
                     .map_err(|_| ThreadError::Closed)?;
                 response.await.map_err(|_| ThreadError::Closed)?
@@ -175,16 +255,25 @@ impl AgentHost {
             let batch = tokio::select! {
                 biased;
                 _ = observer.cancelled() => return Err(ThreadError::Cancelled),
-                result = read => result?,
+                result = read => match result {
+                    Err(ThreadError::EventObservationTimeout) => {
+                        return confirmed.ok_or(ThreadError::EventObservationTimeout);
+                    }
+                    result => result?,
+                },
+                _ = tokio::time::sleep_until(deadline) => {
+                    return confirmed.ok_or(ThreadError::EventObservationTimeout);
+                }
             };
-            if !batch.events.is_empty() || Instant::now() >= deadline {
+            if !batch.events.is_empty() {
                 return Ok(batch);
             }
+            confirmed = Some(batch);
             tokio::select! {
                 biased;
                 _ = observer.cancelled() => return Err(ThreadError::Cancelled),
                 change = updates.changed() => change.map_err(|_| ThreadError::Closed)?,
-                _ = tokio::time::sleep_until(deadline) => {}
+                _ = tokio::time::sleep_until(deadline) => return confirmed.ok_or(ThreadError::EventObservationTimeout),
             }
         }
     }
@@ -199,6 +288,41 @@ impl Owner {
             return Err(ThreadError::Closed);
         }
         Ok(())
+    }
+
+    pub(super) fn external_event_original(
+        &self,
+        sequence: u64,
+    ) -> Result<EventOriginal, ThreadError> {
+        self.check_external_open()?;
+        let DriverMode::External(driver) = &self.driver_mode else {
+            unreachable!()
+        };
+        if sequence > self.state.consumed_messages
+            && !driver
+                .offered
+                .as_ref()
+                .is_some_and(|offer| offer.sequences.contains(&sequence))
+        {
+            return Err(ThreadError::InvalidEventReference);
+        }
+        let batches = self.effect_window.retained();
+        if let Some(record) = self
+            .state
+            .inbox
+            .iter()
+            .chain(batches.iter().flat_map(|batch| batch.inbox.iter()))
+            .find(|record| record.sequence == sequence)
+        {
+            if record.is_task_completion() || record.is_program_tick() {
+                return Err(ThreadError::InvalidEventReference);
+            }
+            return Ok(EventOriginal::Live(record.message.clone()));
+        }
+        self.cold
+            .clone()
+            .map(|store| EventOriginal::Stored(store, self.id.clone()))
+            .ok_or(ThreadError::EventOriginalUnavailable)
     }
 
     pub(super) fn discover_external(
@@ -373,21 +497,15 @@ impl Owner {
             .map(|fact| (&fact.task).into())
     }
 
-    pub(super) fn prepare_external_events(&mut self) -> Result<(), ThreadError> {
-        let sequence = self.state.inbox_sequence;
-        self.materialize_program_ticks()?;
-        if self.state.inbox_sequence != sequence {
-            self.publish_snapshot();
-        }
-        Ok(())
-    }
-
     pub(super) fn read_external_events(
         &mut self,
-        cursor: Option<String>,
+        observation: EventObservation,
     ) -> Result<EventBatch, ThreadError> {
+        observation.check()?;
         self.check_external_open()?;
-        self.prepare_external_events()?;
+        self.prepare_inbox_delivery()?;
+        observation.check()?;
+        let cursor = observation.cursor;
         let mut confirmed = self.state.consumed_messages;
         let epoch = self.runtime_epoch;
         let initial = format!("{epoch}:0");
@@ -406,7 +524,7 @@ impl Owner {
             {
                 confirmed = offered.through;
                 let prior = self.state.clone();
-                self.state.consumed_messages = confirmed;
+                inbox::consume_through(&mut self.state, confirmed)?;
                 if let Err(error) = self.publish_primary() {
                     self.state = prior;
                     return Err(error);
@@ -447,7 +565,7 @@ impl Owner {
                     .inbox
                     .binary_search_by_key(sequence, |record| record.sequence)
                     .map_err(|_| ThreadError::InvalidIdentity)?;
-                events.push(project_event(&self.state.inbox[index]));
+                events.push(project_event(epoch, &self.state.inbox[index]));
             }
             return Ok(EventBatch {
                 events,
@@ -470,7 +588,7 @@ impl Owner {
                 through = record.sequence;
                 continue;
             }
-            let event = project_event(record);
+            let event = project_event(epoch, record);
             let size = event.to_string().len() + 1;
             if batch.events.len() == MAX_PAGE_EVENTS || bytes + size > MAX_PAGE_BYTES {
                 batch.has_more = true;
@@ -495,7 +613,7 @@ impl Owner {
     }
 }
 
-fn project_event(record: &inbox::InboxRecord) -> Value {
+fn project_event(epoch: current::RuntimeEpoch, record: &inbox::InboxRecord) -> Value {
     let message = &record.message;
     let event = if record.is_program_tick() {
         serde_json::from_str::<Value>(message.payload.content()).ok()
@@ -509,18 +627,28 @@ fn project_event(record: &inbox::InboxRecord) -> Value {
     };
     let prefix = |text: &str| background::utf8_prefix(text, 512).to_owned();
     let mut event = event.filter(Value::is_object).unwrap_or_else(|| {
+        let reference = format!("{epoch}:{}", record.sequence);
+        let full = json!({
+            "event": "message",
+            "messageRef": reference,
+            "payload": message.payload,
+            "content": message.context,
+        });
+        if full.to_string().len() <= MAX_INLINE_MESSAGE_BYTES {
+            return full;
+        }
         json!({
             "event": "message",
+            "messageRef": reference,
+            "truncated": true,
             "content": message.context.iter().filter_map(|item| match item {
                 ContextContent::Text { text } => Some(json!({"type":"text", "text": prefix(text)})),
-                ContextContent::Resource { reference } => Some(json!({
-                    "type":"resource", "id": prefix(reference.id()), "mimeType": prefix(reference.media_type()),
-                    "bytes": reference.byte_len(), "digest": reference.content_digest(),
-                })),
                 _ => None,
             }).take(3).collect::<Vec<_>>(),
             "payloadFormat": prefix(message.payload.format()),
             "payloadPreview": prefix(message.payload.content()),
+            "payloadBytes": message.payload.content().len(),
+            "contentBlocks": message.context.len(),
         })
     });
     let object = event
@@ -539,4 +667,150 @@ fn project_event(record: &inbox::InboxRecord) -> Value {
     object.insert("sourceId".into(), json!(message.source_id));
     object.insert("messageKind".into(), json!(message.kind));
     event
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn event_deadline_includes_a_full_mailbox_and_an_unanswered_command() {
+        for mailbox_full in [true, false] {
+            let mut owner = AgentHost::start_external("deadline-fixture".into()).unwrap();
+            let (sender, mut receiver) = tokio::sync::mpsc::channel(1);
+            owner.user_commands = sender;
+            if mailbox_full {
+                let (reply, _) = oneshot::channel();
+                owner
+                    .user_commands
+                    .send(UserCommand::StopExternalScope("buffer".into(), reply))
+                    .await
+                    .unwrap();
+            }
+
+            let started = Instant::now();
+            let deadline = started + std::time::Duration::from_millis(50);
+            let observation = tokio::spawn(async move {
+                owner
+                    .observe_next_event(Some("original".into()), deadline, CancellationToken::new())
+                    .await
+            });
+            let command = if mailbox_full {
+                None
+            } else {
+                receiver.recv().await
+            };
+            assert!(matches!(
+                observation.await.unwrap(),
+                Err(ThreadError::EventObservationTimeout)
+            ));
+            assert_eq!(Instant::now(), deadline);
+            if let Some(UserCommand::ReadExternalEvents(observation, reply)) = command {
+                assert!(reply.is_closed());
+                assert!(observation.cancellation.is_cancelled());
+            } else {
+                assert!(mailbox_full);
+                assert!(matches!(
+                    receiver.try_recv(),
+                    Ok(UserCommand::StopExternalScope(_, _))
+                ));
+                assert!(receiver.try_recv().is_err());
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn event_deadline_returns_the_last_confirmed_empty_page() {
+        let mut owner = AgentHost::start_external("confirmed-deadline".into()).unwrap();
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(1);
+        owner.user_commands = sender;
+        let deadline = Instant::now() + std::time::Duration::from_millis(50);
+        let read = tokio::spawn(async move {
+            owner
+                .observe_next_event(None, deadline, CancellationToken::new())
+                .await
+        });
+        let Some(UserCommand::ReadExternalEvents(_, reply)) = receiver.recv().await else {
+            panic!("expected original mailbox read");
+        };
+        reply
+            .send(Ok(EventBatch {
+                events: vec![],
+                timed_out: true,
+                cursor: "confirmed".into(),
+                has_more: false,
+            }))
+            .unwrap();
+
+        let result = read.await.unwrap().unwrap();
+        assert!(result.timed_out);
+        assert_eq!(result.cursor, "confirmed");
+        assert_eq!(Instant::now(), deadline);
+        assert!(receiver.try_recv().is_err());
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn event_batches_cross_both_count_and_byte_limits_without_losing_the_prefix() {
+    let owner = AgentHost::start_external("paged-events".into()).unwrap();
+    let ids = (0..45)
+        .map(|index| format!("message-{index}"))
+        .collect::<Vec<_>>();
+    for (index, id) in ids.iter().enumerate() {
+        let text = if index >= 39 {
+            "原".repeat(2300)
+        } else {
+            "短".into()
+        };
+        owner
+            .send_message(inbox::ThreadMessage {
+                id: id.clone(),
+                source_id: "agent-origin".into(),
+                kind: crate::context::AgentMessageKind::Report,
+                payload: OpaquePayload::text(text),
+                context: vec![],
+            })
+            .await
+            .unwrap();
+    }
+    let mut cursor = None;
+    let mut found = Vec::new();
+    let mut sizes = Vec::new();
+    loop {
+        let deadline = || Instant::now() + std::time::Duration::from_secs(2);
+        let batch = owner
+            .observe_next_event(cursor.clone(), deadline(), CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(!batch.events.is_empty());
+        assert!(serde_json::to_vec(&batch.events).unwrap().len() <= MAX_PAGE_BYTES);
+        assert!(batch.events.len() <= MAX_PAGE_EVENTS);
+        let replay = owner
+            .observe_next_event(cursor, deadline(), CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(batch.cursor, replay.cursor);
+        assert_eq!(batch.events, replay.events);
+        sizes.push(batch.events.len());
+        found.extend(
+            batch
+                .events
+                .iter()
+                .map(|item| item["messageId"].as_str().unwrap().to_owned()),
+        );
+        cursor = Some(batch.cursor);
+        if !batch.has_more {
+            break;
+        }
+    }
+    assert_eq!(sizes[0], MAX_PAGE_EVENTS);
+    assert_eq!(
+        sizes.len(),
+        3,
+        "the larger originals also cross the byte budget"
+    );
+    assert_eq!(found, ids);
+    assert!(owner.snapshot().tasks.is_empty());
+    owner.close().await.unwrap();
 }

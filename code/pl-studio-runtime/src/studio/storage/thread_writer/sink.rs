@@ -48,6 +48,7 @@ pub(super) struct Inner {
     pub(super) thread_id: String,
     pub(super) desktop: Option<DesktopHistory>,
     pub(super) history: HistoryStore,
+    pub(super) retain_inbox_originals: bool,
     pub(super) channel: Arc<HistoryChannel>,
     pub(super) changed: Arc<tokio::sync::Notify>,
     history_observer_stop: tokio::sync::watch::Sender<bool>,
@@ -58,6 +59,7 @@ pub(super) struct IsolatedHistory {
     pub(super) epoch: any_agent::thread::current::RuntimeEpoch,
     pub(super) files: Option<tokio::sync::mpsc::UnboundedSender<super::FileDisplayFact>>,
     pub(super) completion: Option<Arc<ConnectorCompletion>>,
+    pub(super) retain_inbox_originals: bool,
 }
 
 impl Inner {
@@ -300,6 +302,7 @@ impl ThreadStorageSink {
                 epoch: thread.runtime_epoch(),
                 files: None,
                 completion: None,
+                retain_inbox_originals: true,
             }),
         )
         .await?;
@@ -331,6 +334,7 @@ impl ThreadStorageSink {
                 epoch: thread.runtime_epoch(),
                 files: Some(files),
                 completion: Some(completion),
+                retain_inbox_originals: false,
             }),
         )
         .await?;
@@ -363,6 +367,9 @@ impl ThreadStorageSink {
             .as_ref()
             .map(|setup| super::projection::bind(&history, &channel, setup.epoch))
             .transpose()?;
+        let retain_inbox_originals = standalone
+            .as_ref()
+            .is_some_and(|setup| setup.retain_inbox_originals);
         let (files, connector_completion) =
             standalone.map_or((None, None), |setup| (setup.files, setup.completion));
         let (desktop, registration) = desktop.unzip();
@@ -379,6 +386,7 @@ impl ThreadStorageSink {
             thread_id: history.thread_id().to_owned(),
             desktop,
             history,
+            retain_inbox_originals,
             changed: channel.changed.clone(),
             channel: channel.clone(),
             history_observer_stop,
@@ -1206,6 +1214,33 @@ impl any_agent::thread::history_sink::HistorySink for ThreadStorageSink {
     }
     fn admit(&self, thread: &str, export: Arc<HistoryExport>) -> Result<(), ColdStoreError> {
         self.admit_export(thread, export)
+    }
+    async fn read_saved_inbox_message(
+        &self,
+        thread: &str,
+        epoch: any_agent::thread::current::RuntimeEpoch,
+        sequence: u64,
+    ) -> Result<Option<any_agent::thread::inbox::InboxRecord>, ColdStoreError> {
+        if thread != self.0.thread_id || !self.0.retain_inbox_originals {
+            return Err(cold_error(
+                "Inbox original belongs to another Thread or history owner",
+            ));
+        }
+        let cut = self.0.channel.subscribe().borrow().admitted_sequence;
+        self.0
+            .channel
+            .await_admitted_durable(thread, cut)
+            .await
+            .map_err(|error| ColdStoreError {
+                source: error.into_boxed_dyn_error(),
+            })?;
+        let reader = self.0.history.reader();
+        let result =
+            crate::studio::history_delivery::read_inbox(&reader, thread, epoch, sequence).await;
+        reader.close().await;
+        result.map_err(|error| ColdStoreError {
+            source: error.into_boxed_dyn_error(),
+        })
     }
     async fn read_saved_tool_task(
         &self,
