@@ -274,7 +274,7 @@ where
     ) -> Result<Self, pl_agent_tool::DefinitionError> {
         let description = if T::NAME == pl_tool_plan::PLAN_TRANSITION_TOOL {
             format!(
-                "{} For Native interactive confirmation, submit this call alone through run_code with wakeIntervalMs: -1 and timeoutMs omitted; wait for the user's decision before continuing.",
+                "{} For Native interactive confirmation, submit this call alone through run_code and wait for the user's decision. The program timeout and periodic wakeups pause during confirmation.",
                 T::DESCRIPTION
             )
         } else {

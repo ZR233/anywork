@@ -142,7 +142,7 @@ pub fn ask_user_tool_definition() -> pl_agent_tool::ToolDefinition {
 }
 
 const ASK_USER_TOOL_NAME: &str = "request_user_input";
-const ASK_USER_TOOL_DESCRIPTION: &str = "Ask structured questions and suspend until the user answers or cancels. Each question accepts a written answer and can offer predefined choices. Call it in a standalone run_code invocation with wakeIntervalMs: -1 and omit timeoutMs.";
+const ASK_USER_TOOL_DESCRIPTION: &str = "Ask structured questions and suspend until the user answers or cancels. Each question accepts a written answer and can offer predefined choices. Call it in a standalone run_code invocation. The program timeout and periodic wakeups pause until the interaction settles.";
 
 /// Opts in to user interactions; authority comes from the registration.
 pub fn register() -> Result<crate::tool::opaque::Registration, crate::binding::BindingError> {
