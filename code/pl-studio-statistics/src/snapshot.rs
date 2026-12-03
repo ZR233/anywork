@@ -31,6 +31,7 @@ pub struct AgentStatisticsSnapshot {
     /// Publication time in UTC seconds.
     pub updated_at: i64,
     pub active: Option<ActiveStatistics>,
+    pub context: Option<ContextStatistics>,
     pub last_completed: Option<CompletedStatistics>,
     pub totals: AgentUsageTotals,
     pub cost: AgentCostSummary,
@@ -47,12 +48,24 @@ impl AgentStatisticsSnapshot {
             revision: 0,
             updated_at,
             active: None,
+            context: None,
             last_completed: None,
             totals: AgentUsageTotals::default(),
             cost: AgentCostSummary::default(),
             health: StatisticsHealth::default(),
         }
     }
+}
+
+/// Most recent context occupancy reported by the bound execution. Counts are
+/// exact decimal strings so JSON and the bridge preserve the full ACP u64 range.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextStatistics {
+    pub used_tokens: String,
+    pub size_tokens: String,
+    pub previous_used_tokens: Option<String>,
+    pub observed_at: i64,
 }
 
 /// Foreground execution currently observed for the agent; auxiliary calls never replace it.

@@ -12,6 +12,7 @@ const _snapshotJson = '''
   "ownerEpoch": "owner-epoch-1",
   "revision": 7,
   "updatedAt": 1700000000,
+  "context": null,
   "active": {
     "instanceId": "instance-1",
     "runId": "run-1",
@@ -106,6 +107,7 @@ const _emptySnapshotJson = '''
   "ownerEpoch": "owner-epoch-1",
   "revision": 0,
   "updatedAt": 1700000000,
+  "context": null,
   "active": null,
   "lastCompleted": null,
   "totals": {
@@ -272,6 +274,28 @@ Map<String, Object?> _changed(
 Object? _throughWire(Object? value) => jsonDecode(jsonEncode(value));
 
 void main() {
+  test('context is an exact unsigned decimal across the JSON boundary', () {
+    final json = {
+      ..._decode(_snapshotJson),
+      'context': {
+        'usedTokens': '18446744073709551615',
+        'sizeTokens': '200000',
+        'previousUsedTokens': '40000',
+        'observedAt': 1700000000,
+      },
+    };
+    final snapshot = AgentStatisticsSnapshot.fromJson(json);
+    expect(snapshot.context?.usedTokens, (BigInt.one << 64) - BigInt.one);
+    expect(snapshot.context?.previousUsedTokens, BigInt.from(40000));
+    expect(AgentStatisticsSnapshot.fromJson(snapshot.toJson()), snapshot);
+    expect(
+      () => AgentStatisticsSnapshot.fromJson(
+        _changed(json, ['context', 'usedTokens'], '18446744073709551616'),
+      ),
+      throwsA(isA<StatisticsFormatException>()),
+    );
+  });
+
   group('wire decoding', () {
     test('decodes a complete snapshot and keeps null apart from zero', () {
       final snapshot = AgentStatisticsSnapshot.fromJson(_decode(_snapshotJson));

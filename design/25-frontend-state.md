@@ -414,6 +414,8 @@ SSH 产品状态只表达当前显式连接：disconnected、connecting、ready�
 
 按 Agent 的统计读模型与全局模型统计并列于同一统计领域：`anywork_client` 的 `AgentStatisticsPort` 由 FRB 或 HTTP 适配器实现，提供 `openFeed`、`readSnapshot`、`readCost` 与 `readHistory`；每个 `AppGraph` 装配一个 `AgentStatisticsRepository`。同一个 `AgentKey` 在至少一个观察者持有期间只有一条共享读 feed：首个观察者打开、最后一个离开时关闭，所有观察者收到同一 latest-value 状态；取消观察只释放自身需求，绝不取消 Agent、采集或其他订阅。每次 feed 尝试在首个 `await` 前绑定资源，迟到的打开、事件或关闭只能结算该尝试。查询返回「已知」或「未找到」两种值：未找到是预期业务结果而非异常；已知的 Agent 没有数据时得到空快照与未知用量、未知费用，从不显示零消耗。冷 Agent 直接从已保存事实回答而不被激活；一次性读取与 `refresh` 只读已提交材料，不触发网络、保存或执行。事实来源与快照字段见 [18.2.2](./18-studio-state.md#1822-统计观察与不可变读取)。
 
+ACP 上下文圆环和明细从智能体统计快照读取占用、容量、上一有效读数与采样时间。协议会话状态仍可决定读数的连接状态，重放的协议通知不会替换产品统计读数。未报告的容量显示未知。
+
 feed 的首帧是注册时同一 revision 的完整基线，之后只接纳更新的快照。基线固定本 feed 的 `ownerEpoch`；此后另一 epoch 的事件是上一 owner 的迟到事件，重复或更低的 revision 是当前域内的陈旧事件，另一 Agent 的快照是误投递，三者都不发布。`Deleted` 只在 agent key 匹配时结束 feed 并发布无快照的 `deleted` 状态，其他 Agent 的删除是误投递。`notFound` 与 `deleted` 不携带快照；`reconnecting`、`failed` 与 `closed` 保留上一份完整快照并说明它为何不是就绪值。Widget、Riverpod 与连接器只做格式化、本地筛选与呈现：不做 token 差分、不累加费用、不特判 AGY 实测、不保存第二份历史；Native 与 ACP 的状态栏都从这里读取速度、累计用量、费用与上下文。切换 Agent 先解除旧订阅，迟到事件由 `ownerEpoch` 与 agent key 双重核对；冷 Agent 同样可展示已保存统计。
 
 ## 25.14 账号分域与可预览呈现

@@ -1,5 +1,13 @@
 part of 'agent_statistics_models.dart';
 
+/// Last context occupancy reported by the current agent, including between prompts.
+typedef AgentContextStatistics = ({
+  BigInt usedTokens,
+  BigInt sizeTokens,
+  BigInt? previousUsedTokens,
+  int observedAt,
+});
+
 /// Absolute, latest-value snapshot of one agent's statistics.
 ///
 /// A new subscriber always receives a complete snapshot. Real-time values
@@ -17,6 +25,7 @@ final class AgentStatisticsSnapshot {
     required this.cost,
     required this.health,
     this.active,
+    this.context,
     this.lastCompleted,
   });
 
@@ -50,6 +59,17 @@ final class AgentStatisticsSnapshot {
         revision: reader.unsigned('revision'),
         updatedAt: reader.integer('updatedAt'),
         active: reader.optionalObject('active', ActiveStatistics._read),
+        context: reader.optionalObject(
+          'context',
+          (context) => (
+            usedTokens: context.unsignedDecimal('usedTokens'),
+            sizeTokens: context.unsignedDecimal('sizeTokens'),
+            previousUsedTokens: context.optionalUnsignedDecimal(
+              'previousUsedTokens',
+            ),
+            observedAt: context.integer('observedAt'),
+          ),
+        ),
         lastCompleted: reader.optionalObject(
           'lastCompleted',
           CompletedStatistics._read,
@@ -72,6 +92,7 @@ final class AgentStatisticsSnapshot {
   final int updatedAt;
 
   final ActiveStatistics? active;
+  final AgentContextStatistics? context;
   final CompletedStatistics? lastCompleted;
   final AgentUsageTotals totals;
   final AgentCostSummary cost;
@@ -83,6 +104,15 @@ final class AgentStatisticsSnapshot {
     'revision': revision,
     'updatedAt': updatedAt,
     'active': active?.toJson(),
+    'context': switch (context) {
+      final value? => {
+        'usedTokens': value.usedTokens.toString(),
+        'sizeTokens': value.sizeTokens.toString(),
+        'previousUsedTokens': value.previousUsedTokens?.toString(),
+        'observedAt': value.observedAt,
+      },
+      null => null,
+    },
     'lastCompleted': lastCompleted?.toJson(),
     'totals': totals.toJson(),
     'cost': cost.toJson(),
@@ -98,6 +128,7 @@ final class AgentStatisticsSnapshot {
           revision == other.revision &&
           updatedAt == other.updatedAt &&
           active == other.active &&
+          context == other.context &&
           lastCompleted == other.lastCompleted &&
           totals == other.totals &&
           cost == other.cost &&
@@ -110,6 +141,7 @@ final class AgentStatisticsSnapshot {
     revision,
     updatedAt,
     active,
+    context,
     lastCompleted,
     totals,
     cost,

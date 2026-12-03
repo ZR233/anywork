@@ -42,6 +42,17 @@ AgentStatisticsSnapshot agentSnapshotFromFrb(
   revision: value.revision.toInt(),
   updatedAt: value.updatedAt.toInt(),
   active: value.active == null ? null : activeStatisticsFromFrb(value.active!),
+  context: switch (value.context) {
+    final context? => (
+      usedTokens: BigInt.parse(context.usedTokens),
+      sizeTokens: BigInt.parse(context.sizeTokens),
+      previousUsedTokens: context.previousUsedTokens == null
+          ? null
+          : BigInt.parse(context.previousUsedTokens!),
+      observedAt: context.observedAt.toInt(),
+    ),
+    null => null,
+  },
   lastCompleted: value.lastCompleted == null
       ? null
       : completedStatisticsFromFrb(value.lastCompleted!),
