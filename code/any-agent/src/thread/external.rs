@@ -722,6 +722,12 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn event_deadline_returns_the_last_confirmed_empty_page() {
         let mut owner = AgentHost::start_external("confirmed-deadline".into()).unwrap();
+        let (_snapshot_owner, snapshots) =
+            tokio::sync::watch::channel(super::super::subscription::OwnerPublication {
+                snapshot: Arc::new(owner.snapshot()),
+                binding: None,
+            });
+        owner.snapshots = snapshots;
         let (sender, mut receiver) = tokio::sync::mpsc::channel(1);
         owner.user_commands = sender;
         let deadline = Instant::now() + std::time::Duration::from_millis(50);

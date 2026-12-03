@@ -2373,7 +2373,7 @@ mod tests {
                 let discovery = peer
                     .tool(
                         "anywork_discover_tools",
-                        json!({"ids":["exec","git_status"]}),
+                        json!({"ids":["exec","git_status"],"toolSummary":"Find authorized workspace tools"}),
                     )
                     .await?;
                 assert_eq!(discovery["tools"][0]["id"], "exec");
@@ -2458,7 +2458,7 @@ return proc.wait(pid)"#;
                 assert_eq!(empty["timedOut"], true);
 
                 let original = reconnect
-                    .tool("anywork_task", json!({"op":"read","id":receipt["id"]}))
+                    .tool("anywork_task", json!({"op":"read","id":receipt["id"],"toolSummary":"Read the original Program"}))
                     .await?;
                 assert_eq!(original["terminal"], true);
                 assert!(original["content"].as_str().unwrap().contains("output"));

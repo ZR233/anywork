@@ -314,7 +314,7 @@ Host MCP 注入成功时，Studio 以同一份实例目录提供 ACP 权限过�
 
 对端工具通知不必回显 HostResult。隔离验收需要核对原返回值时，按 [24](./24-testing.md) 使用原 handler 的定向 TRACE 诊断；它不新增执行通路或产品结果镜像，不修改 ACP 更新，不把宿主 call ID 伪装为 MCP／ACP ID，也不改变任务的受理、取消和关闭语义。普通会话不依赖或读取该日志。
 
-ACP 工具通知的 `rawInput` 由对端报告，执行参数以 Host MCP 实际收到的 `arguments` 为准。供应商已核实的展示元字段只可在 [24](./24-testing.md) 指定的窄验收适配中表达。Studio 将同一 ACP 工具调用 ID 的通知合并到同一个 `EntryPage` 条目。涉及敏感决定的回显在写入展示条目前脱敏，实时观察和历史恢复使用同一规则。
+ACP 工具通知的 `rawInput` 由对端报告，执行参数以 Host MCP 实际收到的 `arguments` 为准。四个 Program 控制入口接收 ACP 前端可选的字符串 `toolSummary`，在工具作者解码前移除这个展示字段。真实执行参数继续按原契约校验，前端摘要不参与授权、任务身份、幂等或诊断正文。Studio 将同一 ACP 工具调用 ID 的通知合并到同一个 `EntryPage` 条目。涉及敏感决定的回显在写入展示条目前脱敏，实时观察和历史恢复使用同一规则。
 
 ACP 会话设置中的 MCP `name` 是服务器标识，MCP 工具名则由各服务器独立注册。ACP 的工具通知区分对端发出的程序名 `name`、可读标题 `title` 和粗分类 `kind`，协议不规定拼接方式。`agy` 可将服务器 `anywork` 上的 `anywork_run_code` 报为 `mcp_anywork_anywork_run_code`，实际 `tools/call` 使用 `anywork_run_code`。Studio 不重写这些协议字段。
 

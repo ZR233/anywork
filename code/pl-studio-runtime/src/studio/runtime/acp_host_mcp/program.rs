@@ -220,7 +220,8 @@ pub(super) fn attach(
     ] {
         let definition = operation.definition()?;
         let projection =
-            prepare_binding(tools, &definition, pl_studio_mcp::JsonInput::Object, false)?;
+            prepare_binding(tools, &definition, pl_studio_mcp::JsonInput::Object, false)?
+                .with_display_summary()?;
         let resources = resources.clone();
         attach_with_disposition(
             tools,

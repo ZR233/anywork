@@ -4,7 +4,9 @@ import 'dart:io';
 import 'package:anywork/src/app/routing/app_route.dart';
 import 'package:anywork/src/features/conversation/acp/acp_views.dart';
 import 'package:anywork/src/features/conversation/acp/connectors/acp_composer_connector.dart';
+import 'package:anywork/src/features/conversation/acp/state/acp_view_state.dart';
 import 'package:anywork/src/features/conversation/acp/view_models/acp_content_view_model.dart';
+import 'package:anywork/src/features/conversation/acp/widgets/acp_timeline_process_group_view.dart';
 import 'package:anywork/src/features/conversation/composer/views/start_model_selector_view.dart';
 import 'package:anywork/src/features/settings/settings_section.dart'
     as settings;
@@ -27,6 +29,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
 import 'support/agy_remote_workspace.dart';
+import 'support/agy_host_trace.dart';
 import 'support/agy_phase_runner.dart';
 import 'support/agy_load_only.dart';
 import 'support/agy_restart.dart';
@@ -961,7 +964,51 @@ return proc.wait(pid)""";
           (program.fields.rawOutput as AcpJsonString).value,
           contains('host-program-682'),
         );
+        final transport = AgyHostTrace(
+          owner.state.content.whereType<AcpConversationToolItem>().where(
+            (item) => !item.isHostExecution,
+          ),
+        );
+        final originalReads = transport
+            .named('anywork_task')
+            .where((call) {
+              if (call.fields.status != AcpToolCallStatusView.completed) {
+                return false;
+              }
+              final arguments = transport.mcpArguments(call);
+              return arguments['op'] == 'read' &&
+                  arguments['id'] == program.toolCallId.value;
+            })
+            .map(transport.output);
+        expect(
+          originalReads.whereType<Map<String, dynamic>>().any(
+            (page) =>
+                page['terminal'] == true &&
+                (page['content'] as String).contains('host-program-682'),
+          ),
+          isTrue,
+          reason: 'Hydrogen must read the original Program through Host MCP',
+        );
         evidence['programTaskId'] = program.toolCallId.value;
+        evidence['readOriginalProgram'] = true;
+        final group = find.byWidgetPredicate(
+          (widget) =>
+              widget is AcpTimelineProcessGroupView &&
+              widget.row.items.whereType<AcpTimelineToolCallItem>().any(
+                (item) => item.toolCallId == program.toolCallId.value,
+              ),
+        );
+        await scene.until(
+          () => group.evaluate().length == 1,
+          'the completed Program is rendered in the timeline',
+        );
+        final row = tester.widget<AcpTimelineProcessGroupView>(group).row;
+        final groupDisclosure = find.byKey(
+          ValueKey('acp-process-group-disclosure:${row.id}'),
+        );
+        await tester.ensureVisible(groupDisclosure);
+        await tester.tap(groupDisclosure);
+        await tester.pumpAndSettle();
         await scene.capture('agy-hydrogen-program-completed');
         await closeHarness();
         evidence['coverage'] =
