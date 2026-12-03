@@ -8017,7 +8017,15 @@ class AppLocalizationsEn extends AppLocalizations {
   String get acpMetricCostTitle => 'Session cost';
 
   @override
-  String get acpMetricCostSubtitle => 'Reported by agent';
+  String get acpMetricCostSubtitle => 'Peer-reported lifetime total';
+
+  @override
+  String get acpCostAttributedLabel => 'Attributed to this agent';
+
+  @override
+  String acpCostKnownPart(String amount) {
+    return 'Known $amount';
+  }
 
   @override
   String get acpMetricTurnsTitle => 'Completed turns';
@@ -8053,18 +8061,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get acpContextDeltaLabel => 'Delta vs previous';
-
-  @override
-  String get acpCostDetailSection => 'Cost breakdown';
-
-  @override
-  String get acpCostCurrencyLabel => 'Currency';
-
-  @override
-  String get acpCostRawLabel => 'Raw reading';
-
-  @override
-  String get acpCostScopeLabel => 'Source';
 
   @override
   String get acpSessionDetailTitle => 'Session info';
@@ -9178,4 +9174,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String agentInfoObservedCalls(int count) {
     return '$count calls observed';
   }
+
+  @override
+  String get markdownCopyCode => 'Copy code';
+
+  @override
+  String get markdownCodeCopied => 'Copied!';
 }

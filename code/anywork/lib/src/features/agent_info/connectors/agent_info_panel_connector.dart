@@ -11,6 +11,7 @@ import '../../../presentation/providers/client_provider.dart';
 import '../../../presentation/providers/project_store.dart';
 import '../../../presentation/providers/thread_directory_store.dart';
 import '../../../presentation/providers/thread_session_store.dart';
+import '../../../shared/studio_markdown.dart';
 import '../../conversation/acp/view_models/acp_session_view_model.dart'
     show formatAcpError;
 import '../../conversation/timeline/connectors/timeline_media_connector.dart';
@@ -155,20 +156,12 @@ class _AgentInfoQueryState<T extends Object>
           runningChildThreads: widget.runningChildThreads,
           onSelectChildThread: widget.onSelectChildThread,
           isSafeLink: (url) => safeExternalWebUrl(url) != null,
-          onOpenLink: (raw) {
-            final url = safeExternalWebUrl(raw);
-            if (url == null || !context.mounted || _result != read) return;
-            unawaited(
-              ref.read(externalUrlLauncherProvider)(url).catchError((
-                Object error,
-              ) {
-                if (context.mounted && _result == read) {
-                  ScaffoldMessenger.of(context)
-                      .showSnackBar(SnackBar(content: Text(error.toString())));
-                }
-              }),
-            );
-          },
+          onOpenLink: (raw) => openSafeExternalWebUrl(
+            context,
+            ref.read(externalUrlLauncherProvider),
+            raw,
+            isActive: () => _result == read,
+          ),
           imageBuilder: (_, url) => TimelineRemoteImageConnector(url: url),
         );
       },

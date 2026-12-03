@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -7,8 +6,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../l10n/studio_l10n.dart';
 import '../../../../platform/external_url_launcher.dart';
+import '../../../../shared/studio_markdown.dart';
 import '../views/markdown_document_body.dart';
-import '../widgets/timeline_markdown.dart';
 import 'timeline_media_connector.dart';
 
 /// A user-selected read, local to the shell. It never enters business state.
@@ -124,24 +123,16 @@ class _FileReadingPanelState extends ConsumerState<FileReadingPanel> {
                 ),
               ],
             )
-          : TimelineMarkdown(
+          : StudioMarkdown(
               id: 'file:${widget.request.identity}',
               text: snapshot.requireData,
               isSafeLink: (url) => safeExternalWebUrl(url) != null,
-              onLink: (raw) {
-                final url = safeExternalWebUrl(raw);
-                if (url == null || !widget.request.isActive()) return;
-                unawaited(
-                  ref.read(externalUrlLauncherProvider)(url).catchError((
-                    Object error,
-                  ) {
-                    if (!mounted || !context.mounted) return;
-                    ScaffoldMessenger.of(
-                      context,
-                    ).showSnackBar(SnackBar(content: Text(error.toString())));
-                  }),
-                );
-              },
+              onLink: (raw) => openSafeExternalWebUrl(
+                context,
+                ref.read(externalUrlLauncherProvider),
+                raw,
+                isActive: () => mounted && widget.request.isActive(),
+              ),
               imageBuilder: (_, url) => TimelineRemoteImageConnector(url: url),
             ),
     ),

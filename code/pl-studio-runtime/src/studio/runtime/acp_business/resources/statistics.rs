@@ -36,10 +36,10 @@ use pl_acp::session::{
 };
 use pl_protocol::FirstOutputSource;
 use pl_studio_statistics::{
-    AcpCostObservation, AcpMeasurement, Evidence, LiveObservation, MeasurementWindow,
-    ObservationUnit, Outcome, RunCorrelation, Source, StatisticsAdmissionError, StatisticsGapKind,
-    StatisticsInput, StatisticsPhase, TerminalObservation, TimingObservation, UsageCounters,
-    UsageReportStatus,
+    AcpCostObservation, AcpMeasurement, ContextObservation, Evidence, LiveObservation,
+    MeasurementWindow, ObservationUnit, Outcome, RunCorrelation, Source, StatisticsAdmissionError,
+    StatisticsGapKind, StatisticsInput, StatisticsPhase, TerminalObservation, TimingObservation,
+    UsageCounters, UsageReportStatus,
 };
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -204,26 +204,42 @@ impl AcpStatistics {
     }
 
     fn usage_update(&self, update: &UsageObservation) {
-        // 占用是当前占用而非累计用量：留作该 run 的最新占用，已登记的 run 还立即沿用
-        // 它的 elapsed 报告一份；尚未见到 start 的更新 run 只留存，随它的 start 或进度
-        // 一起报告。已结束或比当前 run 更旧的占用是迟到旧事实，不报告也不占槽。
-        // 锁内只读写基线并预留序号；受理在锁外，hook 永不阻塞。
-        let sample = update.run.and_then(|run| {
+        // The protocol reports occupancy even between prompts. Keep the current
+        // execution's reading in statistics, and feed the running attempt when
+        // it still owns this notification. Assign sequences under the same lock
+        // as prompt start/finish so stale usage cannot replace current context.
+        let (context, sample) = {
             let mut live = self
                 .live
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if live.is_stale(run) {
-                return None;
+            if update.run.is_some_and(|run| live.is_stale(run)) {
+                (None, None)
+            } else {
+                let context = ContextObservation {
+                    source_sequence: self.next_sequence(),
+                    used_tokens: update.usage.used,
+                    size_tokens: update.usage.size,
+                    observed_at: update.usage.updated_at,
+                };
+                let sample = update.run.and_then(|run| {
+                    live.context = Some((run, update.usage));
+                    match live.run {
+                        Some((current, elapsed_ms)) if current == run => {
+                            Some((run, self.next_sequence(), elapsed_ms))
+                        }
+                        _ => None,
+                    }
+                });
+                (Some(context), sample)
             }
-            live.context = Some((run, update.usage));
-            match live.run {
-                Some((current, elapsed_ms)) if current == run => {
-                    Some((run, self.next_sequence(), elapsed_ms))
-                }
-                _ => None,
-            }
-        });
+        };
+        if let Some(context) = context
+            && let Err(error) = self.sink.try_submit(StatisticsInput::Context(context))
+            && error != StatisticsAdmissionError::Closed
+        {
+            self.sink.mark_gap(gap_kind(error));
+        }
         if let Some((run, sequence, elapsed_ms)) = sample {
             self.submit_live(
                 sequence,
@@ -402,6 +418,7 @@ impl AcpStatistics {
             output_tokens: usage.output_tokens,
             response_millis: usage.response_millis,
             calls: usage.calls,
+            reported_model: usage.reported_model,
         };
         if let Err(error) = self
             .sink

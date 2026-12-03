@@ -1578,13 +1578,8 @@ Widget conversationLiveStatusMemberDetailsExpandedPreview() {
                     isLive: true,
                     now: previewNow,
                     initiallyExpanded: i < 2,
-                    bodyBuilder: (id, text) => TimelineMarkdown(
-                      id: id,
-                      text: text,
-                      onLink: (_) {},
-                      isSafeLink: (_) => false,
-                      imageBuilder: (_, url) => Text(url),
-                    ),
+                    bodyBuilder: (id, text) =>
+                        StudioMarkdown(id: id, text: text),
                   ),
                 ],
               ],
@@ -1674,13 +1669,8 @@ Widget conversationLiveVsHistoryWorkGroupPreview() {
                         member: member,
                         isLive: false,
                         now: previewNow,
-                        bodyBuilder: (id, text) => TimelineMarkdown(
-                          id: id,
-                          text: text,
-                          onLink: (_) {},
-                          isSafeLink: (_) => false,
-                          imageBuilder: (_, url) => Text(url),
-                        ),
+                        bodyBuilder: (id, text) =>
+                            StudioMarkdown(id: id, text: text),
                       ),
                   ],
                 ),

@@ -100,6 +100,7 @@ pub(crate) struct AcpMeasurementFact {
 #[derive(Debug, Clone)]
 pub(crate) struct AcpMeasuredIdentity {
     pub(crate) account_display_name: String,
+    pub(crate) reported_model: Option<String>,
     pub(crate) effort: Option<String>,
 }
 
@@ -137,7 +138,9 @@ impl AcpMeasurementFact {
             + self.conversation_id.len()
             + self.observation_json.len()
             + self.sample.as_ref().map_or(0, |sample| {
-                sample.account_display_name.len() + sample.effort.as_ref().map_or(0, String::len)
+                sample.account_display_name.len()
+                    + sample.reported_model.as_ref().map_or(0, String::len)
+                    + sample.effort.as_ref().map_or(0, String::len)
             })
     }
 }
@@ -251,9 +254,28 @@ pub(super) async fn apply_terminal(
         // 重放不得把已被 AGY 实测替换的样本降回估算。
         return Ok(MaterialChanges::default());
     }
+    // Only the first prompt without a report changes the session cost
+    // projection from absent to incomplete. Subsequent prompts affect agent
+    // history but do not invalidate all published session costs.
+    let costs = db
+        .query_one_raw(statement(
+            "SELECT NOT EXISTS (SELECT 1 FROM acp_cost_state WHERE session_id=?1 AND agent_id=?2)
+            AND NOT EXISTS (SELECT 1 FROM api_call_ledger WHERE kind='acp'
+                 AND session_id=?1 AND agent_id=?2 AND inference_id<>?3) AS changed",
+            vec![
+                fact.agent.session_id.clone().into(),
+                fact.agent.agent_id.clone().into(),
+                fact.record_id.clone().into(),
+            ],
+        ))
+        .await?
+        .context("missing ACP cost projection change flag")?
+        .try_get::<i64>("", "changed")?
+        != 0;
     let Some(estimate) = &fact.estimate else {
         return Ok(MaterialChanges {
             agent_ledger: true,
+            costs,
             ..Default::default()
         });
     };
@@ -289,6 +311,7 @@ pub(super) async fn apply_terminal(
     .await?;
     Ok(MaterialChanges {
         performance: true,
+        costs,
         ..Default::default()
     })
 }
@@ -403,6 +426,7 @@ pub(super) async fn apply_measurement(
             agent_id: fact.agent.agent_id.clone(),
             account_id: fact.account_id.clone(),
             account_display_name: sample.account_display_name.clone(),
+            reported_model: sample.reported_model.clone(),
             effort: sample.effort.clone(),
             output_tokens: i64::try_from(fact.output_tokens)?,
             response_millis: i64::try_from(fact.response_millis)?,

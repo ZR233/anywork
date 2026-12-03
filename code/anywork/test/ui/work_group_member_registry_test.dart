@@ -7,8 +7,8 @@ import 'package:anywork/src/features/conversation/timeline/state/chat_item_prese
 import 'package:anywork/src/features/conversation/timeline/state/tool_data_artifact.dart';
 import 'package:anywork/src/features/conversation/timeline/tools/tool_item_view.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_activity_row.dart';
-import 'package:anywork/src/features/conversation/timeline/widgets/timeline_markdown.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_reasoning_view.dart';
+import 'package:anywork/src/shared/studio_markdown.dart';
 import 'package:anywork/src/features/conversation/timeline/work_group/items/agent_member_item.dart';
 import 'package:anywork/src/features/conversation/timeline/work_group/items/fallback_member_item.dart';
 import 'package:anywork/src/features/conversation/timeline/work_group/items/file_change_member_item.dart';
@@ -473,11 +473,9 @@ void main() {
               startedAtMs: 1000,
               finishedAtMs: 3000,
             ),
-            bodyBuilder: (id, text) => TimelineMarkdown(
+            bodyBuilder: (id, text) => StudioMarkdown(
               id: id,
               text: text,
-              onLink: (_) {},
-              isSafeLink: (_) => false,
               imageBuilder: (_, url) => Text(url),
             ),
           ),

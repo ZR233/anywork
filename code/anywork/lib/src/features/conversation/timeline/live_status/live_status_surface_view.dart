@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../../app/theme/studio_tokens.dart';
 import '../../../../l10n/studio_l10n.dart';
+import '../../../../shared/studio_markdown.dart';
 import '../state/chat_item_presentation.dart';
 import '../widgets/conversation_activity_bar.dart';
 import '../widgets/conversation_activity_viewport.dart';
@@ -11,7 +12,6 @@ import '../widgets/conversation_current_views.dart';
 import '../widgets/timeline_activity_clock.dart';
 import '../widgets/timeline_activity_row.dart';
 import '../widgets/timeline_activity_section.dart';
-import '../widgets/timeline_markdown.dart';
 import '../widgets/timeline_reasoning_view.dart';
 import '../widgets/timeline_work_group_shell.dart';
 import '../work_group/work_group_members_view.dart';
@@ -141,13 +141,8 @@ class _WorkingCard extends StatelessWidget {
   final Widget Function(String id, String text)? bodyBuilder;
   final Widget Function(ChatItemPresentation item)? attachmentBuilder;
 
-  static Widget _defaultBodyBuilder(String id, String text) => TimelineMarkdown(
-    id: id,
-    text: text,
-    onLink: (_) {},
-    isSafeLink: (_) => false,
-    imageBuilder: (_, url) => Text(url),
-  );
+  static Widget _defaultBodyBuilder(String id, String text) =>
+      StudioMarkdown(id: id, text: text);
 
   @override
   Widget build(BuildContext context) {

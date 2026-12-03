@@ -70,6 +70,7 @@ fn measurement(record_id: &str, account_id: &str) -> AcpMeasurement {
         output_tokens: 120,
         response_millis: 1_000,
         calls: 3,
+        reported_model: Some("gemini-4-neon".into()),
     }
 }
 
@@ -333,6 +334,8 @@ fn measurement_upgrades_only_its_own_terminal_as_one_group() {
         (Some(3), UsageReportStatus::Partial)
     );
     assert_eq!(upgraded.configured_model, estimate.configured_model);
+    assert_eq!(upgraded.reported_model.as_deref(), Some("gemini-4-neon"));
+    assert_eq!(upgraded.sent_model, estimate.sent_model);
     assert_eq!(upgraded.correlation, estimate.correlation);
     assert_eq!(upgraded.cost, None);
     assert_eq!(

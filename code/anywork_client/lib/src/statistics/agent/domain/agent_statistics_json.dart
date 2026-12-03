@@ -171,6 +171,26 @@ final class _JsonReader {
   /// A required signed 64-bit integer.
   int integer(String key) => _require(key, (value) => _integer(value, at(key)));
 
+  static final _u64Max = (BigInt.one << 64) - BigInt.one;
+  static final _decimal = RegExp(r'^(0|[1-9][0-9]*)$');
+
+  static BigInt _unsignedDecimal(Object? value, String location) {
+    if (value is String && value.length <= 20 && _decimal.hasMatch(value)) {
+      final number = BigInt.parse(value);
+      if (number <= _u64Max) return number;
+    }
+    throw StatisticsFormatException(
+      'must be an unsigned 64-bit decimal string',
+      path: location,
+    );
+  }
+
+  BigInt unsignedDecimal(String key) =>
+      _require(key, (value) => _unsignedDecimal(value, at(key)));
+
+  BigInt? optionalUnsignedDecimal(String key) =>
+      _optional(key, (value) => _unsignedDecimal(value, at(key)));
+
   /// A required unsigned 64-bit integer.
   int unsigned(String key) =>
       _require(key, (value) => _unsigned(value, at(key)));

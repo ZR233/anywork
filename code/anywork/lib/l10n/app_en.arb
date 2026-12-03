@@ -3916,7 +3916,12 @@
     }
   },
   "acpMetricCostTitle": "Session cost",
-  "acpMetricCostSubtitle": "Reported by agent",
+  "acpMetricCostSubtitle": "Peer-reported lifetime total",
+  "acpCostAttributedLabel": "Attributed to this agent",
+  "acpCostKnownPart": "Known {amount}",
+  "@acpCostKnownPart": {
+    "placeholders": {"amount": {"type": "String"}}
+  },
   "acpMetricTurnsTitle": "Completed turns",
   "acpMetricTurnsValue": "{count}",
   "@acpMetricTurnsValue": {
@@ -3935,10 +3940,6 @@
   "acpContextUsedLabel": "Used tokens",
   "acpContextCapacityLabel": "Window capacity",
   "acpContextDeltaLabel": "Delta vs previous",
-  "acpCostDetailSection": "Cost breakdown",
-  "acpCostCurrencyLabel": "Currency",
-  "acpCostRawLabel": "Raw reading",
-  "acpCostScopeLabel": "Source",
   "acpSessionDetailTitle": "Session info",
   "accountsCategoryAll": "All",
   "accountsCategoryAcp": "ACP Agents",
@@ -4581,5 +4582,7 @@
     "placeholders": {
       "count": { "type": "int" }
     }
-  }
+  },
+  "markdownCopyCode": "Copy code",
+  "markdownCodeCopied": "Copied!"
 }

@@ -158,7 +158,7 @@ final class AcpContextUsageViewModelProvider
 }
 
 String _$acpContextUsageViewModelHash() =>
-    r'efe528d3ee4f302931ad1fed357e66f8d3b3ed4c';
+    r'e073f91e7327b675491500231869f896453da018';
 
 final class AcpContextUsageViewModelFamily extends $Family
     with $FunctionalFamilyOverride<AcpContextUsageViewState?, String> {
@@ -241,7 +241,7 @@ final class AcpCostViewModelProvider
   }
 }
 
-String _$acpCostViewModelHash() => r'c95c3d5dab3d1275db017e09e044e761ba3d389a';
+String _$acpCostViewModelHash() => r'b0b309462c420c9d5f682d49b0564efcca92da6c';
 
 final class AcpCostViewModelFamily extends $Family
     with $FunctionalFamilyOverride<AcpCostViewState?, String> {
@@ -326,7 +326,7 @@ final class AcpContextDetailViewModelProvider
 }
 
 String _$acpContextDetailViewModelHash() =>
-    r'dd31a7fab423c2ff9bb001861dd5ce8c5a4b109a';
+    r'07e879cad6bcc278cc68005a24886146b25eac85';
 
 final class AcpContextDetailViewModelFamily extends $Family
     with $FunctionalFamilyOverride<AcpContextDetailViewState, String> {
@@ -344,91 +344,6 @@ final class AcpContextDetailViewModelFamily extends $Family
 
   @override
   String toString() => r'acpContextDetailViewModelProvider';
-}
-
-@ProviderFor(acpCostDetailViewModel)
-final acpCostDetailViewModelProvider = AcpCostDetailViewModelFamily._();
-
-final class AcpCostDetailViewModelProvider
-    extends
-        $FunctionalProvider<
-          AcpCostDetailViewState?,
-          AcpCostDetailViewState?,
-          AcpCostDetailViewState?
-        >
-    with $Provider<AcpCostDetailViewState?> {
-  AcpCostDetailViewModelProvider._({
-    required AcpCostDetailViewModelFamily super.from,
-    required String super.argument,
-  }) : super(
-         retry: null,
-         name: r'acpCostDetailViewModelProvider',
-         isAutoDispose: true,
-         dependencies: null,
-         $allTransitiveDependencies: null,
-       );
-
-  @override
-  String debugGetCreateSourceHash() => _$acpCostDetailViewModelHash();
-
-  @override
-  String toString() {
-    return r'acpCostDetailViewModelProvider'
-        ''
-        '($argument)';
-  }
-
-  @$internal
-  @override
-  $ProviderElement<AcpCostDetailViewState?> $createElement(
-    $ProviderPointer pointer,
-  ) => $ProviderElement(pointer);
-
-  @override
-  AcpCostDetailViewState? create(Ref ref) {
-    final argument = this.argument as String;
-    return acpCostDetailViewModel(ref, argument);
-  }
-
-  /// {@macro riverpod.override_with_value}
-  Override overrideWithValue(AcpCostDetailViewState? value) {
-    return $ProviderOverride(
-      origin: this,
-      providerOverride: $SyncValueProvider<AcpCostDetailViewState?>(value),
-    );
-  }
-
-  @override
-  bool operator ==(Object other) {
-    return other is AcpCostDetailViewModelProvider &&
-        other.argument == argument;
-  }
-
-  @override
-  int get hashCode {
-    return argument.hashCode;
-  }
-}
-
-String _$acpCostDetailViewModelHash() =>
-    r'c9d74eca73cae6975dac2ff5927c9d43042ea9be';
-
-final class AcpCostDetailViewModelFamily extends $Family
-    with $FunctionalFamilyOverride<AcpCostDetailViewState?, String> {
-  AcpCostDetailViewModelFamily._()
-    : super(
-        retry: null,
-        name: r'acpCostDetailViewModelProvider',
-        dependencies: null,
-        $allTransitiveDependencies: null,
-        isAutoDispose: true,
-      );
-
-  AcpCostDetailViewModelProvider call(String threadId) =>
-      AcpCostDetailViewModelProvider._(argument: threadId, from: this);
-
-  @override
-  String toString() => r'acpCostDetailViewModelProvider';
 }
 
 @ProviderFor(acpSessionDetailViewModel)

@@ -8,7 +8,7 @@ import 'package:anywork/src/app/theme/studio_tokens.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/features/conversation/timeline/state/chat_item_presentation.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/chat_item_view.dart';
-import 'package:anywork/src/features/conversation/timeline/widgets/timeline_markdown.dart';
+import 'package:anywork/src/shared/studio_markdown.dart';
 
 import 'timeline_preview_fixtures.dart';
 
@@ -43,10 +43,10 @@ Widget _lspPreviewHost(
   ),
 );
 
-Widget _lspPreviewMarkdown(String id, String text) => TimelineMarkdown(
+Widget _lspPreviewMarkdown(String id, String text) => StudioMarkdown(
   id: id,
   text: text,
-  onLink: (_) {},
+  variant: StudioMarkdownVariant.compact,
   isSafeLink: (url) => Uri.tryParse(url)?.scheme == 'https',
   imageBuilder: (_, _) => const SizedBox.shrink(),
 );

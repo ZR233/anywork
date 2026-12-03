@@ -18,6 +18,8 @@ use crate::models::UsageReportStatus;
 pub enum StatisticsInput {
     /// Progress of the foreground attempt; latest-value, never billed and never accumulated.
     Live(LiveObservation),
+    /// Current context capacity and occupancy, including notifications between prompts.
+    Context(ContextObservation),
     /// Final state of one API attempt or ACP prompt; the durable billing fact. Boxed so the
     /// high-frequency live samples do not pay for the terminal's size.
     Terminal(Box<TerminalObservation>),
@@ -27,6 +29,16 @@ pub enum StatisticsInput {
     AcpCost(AcpCostObservation),
     /// The bound execution finished: its live baseline ends and its admission closes.
     ExecutionEnded,
+}
+
+/// Absolute context occupancy of the bound execution, never a usage delta.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextObservation {
+    pub source_sequence: u64,
+    pub used_tokens: u64,
+    pub size_tokens: u64,
+    pub observed_at: i64,
 }
 
 /// Nature of the evidence behind a fact.
@@ -327,8 +339,8 @@ pub struct MeasurementWindow {
 
 /// Verified measurement that completes an ACP terminal with the same record id.
 ///
-/// Only the fields the source log proves are carried. First-token latency, model identity,
-/// cache counters and input tokens are never guessed, so they stay unknown after the upgrade.
+/// Only the fields the source log proves are carried. First-token latency, cache counters and
+/// input tokens are never guessed. A model is reported only when all verified steps agree.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AcpMeasurement {
@@ -350,6 +362,9 @@ pub struct AcpMeasurement {
     pub response_millis: u64,
     /// Number of verified model steps.
     pub calls: u64,
+    /// One concrete source-reported identifier shared by every verified generation.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub reported_model: Option<String>,
 }
 
 impl AcpMeasurement {
@@ -377,8 +392,8 @@ impl AcpMeasurement {
     /// Completes `terminal` with this measurement, replacing the estimate as one group.
     ///
     /// Output tokens, response time, call count, evidence and source change together because
-    /// the estimate and the measurement use different time bases; the first-token latency, the
-    /// other usage counters, the model identity and the cost stay as unknown as before. A usage
+    /// the estimate and the measurement use different time bases. The source-reported model,
+    /// when known, is recorded separately from the configured model. A usage
     /// report that was merely missing becomes partial once its output is verified.
     ///
     /// # Errors
@@ -405,6 +420,9 @@ impl AcpMeasurement {
         upgraded.source = Source::AgYLog;
         upgraded.evidence = Evidence::Measured;
         upgraded.call_count = Some(self.calls);
+        if let Some(model) = &self.reported_model {
+            upgraded.reported_model = Some(model.clone());
+        }
         upgraded.usage.output_tokens = Some(self.output_tokens);
         upgraded.timing.ttft_millis = None;
         upgraded.timing.decode_millis = None;
@@ -491,7 +509,7 @@ impl StatisticsInput {
             Self::Terminal(observation) => observation.validate(),
             Self::AcpMeasurement(measurement) => measurement.validate(),
             Self::AcpCost(observation) => observation.validate(),
-            Self::ExecutionEnded => Ok(()),
+            Self::Context(_) | Self::ExecutionEnded => Ok(()),
         }
     }
 }

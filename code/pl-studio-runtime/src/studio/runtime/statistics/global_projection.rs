@@ -435,8 +435,23 @@ impl GlobalStatisticsProjection {
         let calls = self.store.calls();
         let versions = calls.subscribe_materials().borrow().versions;
         let previous = self.published.lock().await.material_versions;
+        let costs = force_costs || previous.is_none_or(|old| old.costs != versions.costs);
+        let acp_members = if costs {
+            self.store
+                .catalog()
+                .agents()
+                .into_iter()
+                .filter(|agent| matches!(agent.backend, crate::AgentBackend::Acp { .. }))
+                .map(|agent| crate::studio::storage::calls::CallAgentKey {
+                    session_id: agent.session_id,
+                    agent_id: agent.agent_id,
+                })
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
         let request = StatisticsReadRequest {
-            costs: force_costs || previous.is_none_or(|old| old.costs != versions.costs),
+            costs,
             performance: force_performance
                 || previous.is_none_or(|old| old.performance != versions.performance),
         };
@@ -453,7 +468,7 @@ impl GlobalStatisticsProjection {
             .observation()
             .increment(crate::studio::storage::calls::observation::Metric::MaterializedRefresh);
         let read = calls
-            .read_statistics(request)
+            .read_statistics(request, &acp_members)
             .await
             .map_err(|error| ProjectionReadFailure {
                 request,
@@ -656,6 +671,7 @@ fn session_cost_snapshot(rollup: &SessionCostRollup) -> StudioSessionCostSnapsho
             .map(purpose_cost_snapshot)
             .collect(),
         estimated_costs: rollup.estimated_costs.clone(),
+        known_attributed_costs: rollup.known_attributed_costs.clone(),
         has_unpriced_usage: rollup.has_unpriced_usage,
         has_incomplete_usage: rollup.has_incomplete_usage,
     }
@@ -779,9 +795,13 @@ fn history_sample(row: &PerformanceSampleRow) -> StudioModelPerformanceSample {
         account_display_name: row.account_display_name.clone(),
         model_id: row.model_id.clone(),
         sent_model: observation.as_ref().map(|value| value.sent_model.clone()),
-        reported_model: observation
-            .as_ref()
-            .and_then(|value| value.reported_model.clone()),
+        reported_model: if row.source == pl_studio_statistics::Source::AgYLog {
+            row.reported_model.clone()
+        } else {
+            observation
+                .as_ref()
+                .and_then(|value| value.reported_model.clone())
+        },
         model_match_state: observation
             .as_ref()
             .map_or(ModelMatchState::LegacyUnknown, |value| {
@@ -991,10 +1011,13 @@ mod tests {
         assert_eq!(store.last_error(), None);
         let store = CallsStore::open(&path).await?;
         let material = store
-            .read_statistics(StatisticsReadRequest {
-                costs: true,
-                performance: true,
-            })
+            .read_statistics(
+                StatisticsReadRequest {
+                    costs: true,
+                    performance: true,
+                },
+                &[],
+            )
             .await?;
         let summaries = summary_snapshots(&material.summary.unwrap());
         assert_eq!(summaries.len(), 1);
@@ -1090,6 +1113,7 @@ mod tests {
             root_thread_id: "root".into(),
             purpose_costs: Vec::new(),
             estimated_costs: Vec::new(),
+            known_attributed_costs: Vec::new(),
             has_unpriced_usage: true,
             has_incomplete_usage: false,
         }]);

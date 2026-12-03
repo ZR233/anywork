@@ -955,6 +955,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeContextStatistics dco_decode_box_autoadd_bridge_context_statistics(
+    dynamic raw,
+  );
+
+  @protected
   BridgeContinuationDisposition
   dco_decode_box_autoadd_bridge_continuation_disposition(dynamic raw);
 
@@ -2675,6 +2680,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BridgeConnectionModeDescriptor dco_decode_bridge_connection_mode_descriptor(
     dynamic raw,
   );
+
+  @protected
+  BridgeContextStatistics dco_decode_bridge_context_statistics(dynamic raw);
 
   @protected
   BridgeContinuationDisposition dco_decode_bridge_continuation_disposition(
@@ -4859,6 +4867,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   dco_decode_opt_box_autoadd_bridge_completed_statistics(dynamic raw);
 
   @protected
+  BridgeContextStatistics? dco_decode_opt_box_autoadd_bridge_context_statistics(
+    dynamic raw,
+  );
+
+  @protected
   BridgeContinuationDisposition?
   dco_decode_opt_box_autoadd_bridge_continuation_disposition(dynamic raw);
 
@@ -6265,6 +6278,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeCompletedStatistics sse_decode_box_autoadd_bridge_completed_statistics(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeContextStatistics sse_decode_box_autoadd_bridge_context_statistics(
     SseDeserializer deserializer,
   );
 
@@ -8517,6 +8535,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeConnectionModeDescriptor sse_decode_bridge_connection_mode_descriptor(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeContextStatistics sse_decode_bridge_context_statistics(
     SseDeserializer deserializer,
   );
 
@@ -11229,6 +11252,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeContextStatistics? sse_decode_opt_box_autoadd_bridge_context_statistics(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeContinuationDisposition?
   sse_decode_opt_box_autoadd_bridge_continuation_disposition(
     SseDeserializer deserializer,
@@ -12901,6 +12929,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_bridge_completed_statistics(
     BridgeCompletedStatistics self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_bridge_context_statistics(
+    BridgeContextStatistics self,
     SseSerializer serializer,
   );
 
@@ -15526,6 +15560,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_bridge_connection_mode_descriptor(
     BridgeConnectionModeDescriptor self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_bridge_context_statistics(
+    BridgeContextStatistics self,
     SseSerializer serializer,
   );
 
@@ -18757,6 +18797,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_bridge_completed_statistics(
     BridgeCompletedStatistics? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_bridge_context_statistics(
+    BridgeContextStatistics? self,
     SseSerializer serializer,
   );
 

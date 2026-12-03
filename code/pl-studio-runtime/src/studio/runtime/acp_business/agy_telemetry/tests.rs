@@ -39,6 +39,38 @@ async fn aggregates_only_current_models_using_total_generation_time() {
 }
 
 #[tokio::test]
+async fn reports_only_a_concrete_model_shared_by_all_current_steps() {
+    let neon = b"gemini-4-neon".as_slice();
+    for (model, expected) in [
+        (Some(neon), Some("gemini-4-neon")),
+        (Some(b"gemini-other".as_slice()), None),
+        (Some(b"gemini-default".as_slice()), None),
+        (Some(b"\xff".as_slice()), None),
+        (None, None),
+    ] {
+        let mut fixture = Fixture::new().await;
+        fixture.prompt(0, 91).await;
+        fixture.model(1, 92, 95, 40).await;
+        fixture
+            .generation_with_model(0, &[1], 40, Some(b"older-model"))
+            .await;
+        fixture.prompt(2, 100).await;
+        fixture.model(3, 101, 105, 60).await;
+        fixture.model(4, 106, 110, 30).await;
+        fixture.generation_with_model(1, &[3], 60, Some(neon)).await;
+        fixture.generation_with_model(2, &[4], 30, model).await;
+        assert_eq!(
+            fixture.read().await,
+            Some(TurnUsage {
+                reported_model: expected.map(str::to_owned),
+                ..usage(90, 8_000, 2, 2)
+            }),
+            "optional model bytes: {model:?}",
+        );
+    }
+}
+
+#[tokio::test]
 async fn rejects_unattributable_and_incompatible_turns() {
     for (scenario, mutation) in [
         (

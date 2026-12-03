@@ -11,7 +11,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'agent.freezed.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `hash`, `hash`, `hash`, `hash`, `hash`, `hash`, `hash`, `hash`, `hash`, `hash`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `hash`, `hash`, `hash`, `hash`, `hash`, `hash`, `hash`, `hash`, `hash`, `hash`
 
 class BridgeActiveStatistics {
   final String instanceId;
@@ -189,6 +189,7 @@ class BridgeAgentStatisticsSnapshot {
   final BigInt revision;
   final PlatformInt64 updatedAt;
   final BridgeActiveStatistics? active;
+  final BridgeContextStatistics? context;
   final BridgeCompletedStatistics? lastCompleted;
   final BridgeAgentUsageTotals totals;
   final BridgeAgentCostSummary cost;
@@ -200,6 +201,7 @@ class BridgeAgentStatisticsSnapshot {
     required this.revision,
     required this.updatedAt,
     this.active,
+    this.context,
     this.lastCompleted,
     required this.totals,
     required this.cost,
@@ -213,6 +215,7 @@ class BridgeAgentStatisticsSnapshot {
       revision.hashCode ^
       updatedAt.hashCode ^
       active.hashCode ^
+      context.hashCode ^
       lastCompleted.hashCode ^
       totals.hashCode ^
       cost.hashCode ^
@@ -228,6 +231,7 @@ class BridgeAgentStatisticsSnapshot {
           revision == other.revision &&
           updatedAt == other.updatedAt &&
           active == other.active &&
+          context == other.context &&
           lastCompleted == other.lastCompleted &&
           totals == other.totals &&
           cost == other.cost &&
@@ -328,6 +332,38 @@ class BridgeCompletedStatistics {
           usage == other.usage &&
           usageStatus == other.usageStatus &&
           evidence == other.evidence;
+}
+
+/// Most recent absolute context occupancy, retaining exact decimal counts.
+class BridgeContextStatistics {
+  final String usedTokens;
+  final String sizeTokens;
+  final String? previousUsedTokens;
+  final PlatformInt64 observedAt;
+
+  const BridgeContextStatistics({
+    required this.usedTokens,
+    required this.sizeTokens,
+    this.previousUsedTokens,
+    required this.observedAt,
+  });
+
+  @override
+  int get hashCode =>
+      usedTokens.hashCode ^
+      sizeTokens.hashCode ^
+      previousUsedTokens.hashCode ^
+      observedAt.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BridgeContextStatistics &&
+          runtimeType == other.runtimeType &&
+          usedTokens == other.usedTokens &&
+          sizeTokens == other.sizeTokens &&
+          previousUsedTokens == other.previousUsedTokens &&
+          observedAt == other.observedAt;
 }
 
 class BridgeCurrencyCost {

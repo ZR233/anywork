@@ -75,6 +75,13 @@ impl super::StudioRuntime {
             .map_err(StudioError::from)
     }
 
+    pub(in crate::studio::runtime) fn agent_context_reading(
+        &self,
+        agent: &AgentKey,
+    ) -> Option<pl_studio_statistics::ContextObservation> {
+        self.statistics.inner.projection.context_reading(agent)
+    }
+
     /// 只读已保存的费用事实；不访问供应商、不按当前价目表重算。
     pub async fn query_agent_cost(&self, agent: AgentKey) -> StudioResult<AgentCostSummary> {
         self.statistics
@@ -427,6 +434,12 @@ impl ServiceInner {
                 self.wake.notify_one();
                 return Ok(());
             }
+            StatisticsInput::Context(observation) => {
+                self.projection
+                    .observe_context(&agent, &instance_id, observation);
+                self.wake.notify_one();
+                return Ok(());
+            }
             StatisticsInput::ExecutionEnded => {
                 self.end_execution(lease);
                 return Ok(());
@@ -496,7 +509,8 @@ impl ServiceInner {
         let agent = &lease.execution().agent;
         if kind == pl_studio_statistics::StatisticsGapKind::LiveGap {
             // 丢样本只作废差分基线；最近有效速率保留，不升级为持久缺口。
-            self.projection.mark_lag(agent);
+            self.projection
+                .mark_lag(agent, &lease.execution().instance_id);
         } else {
             self.projection.mark_gap(agent, kind);
         }

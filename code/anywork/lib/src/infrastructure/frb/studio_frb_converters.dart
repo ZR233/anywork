@@ -907,6 +907,10 @@ SessionCostsStateView _sessionCostsStateFromFrb(
               for (final cost in value.cost!.estimatedCosts)
                 _runtimeCostFromFrb(cost),
             ],
+            knownAttributedCosts: [
+              for (final cost in value.cost!.knownAttributedCosts)
+                _runtimeCostFromFrb(cost),
+            ],
             hasUnpricedUsage: value.cost!.hasUnpricedUsage,
             hasIncompleteUsage: value.cost!.hasIncompleteUsage,
           ),

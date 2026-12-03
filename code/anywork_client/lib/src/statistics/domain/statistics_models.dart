@@ -17,7 +17,8 @@ final class StatisticsMaterial<T> extends UnmodifiableListView<T> {
       source is StatisticsMaterial<T> ? source : StatisticsMaterial<T>(source);
 }
 
-/// Account-scoped configured model identity. Display names and provider aliases are not keys.
+/// Account-scoped model identity for configured aggregates or source-reported ACP history.
+/// Display names and sent aliases are not keys.
 final class AccountModelKey {
   const AccountModelKey({required this.accountId, required this.modelId});
 
@@ -322,10 +323,11 @@ final class StatisticsSample {
 
   late final AccountModelKey identity = AccountModelKey(
     accountId: accountId,
-    modelId: modelId,
+    modelId:
+        modelId ?? (source == StatisticsSource.agYLog ? reportedModel : null),
   );
   late final String filterKey = identity.encoded;
-  String get displayModel => modelId ?? sentModel ?? '';
+  String get displayModel => modelId ?? sentModel ?? reportedModel ?? '';
   late final String effortKey = jsonEncode(<Object?>[effort]);
   late final String serviceTierKey = jsonEncode(<Object?>[
     requestedServiceTier,
