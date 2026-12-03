@@ -792,11 +792,11 @@ void main() {
           () => samples().isNotEmpty,
           'ACP speed reaches production statistics',
         );
-        final row = find.byKey(
+        final historyRow = find.byKey(
           StudioDriverKeys.statisticsHistoryCall(samples().first.callKey),
         );
         await scene.until(
-          () => row.evaluate().length == 1,
+          () => historyRow.evaluate().length == 1,
           'ACP settings history row',
         );
         final sample = samples().single;
@@ -817,7 +817,7 @@ void main() {
           expect(sample.reportedModel, isNull);
           expect(sample.tokensPerSecond, greaterThan(0));
         }
-        final rowContext = tester.element(row);
+        final rowContext = tester.element(historyRow);
         for (final label in [
           formatStatisticsSource(rowContext, sample.source),
           formatStatisticsEvidence(rowContext, sample.evidence),
@@ -828,7 +828,7 @@ void main() {
           ),
         ]) {
           expect(
-            find.descendant(of: row, matching: find.text(label)),
+            find.descendant(of: historyRow, matching: find.text(label)),
             findsOneWidget,
           );
         }
