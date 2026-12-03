@@ -995,6 +995,13 @@ return proc.wait(pid)""";
           'the completed Program is rendered in the timeline',
         );
         final row = tester.widget<AcpTimelineProcessGroupView>(group).row;
+        expect(
+          row.items
+              .whereType<AcpTimelineToolCallItem>()
+              .where((item) => item.tool.name.contains('anywork_run_code'))
+              .map((item) => item.toolCallId),
+          orderedEquals([program.toolCallId.value]),
+        );
         final groupDisclosure = find.byKey(
           ValueKey('acp-process-group-disclosure:${row.id}'),
         );
