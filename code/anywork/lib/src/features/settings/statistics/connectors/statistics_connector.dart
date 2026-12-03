@@ -45,6 +45,7 @@ class _StatisticsConnectorState extends ConsumerState<StatisticsConnector> {
       onModelChanged: viewModel.selectModel,
       onEffortChanged: viewModel.selectEffort,
       onServiceTierChanged: viewModel.selectServiceTier,
+      onObservationFiltersChanged: viewModel.selectObservations,
       onMismatchesOnlyChanged: viewModel.setMismatchesOnly,
       onRefresh: viewModel.refresh,
       onSectionChanged: viewModel.selectSection,

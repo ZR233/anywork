@@ -1970,6 +1970,21 @@ class AppLocalizationsEn extends AppLocalizations {
   String get timelineFileDownloadComplete => 'Download complete';
 
   @override
+  String get timelineFileDownloadPaused => 'Paused';
+
+  @override
+  String get timelineFileDownloadSelecting => 'Choosing destination';
+
+  @override
+  String get timelineFileOpenExternal => 'Open with default app';
+
+  @override
+  String get timelineFileOpenFolder => 'Open containing folder';
+
+  @override
+  String get timelineFileSaveAs => 'Save as';
+
+  @override
   String get timelineJumpToLatest => 'Back to latest';
 
   @override
@@ -8831,6 +8846,29 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String workGroupSkillActivated(String name) {
     return 'Activated skill · $name';
+  }
+
+  @override
+  String get statisticsAllSources => 'All sources';
+
+  @override
+  String get statisticsAllEvidence => 'All evidence';
+
+  @override
+  String get statisticsAllAccounts => 'All accounts';
+
+  @override
+  String get statisticsAllAgents => 'All agents';
+
+  @override
+  String statisticsUnitAcpPromptCalls(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count calls',
+      one: '1 call',
+    );
+    return 'ACP prompt · $_temp0';
   }
 
   @override

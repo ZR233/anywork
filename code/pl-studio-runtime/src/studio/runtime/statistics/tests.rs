@@ -160,15 +160,9 @@ async fn settle(store: &StudioStore) -> Result<()> {
     Ok(())
 }
 
-/// 原生回执先由 writer 任务从通道取走并受理（分配 ticket）再落库：等到预期条数全部受理后，
-/// 再等唯一 writer 处理到该水位。
+/// 校验原生回执同步受理的条数，并等待唯一 writer 处理完。
 async fn settle_native(store: &StudioStore, admitted_before: u64, expected: u64) -> Result<()> {
-    tokio::time::timeout(Duration::from_secs(60), async {
-        while store.calls().admitted_ticket() < admitted_before + expected {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await?;
+    assert_eq!(store.calls().admitted_ticket(), admitted_before + expected);
     settle(store).await
 }
 
@@ -1116,7 +1110,7 @@ async fn ended_deleted_and_closed_executions_reject_every_input() -> Result<()> 
     settle(&fixture.store).await?;
     let admitted = fixture.store.calls().admitted_ticket();
     native.publish(native_event("attempt-late", 5, 0.5)?);
-    settle_native(&fixture.store, admitted, 1).await?;
+    assert_eq!(fixture.store.calls().admitted_ticket(), admitted);
     for input in [
         StatisticsInput::Terminal(Box::new(terminal("acp:gen:2", 1, 1))),
         StatisticsInput::Live(live_at("instance-1", 1, 1, 1, 1)),
@@ -1305,23 +1299,31 @@ async fn writes_without_observers_never_read_the_database() -> Result<()> {
     let baseline = next_snapshot(&mut subscription).await?;
     assert_eq!(baseline.totals.acp_prompts.succeeded, 1);
     assert_eq!(reads(), 2);
+    let mut other = fixture
+        .service
+        .subscribe_agent(unwatched.agent.clone())
+        .await?;
+    let _ = next_snapshot(&mut other).await?;
+    assert_eq!(reads(), 3);
     watched_sink.try_submit(StatisticsInput::Terminal(Box::new(terminal(
         "acp:w:2", 20, 1_000,
     ))))?;
-    unwatched_sink.try_submit(StatisticsInput::Terminal(Box::new(terminal(
-        "acp:u:2", 20, 1_000,
-    ))))?;
     let updated = wait_for(&mut subscription, |snapshot| {
-        snapshot.totals.acp_prompts.succeeded == 2
+        snapshot.totals.acp_prompts.succeeded == 2 && !snapshot.health.statistics_pending
     })
     .await?;
     assert_eq!(updated.totals.estimated.output_tokens.known, 30);
-    assert!(!updated.health.statistics_pending);
     assert_eq!(
-        reads(),
-        3,
-        "one refresh for the observed agent, none for the other"
+        fixture
+            .service
+            .query_agent(unwatched.agent.clone())
+            .await?
+            .totals
+            .acp_prompts
+            .succeeded,
+        1
     );
+    assert_eq!(reads(), 4, "only the changed Agent's material is read");
 
     drop((watched_sink, unwatched_sink));
     fixture.close().await
@@ -1607,13 +1609,12 @@ async fn native_transport_attempts_have_independent_rows_and_settle_once() -> Re
     assert_eq!(usd.native_estimated, Some(0.9));
     assert_eq!(usd.known_attributed_total, Some(0.9));
     assert_eq!(usd.completeness, Completeness::Complete);
-    // 冲突回执由唯一 writer 标为账本级缺口并保留首条金额；原生回执不经统计服务受理，
-    // 因此缺口进入全局投影而不是这个 Agent 的 health（见终态报告）。
+    // 账本级缺口也归属发生冲突的 Agent，并保留原先结算的金额。
     assert!(
         fixture.store.calls().statistics_gap(),
         "a conflicting receipt is a gap, never a silent overwrite"
     );
-    assert!(!snapshot.health.statistics_gap);
+    assert!(snapshot.health.statistics_gap);
     let completed = snapshot.last_completed.as_ref().expect("native terminal");
     assert_eq!(
         completed.record_id,

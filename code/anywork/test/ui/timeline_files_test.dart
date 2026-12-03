@@ -22,7 +22,6 @@ import 'package:anywork/src/features/conversation/timeline/widgets/timeline_imag
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_markdown.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork_client/models.dart';
-import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -450,7 +449,7 @@ void main() {
       expect(tester.widget<Text>(find.text(name)).maxLines, 1);
       expect(find.text('无内置预览'), findsNothing);
 
-      final button = _downloadButton('下载');
+      final button = _downloadButton('下载').last;
       expect(tester.widget<IconButton>(button).onPressed, isNotNull);
       await tester.tap(button);
       await tester.pump();
@@ -475,8 +474,8 @@ void main() {
       final first = downloads.single;
       first.written.add(200);
       await tester.pump();
-      final progress = find.byType(CircularProgressIndicator);
-      expect(tester.widget<CircularProgressIndicator>(progress).value, 0.25);
+      final progress = find.byType(LinearProgressIndicator);
+      expect(tester.widget<LinearProgressIndicator>(progress).value, 0.25);
       expect(find.text('25%'), findsOneWidget);
       final updated = fileItem(receipt, arguments: '{"files":["unchanged"]}');
       expect(updated.raw, isNot(item.raw));
@@ -487,14 +486,14 @@ void main() {
       await tester.tap(find.byTooltip('暂停下载'));
       await tester.pump();
       expect(first.pauses, 1);
-      expect(tester.widget<CircularProgressIndicator>(progress).value, 0.25);
-      expect(find.text('25%'), findsOneWidget);
+      expect(tester.widget<LinearProgressIndicator>(progress).value, 0.25);
+      expect(find.text('已暂停 · 25%'), findsOneWidget);
       await tester.tap(find.byTooltip('继续下载'));
       await tester.pump();
       expect(first.resumes, 1);
       first.written.add(800);
       await tester.pump();
-      expect(tester.widget<CircularProgressIndicator>(progress).value, 1);
+      expect(tester.widget<LinearProgressIndicator>(progress).value, 1);
       expect(find.byTooltip('下载完成'), findsNothing);
       first.result.completeError(StateError('disk full'));
       await tester.pump();
@@ -512,6 +511,8 @@ void main() {
       downloads.last.result.complete();
       await tester.pump();
       expect(find.byTooltip('下载完成'), findsOneWidget);
+      expect(find.byTooltip('打开所在文件夹'), findsOneWidget);
+      expect(find.byTooltip('用默认程序打开'), findsOneWidget);
       expect(first.stops, 0);
       expect(downloads.last.stops, 0);
     },
@@ -764,7 +765,7 @@ void main() {
   );
 
   for (final origin in ['local', 'remote', 'archive']) {
-    testWidgets('$origin menu exposes only authorized operations', (
+    testWidgets('$origin row exposes only authorized inline operations', (
       tester,
     ) async {
       final files = TimelineFilesPresentation.fromArtifacts(
@@ -772,6 +773,7 @@ void main() {
       );
       var saves = 0;
       var reveals = 0;
+      var opensExternal = 0;
       await tester.pumpWidget(
         app(
           TimelineAttachmentsView(
@@ -780,32 +782,28 @@ void main() {
             imageBuilder: (_) => const SizedBox(),
             onSave: (_) => saves++,
             onReveal: (_) => reveals++,
+            onOpenExternal: (_) => opensExternal++,
           ),
         ),
       );
-      if (origin == 'remote') {
-        final gesture = await tester.startGesture(
-          tester.getCenter(find.byIcon(Icons.article_outlined)),
-          kind: PointerDeviceKind.mouse,
-          buttons: kSecondaryMouseButton,
-        );
-        await gesture.up();
-      } else {
-        await tester.tap(find.byTooltip('文件操作'));
-      }
-      await tester.pumpAndSettle();
-      final save = origin == 'local'
-          ? '另存为'
-          : origin == 'remote'
-          ? '下载'
-          : '保存';
-      expect(find.text(save), findsOneWidget);
+      final saveTooltip = origin == 'local' ? '另存为' : '下载';
+      expect(find.text('快照'), findsNothing);
+      expect(find.byTooltip(saveTooltip), findsOneWidget);
       expect(
-        find.text('在文件管理器中显示'),
+        find.byTooltip('打开所在文件夹'),
         origin == 'local' ? findsOneWidget : findsNothing,
       );
-      await tester.tap(find.text(save));
-      await tester.pumpAndSettle();
+      expect(
+        find.byTooltip('用默认程序打开'),
+        origin == 'local' ? findsOneWidget : findsNothing,
+      );
+      if (origin == 'local') {
+        await tester.tap(find.byTooltip('用默认程序打开'));
+        await tester.pump();
+        expect(opensExternal, 1);
+      }
+      await tester.tap(find.byTooltip(saveTooltip));
+      await tester.pump();
       expect(saves, 1);
       expect(reveals, 0);
     });

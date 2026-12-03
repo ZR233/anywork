@@ -13,6 +13,7 @@ final class AttachmentImage {
     this.image,
     this.resolve,
     this.actions = const [],
+    this.actionsBuilder,
     this.isActive,
     this.onRetry,
     this.thumbnailKey,
@@ -26,6 +27,7 @@ final class AttachmentImage {
   final ImageProvider<Object>? image;
   final Widget Function(AttachmentImageContent content)? resolve;
   final List<Widget> actions;
+  final List<Widget> Function(BuildContext context)? actionsBuilder;
   final bool Function()? isActive;
   final VoidCallback? onRetry;
   final Key? thumbnailKey;
@@ -194,7 +196,9 @@ class _AttachmentLightboxState extends State<_AttachmentLightbox> {
                                 '${_index + 1} / ${widget.images.length}',
                               ),
                             ),
-                          if (entry.active) ...entry.actions,
+                          if (entry.active)
+                            ...(entry.actionsBuilder?.call(context) ??
+                                entry.actions),
                           IconButton(
                             key: widget.closeKey,
                             tooltip: labels.closeButtonTooltip,

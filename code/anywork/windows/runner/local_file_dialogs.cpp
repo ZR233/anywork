@@ -3,6 +3,7 @@
 #include <shobjidl.h>
 #include <shlobj.h>
 #include <shlwapi.h>
+#include <shellapi.h>
 #include <wrl/client.h>
 
 #include <flutter/standard_method_codec.h>
@@ -172,6 +173,27 @@ void Reveal(const std::wstring& path, Result* result) {
   result->Success();
 }
 
+void Open(HWND window, const std::wstring& path, Result* result) {
+  const DWORD attributes = ::GetFileAttributesW(path.c_str());
+  if (::PathIsRelativeW(path.c_str()) ||
+      attributes == INVALID_FILE_ATTRIBUTES ||
+      (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+    return Fail(result, "Find original local file",
+                HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND));
+  }
+  SHELLEXECUTEINFOW info = {};
+  info.cbSize = sizeof(info);
+  info.fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
+  info.hwnd = window;
+  info.lpVerb = L"open";
+  info.lpFile = path.c_str();
+  info.nShow = SW_SHOWNORMAL;
+  if (!::ShellExecuteExW(&info)) {
+    return Fail(result, "Open local file", HRESULT_FROM_WIN32(::GetLastError()));
+  }
+  result->Success();
+}
+
 }  // namespace
 
 std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
@@ -184,7 +206,8 @@ CreateLocalFileDialogs(flutter::BinaryMessenger* messenger, HWND window) {
       [window](const flutter::MethodCall<flutter::EncodableValue>& call,
                std::unique_ptr<Result> result) {
         if (call.method_name() == "saveFile" ||
-            call.method_name() == "revealFile") {
+            call.method_name() == "revealFile" ||
+            call.method_name() == "openFile") {
           std::wstring text;
           if (!StringArgument(call.arguments(), &text)) {
             result->Error("invalid_arguments", "Expected a filename or local path.");
@@ -192,8 +215,10 @@ CreateLocalFileDialogs(flutter::BinaryMessenger* messenger, HWND window) {
           }
           if (call.method_name() == "saveFile") {
             Save(window, text, result.get());
-          } else {
+          } else if (call.method_name() == "revealFile") {
             Reveal(text, result.get());
+          } else {
+            Open(window, text, result.get());
           }
           return;
         }

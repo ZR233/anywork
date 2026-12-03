@@ -6,6 +6,7 @@ use crate::studio::paths::StudioPaths;
 use crate::studio::storage::coordinator::ThreadPersistenceCoordinator;
 use crate::studio::storage::{calls::CallsStore, state::StateStore};
 
+pub(crate) mod acp_file_display;
 pub(crate) mod agent_close;
 pub(crate) mod agent_evaluations;
 pub(crate) mod attachment;

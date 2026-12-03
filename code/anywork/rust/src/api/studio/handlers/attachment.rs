@@ -44,3 +44,15 @@ pub async fn read_thread_attachment(
         .read_thread_attachment(thread_id, attachment_id)
         .await?)
 }
+
+/// Reads an authoritative host-persisted ACP file display receipt as JSON.
+pub async fn read_acp_file_display(
+    thread_id: String,
+    display_id: String,
+) -> Result<Option<String>, BridgeError> {
+    let bridge = active_bridge().await?;
+    Ok(bridge
+        .studio
+        .read_acp_file_display(thread_id, display_id)
+        .await?)
+}

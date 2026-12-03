@@ -91,6 +91,87 @@ final class AcpSubmittedAttachmentPreviewFamily extends $Family
   String toString() => r'acpSubmittedAttachmentPreviewProvider';
 }
 
+@ProviderFor(acpFileDisplay)
+final acpFileDisplayProvider = AcpFileDisplayFamily._();
+
+final class AcpFileDisplayProvider
+    extends
+        $FunctionalProvider<
+          AsyncValue<TimelineFilesPresentation?>,
+          TimelineFilesPresentation?,
+          FutureOr<TimelineFilesPresentation?>
+        >
+    with
+        $FutureModifier<TimelineFilesPresentation?>,
+        $FutureProvider<TimelineFilesPresentation?> {
+  AcpFileDisplayProvider._({
+    required AcpFileDisplayFamily super.from,
+    required (String, String) super.argument,
+  }) : super(
+         retry: null,
+         name: r'acpFileDisplayProvider',
+         isAutoDispose: true,
+         dependencies: null,
+         $allTransitiveDependencies: null,
+       );
+
+  @override
+  String debugGetCreateSourceHash() => _$acpFileDisplayHash();
+
+  @override
+  String toString() {
+    return r'acpFileDisplayProvider'
+        ''
+        '$argument';
+  }
+
+  @$internal
+  @override
+  $FutureProviderElement<TimelineFilesPresentation?> $createElement(
+    $ProviderPointer pointer,
+  ) => $FutureProviderElement(pointer);
+
+  @override
+  FutureOr<TimelineFilesPresentation?> create(Ref ref) {
+    final argument = this.argument as (String, String);
+    return acpFileDisplay(ref, argument.$1, argument.$2);
+  }
+
+  @override
+  bool operator ==(Object other) {
+    return other is AcpFileDisplayProvider && other.argument == argument;
+  }
+
+  @override
+  int get hashCode {
+    return argument.hashCode;
+  }
+}
+
+String _$acpFileDisplayHash() => r'2c724c529ec3e64aa7468db6ed54f22632c38ab1';
+
+final class AcpFileDisplayFamily extends $Family
+    with
+        $FunctionalFamilyOverride<
+          FutureOr<TimelineFilesPresentation?>,
+          (String, String)
+        > {
+  AcpFileDisplayFamily._()
+    : super(
+        retry: null,
+        name: r'acpFileDisplayProvider',
+        dependencies: null,
+        $allTransitiveDependencies: null,
+        isAutoDispose: true,
+      );
+
+  AcpFileDisplayProvider call(String threadId, String displayId) =>
+      AcpFileDisplayProvider._(argument: (threadId, displayId), from: this);
+
+  @override
+  String toString() => r'acpFileDisplayProvider';
+}
+
 @ProviderFor(acpDecodedImage)
 final acpDecodedImageProvider = AcpDecodedImageFamily._();
 

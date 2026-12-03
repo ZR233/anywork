@@ -344,9 +344,9 @@ final class ProductionStudioScene {
   Future<File> capture(String name) async {
     final safeName = name.replaceAll(RegExp('[^a-z0-9-]'), '-');
     await tester.pump();
+    final boundaryContext = harness._captureBoundary.currentContext!;
     final boundary =
-        harness._captureBoundary.currentContext?.findRenderObject()
-            as RenderRepaintBoundary?;
+        boundaryContext.findRenderObject() as RenderRepaintBoundary?;
     if (boundary == null || boundary.debugNeedsPaint) {
       throw StateError('Production Studio capture boundary is not painted');
     }
@@ -363,9 +363,7 @@ final class ProductionStudioScene {
     final metadata = File('${harness.artifacts.path}/$safeName.json');
     final sidebar = find.byKey(StudioDriverKeys.sidebar);
     final hasSidebar = sidebar.evaluate().isNotEmpty;
-    final textScaler = MediaQuery.textScalerOf(
-      tester.element(find.byKey(StudioDriverKeys.shell)),
-    );
+    final textScaler = MediaQuery.textScalerOf(boundaryContext);
     final sidebarFontSizes =
         find
             .descendant(of: sidebar, matching: find.byType(Text))

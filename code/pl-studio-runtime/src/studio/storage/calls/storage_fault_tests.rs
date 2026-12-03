@@ -128,7 +128,15 @@ pub(super) async fn apply_batch(
 ) -> Result<(usize, Vec<String>, Option<BatchFailure>)> {
     let applied = apply_material_batch(shared, pending).await?;
     persist_diagnostics(shared, &applied.diagnostics, log::FileSync).await?;
-    Ok((applied.completed, applied.failures, applied.deferred))
+    Ok((
+        applied.completed,
+        applied
+            .failures
+            .into_iter()
+            .map(|(_, message)| message)
+            .collect(),
+        applied.deferred,
+    ))
 }
 
 /// Exercise actual byte offsets and hashes, rather than only counting locator rows.

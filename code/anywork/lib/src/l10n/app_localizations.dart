@@ -3593,6 +3593,36 @@ abstract class AppLocalizations {
   /// **'Download complete'**
   String get timelineFileDownloadComplete;
 
+  /// No description provided for @timelineFileDownloadPaused.
+  ///
+  /// In en, this message translates to:
+  /// **'Paused'**
+  String get timelineFileDownloadPaused;
+
+  /// No description provided for @timelineFileDownloadSelecting.
+  ///
+  /// In en, this message translates to:
+  /// **'Choosing destination'**
+  String get timelineFileDownloadSelecting;
+
+  /// No description provided for @timelineFileOpenExternal.
+  ///
+  /// In en, this message translates to:
+  /// **'Open with default app'**
+  String get timelineFileOpenExternal;
+
+  /// No description provided for @timelineFileOpenFolder.
+  ///
+  /// In en, this message translates to:
+  /// **'Open containing folder'**
+  String get timelineFileOpenFolder;
+
+  /// No description provided for @timelineFileSaveAs.
+  ///
+  /// In en, this message translates to:
+  /// **'Save as'**
+  String get timelineFileSaveAs;
+
   /// No description provided for @timelineJumpToLatest.
   ///
   /// In en, this message translates to:
@@ -15668,6 +15698,36 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Activated skill · {name}'**
   String workGroupSkillActivated(String name);
+
+  /// No description provided for @statisticsAllSources.
+  ///
+  /// In en, this message translates to:
+  /// **'All sources'**
+  String get statisticsAllSources;
+
+  /// No description provided for @statisticsAllEvidence.
+  ///
+  /// In en, this message translates to:
+  /// **'All evidence'**
+  String get statisticsAllEvidence;
+
+  /// No description provided for @statisticsAllAccounts.
+  ///
+  /// In en, this message translates to:
+  /// **'All accounts'**
+  String get statisticsAllAccounts;
+
+  /// No description provided for @statisticsAllAgents.
+  ///
+  /// In en, this message translates to:
+  /// **'All agents'**
+  String get statisticsAllAgents;
+
+  /// No description provided for @statisticsUnitAcpPromptCalls.
+  ///
+  /// In en, this message translates to:
+  /// **'ACP prompt · {count, plural, one{1 call} other{{count} calls}}'**
+  String statisticsUnitAcpPromptCalls(int count);
 
   /// No description provided for @statisticsSource.
   ///

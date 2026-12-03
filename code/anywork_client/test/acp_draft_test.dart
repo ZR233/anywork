@@ -125,6 +125,12 @@ final class _Transport extends AccountsTestTransport
     attachmentRpcCalls++;
     return Uint8List(0);
   }
+
+  @override
+  Future<String?> readAcpFileDisplay(String threadId, String displayId) async {
+    attachmentRpcCalls++;
+    return null;
+  }
 }
 
 final class _Harness {

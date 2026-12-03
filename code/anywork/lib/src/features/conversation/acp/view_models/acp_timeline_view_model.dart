@@ -6,6 +6,7 @@ import '../state/acp_timeline_row.dart';
 import '../state/acp_view_state.dart';
 import 'acp_content_view_model.dart';
 import 'acp_session_view_model.dart';
+import 'acp_tool_display_identity.dart';
 
 part 'acp_timeline_view_model.g.dart';
 
@@ -242,6 +243,12 @@ List<_RowRange> _indexRows(List<AcpConversationContentItem> content) {
           boundary = position;
         }
       }
+    } else if (source case AcpConversationToolItem(:final fields, :final meta)
+        when extractAcpFileDisplayId(fields, meta: meta) != null) {
+      flushProcess();
+      final position = (entry: index, part: 0);
+      rows.add((boundary: position, items: const [], isMessage: true));
+      boundary = position;
     } else {
       process.add((entry: index, part: 0));
     }

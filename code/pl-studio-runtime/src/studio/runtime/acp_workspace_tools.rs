@@ -1,5 +1,6 @@
 //! Workspace and skill tools over ordinary authors and the original ACP execution owner.
 mod command;
+mod display;
 mod execution;
 mod read;
 pub(super) mod task_contract;
@@ -49,7 +50,7 @@ pub(super) struct WorkspaceTools {
     tasks: ExecutionTasks<Completion>,
     // Supplemental timing for the live owner's tasks. ExecutionTasks owns all execution state.
     admitted_at: Mutex<BTreeMap<String, SystemTime>>,
-    closed: CancellationToken,
+    pub(in crate::studio::runtime) closed: CancellationToken,
     active_skills: watch::Sender<Vec<String>>,
     faults: Mutex<Vec<Arc<OutputStorageFault>>>,
     repairs: Mutex<Vec<OutputRepair>>,
@@ -284,6 +285,7 @@ impl WorkspaceTools {
             .await?;
         }
         if self.capabilities.workspace_files {
+            display::bind(resources.files.clone(), &mut sink)?;
             read::bind(resources.files, &mut sink)?;
         }
         Ok(())

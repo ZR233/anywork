@@ -706,6 +706,11 @@
   "timelineFileDownloadResume": "继续下载",
   "timelineFileDownloadStop": "停止下载",
   "timelineFileDownloadComplete": "下载完成",
+  "timelineFileDownloadPaused": "已暂停",
+  "timelineFileDownloadSelecting": "选择保存位置",
+  "timelineFileOpenExternal": "用默认程序打开",
+  "timelineFileOpenFolder": "打开所在文件夹",
+  "timelineFileSaveAs": "另存为",
   "timelineJumpToLatest": "回到最新",
   "timelineJumpToLatestWithNewOutput": "有新输出 · 回到最新",
   "timelineNew": "新内容",
@@ -3714,6 +3719,11 @@
       }
     }
   },
+  "statisticsAllSources": "全部来源",
+  "statisticsAllEvidence": "全部证据",
+  "statisticsAllAccounts": "全部账号",
+  "statisticsAllAgents": "全部智能体",
+  "statisticsUnitAcpPromptCalls": "ACP 提示词 · {count} 次调用",
   "statisticsSource": "来源",
   "statisticsEvidence": "证据",
   "statisticsUnit": "单位",

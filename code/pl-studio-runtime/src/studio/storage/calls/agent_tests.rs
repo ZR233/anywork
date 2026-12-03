@@ -280,11 +280,10 @@ async fn prepare_error(path: &Path) -> Result<anyhow::Error> {
 
 /// 经真实 writer 处理到已受理水位；失败以 `last_error`/`statistics_gap` 暴露。
 ///
-/// `pending` 是已通过 Native sink 发布、但 ticket 仍由 writer 线程异步分配的事件数：
-/// 先等它们全部受理，再等处理水位追平受理水位。队列入口（`admit_*`）同步分配 ticket，传 0。
-async fn settle(store: &CallsStore, pending: u64) -> Result<()> {
+/// 所有入口同步分配 ticket，只需等待处理水位追上。
+async fn settle(store: &CallsStore) -> Result<()> {
     tokio::time::timeout(Duration::from_secs(60), async {
-        let target = store.admitted_ticket() + pending;
+        let target = store.admitted_ticket();
         loop {
             let admitted = store.admitted_ticket();
             if admitted >= target && store.processed_ticket() >= admitted {
@@ -555,7 +554,7 @@ async fn identity_backfill_fills_only_unattributed_rows_and_refuses_reassignment
             .native_call_sink(thread, thread, None)
             .publish(native_event(&format!("{thread}-call"), 10, 1.0)?);
     }
-    settle(&store, 2).await?;
+    settle(&store).await?;
     // 新 ACP 终态在受理时就绑定 Agent 身份：账本行与文本估算样本一同归属，不再产生
     // 可被后续回填的未归属 ACP 样本；`NULL` 身份只属于迁移保全的旧记录。
     store.admit_acp_terminal(AcpTerminalFact {
@@ -690,7 +689,7 @@ async fn native_terminal_replay_settles_once_and_conflicting_facts_never_overwri
         sink.publish(replay.clone());
     }
     sink.publish(native_event("attempt-b", 30, 0.5)?);
-    settle(&store, 101).await?;
+    settle(&store).await?;
     assert!(!store.statistics_gap(), "{:?}", store.last_error());
     let db = &store.writer.db;
     let settled_amount = || async {
@@ -739,7 +738,7 @@ async fn native_terminal_replay_settles_once_and_conflicting_facts_never_overwri
 
     // 同 record 不同事实：冲突并标记缺口，已结算账本与金额不变。
     sink.publish(native_event("attempt-a", 99, 9.0)?);
-    settle(&store, 1).await?;
+    settle(&store).await?;
     assert!(store.statistics_gap());
     assert!(
         store
@@ -758,7 +757,7 @@ async fn native_terminal_replay_settles_once_and_conflicting_facts_never_overwri
         )?),
     );
     other.publish(native_event("attempt-c", 5, 1.0)?);
-    settle(&store, 1).await?;
+    settle(&store).await?;
     assert!(store.last_error().unwrap().contains("already attributed"));
     assert_eq!(
         scalar(db, "SELECT quote(COUNT(*)) FROM api_call_ledger").await?,
@@ -995,7 +994,7 @@ async fn acp_cost_state_tracks_reported_accumulation_per_currency() -> Result<()
         "USD",
         "remote-new",
     )?)?;
-    settle(&store, 0).await?;
+    settle(&store).await?;
     assert!(!store.statistics_gap(), "{:?}", store.last_error());
     assert_cost(&cost_state(db, "USD", "remote-new").await?, 0.0, 0.2, 0);
     store.admit_acp_cost(cost(
@@ -1005,7 +1004,7 @@ async fn acp_cost_state_tracks_reported_accumulation_per_currency() -> Result<()
         "USD",
         "remote-new",
     )?)?;
-    settle(&store, 0).await?;
+    settle(&store).await?;
     assert_cost(&cost_state(db, "USD", "remote-new").await?, 0.0, 0.35, 0);
     // 同源金额倒退：保留上次有效归属并标记不完整，不猜测重置。
     store.admit_acp_cost(cost(
@@ -1015,7 +1014,7 @@ async fn acp_cost_state_tracks_reported_accumulation_per_currency() -> Result<()
         "USD",
         "remote-new",
     )?)?;
-    settle(&store, 0).await?;
+    settle(&store).await?;
     assert_cost(&cost_state(db, "USD", "remote-new").await?, 0.0, 0.35, 1);
     // 负数与非有限金额在受理前拒绝，不进入队列。
     for invalid in [-0.01, f64::NAN, f64::INFINITY] {
@@ -1040,7 +1039,7 @@ async fn acp_cost_state_tracks_reported_accumulation_per_currency() -> Result<()
         "EUR",
         "remote-new",
     )?)?;
-    settle(&store, 0).await?;
+    settle(&store).await?;
     assert_cost(&cost_state(db, "EUR", "remote-new").await?, 0.0, 1.0, 1);
     assert_cost(&cost_state(db, "USD", "remote-new").await?, 0.0, 0.35, 1);
     // 接管已有远端会话：首个报告作 baseline，之后的增量归本 Agent，历史不完整。
@@ -1058,7 +1057,7 @@ async fn acp_cost_state_tracks_reported_accumulation_per_currency() -> Result<()
         "USD",
         "remote-adopted",
     )?)?;
-    settle(&store, 0).await?;
+    settle(&store).await?;
     assert_cost(
         &cost_state(db, "USD", "remote-adopted").await?,
         0.2,
@@ -1073,7 +1072,7 @@ async fn acp_cost_state_tracks_reported_accumulation_per_currency() -> Result<()
         "USD",
         "remote-adopted",
     )?)?;
-    settle(&store, 0).await?;
+    settle(&store).await?;
     assert!(store.last_error().unwrap().contains("out of order"));
     assert_cost(
         &cost_state(db, "USD", "remote-adopted").await?,
@@ -1081,11 +1080,37 @@ async fn acp_cost_state_tracks_reported_accumulation_per_currency() -> Result<()
         0.35,
         1,
     );
+    // Reconnects can reset their local sequence within the same observed second.
+    let mut resumed = cost(
+        0.50,
+        1,
+        AcpCostSessionOrigin::Adopted,
+        "USD",
+        "remote-adopted",
+    )?;
+    resumed.instance_id = "reconnected".into();
+    resumed.observed_at = cost(
+        0.35,
+        2,
+        AcpCostSessionOrigin::Adopted,
+        "USD",
+        "remote-adopted",
+    )?
+    .observed_at;
+    store.admit_acp_cost(resumed)?;
+    settle(&store).await?;
+    assert_cost(
+        &cost_state(db, "USD", "remote-adopted").await?,
+        0.2,
+        0.50,
+        1,
+    );
+
     // 远端会话已绑定另一 Agent：拒绝重复归属。
-    let mut stranger = cost(1.0, 9, AcpCostSessionOrigin::Fresh, "USD", "remote-new")?;
+    let mut stranger = cost(1.0, 9, AcpCostSessionOrigin::Fresh, "GBP", "remote-new")?;
     stranger.agent = agent("session-1", "agent-2")?;
     store.admit_acp_cost(stranger)?;
-    settle(&store, 0).await?;
+    settle(&store).await?;
     assert!(
         store
             .last_error()
@@ -1100,7 +1125,7 @@ async fn acp_cost_state_tracks_reported_accumulation_per_currency() -> Result<()
     let mut other = cost(5.0, 1, AcpCostSessionOrigin::Fresh, "USD", "remote-other")?;
     other.agent = agent("session-2", "agent-1")?;
     store.admit_acp_cost(other)?;
-    settle(&store, 0).await?;
+    settle(&store).await?;
     store
         .delete_threads_and_agents(&[], &[agent("session-1", "agent-1")?])
         .await?;
@@ -1108,14 +1133,10 @@ async fn acp_cost_state_tracks_reported_accumulation_per_currency() -> Result<()
         scalar(db, "SELECT quote(COUNT(*)) FROM acp_cost_state").await?,
         Some("1".to_owned())
     );
-    store.admit_acp_cost(cost(
-        9.0,
-        9,
-        AcpCostSessionOrigin::Fresh,
-        "USD",
-        "remote-new",
-    )?)?;
-    settle(&store, 0).await?;
+    let before = store.admitted_ticket();
+    let late = cost(9.0, 9, AcpCostSessionOrigin::Fresh, "USD", "remote-new")?;
+    assert!(store.admit_acp_cost(late).is_err());
+    assert_eq!(store.admitted_ticket(), before);
     assert_eq!(
         store.last_error(),
         None,
@@ -1130,6 +1151,39 @@ async fn acp_cost_state_tracks_reported_accumulation_per_currency() -> Result<()
 }
 
 #[tokio::test]
+async fn native_and_acp_share_admission_capacity_including_the_in_flight_batch() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
+    let native_agent = agent("session", "native")?;
+    let native = store.native_call_sink_for_agent(
+        "root",
+        "native-thread",
+        None,
+        Some(CallIdentity::new(native_agent.clone(), "native-instance")?),
+    );
+    let receipt = native_event("replayed", 10, 1.0)?;
+    for _ in 0..MAX_QUEUE_MUTATIONS {
+        native.publish(receipt.clone());
+    }
+    let before = store.admitted_ticket();
+    assert_eq!(before, MAX_QUEUE_MUTATIONS as u64);
+    let pending = take_batch(&store.writer, true);
+    assert!(!pending.is_empty());
+    let acp = acp_terminal("acp:gen:1", true)?;
+    let acp_agent = acp.agent.clone();
+    assert!(store.admit_acp_terminal(acp).is_err());
+    assert_eq!(store.admitted_ticket(), before);
+    assert!(store.agent_progress(&acp_agent).gap);
+    assert!(!store.agent_progress(&native_agent).gap);
+    clear_reservation(&store.writer);
+    assert_eq!(
+        store.admit_acp_terminal(acp_terminal("acp:gen:1", true)?)?,
+        before + 1
+    );
+    store.close().await
+}
+
+#[tokio::test]
 async fn trimming_samples_keeps_the_full_ledger_and_accumulated_costs() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let store = CallsStore::open(&temp.path().join("calls.sqlite")).await?;
@@ -1137,7 +1191,7 @@ async fn trimming_samples_keeps_the_full_ledger_and_accumulated_costs() -> Resul
     for index in 0..(PERFORMANCE_SAMPLE_LIMIT + 5) {
         sink.publish(native_event(&format!("call-{index:04}"), 10, 0.01)?);
     }
-    settle(&store, (PERFORMANCE_SAMPLE_LIMIT + 5) as u64).await?;
+    settle(&store).await?;
     assert!(!store.statistics_gap(), "{:?}", store.last_error());
     let db = &store.writer.db;
     assert_eq!(

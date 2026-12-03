@@ -9,7 +9,17 @@ final class StatisticsFilterOptions {
     final models = <String, StatisticsModelFilterOption>{};
     final efforts = <String, StatisticsEffortFilterOption>{};
     final serviceTiers = <String, StatisticsServiceTierFilterOption>{};
+    final accounts = <String, String>{};
+    final agents = <AgentKey>{};
+    final sources = <StatisticsSource>{};
+    final evidence = <StatisticsEvidence>{};
     for (final sample in history) {
+      if (sample.accountId.isNotEmpty) {
+        accounts.putIfAbsent(sample.accountId, () => sample.accountDisplayName);
+      }
+      if (sample.agent case final agent?) agents.add(agent);
+      sources.add(sample.source);
+      evidence.add(sample.evidence);
       models.putIfAbsent(
         sample.filterKey,
         () => StatisticsModelFilterOption(
@@ -49,10 +59,27 @@ final class StatisticsFilterOptions {
       List.unmodifiable(models.values),
       List.unmodifiable(efforts.values),
       List.unmodifiable(serviceTiers.values),
+      Map.unmodifiable(accounts),
+      Set.unmodifiable(agents),
+      Set.unmodifiable(sources),
+      Set.unmodifiable(evidence),
     );
   }
 
-  const StatisticsFilterOptions._(this.models, this.efforts, this.serviceTiers);
+  const StatisticsFilterOptions._(
+    this.models,
+    this.efforts,
+    this.serviceTiers,
+    this.accounts,
+    this.agents,
+    this.sources,
+    this.evidence,
+  );
+
+  final Map<String, String> accounts;
+  final Set<AgentKey> agents;
+  final Set<StatisticsSource> sources;
+  final Set<StatisticsEvidence> evidence;
 
   final List<StatisticsModelFilterOption> models;
   final List<StatisticsEffortFilterOption> efforts;

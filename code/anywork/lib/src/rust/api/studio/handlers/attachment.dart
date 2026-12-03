@@ -40,3 +40,12 @@ Future<Uint8List> readThreadAttachment({
   threadId: threadId,
   attachmentId: attachmentId,
 );
+
+/// Reads an authoritative host-persisted ACP file display receipt as JSON.
+Future<String?> readAcpFileDisplay({
+  required String threadId,
+  required String displayId,
+}) => RustLib.instance.api.crateApiStudioHandlersAttachmentReadAcpFileDisplay(
+  threadId: threadId,
+  displayId: displayId,
+);

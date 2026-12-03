@@ -425,7 +425,8 @@ async fn workspace_instructions(
          Use the anywork_ workspace tools for business commands, files and enabled Git. \
          These host tools retain the real execution identity, permissions, captures and cleanup owner. \
          Do not infer business paths from host cwd or use local tools for an SSH workspace. \
-         Use anywork_view_image for images when present. \
+         When presenting or delivering workspace files, reports, exports, or images to the user, proactively call anywork_show_files in a single batched call so interactive file/image cards appear directly in the timeline without waiting to be asked (do not merely list paths in prose). \
+         Use anywork_view_image when you need to inspect an image yourself. \
          Use anywork_exec for directory listing, file reading, and search when enabled. \
          Absent commands grant no execution capability. Accepted executions remain owned by this instance. \
          Use anywork_wait and anywork_get_tool_task to read results, not another prompt's automatic delivery. \
@@ -4044,6 +4045,7 @@ mod tests {
                     .store
                     .session_scratch_dir_for(&fixture.workspace.id, &open.target.thread_id)?,
                 transfer: None,
+                studio_store: Some(fixture.runtime.store.clone()),
             };
             let mut workspace = SshWorkspaceMcp {
                 fixture: &fixture,
@@ -4111,6 +4113,7 @@ mod tests {
                     .collect::<Vec<_>>();
                 for name in [
                     "anywork_apply_patch",
+                    "anywork_show_files",
                     "anywork_view_image",
                     "anywork_git_status",
                 ] {
@@ -4210,6 +4213,93 @@ mod tests {
                         }),
                     "anywork_view_image should reject notes.txt"
                 );
+
+                // anywork_show_files retains previewable files, records deferred SSH items,
+                // omits raw host paths from peer output, and persists an authoritative receipt.
+                tokio::fs::copy(h.root.join("plot"), h.root.join("plot.png")).await?;
+                tokio::fs::write(h.root.join("report.md"), "# 摘要\n").await?;
+                tokio::fs::write(h.root.join("bundle.bin"), vec![42_u8; 32]).await?;
+                let shown = peer
+                    .request(
+                        "tools/call",
+                        json!({
+                            "name": "anywork_show_files",
+                            "arguments": {
+                                "caption": "交付清单",
+                                "files": [
+                                    {"kind": "workspace", "path": "plot.png"},
+                                    {"kind": "workspace", "path": "report.md"},
+                                    {"kind": "workspace", "path": "bundle.bin"}
+                                ]
+                            }
+                        }),
+                    )
+                    .await?;
+                ensure!(
+                    shown["error"].is_null() && shown["result"]["isError"] != true,
+                    "{shown}"
+                );
+                let data = &shown["result"]["structuredContent"]["result"];
+                let display_id = data["displayId"]
+                    .as_str()
+                    .context("anywork_show_files displayId")?;
+                ensure!(display_id.starts_with("disp-"), "{data}");
+                let files_out = data["files"].as_array().context("files output")?;
+                ensure!(files_out.len() == 3, "{data}");
+                ensure!(files_out[0]["status"] == "ready");
+                ensure!(files_out[1]["status"] == "ready");
+                ensure!(files_out[2]["status"] == "deferred");
+                let root_str = h.root.display().to_string();
+                ensure!(
+                    !data.to_string().contains(&root_str),
+                    "peer output must not leak host path: {data}"
+                );
+
+                let receipt_json = h
+                    .fixture
+                    .runtime
+                    .read_acp_file_display(
+                        h.target.thread_id.clone(),
+                        display_id.to_string(),
+                    )
+                    .await?
+                    .context("persisted ACP file display receipt")?;
+                ensure!(receipt_json.contains("交付清单"), "{receipt_json}");
+
+                let plot_resource_id = files_out[0]["resource"]["id"]
+                    .as_str()
+                    .context("plot resource id")?;
+                let md_resource_id = files_out[1]["resource"]["id"]
+                    .as_str()
+                    .context("report.md resource id")?;
+                let md_bytes = h
+                    .fixture
+                    .runtime
+                    .read_thread_attachment(
+                        h.target.thread_id.clone(),
+                        md_resource_id.to_string(),
+                    )
+                    .await?;
+                ensure!(md_bytes == "# 摘要\n".as_bytes());
+                let plot_bytes = h
+                    .fixture
+                    .runtime
+                    .read_thread_attachment(
+                        h.target.thread_id.clone(),
+                        plot_resource_id.to_string(),
+                    )
+                    .await?;
+                ensure!(!plot_bytes.is_empty());
+                let target = h
+                    .fixture
+                    .runtime
+                    .display_download_target(
+                        &h.target.thread_id,
+                        &format!("acp-display:{display_id}"),
+                        2,
+                    )
+                    .await?;
+                ensure!(target.size == 32);
                 Ok(())
             })
         })

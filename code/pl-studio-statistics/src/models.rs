@@ -77,6 +77,7 @@ pub struct StudioModelPerformanceEffortSummary {
 pub struct StudioModelPerformanceSample {
     pub thread_id: String,
     pub call_id: String,
+    pub agent: Option<crate::AgentKey>,
     pub purpose: Option<String>,
     #[serde(default)]
     pub source: Source,

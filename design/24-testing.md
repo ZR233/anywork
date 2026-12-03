@@ -76,7 +76,8 @@ Waiting 桌面集成场景（`wait_events`）通过隔离主目录与本地回�
 - **消息提交与中断续行（`message_submission`）**：覆盖运行中提交排队、屏障推进、权威历史交接以及取消后继续执行；展示截图仅在显式开启 `ANYWORK_PRESENTATION_SCREENSHOTS` 时采集与校图。
 - **侧栏项目与会话管理（`sidebar`）**：覆盖项目与会话的增删改查、归档/恢复、后端状态过滤与退出清理结果；纯布局对齐、搜索过滤、二级菜单、对话框取消与侧栏宽度持久化已由 UI/单元测试覆盖。
 - **会话语言服务（`thread_lsp_status`）**：在隔离多项目环境中验证语言服务状态往返、重载绑定与关闭后系统进程清理。
-- **真实供应商 opt-in 集成（`acp_real_login`、`chatgpt_real_login`、`acp_agy_conversation`、`session_draft_native_live`）**：仅在明确提供实时环境与外部账号条件时执行真实登录、配额检查与真实 ACP 对话流程。
+- **真实供应商 opt-in 集成（`acp_real_login`、`chatgpt_real_login`、`acp_agy_conversation`、`session_draft_native_live`）**：仅在明确提供实时环境与外部账号条件时执行真实登录、配额检查与真实 ACP 对话流程，以及 Native 草稿首次发送。本地 AGY CLI 用例打开生产统计页核对同一智能体的调用记录。需要核对私有日志实测时设置 `ANYWORK_AGY_REQUIRE_MEASUREMENT=1`，要求智能体快照和设置历史都显示 AGY 实测及实际内部调用。设置 `ANYWORK_AGY_STATISTICS_ONLY=1` 可在首轮统计与关闭验证结束后停止，工作区应为临时 Git 仓库根目录。
+- **首次发送工况**：`ANYWORK_AGY_DRAFT_ONLY=1` 运行已有登录的本地 agy，验证账号配置、同一草稿身份、发送时创建工作树以及首轮真实回复。Native 用例由 `ANYWORK_DRAFT_NATIVE_LIVE=1` 开启，验证首次发送与回复画面。
 
 ### 24.1.4 官方无头工具与界面设计对齐
 

@@ -256,6 +256,21 @@ static CFDataRef Activate(CFMessagePortRef port, SInt32 message,
     }
     return;
   }
+  if ([call.method isEqualToString:@"openFile"]) {
+    NSString *path = [call.arguments isKindOfClass:NSString.class] ? call.arguments : nil;
+    BOOL directory = NO;
+    if (path == nil || !path.isAbsolutePath ||
+        ![NSFileManager.defaultManager fileExistsAtPath:path isDirectory:&directory] || directory) {
+      result([FlutterError errorWithCode:@"open_file_failed"
+                                message:@"The original local file does not exist." details:nil]);
+    } else if (![NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:path]]) {
+      result([FlutterError errorWithCode:@"open_file_failed"
+                                message:@"Could not open the file with its default application." details:nil]);
+    } else {
+      result(nil);
+    }
+    return;
+  }
   BOOL directory = [call.method isEqualToString:@"pickDirectory"];
   if (!directory && ![call.method isEqualToString:@"pickFiles"]) {
     result(FlutterMethodNotImplemented);

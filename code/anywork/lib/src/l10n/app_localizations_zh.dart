@@ -1861,6 +1861,21 @@ class AppLocalizationsZh extends AppLocalizations {
   String get timelineFileDownloadComplete => '下载完成';
 
   @override
+  String get timelineFileDownloadPaused => '已暂停';
+
+  @override
+  String get timelineFileDownloadSelecting => '选择保存位置';
+
+  @override
+  String get timelineFileOpenExternal => '用默认程序打开';
+
+  @override
+  String get timelineFileOpenFolder => '打开所在文件夹';
+
+  @override
+  String get timelineFileSaveAs => '另存为';
+
+  @override
   String get timelineJumpToLatest => '回到最新';
 
   @override
@@ -8348,6 +8363,23 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String workGroupSkillActivated(String name) {
     return '激活技能 · $name';
+  }
+
+  @override
+  String get statisticsAllSources => '全部来源';
+
+  @override
+  String get statisticsAllEvidence => '全部证据';
+
+  @override
+  String get statisticsAllAccounts => '全部账号';
+
+  @override
+  String get statisticsAllAgents => '全部智能体';
+
+  @override
+  String statisticsUnitAcpPromptCalls(int count) {
+    return 'ACP 提示词 · $count 次调用';
   }
 
   @override

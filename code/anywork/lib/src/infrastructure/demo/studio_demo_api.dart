@@ -4863,6 +4863,10 @@ class DemoStudioTransport extends StudioTransport
     String attachmentId,
   ) async => Uint8List(0);
 
+  @override
+  Future<String?> readAcpFileDisplay(String threadId, String displayId) async =>
+      null;
+
   Future<SubmitPromptReceipt> _submitPrompt(
     String threadId,
     StudioPromptInput input, {

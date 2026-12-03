@@ -1,7 +1,7 @@
 //! Native 适配的共享边界：Agent 身份到存储层身份的转换、绑定 sink 交付原生
 //! `ApiCallEventSink` 的入口，以及每个物化 Native 执行的低层 Live 转发任务。
 //!
-//! 原生终态仍走 `CallsStore` 的 native 通道与唯一 writer（`kind='native'`，身份随回执进入
+//! 原生终态与 ACP 共用 `CallsStore` 的有界队列与唯一 writer（`kind='native'`，身份随回执进入
 //! 账本行、累计摘要与样本）。Live 不由 GUI 或 ThreadObservation 计算：统计适配器为每个
 //! 物化执行拥有一个订阅 Core `ApiTelemetryBus` 的转发任务，订阅先于执行建立，收到
 //! `ApiStatsBatch` 后转成 `StatisticsInput::Live`；`Lagged` 清除本实例的差分基线并标记
@@ -17,7 +17,10 @@ use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use any_agent::thread::{AgentHost, ApiStatsBatch, ApiStatsObservation, ApiStatsSubscription};
+use any_agent::model::ApiCallEvent;
+use any_agent::thread::{
+    AgentHost, ApiCallEventSink, ApiStatsBatch, ApiStatsObservation, ApiStatsSubscription,
+};
 use any_agent::usage::{UsageStatus, analyze_usage};
 use anyhow::Context as _;
 
@@ -67,21 +70,66 @@ pub(super) fn isolated_identity(persisted_id: &str) -> anyhow::Result<AgentExecu
     })
 }
 
+/// Core 收据入口沿用所属执行的准入租约，在线程回调中只入队。
+#[derive(Debug)]
+pub(crate) struct NativeStatisticsSink {
+    lease: Weak<Lease>,
+    storage: NativeCallSink,
+}
+
+impl ApiCallEventSink for NativeStatisticsSink {
+    fn publish(&self, receipt: ApiCallEvent) {
+        let Some(lease) = self.lease.upgrade() else {
+            return;
+        };
+        let Some(service) = lease.service.upgrade() else {
+            return;
+        };
+        let lifecycle = service
+            .lifecycle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let state = lease.state();
+        if !lifecycle.closed && !state.ended && state.rejection.is_none() {
+            self.storage.publish(receipt);
+        }
+    }
+}
+
 impl StatisticsSink {
     /// 为同一执行实例交付原生 `ApiCallEventSink`：root/thread 来自绑定身份，身份随终态
     /// 一起进入账本、累计摘要与样本；服务已关闭时不再交付。
     ///
-    /// 原生事件仍走 `CallsStore` 现有的 native 通道与唯一 writer，本入口不改变其受理语义。
+    /// 原始回执与 ACP 事实共用同一有界队列，由唯一 writer 解析并提交。
     pub(crate) fn native_call_sink(
         &self,
         run_id: Option<Arc<str>>,
-    ) -> Result<NativeCallSink, StatisticsAdmissionError> {
+    ) -> Result<NativeStatisticsSink, StatisticsAdmissionError> {
         let service = self
             .lease()
             .service
             .upgrade()
             .ok_or(StatisticsAdmissionError::Closed)?;
-        service.native_call_sink(self.lease(), run_id)
+        let lease = self.lease();
+        let state = lease.state();
+        if let Some(error) = state.rejection {
+            return Err(error);
+        }
+        let ended = state.ended;
+        drop(state);
+        if ended || service.closed() {
+            return Err(StatisticsAdmissionError::Closed);
+        }
+        let identity = call_identity(lease.execution())?;
+        Ok(NativeStatisticsSink {
+            lease: Arc::downgrade(lease),
+            storage: service.calls.native_call_sink_for_agent(
+                lease.root_thread_id().as_str(),
+                lease.execution().thread_id.as_str(),
+                run_id,
+                Some(identity),
+            ),
+        })
     }
 }
 
@@ -97,7 +145,7 @@ impl StatisticsService {
         execution: AgentExecutionKey,
         thread: &AgentHost,
         run_id: Option<Arc<str>>,
-    ) -> Result<NativeCallSink, StatisticsAdmissionError> {
+    ) -> Result<NativeStatisticsSink, StatisticsAdmissionError> {
         let sink = self.bind(execution);
         let native = sink.native_call_sink(run_id)?;
         if let Some(service) = sink.lease().service.upgrade() {

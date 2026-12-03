@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:anywork/src/app/app_graph.dart';
@@ -13,6 +14,7 @@ import 'package:anywork/src/platform/clipboard_attachments.dart';
 import 'package:anywork/src/shared/composer_configuration_bar.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
 import 'package:anywork/src/shared/widgets/attachment_display.dart';
+import 'package:anywork/src/features/conversation/timeline/widgets/timeline_attachments_view.dart';
 import 'package:anywork_previews/src/features/conversation/timeline/previews/message_attachment_previews.dart';
 import 'package:anywork_previews/src/features/conversation/timeline/previews/timeline_preview_fixtures.dart';
 import 'package:anywork_client/acp_sessions.dart';
@@ -39,6 +41,7 @@ final class _DelayedClipboardReader implements ClipboardAttachmentReader {
 final class _AttachmentTransport extends TestConversationTransport {
   final cancelledOperations = <String>[];
   final previewReads = <(String, String)>[];
+  final Map<String, String> acpFileDisplays = {};
 
   @override
   Future<Uint8List> readThreadAttachment(
@@ -48,6 +51,10 @@ final class _AttachmentTransport extends TestConversationTransport {
     previewReads.add((threadId, attachmentId));
     return TimelinePreviewFixtures.imageBytes;
   }
+
+  @override
+  Future<String?> readAcpFileDisplay(String threadId, String displayId) async =>
+      acpFileDisplays[displayId];
 
   @override
   Future<bool> cancelComposerOperation(String operationId) async {
@@ -1147,4 +1154,92 @@ void main() {
     expect(controller.text, '输入中\n的草稿');
     expect(submissions, 1);
   });
+
+  testWidgets(
+    'ACP anywork_show_files promotes completed call and renders file list + image gallery',
+    (tester) async {
+      final transport = _AttachmentTransport();
+      transport.acpFileDisplays['disp-acp-1'] = jsonEncode({
+        'caption': '生成产物',
+        'files': [
+          {
+            'status': 'ready',
+            'filename': 'chart.png',
+            'modality': 'image',
+            'origin': {'kind': 'archive'},
+            'resource': {
+              'id': 'res-acp-img',
+              'mediaType': 'image/png',
+              'byteLen': TimelinePreviewFixtures.imageBytes.length,
+              'contentDigest': 'sha256:acpimg',
+            },
+          },
+          {
+            'status': 'ready',
+            'filename': 'report.md',
+            'modality': 'file',
+            'origin': {'kind': 'archive'},
+            'resource': {
+              'id': 'res-acp-md',
+              'mediaType': 'text/markdown',
+              'byteLen': 42,
+              'contentDigest': 'sha256:acpmd',
+            },
+          },
+          {
+            'status': 'ready',
+            'filename': 'summary.pdf',
+            'modality': 'file',
+            'origin': {'kind': 'local', 'path': '/tmp/summary.pdf'},
+            'resource': {
+              'id': 'res-acp-pdf',
+              'mediaType': 'application/pdf',
+              'byteLen': 1024,
+              'contentDigest': 'sha256:acppdf',
+            },
+          },
+        ],
+      });
+      final meta = AcpJsonObject({
+        'is_mcp_tool_call': const AcpJsonBool(true),
+        'mcp': AcpJsonObject({
+          'server': const AcpJsonString('anywork'),
+          'tool': const AcpJsonString('anywork_show_files'),
+        }),
+      });
+      final harness = await AcpComponentHarness.create(
+        transport: transport,
+        entries: [
+          AcpToolEntryChangeView(
+            index: 0,
+            call: AcpToolCallView(
+              toolCallId: const AcpToolCallId('call-show-files'),
+              title: 'Run anywork_show_files',
+              name: 'anywork_show_files',
+              kind: AcpToolKindView.other,
+              status: AcpToolCallStatusView.completed,
+              meta: meta,
+              rawOutput: AcpJsonObject({
+                'displayId': const AcpJsonString('disp-acp-1'),
+                'summary': const AcpJsonString('File display: 3 archived.'),
+              }),
+            ),
+          ),
+        ],
+      );
+      addTearDown(() => harness.close(tester));
+
+      await tester.pumpWidget(
+        harness.scope(const AcpTimelineConnector(threadId: 'thread')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byType(TimelineAttachmentsView), findsOneWidget);
+      expect(find.text('生成产物'), findsOneWidget);
+      expect(find.text('report.md'), findsOneWidget);
+      expect(find.text('summary.pdf'), findsOneWidget);
+      expect(find.text('快照'), findsNothing);
+      expect(transport.previewReads, [('thread', 'res-acp-img')]);
+    },
+  );
 }

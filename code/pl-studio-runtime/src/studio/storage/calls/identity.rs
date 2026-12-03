@@ -6,7 +6,7 @@
 use super::*;
 
 /// 统计归属键；`session_id` 与 `agent_id` 在四张身份表上同时有值或同时为 `NULL`。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct CallAgentKey {
     pub(crate) session_id: String,
     pub(crate) agent_id: String,

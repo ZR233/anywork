@@ -5,9 +5,9 @@ use any_agent::thread::ApiCallEventSink;
 #[derive(Debug)]
 pub(super) struct NativeCall {
     root_thread_id: Arc<str>,
-    thread_id: Arc<str>,
+    pub(super) thread_id: Arc<str>,
     run_id: Option<Arc<str>>,
-    identity: Option<CallIdentity>,
+    pub(super) identity: Option<CallIdentity>,
     receipt: ApiCallEvent,
 }
 
@@ -38,10 +38,9 @@ impl ApiCallEventSink for NativeCallSink {
             identity: self.identity.clone(),
             receipt,
         };
-        if self.writer.native_tx.try_send(event).is_err() {
-            self.writer.native_gap.store(true, Ordering::Release);
-            self.writer.work_notify.notify_one();
-        }
+        let _ = self
+            .writer
+            .admit_mutation(CallMutation::Native(Box::new(event)));
     }
 }
 
@@ -227,7 +226,11 @@ pub(crate) fn fold_receipt(
 }
 
 impl NativeCall {
-    pub(super) fn prepare(self) -> Result<PreparedRecord> {
+    pub(super) fn retained_bytes(&self) -> usize {
+        self.receipt.payload.content().len()
+    }
+
+    pub(super) fn prepare(&self) -> Result<PreparedRecord> {
         use pl_model::completion::InferenceAttemptOutcome;
 
         let receipt = pl_model::runtime::model_sub_attempt_receipt(&self.receipt)?;
@@ -260,42 +263,9 @@ impl NativeCall {
         record.turn_id = receipt.turn_id;
         Ok(PreparedRecord::native(
             record,
-            self.receipt.payload,
-            self.run_id,
-            self.identity,
+            self.receipt.payload.clone(),
+            self.run_id.clone(),
+            self.identity.clone(),
         ))
     }
-}
-
-pub(super) fn accept_native(shared: &CallsWriter, event: NativeCall) {
-    let record = match event.prepare() {
-        Ok(record) => record,
-        Err(error) => {
-            fail_mutation(shared, &error.to_string());
-            return;
-        }
-    };
-    let mutation = CallMutation::Billing(Box::new(record));
-    let bytes = mutation.estimated_bytes();
-    let mut queue = shared
-        .queue
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if queue.len() >= MAX_QUEUE_MUTATIONS
-        || queue_bytes(&queue).saturating_add(bytes) > MAX_QUEUE_BYTES
-    {
-        drop(queue);
-        fail_mutation(shared, "call writer queue is full");
-        return;
-    }
-    let ticket = shared
-        .admitted_ticket
-        .fetch_add(1, Ordering::AcqRel)
-        .wrapping_add(1);
-    queue.push_back(QueuedCallMutation {
-        ticket,
-        accepted_at: tokio::time::Instant::now(),
-        bytes,
-        mutation,
-    });
 }

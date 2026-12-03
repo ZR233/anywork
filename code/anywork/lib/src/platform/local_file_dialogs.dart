@@ -29,29 +29,46 @@ Future<String?> pickLocalSavePath(String filename) async {
 
 /// The native chooser owns overwrite confirmation. No bytes are read and no
 /// file is created when the user cancels or the original display retires.
-Future<bool> saveArchivedFile({
+/// Returns the confirmed local path when written, or `null` if cancelled.
+Future<String?> saveArchivedFile({
   required String filename,
   required Future<Uint8List> Function() readBytes,
   required bool Function() isActive,
 }) async {
-  if (!isActive()) return false;
+  if (!isActive()) return null;
   final path = await pickLocalSavePath(filename);
-  if (path == null || !isActive()) return false;
+  if (path == null || !isActive()) return null;
   final bytes = await readBytes();
-  if (!isActive()) return false;
+  if (!isActive()) return null;
   await File(path).writeAsBytes(bytes, flush: true);
-  return true;
+  return path;
 }
 
-Future<void> revealLocalFile(
+Future<void> _validateExistingLocalFile(
   String path, {
   required bool Function() isActive,
 }) async {
   if (!isActive()) return;
   if (!p.isAbsolute(path)) throw StateError('本地文件来源不是绝对路径');
   if (!await File(path).exists()) throw StateError('原文件已不存在：$path');
+}
+
+Future<void> revealLocalFile(
+  String path, {
+  required bool Function() isActive,
+}) async {
+  await _validateExistingLocalFile(path, isActive: isActive);
   if (!isActive()) return;
   await _fileDialogs.invokeMethod<void>('revealFile', path);
+}
+
+Future<void> openLocalFile(
+  String path, {
+  required bool Function() isActive,
+}) async {
+  await _validateExistingLocalFile(path, isActive: isActive);
+  if (!isActive()) return;
+  await _fileDialogs.invokeMethod<void>('openFile', path);
 }
 
 /// 选择一个本地可执行文件（例如官方 ACP server 程序）。

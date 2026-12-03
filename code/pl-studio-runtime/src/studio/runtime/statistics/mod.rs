@@ -36,7 +36,7 @@ use pl_studio_statistics::{
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
-use crate::studio::storage::calls::{CallAgentKey, CallsStore, NativeCallSink, ThreadAgentMapping};
+use crate::studio::storage::calls::{CallAgentKey, CallsStore, ThreadAgentMapping};
 use crate::studio::{ProductEventBus, StudioStore};
 
 pub(crate) use global_projection::GlobalStatisticsProjection;
@@ -381,29 +381,6 @@ impl ServiceInner {
             .closed
     }
 
-    /// Native 原生回执通道：身份随终态一起落账本，由绑定 sink 交付给 Core 的 API 回执入口。
-    pub(crate) fn native_call_sink(
-        &self,
-        lease: &Lease,
-        run_id: Option<Arc<str>>,
-    ) -> Result<NativeCallSink, StatisticsAdmissionError> {
-        if self
-            .lifecycle
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .closed
-        {
-            return Err(StatisticsAdmissionError::Closed);
-        }
-        let identity = native::call_identity(lease.execution())?;
-        Ok(self.calls.native_call_sink_for_agent(
-            lease.root_thread_id().as_str(),
-            lease.execution().thread_id.as_str(),
-            run_id,
-            Some(identity),
-        ))
-    }
-
     /// 同步受理；失败已在槽上标记 `AdmissionFailed`，生产者只需处理业务侧。
     fn submit(
         &self,
@@ -467,12 +444,12 @@ impl ServiceInner {
             }
             StatisticsInput::AcpCost(observation) => {
                 let fact = acp::cost_fact(lease, &observation)?;
-                self.ingress.cost(fact)
+                self.projection
+                    .for_current_execution(&agent, &instance_id, || self.ingress.cost(fact))
             }
         };
         match admitted {
-            Ok(ticket) => {
-                self.projection.record_admitted(&agent, ticket);
+            Ok(_) => {
                 self.wake.notify_one();
                 Ok(())
             }
@@ -818,7 +795,6 @@ impl StatisticsService {
     ) -> Result<Arc<AgentStatisticsSnapshot>, StatisticsQueryError> {
         self.ensure_open()?;
         // 先用当前水位结算 ticket：写入器已提交的事实立即可见，不必等后台投影循环。
-        self.inner.projection.settle_current();
         if let Some((snapshot, dirty)) = self.inner.projection.current(&agent) {
             if !dirty {
                 return Ok(snapshot);
@@ -835,11 +811,16 @@ impl StatisticsService {
         if !self.known(&agent, material.exists) {
             return Err(Self::not_found(&agent));
         }
-        Ok(Arc::new(cold_snapshot(
-            &agent,
-            self.inner.projection.owner_epoch(),
-            &material,
-        )))
+        let mut snapshot = cold_snapshot(&agent, self.inner.projection.owner_epoch(), &material);
+        let progress = self.inner.calls.agent_progress(&storage_key(&agent)?);
+        snapshot.health.statistics_pending =
+            progress.admitted > self.inner.calls.processed_ticket();
+        if progress.gap {
+            snapshot
+                .health
+                .mark(pl_studio_statistics::StatisticsGapKind::StatisticsGap);
+        }
+        Ok(Arc::new(snapshot))
     }
 
     /// 只读已保存的费用事实；不访问供应商、不按当前价目表重算。
@@ -1006,13 +987,7 @@ async fn run_projection(weak: Weak<ServiceInner>, cancellation: CancellationToke
                     if changed.is_err() {
                         return;
                     }
-                    let progress = materials.borrow_and_update();
-                    inner.projection.on_progress(
-                        progress.processed_ticket,
-                        progress.statistics_gap,
-                        progress.last_error.as_deref(),
-                    );
-                    inner.projection.materials_changed();
+                    materials.borrow_and_update();
                 }
                 _ = live_wait => {
                     inner.projection.flush_due();

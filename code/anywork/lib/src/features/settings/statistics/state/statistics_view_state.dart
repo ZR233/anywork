@@ -2,6 +2,20 @@ import 'package:anywork_client/statistics.dart';
 
 enum StatisticsSection { summaries, history }
 
+typedef StatisticsObservationFilters = ({
+  StatisticsSource? source,
+  StatisticsEvidence? evidence,
+  String? account,
+  AgentKey? agent,
+});
+
+const emptyObservationFilters = (
+  source: null,
+  evidence: null,
+  account: null,
+  agent: null,
+);
+
 /// Immutable presentation projection. It contains no provider, transport, or mutable domain state.
 final class StatisticsViewState {
   StatisticsViewState({
@@ -9,6 +23,7 @@ final class StatisticsViewState {
     required this.modelFilter,
     required this.effortFilter,
     this.serviceTierFilter,
+    this.observationFilters = emptyObservationFilters,
     required this.mismatchesOnly,
     required Iterable<StatisticsSample> filteredHistory,
     this.section = StatisticsSection.summaries,
@@ -20,6 +35,7 @@ final class StatisticsViewState {
   final String? modelFilter;
   final String? effortFilter;
   final String? serviceTierFilter;
+  final StatisticsObservationFilters observationFilters;
   final bool mismatchesOnly;
   final List<StatisticsSample> filteredHistory;
   final StatisticsSection section;
@@ -69,6 +85,7 @@ final class StatisticsViewState {
           modelFilter == other.modelFilter &&
           effortFilter == other.effortFilter &&
           serviceTierFilter == other.serviceTierFilter &&
+          observationFilters == other.observationFilters &&
           mismatchesOnly == other.mismatchesOnly &&
           section == other.section &&
           summaryPageIndex == other.summaryPageIndex &&
@@ -81,6 +98,7 @@ final class StatisticsViewState {
     modelFilter,
     effortFilter,
     serviceTierFilter,
+    observationFilters,
     mismatchesOnly,
     section,
     summaryPageIndex,

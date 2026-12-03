@@ -755,6 +755,16 @@ fn history_sample(row: &PerformanceSampleRow) -> StudioModelPerformanceSample {
     StudioModelPerformanceSample {
         thread_id: row.thread_id.clone(),
         call_id: row.call_id.clone(),
+        agent: row
+            .session_id
+            .as_ref()
+            .zip(row.agent_id.as_ref())
+            .and_then(|(session, agent)| {
+                Some(pl_studio_statistics::AgentKey {
+                    session_id: pl_protocol::SessionId::new(session.as_str()).ok()?,
+                    agent_id: pl_protocol::AgentId::new(agent.as_str()).ok()?,
+                })
+            }),
         purpose: row.purpose.clone(),
         source: row.source,
         evidence: row.evidence,
