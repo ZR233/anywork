@@ -153,10 +153,8 @@ AcpStatusBarViewState acpStatusBarViewModel(Ref ref, String threadId) {
 @riverpod
 AcpContextUsageViewState? acpContextUsageViewModel(Ref ref, String threadId) {
   final status = ref.watch(
-    acpConversationStateProvider(threadId).select((state) {
-      final session = state.value;
-      return session == null ? null : session.metricsLive;
-    }),
+    acpConversationStateProvider(threadId)
+        .select((state) => state.value?.metricsLive),
   );
   final context = ref.watch(
     agentStatisticsStateProvider(threadId)
