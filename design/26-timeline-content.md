@@ -31,8 +31,7 @@ flowchart TD
 
 - **`timeline_role = 2`（`Boundary`，直接展示与天然隔断）**：用户输入（`input_accepted`）、助手可见完成正文（`text_completed`）、上下文压缩完成（`compaction_completed`）、计划公开决议（`plan_resolved`）、模型或 SSH 连接状态迁移（`connection_disconnected` / `connection_reconnected`）、轮次异常/中断回执（`turn_receipt_recorded`）以及具备独立展示资格的终态工具（问答回执、媒体展示等）。
 - **`timeline_role = 1`（`Work`，折叠工作项）**：工具生命周期（`tool_called` / `tool_waiting_approval` / `tool_backgrounded` / `tool_cancel_requested` / `tool_completed`）、推理终态（`reasoning_completed`）、子智能体终态（`agent_completed`）与等待/技能/文件过程事件。不直接推送给主时间线。
-- **`timeline_role = 0`（`Hidden`，内部审计与控制）**：`run_*`、`turn_*`、`source_*`、`parent_report_recorded`、`review_delivery_recorded`、以及立即消息与软抢占元事件 `input_consumed`、`input_discarded`、`step_preempted`（记录 `inputId` / `ordinal` / `contextRecordId` / `injectedMidTurn` 与软抢占阶段、`triggerInputIds`、`partialRecordId`）。不进入主时间线，也不触发封组，均沿用 Schema 27。
-- **软抢占部分正文的零中断回退**：模型流式阶段被立即消息触发步级软抢占时，若存在非空已生成正文（`{attempt_id}:partial`），产品投影将其以 `completed` 状态的非终局 `Commentary` `TextCompleted`（`is_final_turn_delivery = false`）持久化，同时抑制虚假的 `TurnReceiptRecorded`（`interrupted`）或取消提示，保证热内存视图与冷重启数据库重建完全一致。
+- **`timeline_role = 0`（`Hidden`，内部审计与控制）**：`run_*`、`turn_*`、`source_*`、`parent_report_recorded`、`review_delivery_recorded`、`input_consumed`、`input_discarded` 等事件不进入主时间线，也不触发封组。旧历史中的 `step_preempted` 及其非终局 `Commentary` 正文沿用原读取规则。
 
 工作组稳定身份使用组内**第一条工作事件的单调序号 `work:<first_work_seq>`**，边界事件使用 `msg:<seq>`。实时和历史都以接下来的 `Boundary` 封组。最新边界之后尚未封口的工作保留为待封组事件，重开或重启时继续等待下一条边界。分页接缝按同一边界归属分组。
 
@@ -64,7 +63,7 @@ stateDiagram-v2
     Working --> Idle : TurnEnded / RunEnded / TurnReceiptRecorded / RunActivity(None)
 
     StreamingText --> StreamingText : TextStreamDelta (16ms 节拍合并增量)
-    StreamingText --> Working : TextStreamEnded / Boundary / StepPreempted (Turn 仍活跃 & 非 Stopping -> 清空旧流与推理缓冲并开新思考容器)
+    StreamingText --> Working : TextStreamEnded / Boundary (Turn 仍活跃 & 非 Stopping -> 清空旧流与推理缓冲并开新思考容器)
     StreamingText --> Compacting : CompactionStarted
     StreamingText --> Reconnecting : ModelRecovery(Repairing/Waiting/Retrying)
     StreamingText --> Stopping : RunActivity(Stopping)
@@ -87,7 +86,9 @@ Flutter 侧只依据上述快照配合当前交互与存储状态投影为一个
 
 通用工具和终端命令的成功状态统一为「已完成」。终端命令将操作对象放在行首，失败时显示失败状态及可用退出码。
 
-运行时根据 `exec` 实际调用和返回的结果判断外层输出是否可以收起。仅转交子调用结果的成功 `exec` 可在终态输出描述中提供 `forwardedCallIds`。实时与历史工作组共用展示规则。对应调用均在同一组、都已结束且可展示时，外层详情收进显示顺序里的第一项操作。每项操作保留自己的行与状态。独立输出、失败、进行中、跨组或缺少可靠关联的外层记录有自己的条目。工具调用及原始结果仍各自保存。
+运行时根据 `run_code` 实际调用和返回的结果判断外层输出是否可以收起。仅转交子调用结果的成功 Program 可在终态输出描述中提供 `forwardedCallIds`。实时与历史工作组共用展示规则。对应调用均在同一组、都已结束且可展示时，外层详情收进显示顺序里的第一项操作。每项操作保留自己的行与状态。独立输出、失败、进行中、跨组或缺少可靠关联的外层记录有自己的条目。工具调用及原始结果仍各自保存。
+
+敏感问答的公开回执保留题目、普通答案和敏感回答的已隐藏状态。Rust 在生成公开正文清单、预览、事件详情与分段读取结果时，过滤内部 Native 任务回执以及问答的完整答案副本。Program 终态证明透传了原敏感问答时，公开投影省略父结果中的重复正文和附件，各子调用沿自身公开规则显示。旧正文引用按原归属校验同一规则。运行时按原权限读取可靠回执，继续使用完整答案。
 
 终端命令与补丁调用在具备真实执行证据时展示执行域标识（如 `workspace` / `host` 或扩展域 ID）与目标工作目录：实时运行与后台任务消费冻结目标后提交的结构化执行元数据（不混入 `ToolProgress` 文本预览），终态与历史记录消费与模型程序值同源的冻结执行事实；`apply_patch` 的 Diff 展示剥离 `*** Domain:` 路由头并单独呈现执行域。历史旧记录若缺失目标执行域证据，一律隐藏徽章或显示未知，禁止根据当前工作区配置反向猜测。终端命令的展开详情按执行顺序呈现：顶部用可选择、可横向滚动的等宽代码块呈现完整命令，输出区只显示实际存在的标准输出、标准错误、诊断和读取状态。标准错误单独标识，退出码在摘要与详情之间避免重复。命令本身的换行和空格保留。纯文本结果保持原样，只有工具明确交付的结构化值用于拆分流，文本窗口中的 JSON 字样仍是普通输出。历史与实时沿用有界、按需的正文读取。折叠在实际操作下的外层 `exec` 仍可展开查看原编排和独有信息，已展示的命令结果保留可按需读取的原始详情。
 
@@ -129,7 +130,7 @@ sequenceDiagram
 1. **16 KiB 混合正文**：单正文 `<= 16 KiB` 且单事件累计内联 `<= 16 KiB` 的有效 UTF-8 直接以内联文本交付，首帧直出。`show_files` 的 JSON 回执记录文件名、来源和资源引用，按同一预算随文件行交付。超限正文、超限回执、二进制附件和已有历史引用使用 `read_body_window` 的 64 KiB 分段读取。`show_files` 原件按资源引用读取。文件组件按回执和读取资格更新，其他消息字段变化时保留已显示的附件和在途操作。
 2. **工作组展开折叠**：用户点击展开主时间线上的 `WorkGroup("work:<first_seq>")` 时，Rust 侧 `TimelineDataLayer::load_work_group_members` 在 SQLite 已提交的序号区间内拉取全部 `timeline_role = 1` 原子事件，按 `call_id` / `entity_id` 折叠为最新态成员列表，并在同进程内对跨区间缺失 `tool_called` 的调用走 `idx_events_call` 补拉参数与契约，一次性交付强类型 `WorkGroupMember` 列表，消除跨 FFI 多次往返和 UI 线程 `jsonDecode`。
 3. **单条独立降级**：未知工具契约回退内置 `generic@1` 适配器；未知事件 `kind`、未知 `payload_schema` 或损坏记录在单条原地转为 `Fallback` 卡片，绝不中断整页读取。
-4. **复制按钮约定**：用户及上级智能体输入气泡外下方末端对齐显示复制图标；智能体输出中仅 `finish_turn` 成功交付的原始最终正文在下方起始侧显示复制图标（涵盖内联正文与分段正文）；思考项无独立复制按钮。
+4. **复制按钮约定**：用户及上级智能体输入气泡外下方末端对齐显示复制图标；智能体输出中仅成功提交的原始报告正文在下方起始侧显示复制图标（涵盖内联正文与分段正文）；思考项无独立复制按钮。
 
 ## 26.5 Flyer Chat 增量接入与零整表重刷约束
 
@@ -148,4 +149,4 @@ Flutter 侧 `TimelineSessionOwner` 与 `TimelineMessageController` 仅维持一�
 - `TimelineView` 缓存稳定的 `Builders` 实例，行按消息 ID 标识。连接层以展示代次复用行的构建和资源读取回调，分页状态、临时发送回显或滚动模式变化时可复用未变化的行内容；
 - 直接使用 `ChatAnimatedList(reversed: true, ...)`（ACP 会话继续沿用其既有 Flyer Chat 反向列表与内容投影）；用户上滑进入历史浏览模式时暂停应用新到的 `Append`，将其暂存在有界缓冲队列（上限 64 条）并点亮“回到最新”提示；回到底缘时若未溢出直接增量 `insertAllMessages` 补齐，溢出才调用 `reset_to_latest`；
 - 时间线滚动条沿用 Flyer Chat 列表从 Flutter 滚动配置获得的桌面滚动条。用户滚动时显示滑块，停止后自动淡出，使用同一个列表滚动控制器。
-- 保留全部内置工具适配器（`timeline/tools/items/` 独立实现 + `tool_item_registry.dart` 集中索引，含 `collaboration/` 下全部子智能体协作工具适配器，未知工具回退 `generic@1`，`wait` 与 `sleep` 共用适配器管线）、工作组成员统一注册分派（`timeline/work_group/` 独立实现 + `WorkGroupMemberRegistry` + `WorkGroupMemberView`，供实时状态栏与历史已封存工作组共用）、单条未知/损坏 `payload_json` 原地降级回退、待确认 Plan 摘要卡、交互表单/回执、发送临时回显结算（按 `input_id` 消费 `InputPresented`）、子智能体只读底栏、以及底部 `LiveStatusBar`（直连 `LiveStatusSnapshot`，包括模型重试断连倒计时，零触碰主时间线）。
+- 保留全部内置工具适配器（`timeline/tools/items/` 独立实现 + `tool_item_registry.dart` 集中索引，含 `collaboration/` 下全部子智能体协作工具适配器，未知工具回退 `generic@1`，旧工具记录可用历史呈现或通用组件读取）、工作组成员统一注册分派（`timeline/work_group/` 独立实现 + `WorkGroupMemberRegistry` + `WorkGroupMemberView`，供实时状态栏与历史已封存工作组共用）、单条未知/损坏 `payload_json` 原地降级回退、待确认 Plan 摘要卡、交互表单/回执、发送临时回显结算（按 `input_id` 消费 `InputPresented`）、子智能体只读底栏、以及底部 `LiveStatusBar`（直连 `LiveStatusSnapshot`，包括模型重试断连倒计时，零触碰主时间线）。

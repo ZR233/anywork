@@ -58,15 +58,46 @@ pub fn text_reply(text: &str, id: &str) -> Reply {
 }
 
 pub fn tool_reply(name: &str, call: &str, args: serde_json::Value) -> Reply {
+    call_reply(RealtimeToolCall {
+        item_id: call,
+        call_id: call,
+        name,
+        arguments: args.to_string(),
+    })
+}
+
+pub fn program_reply(name: &str, call: &str, args: serde_json::Value) -> Reply {
+    call_reply(program_call(name, call, args))
+}
+
+pub fn program_error_reply(name: &str, call: &str, args: serde_json::Value) -> Reply {
+    let mut invocation = program_call(name, call, args);
+    let mut input: serde_json::Value = serde_json::from_str(&invocation.arguments).unwrap();
+    let code = input["code"].as_str().unwrap();
+    input["code"] = format!(
+        "local ok, err = pcall(function() {code} end); \
+         assert(not ok, 'expected business tool failure'); return tostring(err)"
+    )
+    .into();
+    invocation.arguments = input.to_string();
+    call_reply(invocation)
+}
+
+fn program_call<'a>(name: &str, call: &'a str, args: serde_json::Value) -> RealtimeToolCall<'a> {
+    RealtimeToolCall {
+        item_id: call,
+        call_id: call,
+        name: "run_code",
+        arguments: args.to_string(),
+    }
+    .program(name)
+}
+
+fn call_reply(call: RealtimeToolCall<'_>) -> Reply {
     Reply::Sse(pl_provider_fixture::responses_tool_calls(
-        call,
+        call.call_id,
         MODEL,
-        &[RealtimeToolCall {
-            item_id: call,
-            call_id: call,
-            name,
-            arguments: args.to_string(),
-        }],
+        &[call],
     ))
 }
 
@@ -106,7 +137,11 @@ pub async fn completed(env: &Environment, id: &str, prompt: &str) -> Result<()> 
     Ok(())
 }
 
-async fn submit_turn(env: &Environment, id: &str, prompt: &str) -> Result<pl_studio_runtime::Turn> {
+pub(super) async fn submit_turn(
+    env: &Environment,
+    id: &str,
+    prompt: &str,
+) -> Result<pl_studio_runtime::Turn> {
     let revision = env
         .runtime
         .thread_snapshot(id)
@@ -121,7 +156,7 @@ async fn submit_turn(env: &Environment, id: &str, prompt: &str) -> Result<pl_stu
                 input: StudioPromptInput {
                     input_id: format!("input-{prompt}"),
                     text: prompt.to_owned(),
-                    attachment_draft_ids: Vec::new(),
+                    attachments: Vec::new(),
                 },
                 expected_model_route_revision: revision,
             },
@@ -344,7 +379,7 @@ impl Environment {
                 input: StudioPromptInput {
                     input_id: format!("input-{prompt}"),
                     text: prompt.into(),
-                    attachment_draft_ids: Vec::new(),
+                    attachments: Vec::new(),
                 },
                 mode: pl_studio_runtime::mode::ThreadModeId::auto().to_string(),
                 route: NewThreadModelRoute {
@@ -401,7 +436,7 @@ pub fn prompt_step(prompt: &str, step: usize, reply: Reply) -> Step {
 }
 
 pub fn spawn_reply(call: &str, message: &str) -> Reply {
-    tool_reply(
+    program_reply(
         "spawn_agent",
         call,
         serde_json::json!({

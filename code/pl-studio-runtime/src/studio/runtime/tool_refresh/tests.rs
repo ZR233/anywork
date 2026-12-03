@@ -1,10 +1,13 @@
 use std::time::Duration;
 
-use any_agent::tool::opaque::RegistryError;
 use anyhow::Context as _;
+use pl_provider_fixture::FixtureServer;
 
 use super::*;
+use crate::config::{ConfigPaths, ConfigStore};
 use crate::studio::bot_archive_test_host::BotArchiveTestHost;
+use crate::studio::runtime::discovery_fixture::{self, Probe};
+use crate::studio::runtime::thread_service::test_support::options;
 use crate::thread_assembler::ThreadAssemblyError;
 use crate::{BotSecretUpdate, SaveBotRequest};
 
@@ -63,45 +66,35 @@ fn cancelled_or_superseded_catalog_refresh_does_not_settle_the_attempt() {
 #[tokio::test]
 async fn bot_tool_catalog_tracks_project_authorization() -> anyhow::Result<()> {
     let root = tempfile::tempdir()?;
-    let host = BotArchiveTestHost::new(&root.path().join("home")).await?;
-    let runtime = &host.runtime;
+    let (runtime, mut provider) = discovery_host(&root.path().join("home")).await?;
     let result = async {
         let workspace = root.path().join("workspace");
         std::fs::create_dir(&workspace)?;
         let project = runtime.open_project(&workspace).await?;
         let root = runtime.create_thread(&project.id, "Catalog").await?;
         let thread = runtime.ensure_thread_owner(&root.id).await?;
-        assert_bot_tools_unknown(&thread)
+        assert_bot_tools(&mut provider, &thread, false)
             .await
             .context("before authorization")?;
 
         for (revision, tools_enabled, phase) in [(0, true, "grant"), (1, false, "revoke")] {
             let base_revision = thread.snapshot().runtime_bundle.revision;
             let mut snapshots = thread.subscribe();
-            save_fixture_bot(runtime, &project.id, revision, tools_enabled).await?;
+            save_fixture_bot(&runtime, &project.id, revision, tools_enabled).await?;
 
             let mut observed_revision = base_revision;
-            // Reveal can publish snapshots. During revocation only observe the
-            // installed catalog until all previously revealed tools are gone.
             let refresh = tokio::time::timeout(REFRESH_TIMEOUT, async {
                 while let Some(snapshot) = snapshots.next().await {
                     if snapshot.runtime_bundle.revision <= observed_revision {
                         continue;
                     }
                     observed_revision = snapshot.runtime_bundle.revision;
-                    if tools_enabled {
-                        match thread
-                            .reveal_tools(BOT_TOOL_IDS.map(str::to_owned).to_vec())
-                            .await
-                        {
-                            Ok(()) => return Ok(()),
-                            Err(ThreadError::Registry(RegistryError::UnknownIdentity(_))) => {}
-                            Err(error) => return Err(error.into()),
-                        }
-                    } else if !snapshot
-                        .discovered_tools
+                    let discovery = Probe::queue(&mut provider, &BOT_TOOL_IDS)
+                        .run(&thread)
+                        .await?;
+                    if BOT_TOOL_IDS
                         .iter()
-                        .any(|tool| BOT_TOOL_IDS.contains(&tool.tool_id.as_str()))
+                        .all(|id| discovery.found(id) == tools_enabled)
                     {
                         return Ok(());
                     }
@@ -117,26 +110,15 @@ async fn bot_tool_catalog_tracks_project_authorization() -> anyhow::Result<()> {
             refresh
                 .with_context(phase_context)?
                 .with_context(phase_context)?;
-
-            let discovered = thread.snapshot().discovered_tools;
-            for id in BOT_TOOL_IDS {
-                anyhow::ensure!(
-                    discovered.iter().any(|tool| tool.tool_id == id) == tools_enabled,
-                    "Bot tool {phase}: unexpected discovery state for {id}",
-                );
-            }
-            if !tools_enabled {
-                assert_bot_tools_unknown(&thread)
-                    .await
-                    .context("after revocation")?;
-            }
         }
         Ok::<_, anyhow::Error>(())
     }
     .await;
     let shutdown = runtime.shutdown_runtime().await;
+    let requests = provider.finish().await;
     result?;
     shutdown?;
+    requests?;
     Ok(())
 }
 
@@ -144,8 +126,7 @@ async fn bot_tool_catalog_tracks_project_authorization() -> anyhow::Result<()> {
 async fn catalog_refresh_retries_a_previous_fingerprint_after_another_bundle_installs()
 -> anyhow::Result<()> {
     let root = tempfile::tempdir()?;
-    let host = BotArchiveTestHost::new(&root.path().join("home")).await?;
-    let runtime = &host.runtime;
+    let (runtime, mut provider) = discovery_host(&root.path().join("home")).await?;
     let result = async {
         // Drive the worker with a fixed order while leaving normal thread operations live.
         runtime.tool_refresh.stopping.cancel();
@@ -160,7 +141,7 @@ async fn catalog_refresh_retries_a_previous_fingerprint_after_another_bundle_ins
 
         for (save, tools_enabled) in [(None, false), (Some(0), true), (Some(1), false)] {
             if let Some(revision) = save {
-                save_fixture_bot(runtime, &project.id, revision, tools_enabled).await?;
+                save_fixture_bot(&runtime, &project.id, revision, tools_enabled).await?;
             }
             let mut sources = CatalogSources::default();
             sources.observe_bots(&runtime.read_bots().await?);
@@ -184,20 +165,16 @@ async fn catalog_refresh_retries_a_previous_fingerprint_after_another_bundle_ins
                 thread.snapshot().runtime_bundle.revision > before,
                 "catalog did not install after bundle {before} with tools_enabled={tools_enabled}",
             );
-            if tools_enabled {
-                thread
-                    .reveal_tools(BOT_TOOL_IDS.map(str::to_owned).to_vec())
-                    .await?;
-            } else {
-                assert_bot_tools_unknown(&thread).await?;
-            }
+            assert_bot_tools(&mut provider, &thread, tools_enabled).await?;
         }
         Ok::<_, anyhow::Error>(())
     }
     .await;
     let shutdown = runtime.shutdown_runtime().await;
+    let requests = provider.finish().await;
     result?;
     shutdown?;
+    requests?;
     Ok(())
 }
 
@@ -215,7 +192,11 @@ async fn same_route_catalog_candidate_carries_context_preparation() -> anyhow::R
         let record = runtime.create_thread(&project.id, "Catalog").await?;
         let thread = runtime.ensure_thread_owner(&record.id).await?;
         let snapshot = thread.snapshot();
-        let configuration = NativeModelConfiguration::resolve(&runtime.config_runtime, &snapshot)?;
+        let configuration = NativeModelConfiguration::resolve(
+            &runtime.config_runtime,
+            &snapshot,
+            runtime.store.location_resolver(&record.id),
+        )?;
         let identity = configuration.model.identity().to_owned();
         anyhow::ensure!(snapshot.model_available);
         anyhow::ensure!(
@@ -274,8 +255,7 @@ async fn same_route_catalog_candidate_carries_context_preparation() -> anyhow::R
 #[tokio::test]
 async fn prepared_catalog_matches_the_bot_authorization_in_its_sources() -> anyhow::Result<()> {
     let root = tempfile::tempdir()?;
-    let host = BotArchiveTestHost::new(&root.path().join("home")).await?;
-    let runtime = &host.runtime;
+    let (runtime, mut provider) = discovery_host(&root.path().join("home")).await?;
     let result = async {
         runtime.tool_refresh.stopping.cancel();
         background_task::finish(&runtime.tool_refresh.task).await?;
@@ -288,7 +268,7 @@ async fn prepared_catalog_matches_the_bot_authorization_in_its_sources() -> anyh
         let mut attempted = None;
 
         let without_authorization = CatalogSources::default();
-        save_fixture_bot(runtime, &project.id, 0, true).await?;
+        save_fixture_bot(&runtime, &project.id, 0, true).await?;
         let mut with_authorization = CatalogSources::default();
         with_authorization.observe_bots(&runtime.read_bots().await?);
 
@@ -298,7 +278,7 @@ async fn prepared_catalog_matches_the_bot_authorization_in_its_sources() -> anyh
             (&without_authorization, false, true),
         ] {
             if revoke {
-                save_fixture_bot(runtime, &project.id, 1, false).await?;
+                save_fixture_bot(&runtime, &project.id, 1, false).await?;
             }
             let (_updates, latest) = tokio::sync::watch::channel(sources.clone());
             let before = thread.snapshot().runtime_bundle.revision;
@@ -318,20 +298,16 @@ async fn prepared_catalog_matches_the_bot_authorization_in_its_sources() -> anyh
                 thread.snapshot().runtime_bundle.revision > before,
                 "catalog did not install after bundle {before} with authorized={authorized}",
             );
-            if authorized {
-                thread
-                    .reveal_tools(BOT_TOOL_IDS.map(str::to_owned).to_vec())
-                    .await?;
-            } else {
-                assert_bot_tools_unknown(&thread).await?;
-            }
+            assert_bot_tools(&mut provider, &thread, authorized).await?;
         }
         Ok::<_, anyhow::Error>(())
     }
     .await;
     let shutdown = runtime.shutdown_runtime().await;
+    let requests = provider.finish().await;
     result?;
     shutdown?;
+    requests?;
     Ok(())
 }
 
@@ -358,12 +334,24 @@ async fn save_fixture_bot(
     Ok(())
 }
 
-async fn assert_bot_tools_unknown(thread: &AgentHost) -> anyhow::Result<()> {
+async fn discovery_host(home: &std::path::Path) -> anyhow::Result<(StudioRuntime, FixtureServer)> {
+    let provider = FixtureServer::start(Vec::new()).await?;
+    let mut config = discovery_fixture::configuration(&provider)?;
+    config.skills.enabled = false;
+    ConfigStore::new(ConfigPaths::from_config_dir(home)).save(&config)?;
+    Ok((StudioRuntime::initialize(options(home)).await?, provider))
+}
+
+async fn assert_bot_tools(
+    provider: &mut FixtureServer,
+    thread: &AgentHost,
+    authorized: bool,
+) -> anyhow::Result<()> {
+    let discovery = Probe::queue(provider, &BOT_TOOL_IDS).run(thread).await?;
     for id in BOT_TOOL_IDS {
-        let result = thread.reveal_tools(vec![id.into()]).await;
         anyhow::ensure!(
-            matches!(&result, Err(ThreadError::Registry(RegistryError::UnknownIdentity(actual))) if actual == id),
-            "expected UnknownIdentity({id}), got {result:?}",
+            discovery.found(id) == authorized,
+            "unexpected catalog authorization for {id}: {discovery:?}",
         );
     }
     Ok(())

@@ -2,6 +2,7 @@
 mod agy_telemetry;
 mod api;
 
+mod agent_info;
 mod observation;
 mod projection;
 mod resources;
@@ -10,9 +11,10 @@ mod title_tests;
 mod workflow_plan;
 
 pub(crate) use api::AcpBusinessOwner;
-pub use api::AcpSessionOpen;
+pub use api::{AcpSessionOpen, PreparedAcpComposer};
 pub use observation::{AcpSessionCompletion, AcpSessionObservation};
 pub(crate) use resources::{AcpCloseOutcome, AcpResources};
+pub(super) use workflow_plan::{AcpInteractionRun, AcpPlanConfirmation, InteractionStatus};
 pub(crate) use workflow_plan::{AcpPlanToolContext, AcpWorkflowPlanOwner};
 
 #[cfg(all(test, target_os = "linux"))]

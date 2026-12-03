@@ -1,7 +1,6 @@
 use super::files::copy_tree;
 use super::*;
 use crate::studio::paths::storage_key;
-use crate::studio::store::attachment;
 use sea_orm::sqlx::{Connection, Executor};
 use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
 use session_layout::WorkspaceManifest;
@@ -406,10 +405,10 @@ async fn grouped_and_flat_v2_preserve_sqlite_families_and_share_resources() -> R
         let store = StudioStore::prepare_database(&paths.database()).await?;
         let attachments = store.list_thread_attachments(THREAD).await?;
         assert_eq!(attachments[0].id, "kept-attachment-id");
-        assert_eq!(
-            attachments[0].blob_relative_path,
-            format!("resources/{hash}")
-        );
+        assert!(matches!(
+            &attachments[0].storage,
+            crate::AttachmentStorage::Snapshot { storage_path, .. } if storage_path == &format!("resources/{hash}")
+        ));
         assert_eq!(
             store
                 .read_attachment_bytes(THREAD, "kept-attachment-id")
@@ -885,23 +884,14 @@ async fn failed_shared_attachment_batch_keeps_tool_and_prior_attachment_resource
     let store = StudioStore::prepare_database(&paths.database()).await?;
     let session = paths.session_paths(OWNER, THREAD)?;
     let hash = hex::encode(Sha256::digest(BODY));
-    let draft = attachment::AttachmentDraftObject {
-        draft_id: "new-draft".into(),
-        modality: crate::StudioAttachmentModality::File,
-        media_type: "text/plain".into(),
-        filename: "same.txt".into(),
-        storage_path: session.resources_dir().join(&hash),
-        byte_size: BODY.len() as u64,
-        content_sha256: hash.clone(),
-        width: None,
-        height: None,
-        initial_remote_url: None,
-    };
-    let mut missing = draft.clone();
-    missing.storage_path = temp.path().join("not-created");
+    let resources = crate::resource_store::FileResourceStore::new(session.resources_dir());
+    let shared = resources
+        .retain_file(&session.resources_dir().join(&hash), "text/plain")
+        .await?;
+    assert_eq!(shared.content_digest(), format!("sha256:{hash}"));
     assert!(
-        store
-            .promote_attachment_drafts(THREAD, &[draft.clone(), missing])
+        resources
+            .retain_file(&temp.path().join("not-created"), "text/plain")
             .await
             .is_err()
     );
@@ -911,9 +901,6 @@ async fn failed_shared_attachment_batch_keeps_tool_and_prior_attachment_resource
             .await?,
         BODY
     );
-    assert_eq!(std::fs::read_dir(session.resources_dir())?.count(), 1);
-    let promoted = store.promote_attachment_drafts(THREAD, &[draft]).await?;
-    assert_eq!(promoted[0].blob_relative_path, format!("resources/{hash}"));
     assert_eq!(std::fs::read_dir(session.resources_dir())?.count(), 1);
     store.close().await?;
     Ok(())

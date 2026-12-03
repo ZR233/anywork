@@ -10,52 +10,53 @@ part of 'attachment_drafts.dart';
 // ignore_for_file: type=lint, type=warning
 /// This observer borrows the Client's logical draft across routes.
 
-@ProviderFor(attachmentDrafts)
-final attachmentDraftsProvider = AttachmentDraftsProvider._();
+@ProviderFor(attachmentReferences)
+final attachmentReferencesProvider = AttachmentReferencesProvider._();
 
 /// This observer borrows the Client's logical draft across routes.
 
-final class AttachmentDraftsProvider
+final class AttachmentReferencesProvider
     extends
         $FunctionalProvider<
-          AttachmentDraftBoard,
-          AttachmentDraftBoard,
-          AttachmentDraftBoard
+          AttachmentReferenceBoard,
+          AttachmentReferenceBoard,
+          AttachmentReferenceBoard
         >
-    with $Provider<AttachmentDraftBoard> {
+    with $Provider<AttachmentReferenceBoard> {
   /// This observer borrows the Client's logical draft across routes.
-  AttachmentDraftsProvider._()
+  AttachmentReferencesProvider._()
     : super(
         from: null,
         argument: null,
         retry: null,
-        name: r'attachmentDraftsProvider',
+        name: r'attachmentReferencesProvider',
         isAutoDispose: true,
         dependencies: null,
         $allTransitiveDependencies: null,
       );
 
   @override
-  String debugGetCreateSourceHash() => _$attachmentDraftsHash();
+  String debugGetCreateSourceHash() => _$attachmentReferencesHash();
 
   @$internal
   @override
-  $ProviderElement<AttachmentDraftBoard> $createElement(
+  $ProviderElement<AttachmentReferenceBoard> $createElement(
     $ProviderPointer pointer,
   ) => $ProviderElement(pointer);
 
   @override
-  AttachmentDraftBoard create(Ref ref) {
-    return attachmentDrafts(ref);
+  AttachmentReferenceBoard create(Ref ref) {
+    return attachmentReferences(ref);
   }
 
   /// {@macro riverpod.override_with_value}
-  Override overrideWithValue(AttachmentDraftBoard value) {
+  Override overrideWithValue(AttachmentReferenceBoard value) {
     return $ProviderOverride(
       origin: this,
-      providerOverride: $SyncValueProvider<AttachmentDraftBoard>(value),
+      providerOverride: $SyncValueProvider<AttachmentReferenceBoard>(value),
     );
   }
 }
 
-String _$attachmentDraftsHash() => r'5ff43a6d134b7adffc576c30d4fe8cde0a236f8e';
+String _$attachmentReferencesHash() =>
+    r'0f187c880a510c042746c6bc95ee5ea4fe1f76a5';

@@ -127,7 +127,12 @@ pub(super) fn reviewer(
         arguments["reviewFeedback"] = "toExecutor".into();
     }
     let receipt: Spawn = match flow.read(label, "spawn_agent", arguments) {
-        Err(Stop::Call(mut decision)) => {
+        Err(Stop::Call(mut decision))
+            if decision
+                .call
+                .as_ref()
+                .is_some_and(|call| call.id == format!("{}-{label}", flow.prefix)) =>
+        {
             let target_marker = format!(
                 "[[delegation:child:rf-executor:{}]]",
                 if case == "approved-normal" {
@@ -166,32 +171,25 @@ pub(super) fn review_report(
     child: &Spawn,
     target: &Spawn,
 ) -> Progress<Report> {
-    for index in 0..8 {
-        if let Some(report) = flow
-            .request
-            .reports()?
-            .into_iter()
-            .find(|report| report.child_id == child.agent_id)
-        {
-            report.completed()?;
-            let review = report
-                .review
-                .as_ref()
-                .context("review terminal lacks structured projection")?;
-            review.require_binding(&report, target)?;
-            require(
-                report.last_tool.is_none(),
-                "review last_tool leaked into compact projection",
-            )?;
-            return Ok(report);
-        }
-        flow.raw(
-            &format!("{label}-wait-{index}"),
-            "wait",
-            json!({"kind":"event","source":"inbox","timeoutMs":300000}),
+    if let Some(report) = flow
+        .request
+        .reports()?
+        .into_iter()
+        .find(|report| report.child_id == child.agent_id)
+    {
+        report.completed()?;
+        let review = report
+            .review
+            .as_ref()
+            .context("review terminal lacks structured projection")?;
+        review.require_binding(&report, target)?;
+        require(
+            report.last_tool.is_none(),
+            "review last_tool leaked into compact projection",
         )?;
+        return Ok(report);
     }
-    Err(anyhow::anyhow!("controlled reviewer has no completed report after bounded waits").into())
+    flow.pending(label)
 }
 
 pub(super) fn idle(
@@ -421,25 +419,18 @@ fn normal(flow: &Flow<'_>, environment: &Environment) -> Progress<Decision> {
 }
 
 fn processed(flow: &Flow<'_>, child: &Spawn, initial: &Report) -> Progress<Report> {
-    for index in 0..8 {
-        if let Some(report) = flow.request.reports()?.into_iter().find(|report| {
-            report.child_id == child.agent_id && report.commit_sequence > initial.commit_sequence
-        }) {
-            report.completed()?;
-            require(
-                report.turn_id != initial.turn_id && report.review.is_none(),
-                "feedback processing did not produce a new ordinary executor Turn",
-            )?;
-            let _: review_child::Arrival = decode(&report.message)?;
-            return Ok(report);
-        }
-        flow.raw(
-            &format!("rf-process-wait-{index}"),
-            "wait",
-            json!({"kind":"event","source":"inbox","timeoutMs":300000}),
+    if let Some(report) = flow.request.reports()?.into_iter().find(|report| {
+        report.child_id == child.agent_id && report.commit_sequence > initial.commit_sequence
+    }) {
+        report.completed()?;
+        require(
+            report.turn_id != initial.turn_id && report.review.is_none(),
+            "feedback processing did not produce a new ordinary executor Turn",
         )?;
+        let _: review_child::Arrival = decode(&report.message)?;
+        return Ok(report);
     }
-    Err(anyhow::anyhow!("feedback did not finish a new executor Turn").into())
+    flow.pending("rf-process")
 }
 
 fn no_wake(flow: &Flow<'_>, environment: &Environment, case: &str) -> Progress<Decision> {

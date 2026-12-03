@@ -1,5 +1,12 @@
 /// 统一右侧边栏的面板种类。
-enum ConversationSidebarPanelKind { workflow, plan, planHistory, file, todo }
+enum ConversationSidebarPanelKind {
+  workflow,
+  plan,
+  planHistory,
+  agentInfo,
+  file,
+  todo,
+}
 
 /// 统一右侧边栏的宽度/覆盖呈现模式。
 enum ConversationSidebarLayoutMode { split, expanded }

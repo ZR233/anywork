@@ -11,7 +11,8 @@ import 'package:anywork/src/features/conversation/acp/view_models/acp_plan_card_
 import 'package:anywork/src/platform/clipboard_attachments.dart';
 import 'package:anywork/src/shared/composer_configuration_bar.dart';
 import 'package:anywork_client/acp_sessions.dart';
-import 'package:anywork_client/studio_client.dart';
+import 'package:anywork_client/models.dart'
+    show AttachmentRef, AttachmentModalityView, AttachmentSource;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/services.dart';
@@ -19,6 +20,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'acp_components_support.dart';
+import '../support/pump_client_future.dart';
 import '../../../anywork_client/test/support/timeline_transport.dart'
     show TestConversationTransport;
 
@@ -30,35 +32,12 @@ final class _DelayedClipboardReader implements ClipboardAttachmentReader {
 }
 
 final class _AttachmentTransport extends TestConversationTransport {
-  final admissions = <(AttachmentAdmissionContext, List<String>)>[];
-
+  final cancelledOperations = <String>[];
   @override
-  Future<List<AttachmentDraftView>> admitAttachmentDrafts(
-    AttachmentAdmissionContext context,
-    List<AttachmentDraftSource> sources,
-  ) async {
-    final paths = [
-      for (final source in sources)
-        (source as LocalFileAttachmentDraftSource).path,
-    ];
-    admissions.add((context, paths));
-    return [
-      for (final (index, path) in paths.indexed)
-        AttachmentDraftView(
-          id: 'file-${admissions.length}-$index',
-          modality: AttachmentModalityView.file,
-          mediaType: 'text/plain',
-          filename: path.split('/').last,
-          byteSize: 0,
-        ),
-    ];
+  Future<bool> cancelComposerOperation(String operationId) async {
+    cancelledOperations.add(operationId);
+    return true;
   }
-
-  @override
-  Future<Uint8List> readAttachmentDraft(String draftId) async => Uint8List(0);
-
-  @override
-  Future<bool> removeAttachmentDraft(String draftId) async => true;
 }
 
 IconButton _sendButtonWidget(WidgetTester tester, String threadId) {
@@ -78,6 +57,107 @@ Future<void> _pasteShortcut(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets(
+    'ACP connector cancels the real frozen operation before a run receipt exists',
+    (tester) async {
+      final transport = _AttachmentTransport();
+      final harness = await AcpComponentHarness.create(transport: transport);
+      addTearDown(() => harness.close(tester));
+      harness.port.composerResult = Completer<AcpComposerReceipt>();
+      harness.port.onCancelComposer = (_) async => true;
+      addTearDown(() {
+        if (!harness.port.composerResult!.isCompleted) {
+          harness.port.composerResult!.completeError(
+            AcpBusinessFailureView(
+              kind: AcpBusinessFailureKindView.busy,
+              message: 'test teardown',
+            ),
+          );
+        }
+      });
+      final draft = harness.client.drafts.composer('thread');
+      draft.updateDraft('cancel this preparation');
+      await tester.pumpWidget(
+        harness.scope(const AcpComposerConnector(threadId: 'thread')),
+      );
+      await tester.pumpAndSettle();
+      final action = find.byKey(
+        ValueKey(AcpViewKeyValues.composerPrimaryAction('thread')),
+      );
+      await tester.tap(action);
+      await pumpClientFuture(
+        tester,
+        harness.port.enteredComposer.future,
+        'real composer dispatch',
+      );
+      final request =
+          harness.port.calls
+                  .where((call) => call.$1 == 'submitComposer')
+                  .single
+                  .$2
+              as AcpComposerRequest;
+      expect(harness.owner.state.activeRun, isNull);
+      await tester.tap(action);
+      await pumpClientFuture(
+        tester,
+        harness.port.enteredComposerCancel.future,
+        'frozen cancellation',
+      );
+      expect(
+        harness.port.calls
+            .where((call) => call.$1 == 'cancelComposer')
+            .single
+            .$2,
+        same(request),
+      );
+      expect(transport.cancelledOperations, isEmpty);
+      harness.port.composerResult!.completeError(
+        AcpBusinessFailureView(
+          kind: AcpBusinessFailureKindView.cancelled,
+          message: 'cancelled',
+        ),
+      );
+      await pumpClientUntil(
+        tester,
+        () => !draft.state.isSubmissionPending,
+        'cancelled submit settled',
+      );
+      expect(harness.owner.state.activeRun, isNull);
+      expect(harness.owner.state.content, isEmpty);
+      expect(draft.state.draft, 'cancel this preparation');
+    },
+  );
+
+  testWidgets('ACP preparing before activeRun shows an enabled cancel action', (
+    tester,
+  ) async {
+    var cancelled = 0;
+    await tester.pumpWidget(
+      acpTestApp(
+        AcpConversationComposerView(
+          state: const AcpComposerViewState(
+            threadId: 'thread',
+            submitting: true,
+          ),
+          onDraftChanged: (_) {},
+          onSubmit: () => fail('must not send again'),
+          onInterrupt: () => fail('no active run'),
+          onCancelPreparation: () => cancelled++,
+          onPickLocalAttachments: (_) async {},
+          onAddRemoteAttachment: (_) async {},
+          onRemoveAttachment: (_) {},
+        ),
+      ),
+    );
+    final button = _sendButtonWidget(tester, 'thread');
+    expect(button.onPressed, isNotNull);
+    await tester.tap(
+      find.byKey(ValueKey(AcpViewKeyValues.composerPrimaryAction('thread'))),
+    );
+    expect(cancelled, 1);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('ACP 普通发送等待会话条目并原样显示对端块', (tester) async {
     final harness = await AcpComponentHarness.create();
     harness.port.run = AcpRunIdView(instance: BigInt.one, sequence: BigInt.one);
@@ -111,6 +191,76 @@ void main() {
     expect(find.text('[Studio Host State] 对端回放'), findsOneWidget);
     final last = harness.owner.state.content.last as AcpConversationMessageItem;
     expect(last.parts.single.chunks.single, same(host));
+  });
+
+  testWidgets('ACP 本地发送用原正文和附件回执接管同一用户气泡', (tester) async {
+    final harness = await AcpComponentHarness.create();
+    addTearDown(() => harness.close(tester));
+    final gate = harness.port.composerResult = Completer<AcpComposerReceipt>();
+    await tester.pumpWidget(
+      harness.scope(const AcpTimelineConnector(threadId: 'thread')),
+    );
+    await tester.pumpAndSettle();
+
+    final sending = harness.owner.submitComposer('operation', 'hi', const [
+      AttachmentRef(
+        id: 'source',
+        filename: '原始文件.pdf',
+        mediaType: 'application/pdf',
+        modality: AttachmentModalityView.file,
+        source: AttachmentSource.localFile('/original.pdf'),
+      ),
+    ]);
+    await tester.pumpAndSettle();
+    expect(find.text('hi'), findsOneWidget);
+    expect(find.text('原始文件.pdf'), findsOneWidget);
+    expect(find.text('待确认'), findsOneWidget);
+
+    const raw = AcpContentChunkView(
+      content: AcpTextContentView(text: '[Studio Host State] 对端回显'),
+    );
+    harness.entry(
+      AcpMessageEntryChangeView(
+        index: 0,
+        part: 0,
+        kind: AcpEntryKindView.user,
+        operationId: 'operation',
+        chunks: [raw],
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('hi'), findsOneWidget);
+    expect(find.text('[Studio Host State] 对端回显'), findsNothing);
+    expect(
+      (harness.owner.state.content.single as AcpConversationMessageItem)
+          .chunks
+          .single,
+      same(raw),
+    );
+
+    gate.complete(
+      AcpComposerReceipt(
+        operationId: 'operation',
+        targetInstance: harness.owner.state.target!.instance,
+        run: AcpRunIdView(instance: BigInt.one, sequence: BigInt.one),
+        submittedPresentation: const [
+          AcpSubmittedAttachment(
+            slot: 0,
+            filename: '回执文件.pdf',
+            mediaType: 'application/pdf',
+            delivery: AcpAttachmentDelivery.locationText,
+            fallbackReason: AcpAttachmentFallbackReason.budget,
+          ),
+        ],
+      ),
+    );
+    await pumpClientFuture(tester, sending, 'Composer receipt');
+    await tester.pumpAndSettle();
+    expect(find.text('hi'), findsOneWidget);
+    expect(find.text('原始文件.pdf'), findsNothing);
+    expect(find.text('回执文件.pdf'), findsOneWidget);
+    expect(find.text('位置引用'), findsOneWidget);
+    expect(find.text('待确认'), findsNothing);
   });
 
   testWidgets('ACP 发送中提示仅保留无障碍图标，停止原位切换且错误不丢失', (tester) async {
@@ -153,7 +303,7 @@ void main() {
       ),
       findsOne,
     );
-    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
     expect(find.text('attachment could not be read'), findsOneWidget);
     await tester.tap(primary);
     expect(submissions, 0);
@@ -271,7 +421,10 @@ void main() {
       expect(tester.takeException(), isNull);
       await tester.tap(input);
     }
-    expect(harness.port.calls.where((call) => call.$1 == 'prompt'), isEmpty);
+    expect(
+      harness.port.calls.where((call) => call.$1 == 'submitComposer'),
+      isEmpty,
+    );
     await tester.pumpWidget(const SizedBox.shrink());
   }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 
@@ -309,15 +462,8 @@ void main() {
     reader.result.complete(const ClipboardAttachmentFiles(paths));
     await tester.pumpAndSettle();
 
-    expect(transport.admissions, hasLength(1));
-    expect(
-      (transport.admissions.single.$1
-              as ExistingThreadAttachmentAdmissionContext)
-          .threadId,
-      'thread',
-    );
-    expect(transport.admissions.single.$2, paths);
     final draft = harness.client.drafts.composer('thread');
+    expect(draft.state.attachments.map((item) => item.localPath), paths);
     expect(draft.state.attachments.map((item) => item.filename), [
       '项目说明.txt',
       'review.md',
@@ -325,7 +471,10 @@ void main() {
     expect(draft.state.draft, '保留草稿');
     expect(draft.state.failure, isNull);
     expect(tester.widget<TextField>(input).focusNode!.hasFocus, isTrue);
-    expect(harness.port.calls.where((call) => call.$1 == 'prompt'), isEmpty);
+    expect(
+      harness.port.calls.where((call) => call.$1 == 'submitComposer'),
+      isEmpty,
+    );
   });
 
   testWidgets('ACP 离开输入焦点使迟到附件、文本和错误失效', (tester) async {
@@ -383,7 +532,7 @@ void main() {
     expect(draft.state.attachments, isEmpty);
   });
 
-  testWidgets('仅音频能力不启用图片和文件附件入口', (tester) async {
+  testWidgets('仅音频模型仍可添加图片和文件引用', (tester) async {
     final harness = await AcpComponentHarness.create();
     addTearDown(() => harness.close(tester));
     await tester.pumpWidget(
@@ -408,9 +557,12 @@ void main() {
             find.widgetWithIcon(IconButton, Icons.attach_file),
           )
           .onPressed,
-      isNull,
+      isNotNull,
     );
-    expect(harness.port.calls.where((call) => call.$1 == 'prompt'), isEmpty);
+    expect(
+      harness.port.calls.where((call) => call.$1 == 'submitComposer'),
+      isEmpty,
+    );
   });
 
   testWidgets('流式内容局部刷新，Plan/配置选择不随文本 chunk 通知', (tester) async {
@@ -572,7 +724,10 @@ void main() {
       find.byKey(ValueKey(AcpViewKeyValues.composerPrimaryAction('thread'))),
     );
     await tester.pump();
-    expect(harness.port.calls.any((call) => call.$1 == 'prompt'), isFalse);
+    expect(
+      harness.port.calls.any((call) => call.$1 == 'submitComposer'),
+      isFalse,
+    );
     harness.entry(acpTextEntry(0, '异步内容'));
     await tester.pump();
     expect(field.controller!.text, '保留我的草稿');
@@ -598,7 +753,10 @@ void main() {
     configuration.complete();
     await tester.pumpAndSettle();
     expect(_sendButtonWidget(tester, 'thread').onPressed, isNotNull);
-    expect(harness.port.calls.any((call) => call.$1 == 'prompt'), isFalse);
+    expect(
+      harness.port.calls.any((call) => call.$1 == 'submitComposer'),
+      isFalse,
+    );
   });
 
   testWidgets('Resume 历史来源与观察缺口各自呈现', (tester) async {
@@ -639,11 +797,13 @@ void main() {
       find.byKey(ValueKey(AcpViewKeyValues.composerPrimaryAction('thread'))),
     );
     await tester.pumpAndSettle();
-    final prompts = harness.port.calls.where((call) => call.$1 == 'prompt');
+    final prompts = harness.port.calls.where(
+      (call) => call.$1 == 'submitComposer',
+    );
     expect(prompts, hasLength(1));
-    final prompt = prompts.single.$2 as AcpPromptRequestView;
+    final prompt = prompts.single.$2 as AcpComposerRequest;
     expect(prompt.target, same(harness.owner.state.target));
-    expect((prompt.content.single as AcpTextContentView).text, '从草稿发送');
+    expect(prompt.text, '从草稿发送');
     expect(draft.state.draft, isEmpty);
     expect(draft.state.submissionRevision, greaterThan(0));
     expect(find.text('中断'), findsNothing);
@@ -685,7 +845,7 @@ void main() {
       await tester.tap(action);
       await tester.pump();
       expect(tester.widget<TextField>(input).enabled, isNot(false));
-      expect(_sendButtonWidget(tester, 'thread').onPressed, isNull);
+      expect(_sendButtonWidget(tester, 'thread').onPressed, isNotNull);
       await tester.enterText(input, '下一条草稿');
       await tester.pump();
       final controller = tester.widget<TextField>(input).controller!;
@@ -704,7 +864,7 @@ void main() {
       expect(tester.getRect(moreAction), moreRect);
       await tester.testTextInput.receiveAction(TextInputAction.send);
       expect(
-        harness.port.calls.where((call) => call.$1 == 'prompt'),
+        harness.port.calls.where((call) => call.$1 == 'submitComposer'),
         hasLength(1),
       );
       await tester.tap(action);
@@ -755,12 +915,58 @@ void main() {
       expect(draft.state.draft, '停止时继续编辑');
       expect(find.byType(CircularProgressIndicator), findsNothing);
       expect(
-        harness.port.calls.where((call) => call.$1 == 'prompt'),
+        harness.port.calls.where((call) => call.$1 == 'submitComposer'),
         hasLength(1),
       );
       expect(tester.takeException(), isNull);
     });
   }
+
+  testWidgets('已打开的 ACP composer 可中断尚无输出的宿主提醒', (tester) async {
+    final harness = await AcpComponentHarness.create();
+    addTearDown(() => harness.close(tester));
+    final draft = harness.client.drafts.composer('thread');
+    draft.updateDraft('下一条草稿');
+    await tester.pumpWidget(
+      harness.scope(const AcpComposerConnector(threadId: 'thread')),
+    );
+    await tester.pumpAndSettle();
+    expect(_sendButtonWidget(tester, 'thread').onPressed, isNotNull);
+    expect(find.byTooltip('中断'), findsNothing);
+
+    final run = AcpRunIdView(instance: BigInt.one, sequence: BigInt.two);
+    harness.emit(AcpHostPromptStartedEventView(run));
+    await tester.pumpAndSettle();
+    final stop = find.byTooltip('中断');
+    expect(stop, findsOneWidget);
+    await tester.tap(stop);
+    await tester.pump();
+    final request =
+        harness.port.calls.singleWhere((call) => call.$1 == 'interrupt').$2
+            as AcpInterruptRequestView;
+    expect(request.run, run);
+    expect(request.target, harness.owner.state.target);
+    expect(harness.port.calls.where((call) => call.$1 == 'prompt'), isEmpty);
+    expect(_sendButtonWidget(tester, 'thread').onPressed, isNull);
+
+    harness.emit(
+      AcpCompletedEventView(
+        AcpCompletedRunView(
+          run: run,
+          completionSequence: BigInt.two,
+          result: const AcpSuccessView(
+            AcpPromptResponseView(stopReason: AcpStopReasonView.cancelled),
+          ),
+          summary: '',
+          truncated: false,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(stop, findsNothing);
+    expect(_sendButtonWidget(tester, 'thread').onPressed, isNotNull);
+    expect(draft.state.draft, '下一条草稿');
+  });
 
   testWidgets('配置失败明确显示并保留草稿，不能按旧配置发送', (tester) async {
     final harness = await AcpComponentHarness.create(
@@ -799,7 +1005,10 @@ void main() {
       find.byKey(ValueKey(AcpViewKeyValues.composerPrimaryAction('thread'))),
     );
     await tester.pump();
-    expect(harness.port.calls.any((call) => call.$1 == 'prompt'), isFalse);
+    expect(
+      harness.port.calls.any((call) => call.$1 == 'submitComposer'),
+      isFalse,
+    );
   });
 
   testWidgets('ACP 输入保留编辑值并遵循平台提交与焦点行为', (tester) async {

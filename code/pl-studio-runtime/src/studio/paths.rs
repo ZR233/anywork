@@ -20,7 +20,6 @@ const WORKSPACES_DIR_NAME: &str = "workspaces";
 const SESSIONS_DIR_NAME: &str = "sessions";
 const BOTS_DIR_NAME: &str = "bots";
 const CALLS_DIR_NAME: &str = "calls";
-const ATTACHMENT_DRAFTS_DIR_NAME: &str = "attachment-drafts";
 const HISTORY_FILE_NAME: &str = "history.sqlite";
 const ATTACHMENTS_FILE_NAME: &str = "attachments.toml";
 const RESOURCES_DIR_NAME: &str = "resources";
@@ -205,10 +204,8 @@ impl StudioPaths {
         self.calls_dir().join(CALLS_FILE_NAME)
     }
 
-    /// Temporary attachment-draft root. Persistent attachments live under the owning Thread's
-    /// `resources` directory; this root is never an attachment catalog or content-addressed store.
-    pub fn attachment_drafts_dir(&self) -> PathBuf {
-        self.data_dir.join("temp").join(ATTACHMENT_DRAFTS_DIR_NAME)
+    pub(crate) fn composer_staging_dir(&self) -> PathBuf {
+        self.data_dir.join("temp").join("composer-staging")
     }
 
     /// ACP 认证探测工作区根：产品数据根下按接入稳定 key 隔离，不使用用户项目目录。

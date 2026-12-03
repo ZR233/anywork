@@ -171,6 +171,17 @@ impl ExecutorWorkspaceFileBackend {
         }
         Ok(target)
     }
+    /// Resolves a confined write destination and enforces its frozen workspace write scope.
+    pub async fn resolve_write_path(
+        &self,
+        path: &str,
+    ) -> std::result::Result<TargetPath, WorkspaceFileError> {
+        let target = self.resolve_query_path(path, false).await?;
+        self.ensure_writable(&target)
+            .await
+            .map_err(|error| WorkspaceFileError::Policy(error.to_string()))?;
+        Ok(target)
+    }
     pub async fn inspect_path(
         &self,
         path: String,
@@ -245,7 +256,7 @@ impl ExecutorWorkspaceFileBackend {
         source: String,
         target: String,
         cwd: Option<String>,
-        collision: pl_tool_filesystem::PathCollision,
+        collision: PathCollision,
     ) -> Result<()> {
         let source = self
             .bound(
@@ -286,7 +297,7 @@ impl ExecutorWorkspaceFileBackend {
         target: String,
         cwd: Option<String>,
         recursive: bool,
-        collision: pl_tool_filesystem::PathCollision,
+        collision: PathCollision,
     ) -> Result<()> {
         let source = self
             .bound(
@@ -500,15 +511,15 @@ pub async fn load_workspace_instructions(
     })
 }
 
-fn target_collision(
-    collision: pl_tool_filesystem::PathCollision,
-) -> pl_remote_helper::fs::PathCollision {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathCollision {
+    FailIfExists,
+    Overwrite,
+}
+
+fn target_collision(collision: PathCollision) -> pl_remote_helper::fs::PathCollision {
     match collision {
-        pl_tool_filesystem::PathCollision::FailIfExists => {
-            pl_remote_helper::fs::PathCollision::FailIfExists
-        }
-        pl_tool_filesystem::PathCollision::Overwrite => {
-            pl_remote_helper::fs::PathCollision::Overwrite
-        }
+        PathCollision::FailIfExists => pl_remote_helper::fs::PathCollision::FailIfExists,
+        PathCollision::Overwrite => pl_remote_helper::fs::PathCollision::Overwrite,
     }
 }

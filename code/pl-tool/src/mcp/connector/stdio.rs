@@ -22,41 +22,7 @@ pub(super) async fn connect(
         ));
     }
     let config = &request.server.config;
-    let command_name = config
-        .command
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| connection_config_error(&request.server_id, "stdio command is required"))?
-        .to_string();
-
-    let (program, arguments, cwd) = match &request.server.execution_context {
-        McpExecutionContext::Host => {
-            let (_, resolved) = super::resolve_stdio_program(&request)?;
-            let program = resolved
-                .executable
-                .into_os_string()
-                .into_string()
-                .map_err(|_| connection_error(&request.server_id, "stdio program is not UTF-8"))?;
-            let mut args = resolved
-                .prefix_args
-                .into_iter()
-                .map(|arg| {
-                    arg.into_string().map_err(|_| {
-                        connection_error(&request.server_id, "stdio argument is not UTF-8")
-                    })
-                })
-                .collect::<Result<Vec<_>>>()?;
-            args.extend(config.args.clone());
-            (program, args, config.cwd.clone())
-        }
-        McpExecutionContext::Remote { commands } => {
-            let cwd =
-                commands.resolve_protocol_cwd(config.cwd.as_deref().map(std::path::Path::new))?;
-            let cwd = commands.validate_workspace_cwd(&cwd).await?;
-            (command_name.clone(), config.args.clone(), Some(cwd))
-        }
-    };
+    let (command_name, program, arguments, cwd) = prepare_stdio_launch(&request).await?;
     let mut command = executor.command(program);
     command
         .args(arguments)
@@ -118,4 +84,46 @@ pub(super) async fn connect(
     };
 
     Ok(ConnectedMcp::from_running_with_stdio_command(service, process, close_timeout).await)
+}
+
+async fn prepare_stdio_launch(
+    request: &McpConnectRequest,
+) -> Result<(String, String, Vec<String>, Option<String>)> {
+    let config = &request.server.config;
+    let command_name = config
+        .command
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| connection_config_error(&request.server_id, "stdio command is required"))?
+        .to_string();
+
+    let (program, arguments, cwd) = match &request.server.execution_context {
+        McpExecutionContext::Host => {
+            let (_, resolved) = super::resolve_stdio_program(request)?;
+            let program = resolved
+                .executable
+                .into_os_string()
+                .into_string()
+                .map_err(|_| connection_error(&request.server_id, "stdio program is not UTF-8"))?;
+            let mut args = resolved
+                .prefix_args
+                .into_iter()
+                .map(|arg| {
+                    arg.into_string().map_err(|_| {
+                        connection_error(&request.server_id, "stdio argument is not UTF-8")
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            args.extend(config.args.clone());
+            (program, args, config.cwd.clone())
+        }
+        McpExecutionContext::Remote { binding } => {
+            let cwd =
+                binding.resolve_protocol_cwd(config.cwd.as_deref().map(std::path::Path::new))?;
+            let cwd = binding.validate_workspace_cwd(&cwd).await?;
+            (command_name.clone(), config.args.clone(), Some(cwd))
+        }
+    };
+    Ok((command_name, program, arguments, cwd))
 }

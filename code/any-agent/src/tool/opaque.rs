@@ -3,14 +3,15 @@ use super::ToolOutput;
 use crate::{
     context::OpaquePayload,
     model::{ModelToolDeclaration, ToolPresentationContract},
-    thread::{
-        ThreadError,
-        barrier::{PlanBarrierCodec, PreparedBarrier},
-    },
+    thread::ThreadError,
 };
 use pl_agent_tool::ToolDefinition;
 use std::{collections::BTreeMap, sync::Arc};
 use tokio_util::sync::CancellationToken;
+mod process_admission;
+pub use process_admission::{
+    ProcessAdmission, ProcessAdmissionContext, ProcessAdmissionError, ProcessBootstrap,
+};
 mod retirement;
 use retirement::{ExecutorLease, Executors};
 
@@ -39,8 +40,10 @@ pub struct CallContext {
 /// Read-only discovery material from the registry. Execution still requires a current grant.
 #[derive(Debug, Clone)]
 pub struct ToolCatalogEntry {
+    pub(crate) instance_id: uuid::Uuid,
     pub declaration: Arc<ModelToolDeclaration>,
     pub exposure: ToolExposure,
+    pub execution: ExecutionMode,
 }
 
 impl CallContext {
@@ -107,6 +110,28 @@ pub struct ToolError {
 }
 
 impl ToolError {
+    /// Stable error code used by the Native control envelopes.
+    pub fn control_error_code(&self) -> &'static str {
+        if let Some(error) = self.source.downcast_ref::<ThreadError>() {
+            return error.control_error_code();
+        }
+        if let Some(error) = self
+            .source
+            .downcast_ref::<crate::control::ControlInputError>()
+        {
+            return match error {
+                crate::control::ControlInputError::InvalidArgument => "invalid_argument",
+                crate::control::ControlInputError::StaleCursor => "stale_cursor",
+            };
+        }
+        if self.source.is::<pl_agent_tool::typed::ArgumentError>()
+            || self.source.is::<pl_agent_tool::typed::JsonError>()
+        {
+            return "invalid_argument";
+        }
+        "execution_failed"
+    }
+
     /// Preserves the producer's typed error at the dynamic tool boundary.
     pub fn new(source: impl std::error::Error + Send + Sync + 'static) -> Self {
         Self {
@@ -158,6 +183,7 @@ impl PreparedRegistration {
     pub fn attach(self, tool: RuntimeTool) -> Registration {
         Registration {
             binding: FrozenTool {
+                instance_id: uuid::Uuid::new_v4(),
                 execution_policy: None,
                 authorization: None,
                 declaration: Arc::new(ModelToolDeclaration {
@@ -167,12 +193,10 @@ impl PreparedRegistration {
                     presentation_contract: Some(ToolPresentationContract::generic()),
                 }),
                 executor: ExecutorLease::new(tool),
-                deferred: false,
                 capabilities: ToolCapabilities::default(),
                 exposure: ToolExposure::default(),
-                plan_barrier: None,
-                background_requested: None,
-                scheduling: ToolScheduling::Direct,
+                execution: BindingExecution::Awaited,
+                review_report: None,
             },
         }
     }
@@ -259,7 +283,6 @@ pub(crate) async fn close_rejected(tools: Vec<Registration>) -> Result<(), Rejec
 
 pub(crate) struct TaskPermissions {
     pub(crate) authorization: Option<ToolAuthorization>,
-    pub(crate) wait: bool,
     pub(crate) cancel: bool,
 }
 
@@ -382,20 +405,10 @@ impl ToolAuthorization {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-enum ToolScheduling {
-    #[default]
-    Direct,
-    Foreground,
-    ForegroundSolo,
-}
-
-/// Framework permissions carried by a tool, independent of routing and scheduling.
+/// Framework permissions carried by a tool, independent of routing.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct ToolCapabilities {
-    end_turn: bool,
     update_extensions: bool,
-    reveal_tools: bool,
     request_interaction: bool,
     cancel_tasks: bool,
     call_nested: bool,
@@ -403,78 +416,79 @@ struct ToolCapabilities {
 
 impl ToolCapabilities {
     fn retains(self, frozen: Self) -> bool {
-        (!frozen.end_turn || self.end_turn)
-            && (!frozen.update_extensions || self.update_extensions)
-            && (!frozen.reveal_tools || self.reveal_tools)
+        (!frozen.update_extensions || self.update_extensions)
             && (!frozen.request_interaction || self.request_interaction)
             && (!frozen.cancel_tasks || self.cancel_tasks)
             && (!frozen.call_nested || self.call_nested)
     }
-
-    fn forbids_nesting(self) -> bool {
-        // Nested extension updates still commit through the Thread's serialized owner.
-        self.end_turn
-            || self.reveal_tools
-            || self.request_interaction
-            || self.cancel_tasks
-            || self.call_nested
-    }
-
-    fn requires_solo(self) -> bool {
-        self.end_turn
-            || self.update_extensions
-            || self.reveal_tools
-            || self.request_interaction
-            || self.cancel_tasks
-    }
 }
 
-/// Host-selected access to one registered executor. `parallel` applies to nested calls.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// Model controls are reserved for the Native runtime. Program tools are available to Lua.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolExposure {
-    #[default]
-    TopLevelOnly,
-    NestedOnly {
-        parallel: bool,
-    },
-    Dual {
-        parallel: bool,
-    },
+    Control,
+    Program { parallel: bool },
+}
+
+impl Default for ToolExposure {
+    fn default() -> Self {
+        Self::Program { parallel: false }
+    }
 }
 
 impl ToolExposure {
     fn top_level(self) -> bool {
-        matches!(self, Self::TopLevelOnly | Self::Dual { .. })
+        self == Self::Control
     }
 
     fn nested_parallel(self) -> Option<bool> {
         match self {
-            Self::TopLevelOnly => None,
-            Self::NestedOnly { parallel } | Self::Dual { parallel } => Some(parallel),
+            Self::Control => None,
+            Self::Program { parallel } => Some(parallel),
         }
     }
+}
 
-    fn retains(self, frozen: Self) -> bool {
-        (!frozen.top_level() || self.top_level())
-            && frozen
-                .nested_parallel()
-                .is_none_or(|parallel| self.nested_parallel() == Some(parallel))
+/// Invocation behavior fixed by the host registration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ExecutionMode {
+    Inline,
+    Awaited,
+    Spawned,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum BindingExecution {
+    Inline,
+    Awaited,
+    Program(fn(&OpaquePayload) -> Result<crate::control::ProgramTiming, ToolError>),
+    Process(ProcessAdmission),
+}
+
+impl BindingExecution {
+    fn mode(&self) -> ExecutionMode {
+        match self {
+            Self::Inline => ExecutionMode::Inline,
+            Self::Awaited => ExecutionMode::Awaited,
+            Self::Program(_) | Self::Process(_) => ExecutionMode::Spawned,
+        }
     }
 }
 
 /// Internal execution lease: only the owning Thread can freeze or clone it.
 #[derive(Debug, Clone)]
 pub(crate) struct FrozenTool {
+    // Allocated on registration, shared by every frozen Step for that instance.
+    instance_id: uuid::Uuid,
     execution_policy: Option<super::execution_policy::ExecutionPolicyHandle>,
     authorization: Option<ToolAuthorization>,
     declaration: Arc<ModelToolDeclaration>,
     executor: ExecutorLease,
-    deferred: bool,
     capabilities: ToolCapabilities,
     exposure: ToolExposure,
-    scheduling: ToolScheduling,
-    plan_barrier: Option<Arc<dyn PlanBarrierCodec>>,
-    background_requested: Option<fn(&OpaquePayload) -> bool>,
+    execution: BindingExecution,
+    review_report: Option<fn(&ToolOutput) -> bool>,
 }
 /// Non-owning execution authority; retaining a call capability cannot retain its executor.
 #[derive(Debug, Clone)]
@@ -484,9 +498,7 @@ pub(crate) struct ExecutionAuthority {
     execution_policy: Option<super::execution_policy::PolicyIdentity>,
     capabilities: ToolCapabilities,
     exposure: ToolExposure,
-    solo: bool,
-    // A non-owning requirement derived from the frozen codec's presence.
-    requires_barrier: bool,
+    execution: ExecutionMode,
 }
 impl ExecutionAuthority {
     pub(crate) fn may_call_nested(&self) -> bool {
@@ -507,16 +519,14 @@ impl ExecutionAuthority {
                     (None, Some(_)) | (Some(_), None) => false,
                 }
                 && current.capabilities.retains(self.capabilities)
-                && current.exposure.retains(self.exposure)
-                && (!self.requires_barrier || current.plan_barrier.is_some())
-                && (!current.requires_solo_call() || self.solo)
+                && current.exposure == self.exposure
+                && current.execution.mode() == self.execution
         })
     }
 }
 
 impl Registration {
-    /// Chooses the entry points for this instance. The registry rejects nested exposure for
-    /// tools whose control capabilities or scheduling require a top-level call.
+    /// Sets the parallel capability for a Program registration.
     pub fn with_exposure(mut self, exposure: ToolExposure) -> Self {
         self.binding.exposure = exposure;
         self
@@ -526,11 +536,35 @@ impl Registration {
         self.binding.exposure
     }
 
-    /// Grants a scoped dispatcher, with control tools excluded from its nested surface.
-    pub fn with_nested_calls(mut self) -> Self {
-        self.binding.capabilities.call_nested = true;
+    pub fn execution_mode(&self) -> ExecutionMode {
+        self.binding.execution.mode()
+    }
+
+    /// Registers the synchronous admission for a detached Process author.
+    pub fn with_process_spawn(mut self, admission: ProcessAdmission) -> Self {
+        self.binding.execution = BindingExecution::Process(admission);
         self
     }
+
+    pub(crate) fn into_inline_control(mut self) -> Self {
+        self.binding.exposure = ToolExposure::Control;
+        self.binding.execution = BindingExecution::Inline;
+        self
+    }
+
+    pub(crate) fn into_program_control(
+        mut self,
+        validate: fn(&OpaquePayload) -> Result<crate::control::ProgramTiming, ToolError>,
+    ) -> Result<Self, RegistryError> {
+        if self.tool_id() != "run_code" || self.declaration().definition.name() != "run_code" {
+            return Err(RegistryError::InvalidControl(self.tool_id().to_owned()));
+        }
+        self.binding.exposure = ToolExposure::Control;
+        self.binding.execution = BindingExecution::Program(validate);
+        self.binding.capabilities.call_nested = true;
+        Ok(self)
+    }
+
     pub fn declaration(&self) -> &ModelToolDeclaration {
         &self.binding.declaration
     }
@@ -567,71 +601,28 @@ impl Registration {
         self
     }
 
-    /// Requires this invocation to be the response's sole tool call and finish in the foreground.
-    /// Grants no framework control permissions and does not drain existing background work.
-    pub fn foreground(mut self) -> Self {
-        self.binding.scheduling = ToolScheduling::ForegroundSolo;
-        self
-    }
-
-    /// Waits for this invocation to finish before dispatching the next call in the same batch.
-    /// Inherits Turn cancellation while permitting coexistence with ordinary calls. This is not
-    /// a filesystem transaction or a barrier for existing background work. Explicit Solo
-    /// registration and framework control permissions remain Solo.
-    pub fn foreground_coexisting(mut self) -> Self {
-        if self.binding.scheduling != ToolScheduling::ForegroundSolo {
-            self.binding.scheduling = ToolScheduling::Foreground;
-        }
-        self
-    }
-
-    /// Registers a top-level ordered barrier. The Thread runs the wait through the frozen codec
-    /// and owns its scheduling, and the attached tool handle retains its normal close lifecycle.
-    pub fn with_plan_barrier(mut self, codec: Arc<dyn PlanBarrierCodec>) -> Self {
-        self.binding.plan_barrier = Some(codec);
-        self.with_exposure(ToolExposure::TopLevelOnly)
-            .foreground_coexisting()
-    }
-
-    /// Selects explicit background execution from the tool author's validated input.
-    pub fn with_background_request(mut self, requested: fn(&OpaquePayload) -> bool) -> Self {
-        self.binding.background_requested = Some(requested);
-        self
-    }
-
-    /// Grants task cancellation and requires foreground exclusive execution.
-    pub fn with_task_cancellation(mut self) -> Self {
+    /// Grants cancellation of Program tasks to the framework task control.
+    pub(crate) fn with_task_cancellation(mut self) -> Self {
         self.binding.capabilities.cancel_tasks = true;
         self
     }
 
-    /// Keeps this declaration out of model requests until explicitly revealed by its stable ID.
-    pub fn deferred(mut self) -> Self {
-        self.binding.deferred = true;
+    /// Requires a valid report from this Program-only author before the review Turn ends.
+    /// The host validator reads the producer's committed result format.
+    pub fn with_required_review_report(mut self, validate: fn(&ToolOutput) -> bool) -> Self {
+        self.binding.review_report = Some(validate);
         self
     }
 
-    /// Grants host-interaction authority and requires an exclusive model call.
+    /// Grants authority to suspend this invocation for a host interaction.
     pub fn with_interactions(mut self) -> Self {
         self.binding.capabilities.request_interaction = true;
         self
     }
 
-    /// Grants explicit deferred-tool discovery authority and requires a solo call.
-    pub fn with_tool_discovery(mut self) -> Self {
-        self.binding.capabilities.reveal_tools = true;
-        self
-    }
-
-    /// Grants extension CAS authority and requires this tool to execute alone.
+    /// Grants extension compare-and-swap through the serialized Owner.
     pub fn with_extension_updates(mut self) -> Self {
         self.binding.capabilities.update_extensions = true;
-        self
-    }
-
-    /// Grants explicit Turn-ending authority and requires this tool to be called alone.
-    pub fn with_turn_completion(mut self) -> Self {
-        self.binding.capabilities.end_turn = true;
         self
     }
 
@@ -664,9 +655,10 @@ impl Registration {
 
 impl FrozenTool {
     fn permits_nesting(&self) -> bool {
-        self.scheduling != ToolScheduling::ForegroundSolo
-            && self.plan_barrier.is_none()
-            && !self.capabilities.forbids_nesting()
+        matches!(
+            self.execution,
+            BindingExecution::Awaited | BindingExecution::Process(_)
+        )
     }
 
     fn nested_parallel(&self) -> Option<bool> {
@@ -681,7 +673,7 @@ impl FrozenTool {
         self.capabilities.call_nested
     }
     pub(crate) fn may_discover_tools(&self) -> bool {
-        self.capabilities.reveal_tools
+        self.exposure == ToolExposure::Control && self.declaration.tool_id == "discover_tools"
     }
     fn authorization_active(&self) -> bool {
         authorization_active(self.authorization.as_ref())
@@ -701,42 +693,39 @@ impl FrozenTool {
                 .map(super::execution_policy::ExecutionPolicyHandle::identity),
             capabilities: self.capabilities,
             exposure: self.exposure,
-            solo: self.requires_solo_call(),
-            requires_barrier: self.plan_barrier.is_some(),
+            execution: self.execution.mode(),
         }
     }
 
     pub(crate) fn task_permissions(&self) -> TaskPermissions {
         TaskPermissions {
             authorization: self.authorization.clone(),
-            wait: self.plan_barrier.is_some(),
             cancel: self.capabilities.cancel_tasks,
         }
     }
-    pub(crate) fn requires_solo_call(&self) -> bool {
-        self.scheduling == ToolScheduling::ForegroundSolo || self.capabilities.requires_solo()
-    }
-    pub(crate) fn requires_foreground_execution(&self) -> bool {
-        self.scheduling != ToolScheduling::Direct || self.requires_solo_call()
+    pub(crate) fn execution(&self) -> &BindingExecution {
+        &self.execution
     }
 
-    pub(crate) fn plan_barrier(&self) -> Option<&dyn PlanBarrierCodec> {
-        self.plan_barrier.as_deref()
+    pub(crate) fn execution_mode(&self) -> ExecutionMode {
+        self.execution.mode()
     }
 
-    pub(crate) fn requests_background(&self, input: &OpaquePayload) -> bool {
-        !self.requires_foreground_execution()
-            && self
-                .background_requested
-                .is_some_and(|requested| requested(input))
+    pub(crate) fn accepts_review_report(&self, output: &ToolOutput) -> bool {
+        self.review_report.is_some_and(|validate| {
+            crate::error_record::catch_sync_boundary("review report validation", || {
+                validate(output)
+            })
+            .unwrap_or(false)
+        })
     }
 
     pub(crate) fn validate_control(&self, output: &ToolOutput) -> Result<(), ToolError> {
-        if (output.control() == super::ToolControl::EndTurn && !self.capabilities.end_turn)
-            || (matches!(output.control(), super::ToolControl::SkipRemaining(_))
-                && self.plan_barrier.is_none())
-            || (!output.extension_mutations().is_empty() && !self.capabilities.update_extensions)
-            || (!output.revealed_tools().is_empty() && !self.capabilities.reveal_tools)
+        if matches!(
+            output.control(),
+            super::ToolControl::EndTurn | super::ToolControl::SkipRemaining(_)
+        ) || (!output.extension_mutations().is_empty() && !self.capabilities.update_extensions)
+            || !output.revealed_tools().is_empty()
             || (output.control() == super::ToolControl::AwaitInteraction
                 && !self.capabilities.request_interaction)
             || ((output.control() == super::ToolControl::AwaitInteraction)
@@ -754,8 +743,8 @@ impl FrozenTool {
         mut context: CallContext,
         cold: Option<crate::thread::cold::StorageHandle>,
         cold_error: Option<Arc<crate::thread::cold::ColdStoreError>>,
-        barrier: Option<Result<PreparedBarrier, ToolError>>,
         discovery: Option<DiscoveryPlan>,
+        bootstrap: Option<ProcessBootstrap>,
     ) -> Result<ToolOutput, ToolError> {
         crate::error_record::catch_boundary("tool execution", async {
             if context.cancellation.is_cancelled() {
@@ -771,6 +760,12 @@ impl FrozenTool {
                 None => Default::default(),
             };
             if let Some(access) = &context.tasks {
+                if bootstrap.is_some() {
+                    access
+                        .wait_process_durable(context.history_fence)
+                        .await
+                        .map_err(ToolError::new)?;
+                }
                 context.catalog = access
                     .validate_execution_with_discovery(discovery)
                     .await
@@ -793,16 +788,16 @@ impl FrozenTool {
                     crate::thread::ThreadError::ToolPermissionRevoked,
                 ));
             }
-            if let Some(codec) = self.plan_barrier() {
-                let barrier =
-                    barrier.ok_or_else(|| ToolError::new(ThreadError::InvalidIdentity))??;
-                let access = context
-                    .tasks
-                    .as_ref()
-                    .ok_or_else(|| ToolError::new(ThreadError::InvalidIdentity))?;
-                let outcome = barrier.observe(access, context.cancellation).await?;
-                return codec.format_outcome(outcome);
-            }
+            let _reservation = match bootstrap {
+                Some(bootstrap) => Some(
+                    context
+                        .tasks
+                        .as_mut()
+                        .ok_or_else(|| ToolError::new(ThreadError::InvalidIdentity))?
+                        .offer_process_bootstrap(bootstrap),
+                ),
+                None => None,
+            };
             self.executor.execute(input, context).await
         })
         .await
@@ -846,6 +841,8 @@ pub enum RegistryError {
     UnknownIdentity(String),
     #[error("duplicate tool identity in registration batch: {0}")]
     DuplicateIdentity(String),
+    #[error("invalid Native control registration: {0}")]
+    InvalidControl(String),
     #[error("tool does not permit nested exposure: {0}")]
     NestedExposureDenied(String),
 }
@@ -862,10 +859,27 @@ impl PreparedTools {
                 return Err(crate::thread::ThreadError::ToolPermissionRevoked);
             }
             let id = registration.binding.declaration.tool_id.clone();
-            if registration.binding.exposure.nested_parallel().is_some()
-                && !registration.permits_nesting()
-            {
-                return Err(RegistryError::NestedExposureDenied(id).into());
+            let tool = &registration.binding;
+            let valid = (tool.review_report.is_none()
+                || id == crate::control::submit_report::TOOL_SUBMIT_REPORT)
+                && match tool.exposure {
+                    ToolExposure::Control => {
+                        id == tool.declaration.definition.name()
+                            && match tool.execution {
+                                BindingExecution::Inline => {
+                                    matches!(id.as_str(), "task" | "discover_tools")
+                                }
+                                BindingExecution::Program(_) => id == "run_code",
+                                _ => false,
+                            }
+                    }
+                    ToolExposure::Program { .. } => {
+                        !matches!(id.as_str(), "run_code" | "task" | "discover_tools")
+                            && tool.permits_nesting()
+                    }
+                };
+            if !valid {
+                return Err(RegistryError::InvalidControl(id).into());
             }
             if tools
                 .insert(id.clone(), registration.binding.clone())
@@ -897,7 +911,6 @@ impl PreparedTools {
 pub(crate) struct ToolManager {
     tools: BTreeMap<String, FrozenTool>,
     executors: Executors,
-    revealed: BTreeMap<String, ModelToolDeclaration>,
 }
 impl ToolManager {
     pub(crate) fn permits_task_cancellation(
@@ -936,24 +949,17 @@ impl ToolManager {
         for (id, tool) in &tools {
             self.executors.retain(id, &tool.executor);
         }
-        self.revealed.retain(|id, declaration| {
-            tools
-                .get(id)
-                .is_some_and(|tool| tool.deferred && tool.declaration() == declaration)
-        });
         self.tools = tools;
     }
 
     pub(crate) fn retire_revoked(&mut self) -> bool {
         let previous = self.tools.len();
         self.tools.retain(|_, tool| tool.authorization_active());
-        self.revealed.retain(|id, _| self.tools.contains_key(id));
         previous != self.tools.len()
     }
 
     pub(crate) async fn close(&mut self) -> Result<(), ToolError> {
         self.tools.clear();
-        self.revealed.clear();
         self.executors.close().await
     }
 
@@ -974,36 +980,10 @@ impl ToolManager {
             .state(self.tools.values().map(|tool| &tool.executor))
     }
 
-    pub(crate) fn with_discovery(declarations: &[ModelToolDeclaration]) -> Self {
-        Self {
-            revealed: declarations
-                .iter()
-                .map(|declaration| (declaration.tool_id.clone(), declaration.clone()))
-                .collect(),
-            ..Default::default()
-        }
-    }
-
-    pub(crate) fn reveal(&mut self, ids: &[String]) -> Result<(), RegistryError> {
-        for id in ids {
-            if !self.tools.contains_key(id) {
-                return Err(RegistryError::UnknownIdentity(id.clone()));
-            }
-        }
-        for id in ids {
-            // A grant can be revoked after the discovery snapshot, even within this owner step.
-            if let Some(tool) = self
-                .tools
-                .get(id)
-                .filter(|tool| tool.deferred && tool.authorization_active())
-            {
-                self.revealed.insert(id.clone(), tool.declaration().clone());
-            }
-        }
-        Ok(())
-    }
-    pub(crate) fn discovery(&self) -> Arc<[ModelToolDeclaration]> {
-        self.revealed.values().cloned().collect::<Vec<_>>().into()
+    pub(crate) fn requires_review_report(&self) -> bool {
+        self.tools
+            .get(crate::control::submit_report::TOOL_SUBMIT_REPORT)
+            .is_some_and(|tool| tool.review_report.is_some() && tool.authorization_active())
     }
 
     pub(crate) fn freeze(&self) -> ToolPlan {
@@ -1011,22 +991,23 @@ impl ToolManager {
             .tools
             .iter()
             .filter(|(_, tool)| tool.authorization_active());
-        let visible = eligible
-            .clone()
-            .filter(|(id, tool)| !tool.deferred || self.revealed.contains_key(*id));
-        let discovery = visible
+        let discovery = eligible
             .clone()
             .any(|(_, tool)| tool.may_discover_tools())
             .then(|| {
                 DiscoveryPlan(Arc::new(
                     eligible
+                        .clone()
+                        .filter(|(_, tool)| tool.permits_nesting())
                         .map(|(id, tool)| {
                             (
                                 id.clone(),
                                 FrozenDiscoveryEntry {
                                     entry: ToolCatalogEntry {
+                                        instance_id: tool.instance_id,
                                         declaration: tool.declaration.clone(),
                                         exposure: tool.exposure,
+                                        execution: tool.execution.mode(),
                                     },
                                     authority: tool.authority(),
                                 },
@@ -1037,7 +1018,7 @@ impl ToolManager {
             });
         ToolPlan {
             excluded_tool_ids: Default::default(),
-            tools: visible
+            tools: eligible
                 .map(|(id, tool)| (id.clone(), tool.clone()))
                 .collect(),
             discovery,
@@ -1056,10 +1037,21 @@ struct FrozenDiscoveryEntry {
 }
 
 impl FrozenDiscoveryEntry {
-    fn remains_authorized(&self, manager: &ToolManager) -> bool {
+    fn authorized_entry(&self, manager: &ToolManager) -> Option<ToolCatalogEntry> {
         let current = manager.tools.get(&self.entry.declaration.tool_id);
-        self.authority.matches_registration(current)
-            && current.is_some_and(|tool| tool.declaration == self.entry.declaration)
+        if !self.authority.matches_registration(current) {
+            return None;
+        }
+        let tool = current?;
+        (tool.declaration == self.entry.declaration
+            && tool.exposure == self.entry.exposure
+            && tool.execution.mode() == self.entry.execution)
+            .then(|| ToolCatalogEntry {
+                // Keep the authorized frozen guide, but invalidate a page from another
+                // registration instance even if its public description is identical.
+                instance_id: tool.instance_id,
+                ..self.entry.clone()
+            })
     }
 }
 
@@ -1067,18 +1059,9 @@ impl DiscoveryPlan {
     pub(crate) fn catalog(&self, manager: &ToolManager) -> Arc<[ToolCatalogEntry]> {
         self.0
             .values()
-            .filter(|frozen| frozen.remains_authorized(manager))
-            .map(|frozen| frozen.entry.clone())
+            .filter_map(|frozen| frozen.authorized_entry(manager))
             .collect::<Vec<_>>()
             .into()
-    }
-
-    pub(crate) fn allows_selection(&self, ids: &[String], manager: &ToolManager) -> bool {
-        ids.iter().all(|id| {
-            self.0
-                .get(id)
-                .is_some_and(|frozen| frozen.remains_authorized(manager))
-        })
     }
 }
 
@@ -1091,6 +1074,14 @@ pub(crate) struct ToolPlan {
 impl ToolPlan {
     pub(crate) fn exclude_tools<'a>(&mut self, ids: impl IntoIterator<Item = &'a String>) {
         for id in ids {
+            if self.get(id).is_some()
+                || self
+                    .tools
+                    .get(id)
+                    .is_some_and(|tool| tool.review_report.is_some())
+            {
+                continue;
+            }
             self.tools.remove(id);
             if let Some(discovery) = &mut self.discovery {
                 Arc::make_mut(&mut discovery.0).remove(id);
@@ -1108,20 +1099,11 @@ impl ToolPlan {
     }
 
     pub(crate) fn call_mode(&self) -> crate::model::ToolCallMode {
-        let mut direct = self.top_level().peekable();
-        if direct.peek().is_some() && direct.all(FrozenTool::requires_solo_call) {
-            crate::model::ToolCallMode::Sequential
-        } else {
-            crate::model::ToolCallMode::Parallel
-        }
+        crate::model::ToolCallMode::Parallel
     }
 
     pub(crate) fn solo_tool_ids(&self) -> Arc<[String]> {
-        self.top_level()
-            .filter(|tool| tool.requires_solo_call())
-            .map(|tool| tool.declaration.tool_id.clone())
-            .collect::<Vec<_>>()
-            .into()
+        Arc::from([])
     }
 
     pub(crate) fn is_authorized_by(&self, candidate: &PreparedTools) -> bool {
@@ -1145,10 +1127,6 @@ impl ToolPlan {
                     previous.declaration == next.declaration
                         && previous.capabilities == next.capabilities
                         && previous.exposure == next.exposure
-                        && previous.plan_barrier.is_some() == next.plan_barrier.is_some()
-                        && previous.background_requested.is_some()
-                            == next.background_requested.is_some()
-                        && previous.scheduling == next.scheduling
                         && previous.authority().matches_registration(Some(next))
                 })
             })

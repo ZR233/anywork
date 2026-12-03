@@ -1,16 +1,10 @@
-//! Web Search 计划投影为独立的工具执行器与模型持有的 hosted 能力。
-//!
-//! 装配过程中只消费规划结果与共享配置快照；hosted 条目永不在本层获取 core 执行器。
-//! OpenAI 与 DeepSeek 两条规划彼此独立，任一可用都只追加自己的工具，不排斥其他工具。
+//! Builds standalone search authors from the frozen service configuration.
 
 use crate::binding::{ToolCallPolicy, prepare_native_tool, prepare_registration};
 use crate::search::WebSearchConfig;
 use any_agent::tool::opaque::Registration;
-use pl_model::protocol::HostedWebSearchDialect;
-use pl_model::runtime::HostedTool;
 use pl_model_openai_deepseek::tools::{ToolsClient, ToolsError, ToolsOptions};
 
-use super::hosted_options;
 use super::plan::{WebSearchPath, WebSearchPlans};
 use super::thread::{
     ThreadDeepSeekWebFetchTool, ThreadDeepSeekWebSearchTool, ThreadSearchOptions,
@@ -33,54 +27,22 @@ pub enum SearchBindingError {
     Tools(#[from] ToolsError),
 }
 
-/// Frozen search assembly; hosted entries never acquire core executors.
+/// Frozen set of standalone search authors.
 #[derive(Debug)]
 pub struct ThreadSearchBinding {
     pub tools: Vec<Registration>,
-    pub hosted: Vec<HostedTool>,
 }
 
 impl WebSearchPlans {
-    /// Returns only provider-executed declarations without constructing local tool resources.
-    pub fn hosted_tools(&self, config: &WebSearchConfig) -> pl_protocol::Result<Vec<HostedTool>> {
-        let mut hosted = Vec::new();
-        for plan in self.plans() {
-            if plan.resolution.path != Some(WebSearchPath::Hosted) {
-                continue;
-            }
-            match plan.hosted_dialect.as_ref() {
-                Some(id) if *id == HostedWebSearchDialect::RESPONSES => {
-                    let options = hosted_options::openai_options(config).ok_or_else(|| {
-                        pl_protocol::PureError::ConfigError(
-                            "hosted search requires an enabled effective mode".into(),
-                        )
-                    })?;
-                    hosted.push(HostedTool::WebSearch(options));
-                }
-                // Only OpenAI Responses hosted is planned; DeepSeek search is native standalone.
-                // Any other dialect on a hosted path is an assembly bug, not a silent skip.
-                _ => {
-                    return Err(pl_protocol::PureError::ConfigError(
-                        "planned hosted web search has an unsupported dialect".into(),
-                    ));
-                }
-            }
-        }
-        Ok(hosted)
-    }
-
     /// Projects every available provider capability using the same configuration snapshot as the route.
     ///
     /// # Errors
-    /// Returns missing backend, disabled hosted options, declaration or registration errors.
+    /// Returns missing backend, declaration or registration errors.
     pub fn build_thread(
         &self,
         config: &WebSearchConfig,
     ) -> std::result::Result<ThreadSearchBinding, SearchBindingError> {
-        let mut binding = ThreadSearchBinding {
-            tools: Vec::new(),
-            hosted: self.hosted_tools(config)?,
-        };
+        let mut binding = ThreadSearchBinding { tools: Vec::new() };
         for plan in self.plans() {
             if plan.resolution.path == Some(WebSearchPath::Standalone) {
                 let backend = plan

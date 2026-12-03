@@ -7,6 +7,7 @@ import '../../../frb_generated.dart';
 import '../types/acp.dart';
 import '../types/acp_business.dart';
 import '../types/acp_business/content.dart';
+import '../types/attachment.dart';
 import '../types/delegation.dart';
 import '../types/error.dart';
 import '../types/mode_editor.dart';
@@ -14,6 +15,8 @@ import '../types/thread_stream.dart';
 import 'acp_business/feed.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
+
+// These functions are ignored because they are not marked as `pub`: `composer_receipt`
 
 Future<BridgeAcpSessionObservation> openAcpSession({
   required BridgeOpenAcpSessionRequest request,
@@ -33,6 +36,15 @@ Future<BridgeAcpRunId> promptAcpSession({
   required BridgeAcpPromptRequest request,
 }) => RustLib.instance.api.crateApiStudioHandlersAcpBusinessPromptAcpSession(
   request: request,
+);
+
+/// Reserves the exact operation before either sending or cancelling through the handle.
+Future<BridgeAcpPreparedComposer> prepareAcpComposer({
+  required BridgeAcpSessionTarget target,
+  required String operationId,
+}) => RustLib.instance.api.crateApiStudioHandlersAcpBusinessPrepareAcpComposer(
+  target: target,
+  operationId: operationId,
 );
 
 Future<BridgeAcpRunId> replaceAcpSession({
@@ -95,3 +107,13 @@ Future<BridgeAcpBusinessClose> closeAcpSession({
 }) => RustLib.instance.api.crateApiStudioHandlersAcpBusinessCloseAcpSession(
   target: target,
 );
+
+// Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<BridgeAcpPreparedComposer>>
+abstract class BridgeAcpPreparedComposer implements RustOpaqueInterface {
+  Future<bool> cancel();
+
+  Future<BridgeAcpComposerReceipt> submit({
+    required String text,
+    required List<BridgeComposerAttachmentSource> attachments,
+  });
+}

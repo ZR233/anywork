@@ -42,7 +42,7 @@ pub(in crate::studio) fn project_interactions(
 mod runtime;
 mod usage_projection;
 pub(in crate::studio) use runtime::{
-    conversation_usage, project_runtime, workflow_graph_from_definition,
+    active_skills, conversation_usage, project_runtime, workflow_graph_from_definition,
     workflow_graph_from_saved_mode,
 };
 pub(in crate::studio) use usage_projection::usage_status;
@@ -59,7 +59,6 @@ mod turns;
 mod user_input;
 #[cfg(test)]
 mod user_input_history;
-mod wait;
 pub(in crate::studio) use turns::project_active_turn;
 pub(in crate::studio) use user_input::{
     attach as attach_tool_user_input, project_user_input as project_tool_user_input,

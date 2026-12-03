@@ -1,8 +1,10 @@
 //! Frozen tool execution, control validation and atomic result commit.
-use super::barrier::{BarrierAlreadyActive, BarrierResolveContext, PreparedBarrier};
 use super::tool_admission::ToolStartError;
 use super::*;
-use crate::tool::{ToolOutput, opaque::ToolError};
+use crate::tool::{
+    ToolOutput,
+    opaque::{BindingExecution, ExecutionMode, ProcessBootstrap, ToolError},
+};
 use pl_agent_tool::{ToolData, ToolResult};
 
 #[derive(Clone)]
@@ -44,12 +46,16 @@ pub(super) fn model_delivery_context(
     output: &crate::tool::ToolOutput,
     outcome: &ToolOutcome,
 ) -> Vec<ContextContent> {
-    if matches!(outcome, ToolOutcome::Cancelled) {
-        return vec![ContextContent::Text {
-            text: Arc::from(
-                "Tool execution was cancelled. Any observed result is retained for inspection; its state changes and Turn control were not applied.",
-            ),
-        }];
+    if matches!(outcome, ToolOutcome::Cancelled | ToolOutcome::TimedOut) {
+        let mut content = output.content().to_vec();
+        content.push(ContextContent::Text {
+            text: Arc::from(if matches!(outcome, ToolOutcome::TimedOut) {
+                "Task deadline elapsed."
+            } else {
+                "Task was cancelled."
+            }),
+        });
+        return content;
     }
     let mut content = output.content().to_vec();
     if let ToolOutcome::Failed(error) = outcome {
@@ -75,42 +81,13 @@ pub(super) fn tool_output_operation(call_id: &str) -> String {
 
 #[derive(Debug, thiserror::Error)]
 #[error("tool capacity unavailable; no execution was started")]
-pub(super) struct ToolCapacityUnavailable;
+pub(super) struct ToolCapacityUnavailable(#[source] pub(super) cold::ColdStoreError);
 
-/// The same known result is measured before dispatch and accepted if task admission fails.
-pub(super) fn capacity_result(
-    call: &PendingCall,
-    revision: u64,
-) -> Result<(ContextRecord, ToolDelivery), ThreadError> {
-    let id = &call.call.call_id;
-    let body = serde_json::json!({"code":"capacity_unavailable", "notStarted":true, "callId":id, "toolId":call.call.tool_id}).to_string();
-    let content = vec![ContextContent::Text {
-        text: Arc::from(body.clone()),
-    }];
-    let output = crate::tool::ToolOutput::new(ToolResult::new(ToolData::Absent, content.clone()));
-    let record = ContextRecord {
-        id: format!("not-started:{revision}:{id}"),
-        turn_id: Some(call.turn_id.clone()),
-        source: ContextSource::ToolResult {
-            call_id: id.clone(),
-            tool_id: call.call.tool_id.clone(),
-        },
-        content: content.clone(),
-        tool_data: ToolData::Absent,
-        tool_calls: Vec::new(),
-    };
-    let delivery = ToolDelivery {
-        target: ToolDeliveryTarget::CallResult,
-        call_id: id.clone(),
-        tool_id: call.call.tool_id.clone(),
-        output,
-        delivered_context: content,
-        outcome: ToolOutcome::Failed(Arc::new(crate::tool::opaque::ToolError::new(
-            ToolCapacityUnavailable,
-        ))),
-        cancellation_cause: None,
-    };
-    Ok((record, delivery))
+pub(crate) fn control_error(error: &ToolError, not_started: bool) -> ToolOutput {
+    ToolOutput::json(serde_json::json!({
+        "error": {"code": error.control_error_code(), "message": error.to_string()},
+        "notStarted": not_started,
+    }))
 }
 
 impl Owner {
@@ -118,13 +95,35 @@ impl Owner {
         &mut self,
         id: String,
         cancellation: CancellationToken,
-        guarded_plan: bool,
     ) -> Result<ToolExecutionFuture, ToolStartError> {
         if cancellation.is_cancelled() || self.interrupt.is_closing() {
             return Err(ThreadError::Cancelled.into());
         }
+        let call = self.pending.get(&id).ok_or(ThreadError::MissingCall)?;
+        if !call.executor.remains_authorized(&self.tools) {
+            return Err(ThreadError::ToolPermissionRevoked.into());
+        }
+        let admission = match call.executor.execution() {
+            BindingExecution::Inline => task::TaskAdmission::default(),
+            BindingExecution::Program(validate) => {
+                let timing = crate::error_record::catch_sync_boundary("Program validation", || {
+                    validate(&call.call.arguments)
+                })
+                .map_err(|error| ThreadError::Tool(Arc::new(ToolError::new(error))))?
+                .map_err(|error| ThreadError::InvalidToolArguments(Arc::new(error)))?;
+                task::TaskAdmission {
+                    kind: task::TaskKind::Program,
+                    wake_interval: timing.wake_interval,
+                    timeout: timing.timeout,
+                    ..Default::default()
+                }
+            }
+            BindingExecution::Awaited | BindingExecution::Process(_) => {
+                return Err(ThreadError::InvalidExecutionMode.into());
+            }
+        };
         self.reserve_tool_output(&id)?;
-        self.start_admitted_tool(id, cancellation, guarded_plan)
+        self.start_admitted_tool(id, cancellation, admission, None)
             .map_err(Into::into)
     }
 
@@ -132,63 +131,61 @@ impl Owner {
         &mut self,
         id: String,
         cancellation: CancellationToken,
-        guarded_plan: bool,
+        admission: task::TaskAdmission,
+        bootstrap: Option<ProcessBootstrap>,
     ) -> Result<ToolExecutionFuture, ThreadError> {
         if cancellation.is_cancelled() || self.interrupt.is_closing() {
             self.release_tool_admission(&id);
             return Err(ThreadError::Cancelled);
         }
         let call = self.pending.remove(&id).ok_or(ThreadError::MissingCall)?;
-        let authorized = call.executor.remains_authorized(&self.tools);
-        let codec = call.executor.plan_barrier();
-        let inline = codec.is_some();
-        let plan_wait = codec.filter(|_| authorized).map(|codec| {
-            if let Some(wait) = &call.restored_wait {
-                return Ok(wait.clone());
-            }
-            if self.current_plan_wait.is_some() {
-                return Err(ToolError::new(BarrierAlreadyActive));
-            }
-            PreparedBarrier::register(
-                id.clone(),
-                codec,
-                &call.call.arguments,
-                guarded_plan,
-                &BarrierResolveContext {
-                    inbox_cursor: self.state.consumed_messages,
-                    preceding_task: &|index| {
-                        self.state
-                            .context
-                            .preceding_call(&id, index)
-                            .map(|call| format!("task:{}", call.call_id))
-                    },
-                },
-            )
-            .map(|mut wait| {
-                if guarded_plan {
-                    wait.tool_projection = call.model_projection.clone();
-                    wait.base_context_revision = Some(call.context.revision);
-                }
-                wait
-            })
-        });
-        if let Err(error) = self.start_task(&call) {
+        if !call.executor.remains_authorized(&self.tools) {
             self.release_tool_admission(&id);
             self.pending.insert(id, call);
-            return Err(error);
+            return Err(ThreadError::ToolPermissionRevoked);
         }
-        let cancellation =
-            if call.parent_call_id.is_some() || call.executor.requires_foreground_execution() {
-                cancellation.child_token()
-            } else {
-                self.interrupt.background_token()
+        let inline = call.executor.execution_mode() == ExecutionMode::Inline;
+        let registered = tokio::time::Instant::now();
+        let deadline = |duration: Option<std::time::Duration>| {
+            duration
+                .map(|duration| {
+                    (!duration.is_zero())
+                        .then(|| registered.checked_add(duration))
+                        .flatten()
+                        .ok_or(ThreadError::InvalidWaitTimeout)
+                })
+                .transpose()
+        };
+        let (timeout, next_tick) = match deadline(admission.timeout)
+            .and_then(|timeout| deadline(admission.wake_interval).map(|tick| (timeout, tick)))
+        {
+            Ok(deadlines) => deadlines,
+            Err(error) => {
+                self.release_tool_admission(&id);
+                self.pending.insert(id, call);
+                return Err(error);
+            }
+        };
+        // The Process's own start effect is the fence. It is the next Owner publication,
+        // with no intervening commit between constructing this work and start_task.
+        let history_fence = if bootstrap.is_some() {
+            let Some(fence) = self.state.commit_sequence.checked_add(1) else {
+                self.release_tool_admission(&id);
+                self.pending.insert(id, call);
+                return Err(ThreadError::RevisionExhausted);
             };
-        let mut tasks = TaskAccess::new(self, &id, &call.executor, cancellation.clone())
+            fence
+        } else {
+            self.state.commit_sequence
+        };
+        let admission_cancellation = cancellation.clone();
+        let cancellation = if inline || admission.kind == task::TaskKind::Tool {
+            cancellation.child_token()
+        } else {
+            self.interrupt.background_token()
+        };
+        let tasks = TaskAccess::new(self, &id, &call.executor, cancellation.clone())
             .with_nested_plan(call.nested_plan.clone());
-        if let Some(Ok(wait)) = &plan_wait {
-            self.current_plan_wait = Some(wait.clone());
-        }
-        tasks.restored_plan_wait = call.rebound_after_restart;
         if let Some(plan) = &call.nested_plan {
             self.nested_plans.insert(
                 format!("task:{id}"),
@@ -205,12 +202,12 @@ impl Owner {
         let context = crate::tool::opaque::CallContext {
             grant: Default::default(),
             context: call.context.clone(),
-            history_fence: self.state.commit_sequence,
+            history_fence,
             model_projection: call.model_projection.clone(),
             tasks: Some(tasks),
             thread_id: self.id.clone(),
             turn_id: call.turn_id.clone(),
-            call_id: id,
+            call_id: id.clone(),
             cancellation: cancellation.clone(),
             extensions: Arc::new(self.state.extensions.clone()),
             extension_sequence: self.state.extension_sequence,
@@ -224,50 +221,73 @@ impl Owner {
         let failed_cancellation = cancellation.clone();
         let token = cancellation.clone();
         let work = async move {
-            let output = if authorized {
-                call.executor
-                    .execute(
-                        call.call.arguments.clone(),
-                        context,
-                        cold,
-                        cold_error,
-                        plan_wait,
-                        call.discovery_plan.clone(),
-                    )
-                    .await
-                    .map_err(Arc::new)
-            } else {
-                Err(Arc::new(crate::tool::opaque::ToolError::new(
-                    ThreadError::ToolPermissionRevoked,
-                )))
-            };
+            let output = call
+                .executor
+                .execute(
+                    call.call.arguments.clone(),
+                    context,
+                    cold,
+                    cold_error,
+                    call.discovery_plan.clone(),
+                    bootstrap,
+                )
+                .await
+                .map_err(Arc::new);
             ToolExecutionCompletion {
                 call,
                 output,
                 cancellation,
             }
         };
-        let (execution, work) = self
-            .executions
-            .prepare(identity, token, work)
-            .map_err(|_| {
-                self.finish_operation_output(&tool_output_operation(&failed_call.call.call_id));
-                ThreadError::Closed
-            })?;
-        let work = if inline {
-            Some(work)
-        } else {
-            tokio::spawn(work);
-            None
-        };
-        self.executing_authorities.insert(
-            format!("task:{}", failed_call.call.call_id),
-            failed_call.executor.authority(),
-        );
-        Ok(Box::pin(async move {
-            if let Some(work) = work {
-                work.await;
+        let operation = tool_output_operation(&id);
+        let (execution, work) = match self.executions.prepare(identity, token, work) {
+            Ok(work) => work,
+            Err(_) => {
+                self.nested_plans.remove(&operation);
+                self.release_tool_admission(&id);
+                self.pending.insert(id, failed_call);
+                return Err(ThreadError::Closed);
             }
+        };
+        if !inline {
+            let prior = self.state.clone();
+            let ordinal = self.current_task_start_ordinal;
+            // This is the final synchronous check before the task is published. Requests
+            // racing publication after this check act on the independent task.
+            let result = if admission_cancellation.is_cancelled() || self.interrupt.is_closing() {
+                Err(ThreadError::Cancelled)
+            } else if !failed_call.executor.remains_authorized(&self.tools) {
+                Err(ThreadError::ToolPermissionRevoked)
+            } else {
+                self.start_task(&failed_call, &admission)
+            };
+            if let Err(error) = result {
+                self.state = prior;
+                self.current_task_start_ordinal = ordinal;
+                self.pending_output_claim = None;
+                self.release_tool_execution(&id, &operation);
+                self.release_tool_admission(&id);
+                self.pending.insert(id, failed_call);
+                return Err(error);
+            }
+        }
+        if admission.kind == task::TaskKind::Program {
+            self.program_clocks.insert(
+                operation.clone(),
+                super::background::ProgramClock {
+                    registered,
+                    timeout,
+                    next_tick,
+                    interval: admission.wake_interval,
+                    timed_out: false,
+                    tick_pending: false,
+                },
+            );
+        }
+        self.executing_authorities
+            .insert(operation, failed_call.executor.authority());
+        tokio::spawn(work);
+        Ok(Box::pin(async move {
             match execution.wait().await {
                 Ok(completion) => (*completion).clone(),
                 Err(error) => ToolExecutionCompletion {
@@ -291,20 +311,19 @@ impl Owner {
         }
         completion.cancellation = cancellation;
         let id = completion.call.call.call_id.clone();
+        let review_binding = completion.call.executor.clone();
+        let turn_id = completion.call.turn_id.clone();
         let operation = tool_output_operation(&id);
         let committed = self.stage_tool_execution(completion)?;
-        if self
-            .current_plan_wait
-            .as_ref()
-            .is_some_and(|wait| wait.call_id == id)
-        {
-            self.current_plan_wait = None;
-        }
         self.pending_output_claim = Some(operation.clone());
         // Known context, effects and usage are accepted once. History owns its pending export;
         // publication failure can never restore pre-completion business state or rerun the tool.
         let published = self.publish();
+        let kind = self.state.tasks.get(&operation).map(|task| task.kind);
         self.release_tool_execution(&id, &operation);
+        if matches!(kind, Some(task::TaskKind::Program)) {
+            self.program_clocks.remove(&operation);
+        }
         if published.is_ok() {
             self.settle_operation_output(&operation);
             self.release_retired_task_metadata();
@@ -312,6 +331,18 @@ impl Owner {
             self.publish_snapshot();
         }
         published?;
+        if matches!(committed.outcome(), ToolOutcome::Succeeded)
+            && review_binding.remains_authorized(&self.tools)
+            && let Some(run) = self
+                .active
+                .as_mut()
+                .filter(|run| run.input.turn_id == turn_id)
+            && committed
+                .output()
+                .is_some_and(|output| review_binding.accepts_review_report(output))
+        {
+            run.review_report_committed = true;
+        }
         Ok(committed)
     }
 
@@ -323,17 +354,45 @@ impl Owner {
         self.nested_plans.remove(operation);
     }
 
-    pub(super) fn reject_tool_capacity(
+    pub(super) fn reject_control_call(
         &mut self,
-        id: &str,
+        call: &crate::model::ModelToolCall,
+        turn_id: &str,
+        error: ToolError,
         receipt_operation: &str,
     ) -> Result<(), ThreadError> {
-        let call = self.pending.remove(id).ok_or(ThreadError::MissingCall)?;
-        let (record, delivery) = capacity_result(&call, self.state.context.revision)?;
+        let mut output = control_error(&error, true);
+        if error.source.is::<ToolCapacityUnavailable>() {
+            output = ToolOutput::json(serde_json::json!({
+                "error": { "code": "capacity_unavailable", "message": error.to_string() }, "notStarted": true,
+            }));
+        }
+        let content = output.content().to_vec();
+        let id = &call.call_id;
+        let record = ContextRecord {
+            id: format!("not-started:{}:{id}", self.state.context.revision),
+            turn_id: Some(turn_id.to_owned()),
+            source: ContextSource::ToolResult {
+                call_id: id.clone(),
+                tool_id: call.tool_id.clone(),
+            },
+            content: content.clone(),
+            tool_data: output.result().tool_data().clone(),
+            tool_calls: Vec::new(),
+        };
         current::pair_known_call_result(&mut self.state.context, record)
             .map_err(|error| ThreadError::CurrentResume(Arc::new(error)))?;
+        self.pending.remove(id);
         let mut deliveries = self.state.deliveries.to_vec();
-        deliveries.push(delivery);
+        deliveries.push(ToolDelivery {
+            target: ToolDeliveryTarget::CallResult,
+            call_id: id.clone(),
+            tool_id: call.tool_id.clone(),
+            output,
+            delivered_context: content,
+            outcome: ToolOutcome::Failed(Arc::new(error)),
+            cancellation_cause: None,
+        });
         self.state.deliveries = deliveries.into();
         self.claim_output(receipt_operation.to_owned());
         self.publish()
@@ -352,7 +411,7 @@ impl Owner {
                         .state
                         .tasks
                         .get(&format!("task:{id}"))
-                        .is_some_and(|task| task.status == task::TaskStatus::Running)
+                        .is_some_and(|task| !task.status.is_terminal())
             })
             .cloned()
             .collect();
@@ -478,6 +537,15 @@ impl Owner {
         if execution.domain.trim().is_empty() {
             return Err(ThreadError::InvalidToolExecutionMetadata);
         }
+        if self
+            .state
+            .tasks
+            .get(&caller)
+            .and_then(|task| task.process_domain.as_deref())
+            .is_some_and(|domain| domain != execution.domain)
+        {
+            return Err(ThreadError::ProcessDomainMismatch);
+        }
         let current = self.state.tool_progress.get(&caller);
         if let Some(previous) = current.and_then(|progress| progress.execution()) {
             return if previous == &execution {
@@ -541,7 +609,7 @@ impl Owner {
             .state
             .tasks
             .get(caller)
-            .is_some_and(|task| task.status == task::TaskStatus::Running)
+            .is_some_and(|task| !task.status.is_terminal())
         {
             return Err(ThreadError::TaskAccessExpired);
         }
@@ -556,12 +624,25 @@ impl Owner {
         completion: ToolExecutionCompletion,
     ) -> Result<ToolCompletion, ThreadError> {
         let (mut output, mut outcome) = observed_completion(&completion);
+        let mut terminal_cause = None;
+        if let ToolOutcome::Failed(error) = &outcome {
+            let terminal = match error.source.downcast_ref::<ThreadError>() {
+                Some(ThreadError::TaskTimedOut) => Some(ToolOutcome::TimedOut),
+                Some(ThreadError::TaskInterrupted) => Some(ToolOutcome::Interrupted),
+                Some(ThreadError::Cancelled) => Some(ToolOutcome::Cancelled),
+                _ => None,
+            };
+            if let Some(terminal) = terminal {
+                terminal_cause = Some(error.clone());
+                outcome = terminal;
+            }
+        }
         let ToolExecutionCompletion {
             call,
             cancellation,
             output: execution_result,
         } = completion;
-        let mut has_author_output = match execution_result {
+        let has_author_output = match execution_result {
             Ok(_) => true,
             Err(error) => error.observed_output().is_some(),
         };
@@ -579,13 +660,31 @@ impl Owner {
         {
             self.latch_storage_fault(fault.kind, fault.source.clone(), fault.obligation.clone());
         }
-        let cancellation_cause = if cancellation.is_cancelled() {
-            match std::mem::replace(&mut outcome, ToolOutcome::Cancelled) {
+        let recorded_external_effect = output.take_committed_external_effect();
+        let committed_success = recorded_external_effect
+            && (matches!(outcome, ToolOutcome::Succeeded)
+                || matches!(call.executor.execution(), BindingExecution::Process(_)));
+        let timed_out = self
+            .program_clocks
+            .get(&tool_output_operation(&id))
+            .is_some_and(|clock| clock.timed_out);
+        let cancellation_cause = if cancellation.is_cancelled()
+            && !committed_success
+            && !matches!(outcome, ToolOutcome::TimedOut | ToolOutcome::Interrupted)
+        {
+            match std::mem::replace(
+                &mut outcome,
+                if timed_out {
+                    ToolOutcome::TimedOut
+                } else {
+                    ToolOutcome::Cancelled
+                },
+            ) {
                 ToolOutcome::Failed(error) => Some(error),
-                _ => None,
+                _ => terminal_cause,
             }
         } else {
-            None
+            terminal_cause
         };
         let controls = output.control() != crate::tool::ToolControl::Continue
             || !output.extension_mutations().is_empty()
@@ -596,22 +695,6 @@ impl Owner {
             )));
         }
 
-        if !output.revealed_tools().is_empty()
-            && (!authorized
-                || !call.discovery_plan.as_ref().is_some_and(|plan| {
-                    plan.allows_selection(output.revealed_tools(), &self.tools)
-                }))
-        {
-            // Discovery material is request-scoped. A stale or out-of-scope selection must not
-            // enter the model context as observed output from a failed call.
-            output = ToolOutput::text(ThreadError::ToolPermissionRevoked.to_string());
-            has_author_output = false;
-            if matches!(outcome, ToolOutcome::Succeeded) {
-                outcome = ToolOutcome::Failed(Arc::new(ToolError::new(
-                    ThreadError::ToolPermissionRevoked,
-                )));
-            }
-        }
         let interaction_id = crate::tool::opaque::tool_interaction_id(&id);
         if matches!(outcome, ToolOutcome::Succeeded)
             && output.interaction().is_some()
@@ -665,19 +748,32 @@ impl Owner {
                 }
             }
         }
-        let delivered_context = model_delivery_context(&output, &outcome);
-        let task = self
-            .state
-            .tasks
-            .get(&format!("task:{id}"))
-            .cloned()
-            .ok_or(ThreadError::InvalidIdentity)?;
+        let inline = call.executor.execution_mode() == ExecutionMode::Inline;
+        let delivered_context = if inline {
+            if let ToolOutcome::Failed(error) = &outcome {
+                output = control_error(
+                    error,
+                    error.kind() == crate::tool::opaque::ToolFailureKind::Invocation,
+                );
+            }
+            output.content().to_vec()
+        } else {
+            model_delivery_context(&output, &outcome)
+        };
+        let task = self.state.tasks.get(&tool_output_operation(&id)).cloned();
+        let process_context = if task
+            .as_ref()
+            .is_some_and(|task| task.kind == task::TaskKind::Process)
+        {
+            Some(delivered_context.clone())
+        } else {
+            None
+        };
         let (target, delivered_context) = if let Some(parent_call_id) = call.parent_call_id {
             (ToolDeliveryTarget::Nested { parent_call_id }, Vec::new())
-        } else if task.acknowledgement.is_some() {
+        } else if let Some(task) = task.filter(|task| task.acknowledgement.is_some()) {
             let context = super::background::result_context(
-                &task.id,
-                &task.tool_id,
+                &task,
                 task::TaskStatus::from_outcome(&outcome),
                 delivered_context,
             );
@@ -723,21 +819,23 @@ impl Owner {
         let mut deliveries = self.state.deliveries.to_vec();
         deliveries.push(delivery);
         self.state.deliveries = deliveries.into();
-        self.finish_task(&id, &outcome)?;
-        self.settle_execution_permission(&id)?;
-        if matches!(outcome, ToolOutcome::Succeeded) && !output.revealed_tools().is_empty() {
-            // Discovery changes the manager used by freeze(), not just the snapshot. Reserve every
-            // resource cut before applying that control; the remaining synchronous publish sees the
-            // same collection and cannot fail its revision preflight after discovery has escaped.
-            self.state.interaction_collection_revision_for(
-                &self.published,
-                &self.state.interactions,
-                &self.state.permissions,
-            )?;
-            self.tools.reveal(output.revealed_tools())?;
-            self.state.discovered_tools = self.tools.discovery();
+        if !inline {
+            self.finish_task(&id, &outcome)?;
         }
-
+        self.settle_execution_permission(&id)?;
+        if let Some(content) = process_context {
+            let task = self
+                .state
+                .tasks
+                .get(&tool_output_operation(&id))
+                .ok_or(ThreadError::InvalidIdentity)?
+                .clone();
+            let context = super::background::result_context(&task, task.status, content);
+            self.retain_process_notice(task, context);
+        }
+        if !inline {
+            self.stage_process_notices()?;
+        }
         Ok(ToolCompletion {
             outcome,
             output: has_author_output.then_some(output),

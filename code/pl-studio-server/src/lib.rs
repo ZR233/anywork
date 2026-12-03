@@ -182,3 +182,105 @@ async fn wait_for_signal() {
 )]
 #[path = "../../pl-studio-runtime/tests/support/acp_transport_fixture.rs"]
 mod test_fixture_acp_transport_fixture;
+
+#[cfg(test)]
+mod composer_http_tests {
+    use super::*;
+    use axum::{
+        body::{Body, Bytes, to_bytes},
+        http::{Method, Request, StatusCode, header},
+    };
+    use pl_studio_runtime::{StagedAttachmentRef, StudioHostKind, StudioPromptInput};
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn upload_stream_has_an_independent_limit_and_controls_require_a_source_reference()
+    -> anyhow::Result<()> {
+        let studio_home = tempfile::tempdir()?;
+        let runtime = StudioRuntime::initialize(StudioRuntimeOptions {
+            host: StudioHostKind::Test,
+            ..StudioRuntimeOptions::http_server(Some(studio_home.path().to_owned()))
+        })
+        .await?;
+        let result = async {
+            let app = router(AppState::new(runtime.clone(), CancellationToken::new()));
+            let url = "/api/v1/composer/operations/http-operation/attachments";
+            let upload = Request::builder()
+                .method(Method::PUT)
+                .uri(format!("{url}/0?filename=stream.dat"))
+                .header(header::HOST, "localhost")
+                .header(header::CONTENT_TYPE, "application/octet-stream")
+                .body(Body::from_stream(futures::stream::iter((0..20).map(
+                    |_| Ok::<_, std::io::Error>(Bytes::from(vec![41; 256 * 1024])),
+                ))))?;
+            let response = app.clone().oneshot(upload).await?;
+            assert_eq!(response.status(), StatusCode::OK);
+            let reference: StagedAttachmentRef =
+                serde_json::from_slice(&to_bytes(response.into_body(), 16 * 1024).await?)?;
+            let stage = studio_home.path().join("data/temp/composer-staging");
+            let stored = std::fs::read_dir(&stage)?
+                .next()
+                .context("staged upload missing")??;
+            assert_eq!(stored.metadata()?.len(), 5 * 1024 * 1024);
+            let multipart = Request::builder()
+                .method(Method::PUT)
+                .uri(format!("{url}/1"))
+                .header(header::HOST, "localhost")
+                .header(header::CONTENT_TYPE, "multipart/form-data; boundary=upload")
+                .body(Body::from(
+                    "--upload\r\nContent-Disposition: form-data; name=\"file\"; filename=\"other.txt\"\r\n\r\nother\r\n--upload--\r\n",
+                ))?;
+            let response = app.clone().oneshot(multipart).await?;
+            let status = response.status();
+            let bytes = to_bytes(response.into_body(), 16 * 1024).await?;
+            assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&bytes));
+            let _: StagedAttachmentRef = serde_json::from_slice(&bytes)?;
+            assert_eq!(std::fs::read_dir(&stage)?.count(), 2);
+            let oversized = Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/threads/unknown/prompts")
+                .header(header::HOST, "localhost")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(serde_json::to_vec(&serde_json::json!({
+                    "expectedModelRouteRevision": 0,
+                    "input": {"inputId": "http-operation", "text": "a".repeat(MAX_JSON_BODY_BYTES)},
+                }))?))?;
+            assert_eq!(
+                app.clone().oneshot(oversized).await?.status(),
+                StatusCode::BAD_REQUEST
+            );
+            for forged in [
+                serde_json::json!({"kind":"localFile","path":"/private/source"}),
+                serde_json::json!({"kind":"bytes","filename":"data","bytes":"YWJj"}),
+            ] {
+                assert!(
+                    serde_json::from_value::<StudioPromptInput>(serde_json::json!({
+                        "inputId":"http-operation", "text":"", "attachments":[forged],
+                    }))
+                    .is_err()
+                );
+            }
+            for (source_ref, status) in [
+                ("forged", StatusCode::NOT_FOUND),
+                (&reference.source_ref, StatusCode::NO_CONTENT),
+            ] {
+                let cancel = Request::builder()
+                    .method(Method::DELETE)
+                    .uri(url)
+                    .header(header::HOST, "localhost")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::to_vec(&StagedAttachmentRef {
+                        source_ref: source_ref.into(),
+                    })?))?;
+                assert_eq!(app.clone().oneshot(cancel).await?.status(), status);
+            }
+            assert!(std::fs::read_dir(stage)?.next().is_none());
+            Ok::<_, anyhow::Error>(())
+        }
+        .await;
+        let shutdown = runtime.shutdown_runtime().await;
+        result?;
+        shutdown?;
+        Ok(())
+    }
+}

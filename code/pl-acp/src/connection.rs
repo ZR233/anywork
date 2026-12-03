@@ -614,7 +614,7 @@ mod tests {
                     match updates_b.recv().await {
                         Some(session::Event::TextPerformance(sample)) => assert_eq!(sample.run, run_b),
                         Some(session::Event::EntryPage { changes }) => {
-                            let [session::EntryChange::Message { index: 1, part: 0, kind: session::EntryKind::Text, chunks }] = changes.as_slice() else {
+                            let [session::EntryChange::Message { index: 1, part: 0, kind: session::EntryKind::Text, client_input_id: None, chunks }] = changes.as_slice() else {
                                 panic!("expected the existing assistant entry")
                             };
                             assert!(matches!(&chunks[0].content, ContentBlock::Text(text) if text.text.len() == 3 * 1024 * 1024));

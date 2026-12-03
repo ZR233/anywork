@@ -1,6 +1,9 @@
 #[allow(dead_code)]
 #[path = "support/binding_host.rs"]
 mod binding_host;
+#[cfg(target_os = "linux")]
+#[path = "integration/command.rs"]
+mod command;
 #[path = "integration/command_capture_limit.rs"]
 mod command_capture_limit;
 #[cfg(target_os = "linux")]
@@ -47,6 +50,8 @@ mod mcp_stdio;
 mod mcp_stdio_lifecycle;
 #[path = "integration/patch_provider_declarations.rs"]
 mod patch_provider_declarations;
+#[path = "support/program_evidence.rs"]
+mod program_evidence;
 #[cfg(target_os = "linux")]
 #[path = "integration/remote_directory.rs"]
 mod remote_directory;
@@ -58,6 +63,8 @@ mod remote_resource;
 mod remote_support;
 #[path = "integration/search_host.rs"]
 mod search_host;
+#[path = "integration/session_note_runtime.rs"]
+mod session_note_runtime;
 #[cfg(target_os = "linux")]
 #[path = "integration/ssh_lsp_real.rs"]
 mod ssh_lsp_real;

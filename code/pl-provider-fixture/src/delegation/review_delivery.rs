@@ -2,7 +2,6 @@
 use super::{flow::*, review_wire::required_option, wire::*};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::json;
 
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -167,32 +166,22 @@ pub(super) fn require_none(request: &Request, reviewer: &Spawn) -> Result<()> {
 }
 
 pub(super) fn wait_exception(flow: &Flow<'_>, report: &Report, target: &Spawn) -> Progress<Notice> {
-    for index in 0..8 {
-        if let Some(notice) = flow
-            .request
-            .review_exceptions()?
-            .into_iter()
-            .find(|notice| notice.payload.reviewer_id == report.child_id)
-        {
-            let exception = &notice.payload;
-            require(
-                exception.turn_id == report.turn_id
-                    && exception.input_id == report.input_id
-                    && exception.terminal_sequence == report.commit_sequence
-                    && exception.target_agent_id == target.agent_id
-                    && exception.observation == Observation::LiveTerminal,
-                "exception is not bound to this original review terminal/target",
-            )?;
-            return Ok(notice);
-        }
-        flow.raw(
-            &format!("rf-exception-wait-{index}"),
-            "wait",
-            json!({"kind":"event","source":"inbox","timeoutMs":300000}),
+    if let Some(notice) = flow
+        .request
+        .review_exceptions()?
+        .into_iter()
+        .find(|notice| notice.payload.reviewer_id == report.child_id)
+    {
+        let exception = &notice.payload;
+        require(
+            exception.turn_id == report.turn_id
+                && exception.input_id == report.input_id
+                && exception.terminal_sequence == report.commit_sequence
+                && exception.target_agent_id == target.agent_id
+                && exception.observation == Observation::LiveTerminal,
+            "exception is not bound to this original review terminal/target",
         )?;
+        return Ok(notice);
     }
-    Err(anyhow::anyhow!(
-        "original submitted review has no independent exception after bounded waits"
-    )
-    .into())
+    flow.pending("rf-exception")
 }

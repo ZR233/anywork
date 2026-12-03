@@ -7312,6 +7312,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get timelineToolNameExec => '执行命令';
 
   @override
+  String get timelineToolNameRunCode => '运行代码';
+
+  @override
   String get timelineToolNameWriteStdin => '写入标准输入';
 
   @override
@@ -8363,4 +8366,277 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get statisticsUnitAcpPrompt => 'ACP 提示';
+
+  @override
+  String get composerCancelPreparation => '取消发送准备';
+
+  @override
+  String get attachmentSnapshot => '快照';
+
+  @override
+  String get attachmentLocation => '位置引用';
+
+  @override
+  String get attachmentLocationUnavailable => '未提供可打开路径';
+
+  @override
+  String get attachmentLocate => '定位文件';
+
+  @override
+  String get attachmentAwaitingReceipt => '待确认';
+
+  @override
+  String get attachmentSubmitted => '已发送';
+
+  @override
+  String get attachmentFallbackUnsupported => '模型不支持直接接收';
+
+  @override
+  String get attachmentFallbackUnsafe => '来源不支持直接接收';
+
+  @override
+  String get attachmentFallbackBudget => '超过直接接收预算';
+
+  @override
+  String get attachmentLocationChecking => '正在核对文件位置';
+
+  @override
+  String get attachmentLocationUnreachable => '文件缺失或当前设备不可达';
+
+  @override
+  String get attachmentLocationQueryFailed => '无法核对文件位置';
+
+  @override
+  String get attachmentLocationRevealFailed => '无法定位文件';
+
+  @override
+  String get statusAgentInfoEntry => '智能体信息';
+
+  @override
+  String get agentInfoRoot => '根智能体';
+
+  @override
+  String get agentInfoChild => '子智能体';
+
+  @override
+  String get agentInfoRefresh => '刷新信息';
+
+  @override
+  String get agentInfoModel => '模型';
+
+  @override
+  String get agentInfoEffort => '思考强度';
+
+  @override
+  String get agentInfoModeAndContext => '工作模式与上下文';
+
+  @override
+  String get agentInfoMode => '工作模式';
+
+  @override
+  String get agentInfoContextUsage => '上下文用量';
+
+  @override
+  String get agentInfoHostMode => '宿主 Mode';
+
+  @override
+  String get agentInfoPeerMode => '对端 Mode';
+
+  @override
+  String get agentInfoUnavailable => '不可用';
+
+  @override
+  String get agentInfoNotSpecified => '未指定';
+
+  @override
+  String get agentInfoNotReported => '未报告';
+
+  @override
+  String get agentInfoRouteFrozen => '路由已冻结';
+
+  @override
+  String get agentInfoModelUnavailable => '模型不可用';
+
+  @override
+  String get agentInfoLatestRun => '最近运行';
+
+  @override
+  String get agentInfoContextWindow => '上下文窗口';
+
+  @override
+  String get agentInfoMaximum => '最大上下文窗口';
+
+  @override
+  String get agentInfoAutoCompact => '自动压缩阈值';
+
+  @override
+  String get agentInfoPrompt => '最终系统提示词';
+
+  @override
+  String get agentInfoHostInstructions => 'Studio 宿主指令';
+
+  @override
+  String get agentInfoMerged => '完整合并';
+
+  @override
+  String get agentInfoSearch => '搜索正文';
+
+  @override
+  String get agentInfoShowRaw => '查看原文';
+
+  @override
+  String get agentInfoShowMarkdown => '查看 Markdown';
+
+  @override
+  String get agentInfoCopy => '复制';
+
+  @override
+  String get agentInfoCopied => '已复制';
+
+  @override
+  String get agentInfoHash => '哈希';
+
+  @override
+  String get agentInfoColdUnreadable => '冷态不可读';
+
+  @override
+  String get agentInfoPromptNotInitialized => '未初始化';
+
+  @override
+  String get agentInfoPromptUnavailable => '暂无内容';
+
+  @override
+  String get agentInfoUserContext => '项目与用户上下文';
+
+  @override
+  String get agentInfoWorkspace => '工作区与权限';
+
+  @override
+  String get agentInfoWorkspaceRoot => '工作区根';
+
+  @override
+  String get agentInfoProjectRoot => '项目根';
+
+  @override
+  String get agentInfoWorkspaceMode => '工作区模式';
+
+  @override
+  String get agentInfoWritablePaths => '可写范围';
+
+  @override
+  String get agentInfoWritableScopeUnnarrowed => '未收窄可写范围';
+
+  @override
+  String get agentInfoProjectReadOnly => '项目内只读';
+
+  @override
+  String get agentInfoActiveTools => '活跃服务';
+
+  @override
+  String get agentInfoSkills => '技能';
+
+  @override
+  String get agentInfoDelegation => '自动分发';
+
+  @override
+  String get agentInfoHostState => '最近一轮宿主状态';
+
+  @override
+  String get agentInfoConfigOptions => '对端配置';
+
+  @override
+  String get agentInfoNoOptions => '无配置项';
+
+  @override
+  String get agentInfoCapabilities => '协议能力';
+
+  @override
+  String get agentInfoServerInfo => '服务端';
+
+  @override
+  String get agentInfoWorkspaceAndHost => '工作区与 Host MCP';
+
+  @override
+  String get agentInfoBusinessRoot => '业务工作区根';
+
+  @override
+  String get agentInfoRemoteTarget => 'SSH 远程标识';
+
+  @override
+  String get agentInfoProtocolCwd => 'ACP 本机 cwd';
+
+  @override
+  String get agentInfoHostMcp => 'Host MCP';
+
+  @override
+  String get agentInfoInjected => '已注入';
+
+  @override
+  String get agentInfoNotInjected => '未注入';
+
+  @override
+  String get agentInfoInstructionsSent => '已发送';
+
+  @override
+  String get agentInfoInstructionsPending => '待首次发送';
+
+  @override
+  String get agentInfoRetry => '重试';
+
+  @override
+  String get agentInfoSource => '来源';
+
+  @override
+  String get agentInfoScope => '作用范围';
+
+  @override
+  String get agentInfoRevision => '修订';
+
+  @override
+  String get agentInfoServiceKind => '服务类型';
+
+  @override
+  String get agentInfoPeerSession => '对端会话';
+
+  @override
+  String get agentInfoCompletedTurns => '已完成轮次';
+
+  @override
+  String get agentInfoStopReason => '停止原因';
+
+  @override
+  String agentInfoSources(int count) {
+    return '$count 个来源';
+  }
+
+  @override
+  String agentInfoCharacterCount(int count) {
+    return '$count 字符';
+  }
+
+  @override
+  String agentInfoMatches(int count) {
+    return '$count 个匹配';
+  }
+
+  @override
+  String agentInfoToolCount(int count) {
+    return '$count 个工具';
+  }
+
+  @override
+  String get conversationTaskProcess => '进程';
+
+  @override
+  String conversationTaskWakeInterval(String interval) {
+    return '每 $interval 唤醒';
+  }
+
+  @override
+  String get conversationTaskWakeDisabled => '已关闭周期唤醒';
+
+  @override
+  String agentInfoObservedCalls(int count) {
+    return '已观察 $count 次调用';
+  }
 }

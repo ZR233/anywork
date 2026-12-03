@@ -1,16 +1,19 @@
 //! Background ownership and immutable result delivery through the Thread inbox.
 use super::*;
 
-pub(super) enum TaskReceiptKind {
-    Scheduled,
-    DetachedToBackground,
+pub(super) struct ProgramClock {
+    pub(super) registered: tokio::time::Instant,
+    pub(super) timeout: Option<tokio::time::Instant>,
+    pub(super) next_tick: Option<tokio::time::Instant>,
+    pub(super) interval: Option<std::time::Duration>,
+    pub(super) timed_out: bool,
+    pub(super) tick_pending: bool,
 }
 
 impl Owner {
     pub(super) fn acknowledge_task(
         &mut self,
         call_id: &str,
-        kind: TaskReceiptKind,
     ) -> Result<task::TaskRecord, ThreadError> {
         let mut task = self
             .state
@@ -35,18 +38,10 @@ impl Owner {
                 .iter()
                 .map(|record| record.id.as_str()),
         )?;
-        let disposition = match kind {
-            TaskReceiptKind::Scheduled => "scheduled",
-            TaskReceiptKind::DetachedToBackground => "detached_to_background",
-        };
-        let receipt = serde_json::json!({
-            "taskId": task.id,
-            "toolName": task.tool_id,
-            "status": task.status,
-            "disposition": disposition,
-        });
+        let receipt = task::TaskReceipt::from(&task);
+        let receipt = serde_json::to_string(&receipt).map_err(|_| ThreadError::InvalidOutput)?;
         let content = vec![ContextContent::Text {
-            text: Arc::from(receipt.to_string()),
+            text: Arc::from(receipt),
         }];
         let mut context = self.state.context.clone();
         current::pair_known_call_result(
@@ -75,9 +70,6 @@ impl Owner {
         });
         self.state.context = context;
         task::record_change(&mut self.state, task.clone());
-        // The task receipt belongs to the still-running call whose reliable output ceiling funds it.
-        self.claim_output(task.id.clone());
-        self.publish()?;
         Ok(task)
     }
 
@@ -85,52 +77,42 @@ impl Owner {
         &mut self,
         completion: super::tool_execution::ToolExecutionCompletion,
     ) {
+        let completion = match self.park_nested_interaction(completion) {
+            Some(completion) => completion,
+            None => return,
+        };
+        self.finish_tool_result(completion);
+    }
+
+    pub(super) fn finish_tool_result(
+        &mut self,
+        completion: super::tool_execution::ToolExecutionCompletion,
+    ) {
         let id = completion.call.call.call_id.clone();
-        if self.suspending_wait.as_ref() == Some(&id) {
-            self.retain_suspended_wait(completion.call);
-            return;
-        }
+        let inline =
+            completion.call.executor.execution_mode() == crate::tool::opaque::ExecutionMode::Inline;
         let result = self.commit_tool_execution(completion);
-        let active_batch = self.active.as_mut().and_then(|run| match &mut run.phase {
-            super::execution::RunPhase::ToolBatch(batch) => Some(batch),
-            _ => None,
-        });
-        if let Some(batch) =
-            active_batch.or_else(|| self.parked_tool_batch.as_mut().map(|(_, batch)| batch))
+        if inline
+            && let Some(run) = self.active.as_mut()
+            && let super::execution::RunPhase::ToolBatch(batch) = &mut run.phase
+            && batch.waiting.as_deref() == Some(id.as_str())
         {
-            let belongs_to_batch = batch.waiting.remove(&id);
-            if belongs_to_batch
-                && batch.plan_wait.as_deref() == Some(id.as_str())
-                && result
-                    .as_ref()
-                    .is_ok_and(|completion| completion.successful_output().is_none())
-            {
-                batch.control = Some(crate::tool::ToolControl::SkipRemaining(
-                    crate::tool::PlanSkipReason::WaitFailed,
-                ));
-            }
-            if belongs_to_batch
-                && let Ok(completion) = &result
-                && let Some(output) = completion.successful_output()
-                && output.control() != crate::tool::ToolControl::Continue
-            {
-                batch.control = Some(output.control());
-            }
+            batch.waiting = None;
+            batch.ready |= result.is_ok();
         }
-        if let Some(super::execution::ToolWaiter { reply }) = self.tool_waiters.remove(&id) {
-            let _ = reply.send(
-                result
-                    .and_then(ToolCompletion::into_result)
-                    .map(ToolDispatch::Completed),
-            );
-            return;
-        }
-        if let Some(reply) = self.nested_replies.remove(&id) {
+        if let Some(reply) = self
+            .nested_replies
+            .remove(&super::tool_execution::tool_output_operation(&id))
+        {
             let _ = reply.send(result);
             return;
         }
         if let Err(error) = result {
-            tracing::error!(thread = self.id, %error, "background result commit failed");
+            if inline {
+                self.fail_owner_work(error);
+            } else {
+                tracing::error!(thread = self.id, %error, "background result commit failed");
+            }
         }
     }
 }
@@ -140,10 +122,8 @@ pub(super) fn append_result_message(
     task: &task::TaskRecord,
     context: Vec<ContextContent>,
 ) -> Result<String, ThreadError> {
-    // The bounded identity ledger is not an allocator: old IDs remain durable after pruning.
-    // This owner performs identity selection and admission synchronously, so both use the same
-    // checkpointed sequence. Legacy gap-based IDs are smaller than their admission sequence.
-    let id = format!("task-result:{}", inbox::next_sequence(state)?);
+    // Terminal event identity is stable across receipt settlement and cold recovery.
+    let id = format!("task-result:{}", task.id);
     let message = inbox::ThreadMessage {
         kind: crate::context::AgentMessageKind::Report,
         id: id.clone(),
@@ -151,7 +131,8 @@ pub(super) fn append_result_message(
         payload: result_message_reference(&task.call_id)?,
         context,
     };
-    inbox::admit_message(state, message)?;
+    let seq = inbox::admit_message(state, message)?;
+    state.wake_messages_through = state.wake_messages_through.max(seq);
     Ok(id)
 }
 
@@ -162,20 +143,215 @@ pub(super) fn result_message_reference(call_id: &str) -> Result<OpaquePayload, T
 }
 
 pub(super) fn result_context(
-    task_id: &str,
-    tool_id: &str,
+    task: &task::TaskRecord,
     status: task::TaskStatus,
     mut content: Vec<ContextContent>,
 ) -> Vec<ContextContent> {
+    let completed = serde_json::json!({
+        "event": "task_completed", "id": task.id, "kind": task.kind,
+        "status": status, "resultRef": task.id, "preview": output_preview(&content),
+    });
     content.insert(
         0,
         ContextContent::Text {
-            text: Arc::from(format!(
-                "Task {task_id} for tool {tool_id} finished: {status:?}."
-            )),
+            text: completed.to_string().into(),
         },
     );
     content
+}
+
+pub(crate) fn output_preview(content: &[ContextContent]) -> String {
+    let mut preview = String::new();
+    for item in content {
+        if let ContextContent::Text { text } = item {
+            preview.push_str(utf8_prefix(text, 4096 - preview.len()));
+        }
+    }
+    preview
+}
+
+pub(super) fn utf8_prefix(text: &str, bytes: usize) -> &str {
+    let mut end = bytes.min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+impl Owner {
+    pub(super) fn queue_review_report_reminder(
+        &mut self,
+        turn_id: &str,
+    ) -> Result<(), ThreadError> {
+        let value = serde_json::json!({
+            "event": "review_report_required", "code": "required_report_missing",
+            "message": "Submit a structured review through tools.submit_report, including the reviewed version.",
+        }).to_string();
+        let message = inbox::ThreadMessage {
+            id: format!("review-report-required:{turn_id}"),
+            source_id: "submit_report".to_owned(),
+            kind: crate::context::AgentMessageKind::Report,
+            payload: OpaquePayload::new("pl.core.review-report-required", 1, value.as_str())
+                .map_err(|_| ThreadError::InvalidOutput)?,
+            context: vec![ContextContent::Text { text: value.into() }],
+        };
+        self.state.wake_messages_through = inbox::admit_message(&mut self.state, message)?;
+        self.publish()
+    }
+
+    pub(super) fn next_program_deadline(&self) -> Option<tokio::time::Instant> {
+        self.program_clocks
+            .values()
+            .flat_map(|clock| [clock.timeout, clock.next_tick])
+            .flatten()
+            .min()
+    }
+
+    pub(super) fn poll_program_clocks(&mut self) -> Result<(), ThreadError> {
+        let now = tokio::time::Instant::now();
+        let mut requests = Vec::new();
+        for (id, clock) in &mut self.program_clocks {
+            if clock.timeout.is_some_and(|timeout| timeout <= now) {
+                clock.timeout = None;
+                requests.push(id.clone());
+            }
+            if let (Some(interval), Some(next)) = (clock.interval, clock.next_tick)
+                && next <= now
+            {
+                clock.tick_pending = true;
+                let remainder = now.duration_since(next).as_nanos() % interval.as_nanos();
+                let remaining = interval.as_nanos() - remainder;
+                let seconds = (remaining / 1_000_000_000) as u64;
+                let nanos = (remaining % 1_000_000_000) as u32;
+                clock.next_tick = now.checked_add(std::time::Duration::new(seconds, nanos));
+            }
+        }
+        for id in requests {
+            if self.cancel_task(&id)? == task::TaskCancellationReceipt::Requested
+                && let Some(clock) = self.program_clocks.get_mut(&id)
+            {
+                clock.timed_out = true;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn materialize_program_ticks(&mut self) -> Result<(), ThreadError> {
+        let now = tokio::time::Instant::now();
+        let mut staged = self.state.clone();
+        let mut consumed = Vec::new();
+        for (id, clock) in &self.program_clocks {
+            if !clock.tick_pending {
+                continue;
+            }
+            let Some(program) = self
+                .state
+                .tasks
+                .get(id)
+                .filter(|task| !task.status.is_terminal())
+            else {
+                continue;
+            };
+            let mut active_tools = self
+                .state
+                .tasks
+                .values()
+                .filter(|task| {
+                    !task.status.is_terminal() && task.origin_program_id.as_ref() == Some(id)
+                })
+                .take(20)
+                .map(|task| {
+                    let mut entry = serde_json::json!({"name": task.tool_id, "id": task.id});
+                    if task.kind == task::TaskKind::Process {
+                        entry["pid"] = serde_json::json!(task.id);
+                    }
+                    entry
+                })
+                .collect::<Vec<_>>();
+            let elapsed =
+                u64::try_from(now.duration_since(clock.registered).as_millis()).unwrap_or(u64::MAX);
+            let progress = self.state.tool_progress.get(id);
+            let mut output = progress.map_or_else(String::new, preview_progress);
+            let max_text_bytes = 4096;
+            let event = |output: &str, active_tools: &[serde_json::Value]| {
+                serde_json::json!({
+                    "event": "task_tick", "id": id, "status": program.status, "elapsedMs": elapsed,
+                    "output": output, "activeTools": active_tools,
+                })
+            };
+            // Keep the serialized event within its budget, including JSON escaping.
+            let mut payload = event(&output, &active_tools).to_string();
+            while payload.len() > max_text_bytes && !output.is_empty() {
+                output.truncate(
+                    utf8_prefix(
+                        &output,
+                        output.len().saturating_sub(payload.len() - max_text_bytes),
+                    )
+                    .len(),
+                );
+                payload = event(&output, &active_tools).to_string();
+            }
+            while payload.len() > max_text_bytes && active_tools.pop().is_some() {
+                payload = event(&output, &active_tools).to_string();
+            }
+            if payload.len() > max_text_bytes {
+                consumed.push(id.clone());
+                continue;
+            }
+            let seq = inbox::next_sequence(&staged)?;
+            let message = inbox::ThreadMessage {
+                id: format!("task-tick:{seq}"),
+                source_id: id.clone(),
+                kind: crate::context::AgentMessageKind::Report,
+                payload: OpaquePayload::new("pl.core.task-tick", 1, payload.as_str())
+                    .map_err(|_| ThreadError::InvalidOutput)?,
+                context: vec![ContextContent::Text {
+                    text: payload.into(),
+                }],
+            };
+            inbox::admit_message(&mut staged, message)?;
+            staged.wake_messages_through = seq;
+            consumed.push(id.clone());
+        }
+        if !consumed.is_empty() {
+            self.state = staged;
+            self.publish()?;
+            for id in consumed {
+                if let Some(clock) = self.program_clocks.get_mut(&id) {
+                    clock.tick_pending = false;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn ready_for_step(&self) -> bool {
+        !self.turn_admission_held()
+            && (self.has_pending_immediate_inputs()
+                || self.state.wake_messages_through > self.state.consumed_messages
+                || self.program_clocks.values().any(|clock| clock.tick_pending))
+    }
+
+    pub(super) fn has_live_program(&self) -> bool {
+        self.state
+            .tasks
+            .values()
+            .any(|task| task.kind == task::TaskKind::Program && !task.status.is_terminal())
+    }
+}
+
+pub(super) fn preview_progress(progress: &crate::model::ToolProgress) -> String {
+    let mut parts = progress.parts().iter().rev();
+    parts
+        .find(|part| !part.is_empty())
+        .map_or_else(String::new, |part| {
+            let text = part.text();
+            let mut start = text.len().saturating_sub(4096);
+            while !text.is_char_boundary(start) {
+                start += 1;
+            }
+            text[start..].to_owned()
+        })
 }
 
 pub(super) fn unique_id<'a>(

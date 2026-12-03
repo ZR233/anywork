@@ -66,7 +66,7 @@ async fn vendor_instructions_ignore_catalog_changes_and_load_selected_skill_on_d
             support::prompt_step(
                 REFRESH_PROMPT,
                 1,
-                support::tool_reply(
+                support::program_reply(
                     "skill_view",
                     SKILL_CALL,
                     serde_json::json!({"name": SKILL_NAME}),
@@ -159,40 +159,16 @@ async fn vendor_instructions_ignore_catalog_changes_and_load_selected_skill_on_d
 
         let after_load = &requests[2];
         let items = input_items(after_load)?;
-        let matching_outputs = items
-            .iter()
-            .filter(|item| item["type"] == "function_call_output" && item["call_id"] == SKILL_CALL)
-            .collect::<Vec<_>>();
-        ensure!(
-            matching_outputs.len() == 1,
-            "selected skill tool output in wire input"
-        );
-        let output_value = &matching_outputs[0]["output"];
-        let output = if let Some(text) = output_value.as_str() {
-            text.to_owned()
-        } else {
-            output_value
-                .as_array()
-                .context("skill_view output must be Responses text or content")?
-                .iter()
-                .map(|part| {
-                    ensure!(part["type"] == "input_text");
-                    part["text"]
-                        .as_str()
-                        .context("skill_view content part must contain text")
-                })
-                .collect::<Result<Vec<_>>>()?
-                .join("\n")
-        };
+        let output = pl_provider_fixture::observed_tool_output(&after_load.body, SKILL_CALL)
+            .context("successful Program output paired to the skill load")?;
         ensure!(output.contains(SELECTED_BODY));
         ensure!(
             items
                 .iter()
-                .filter(|item| {
-                    item["type"] != "function_call_output" || item["call_id"] != SKILL_CALL
-                })
-                .all(|item| !item.to_string().contains(SELECTED_BODY)),
-            "selected skill body escaped its applicable tool/history item"
+                .filter(|item| item.to_string().contains(SELECTED_BODY))
+                .count()
+                == 1,
+            "selected skill body escaped its Program completion item"
         );
         Ok(())
     }

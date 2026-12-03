@@ -7772,6 +7772,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get timelineToolNameExec => 'Execute command';
 
   @override
+  String get timelineToolNameRunCode => 'Run code';
+
+  @override
   String get timelineToolNameWriteStdin => 'Write standard input';
 
   @override
@@ -8845,4 +8848,281 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get statisticsUnitAcpPrompt => 'ACP prompt';
+
+  @override
+  String get composerCancelPreparation => 'Cancel preparation';
+
+  @override
+  String get attachmentSnapshot => 'Snapshot';
+
+  @override
+  String get attachmentLocation => 'Location';
+
+  @override
+  String get attachmentLocationUnavailable => 'No accessible path is available';
+
+  @override
+  String get attachmentLocate => 'Show file location';
+
+  @override
+  String get attachmentAwaitingReceipt => 'Awaiting confirmation';
+
+  @override
+  String get attachmentSubmitted => 'Sent';
+
+  @override
+  String get attachmentFallbackUnsupported =>
+      'Direct delivery is not supported by this model';
+
+  @override
+  String get attachmentFallbackUnsafe =>
+      'This source cannot be delivered directly';
+
+  @override
+  String get attachmentFallbackBudget => 'Exceeds the direct delivery budget';
+
+  @override
+  String get attachmentLocationChecking => 'Checking file location';
+
+  @override
+  String get attachmentLocationUnreachable =>
+      'File is missing or unavailable on this device';
+
+  @override
+  String get attachmentLocationQueryFailed => 'Could not check file location';
+
+  @override
+  String get attachmentLocationRevealFailed => 'Could not show file location';
+
+  @override
+  String get statusAgentInfoEntry => 'Agent information';
+
+  @override
+  String get agentInfoRoot => 'Root agent';
+
+  @override
+  String get agentInfoChild => 'Child agent';
+
+  @override
+  String get agentInfoRefresh => 'Refresh information';
+
+  @override
+  String get agentInfoModel => 'Model';
+
+  @override
+  String get agentInfoEffort => 'Reasoning effort';
+
+  @override
+  String get agentInfoModeAndContext => 'Mode and context';
+
+  @override
+  String get agentInfoMode => 'Mode';
+
+  @override
+  String get agentInfoContextUsage => 'Context usage';
+
+  @override
+  String get agentInfoHostMode => 'Host Mode';
+
+  @override
+  String get agentInfoPeerMode => 'Peer Mode';
+
+  @override
+  String get agentInfoUnavailable => 'Unavailable';
+
+  @override
+  String get agentInfoNotSpecified => 'Not specified';
+
+  @override
+  String get agentInfoNotReported => 'Not reported';
+
+  @override
+  String get agentInfoRouteFrozen => 'Route frozen';
+
+  @override
+  String get agentInfoModelUnavailable => 'Model unavailable';
+
+  @override
+  String get agentInfoLatestRun => 'Latest run';
+
+  @override
+  String get agentInfoContextWindow => 'Context window';
+
+  @override
+  String get agentInfoMaximum => 'Maximum context window';
+
+  @override
+  String get agentInfoAutoCompact => 'Auto compact threshold';
+
+  @override
+  String get agentInfoPrompt => 'Final system prompt';
+
+  @override
+  String get agentInfoHostInstructions => 'Studio host instructions';
+
+  @override
+  String get agentInfoMerged => 'Merged';
+
+  @override
+  String get agentInfoSearch => 'Search prompt';
+
+  @override
+  String get agentInfoShowRaw => 'Show raw text';
+
+  @override
+  String get agentInfoShowMarkdown => 'Show Markdown';
+
+  @override
+  String get agentInfoCopy => 'Copy';
+
+  @override
+  String get agentInfoCopied => 'Copied';
+
+  @override
+  String get agentInfoHash => 'Hash';
+
+  @override
+  String get agentInfoColdUnreadable => 'Unavailable in cold session';
+
+  @override
+  String get agentInfoPromptNotInitialized => 'Not initialized';
+
+  @override
+  String get agentInfoPromptUnavailable => 'No content';
+
+  @override
+  String get agentInfoUserContext => 'Project and user context';
+
+  @override
+  String get agentInfoWorkspace => 'Workspace and permissions';
+
+  @override
+  String get agentInfoWorkspaceRoot => 'Workspace root';
+
+  @override
+  String get agentInfoProjectRoot => 'Project root';
+
+  @override
+  String get agentInfoWorkspaceMode => 'Workspace mode';
+
+  @override
+  String get agentInfoWritablePaths => 'Writable scope';
+
+  @override
+  String get agentInfoWritableScopeUnnarrowed =>
+      'Writable scope is not narrowed';
+
+  @override
+  String get agentInfoProjectReadOnly => 'Read-only within the project';
+
+  @override
+  String get agentInfoActiveTools => 'Active services';
+
+  @override
+  String get agentInfoSkills => 'Skills';
+
+  @override
+  String get agentInfoDelegation => 'Auto delegation';
+
+  @override
+  String get agentInfoHostState => 'Latest host state';
+
+  @override
+  String get agentInfoConfigOptions => 'Peer configuration';
+
+  @override
+  String get agentInfoNoOptions => 'No options';
+
+  @override
+  String get agentInfoCapabilities => 'Protocol capabilities';
+
+  @override
+  String get agentInfoServerInfo => 'Server';
+
+  @override
+  String get agentInfoWorkspaceAndHost => 'Workspace and Host MCP';
+
+  @override
+  String get agentInfoBusinessRoot => 'Business workspace root';
+
+  @override
+  String get agentInfoRemoteTarget => 'SSH remote target';
+
+  @override
+  String get agentInfoProtocolCwd => 'ACP local cwd';
+
+  @override
+  String get agentInfoHostMcp => 'Host MCP';
+
+  @override
+  String get agentInfoInjected => 'Injected';
+
+  @override
+  String get agentInfoNotInjected => 'Not injected';
+
+  @override
+  String get agentInfoInstructionsSent => 'Sent';
+
+  @override
+  String get agentInfoInstructionsPending => 'Pending first turn';
+
+  @override
+  String get agentInfoRetry => 'Retry';
+
+  @override
+  String get agentInfoSource => 'Source';
+
+  @override
+  String get agentInfoScope => 'Scope';
+
+  @override
+  String get agentInfoRevision => 'Revision';
+
+  @override
+  String get agentInfoServiceKind => 'Service kind';
+
+  @override
+  String get agentInfoPeerSession => 'Peer session';
+
+  @override
+  String get agentInfoCompletedTurns => 'Completed turns';
+
+  @override
+  String get agentInfoStopReason => 'Stop reason';
+
+  @override
+  String agentInfoSources(int count) {
+    return '$count sources';
+  }
+
+  @override
+  String agentInfoCharacterCount(int count) {
+    return '$count characters';
+  }
+
+  @override
+  String agentInfoMatches(int count) {
+    return '$count matches';
+  }
+
+  @override
+  String agentInfoToolCount(int count) {
+    return '$count tools';
+  }
+
+  @override
+  String get conversationTaskProcess => 'Process';
+
+  @override
+  String conversationTaskWakeInterval(String interval) {
+    return 'Wake every $interval';
+  }
+
+  @override
+  String get conversationTaskWakeDisabled => 'Periodic wakeups disabled';
+
+  @override
+  String agentInfoObservedCalls(int count) {
+    return '$count calls observed';
+  }
 }

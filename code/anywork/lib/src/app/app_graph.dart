@@ -15,7 +15,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/foundation.dart';
 
 import '../domain/timeline_file_download.dart';
-import '../platform/clipboard_attachments.dart';
 import '../platform/error_log.dart';
 import '../presentation/view_models/timeline_session_owner.dart';
 import 'studio_startup_host.dart';
@@ -40,11 +39,8 @@ class AppGraph {
     AcpBusinessPort? acpBusinessPort,
     this.fileDownloads,
     StudioStartupHost? startupHost,
-    ClipboardImageStager? clipboardImageStager,
   }) : startupHost = startupHost ?? ImmediateStudioStartupHost() {
     uiResources = scope.child('ui');
-    final staged = <String, StagedClipboardImage>{};
-    final stager = clipboardImageStager ?? const SystemClipboardImageStager();
     final instanceId = clientId ?? 'app-${identityHashCode(this)}';
     final mutations = MutationBoard(clientId: instanceId);
     final settingsWrites = SettingsWriteCoordinator();
@@ -70,17 +66,6 @@ class AppGraph {
       acpBusinessPort: acpBusinessPort,
       updateApi: updateApi,
       updatesEnabled: updatesEnabled,
-      clipboardImageStager: (Uint8List bytes) async {
-        final image = await stager.stage(bytes);
-        staged[image.path] = image;
-        return image.path;
-      },
-      clipboardImageCleanup: (path) async {
-        final image = staged[path];
-        if (image == null) return;
-        await image.dispose();
-        staged.remove(path);
-      },
     );
     accountDomains.onSettings = client.acceptSettingsSnapshot;
     accountDomains.attachDirectoryDemand(

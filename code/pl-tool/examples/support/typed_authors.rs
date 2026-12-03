@@ -1,11 +1,6 @@
-use any_agent::tool::{
-    ToolOutput,
-    opaque::{CallContext, Registration, ToolError},
-};
+use any_agent::tool::opaque::{Registration, ToolError};
 use pl_agent_tool::ToolHandle;
-use pl_tool::binding::{
-    BindingError, ToolCallPolicy, prepare_json_tool, prepare_native_tool, prepare_registration,
-};
+use pl_tool::binding::{BindingError, ToolCallPolicy, prepare_json_tool, prepare_registration};
 
 #[pl_agent_tool::tool_args]
 #[serde(deny_unknown_fields)]
@@ -16,7 +11,7 @@ pub struct AddArgs {
     pub right: i64,
 }
 
-#[derive(serde::Serialize)]
+#[derive(serde::Serialize, schemars::JsonSchema)]
 pub struct Sum {
     pub value: i64,
 }
@@ -43,50 +38,8 @@ impl Add {
 }
 
 pub fn register_add(offset: i64) -> Result<Registration, BindingError> {
-    let tool = prepare_json_tool::<Add>(|_| (), ToolError::new)?;
+    let tool = prepare_json_tool::<Add>(|_| (), ToolError::new)?.with_output_schema()?;
     let registration =
         prepare_registration("example.add", tool.definition(), ToolCallPolicy::DirectOnly)?;
     Ok(registration.attach(ToolHandle::new(tool.attach(Add { offset }))))
-}
-
-#[pl_agent_tool::tool_args]
-#[serde(deny_unknown_fields)]
-pub struct FinishTextArgs {
-    /// Complete explanation delivered when finishing the Turn.
-    pub message: String,
-}
-
-#[derive(Debug, thiserror::Error)]
-#[error("message must contain a non-whitespace character")]
-pub struct EmptyMessage;
-
-pub struct FinishText {
-    prefix: String,
-}
-
-#[pl_agent_tool::tool(name = "finish_text")]
-impl FinishText {
-    /// Returns the explanation and proposes completing this Turn.
-    async fn execute(
-        &self,
-        args: FinishTextArgs,
-        context: CallContext,
-    ) -> Result<ToolOutput, ToolError> {
-        if args.message.trim().is_empty() {
-            return Err(ToolError::new(EmptyMessage));
-        }
-        let text = format!("{} [{}]\n{}", self.prefix, context.turn_id, args.message);
-        Ok(ToolOutput::text(text).ending_turn())
-    }
-}
-
-/// The caller must explicitly grant `.with_turn_completion()` when installing this candidate.
-pub fn register_finish(prefix: String) -> Result<Registration, BindingError> {
-    let tool = prepare_native_tool::<FinishText>()?;
-    let registration = prepare_registration(
-        "example.finish",
-        tool.definition(),
-        ToolCallPolicy::DirectOnly,
-    )?;
-    Ok(registration.attach(ToolHandle::new(tool.attach(FinishText { prefix }))))
 }

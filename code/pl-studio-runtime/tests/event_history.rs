@@ -19,75 +19,106 @@ fn demand() -> HistoryDemand {
     HistoryDemand::default()
 }
 
+async fn pending_interaction(
+    feed: &ConversationFeed,
+    input: &str,
+) -> Result<(
+    pl_studio_runtime::Turn,
+    pl_studio_runtime::InteractionRequest,
+)> {
+    loop {
+        let meta = feed.session_meta_snapshot();
+        if let Some(interaction) = meta.interactions.into_iter().find(|interaction| {
+            interaction.status() == pl_studio_runtime::InteractionStatus::Pending
+        }) && let Some(turn) = meta.active_turn
+            && turn.id == interaction.scope.turn_id
+            && turn.input_id.as_deref() == Some(input)
+            && matches!(turn.state, TurnState::Running(_))
+        {
+            return Ok((turn, interaction));
+        }
+        ensure!(
+            feed.next_event().await.is_some(),
+            "ConversationFeed ended before the original Turn suspended: {input}"
+        );
+    }
+}
+
 #[tokio::test]
-async fn approving_a_reopened_plan_commits_its_decision_and_continuation() -> Result<()> {
+async fn cold_recovery_interrupts_a_suspended_plan_without_replaying_its_program() -> Result<()> {
+    use any_agent::thread::{
+        interactions::InteractionState,
+        task::{TaskKind, TaskStatus},
+    };
     use pl_studio_runtime::{
-        CreateThreadRequest, InteractionResolution, NewThreadModelRoute, StudioPromptInput,
-        ThreadWorkspaceMode, UserInputAnswer, UserInputResolution, mode::ThreadModeId,
+        InteractionPurpose, InteractionResolution, InteractionStatus, StudioError, StudioErrorCode,
+        UserInputAnswer, UserInputResolution,
     };
 
+    const PROMPT: &str = "reopened-plan";
+    const INPUT: &str = "input-reopened-plan";
     let plan = "# Restart plan\n\nImplement the approved isolated task and report its result.";
-    let continuation = pl_provider_fixture::ReplyStage::new();
     let mut env = Environment::new(
-        vec![
-            prompt_step(
-                "reopened-plan",
-                0,
-                support::tool_reply(
-                    "plan_transition",
-                    "saved-plan",
-                    serde_json::json!({"targetState":"awaitingConfirmation","expectedRevision":0,"content":plan}),
-                ),
+        vec![prompt_step(
+            PROMPT,
+            0,
+            support::program_reply(
+                "plan_transition",
+                "saved-plan",
+                serde_json::json!({"targetState":"awaitingConfirmation","expectedRevision":0,"content":plan}),
             ),
-            prompt_step(plan, 1, support::held_reply(&continuation, "approved")),
-        ],
+        )],
         vec![],
-    )
-    .await?;
+    ).await?;
     let result = tokio::time::timeout(support::integration_test_deadline()?, async {
-        let created = env
-            .runtime
-            .create_thread_command(
-                env.project.id.clone(),
-                CreateThreadRequest {
-                    title: Some("Reopened plan".into()),
-                    input: StudioPromptInput {
-                        input_id: "input-reopened-plan".into(),
-                        text: "reopened-plan".into(),
-                        attachment_draft_ids: Vec::new(),
-                    },
-                    mode: ThreadModeId::auto().to_string(),
-                    route: NewThreadModelRoute {
-                        account_id: "root-fixture".into(),
-                        model_id: support::MODEL.into(),
-                        effort: None,
-                    },
-                    service_tier: None,
-                    delegation_mode: Some(pl_studio_runtime::DelegationMode::Profile),
-                    delegation_preference: None,
-                    workspace_mode: ThreadWorkspaceMode::Local,
-                },
-                None,
-            )
-            .await?;
-        let id = created.thread.id;
-        support::completed_prompt(&env.runtime, &id, "reopened-plan").await?;
-        env.runtime.synchronize_thread_observation(&id).await?;
-        env.restart().await?;
+        let id = env
+            .start(ThreadWorkspaceMode::Local, PROMPT)
+            .await?
+            .thread
+            .id;
         let feed = env.runtime.open_conversation_feed(&id, 64).await?;
-        let pending = feed
-            .session_meta_snapshot()
-            .interactions
-            .into_iter()
-            .next()
-            .context("reopened pending Plan")?;
-        ensure!(
-            env.root_provider.recorded().len() == 1,
-            "passive restore invoked a model"
-        );
-        env.runtime
+        let (original, pending) = pending_interaction(&feed, INPUT).await?;
+        ensure!(matches!(
+            pending.scope.purpose,
+            InteractionPurpose::AgentSessionPlanConfirmation(_)
+        ));
+        feed.close().await;
+
+        let mut persistence = env
+            .runtime
+            .subscribe_product_topic(StudioProductTopic::PersistenceQueue)
+            .await?;
+        let suspended = loop {
+            if let Some(saved) = support::find_saved(&env.home, &id)?
+                && saved.current.state.interactions.values().any(|record| {
+                    record.request.turn_id == original.id
+                        && record.state == InteractionState::Pending
+                })
+                && saved.current.state.tasks.values().any(|task| {
+                    task.turn_id == original.id
+                        && task.kind == TaskKind::Program
+                        && !task.status.is_terminal()
+                })
+            {
+                break saved;
+            }
+            ensure!(
+                persistence.recv().await?.is_some(),
+                "persistence queue ended before saving the suspended Plan"
+            );
+        };
+        drop(persistence);
+        // Reopen the last live checkpoint after resources have been released, as if the
+        // process had stopped before the normal shutdown checkpoint could replace it.
+        env.restart_after_shutdown(|| {
+            std::fs::write(suspended.root.join("current.json"), suspended.current_bytes)?;
+            Ok(())
+        })
+        .await?;
+        let rejection = env
+            .runtime
             .resolve_interaction(
-                "approve-reopened-plan".into(),
+                "approve-interrupted-plan".into(),
                 id.clone(),
                 pending.revision,
                 pending.interaction_id.clone(),
@@ -100,44 +131,66 @@ async fn approving_a_reopened_plan_commits_its_decision_and_continuation() -> Re
                     )]),
                 }),
             )
-            .await?;
-        reached(&continuation).await?;
-        env.runtime.synchronize_thread_observation(&id).await?;
-        let input = loop {
-            let active = feed.session_meta_snapshot();
-            if let Some(input) = active.active_turn.and_then(|turn| turn.input_id)
-                && input != "input-reopened-plan"
-            {
-                break input;
-            }
-            ensure!(
-                feed.next_event().await.is_some(),
-                "ConversationFeed ended before the approved continuation"
-            );
-        };
-        continuation.release();
-        support::terminal(&env.runtime, &id, Some(&input)).await?;
-        env.runtime.synchronize_thread_observation(&id).await?;
-        feed.close().await;
+            .await
+            .expect_err("approval must not resume an interrupted program");
         ensure!(
-            env.root_provider.recorded().len() == 2,
-            "approval did not issue exactly one continuation"
+            rejection
+                .downcast_ref::<StudioError>()
+                .is_some_and(|error| matches!(
+                    error.code,
+                    StudioErrorCode::NotFound | StudioErrorCode::StaleRevision
+                )),
+            "unexpected rejection: {rejection:#}"
+        );
+        env.runtime.synchronize_thread_observation(&id).await?;
+        let meta = env.runtime.thread_session_meta(&id).await?;
+        ensure!(
+            meta.active_turn.is_none()
+                && meta.interactions.iter().any(|interaction| {
+                    interaction.interaction_id == pending.interaction_id
+                        && interaction.status() == InteractionStatus::Cancelled
+                }),
+            "cold recovery left the old Plan actionable: {meta:?}"
+        );
+        env.runtime.shutdown_runtime().await?;
+        let restored = support::saved(&env.home, &id).await?;
+        for task in suspended.current.state.tasks.values().filter(|task| {
+            task.turn_id == original.id
+                && task.kind == TaskKind::Program
+                && !task.status.is_terminal()
+        }) {
+            ensure!(
+                restored
+                    .current
+                    .state
+                    .tasks
+                    .get(&task.id)
+                    .is_some_and(|task| task.status == TaskStatus::Interrupted),
+                "suspended Program {} did not restore as interrupted",
+                task.id
+            );
+        }
+        ensure!(
+            env.root_provider.recorded().len() == 1,
+            "cold recovery or rejected approval invoked a model"
         );
         Ok(())
     })
     .await
-    .context("reopened Plan approval did not settle")
-    .and_then(|result| result);
-    continuation.release();
+    .context("cold Plan recovery did not settle")
+    .and_then(std::convert::identity);
     env.finish(result).await
 }
+
 #[tokio::test]
-async fn ordinary_question_answer_completes_a_new_turn() -> Result<()> {
-    use pl_provider_fixture::{GUI_QUESTION_HISTORY_PROMPT, RequestMatch};
-    use pl_studio_runtime::{InteractionResolution, ThreadWorkspaceMode, UserInputResolution};
+async fn ordinary_question_answer_resumes_the_original_program_and_turn() -> Result<()> {
+    use pl_provider_fixture::{
+        GUI_QUESTION_HISTORY_NOTES_ANSWER, GUI_QUESTION_HISTORY_PROMPT,
+        GUI_QUESTION_HISTORY_STYLE_ANSWER, GUI_QUESTION_HISTORY_TOKEN_ANSWER, RequestMatch,
+    };
+    use pl_studio_runtime::{InteractionResolution, UserInputResolution};
     let continuation = pl_provider_fixture::ReplyStage::new();
     let mut steps = pl_provider_fixture::gui_question_history_script();
-    // Reuse the exact native scenario; only hold the new model request so its Current can be observed.
     steps
         .iter_mut()
         .find(|step| matches!(step.request, RequestMatch::InteractionAnswers { .. }))
@@ -145,20 +198,14 @@ async fn ordinary_question_answer_completes_a_new_turn() -> Result<()> {
         .reply = support::held_reply(&continuation, "question-continued");
     let env = Environment::new(steps, vec![]).await?;
     let result = tokio::time::timeout(support::integration_test_deadline()?, async {
-        let started = env
+        let id = env
             .start(ThreadWorkspaceMode::Local, GUI_QUESTION_HISTORY_PROMPT)
-            .await?;
-        let id = started.thread.id;
-        let original =
-            support::completed_prompt(&env.runtime, &id, GUI_QUESTION_HISTORY_PROMPT).await?;
-        env.runtime.synchronize_thread_observation(&id).await?;
+            .await?
+            .thread
+            .id;
+        let input = format!("input-{GUI_QUESTION_HISTORY_PROMPT}");
         let feed = env.runtime.open_conversation_feed(&id, 64).await?;
-        let pending = feed
-            .session_meta_snapshot()
-            .interactions
-            .into_iter()
-            .next()
-            .context("pending question")?;
+        let (original, pending) = pending_interaction(&feed, &input).await?;
         let answers: UserInputResolution =
             serde_json::from_str(&pl_provider_fixture::gui_question_history_answers_json())?;
         env.runtime
@@ -170,29 +217,106 @@ async fn ordinary_question_answer_completes_a_new_turn() -> Result<()> {
                 InteractionResolution::UserInput(answers),
             )
             .await?;
+        // The fixture reaches this gate only after the original Program returns the exact answers.
         reached(&continuation).await?;
-        let continued_turn = loop {
-            let meta = feed.session_meta_snapshot();
-            if let Some(turn) = meta.active_turn
-                && turn.id != original.id
-                && matches!(turn.state, TurnState::Running(_))
-            {
-                break turn;
-            }
-            ensure!(
-                feed.next_event().await.is_some(),
-                "ConversationFeed ended before answer continuation"
-            );
-        };
+        env.runtime.synchronize_thread_observation(&id).await?;
+        let resumed = feed
+            .session_meta_snapshot()
+            .active_turn
+            .context("resumed original Turn")?;
+        ensure!(
+            resumed.id == original.id
+                && resumed.input_id == original.input_id
+                && matches!(resumed.state, TurnState::Running(_)),
+            "answer replaced the original Turn: {resumed:?}"
+        );
         continuation.release();
-        let input = continued_turn
-            .input_id
-            .context("answer continuation input")?;
         let terminal = support::terminal(&env.runtime, &id, Some(&input)).await?;
         ensure!(
-            terminal.id == continued_turn.id && matches!(terminal.state, TurnState::Completed(_)),
-            "answer continuation did not complete: {terminal:?}"
+            terminal.id == original.id && matches!(terminal.state, TurnState::Completed(_)),
+            "original Turn did not complete: {terminal:?}"
         );
+        let mut saw_question = false;
+        let mut saw_program = false;
+        while !saw_question || !saw_program {
+            let event = feed.next_event().await.context("feed ended before tool history")?;
+            ensure!(
+                !serde_json::to_string(&event)?.contains(GUI_QUESTION_HISTORY_TOKEN_ANSWER),
+                "the live conversation feed disclosed the sensitive answer in {:?}",
+                std::mem::discriminant(&event)
+            );
+            if let ConversationEvent::Timeline(TimelinePatch::Append { items }) = event {
+                for item in items {
+                    match item {
+                        TimelineItem::StandaloneTool { tool_name, payload_json, .. }
+                            if tool_name == "request_user_input" =>
+                        {
+                            let payload: serde_json::Value = serde_json::from_str(&payload_json)?;
+                            let bodies = payload["bodies"].as_array().context("question bodies")?;
+                            for (position, expected) in [
+                                GUI_QUESTION_HISTORY_STYLE_ANSWER,
+                                GUI_QUESTION_HISTORY_NOTES_ANSWER,
+                            ]
+                            .into_iter()
+                            .enumerate()
+                            {
+                                let field = format!("tool.user-input.answer.{position}.0");
+                                ensure!(
+                                    bodies.iter().any(|body| body["key"] == field
+                                        && body["inlineText"] == expected),
+                                    "the public question receipt lost answer {position}"
+                                );
+                            }
+                            saw_question = true;
+                        }
+                        TimelineItem::WorkGroup { after_boundary_seq, before_boundary_seq, .. } => {
+                            let members = feed
+                                .load_work_group_members(after_boundary_seq, before_boundary_seq)
+                                .await?;
+                            ensure!(
+                                !serde_json::to_string(&members)?
+                                    .contains(GUI_QUESTION_HISTORY_TOKEN_ANSWER),
+                                "the public work group disclosed the sensitive answer"
+                            );
+                            saw_program |= members.iter().any(|member| {
+                                matches!(member, pl_studio_runtime::timeline::WorkGroupMember::ToolCall {
+                                    tool_name, status, ..
+                                } if tool_name == "run_code" && status == "succeeded")
+                            });
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        let reader = env.runtime.open_history_reader(&id, HISTORY_PROTOCOL_VERSION).await?;
+        let page = reader
+            .events_page(HistoryEventsQuery::AllEvents, None, None, demand())
+            .await?;
+        for tool in ["request_user_input", "run_code"] {
+            let original = page.entries.iter().find(|event| {
+                event.kind == HistoryEventKind::ToolCompleted
+                    && event.tool_name.as_deref() == Some(tool)
+            }).with_context(|| format!("missing saved {tool} completion"))?;
+            let detail = reader.read_event(original.event_id.clone(), demand()).await?;
+            let envelope = decode_event_envelope(&detail)?;
+            ensure!(
+                !detail.payload_json.contains(GUI_QUESTION_HISTORY_TOKEN_ANSWER),
+                "the public {tool} event disclosed the sensitive answer"
+            );
+            ensure!(
+                envelope.bodies.iter().all(|body|
+                    body.key != "native.tool-task.v2" && body.key != "tool.output-artifacts"
+                ),
+                "the public {tool} event advertised a private body"
+            );
+            let listed = reader.list_bodies(original.event_id.clone(), None, demand()).await?;
+            ensure!(
+                listed.entries.iter().all(|entry| entry.reference.body_key != "tool.output-artifacts"),
+                "the public {tool} body list advertised the private artifacts"
+            );
+        }
+        reader.close().await;
         feed.close().await;
         Ok(())
     })
@@ -200,6 +324,219 @@ async fn ordinary_question_answer_completes_a_new_turn() -> Result<()> {
     .context("ordinary question continuation did not settle")
     .and_then(std::convert::identity);
     continuation.release();
+    env.finish(result).await
+}
+
+#[tokio::test]
+async fn transparent_program_forwarding_preserves_each_questions_public_result() -> Result<()> {
+    use pl_provider_fixture::{Protocol, RealtimeToolCall, Reply, ReplyStage, RequestMatch, Step};
+    use pl_studio_runtime::timeline::WorkGroupMember;
+    use pl_studio_runtime::{InteractionResolution, UserInputResolution};
+    use serde_json::{Value, json};
+
+    const PROMPT: &str = "Resolve two question fixtures";
+    const CALL: &str = "forward-two-questions";
+    const SECRET: &str = "synthetic-first-question-secret";
+    const PUBLIC: &str = "synthetic-second-question-public";
+    let pause = ReplyStage::new();
+    let arguments = json!({
+        "code": "local secret = tools.request_user_input(args); \
+                 args.questions[1].isSecret = false; \
+                 local ordinary = tools.request_user_input(args); return {secret, ordinary}",
+        "args": {"questions": [{"id": "answer", "header": "Fixture", "question": "Value?", "isSecret": true}]},
+        "wakeIntervalMs": -1,
+    });
+    let env = Environment::new(
+        vec![
+            prompt_step(
+                PROMPT,
+                0,
+                Reply::Sse(pl_provider_fixture::responses_tool_calls(
+                    CALL,
+                    support::MODEL,
+                    &[RealtimeToolCall {
+                        item_id: CALL,
+                        call_id: CALL,
+                        name: "run_code",
+                        arguments: arguments.to_string(),
+                    }],
+                )),
+            ),
+            Step {
+                protocol: Protocol::ResponsesHttp,
+                request: RequestMatch::ToolOutput {
+                    call_id: CALL.into(),
+                    marker: SECRET.into(),
+                    step: 1,
+                },
+                reply: support::held_reply(&pause, "forwarded-questions-accepted"),
+                optional: false,
+            },
+        ],
+        vec![],
+    )
+    .await?;
+    let result = tokio::time::timeout(support::integration_test_deadline()?, async {
+        let id = env
+            .start(ThreadWorkspaceMode::Local, PROMPT)
+            .await?
+            .thread
+            .id;
+        let input = format!("input-{PROMPT}");
+        let feed = env.runtime.open_conversation_feed(&id, 64).await?;
+        let (original, first) = pending_interaction(&feed, &input).await?;
+        let first_id = first.interaction_id.clone();
+        for (index, answer) in [SECRET, PUBLIC].into_iter().enumerate() {
+            let pending = loop {
+                let (turn, pending) = pending_interaction(&feed, &input).await?;
+                ensure!(turn.id == original.id, "question moved to another Turn");
+                if index == 0 || pending.interaction_id != first_id {
+                    break pending;
+                }
+                feed.next_event()
+                    .await
+                    .context("second question never became pending")?;
+            };
+            let resolution: UserInputResolution =
+                serde_json::from_value(json!({"answers": {"answer": {"answers": [answer]}}}))?;
+            env.runtime
+                .resolve_interaction(
+                    format!("answer-question-{index}"),
+                    id.clone(),
+                    pending.revision,
+                    pending.interaction_id,
+                    InteractionResolution::UserInput(resolution),
+                )
+                .await?;
+        }
+        reached(&pause).await?;
+        let private: Vec<Value> = support::receipt(&env.root_provider, CALL)?
+            .as_array()
+            .cloned()
+            .context("private Program did not return both results")?;
+        ensure!(private.len() == 2, "private Program lost a child result");
+        for (result, value) in private.iter().zip([SECRET, PUBLIC]) {
+            ensure!(
+                result["answers"] == json!({"answer": {"answers": [value]}}),
+                "private provider result differed from the submitted answer"
+            );
+        }
+
+        loop {
+            let event = feed
+                .next_event()
+                .await
+                .context("feed ended before the Program result")?;
+            if let ConversationEvent::LiveStatus(snapshot) = event
+                && let LiveStatusPhase::Working { items, .. } = snapshot.phase
+                && items.iter().any(|item| {
+                    matches!(item,
+                    WorkGroupMember::ToolCall { tool_name, status, .. }
+                    if tool_name == "run_code" && status == "succeeded")
+                })
+            {
+                ensure!(
+                    !serde_json::to_string(&items)?.contains(SECRET),
+                    "live parent leaked the sensitive answer"
+                );
+                break;
+            }
+        }
+
+        pause.release();
+        let terminal = support::terminal(&env.runtime, &id, Some(&input)).await?;
+        ensure!(terminal.id == original.id && matches!(terminal.state, TurnState::Completed(_)));
+        let members = feed.load_work_group_members(None, None).await?;
+        ensure!(
+            members.iter().any(|member| matches!(member,
+                WorkGroupMember::ToolCall { tool_name, status, .. }
+                if tool_name == "run_code" && status == "succeeded")),
+            "work group lost the parent completion"
+        );
+        ensure!(
+            !serde_json::to_string(&members)?.contains(SECRET),
+            "work group leaked the sensitive answer"
+        );
+        feed.close().await;
+        env.runtime.shutdown_runtime().await?;
+
+        let saved = support::saved(&env.home, &id).await?;
+        let reader = HistoryStore::open_reader(
+            &saved.root.join("history.sqlite"),
+            &id,
+            HistoryLimits::default(),
+        )
+        .await?;
+        let page = reader
+            .events_page(HistoryEventsQuery::AllEvents, None, None, demand())
+            .await?;
+        let mut questions = 0;
+        let mut ordinary_visible = false;
+        let mut parent_seen = false;
+        for event in page
+            .entries
+            .iter()
+            .filter(|event| event.kind == HistoryEventKind::ToolCompleted)
+        {
+            let detail = reader.read_event(event.event_id.clone(), demand()).await?;
+            ensure!(
+                !event.payload_json.contains(SECRET) && !detail.payload_json.contains(SECRET),
+                "cold history leaked the sensitive answer"
+            );
+            let payload = decode_event_envelope(&detail)?;
+            match event.tool_name.as_deref() {
+                Some("run_code") => {
+                    ensure!(
+                        payload.data["state"]["output"]["forwardedCallIds"]
+                            .as_array()
+                            .is_some_and(|calls| calls.len() == 2),
+                        "the real Program did not produce both forwarding identities"
+                    );
+                    ensure!(
+                        payload.bodies.iter().all(|entry| !matches!(
+                            entry.key.as_str(),
+                            "tool.result" | "tool.output-artifacts"
+                        )),
+                        "the cold parent advertised a duplicate result"
+                    );
+                    parent_seen = true;
+                }
+                Some("request_user_input") => {
+                    questions += 1;
+                    if payload
+                        .bodies
+                        .iter()
+                        .any(|entry| entry.inline_text.as_deref() == Some(PUBLIC))
+                    {
+                        let artifacts = payload
+                            .bodies
+                            .iter()
+                            .find(|entry| entry.key == "tool.output-artifacts")
+                            .and_then(|entry| entry.reference.clone())
+                            .context("the ordinary sibling lost its public artifact")?;
+                        let body = reader.read_body(artifacts.clone(), 0, 1024).await?;
+                        reader.verify_body(artifacts).await?;
+                        ensure!(
+                            std::str::from_utf8(&body.bytes)?.contains(PUBLIC),
+                            "ordinary artifact lost its answer"
+                        );
+                        ordinary_visible = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        ensure!(
+            questions == 2 && ordinary_visible && parent_seen,
+            "cold history lost a tool result"
+        );
+        reader.close().await;
+        Ok(())
+    })
+    .await
+    .context("two-question Program did not settle")
+    .and_then(std::convert::identity);
+    pause.release();
     env.finish(result).await
 }
 
@@ -581,7 +918,7 @@ async fn restarted_current_keeps_owner_work_and_live_admission_independent_of_sa
                     input: StudioPromptInput {
                         input_id: "input-restart-r2".into(),
                         text: "restart-r2".into(),
-                        attachment_draft_ids: Vec::new(),
+                        attachments: Vec::new(),
                     },
                     expected_model_route_revision: route,
                 },
@@ -652,7 +989,7 @@ async fn restarted_current_keeps_owner_work_and_live_admission_independent_of_sa
                     input: StudioPromptInput {
                         input_id: "input-restart-r3".into(),
                         text: "restart-r3".into(),
-                        attachment_draft_ids: Vec::new(),
+                        attachments: Vec::new(),
                     },
                     expected_model_route_revision: route,
                 },
@@ -673,4 +1010,162 @@ async fn restarted_current_keeps_owner_work_and_live_admission_independent_of_sa
     first_stage.release();
     second_stage.release();
     env.finish(result).await
+}
+
+#[tokio::test]
+async fn history_fault_fixture_records_the_process_and_program_on_the_original_turn() -> Result<()>
+{
+    use pl_provider_fixture::{
+        GUI_HISTORY_FAULT_ANSWER, GUI_HISTORY_FAULT_EXECUTIONS_FILE,
+        GUI_HISTORY_FAULT_PRIME_PROMPT, GUI_HISTORY_FAULT_PROMPT, GUI_HISTORY_FAULT_TOOL_CALL_ID,
+        GUI_HISTORY_FAULT_TOOL_MARKER, Reply,
+    };
+    // Exercise the actual tool, result delivery and canonical history with no SQLite fault.
+    // The desktop preset owns the real paced stream and lock/retry/resume window.
+    let mut script = pl_provider_fixture::gui_history_fault_script();
+    for step in &mut script {
+        if let Reply::PacedEvents { events, .. } = &mut step.reply {
+            step.reply = Reply::Sse(std::mem::take(events));
+        }
+    }
+    let env = Environment::new(script, vec![]).await?;
+    let checked = async {
+        let id = env
+            .start(ThreadWorkspaceMode::Local, GUI_HISTORY_FAULT_PRIME_PROMPT)
+            .await?
+            .thread
+            .id;
+        support::completed(&env, &id, GUI_HISTORY_FAULT_PRIME_PROMPT).await?;
+        let turn = support::submit_turn(&env, &id, GUI_HISTORY_FAULT_PROMPT).await?;
+        ensure!(
+            matches!(turn.state, TurnState::Completed(_)),
+            "fault fixture failed: {turn:?}"
+        );
+        let call = GUI_HISTORY_FAULT_TOOL_CALL_ID;
+        let requests = env.root_provider.recorded();
+        let (body, output) = requests
+            .iter()
+            .filter(|request| request.accepted)
+            .find_map(|request| {
+                pl_provider_fixture::observed_tool_output(&request.body, call)
+                    .map(|output| (&request.body, output))
+            })
+            .context("result delivery request")?;
+        // The wire projection appends resource descriptors after the compact Lua return value.
+        let result_text = output
+            .split_once("\nResource reference: ")
+            .map_or(output.as_str(), |(result, _)| result);
+        let result: pl_tool::command::ProcessResult =
+            serde_json::from_str(result_text).context("fault Program ProcessResult")?;
+        ensure!(
+            result.info.status == pl_tool::command::ProcessStatus::Exited
+                && result.info.code == Some(0)
+                && result.info.domain == "workspace"
+                && result.info.signal.is_none()
+                && !result.stdout_truncated
+                && result.stdout.lines().eq([GUI_HISTORY_FAULT_TOOL_MARKER]),
+            "unexpected fault Process result: {result:?}"
+        );
+        let pid = result.info.pid.as_str();
+        let input = body["input"].as_array().context("Responses input")?;
+        let receipt = input
+            .iter()
+            .find(|item| item["type"] == "function_call_output" && item["call_id"] == call)
+            .context("original Program receipt")?;
+        let receipt: serde_json::Value = serde_json::from_str(
+            &pl_provider_fixture::responses_output_text(&receipt["output"])
+                .context("Program receipt text")?,
+        )?;
+        let program_id = receipt["id"].as_str().context("Program task ID")?;
+        ensure!(receipt["status"] == "running" && program_id != pid);
+        let reader = env
+            .runtime
+            .open_history_reader(&id, HISTORY_PROTOCOL_VERSION)
+            .await?;
+        let check_originals = async {
+            let page = reader
+                .events_page(
+                    HistoryEventsQuery::Originals {
+                        scope: pl_studio_runtime::ChatScope::conversation(None),
+                    },
+                    None,
+                    None,
+                    demand(),
+                )
+                .await?;
+            let mut seen = std::collections::BTreeSet::new();
+            for event in &page.entries {
+                if event.turn_id.as_deref() != Some(turn.id.as_str())
+                    || event.payload_schema != "anywork.event/1"
+                {
+                    continue;
+                }
+                let envelope = decode_event_envelope(event)?;
+                if !matches!(
+                    envelope.meta.state,
+                    HistoryEntityState::KnownTerminal {
+                        outcome: pl_studio_runtime::ChatTerminalOutcome::Completed
+                    }
+                ) {
+                    continue;
+                }
+                let (key, expected) = if envelope.meta.text_channel
+                    == Some(pl_studio_runtime::ThreadTextChannel::Final)
+                {
+                    ("body", GUI_HISTORY_FAULT_ANSWER)
+                } else {
+                    let task = &envelope.data["invocation"]["taskId"];
+                    match envelope.meta.tool.as_ref().map(|tool| tool.name.as_str()) {
+                        Some("run_code") if task == program_id => {
+                            ("tool.result", GUI_HISTORY_FAULT_TOOL_MARKER)
+                        }
+                        Some("exec") if task == pid => {
+                            ensure!(
+                                envelope.data.pointer("/state/output/exitCode")
+                                    == Some(&serde_json::json!(0)),
+                                "Process History did not retain exit code zero"
+                            );
+                            ("tool.result", GUI_HISTORY_FAULT_TOOL_MARKER)
+                        }
+                        _ => continue,
+                    }
+                };
+                let bytes = read_event_body_bytes(&reader, event, key, None)
+                    .await?
+                    .with_context(|| {
+                        format!("missing result for {}: {envelope:?}", event.event_id)
+                    })?;
+                let kind = envelope
+                    .meta
+                    .tool
+                    .as_ref()
+                    .map_or("final", |tool| tool.name.as_str());
+                ensure!(
+                    std::str::from_utf8(&bytes)?.contains(expected),
+                    "{kind} original {} lacks the expected marker in {key} ({} bytes)",
+                    event.event_id,
+                    bytes.len()
+                );
+                ensure!(seen.insert(kind.to_owned()), "duplicated {kind} original");
+            }
+            ensure!(
+                seen == ["exec".to_owned(), "final".to_owned(), "run_code".to_owned()]
+                    .into_iter()
+                    .collect(),
+                "missing original: {seen:?}"
+            );
+            Ok::<_, anyhow::Error>(())
+        }
+        .await;
+        reader.close().await;
+        check_originals?;
+        ensure!(
+            std::fs::read_to_string(env.repo.join(GUI_HISTORY_FAULT_EXECUTIONS_FILE))?
+                .lines()
+                .eq([GUI_HISTORY_FAULT_TOOL_MARKER])
+        );
+        Ok(())
+    }
+    .await;
+    env.finish(checked).await
 }

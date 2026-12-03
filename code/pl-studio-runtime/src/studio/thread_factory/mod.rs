@@ -27,6 +27,8 @@ mod ssh_binding;
 mod ssh_connection_events;
 mod thread_seed;
 mod thread_tools;
+#[cfg(all(test, target_os = "linux"))]
+pub(in crate::studio) use thread_tools::bind_native_transfer;
 pub(crate) mod tool_bindings;
 mod workspace_validation;
 pub(crate) use workspace_validation::{ReviewWorkspaceCheck, ReviewWorkspaceError};
@@ -69,6 +71,8 @@ pub(crate) struct StudioThreadFactory {
     // Assembly inputs are immutable service leases. Factory clones retain this one bundle
     // instead of inlining it into every preparation permit and suspended operation.
     services: Arc<StudioThreadServices>,
+    #[cfg(test)]
+    pub(crate) model_preparation_pause: Arc<super::io_pause::IoPause>,
     lsp_binding_updates: Arc<tokio::sync::Notify>,
     scopes: Arc<
         std::sync::Mutex<
@@ -238,6 +242,8 @@ impl StudioThreadFactory {
     pub(in crate::studio) fn new(services: StudioThreadServices) -> Self {
         Self {
             services: Arc::new(services),
+            #[cfg(test)]
+            model_preparation_pause: Default::default(),
             lsp_binding_updates: Arc::new(tokio::sync::Notify::new()),
             scopes: Default::default(),
             initial_routes: Default::default(),

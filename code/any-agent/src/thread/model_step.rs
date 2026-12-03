@@ -41,7 +41,6 @@ impl Owner {
         &self,
         attempt_id: &str,
         revision: u64,
-        plan: &crate::tool::opaque::ToolPlan,
         output: &ModelStepOutput,
     ) -> Option<ModelOutputViolation> {
         if output.attempt_id != attempt_id {
@@ -80,39 +79,7 @@ impl Owner {
                 });
             }
         }
-        // Execution authority is checked per call at dispatch, not for unused declarations. A
-        // diagnostic unknown name is not an execution identity, even if it equals a real stable ID.
-        for call in &output.tool_calls {
-            if !matches!(
-                call.rejection,
-                Some(crate::model::ModelToolCallRejection::UnknownTool { .. })
-            ) && plan.get(&call.tool_id).is_none()
-            {
-                return Some(ModelOutputViolation::UnknownTool {
-                    tool_id: call.tool_id.clone(),
-                    call_id: call.call_id.clone(),
-                });
-            }
-        }
-        for call in &output.tool_calls {
-            if let Some(rejection) = &call.rejection {
-                return Some(ModelOutputViolation::ToolCallRejected {
-                    call_id: call.call_id.clone(),
-                    rejection: rejection.clone(),
-                });
-            }
-        }
-        let solo = output
-            .tool_calls
-            .iter()
-            .filter(|call| {
-                plan.get(&call.tool_id)
-                    .is_some_and(|tool| tool.requires_solo_call())
-            })
-            .map(|call| call.tool_id.clone())
-            .collect::<Vec<_>>();
-        (output.tool_calls.len() > 1 && !solo.is_empty())
-            .then_some(ModelOutputViolation::SoloBatch { tool_ids: solo })
+        None
     }
 
     pub(super) fn validate_step_identity(&self, input: &StepInput) -> Result<(), ThreadError> {
@@ -319,6 +286,9 @@ impl Owner {
             self.model_call_port(Some(input.turn_id.clone()), input.attempt_id.clone()),
         );
         let tools = plan.declarations();
+        if tools.len() != 3 {
+            return Err(ThreadError::MissingNativeControls);
+        }
         let request = ModelRequest {
             tool_call_mode: plan.call_mode(),
             solo_tool_ids: plan.solo_tool_ids(),
@@ -530,11 +500,7 @@ impl Owner {
         }
         let result = exit.result.map_err(Arc::new);
         let member_error = self.finish_model_members();
-        let soft_preempted = self.active.as_ref().is_some_and(|run| {
-            run.is_step_preempted(self.interrupt.is_closing()) && run.input.turn_id == input.turn_id
-        });
-        if !soft_preempted
-            && input.cancellation.is_cancelled()
+        if input.cancellation.is_cancelled()
             && self.stopping_turn.as_deref() == Some(&input.turn_id)
             && let Err(error) = &result
             && error.kind != crate::model::ModelFailureKind::Cancelled
@@ -543,52 +509,6 @@ impl Owner {
                 .fail(Arc::new(ThreadError::Model(error.clone())));
             self.pause_execution();
         }
-        if soft_preempted {
-            let partial_text = extract_partial_text(
-                self.model_progress
-                    .as_ref()
-                    .filter(|(id, _)| id == &input.attempt_id)
-                    .map(|(_, receiver)| receiver.borrow().clone())
-                    .as_ref(),
-                Some(&result),
-            );
-            let partial_record_id = partial_text.map(|text| {
-                let id = format!("{}:partial", input.attempt_id);
-                let mut records = self.state.context.records.to_vec();
-                records.push(ContextRecord {
-                    id: id.clone(),
-                    turn_id: Some(input.turn_id.clone()),
-                    source: ContextSource::Assistant,
-                    content: vec![ContextContent::Text {
-                        text: Arc::from(text),
-                    }],
-                    tool_data: Default::default(),
-                    tool_calls: Vec::new(),
-                });
-                self.state.context = ContextSnapshot {
-                    revision: output_revision,
-                    records: records.into(),
-                };
-                id
-            });
-            if let Some(call) = &mut self.current_call {
-                call.phase = current::SavedModelPhase::Applied;
-            }
-            self.current_snapshot_missing = false;
-            let trigger_input_ids = self
-                .active
-                .as_ref()
-                .map(|run| run.preempt_triggers.clone())
-                .unwrap_or_default();
-            self.pending_step_preemptions.push(StepPreemptionEvent {
-                seq: self.state.commit_sequence.saturating_add(1),
-                turn_id: input.turn_id.clone(),
-                attempt_id: Some(input.attempt_id.clone()),
-                phase: PreemptedStepPhase::Streaming,
-                trigger_input_ids,
-                partial_record_id,
-            });
-        }
         let (outcome, result) = if input.cancellation.is_cancelled() {
             (
                 AttemptOutcome::Cancelled { result },
@@ -596,7 +516,7 @@ impl Owner {
             )
         } else {
             let violation = result.as_ref().ok().and_then(|output| {
-                self.output_violation(&input.attempt_id, input_revision, plan, output)
+                self.output_violation(&input.attempt_id, input_revision, output)
             });
             match (result, violation) {
                 (Err(error), _) => (
@@ -617,7 +537,9 @@ impl Owner {
                         .map(|call| call.call_id.clone())
                         .collect::<Vec<_>>();
                     for call in &output.tool_calls {
-                        if let Some(executor) = plan.get(&call.tool_id) {
+                        if call.rejection.is_none()
+                            && let Some(executor) = plan.get(&call.tool_id)
+                        {
                             self.pending.insert(
                                 call.call_id.clone(),
                                 PendingCall {
@@ -627,8 +549,6 @@ impl Owner {
                                     call: call.clone(),
                                     executor: executor.clone(),
                                     parent_call_id: None,
-                                    restored_wait: None,
-                                    rebound_after_restart: false,
                                     nested_plan: executor
                                         .may_call_nested()
                                         .then(|| Arc::new(plan.clone())),
@@ -736,43 +656,6 @@ impl Owner {
         }
         self.publish_snapshot();
     }
-}
-
-fn extract_partial_text(
-    progress: Option<&crate::model::ModelProgress>,
-    result: Option<&Result<ModelStepOutput, Arc<crate::model::ModelError>>>,
-) -> Option<String> {
-    if let Some(progress) = progress {
-        let mut text = String::new();
-        for part in progress.parts() {
-            if let crate::model::ObservedPartIdentity::Provider(identity) = part.identity()
-                && identity.part == crate::model::ObservedPartKind::OutputText
-            {
-                text.push_str(&part.text());
-            }
-        }
-        if !text.trim().is_empty() {
-            return Some(text);
-        }
-        if let Some(aggregate) = progress.channel(crate::model::AggregateChannel::Text) {
-            let aggregate_text = aggregate.text();
-            if !aggregate_text.trim().is_empty() {
-                return Some(aggregate_text);
-            }
-        }
-    }
-    if let Some(Ok(output)) = result {
-        let mut text = String::new();
-        for item in &output.content {
-            if let ContextContent::Text { text: chunk } = item {
-                text.push_str(chunk);
-            }
-        }
-        if !text.trim().is_empty() {
-            return Some(text);
-        }
-    }
-    None
 }
 
 impl crate::model::ModelTelemetry for ApiTelemetrySink {

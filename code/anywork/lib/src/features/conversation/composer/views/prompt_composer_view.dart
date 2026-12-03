@@ -9,7 +9,6 @@ import '../../../../shared/composer_action_button.dart';
 import '../../../../shared/conversation_composer.dart';
 import '../state/composer_input_state.dart';
 import '../view_models/composer_actions.dart';
-import 'composer_support_views.dart';
 
 /// 原因区的最大高度：三行文案在窄矮窗口里换行时改在区内滚动，不撑破底栏。
 const double _composerReasonMaxHeight = 84;
@@ -137,7 +136,19 @@ class PromptComposerView extends StatelessWidget {
           isCurrent: isCurrent,
         ),
       ),
-      primaryAction: _primaryActionButton(context, action),
+      primaryAction:
+          state.execution == null &&
+              (state.submissionPending ||
+                  state.preparingOperationId != null &&
+                      state.text.trim().isEmpty &&
+                      composer.attachments.isEmpty)
+          ? ComposerActionPresentation(
+              buttonKey: StudioDriverKeys.composerStop,
+              state: ComposerActionButtonState.stop,
+              tooltip: context.l10n.composerCancelPreparation,
+              onPressed: actions.cancelPreparation,
+            )
+          : _primaryActionButton(context, action),
       diagnostics: [
         if (composer.error != null && _showRawComposerError(composer))
           Align(
@@ -152,10 +163,6 @@ class PromptComposerView extends StatelessWidget {
               ),
             ),
           ),
-        if (state.targetDiagnostic case final diagnostic?)
-          ComposerTargetDiagnosticView(diagnostic: diagnostic),
-        for (final diagnostic in state.additionalDiagnostics)
-          ComposerTargetDiagnosticView(diagnostic: diagnostic),
         ?_reasonRegion(
           context,
           blocker: blocker,

@@ -1,7 +1,7 @@
 //! A cold owner's exact storage binding and one retained AttachCold operation.
 use super::{ClosePurpose, EntryPurpose, SessionRuntime, ThreadAssemblyError};
 use crate::studio::ThreadStorageBinding;
-use any_agent::thread::{ThreadError, ThreadLifecycle, current::ThreadCurrent};
+use any_agent::thread::{AgentHost, ThreadError, ThreadLifecycle, current::ThreadCurrent};
 use futures::{
     FutureExt,
     future::{BoxFuture, Shared},
@@ -648,6 +648,28 @@ impl SessionRuntime {
         }
     }
 
+    pub(crate) fn retained_close_storage_binding(
+        &self,
+        id: &str,
+    ) -> Option<Arc<ThreadStorageBinding>> {
+        let state = self.0.state();
+        match state
+            .members
+            .entries
+            .get(id)?
+            .native()
+            .ok()?
+            .close_storage
+            .as_ref()?
+        {
+            CloseStorage::Execution { binding, .. } => binding.clone(),
+            CloseStorage::Initialized(binding)
+            | CloseStorage::Attached(binding)
+            | CloseStorage::Attaching { binding, .. } => Some(binding.clone()),
+            CloseStorage::Pending { .. } => None,
+        }
+    }
+
     pub(crate) async fn close_storage_core(
         &self,
         id: &str,
@@ -659,14 +681,18 @@ impl SessionRuntime {
         let thread = self
             .observed_thread(id)
             .ok_or_else(|| ThreadAssemblyError::Identity(id.to_owned()))?;
-        // Closed can precede a failed close flush while the core is still servicing retries.
-        match thread.close().await {
-            Ok(()) => {}
-            Err(ThreadError::Closed) if thread.snapshot().lifecycle == ThreadLifecycle::Closed => {
-                thread.flush().await?;
+        wait_with_confirmed_current(Some(&binding), &thread, async {
+            // Closed can precede a failed close flush while the core is still servicing retries.
+            match thread.close().await {
+                Err(ThreadError::Closed)
+                    if thread.snapshot().lifecycle == ThreadLifecycle::Closed =>
+                {
+                    thread.flush().await
+                }
+                result => result,
             }
-            Err(error) => return Err(error.into()),
-        }
+        })
+        .await??;
         Ok(binding)
     }
 
@@ -684,24 +710,7 @@ impl SessionRuntime {
             // Await the retained operation even when its result was a seal rejection. This
             // checks real failures before the binding can enter the physical writer join.
             self.attach_close_storage_for_purpose(id, purpose).await?;
-            let binding = {
-                let state = self.0.state();
-                match state
-                    .members
-                    .entries
-                    .get(id)
-                    .and_then(|entry| entry.native().ok()?.close_storage.as_ref())
-                {
-                    Some(CloseStorage::Execution { binding, .. }) => binding.clone(),
-                    Some(
-                        CloseStorage::Initialized(binding)
-                        | CloseStorage::Attached(binding)
-                        | CloseStorage::Attaching { binding, .. },
-                    ) => Some(binding.clone()),
-                    Some(CloseStorage::Pending { .. }) | None => None,
-                }
-            };
-            if let Some(binding) = binding {
+            if let Some(binding) = self.retained_close_storage_binding(id) {
                 let thread = self
                     .observed_thread(id)
                     .ok_or_else(|| ThreadAssemblyError::Identity(id.to_owned()))?;
@@ -819,6 +828,24 @@ impl SessionRuntime {
             *joined = true;
         }
         Ok(())
+    }
+}
+
+pub(crate) async fn wait_with_confirmed_current<T>(
+    binding: Option<&ThreadStorageBinding>,
+    thread: &AgentHost,
+    operation: impl Future<Output = T>,
+) -> Result<T, ThreadAssemblyError> {
+    match binding {
+        Some(binding) => binding
+            .conversation
+            .wait_with_confirmed_current(thread, operation)
+            .await
+            .map_err(|source| ThreadAssemblyError::Resource {
+                operation: "confirm Current replacement",
+                source: Box::new(source),
+            }),
+        None => Ok(operation.await),
     }
 }
 

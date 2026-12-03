@@ -261,9 +261,9 @@ impl StudioThreadFactory {
             .await?;
         let initial_extensions = BTreeMap::new();
         let model = self.bind_native_model(
+            id,
             &route,
             &config,
-            prepared.hosted,
             if model_available {
                 super::native_assembly::NativeModelAvailability::Bind
             } else {

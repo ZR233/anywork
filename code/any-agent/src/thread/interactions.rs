@@ -139,9 +139,6 @@ impl Owner {
         &mut self,
         cancellation: InteractionCancellation,
     ) -> Result<InteractionRecord, ThreadError> {
-        if !self.pending.is_empty() {
-            return Err(ThreadError::PendingTools);
-        }
         let previous = interaction_record(&self.effect_window, &self.state, &cancellation.id)
             .ok_or(ThreadError::InvalidIdentity)?;
         if previous.state == InteractionState::Cancelled
@@ -174,13 +171,20 @@ impl Owner {
             &self.state.permissions,
         )?;
         let mut candidate = self.state.clone();
-        stage_terminal_context(
-            &mut candidate,
-            &record,
-            vec![ContextContent::Text {
-                text: Arc::from("The interaction was cancelled without an answer."),
-            }],
-        )?;
+        if self.nested_interactions.contains_key(&cancellation.id) || self.interrupt.is_closing() {
+            record_terminal(&mut candidate, &record);
+        } else {
+            if !self.pending.is_empty() {
+                return Err(ThreadError::PendingTools);
+            }
+            stage_terminal_context(
+                &mut candidate,
+                &record,
+                vec![ContextContent::Text {
+                    text: Arc::from("The interaction was cancelled without an answer."),
+                }],
+            )?;
+        }
         self.state = candidate;
         self.publish()?;
         Ok(record)
@@ -188,9 +192,15 @@ impl Owner {
 
     pub(super) fn resolve_interaction(
         &mut self,
-        resolution: InteractionResolution,
+        mut resolution: InteractionResolution,
     ) -> Result<InteractionRecord, ThreadError> {
-        if !self.pending.is_empty() {
+        let nested = self.nested_interactions.contains_key(&resolution.id)
+            || interaction_record(&self.effect_window, &self.state, &resolution.id).is_some_and(|record| {
+                record.continuation_id.is_none() && matches!(record.state, InteractionState::Resolved(ref response) if response == &resolution.response)
+            });
+        if nested {
+            resolution.continuation = None;
+        } else if !self.pending.is_empty() {
             return Err(ThreadError::PendingTools);
         }
         let mut candidate = self.state.clone();
@@ -199,10 +209,139 @@ impl Owner {
             &self.effect_window,
             &self.published,
             resolution,
+            nested,
         )?;
         self.state = candidate;
         self.publish()?;
         Ok(record)
+    }
+
+    pub(super) fn park_nested_interaction(
+        &mut self,
+        mut completion: super::tool_execution::ToolExecutionCompletion,
+    ) -> Option<super::tool_execution::ToolExecutionCompletion> {
+        let Ok(output) = &completion.output else {
+            return Some(completion);
+        };
+        let Some(payload) = output.interaction() else {
+            return Some(completion);
+        };
+        if completion.call.parent_call_id.is_none() || completion.cancellation.is_cancelled() {
+            return Some(completion);
+        }
+        let executor = &completion.call.executor;
+        let id = crate::tool::opaque::tool_interaction_id(&completion.call.call.call_id);
+        let result = (|| {
+            use crate::tool::opaque::ToolError;
+            executor.validate_control(output)?;
+            if !executor.remains_authorized(&self.tools) || self.interrupt.is_closing() {
+                return Err(ToolError::new(ThreadError::ToolPermissionRevoked));
+            }
+            if self.state.interactions.contains_key(&id) {
+                return Err(ToolError::new(ThreadError::InvalidIdentity));
+            }
+            let mut candidate = self.state.clone();
+            super::extensions::stage_extensions(
+                &mut candidate,
+                output.extension_mutations().to_vec(),
+            )
+            .map_err(ToolError::new)?;
+            let now = crate::time::unix_seconds();
+            let record = InteractionRecord {
+                created_at: now,
+                updated_at: now,
+                continuation_id: None,
+                revision: 1,
+                state: InteractionState::Pending,
+                request: InteractionRequest {
+                    id: id.clone(),
+                    turn_id: completion.call.turn_id.clone(),
+                    payload: payload.clone(),
+                },
+                extension_mutations: Vec::new(),
+            };
+            record_terminal(&mut candidate, &record);
+            candidate
+                .interaction_collection_revision_for(
+                    &self.published,
+                    &candidate.interactions,
+                    &candidate.permissions,
+                )
+                .map_err(ToolError::new)?;
+            self.state = candidate;
+            self.claim_output(super::tool_execution::tool_output_operation(
+                &completion.call.call.call_id,
+            ));
+            self.publish().map_err(ToolError::new)?;
+            Ok(())
+        })();
+        match result {
+            Ok(()) => {
+                let settled = CancellationToken::new();
+                let owner_settled = settled.clone();
+                let cancelled = completion.cancellation.clone();
+                self.interaction_wakes.push(Box::pin(async move {
+                    tokio::select! { () = owner_settled.cancelled() => {}, () = cancelled.cancelled() => {} }
+                }));
+                self.nested_interactions.insert(id, (completion, settled));
+                None
+            }
+            Err(error) => {
+                completion.output = Err(Arc::new(error));
+                Some(completion)
+            }
+        }
+    }
+
+    pub(super) fn settle_nested_interactions(&mut self) -> Result<(), ThreadError> {
+        let mut ready = Vec::new();
+        for (id, (completion, _)) in &self.nested_interactions {
+            let Some(record) = interaction_record(&self.effect_window, &self.state, id) else {
+                return Err(ThreadError::InvalidIdentity);
+            };
+            let forced = completion.cancellation.is_cancelled()
+                || self.interrupt.is_closing()
+                || !completion.call.executor.remains_authorized(&self.tools);
+            if forced || record.state != InteractionState::Pending {
+                ready.push((id.clone(), record.clone(), forced));
+            }
+        }
+        for (id, record, forced) in ready {
+            if forced && record.state == InteractionState::Pending {
+                self.settle_interaction_cancellation(InteractionCancellation {
+                    id: id.clone(),
+                    expected_revision: record.revision,
+                })?;
+            }
+            let (mut completion, settled) = self
+                .nested_interactions
+                .remove(&id)
+                .ok_or(ThreadError::InvalidIdentity)?;
+            settled.cancel();
+            completion.output = match record.state {
+                InteractionState::Resolved(response) if !forced => {
+                    let data =
+                        serde_json::from_str(response.payload.content()).unwrap_or_else(|_| {
+                            serde_json::Value::String(response.payload.content().to_owned())
+                        });
+                    let mut output = crate::tool::ToolOutput::from_data(data, response.context);
+                    if let Ok(original) = &completion.output
+                        && let Some(details) = original.details()
+                    {
+                        output = output.with_details(details.clone());
+                    }
+                    Ok(output)
+                }
+                _ => {
+                    completion.cancellation.cancel();
+                    Err(Arc::new(crate::tool::opaque::ToolError::new(
+                        ThreadError::Cancelled,
+                    )))
+                }
+            };
+            self.finish_tool_result(completion);
+        }
+        Ok(())
     }
 }
 
@@ -211,6 +350,7 @@ fn stage_resolution(
     window: &EffectWindow,
     published: &ThreadSnapshot,
     resolution: InteractionResolution,
+    nested: bool,
 ) -> Result<InteractionRecord, ThreadError> {
     let InteractionResolution {
         continuation,
@@ -268,7 +408,11 @@ fn stage_resolution(
     {
         return Err(ThreadError::InvalidIdentity);
     }
-    stage_terminal_context(state, &record, response.context)?;
+    if nested {
+        record_terminal(state, &record);
+    } else {
+        stage_terminal_context(state, &record, response.context)?;
+    }
     Ok(record)
 }
 
@@ -301,9 +445,15 @@ fn stage_terminal_context(
     };
     context.validate_complete()?;
     state.context = context;
-    state.interactions.insert(id.clone(), record.clone());
+    record_terminal(state, record);
+    Ok(())
+}
+
+fn record_terminal(state: &mut ThreadSnapshot, record: &InteractionRecord) {
+    state
+        .interactions
+        .insert(record.request.id.clone(), record.clone());
     let mut changes = state.interaction_changes.to_vec();
     changes.push(record.clone());
     state.interaction_changes = changes.into();
-    Ok(())
 }

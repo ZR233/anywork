@@ -27,6 +27,17 @@ fn turn(id: &str, text: &str) -> TurnInput {
     }
 }
 
+async fn install_native_controls(thread: &AgentHost) -> Result<()> {
+    thread
+        .register_tools(vec![
+            pl_tool::lua::LuaTool::new().registration()?,
+            crate::agent_host::tools::discovery()?,
+            pl_tool::task_control::register()?,
+        ])
+        .await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn shorter_repair_above_automatic_threshold_sends_only_one_compaction() -> Result<()> {
     run_context_repair(false, true).await
@@ -110,12 +121,6 @@ async fn run_context_repair(change_skill: bool, with_mode: bool) -> Result<()> {
                 }
             }),
         );
-    let shutdown = CancellationToken::new();
-    let server = tokio::spawn(
-        axum::serve(listener, app)
-            .with_graceful_shutdown(shutdown.clone().cancelled_owned())
-            .into_future(),
-    );
     let mut config = crate::StudioConfig::default_config()?;
     config.models.accounts.clear();
     let account = AccountId::new("repair-fixture")?;
@@ -147,6 +152,7 @@ async fn run_context_repair(change_skill: bool, with_mode: bool) -> Result<()> {
         "single-repair".into(),
         ModelFactory::new(model.clone()).open_session().await?,
     )?;
+    install_native_controls(&thread).await?;
     let dynamic_facts = [
         (
             crate::instruction::PROJECT_INSTRUCTIONS_SOURCE,
@@ -213,41 +219,67 @@ async fn run_context_repair(change_skill: bool, with_mode: bool) -> Result<()> {
                 .collect(),
         )
         .await?;
-    let run = tokio::spawn({
-        let thread = thread.clone();
-        async move {
-            thread
-                .run_turn(turn("repaired-turn", "KEEP_ORIGINAL_USER_INPUT"))
-                .await
+    let shutdown = CancellationToken::new();
+    let server = tokio::spawn(
+        axum::serve(listener, app)
+            .with_graceful_shutdown(shutdown.clone().cancelled_owned())
+            .into_future(),
+    );
+    let result = async {
+        let input = turn("repaired-turn", "KEEP_ORIGINAL_USER_INPUT");
+        let _cancel = input.cancellation.clone().drop_guard();
+        let run = thread.run_turn(input);
+        tokio::pin!(run);
+        tokio::select! {
+            result = &mut run => anyhow::bail!("Turn ended before the original request: {result:?}"),
+            reached = timeout(Duration::from_secs(5), received_first.notified()) => {
+                reached.context("waiting for the original request")?;
+            }
         }
-    });
-    timeout(Duration::from_secs(5), received_first.notified()).await?;
-    // Install automatic preparation after the original request is in flight so the test reaches
-    // the service failure with input already above the configured automatic threshold.
-    thread
-        .set_context_preparation(Some(preparer(
-            &route,
-            model,
-            OpenAiCompactionMode::Local,
-            with_mode.then_some(modes),
-            &config.models,
-        )))
-        .await?;
-    release_failure.notify_one();
-    timeout(Duration::from_secs(5), received_compaction.notified()).await?;
-    if change_skill {
-        let revision = thread.snapshot().extensions["skill:fixture"].revision;
+        // Install automatic preparation after the original request is in flight so the test
+        // reaches the service failure with input already above the automatic threshold.
         thread
-            .mutate_extensions(vec![ExtensionMutation::Put {
-                id: "skill:fixture".into(),
-                expected_revision: Some(revision),
-                payload: skill("updated Skill")?,
-            }])
+            .set_context_preparation(Some(preparer(
+                &route,
+                model,
+                OpenAiCompactionMode::Local,
+                with_mode.then_some(modes),
+                &config.models,
+            )))
             .await?;
+        release_failure.notify_one();
+        tokio::select! {
+            result = &mut run => anyhow::bail!("Turn ended before the compaction request: {result:?}"),
+            reached = timeout(Duration::from_secs(5), received_compaction.notified()) => {
+                reached.context("waiting for the compaction request")?;
+            }
+        }
+        if change_skill {
+            let revision = thread.snapshot().extensions["skill:fixture"].revision;
+            thread
+                .mutate_extensions(vec![ExtensionMutation::Put {
+                    id: "skill:fixture".into(),
+                    expected_revision: Some(revision),
+                    payload: skill("updated Skill")?,
+                }])
+                .await?;
+        }
+        release_compaction.notify_one();
+        timeout(Duration::from_secs(5), run)
+            .await
+            .context("waiting for the repaired Turn")
     }
+    .await;
+    let snapshot = thread.snapshot();
+    release_failure.notify_one();
     release_compaction.notify_one();
-    let result = timeout(Duration::from_secs(5), run).await??;
-    assert!(thread.snapshot().extensions.contains_key(LATEST_RECEIPT));
+    shutdown.cancel();
+    let closed = thread.close().await;
+    let server = timeout(Duration::from_secs(5), server).await;
+    let result = result?;
+    closed?;
+    server???;
+    assert!(snapshot.extensions.contains_key(LATEST_RECEIPT));
     let sent = requests.lock().unwrap().clone();
     assert_eq!(
         sent.len(),
@@ -271,12 +303,10 @@ async fn run_context_repair(change_skill: bool, with_mode: bool) -> Result<()> {
         assert_eq!(primary.kind, ModelFailureKind::ContextLimit);
         assert!(matches!(&*repair, ThreadError::ExtensionConflict { .. }));
         assert_eq!(
-            thread.snapshot().extensions["skill:fixture"]
-                .payload
-                .content(),
+            snapshot.extensions["skill:fixture"].payload.content(),
             "updated Skill"
         );
-        let saved = &thread.snapshot().extensions[LATEST_RECEIPT];
+        let saved = &snapshot.extensions[LATEST_RECEIPT];
         let receipt = decode_receipt(saved.payload.version(), saved.payload.content())?;
         assert!(receipt.error.is_some());
         assert_eq!(receipt.accounting.usage.total_tokens, Some(18));
@@ -288,9 +318,6 @@ async fn run_context_repair(change_skill: bool, with_mode: bool) -> Result<()> {
         );
         assert!(!sent[2].contains("ORIGINAL_LEDGER"));
     }
-    thread.close().await?;
-    shutdown.cancel();
-    timeout(Duration::from_secs(5), server).await???;
     Ok(())
 }
 
@@ -397,6 +424,7 @@ async fn switches_to_a_larger_model_and_reuses_handoff_after_target_failure() ->
             .open_session()
             .await?,
     )?;
+    install_native_controls(&thread).await?;
     thread
         .replace_context(ReplaceContext {
             expected_revision: 0,
@@ -480,7 +508,7 @@ async fn switches_to_a_larger_model_and_reuses_handoff_after_target_failure() ->
             .await?,
         pl_model::runtime::ThreadCompactionDecision::Keep
     );
-    let model = crate::studio::model_binding::deferred_update(&target_route, &config, modes)?;
+    let model = crate::studio::model_binding::deferred_update(&target_route, &config, modes, None)?;
     let update = any_agent::thread::RuntimeBundle::model_only(&thread, &thread.snapshot(), model);
     thread
         .apply_runtime_update(update)

@@ -379,13 +379,7 @@ impl<H: AgentControlHost> ThreadAgentControl<H> {
                 any_agent::model::ToolPresentationContract::new(contract),
             );
         }
-        match kind {
-            AgentControlKind::List => registration,
-            AgentControlKind::Spawn
-            | AgentControlKind::Send
-            | AgentControlKind::Interrupt
-            | AgentControlKind::Close => registration.foreground(),
-        }
+        registration
     }
 }
 

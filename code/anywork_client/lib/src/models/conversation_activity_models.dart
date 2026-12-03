@@ -33,6 +33,12 @@ enum ConversationActivityKind {
   /// 执行中：工具正在运行（可能并行多条）。
   runningTool,
 
+  /// Owner 等待下一有效事件，当前没有模型请求。
+  waiting,
+
+  /// 当前没有活动 Program 或模型请求，独立 Process 仍可运行。
+  idle,
+
   /// 等待工具审批。
   awaitingApproval,
 
@@ -161,16 +167,12 @@ class ConversationActivityView {
 
   bool get hasDetails => expandable || details.isNotEmpty;
 
-  /// 当前前台工具执行阶段是否正在运行 `exec` 类命令。
-  bool get isRunningExecTool =>
-      kind == ConversationActivityKind.runningTool &&
-      activeTools.any(
-        (tool) =>
-            (tool.name == 'exec' ||
-                tool.name == 'exec_command' ||
-                tool.name == 'builtin.exec@2') &&
-            tool.state == ThreadActivityToolState.running,
-      );
+  /// 当前执行阶段有正在运行的 Lua Program；进程状态由后端独立交付。
+  bool get hasRunningProgram => activeTools.any(
+    (tool) =>
+        tool.kind == ThreadActivityTaskKind.program &&
+        tool.state == ThreadActivityToolState.running,
+  );
 
   /// 是否以“等待”脉冲呈现：准备/压缩/等待模型/思考/执行/审批/输入/停止。
   bool get waits =>
@@ -178,6 +180,7 @@ class ConversationActivityView {
       kind == ConversationActivityKind.compacting ||
       kind == ConversationActivityKind.thinking ||
       kind == ConversationActivityKind.runningTool ||
+      kind == ConversationActivityKind.waiting ||
       kind == ConversationActivityKind.awaitingApproval ||
       kind == ConversationActivityKind.awaitingInput ||
       kind == ConversationActivityKind.stopping;
@@ -306,6 +309,8 @@ ConversationActivityView? projectConversationActivity({
     ThreadActivityKind.responding => ConversationActivityKind.responding,
     ThreadActivityKind.planning => ConversationActivityKind.planning,
     ThreadActivityKind.runningTool => ConversationActivityKind.runningTool,
+    ThreadActivityKind.waiting => ConversationActivityKind.waiting,
+    ThreadActivityKind.idle => ConversationActivityKind.idle,
     ThreadActivityKind.awaitingApproval =>
       ConversationActivityKind.awaitingApproval,
     ThreadActivityKind.awaitingInput => ConversationActivityKind.awaitingInput,

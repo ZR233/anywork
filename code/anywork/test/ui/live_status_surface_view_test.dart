@@ -3,12 +3,14 @@ import 'package:anywork/src/app/theme/studio_tokens.dart';
 import 'package:anywork/src/features/conversation/timeline/timeline_views.dart';
 import 'package:anywork/src/features/conversation/timeline/work_group/work_group_member_view.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
+import 'package:anywork/src/shared/studio_code_block.dart';
 import 'package:anywork_client/models.dart' as feed;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 Widget _host(
   LiveStatusState state, {
+  feed.ConversationActivityView? activity,
   bool reducedMotion = false,
   bool expanded = true,
 }) => MaterialApp(
@@ -29,6 +31,7 @@ Widget _host(
         width: 760,
         child: LiveStatusSurfaceView(
           state: state,
+          activity: activity,
           liveWorkInitiallyExpanded: expanded,
         ),
       ),
@@ -53,6 +56,108 @@ LiveStatusState _project(
 ).state;
 
 void main() {
+  testWidgets('bottom bar keeps an independent process across Turn phases', (
+    tester,
+  ) async {
+    const program = feed.ThreadActivityToolEntry(
+      callId: 'run-code-call',
+      taskId: 'program-a',
+      name: 'run_code',
+      summary: 'run_code',
+      arguments: feed.ThreadActivityArgumentsKind.opaque,
+      state: feed.ThreadActivityToolState.running,
+      kind: feed.ThreadActivityTaskKind.program,
+      originTurnId: 'turn-a',
+      wakeIntervalMs: -1,
+    );
+    const process = feed.ThreadActivityToolEntry(
+      callId: 'exec-call',
+      taskId: 'pid-a',
+      name: 'exec',
+      summary: 'exec',
+      arguments: feed.ThreadActivityArgumentsKind.commandLine,
+      state: feed.ThreadActivityToolState.running,
+      kind: feed.ThreadActivityTaskKind.process,
+      originProgramId: 'program-a',
+      originTurnId: 'turn-a',
+      domain: 'workspace',
+      outputPreview: 'ready for EOF',
+    );
+    Future<void> show(
+      feed.ConversationActivityKind kind,
+      List<feed.ThreadActivityToolEntry> active,
+      String? turnId, {
+      feed.LiveStatusPhase phase = const feed.LiveStatusIdle(),
+    }) => tester.pumpWidget(
+      _host(
+        _project(phase),
+        activity: feed.ConversationActivityView(
+          identity: 'thread-1',
+          kind: kind,
+          turnId: turnId,
+          activeTools: active,
+        ),
+      ),
+    );
+    final programRow = find.byKey(const ValueKey('task-activity:program-a'));
+    final processRow = find.byKey(const ValueKey('task-activity:pid-a'));
+    await show(feed.ConversationActivityKind.waiting, [
+      program,
+      process,
+    ], 'turn-a');
+    expect(find.text('等待中'), findsOneWidget);
+    expect(programRow, findsOneWidget);
+    expect(processRow, findsOneWidget);
+    await tester.tap(programRow);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('已关闭周期唤醒'), findsOneWidget);
+    await tester.tap(processRow);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(
+      tester
+          .widgetList<StudioCodeBlock>(find.byType(StudioCodeBlock))
+          .map((block) => block.text),
+      contains('ready for EOF'),
+    );
+
+    await show(feed.ConversationActivityKind.idle, [process], null);
+    expect(find.text('空闲'), findsOneWidget);
+    expect(find.text('等待中'), findsNothing);
+    expect(programRow, findsNothing);
+    expect(processRow, findsOneWidget);
+    expect(
+      tester
+          .widgetList<StudioCodeBlock>(find.byType(StudioCodeBlock))
+          .map((block) => block.text),
+      contains('ready for EOF'),
+    );
+    expect(find.textContaining('workspace'), findsWidgets);
+
+    await show(
+      feed.ConversationActivityKind.responding,
+      [process],
+      'turn-b',
+      phase: const feed.LiveStatusStreamingText(
+        attemptId: 'attempt-b',
+        itemId: 'reply-b',
+        text: 'Second response',
+      ),
+    );
+    expect(find.text('正在输出'), findsOneWidget);
+    expect(processRow, findsOneWidget);
+    expect(
+      tester
+          .widgetList<StudioCodeBlock>(find.byType(StudioCodeBlock))
+          .map((block) => block.text),
+      contains('ready for EOF'),
+    );
+
+    await tester.pumpWidget(_host(_project(const feed.LiveStatusIdle())));
+    expect(processRow, findsNothing);
+  });
+
   testWidgets('streaming owns one header, clock, and growing response body', (
     tester,
   ) async {

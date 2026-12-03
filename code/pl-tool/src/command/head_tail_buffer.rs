@@ -113,11 +113,6 @@ impl HeadTailBuffer {
         pl_output::OutputExcerpt::from_parts(head, tail, omitted)
     }
 
-    pub(super) fn take_excerpt(&mut self) -> pl_output::OutputExcerpt {
-        let replacement = Self::new(self.max_bytes);
-        std::mem::replace(self, replacement).excerpt()
-    }
-
     pub(super) fn total_bytes(&self) -> usize {
         self.head_bytes
             .saturating_add(self.tail_bytes)

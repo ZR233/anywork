@@ -1,5 +1,6 @@
 use crate::support;
 use anyhow::{Context, Result, ensure};
+use pl_provider_fixture::{Protocol, Step};
 use pl_studio_runtime::ThreadWorkspaceMode;
 use serde_json::json;
 
@@ -16,25 +17,35 @@ async fn deferred_session_note_rejects_stale_writer_and_survives_restart() -> Re
                     json!({"ids":["write_session_note"]}),
                 ),
             ),
-            support::prompt_step(
-                "write-note",
+            Step::tool_output(
+                Protocol::ResponsesHttp,
+                "select-writer",
+                "write_session_note",
                 1,
-                support::tool_reply(
+                support::program_reply(
                     "write_session_note",
                     "write-once",
                     json!({"expectedRevision":0,"content":"kept"}),
                 ),
             ),
-            support::prompt_step(
-                "write-note",
+            Step::tool_output(
+                Protocol::ResponsesHttp,
+                "write-once",
+                "revision",
                 2,
-                support::tool_reply(
+                support::program_error_reply(
                     "write_session_note",
                     "stale-writer",
                     json!({"expectedRevision":0,"content":"lost update"}),
                 ),
             ),
-            support::prompt_step("write-note", 3, support::text_reply("done", "written")),
+            Step::tool_output(
+                Protocol::ResponsesHttp,
+                "stale-writer",
+                "session note revision mismatch",
+                3,
+                support::text_reply("done", "written"),
+            ),
             support::prompt_step(
                 "read-note",
                 4,
@@ -44,12 +55,20 @@ async fn deferred_session_note_rejects_stale_writer_and_survives_restart() -> Re
                     json!({"ids":["read_session_note"]}),
                 ),
             ),
-            support::prompt_step(
-                "read-note",
+            Step::tool_output(
+                Protocol::ResponsesHttp,
+                "select-reader",
+                "read_session_note",
                 5,
-                support::tool_reply("read_session_note", "read-again", json!({})),
+                support::program_reply("read_session_note", "read-again", json!({})),
             ),
-            support::prompt_step("read-note", 6, support::text_reply("done", "restored")),
+            Step::tool_output(
+                Protocol::ResponsesHttp,
+                "read-again",
+                "kept",
+                6,
+                support::text_reply("done", "restored"),
+            ),
         ],
         Vec::new(),
     )

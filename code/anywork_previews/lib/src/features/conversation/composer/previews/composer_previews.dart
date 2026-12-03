@@ -19,6 +19,8 @@ import 'package:anywork/src/features/conversation/composer/views/start_model_sel
 import 'package:anywork/src/features/status/session_selectors.dart';
 import 'package:anywork/src/shared/composer_action_button.dart';
 
+import '../../timeline/previews/timeline_preview_fixtures.dart';
+
 @Preview(name: 'Composer / 可编辑纯输入', group: 'Composer', size: Size(760, 340))
 @Preview(name: 'Composer / 窄窗', group: 'Composer', size: Size(360, 460))
 @Preview(
@@ -29,6 +31,15 @@ import 'package:anywork/src/shared/composer_action_button.dart';
 )
 Widget composerInputPreview() =>
     _composerPreviewHost(const _PreviewInput(key: ValueKey('native-editable')));
+
+@Preview(name: 'Composer / 本地引用与剪贴板图片', group: 'Composer', size: Size(760, 420))
+@Preview(name: 'Composer / 附件窄窗', group: 'Composer', size: Size(360, 480))
+Widget composerAttachmentsPreview() => _composerPreviewHost(
+  _PreviewInput(
+    key: const ValueKey('native-attachments'),
+    attachments: TimelinePreviewFixtures.composerAttachments,
+  ),
+);
 
 @Preview(
   name: 'Composer / Speed · Demo GPT-6.2 Sol',
@@ -175,12 +186,14 @@ class _PreviewInput extends StatefulWidget {
     this.newConversation = false,
     this.initialText = '输入下一条消息',
     this.execution,
+    this.attachments = const [],
   });
   final bool showSubmission;
   // Preview-only distinction; production owns creation layout and controls.
   final bool newConversation;
   final String initialText;
   final AgentExecutionView? execution;
+  final List<AttachmentRef> attachments;
   @override
   State<_PreviewInput> createState() => _PreviewInputState();
 }
@@ -220,7 +233,10 @@ class _PreviewInputState extends State<_PreviewInput>
         creationCard: widget.newConversation,
         actions: this,
         state: ComposerInputState(
-          composer: ComposerThreadState.idle(draft: _text),
+          composer: ComposerThreadState.idle(
+            draft: _text,
+            attachments: widget.attachments,
+          ),
           enabled: true,
           nowMs: 0,
           execution: widget.execution,
@@ -316,11 +332,13 @@ class _PreviewInputState extends State<_PreviewInput>
   @override
   void submit() => setState(() => _text = '');
   @override
+  void cancelPreparation() {}
+  @override
   void stop(String expectedExecutionId) {}
   @override
   void continueConversation() {}
   @override
-  void removeAttachment(String draftId) {}
+  void removeAttachment(String attachmentId) {}
   @override
   void addUrl(String url) {}
   @override

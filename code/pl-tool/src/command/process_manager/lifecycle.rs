@@ -1,5 +1,4 @@
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
@@ -7,35 +6,9 @@ use crate::command::ManagedCommand;
 
 use super::{CommandProcessEntry, CommandProcessTransition};
 
-pub(super) async fn wait_for_process_activity<B>(
-    entry: &CommandProcessEntry<B>,
-    yield_time: Duration,
-) {
-    if yield_time.is_zero() {
-        return;
-    }
-    let deadline = Instant::now() + yield_time;
-    loop {
-        let notified = entry.notify.notified();
-        tokio::pin!(notified);
-        notified.as_mut().enable();
-        if entry.is_final().await {
-            break;
-        }
-        let now = Instant::now();
-        if now >= deadline {
-            break;
-        }
-        let remaining = deadline.saturating_duration_since(now);
-        if tokio::time::timeout(remaining, notified).await.is_err() {
-            break;
-        }
-    }
-}
-
 #[derive(Clone)]
 pub(super) struct CommandLifecycle {
-    pub timeout: Duration,
+    pub deadline: Option<tokio::time::Instant>,
     pub task_cancellation: Option<CancellationToken>,
     pub manager_cancellation: CancellationToken,
     /// Fires when the durable output capture could no longer continue; terminates the process but
@@ -51,7 +24,7 @@ pub(super) fn spawn_lifecycle_task<B: crate::command::CommandBackend>(
 ) {
     tasks.spawn(async move {
         let separate_capture = child.has_capture_completion();
-        let deadline = tokio::time::Instant::now() + lifecycle.timeout;
+        let deadline = lifecycle.deadline;
         let outcome = wait_for_lifecycle_outcome(&mut child, &lifecycle).await;
         let wait_result = match outcome {
             LifecycleOutcome::Exited(result) => result,
@@ -108,7 +81,7 @@ pub(super) fn spawn_lifecycle_task<B: crate::command::CommandBackend>(
                     };
                     let capture = tokio::select! {
                         result=child.finish_capture()=>result,
-                        _=tokio::time::sleep_until(deadline)=>{
+                        _=wait_deadline(deadline)=>{
                             apply_transition(&entry,CommandProcessTransition::TimeOut).await;
                             entry.drain_stopped.cancel();child.finish_capture().await
                         }
@@ -131,8 +104,17 @@ pub(super) fn spawn_lifecycle_task<B: crate::command::CommandBackend>(
                         Err(error) => {
                             let mut state = entry.state.lock().await;
                             state.capture_completion_observed = true;
+                            if matches!(error, crate::command::CommandWaitError::Interrupted(_)) {
+                                state.lifecycle = super::CommandProcessLifecycle::Draining(
+                                    super::DrainingCommandProcess::new(
+                                        super::CommandProcessFinalResult::Interrupted {
+                                            message: error.to_string(),
+                                        },
+                                    ),
+                                );
+                            }
                             state.record_capture_failure(super::CommandCaptureFailure::Write {
-                                message: error,
+                                message: error.to_string(),
                             });
                             state.promote_drained_final();
                         }
@@ -153,6 +135,10 @@ pub(super) fn spawn_lifecycle_task<B: crate::command::CommandBackend>(
                     &entry,
                     CommandProcessTransition::ProcessWaitFailed {
                         error: format!("failed to wait for process: {error}"),
+                        interrupted: matches!(
+                            error,
+                            crate::command::CommandWaitError::Interrupted(_)
+                        ),
                     },
                 )
                 .await;
@@ -162,7 +148,7 @@ pub(super) fn spawn_lifecycle_task<B: crate::command::CommandBackend>(
 }
 
 enum LifecycleOutcome {
-    Exited(std::result::Result<crate::command::CommandExit, String>),
+    Exited(std::result::Result<crate::command::CommandExit, crate::command::CommandWaitError>),
     TimedOut,
     Interrupted,
     OutputFailed,
@@ -179,11 +165,19 @@ async fn wait_for_lifecycle_outcome(
         }
     };
     tokio::select! {
+        biased;
         result = child.wait() => LifecycleOutcome::Exited(result),
-        _ = tokio::time::sleep(lifecycle.timeout) => LifecycleOutcome::TimedOut,
+        _ = wait_deadline(lifecycle.deadline) => LifecycleOutcome::TimedOut,
         _ = cancelled => LifecycleOutcome::Interrupted,
         _ = lifecycle.output_failure.cancelled() => LifecycleOutcome::OutputFailed,
         _ = lifecycle.manager_cancellation.cancelled() => LifecycleOutcome::Interrupted,
+    }
+}
+
+async fn wait_deadline(deadline: Option<tokio::time::Instant>) {
+    match deadline {
+        Some(deadline) => tokio::time::sleep_until(deadline).await,
+        None => std::future::pending().await,
     }
 }
 

@@ -210,8 +210,7 @@ Gemini 当前使用单候选、单次输出最多 65,536 个词元的 HTTP 流�
 A compatible Responses model can declare `base.input_modalities = ["text", "file"]`,
 `base.supports_parallel_tool_calls = true`, and `base.web_search_tool_type = "text"`.
 Use `extra.capabilities.input` only when you need to constrain sources or MIME types.
-An explicit account service policy governs which hosted tools can be used. Document
-handling also depends on the endpoint: the GLM Coding Plan Responses route accepts PDFs,
+Document handling depends on the endpoint. The GLM Coding Plan Responses route accepts PDFs,
 and DeepSeek Flash accepts uploaded text and PDFs by file ID. Parallel tool calling is
 configured in `base.supports_parallel_tool_calls` across manual, online and bundled models.
 
@@ -440,4 +439,4 @@ while business tool paths refer to the real SSH workspace. Command receipts,
 stdin, task wait/results and cancellation must use the original returned identity;
 an accepted cancellation is not proof of remote process exit.
 
-`runtime.tool_capabilities.exec` controls the `exec_command` / `write_stdin` command bindings. Call `exec_command` directly for a shell command, or use the same command binding inside Lua `exec` for orchestration. Disabling command bindings still permits orchestration of other enabled tools. There is no legacy execution-mode switch.
+`runtime.tool_capabilities.exec` controls the managed command capability. Native sessions use `tools.exec` and `proc` inside `run_code`. ACP uses the command capabilities provided by Host MCP. `run_code` can still orchestrate other enabled tools when commands are disabled.

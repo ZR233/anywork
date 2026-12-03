@@ -25,6 +25,7 @@ pub(super) fn message_for_state(state: &CommandProcessState) -> String {
             CommandProcessFinalResult::Cancelled => {
                 "Command was interrupted; its root process exited.".to_string()
             }
+            CommandProcessFinalResult::Interrupted { message } => message.clone(),
         },
     }
 }

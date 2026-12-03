@@ -1,0 +1,1052 @@
+//! Controlled model and author futures around the real serial Thread Owner.
+use super::*;
+use crate::{
+    control::{ProgramTiming, discover_tools, register_run_code, task_control},
+    model::{ModelSession, ModelToolCall, PreparedModelCall},
+    tool::{
+        ToolOutput,
+        opaque::{CallContext, ProcessAdmission, ProcessBootstrap, Registration, ToolError},
+    },
+};
+use pl_agent_tool::{Tool, ToolDefinition, ToolHandle};
+use serde_json::{Value, json};
+use std::{future::Future, sync::LazyLock, time::Duration};
+
+struct ProgramAuthor<F>(F);
+
+impl<F, Fut> Tool for ProgramAuthor<F>
+where
+    F: Fn(OpaquePayload, CallContext) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<ToolOutput, ToolError>> + Send,
+{
+    type Input = OpaquePayload;
+    type Context = CallContext;
+    type Output = ToolOutput;
+    type Error = ToolError;
+
+    fn definition(&self) -> &ToolDefinition {
+        static DEFINITION: LazyLock<ToolDefinition> = LazyLock::new(|| {
+            ToolDefinition::json("run_code", "Controlled program author for Owner tests", json!({
+                "type": "object", "properties": {"code": {"type": "string"}, "wakeIntervalMs": {"type": "integer"}},
+                "required": ["code"], "additionalProperties": false
+            })).unwrap()
+        });
+        &DEFINITION
+    }
+
+    async fn execute(
+        &self,
+        input: OpaquePayload,
+        context: CallContext,
+    ) -> Result<ToolOutput, ToolError> {
+        (self.0)(input, context).await
+    }
+}
+
+pub(super) async fn install<F, Fut>(thread: &AgentHost, program: F, extra: Vec<Registration>)
+where
+    F: Fn(OpaquePayload, CallContext) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<ToolOutput, ToolError>> + Send + 'static,
+{
+    let author = ProgramAuthor(program);
+    let prepared =
+        Registration::prepare("run_code".into(), author.definition().clone(), false).unwrap();
+    let run_code = register_run_code(prepared.attach(ToolHandle::new(author)), |arguments| {
+        let input: Value = serde_json::from_str(arguments.content()).map_err(ToolError::new)?;
+        let interval = input["wakeIntervalMs"].as_i64().unwrap_or(300_000);
+        let wake_interval = match interval {
+            -1 => None,
+            interval if interval > 0 => Some(Duration::from_millis(interval as u64)),
+            _ => {
+                return Err(ToolError::new(std::io::Error::other(
+                    "invalid test interval",
+                )));
+            }
+        };
+        Ok(ProgramTiming {
+            wake_interval,
+            timeout: None,
+        })
+    })
+    .unwrap();
+    let controls = [
+        run_code,
+        discover_tools::register().unwrap(),
+        task_control::register().unwrap(),
+    ];
+    thread
+        .register_tools(controls.into_iter().chain(extra).collect())
+        .await
+        .unwrap();
+}
+
+pub(super) async fn install_idle_controls(thread: &AgentHost) {
+    install(
+        thread,
+        |_, _| async { panic!("test must not admit a program") },
+        vec![],
+    )
+    .await;
+}
+
+struct ScriptedModel(mpsc::UnboundedSender<ModelStep>);
+
+struct ModelStep {
+    request: ModelRequest,
+    respond: oneshot::Sender<Vec<ModelToolCall>>,
+}
+
+impl ModelSession for ScriptedModel {
+    async fn prepare(&mut self, request: ModelRequest) -> Result<PreparedModelCall, ModelError> {
+        let (respond, response) = oneshot::channel();
+        let attempt_id = request.attempt_id.clone();
+        let base_context_revision = request.context.revision;
+        let cancellation = request.cancellation.clone();
+        self.0.send(ModelStep { request, respond }).unwrap();
+        Ok(PreparedModelCall::new(async move {
+            let tool_calls = tokio::select! {
+                calls = response => calls.expect("scripted response"),
+                () = cancellation.cancelled() => return Err(ModelError {
+                    context_recovery: None, kind: crate::model::ModelFailureKind::Cancelled,
+                    details: None, usage: Box::default(), source: None,
+                }),
+            };
+            Ok(ModelStepOutput {
+                attempt_id,
+                base_context_revision,
+                tool_calls,
+                content: vec![ContextContent::Text {
+                    text: "scripted response".into(),
+                }],
+                private_context: None,
+                usage: Default::default(),
+                turn_action: Default::default(),
+            })
+        }))
+    }
+
+    async fn close(&mut self) -> Result<(), ModelError> {
+        Ok(())
+    }
+}
+
+fn model_thread() -> (AgentHost, mpsc::UnboundedReceiver<ModelStep>) {
+    let (steps, received) = mpsc::unbounded_channel();
+    let thread =
+        AgentHost::start("native".into(), DynModelSession::new(ScriptedModel(steps))).unwrap();
+    (thread, received)
+}
+
+fn run(thread: &AgentHost) -> tokio::task::JoinHandle<Result<TurnCompletion, ThreadError>> {
+    let thread = thread.clone();
+    tokio::spawn(async move {
+        thread
+            .run_turn(TurnInput {
+                turn_id: "turn".into(),
+                attempt_prefix: "request".into(),
+                content: vec![ContextContent::Text {
+                    text: "run the program".into(),
+                }],
+                max_model_steps: ModelStepLimit::Unlimited,
+                cancellation: CancellationToken::new(),
+            })
+            .await
+    })
+}
+
+async fn complete(
+    running: tokio::task::JoinHandle<Result<TurnCompletion, ThreadError>>,
+) -> TurnCompletion {
+    tokio::time::timeout(Duration::from_secs(1), running)
+        .await
+        .expect("Turn settled")
+        .unwrap()
+        .unwrap()
+}
+
+async fn next_step(steps: &mut mpsc::UnboundedReceiver<ModelStep>) -> ModelStep {
+    let step = tokio::time::timeout(Duration::from_secs(1), steps.recv())
+        .await
+        .expect("model request")
+        .unwrap();
+    let mut names = step
+        .request
+        .tools
+        .iter()
+        .map(|tool| tool.definition.name())
+        .collect::<Vec<_>>();
+    names.sort_unstable();
+    assert_eq!(names, ["discover_tools", "run_code", "task"]);
+    step
+}
+
+fn call(id: &str, tool_id: &str, arguments: Value) -> ModelToolCall {
+    ModelToolCall {
+        call_id: id.into(),
+        tool_id: tool_id.into(),
+        arguments: OpaquePayload::new("application/json", 1, arguments.to_string()).unwrap(),
+        presentation_contract: None,
+        rejection: None,
+    }
+}
+
+async fn observe(
+    thread: &AgentHost,
+    predicate: impl Fn(&ThreadSnapshot) -> bool,
+) -> ThreadSnapshot {
+    let mut updates = thread.subscribe();
+    tokio::time::timeout(Duration::from_secs(1), async {
+        let current = thread.snapshot();
+        if predicate(&current) {
+            return current;
+        }
+        loop {
+            let observed = updates.next().await.expect("live Thread");
+            if predicate(&observed) {
+                return observed;
+            }
+        }
+    })
+    .await
+    .expect("owner publication")
+}
+
+async fn waiting(thread: &AgentHost) -> ThreadSnapshot {
+    observe(thread, |snapshot| {
+        snapshot
+            .execution
+            .as_ref()
+            .is_some_and(|execution| execution.phase == ExecutionPhase::Waiting)
+    })
+    .await
+}
+
+fn receipts(context: &ContextSnapshot) -> Vec<(&str, Value)> {
+    context
+        .records
+        .iter()
+        .filter_map(|record| match &record.source {
+            ContextSource::ToolResult { call_id, tool_id } if tool_id == "run_code" => {
+                let [ContextContent::Text { text }] = record.content.as_slice() else {
+                    panic!("malformed receipt");
+                };
+                Some((call_id.as_str(), serde_json::from_str(text).unwrap()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn reports(context: &ContextSnapshot) -> Vec<Value> {
+    context
+        .records
+        .iter()
+        .filter(|record| {
+            matches!(
+                record.source,
+                ContextSource::AgentMessage {
+                    purpose: crate::context::AgentMessageKind::Report,
+                    ..
+                }
+            )
+        })
+        .filter_map(|record| match record.content.first() {
+            Some(ContextContent::Text { text }) => {
+                Some(serde_json::from_str(text).expect("structured report"))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn assert_no_step(steps: &mut mpsc::UnboundedReceiver<ModelStep>) {
+    assert!(
+        matches!(steps.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
+        "unexpected model request"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn receipts_pair_once_and_second_program_completion_wakes_before_first() {
+    let (thread, mut steps) = model_thread();
+    let a = CancellationToken::new();
+    let b = CancellationToken::new();
+    install(
+        &thread,
+        {
+            let a = a.clone();
+            let b = b.clone();
+            move |arguments, context| {
+                let token = if context.call_id == "a" {
+                    a.clone()
+                } else {
+                    b.clone()
+                };
+                async move {
+                    token.cancelled().await;
+                    let input: Value = serde_json::from_str(arguments.content()).unwrap();
+                    Ok(ToolOutput::json(
+                        json!({"output": input["code"], "error": null}),
+                    ))
+                }
+            }
+        },
+        vec![],
+    )
+    .await;
+    let running = run(&thread);
+    next_step(&mut steps)
+        .await
+        .respond
+        .send(vec![
+            call(
+                "a",
+                "run_code",
+                json!({"code":"first", "wakeIntervalMs": -1}),
+            ),
+            call(
+                "b",
+                "run_code",
+                json!({"code":"second", "wakeIntervalMs": -1}),
+            ),
+        ])
+        .unwrap();
+    let snapshot = waiting(&thread).await;
+    assert_eq!(
+        receipts(&snapshot.context),
+        [
+            ("a", json!({"id":"task:a","status":"running"})),
+            ("b", json!({"id":"task:b","status":"running"}))
+        ]
+    );
+    assert_eq!(snapshot.wake_messages_through, snapshot.consumed_messages);
+    tokio::time::advance(Duration::from_secs(900)).await;
+    assert_no_step(&mut steps);
+
+    b.cancel();
+    let second = next_step(&mut steps).await;
+    let event = reports(&second.request.context);
+    assert_eq!(event.len(), 1);
+    assert_eq!(event[0]["event"], "task_completed");
+    assert_eq!(event[0]["id"], "task:b");
+    assert_eq!(event[0]["status"], "succeeded");
+    assert_eq!(event[0]["resultRef"], "task:b");
+    assert_eq!(
+        thread.snapshot().tasks["task:a"].status,
+        task::TaskStatus::Running
+    );
+    second.respond.send(vec![]).unwrap();
+    waiting(&thread).await;
+    assert_no_step(&mut steps);
+
+    a.cancel();
+    let third = next_step(&mut steps).await;
+    assert_eq!(
+        reports(&third.request.context)
+            .iter()
+            .map(|event| event["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["task:b", "task:a"]
+    );
+    assert_eq!(receipts(&third.request.context).len(), 2);
+    third.respond.send(vec![]).unwrap();
+    assert_eq!(complete(running).await.model_steps, 3);
+    assert_no_step(&mut steps);
+    thread.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn program_ticks_respect_the_deadline_and_yield_to_terminal_during_model_work() {
+    let (thread, mut steps) = model_thread();
+    let finish = CancellationToken::new();
+    install(
+        &thread,
+        {
+            let finish = finish.clone();
+            move |_, _| {
+                let finish = finish.clone();
+                async move {
+                    finish.cancelled().await;
+                    Ok(ToolOutput::json(json!({"output":"finished","error":null})))
+                }
+            }
+        },
+        vec![],
+    )
+    .await;
+    let running = run(&thread);
+    next_step(&mut steps)
+        .await
+        .respond
+        .send(vec![call("program", "run_code", json!({"code":"held"}))])
+        .unwrap();
+    waiting(&thread).await;
+    tokio::time::advance(Duration::from_millis(299_999)).await;
+    assert_no_step(&mut steps);
+    tokio::time::advance(Duration::from_millis(1)).await;
+    let tick = next_step(&mut steps).await;
+    let delivered = reports(&tick.request.context);
+    assert_eq!(delivered.len(), 1);
+    assert_eq!(delivered[0]["event"], "task_tick");
+    assert_eq!(delivered[0]["elapsedMs"], 300_000);
+    assert_eq!(delivered[0]["status"], "running");
+    assert_no_step(&mut steps);
+    tick.respond.send(vec![]).unwrap();
+    waiting(&thread).await;
+    tokio::time::advance(Duration::from_secs(300)).await;
+    let tick = next_step(&mut steps).await;
+    let delivered = reports(&tick.request.context);
+    assert_eq!(delivered.len(), 2);
+    assert_eq!(delivered[1]["event"], "task_tick");
+    assert_eq!(delivered[1]["elapsedMs"], 600_000);
+    tokio::time::advance(Duration::from_secs(1_200)).await;
+    finish.cancel();
+    observe(&thread, |snapshot| {
+        snapshot
+            .inbox
+            .iter()
+            .any(|record| record.message.id == "task-result:task:program")
+    })
+    .await;
+    assert_no_step(&mut steps);
+    tick.respond.send(vec![]).unwrap();
+    let terminal = next_step(&mut steps).await;
+    let delivered = reports(&terminal.request.context);
+    assert_eq!(
+        delivered
+            .iter()
+            .map(|event| event["event"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["task_tick", "task_tick", "task_completed"]
+    );
+    terminal.respond.send(vec![]).unwrap();
+    assert_eq!(complete(running).await.model_steps, 4);
+    assert_no_step(&mut steps);
+    thread.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn completion_at_the_second_period_replaces_an_undelivered_tick() {
+    for input in [
+        json!({"code":"held"}),
+        json!({"code":"held","wakeIntervalMs":1500}),
+    ] {
+        let period_ms = input["wakeIntervalMs"].as_u64().unwrap_or(300_000);
+        let (thread, mut steps) = model_thread();
+        let finish = CancellationToken::new();
+        install(
+            &thread,
+            {
+                let finish = finish.clone();
+                move |_, _| {
+                    let finish = finish.clone();
+                    async move {
+                        finish.cancelled().await;
+                        Ok(ToolOutput::json(json!({"output":"finished","error":null})))
+                    }
+                }
+            },
+            vec![],
+        )
+        .await;
+        let running = run(&thread);
+        next_step(&mut steps)
+            .await
+            .respond
+            .send(vec![call("program", "run_code", input)])
+            .unwrap();
+        waiting(&thread).await;
+        tokio::time::advance(Duration::from_millis(period_ms - 1)).await;
+        assert_no_step(&mut steps);
+        tokio::time::advance(Duration::from_millis(1)).await;
+        let tick = next_step(&mut steps).await;
+        let delivered = reports(&tick.request.context);
+        assert_eq!(delivered.len(), 1);
+        assert_eq!(delivered[0]["event"], "task_tick");
+        assert_eq!(delivered[0]["elapsedMs"], period_ms);
+
+        // Hold the API request so the due tick and completion can both reach the Owner
+        // in the same clock interval before the next model request freezes its input.
+        tokio::time::advance(Duration::from_millis(period_ms)).await;
+        finish.cancel();
+        observe(&thread, |snapshot| {
+            snapshot
+                .inbox
+                .iter()
+                .any(|record| record.message.id == "task-result:task:program")
+        })
+        .await;
+        assert_no_step(&mut steps);
+        tick.respond.send(vec![]).unwrap();
+        let terminal = next_step(&mut steps).await;
+        let delivered = reports(&terminal.request.context);
+        assert_eq!(delivered.len(), 2);
+        assert_eq!(delivered[0]["event"], "task_tick");
+        assert_eq!(delivered[1]["event"], "task_completed");
+        assert_eq!(delivered[1]["id"], "task:program");
+        terminal.respond.send(vec![]).unwrap();
+        assert_eq!(complete(running).await.model_steps, 3);
+        assert_no_step(&mut steps);
+        thread.close().await.unwrap();
+    }
+}
+
+struct ProbeProcess {
+    started: CancellationToken,
+    finish: CancellationToken,
+}
+
+impl ProbeProcess {
+    fn registration(self) -> Registration {
+        self.with_admission(ProcessAdmission::new(
+            |_| Ok("workspace".into()),
+            |context, domain| {
+                Ok(ProcessBootstrap::new(
+                    domain.to_owned(),
+                    context.task_id.to_owned(),
+                ))
+            },
+        ))
+    }
+
+    fn with_admission(self, admission: ProcessAdmission) -> Registration {
+        Registration::prepare("probe_process".into(), self.definition().clone(), false)
+            .unwrap()
+            .attach(ToolHandle::new(self))
+            .with_process_spawn(admission)
+    }
+}
+
+impl Tool for ProbeProcess {
+    type Input = OpaquePayload;
+    type Context = CallContext;
+    type Output = ToolOutput;
+    type Error = ToolError;
+
+    fn definition(&self) -> &ToolDefinition {
+        static DEFINITION: LazyLock<ToolDefinition> = LazyLock::new(|| {
+            ToolDefinition::text("probe_process", "Controlled managed process author").unwrap()
+        });
+        &DEFINITION
+    }
+
+    async fn execute(
+        &self,
+        _: OpaquePayload,
+        context: CallContext,
+    ) -> Result<ToolOutput, ToolError> {
+        let access = context.tasks.as_ref().unwrap();
+        let bootstrap = access.take_process_bootstrap().expect("reserved process");
+        let id = bootstrap.into_reservation::<String>().unwrap();
+        assert_eq!(id, access.current_task_id());
+        assert!(access.take_process_bootstrap().is_none());
+        self.started.cancel();
+        tokio::select! {
+            () = self.finish.cancelled() => Ok(ToolOutput::json(json!({"exitCode": 0}))),
+            () = context.cancellation.cancelled() => Err(ToolError::new(ThreadError::Cancelled)),
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn process_wait_timeout_resumes_program_and_leaves_one_later_process_notice() {
+    let (thread, mut steps) = model_thread();
+    let process_started = CancellationToken::new();
+    let process_finish = CancellationToken::new();
+    let (started, mut pid_received) = mpsc::unbounded_channel();
+    install(
+        &thread,
+        move |_, context| {
+            let started = started.clone();
+            async move {
+                let tasks = context.tasks.unwrap();
+                let receipt = tasks
+                    .spawn_nested("probe_process".into(), OpaquePayload::text("launch"))
+                    .await
+                    .map_err(ToolError::new)?;
+                let deadline = tokio::time::Instant::now() + Duration::from_millis(20);
+                started.send(receipt.id.clone()).unwrap();
+                let result = tasks
+                    .wait_terminal(&receipt.id, Some("workspace"), Some(deadline))
+                    .await
+                    .map_err(ToolError::new)?;
+                let ProcessWait::TimedOut(process) = result else {
+                    panic!("physical process was held: {result:?}")
+                };
+                assert_eq!(process.id, receipt.id);
+                assert!(!process.cancel_requested);
+                Ok(ToolOutput::json(
+                    json!({"output": "wait expired", "error": null}),
+                ))
+            }
+        },
+        vec![
+            ProbeProcess {
+                started: process_started.clone(),
+                finish: process_finish.clone(),
+            }
+            .registration(),
+        ],
+    )
+    .await;
+    let running = run(&thread);
+    next_step(&mut steps)
+        .await
+        .respond
+        .send(vec![call(
+            "waiter",
+            "run_code",
+            json!({"code":"wait", "wakeIntervalMs": -1}),
+        )])
+        .unwrap();
+    let pid = tokio::time::timeout(Duration::from_secs(1), pid_received.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(1), process_started.cancelled())
+        .await
+        .expect("process author started");
+    waiting(&thread).await;
+    tokio::time::advance(Duration::from_millis(19)).await;
+    assert_no_step(&mut steps);
+    tokio::time::advance(Duration::from_millis(1)).await;
+    let second = next_step(&mut steps).await;
+    let program_delivery = reports(&second.request.context);
+    assert_eq!(program_delivery.len(), 1);
+    assert_eq!(program_delivery[0]["id"], "task:waiter");
+    assert_eq!(program_delivery[0]["status"], "succeeded");
+    assert!(
+        program_delivery[0]["preview"]
+            .as_str()
+            .unwrap()
+            .contains("wait expired")
+    );
+    let process = &thread.snapshot().tasks[&pid];
+    assert_eq!(process.kind, task::TaskKind::Process);
+    assert_eq!(process.lifetime_owner, task::LifetimeOwner::Thread);
+    assert_eq!(process.status, task::TaskStatus::Running);
+    assert!(!process.cancel_requested);
+
+    process_finish.cancel();
+    observe(&thread, |snapshot| {
+        snapshot
+            .inbox
+            .iter()
+            .any(|record| record.message.source_id == pid)
+    })
+    .await;
+    assert_no_step(&mut steps);
+    second.respond.send(vec![]).unwrap();
+    let third = next_step(&mut steps).await;
+    let delivered = reports(&third.request.context);
+    assert_eq!(delivered.len(), 2);
+    assert_eq!(delivered[1]["id"], pid);
+    assert_eq!(delivered[1]["kind"], "process");
+    assert_eq!(delivered[1]["status"], "succeeded");
+    third.respond.send(vec![]).unwrap();
+    assert_eq!(complete(running).await.model_steps, 3);
+    assert_no_step(&mut steps);
+    thread.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn process_completed_before_registration_of_wait_is_observed_without_extra_notice() {
+    let (thread, mut steps) = model_thread();
+    let finish_process = CancellationToken::new();
+    let begin_wait = CancellationToken::new();
+    let observed = CancellationToken::new();
+    let finish_program = CancellationToken::new();
+    let (pid, mut handle) = mpsc::unbounded_channel();
+    install(
+        &thread,
+        {
+            let begin_wait = begin_wait.clone();
+            let observed = observed.clone();
+            let finish_program = finish_program.clone();
+            move |_, context| {
+                let begin_wait = begin_wait.clone();
+                let observed = observed.clone();
+                let finish_program = finish_program.clone();
+                let pid = pid.clone();
+                async move {
+                    let tasks = context.tasks.unwrap();
+                    let receipt = tasks
+                        .spawn_nested("probe_process".into(), OpaquePayload::text("launch"))
+                        .await
+                        .map_err(ToolError::new)?;
+                    pid.send(receipt.id.clone()).unwrap();
+                    begin_wait.cancelled().await;
+                    let ProcessWait::Terminal(observation) = tasks
+                        .wait_terminal(&receipt.id, None, None)
+                        .await
+                        .map_err(ToolError::new)?
+                    else {
+                        panic!("no deadline")
+                    };
+                    let data = observation.delivery().output.data().unwrap().clone();
+                    observation.observed().await.map_err(ToolError::new)?;
+                    observed.cancel();
+                    finish_program.cancelled().await;
+                    Ok(ToolOutput::json(json!({"output": data, "error": null})))
+                }
+            }
+        },
+        vec![
+            ProbeProcess {
+                started: CancellationToken::new(),
+                finish: finish_process.clone(),
+            }
+            .registration(),
+        ],
+    )
+    .await;
+    let running = run(&thread);
+    next_step(&mut steps)
+        .await
+        .respond
+        .send(vec![call(
+            "observer",
+            "run_code",
+            json!({"code":"observe", "wakeIntervalMs": -1}),
+        )])
+        .unwrap();
+    let pid = tokio::time::timeout(Duration::from_secs(1), handle.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    finish_process.cancel();
+    let committed = tokio::time::timeout(
+        Duration::from_secs(1),
+        thread.wait_task(&pid, CancellationToken::new()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(matches!(committed.outcome, ToolOutcome::Succeeded));
+    assert_no_step(&mut steps);
+    assert!(thread.snapshot().inbox.is_empty());
+    waiting(&thread).await;
+    let mut current_dirty = thread.subscribe_current_dirty();
+    let pending_cut = thread
+        .capture_current(CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(
+        *current_dirty.borrow_and_update(),
+        pending_cut.snapshot_revision
+    );
+    begin_wait.cancel();
+    tokio::time::timeout(Duration::from_secs(1), observed.cancelled())
+        .await
+        .unwrap();
+    assert!(
+        current_dirty.has_changed().unwrap(),
+        "the observed notice must mark Current dirty before acknowledging Lua"
+    );
+    let observed_cut = thread
+        .capture_current(CancellationToken::new())
+        .await
+        .unwrap();
+    assert!(observed_cut.snapshot_revision > pending_cut.snapshot_revision);
+    assert_no_step(&mut steps);
+    assert_eq!(
+        thread.snapshot().tasks["task:observer"].status,
+        task::TaskStatus::Running
+    );
+
+    for (cut, expects_process_notice) in [(pending_cut, true), (observed_cut, false)] {
+        let bytes = serde_json::to_vec(&cut).unwrap();
+        let saved: current::ThreadCurrent = serde_json::from_slice(&bytes).unwrap();
+        let restored = saved.activate_paused("native").unwrap();
+        assert_eq!(
+            restored
+                .state
+                .inbox
+                .iter()
+                .any(|record| record.message.source_id == pid),
+            expects_process_notice
+        );
+        assert_eq!(
+            restored.state.tasks["task:observer"].status,
+            task::TaskStatus::Interrupted
+        );
+    }
+    finish_program.cancel();
+
+    let second = next_step(&mut steps).await;
+    let delivered = reports(&second.request.context);
+    assert_eq!(delivered.len(), 1);
+    assert_eq!(delivered[0]["id"], "task:observer");
+    assert!(
+        delivered[0]["preview"]
+            .as_str()
+            .unwrap()
+            .contains("exitCode")
+    );
+    second.respond.send(vec![]).unwrap();
+    assert_eq!(complete(running).await.model_steps, 2);
+    assert_no_step(&mut steps);
+    thread.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn interaction_answer_resumes_the_original_program_without_a_model_request() {
+    use interactions::{InteractionResolution, InteractionResponse, InteractionState};
+    let (thread, mut steps) = model_thread();
+    let finish = CancellationToken::new();
+    let (answered, mut answers) = mpsc::unbounded_channel();
+    install(&thread, {
+        let finish = finish.clone();
+        move |_, context| {
+            let finish = finish.clone();
+            let answered = answered.clone();
+            async move {
+                let tasks = context.tasks.unwrap();
+                let arguments = OpaquePayload::new("application/json", 1, r#"{"questions":[{"id":"colour","header":"Colour","question":"Which colour?"}]}"#).unwrap();
+                let completion = tasks.call_nested("request_user_input".into(), arguments, context.cancellation).await.map_err(ToolError::new)?;
+                assert!(matches!(completion.outcome(), ToolOutcome::Succeeded));
+                let data = completion.output().unwrap().data().unwrap().clone();
+                answered.send(data.clone()).unwrap();
+                finish.cancelled().await;
+                Ok(ToolOutput::json(json!({"output": data, "error": null})))
+            }
+        }
+    }, vec![crate::control::request_user_input::register().unwrap()]).await;
+    let running = run(&thread);
+    next_step(&mut steps)
+        .await
+        .respond
+        .send(vec![call(
+            "questions",
+            "run_code",
+            json!({"code":"ask", "wakeIntervalMs": -1}),
+        )])
+        .unwrap();
+    let pending = observe(&thread, |snapshot| {
+        snapshot
+            .interactions
+            .values()
+            .any(|interaction| interaction.state == InteractionState::Pending)
+    })
+    .await;
+    let pending = pending.interactions.values().next().unwrap();
+    let answer = json!({"answers": {"colour": "green"}});
+    let resolved = thread
+        .resolve_interaction(InteractionResolution {
+            continuation: Some(input::ThreadInput {
+                id: "legacy-answer-input".into(),
+                purpose: input::InputPurpose::Message,
+                payload: OpaquePayload::text("legacy continuation"),
+                context: vec![],
+            }),
+            id: pending.request.id.clone(),
+            expected_revision: pending.revision,
+            response: InteractionResponse {
+                payload: OpaquePayload::new("application/json", 1, answer.to_string()).unwrap(),
+                context: vec![],
+            },
+            mutations: vec![],
+        })
+        .await
+        .unwrap();
+    assert!(matches!(resolved.state, InteractionState::Resolved(_)));
+    assert!(resolved.continuation_id.is_none());
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(1), answers.recv())
+            .await
+            .unwrap(),
+        Some(answer)
+    );
+    assert_no_step(&mut steps);
+    assert!(thread.snapshot().inputs.is_empty());
+
+    finish.cancel();
+    let second = next_step(&mut steps).await;
+    let delivered = reports(&second.request.context);
+    assert_eq!(delivered.len(), 1);
+    assert_eq!(delivered[0]["id"], "task:questions");
+    assert!(delivered[0]["preview"].as_str().unwrap().contains("green"));
+    second.respond.send(vec![]).unwrap();
+    assert_eq!(complete(running).await.model_steps, 2);
+    thread.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn rejected_program_and_hidden_tool_pair_errors_and_wake_the_next_step() {
+    let (thread, mut steps) = model_thread();
+    let process_started = CancellationToken::new();
+    install(
+        &thread,
+        |_, _| async { panic!("rejected program must never execute") },
+        vec![
+            ProbeProcess {
+                started: process_started.clone(),
+                finish: CancellationToken::new(),
+            }
+            .registration(),
+        ],
+    )
+    .await;
+    let running = run(&thread);
+    let mut hidden = call("hidden", "probe_process", json!({}));
+    hidden.rejection = Some(crate::model::ModelToolCallRejection::UnknownTool {
+        name: "probe_process".into(),
+    });
+    next_step(&mut steps)
+        .await
+        .respond
+        .send(vec![
+            call(
+                "invalid",
+                "run_code",
+                json!({"code":"invalid", "wakeIntervalMs": 0}),
+            ),
+            hidden,
+            call(
+                "catalog",
+                "discover_tools",
+                json!({"ids":["probe_process"]}),
+            ),
+        ])
+        .unwrap();
+    let second = next_step(&mut steps).await;
+    let paired = second
+        .request
+        .context
+        .records
+        .iter()
+        .filter_map(|record| match &record.source {
+            ContextSource::ToolResult { call_id, .. } => {
+                let [ContextContent::Text { text }] = record.content.as_slice() else {
+                    panic!("expected one result body")
+                };
+                let data: Value = serde_json::from_str(text).unwrap();
+                Some((call_id.as_str(), data))
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        paired.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+        ["invalid", "hidden", "catalog"]
+    );
+    assert_eq!(paired[0].1["error"]["code"], "invalid_argument");
+    assert_eq!(paired[1].1["error"]["code"], "permission_denied");
+    assert_eq!(paired[0].1["notStarted"], true);
+    assert_eq!(paired[1].1["notStarted"], true);
+    assert_eq!(paired[2].1["tools"][0]["id"], "probe_process");
+    assert!(!process_started.is_cancelled());
+    let snapshot = thread.snapshot();
+    assert!(snapshot.tasks.is_empty());
+    assert!(snapshot.terminal_tasks.is_empty());
+    assert!(reports(&second.request.context).is_empty());
+    second.respond.send(vec![]).unwrap();
+    assert_eq!(complete(running).await.model_steps, 2);
+    assert_no_step(&mut steps);
+    thread.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn cold_current_preserves_a_delivered_program_and_settles_an_unrestorable_one() {
+    let (thread, mut steps) = model_thread();
+    install(
+        &thread,
+        |_, context| async move {
+            if context.call_id == "held" {
+                context.cancellation.cancelled().await;
+                return Err(ToolError::new(ThreadError::Cancelled));
+            }
+            Ok(ToolOutput::json(
+                json!({"output":"original completed value","error":null}),
+            ))
+        },
+        vec![],
+    )
+    .await;
+    let running = run(&thread);
+    next_step(&mut steps)
+        .await
+        .respond
+        .send(vec![
+            call(
+                "done",
+                "run_code",
+                json!({"code":"completed", "wakeIntervalMs": -1}),
+            ),
+            call(
+                "held",
+                "run_code",
+                json!({"code":"cannot restore", "wakeIntervalMs": -1}),
+            ),
+        ])
+        .unwrap();
+    let completed = next_step(&mut steps).await;
+    let reports_before_save = reports(&completed.request.context);
+    assert_eq!(reports_before_save.len(), 1);
+    assert!(
+        reports_before_save[0]["preview"]
+            .as_str()
+            .unwrap()
+            .contains("original completed value")
+    );
+    completed.respond.send(vec![]).unwrap();
+    waiting(&thread).await;
+    let current = thread
+        .capture_current(CancellationToken::new())
+        .await
+        .unwrap();
+    let encoded = serde_json::to_string(&current).unwrap();
+    let current = serde_json::from_str(&encoded).unwrap();
+    thread.close().await.unwrap();
+    assert!(matches!(
+        running.await.unwrap(),
+        Err(ThreadError::Cancelled)
+    ));
+
+    let (observed, mut steps) = mpsc::unbounded_channel();
+    let restored =
+        AgentHost::restore_current(current, Some(DynModelSession::new(ScriptedModel(observed))))
+            .unwrap();
+    install_idle_controls(&restored).await;
+    assert_no_step(&mut steps);
+    assert_eq!(
+        restored.snapshot().tasks["task:held"].status,
+        task::TaskStatus::Interrupted
+    );
+    let resuming = tokio::spawn({
+        let restored = restored.clone();
+        async move {
+            restored
+                .resume_current(
+                    "restored".into(),
+                    ModelStepLimit::Unlimited,
+                    CancellationToken::new(),
+                )
+                .await
+        }
+    });
+    let request = next_step(&mut steps).await;
+    let delivered = reports(&request.request.context);
+    assert_eq!(delivered.len(), 2);
+    assert_eq!(delivered[0], reports_before_save[0]);
+    assert_eq!(delivered[1]["id"], "task:held");
+    assert_eq!(delivered[1]["status"], "interrupted");
+    assert_eq!(receipts(&request.request.context).len(), 2);
+    request.respond.send(vec![]).unwrap();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(1), resuming)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .model_steps,
+        1
+    );
+    assert_no_step(&mut steps);
+    restored.close().await.unwrap();
+}
+
+mod cold_repair;
+mod discovery;
+mod process_admission;
+mod process_observation;

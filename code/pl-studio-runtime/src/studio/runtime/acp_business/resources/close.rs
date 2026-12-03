@@ -21,8 +21,12 @@ impl AcpResources {
         // The protocol producer has settled (or exceeded its budget): close statistics
         // admission only now, so the terminal of an interrupted prompt is still admitted.
         self.end_statistics();
+        self.join_interaction_wakeup(&mut owned).await;
+        let host_calls_complete = self.join_host_calls(&mut owned, &host_mcp).await;
+        let persistence_complete =
+            host_calls_complete && self.close_workflow_persistence(&mut owned).await;
         let workspace_complete = self.join_workspace_close(&mut owned).await;
-        if workspace_complete {
+        if workspace_complete && host_calls_complete {
             self.close_host_tools(&mut owned, &mut host_mcp).await;
         }
         let local_complete = owned.join.is_none()
@@ -32,6 +36,7 @@ impl AcpResources {
             && owned.title_join.is_none()
             && owned.report_join.is_none()
             && owned.measurement_join.is_none()
+            && persistence_complete
             && host_mcp.is_none()
             && workspace_complete;
         let closed_account = if local_complete {
@@ -56,6 +61,86 @@ impl AcpResources {
             account.notify_member_closed();
         }
         outcome
+    }
+
+    async fn join_host_calls(&self, owned: &mut Owned, host_mcp: &Option<HostMcp>) -> bool {
+        let Some(service) = host_mcp else {
+            return true;
+        };
+        if tokio::time::timeout_at(self.cleanup.deadline(), service.join_calls())
+            .await
+            .is_ok()
+        {
+            return true;
+        }
+        owned
+            .driver_error
+            .get_or_insert_with(|| "ACP Host MCP calls are still closing".into());
+        false
+    }
+
+    async fn close_workflow_persistence(&self, owned: &mut Owned) -> bool {
+        // A running wakeup may still need to settle a known unsent attempt.
+        // Keep the old owner until both that settlement and any earlier writes drain.
+        if owned.interaction_wakeup_join.is_some() {
+            return false;
+        }
+        if owned.workflow_persistence_closed {
+            return true;
+        }
+        let Some(owner) = self.workflow_plan.get() else {
+            return true;
+        };
+        let closing = owned.workflow_persistence_close.get_or_insert_with(|| {
+            let owner = owner.clone();
+            tokio::spawn(async move { owner.close_persistence().await })
+        });
+        let Ok(result) = tokio::time::timeout_at(self.cleanup.deadline(), closing).await else {
+            owned
+                .driver_error
+                .get_or_insert_with(|| "ACP workflow persistence shutdown is pending".into());
+            return false;
+        };
+        owned.workflow_persistence_close = None;
+        match result
+            .map_err(anyhow::Error::from)
+            .and_then(|result| result)
+        {
+            Ok(()) => {
+                owned.workflow_persistence_closed = true;
+                true
+            }
+            Err(error) => {
+                owned.driver_error.get_or_insert_with(|| {
+                    format!("ACP workflow persistence shutdown failed: {error:#}")
+                });
+                false
+            }
+        }
+    }
+
+    async fn join_interaction_wakeup(&self, owned: &mut Owned) {
+        let Some(join) = owned.interaction_wakeup_join.as_mut() else {
+            return;
+        };
+        let Ok(result) = tokio::time::timeout_at(self.cleanup.deadline(), join).await else {
+            owned.driver_error.get_or_insert_with(|| {
+                self.interaction_wakeup_error
+                    .borrow()
+                    .clone()
+                    .unwrap_or_else(|| "ACP interaction wakeup shutdown is pending".into())
+            });
+            return;
+        };
+        owned.interaction_wakeup_join = None;
+        if let Err(error) = result
+            .map_err(anyhow::Error::from)
+            .and_then(|result| result)
+        {
+            owned
+                .driver_error
+                .get_or_insert_with(|| format!("ACP interaction wakeup failed: {error}"));
+        }
     }
 
     async fn close_unpublished_and_projections(&self, owned: &mut Owned) {
@@ -116,7 +201,9 @@ impl AcpResources {
         if let Some(service) = host_mcp.as_mut() {
             match tokio::time::timeout_at(self.cleanup.deadline(), service.close()).await {
                 Ok(Ok(())) => {
-                    self.mcp_injected.store(false, Ordering::Release);
+                    if let Some(mcp) = self.mounted_mcp.get() {
+                        mcp.injected.store(false, Ordering::Release);
+                    }
                 }
                 Ok(Err(error)) => {
                     owned.driver_error = Some(error.to_string());

@@ -1,6 +1,6 @@
 import 'dart:async';
-import 'dart:math';
 import 'dart:typed_data';
+import 'dart:math';
 
 import '../../accounts_ports.dart';
 import '../../accounts.dart' show AcpAccountIdentity, AccountDemand;
@@ -53,8 +53,6 @@ class AnyworkClient {
     MutationBoard? mutationBoard,
     AccountDomainResources? accountDomains,
     AcpBusinessPort? acpBusinessPort,
-    Future<String?> Function(Uint8List)? clipboardImageStager,
-    Future<void> Function(String)? clipboardImageCleanup,
     StudioUpdateApi? updateApi,
     bool updatesEnabled = false,
     int Function()? threadCommandsClock,
@@ -115,8 +113,6 @@ class AnyworkClient {
         ),
         selectionNavigationGeneration: () => selection.navigationGeneration,
       ),
-      clipboardImageStager: clipboardImageStager,
-      clipboardImageCleanup: clipboardImageCleanup,
     );
     updates = StudioUpdateClient(
       api: updateApi ?? const _DisabledUpdateApi(),
@@ -171,6 +167,12 @@ class AnyworkClient {
   /// Safe for Native-only applications and directory metadata still in flight.
   bool hasAcpConversation(String threadId) =>
       _acpSessions?.conversationForThread(threadId) != null;
+
+  /// Reads the agent's information without opening or activating the thread.
+  Future<NativeAgentInfoSnapshot> readThreadAgentInfo(String threadId) async {
+    _ensureOpen();
+    return transport.readThreadAgentInfo(threadId);
+  }
 
   /// Loads the frozen workflow graph on demand for runtime status inspection.
   Future<WorkflowRuntimeGraphSnapshotView?> getThreadWorkflowGraph(
@@ -779,6 +781,18 @@ class AnyworkClient {
   Future<Uint8List> readAttachmentBytes(String threadId, String attachmentId) =>
       _query(() => transport.readThreadAttachment(threadId, attachmentId));
 
+  Future<AttachmentLocationView?> threadAttachmentLocation(
+    String threadId,
+    String attachmentId,
+  ) => _query(() => transport.threadAttachmentLocation(threadId, attachmentId));
+
+  Future<List<AttachmentRecordView>> listThreadAttachmentRecords(
+    String threadId,
+  ) => _query(() => transport.listThreadAttachmentRecords(threadId));
+
+  Future<bool> cancelComposerOperation(String operationId) =>
+      _query(() => transport.cancelComposerOperation(operationId));
+
   Future<T> _query<T>(Future<T> Function() read) async {
     _ensureOpen();
     return _queries.run(read);
@@ -1160,7 +1174,7 @@ class AnyworkClient {
           Future<CloseReport>.sync(() => updates.retryCleanup(budget: budget)),
           budget,
         ),
-      _joinOwner('drafts', Future<void>.sync(drafts.retryCleanup), budget),
+      _joinOwner('drafts', Future<void>.sync(drafts.close), budget),
       for (final entry in pending.entries)
         if (identical(_pendingJoins[entry.key], entry.value))
           _joinOwner(entry.key, entry.value, budget),

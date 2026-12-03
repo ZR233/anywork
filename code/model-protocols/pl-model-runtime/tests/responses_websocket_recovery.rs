@@ -44,13 +44,13 @@ fn runtime(
         .extra
         .binding
         .set_transport(ModelTransportProfile::responses_websocket());
-    ModelRuntime::bind(
+    ModelRuntime::bind_with_files(
         "fixture",
         endpoint,
         model,
         &pl_model_openai_wire::OPENAI_WIRE_CODEC,
         policy,
-        None,
+        &pl_model_openai_wire::files::OpenAiFiles::new(),
     )
     .unwrap()
 }

@@ -6,30 +6,29 @@ frb_attachment_types.BridgeStudioPromptInput _bridgePromptInput(
   return frb_attachment_types.BridgeStudioPromptInput(
     inputId: input.inputId,
     text: input.text,
-    attachmentDraftIds: input.attachmentDraftIds,
+    attachments: input.attachments.map(_bridgeAttachment).toList(),
   );
 }
 
-AttachmentDraftView _attachmentDraftFromFrb(
-  frb_attachment_types.BridgeAttachmentDraft value,
-) {
-  return AttachmentDraftView(
-    id: value.draftId,
-    modality: switch (value.modality) {
-      frb_attachment_types.BridgeAttachmentModality.image =>
-        AttachmentModalityView.image,
-      frb_attachment_types.BridgeAttachmentModality.video =>
-        AttachmentModalityView.video,
-      frb_attachment_types.BridgeAttachmentModality.file =>
-        AttachmentModalityView.file,
-    },
-    mediaType: value.mediaType,
-    filename: value.filename,
-    byteSize: value.byteSize.toInt(),
-    width: value.width,
-    height: value.height,
-  );
-}
+frb_attachment_types.BridgeComposerAttachmentSource _bridgeAttachment(
+  AttachmentRef ref,
+) => switch (ref.source) {
+  LocalFileAttachmentSource(:final path, :final securityBookmark) =>
+    frb_attachment_types.BridgeComposerAttachmentSource.localFile(
+      path: path,
+      securityBookmark: securityBookmark,
+    ),
+  BytesAttachmentSource(:final filename, :final bytes) =>
+    frb_attachment_types.BridgeComposerAttachmentSource.bytes(
+      filename: filename,
+      bytes: bytes,
+    ),
+  RemoteUrlAttachmentSource(:final url, :final filename) =>
+    frb_attachment_types.BridgeComposerAttachmentSource.remoteUrl(
+      url: url,
+      filename: filename,
+    ),
+};
 
 void _observeBackground(Future<void> future) {
   unawaited(future.then<void>((_) {}, onError: (Object _, StackTrace _) {}));
@@ -1015,6 +1014,15 @@ class FrbStudioTransport
   }
 
   @override
+  Future<NativeAgentInfoSnapshot> readThreadAgentInfo(String threadId) async {
+    await _ensureReady();
+    final snapshot = await _bridgeCall(
+      () => frb_agent_info.studioReadThreadAgentInfo(threadId: threadId),
+    );
+    return _nativeAgentInfoSnapshotFromFrb(snapshot);
+  }
+
+  @override
   Future<WorkflowRuntimeGraphSnapshotView?> getThreadWorkflowGraph(
     String threadId,
   ) async {
@@ -1778,61 +1786,62 @@ class FrbStudioTransport
   }
 
   @override
-  Future<List<AttachmentDraftView>> admitAttachmentDrafts(
-    AttachmentAdmissionContext context,
-    List<AttachmentDraftSource> sources,
+  Future<bool> cancelComposerOperation(String operationId) async {
+    await _ensureReady();
+    return _bridgeCall(
+      () => frb_attachment.cancelComposerOperation(operationId: operationId),
+    );
+  }
+
+  @override
+  Future<AttachmentLocationView?> threadAttachmentLocation(
+    String threadId,
+    String attachmentId,
   ) async {
     await _ensureReady();
-    final drafts = await _bridgeCall(
-      () => frb_attachment.admitAttachmentDrafts(
-        context: switch (context) {
-          ExistingThreadAttachmentAdmissionContext(:final threadId) =>
-            frb_attachment_types
-                .BridgeAttachmentAdmissionContext.existingThread(
-              threadId: threadId,
-            ),
-          NewThreadAttachmentAdmissionContext(:final route) =>
-            frb_attachment_types.BridgeAttachmentAdmissionContext.newThread(
-              route: frb.BridgeNewThreadModelRoute(
-                accountId: route.accountId,
-                modelId: route.modelId,
-                effort: route.effort.isEmpty ? null : route.effort,
-              ),
-            ),
-        },
-        sources: [
-          for (final source in sources)
-            switch (source) {
-              LocalFileAttachmentDraftSource(:final path) =>
-                frb_attachment_types.BridgeAttachmentDraftSource.localFile(
-                  path: path,
-                ),
-              RemoteUrlAttachmentDraftSource(:final url, :final filename) =>
-                frb_attachment_types.BridgeAttachmentDraftSource.remoteUrl(
-                  url: url,
-                  filename: filename,
-                ),
-            },
-        ],
+    final location = await _bridgeCall(
+      () => frb_attachment.threadAttachmentLocation(
+        threadId: threadId,
+        attachmentId: attachmentId,
       ),
     );
-    return [for (final draft in drafts) _attachmentDraftFromFrb(draft)];
+    return location == null
+        ? null
+        : AttachmentLocationView(
+            domain: AttachmentDomain.values[location.domain.index],
+            displayPath: location.displayPath,
+            localPath: location.localPath,
+          );
   }
 
   @override
-  Future<bool> removeAttachmentDraft(String draftId) async {
+  Future<List<AttachmentRecordView>> listThreadAttachmentRecords(
+    String threadId,
+  ) async {
     await _ensureReady();
-    return _bridgeCall(
-      () => frb_attachment.removeAttachmentDraft(draftId: draftId),
+    final records = await _bridgeCall(
+      () => frb_attachment.listThreadAttachmentRecords(threadId: threadId),
     );
-  }
-
-  @override
-  Future<Uint8List> readAttachmentDraft(String draftId) async {
-    await _ensureReady();
-    return _bridgeCall(
-      () => frb_attachment.readAttachmentDraft(draftId: draftId),
-    );
+    return [
+      for (final record in records)
+        AttachmentRecordView(
+          id: record.id,
+          filename: record.filename,
+          mediaType: record.mediaType,
+          modality: AttachmentModalityView.values[record.modality.index],
+          byteSize: record.byteSize?.toInt(),
+          width: record.width,
+          height: record.height,
+          storage: switch (record.storage) {
+            frb_attachment_types.BridgeAttachmentStorage_Snapshot() =>
+              const SnapshotAttachmentStorage(),
+            frb_attachment_types.BridgeAttachmentStorage_Location(
+              :final domain,
+            ) =>
+              LocationAttachmentStorage(AttachmentDomain.values[domain.index]),
+          },
+        ),
+    ];
   }
 
   @override

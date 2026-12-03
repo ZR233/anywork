@@ -7,7 +7,7 @@ use any_agent::{
         PreparedModelCall,
     },
     thread::{
-        AgentHost, HistoryExport, ModelStepLimit, TurnInput, UsageSummary,
+        HistoryExport, ModelStepLimit, TurnInput, UsageSummary,
         cold::{ColdStoreError, StorageIdleStatus, StoragePressure},
         history_sink::{HistorySink, HistorySinkHandle},
     },
@@ -32,7 +32,7 @@ impl ModelSession for RepeatingModel {
                 presentation_contract: None,
                 rejection: None,
                 call_id: format!("call-{}", self.0),
-                tool_id: "tick".into(),
+                tool_id: "run_code".into(),
                 arguments: OpaquePayload::text("tick"),
             }]
         } else {
@@ -133,10 +133,11 @@ impl HistorySink for ObserveCheckpoint {
 }
 #[tokio::test]
 async fn long_turn_checkpoint_keeps_one_current_input() {
-    let thread = AgentHost::start(
+    let thread = crate::support::start(
         "long-retention".into(),
         DynModelSession::new(RepeatingModel(0)),
     )
+    .await
     .unwrap();
     let store = ObserveCheckpoint::default();
     thread
@@ -144,12 +145,9 @@ async fn long_turn_checkpoint_keeps_one_current_input() {
         .await
         .unwrap();
     thread
-        .register_tools(vec![
-            prepare_text("tick", "tick")
-                .unwrap()
-                .attach(any_agent::tool::opaque::RuntimeTool::new(Tick))
-                .foreground_coexisting(),
-        ])
+        .register_tools(crate::native_program::controls(vec![
+            crate::native_program::program(Tick),
+        ]))
         .await
         .unwrap();
     thread
@@ -193,7 +191,7 @@ impl ModelSession for ReusedCallModel {
                         presentation_contract: None,
                         rejection: None,
                         call_id: "fixed-call".into(),
-                        tool_id: "tick".into(),
+                        tool_id: "run_code".into(),
                         arguments: OpaquePayload::text("tick"),
                     }]
                 },
@@ -212,15 +210,13 @@ async fn compacted_tool_identity_survives_turn_completion_and_restart() {
     use any_agent::thread::{
         ContextReplacementReason, ModelOutputViolation, ReplaceContext, StepInput, ThreadError,
     };
-    let thread =
-        AgentHost::start("deduplicate".into(), DynModelSession::new(ReusedCallModel)).unwrap();
+    let thread = crate::support::start("deduplicate".into(), DynModelSession::new(ReusedCallModel))
+        .await
+        .unwrap();
     thread
-        .register_tools(vec![
-            prepare_text("tick", "tick")
-                .unwrap()
-                .attach(any_agent::tool::opaque::RuntimeTool::new(Tick))
-                .foreground_coexisting(),
-        ])
+        .register_tools(crate::native_program::controls(vec![
+            crate::native_program::program(Tick),
+        ]))
         .await
         .unwrap();
     thread
@@ -304,23 +300,26 @@ async fn retry_uses_latest_failure_and_rejects_changed_context_or_tool_plan() {
         "tools",
         "presentation",
         "capability",
-        "exposure",
         "parallel",
         "equivalent",
     ] {
-        let thread = AgentHost::start(
+        let thread = crate::support::start(
             format!("retry-{mutation}"),
             DynModelSession::new(FailsOnce(true)),
         )
+        .await
         .unwrap();
         match mutation {
-            "presentation" | "capability" | "exposure" | "equivalent" => {
-                thread.register_tools(vec![tick()]).await.unwrap();
+            "presentation" | "capability" | "equivalent" => {
+                thread
+                    .register_tools(crate::native_program::controls(vec![tick()]))
+                    .await
+                    .unwrap();
             }
             "parallel" => thread
-                .register_tools(vec![
-                    tick().with_exposure(ToolExposure::Dual { parallel: false }),
-                ])
+                .register_tools(crate::native_program::controls(vec![
+                    tick().with_exposure(ToolExposure::Program { parallel: false }),
+                ]))
                 .await
                 .unwrap(),
             _ => {}
@@ -358,14 +357,15 @@ async fn retry_uses_latest_failure_and_rejects_changed_context_or_tool_plan() {
                 "presentation" => Some(tick().with_presentation_contract(
                     any_agent::model::ToolPresentationContract::new("vendor.tick@changed"),
                 )),
-                "capability" => Some(tick().with_nested_calls()),
-                "exposure" | "parallel" => {
-                    Some(tick().with_exposure(ToolExposure::Dual { parallel: true }))
-                }
+                "capability" => Some(tick().with_interactions()),
+                "parallel" => Some(tick().with_exposure(ToolExposure::Program { parallel: true })),
                 _ => None,
             };
             if let Some(replacement) = replacement {
-                thread.register_tools(vec![replacement]).await.unwrap();
+                thread
+                    .register_tools(crate::native_program::controls(vec![replacement]))
+                    .await
+                    .unwrap();
             }
         }
         let result = thread
@@ -374,7 +374,10 @@ async fn retry_uses_latest_failure_and_rejects_changed_context_or_tool_plan() {
         if matches!(mutation, "none" | "equivalent") {
             result.unwrap();
         } else {
-            assert!(matches!(result, Err(ThreadError::InvalidContext)));
+            assert!(
+                matches!(result, Err(ThreadError::InvalidContext)),
+                "{mutation}: {result:?}"
+            );
         }
         assert!(
             thread
@@ -429,17 +432,13 @@ async fn execution_receipts_are_reliable_but_only_latest_is_resident() {
         }
     }
     let last = Arc::new(std::sync::Mutex::new(None));
-    let thread =
-        AgentHost::start("receipts".into(), DynModelSession::new(RepeatingModel(0))).unwrap();
+    let thread = crate::support::start("receipts".into(), DynModelSession::new(RepeatingModel(0)))
+        .await
+        .unwrap();
     thread
-        .register_tools(vec![
-            prepare_text("tick", "tick")
-                .unwrap()
-                .attach(any_agent::tool::opaque::RuntimeTool::new(Receipts(
-                    last.clone(),
-                )))
-                .foreground_coexisting(),
-        ])
+        .register_tools(crate::native_program::controls(vec![
+            crate::native_program::program(Receipts(last.clone())),
+        ]))
         .await
         .unwrap();
     thread

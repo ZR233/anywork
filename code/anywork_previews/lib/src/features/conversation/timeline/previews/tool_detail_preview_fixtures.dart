@@ -158,6 +158,19 @@ Map<String, Object?> _workflowSnapshot({
 /// One concrete fixture per exact built-in display contract (plus generic@1).
 final toolDetailPreviewFixtures = List<ToolDetailPreviewFixture>.unmodifiable([
   ToolDetailPreviewFixture(
+    name: 'run_code',
+    contract: 'builtin.run_code@1',
+    arguments: {
+      'code': 'local res = tools.exec_command({ command = "pwd" })\nreturn res.output',
+    },
+    output: '/workspace/sample-project',
+    toolData: const ToolDataArtifactPresent({
+      'nestedCallIds': ['call:child-1'],
+      'modelOutputBytes': 26,
+      'forwardsNestedResults': true,
+    }),
+  ),
+  ToolDetailPreviewFixture(
     name: 'exec',
     contract: 'builtin.exec@2',
     arguments: {'command': 'cargo test -p pl-core'},
@@ -239,68 +252,10 @@ final toolDetailPreviewFixtures = List<ToolDetailPreviewFixture>.unmodifiable([
     output: '',
   ),
   ToolDetailPreviewFixture(
-    name: 'stat_path',
-    contract: 'builtin.stat_path@1',
-    arguments: {'path': '/workspace/sample-project/lib/main.dart'},
-    toolData: ToolDataArtifactPresent({
-      'path': '/workspace/sample-project/lib/main.dart',
-      'exists': true,
-      'type': 'file',
-      'len': 2048,
-      'readonly': false,
-      'modifiedAt': 1735689600,
-    }),
-  ),
-  ToolDetailPreviewFixture(
-    name: 'write_file',
-    contract: 'builtin.write_file@1',
-    arguments: {
-      'path': '/workspace/sample-project/notes/summary.md',
-      'mode': 'create',
-      'content': '# 摘要\n验证了搜索结果与返回路径。',
-    },
-    output: '',
-  ),
-  ToolDetailPreviewFixture(
     name: 'apply_patch',
     contract: 'builtin.apply_patch@1',
     arguments: {
       'input': '*** Begin Patch\n*** Update File: lib/example.dart\n@@\n-旧结果\n+核验后的结果\n*** End Patch',
-    },
-    output: '',
-  ),
-  ToolDetailPreviewFixture(
-    name: 'create_directory',
-    contract: 'builtin.create_directory@1',
-    arguments: {'path': '/workspace/sample-project/reports'},
-    output: '',
-  ),
-  ToolDetailPreviewFixture(
-    name: 'delete_path',
-    contract: 'builtin.delete_path@1',
-    arguments: {
-      'path': '/workspace/sample-project/cache/old-index.json',
-      'mode': 'file',
-    },
-    output: '',
-  ),
-  ToolDetailPreviewFixture(
-    name: 'copy_path',
-    contract: 'builtin.copy_path@1',
-    arguments: {
-      'from': '/workspace/sample-project/data/input.txt',
-      'to': '/workspace/sample-project/data/input-copy.txt',
-      'collision': 'failIfExists',
-    },
-    output: '',
-  ),
-  ToolDetailPreviewFixture(
-    name: 'move_path',
-    contract: 'builtin.move_path@1',
-    arguments: {
-      'from': '/workspace/sample-project/drafts/report.md',
-      'to': '/workspace/sample-project/reports/report.md',
-      'collision': 'overwrite',
     },
     output: '',
   ),

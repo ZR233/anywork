@@ -67,12 +67,7 @@ where
         self,
         prepared: any_agent::tool::opaque::PreparedRegistration,
     ) -> Registration {
-        let kind = self.kind;
-        let registration = prepared.attach(pl_agent_tool::ToolHandle::new(self));
-        match kind {
-            BotToolKind::SendMessage => registration.foreground(),
-            _ => registration,
-        }
+        prepared.attach(pl_agent_tool::ToolHandle::new(self))
     }
 }
 impl<H: BotSessionHost> pl_agent_tool::Tool for ThreadBotTool<H>

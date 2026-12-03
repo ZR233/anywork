@@ -86,33 +86,34 @@ fn selectable_models_still_reject_unsupported_tools_before_io() {
 }
 
 #[test]
-fn retained_media_is_validated_before_model_admission() {
+fn retained_media_is_negotiated_before_model_admission() {
+    use pl_model::attachment_delivery::{FileFacts, Phase, negotiate};
+    use pl_model::files::ProtocolFiles;
     use pl_model::model::{
         MediaRepresentation, MediaWireFormat, ModelInputCapability, ModelInputSource,
         ModelMediaInputProfile, ModelModality,
     };
-    use pl_model::runtime::{attachment_content, validate_attachment_content};
-    use pl_model_types::context::ResourceReference;
-    let content = attachment_content(
-        ResourceReference::new(
-            "retained-image".into(),
-            format!("sha256:{}", "0".repeat(64)),
-            16,
-            "image/png".into(),
-        )
-        .unwrap(),
-        AttachmentModality::Image,
-    )
-    .unwrap();
-    let ContextContent::Media { payload } = &content else {
-        panic!("attachment author must classify media explicitly");
+    let facts = FileFacts {
+        slot: 0,
+        source_id: "retained-image".into(),
+        phase: Phase::Replay,
+        modality: AttachmentModality::Image,
+        media_type: Some("image/png".into()),
+        bytes: Some(16),
+        dimensions: None,
+        has_safe_url: false,
+        may_disclose_location: false,
+        has_readable_location: false,
     };
-    let opaque = ContextContent::Opaque {
-        payload: payload.clone(),
-    };
+    let endpoint =
+        pl_model::protocol::providers::openai::compatible_endpoint("fixture", "http://127.0.0.1:1");
     let mut model = ModelDefinition::compatible("media-admission");
-    assert!(validate_attachment_content([&content], &model).is_err());
-    validate_attachment_content([&opaque], &model).unwrap();
+    let files = pl_model_openai_wire::files::OpenAiFiles::new();
+    let check = |model: &ModelDefinition, facts: &[FileFacts]| {
+        let methods = files.bind(&endpoint, model).unwrap();
+        negotiate(facts, &methods, &[])
+    };
+    assert!(check(&model, std::slice::from_ref(&facts)).is_err());
     let mut capability =
         ModelInputCapability::media(ModelModality::Image, vec![ModelInputSource::Local]);
     capability.limits.max_count = Some(1);
@@ -128,11 +129,13 @@ fn retained_media_is_validated_before_model_admission() {
             first_send: vec![MediaRepresentation::DataUrl],
             replay: vec![MediaRepresentation::DataUrl],
         });
-    validate_attachment_content([&content], &model).unwrap();
-    // One historical reference plus the new input counts twice even with shared bytes.
-    assert!(validate_attachment_content([&content, &content], &model).is_err());
+    assert!(check(&model, std::slice::from_ref(&facts)).is_ok());
+    let mut repeated = facts.clone();
+    repeated.slot = 1;
+    // Each occurrence consumes a slot, even when both refer to the same retained bytes.
+    assert!(check(&model, &[facts.clone(), repeated]).is_err());
     model.extra.binding.request.media[0].replay = vec![MediaRepresentation::RemoteUrl];
-    assert!(validate_attachment_content([&content], &model).is_err());
+    assert!(check(&model, std::slice::from_ref(&facts)).is_err());
 }
 
 #[tokio::test]
@@ -1950,33 +1953,11 @@ async fn responses_function_call_has_stable_item_and_call_id() {
 }
 
 #[tokio::test]
-async fn zhipu_responses_repairs_bare_wait_enums_in_stream_and_terminal_replay() {
-    assert_zhipu_responses_tool_argument_repair(
-        "glm-5.4",
-        "wait",
-        r#"{"kind":task,"mode":all,"refs":[{"callIndex":0},{"callIndex":1}],"timeoutMs":115000}"#,
-        r#"{"kind":"task","mode":"all","refs":[{"callIndex":0},{"callIndex":1}],"timeoutMs":115000}"#,
-    )
-    .await;
-}
-
-#[tokio::test]
 async fn zhipu_responses_decodes_stringified_discovery_selection_in_stream_and_terminal_replay() {
-    assert_zhipu_responses_tool_argument_repair(
-        "glm-5.3-flash",
-        "discover_tools",
-        r#"{"ids":"[\"show_files\"]"}"#,
-        r#"{"ids":["show_files"]}"#,
-    )
-    .await;
-}
-
-async fn assert_zhipu_responses_tool_argument_repair(
-    model_id: &str,
-    tool: &str,
-    arguments: &str,
-    repaired: &str,
-) {
+    let model_id = "glm-5.3-flash";
+    let tool = "discover_tools";
+    let arguments = r#"{"ids":"[\"show_files\"]"}"#;
+    let repaired = r#"{"ids":["show_files"]}"#;
     let item = json!({
         "id":"item-w", "call_id":"call-w", "type":"function_call",
         "name":tool, "arguments":arguments
@@ -2011,19 +1992,33 @@ async fn assert_zhipu_responses_tool_argument_repair(
         model(model_id, ModelTransportProfile::responses_http()),
     )
     .unwrap();
+    // The Native fixture expects the full control surface, even for a discovery-only response.
+    let tools = [
+        (
+            tool,
+            "Select tools by ID",
+            json!({
+                "type":"object",
+                "properties":{"ids":{"type":"array","items":{"type":"string"}}},
+                "required":["ids"]
+            }),
+        ),
+        ("run_code", "Run a program", json!({"type":"object"})),
+        ("task", "Manage tasks", json!({"type":"object"})),
+    ]
+    .into_iter()
+    .map(|(name, description, schema)| {
+        pl_model::completion::tool_definition_to_spec(
+            &pl_agent_tool::ToolDefinition::json(name, description, schema).unwrap(),
+            pl_model::completion::ToolCallPolicy::DirectOnly,
+        )
+    })
+    .collect();
     let reply = runtime
         .complete(
             CompletionRequest::builder()
                 .messages(vec![user("use the selected tool")])
-                .tools(vec![pl_model::completion::tool_definition_to_spec(
-                    &pl_agent_tool::ToolDefinition::json(
-                        tool,
-                        "Selected tool",
-                        json!({"type":"object"}),
-                    )
-                    .unwrap(),
-                    pl_model::completion::ToolCallPolicy::DirectOnly,
-                )])
+                .tools(tools)
                 .build(),
             ModelInvocationContext::new(Default::default()),
         )
@@ -4739,4 +4734,181 @@ async fn stable_cache_hint_keeps_diagnostics_separate_from_changed_instructions(
         PromptPrefixChangedReason::FixedPrefixChanged
     );
     assert_eq!(prompts[1].generation, prompts[0].generation + 1);
+}
+
+#[derive(Debug)]
+struct StreamingPdf {
+    bytes: Arc<[u8]>,
+    opens: Arc<std::sync::atomic::AtomicUsize>,
+    start_reading: Option<Arc<tokio::sync::Notify>>,
+}
+
+impl pl_model_types::context::ResourceReader for StreamingPdf {
+    async fn read(
+        &self,
+        _: pl_model_types::context::ResourceReference,
+        _: tokio_util::sync::CancellationToken,
+    ) -> Result<Arc<[u8]>, pl_model_types::context::ResourceReadError> {
+        panic!("file delivery must use the stream lease")
+    }
+
+    async fn open_stream(
+        &self,
+        reference: pl_model_types::context::ResourceReference,
+        _: tokio_util::sync::CancellationToken,
+    ) -> Result<pl_model_types::context::VerifiedSource, pl_model_types::context::ResourceReadError>
+    {
+        self.opens.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        reference.verify(&self.bytes)?;
+        let reader = StreamingPdfReader {
+            data: std::io::Cursor::new(self.bytes.clone()),
+            ready: self
+                .start_reading
+                .clone()
+                .map(|ready| Box::pin(ready.notified_owned())),
+        };
+        Ok(pl_model_types::context::VerifiedSource::from_verified_reader(reference, reader))
+    }
+}
+
+struct StreamingPdfReader {
+    data: std::io::Cursor<Arc<[u8]>>,
+    ready: Option<std::pin::Pin<Box<tokio::sync::futures::OwnedNotified>>>,
+}
+
+impl tokio::io::AsyncRead for StreamingPdfReader {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        if let Some(ready) = &mut self.ready {
+            std::task::ready!(ready.as_mut().poll(cx));
+            self.ready = None;
+        }
+        std::pin::Pin::new(&mut self.data).poll_read(cx, buf)
+    }
+}
+
+#[tokio::test]
+async fn deepseek_streams_selected_upload_and_only_inlines_after_confirmed_unavailability() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let bytes: Arc<[u8]> = Arc::from(b"%PDF-1.4\nstream fixture".as_slice());
+    for (status, inline) in [(200, false), (404, true), (503, false)] {
+        let upload = json!({
+            "purpose":"text_recognition", "expires_after[anchor]":"created_at", "expires_after[seconds]":"86400",
+            "file":{"filename":"stream.pdf","mime_type":"application/pdf","sha256":hex::encode(Sha256::digest(&bytes)),"purpose_precedes_file":true}
+        });
+        let reply = if status == 200 {
+            Reply::Json(json!({"id":"streamed-file"}))
+        } else {
+            Reply::HttpError {
+                status,
+                code: "fixture_error".into(),
+                message: "fixture upload outcome".into(),
+            }
+        };
+        let mut steps = vec![Step::exact(Protocol::Files, upload, reply)];
+        if status != 503 {
+            steps.push(Step::prompt(
+                Protocol::ResponsesHttp,
+                "inspect stream",
+                1,
+                Reply::Sse(responses_text("ok", "stream", "deepseek-flash")),
+            ));
+        }
+        let fixture = FixtureServer::start(steps).await.unwrap();
+        let mut proxy = tokio::task::JoinSet::new();
+        let mut base_url = reqwest::Url::parse(&fixture.base_url()).unwrap();
+        let start_reading = if status == 200 {
+            // The source becomes readable only as the Files request connects. Eager buffering
+            // or Base64 encoding before sending it would block.
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let upstream = base_url.socket_addrs(|| None).unwrap()[0];
+            base_url
+                .set_port(Some(listener.local_addr().unwrap().port()))
+                .unwrap();
+            let gate = Arc::new(tokio::sync::Notify::new());
+            let ready = gate.clone();
+            proxy.spawn(async move {
+                let mut connections = tokio::task::JoinSet::new();
+                loop {
+                    let (mut incoming, _) = listener.accept().await.unwrap();
+                    ready.notify_one();
+                    connections.spawn(async move {
+                        let mut outgoing = tokio::net::TcpStream::connect(upstream).await.unwrap();
+                        tokio::io::copy_bidirectional(&mut incoming, &mut outgoing).await
+                    });
+                }
+            });
+            Some(gate)
+        } else {
+            None
+        };
+        let mut endpoint =
+            pl_model::protocol::providers::deepseek::endpoint(Some(base_url.to_string()));
+        endpoint.service_capabilities.files =
+            pl_model_openai_deepseek::upload::FILE_UPLOAD.id.clone();
+        let runtime =
+            pl_model::runtime::new_with_account_id("fixture", endpoint, bundled("deepseek-flash"))
+                .unwrap();
+        let opens = Arc::new(AtomicUsize::new(0));
+        let mut request = attachment_request(
+            "inspect stream",
+            Vec::new(),
+            AttachmentModality::File,
+            "stream.pdf",
+            "application/pdf",
+        );
+        let reference = pl_model_types::context::ResourceReference::new(
+            "pdf-fixture".into(),
+            pl_model_types::context::content_hash(&bytes),
+            bytes.len() as u64,
+            "application/pdf".into(),
+        )
+        .unwrap();
+        request.attachments[0].source = AttachmentSource::Resource {
+            reference,
+            access: pl_model_types::context::ResourceAccess::new(StreamingPdf {
+                bytes: bytes.clone(),
+                opens: opens.clone(),
+                start_reading,
+            }),
+        };
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(15),
+            runtime.complete(request, ModelInvocationContext::new(Default::default())),
+        )
+        .await
+        .expect("file bytes must be streamed by Files before inference");
+        let records = fixture.finish().await.unwrap();
+        proxy.shutdown().await;
+        assert_eq!(opens.load(Ordering::SeqCst), if inline { 2 } else { 1 });
+        if status == 503 {
+            assert_eq!(
+                result
+                    .unwrap_err()
+                    .source
+                    .provider_failure_ref()
+                    .unwrap()
+                    .http_status,
+                Some(503)
+            );
+            assert_eq!(records.len(), 1);
+        } else {
+            assert!(result.is_ok(), "{:?}", result.err());
+            let part = &records[1].body["input"][0]["content"][1];
+            if inline {
+                assert_eq!(
+                    part["file_data"],
+                    "data:application/pdf;base64,JVBERi0xLjQKc3RyZWFtIGZpeHR1cmU="
+                );
+            } else {
+                assert_eq!(
+                    part,
+                    &json!({"type":"input_file", "file_id":"streamed-file"})
+                );
+            }
+        }
+    }
 }

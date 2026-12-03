@@ -16,6 +16,18 @@ use pl_tool::{
 };
 use std::sync::Arc;
 
+pub(in crate::studio) fn bind_native_transfer(
+    registrations: &mut Vec<any_agent::tool::opaque::Registration>,
+    binding: crate::studio::transfer::TransferBinding,
+    authorization: any_agent::tool::opaque::ToolAuthorization,
+) -> Result<(), ThreadAssemblyError> {
+    crate::thread_assembler::host_workspace_tools::transfer(
+        &mut crate::thread_assembler::NativeWorkspaceSink(registrations),
+        binding,
+        authorization,
+    )
+}
+
 pub(super) struct ThreadToolAssembly<'a> {
     pub workspace_usage: crate::studio::worktree::worktree_lease::WorkspaceUsageLease,
     pub thread_id: &'a str,
@@ -32,7 +44,6 @@ pub(super) struct PreparedThreadTools {
     pub binding_guard: Option<crate::thread_assembler::ThreadPreparationGuard>,
     pub catalog: Option<Arc<pl_tool::skill::FrozenSkillCatalog>>,
     pub tools: StudioThreadTools,
-    pub hosted: Vec<pl_model::runtime::HostedTool>,
     pub remote: Option<pl_tool::remote::SshWorkspaceBinding>,
     pub workspace: ToolWorkspace,
     pub lsp_lease: Option<pl_lsp::runtime::LspWorkspaceLease>,
@@ -291,7 +302,7 @@ impl StudioThreadFactory {
             crate::hash::canonical_json_hash(&serde_json::json!(identity.endpoint)),
             workspace.workspace().session_files().cloned(),
         )
-        .with_authorization(workspace_authorization)
+        .with_authorization(workspace_authorization.clone())
         .with_patch_capability(
             capabilities
                 .workspace_files
@@ -401,9 +412,30 @@ impl StudioThreadFactory {
                 store: store.clone(),
                 capabilities,
             },
-            Some(lifetime.commands.clone()),
+            lifetime.commands.clone(),
         )
         .await?;
+        if config.runtime.tool_capabilities.workspace_files
+            && workspace_unavailable.is_none()
+            && let Some(alias) = &project.ssh_alias
+        {
+            bind_native_transfer(
+                &mut tools.registrations,
+                crate::studio::transfer::TransferBinding {
+                    store: self.services.store.clone(),
+                    thread_id: thread_id.into(),
+                    workspace: workspace.clone(),
+                    identity: identity.clone(),
+                    host: self.services.local_executor.clone(),
+                    shutdown: lifetime.cancellation.clone(),
+                    remote: crate::studio::transfer::Remote::Ssh {
+                        manager: self.services.ssh_manager.clone(),
+                        alias: alias.clone(),
+                    },
+                },
+                workspace_authorization,
+            )?;
+        }
         tracing::debug!(target: "thread_preparation", thread_id, stage = "tools_bindings", elapsed_ms = bindings_started.elapsed().as_millis() as u64, "completed");
         tools.execution_facts.extend(project_fact);
         let plan_options = crate::plan_tool::state::AgentSessionPlanOptions::default()
@@ -565,17 +597,13 @@ impl StudioThreadFactory {
             } if *policy_key == approval_policy_key(config, route) => policies.clone(),
             CatalogPreparation::Initial | CatalogPreparation::Refresh { .. } => Default::default(),
         };
-        let tools = crate::agent_host::tools::image_generation(
-            tools.with_tools(search.tools),
-            config,
-            &store,
-        )
-        .map_err(|error| resource_error("bind image generation", error))?;
+        let tools =
+            crate::agent_host::tools::image_generation(tools.with_tools(search), config, &store)
+                .map_err(|error| resource_error("bind image generation", error))?;
         Ok(PreparedThreadTools {
             binding_guard: None,
             catalog: skill_catalog,
             tools: tools.with_approval(approval, &policies),
-            hosted: search.hosted,
             remote,
             workspace,
             lsp_lease,

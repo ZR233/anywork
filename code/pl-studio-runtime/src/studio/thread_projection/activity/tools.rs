@@ -99,13 +99,33 @@ fn foreground_calls<'a>(
         | ThreadActivityKind::Thinking
         | ThreadActivityKind::Responding
         | ThreadActivityKind::Planning
+        | ThreadActivityKind::Waiting
+        | ThreadActivityKind::Idle
         | ThreadActivityKind::AwaitingInput => BTreeSet::new(),
     }
 }
 
 fn tool_entry(state: &ThreadSnapshot, task: &TaskRecord) -> ThreadActivityToolEntry {
     let (arguments, summary) = tool_arguments(state, task);
+    let progress = state.tool_progress.get(&task.id);
     ThreadActivityToolEntry {
+        kind: task.kind,
+        origin_program_id: task.origin_program_id.clone(),
+        origin_turn_id: Some(task.turn_id.clone()),
+        domain: task.process_domain.clone().or_else(|| {
+            progress
+                .and_then(|progress| progress.execution())
+                .map(|execution| execution.domain.clone())
+        }),
+        // The Lua validator resolves the default interval before admission:
+        // None on a registered Program therefore means explicitly disabled.
+        wake_interval_ms: (task.kind == TaskKind::Program).then(|| {
+            task.wake_interval.map_or(-1, |interval| {
+                i64::try_from(interval.as_millis()).unwrap_or(i64::MAX)
+            })
+        }),
+        started_at_ms: task.started_at_ms,
+        output_preview: progress.and_then(crate::timeline::live_status_layer::tool_progress_tail),
         call_id: task.call_id.clone(),
         task_id: Some(task.id.clone()),
         name: task.tool_id.clone(),
@@ -116,42 +136,12 @@ fn tool_entry(state: &ThreadSnapshot, task: &TaskRecord) -> ThreadActivityToolEn
         // call" without guessing from call ids, wall-clock seconds or the newest output. Absent only
         // on older v2 records that predate the field.
         ordinal: task.started_sequence,
-        started_at: None,
-        wait: wait_presentation(state, task),
-        background_execution: task
-            .acknowledgement
-            .as_ref()
-            .and_then(|_| state.tool_progress.get(&task.id))
-            .and_then(|progress| progress.execution())
-            .cloned(),
+        started_at: task
+            .started_at_ms
+            .and_then(|at| i64::try_from(at / 1000).ok()),
+        wait: None,
+        background_execution: progress.and_then(|progress| progress.execution()).cloned(),
     }
-}
-
-pub(super) fn wait_presentation(
-    state: &ThreadSnapshot,
-    task: &TaskRecord,
-) -> Option<crate::ThreadWaitPresentation> {
-    if !matches!(task.tool_id.as_str(), "wait" | "sleep") {
-        return None;
-    }
-    let arguments = call_arguments(state, &task.call_id)?;
-    let activity_state = tool_state(state, task);
-    let tool_lifecycle = match activity_state {
-        ThreadActivityToolState::Cancelling => {
-            crate::ThreadToolState::Cancelling(crate::CancellingThreadTool::new(String::new()))
-        }
-        ThreadActivityToolState::Finished => return None,
-        ThreadActivityToolState::Running | ThreadActivityToolState::AwaitingApproval => {
-            crate::ThreadToolState::Running(crate::RunningThreadTool::new(String::new()))
-        }
-    };
-    super::super::wait::project_wait(
-        Some(state),
-        &task.call_id,
-        &task.tool_id,
-        arguments,
-        &tool_lifecycle,
-    )
 }
 
 /// 工具条目的参数事实：完整性判断与摘要。
@@ -159,7 +149,12 @@ pub(super) fn wait_presentation(
 /// 参数来自该 Turn 已提交 attempt 的工具调用（内存事实）；只有参数完整且解析出工具约定的命令行
 /// 字段时才给出命令行摘要，其余情况一律回落工具名称，不拼不完整参数、也不填假参数。
 fn tool_arguments(state: &ThreadSnapshot, task: &TaskRecord) -> (ThreadActivityArguments, String) {
-    match call_arguments(state, &task.call_id) {
+    match task
+        .invocation
+        .as_ref()
+        .map(|call| call.arguments.content())
+        .or_else(|| call_arguments(state, &task.call_id))
+    {
         Some(arguments) => match command_line(arguments, str::to_owned) {
             Some(command) => (ThreadActivityArguments::CommandLine, command),
             None => (

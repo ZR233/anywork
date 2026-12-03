@@ -471,22 +471,26 @@ class _Footer extends StatelessWidget {
   Widget build(BuildContext context) {
     final footer = DecoratedBox(
       decoration: BoxDecoration(color: context.colors.surface),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          // 固定在输入区上方：滚历史时依旧可见，且与 Timeline 解耦。
-          //
-          // 活动条是整条 footer 里**唯一**可伸缩的部分：`Flexible` 把输入区布局之后
-          // 的实际剩余高度交给它，因此展开详情只能压缩自己，不可能把输入区顶出窗口。
-          Flexible(
-            fit: FlexFit.loose,
-            child: LiveStatusBar(threadId: threadId),
-          ),
-          Composer(
-            target: ComposerTarget.thread(threadId: threadId),
-            compact: compact,
-          ),
-        ],
+      child: LayoutBuilder(
+        builder: (context, constraints) => Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            // 活动条使用输入区布局后的剩余高度，展开时只压缩自身。
+            Flexible(
+              fit: FlexFit.loose,
+              child: LiveStatusBar(threadId: threadId),
+            ),
+            // Column 会用无界高度测量非 flex 子项。把底部区的高度上限传给
+            // ComposerDockView，让长问答表单在已有的滚动容器内显示。
+            ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: constraints.maxHeight),
+              child: Composer(
+                target: ComposerTarget.thread(threadId: threadId),
+                compact: compact,
+              ),
+            ),
+          ],
+        ),
       ),
     );
     return contentKey == null

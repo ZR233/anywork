@@ -187,7 +187,7 @@ impl AgentHost {
         });
         let (output_refusals, output_refusal_rx) =
             watch::channel::<Option<crate::model::OutputRefusal>>(None);
-        let tools = crate::tool::opaque::ToolManager::with_discovery(&state.discovered_tools);
+        let tools = crate::tool::opaque::ToolManager::default();
         let effect_window = Arc::new(EffectWindow::new());
         effect_window.release_through(state.commit_sequence);
         let runtime_epoch = restored_current
@@ -207,16 +207,6 @@ impl AgentHost {
             drain_waiters: Vec::new(),
             runtime_epoch,
             current_call: None,
-            current_plan_wait: restored_current
-                .as_ref()
-                .and_then(|current| current.state.plan_wait.clone()),
-            current_plan_tail: restored_current
-                .as_ref()
-                .and_then(|current| current.state.plan_tail.clone()),
-            current_save_gate: None,
-            current_tail_save: None,
-            parked_tool_batch: None,
-            suspending_wait: None,
             current_capture: None,
             current_dirty,
             current_model_running: false,
@@ -264,7 +254,6 @@ impl AgentHost {
             } else {
                 input::ExecutionDriver::Idle
             },
-            pending_step_preemptions: Vec::new(),
             interrupt: interrupt.clone(),
             task_commands: events.downgrade(),
             event_bus,
@@ -280,7 +269,10 @@ impl AgentHost {
             pending: Default::default(),
             executions: Default::default(),
             nested_replies: Default::default(),
-            nested_sequence: 0,
+            nested_interactions: Default::default(),
+            interaction_wakes: Default::default(),
+            program_clocks: Default::default(),
+            process_delivery: Default::default(),
             nested_plans: Default::default(),
             background: Default::default(),
             capacity: Default::default(),
@@ -296,7 +288,6 @@ impl AgentHost {
             output_obligations: Default::default(),
             output_retry_active: None,
             maintenance: Default::default(),
-            tool_waiters: Default::default(),
             pressure_watch_closed: false,
             pending_output_repairs: Default::default(),
             satisfied_output_obligations: Default::default(),
@@ -730,7 +721,7 @@ impl AgentHost {
                     })
                     .ok_or(ThreadError::InvalidIdentity)?;
 
-                if task.status != task::TaskStatus::Running {
+                if task.status.is_terminal() {
                     // A settled result is committed history: read the resident queue while the result
                     // is still owed to model context, otherwise the exact committed delivery from the
                     // bounded live effect window. Older results are the host's calls reader.
@@ -868,19 +859,6 @@ impl AgentHost {
         response.await.map_err(|_| ThreadError::Closed)?
     }
 
-    /// Reveals deferred declarations without changing their frozen content or rebuilding instances.
-    ///
-    /// # Errors
-    /// Rejects unknown IDs atomically or a closed owner.
-    pub async fn reveal_tools(&self, ids: Vec<String>) -> Result<(), ThreadError> {
-        let (reply, response) = oneshot::channel();
-        self.events
-            .send(LoopEvent::Reveal(ids, reply))
-            .await
-            .map_err(|_| ThreadError::Closed)?;
-        response.await.map_err(|_| ThreadError::Closed)?
-    }
-
     /// Captures the owner generation and installed revision.
     pub fn runtime_bundle_base(&self, snapshot: &ThreadSnapshot) -> RuntimeBundleBase {
         RuntimeBundleBase {
@@ -987,23 +965,6 @@ impl AgentHost {
             .result
             .take()
             .expect("tool transfer delivers its receipt once")
-    }
-
-    /// Executes one admitted call, attaching its result to the original call and tool role.
-    ///
-    /// # Errors
-    /// Rejects unknown or completed calls, cancellation, and tool failures.
-    pub async fn execute_tool(
-        &self,
-        call_id: String,
-        cancellation: CancellationToken,
-    ) -> Result<ToolDispatch, ThreadError> {
-        let (reply, response) = oneshot::channel();
-        self.events
-            .send(LoopEvent::Execute(call_id, cancellation, reply))
-            .await
-            .map_err(|_| ThreadError::Closed)?;
-        response.await.map_err(|_| ThreadError::Closed)?
     }
 
     /// Queues the latest facts per source for the next model preparation boundary.
@@ -1409,7 +1370,7 @@ mod tool_transfer_tests {
         let (reply, _response) = oneshot::channel();
         assert!(
             sender
-                .try_send(LoopEvent::Reveal(Vec::new(), reply))
+                .try_send(LoopEvent::RetryHistoryAdmission(reply))
                 .is_ok()
         );
         host.events = sender;
@@ -1441,7 +1402,10 @@ mod tool_transfer_tests {
         })
         .await
         .unwrap();
-        assert!(matches!(mailbox.try_recv(), Ok(LoopEvent::Reveal(..))));
+        assert!(matches!(
+            mailbox.try_recv(),
+            Ok(LoopEvent::RetryHistoryAdmission(_))
+        ));
         assert!(mailbox.try_recv().is_err());
         host.close().await.unwrap();
     }

@@ -2,6 +2,7 @@ pub(crate) mod acp;
 pub(crate) mod acp_business;
 pub(crate) mod acp_detection;
 pub(crate) mod acp_install;
+mod agent_info;
 pub(crate) mod chatgpt_auth;
 pub(crate) mod commands;
 pub(crate) mod delegation;

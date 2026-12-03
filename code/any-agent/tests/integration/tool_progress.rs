@@ -6,7 +6,6 @@
 //! whole replacement, the live bound, and a late report against a call that already finished.
 
 use crate::support;
-use crate::tool_support::prepare_text;
 
 use std::{
     sync::{Arc, Mutex},
@@ -128,36 +127,36 @@ impl Harness {
         updates: Vec<ToolProgressUpdate>,
         execution: Option<ToolExecutionMetadata>,
     ) -> Self {
-        let (model, _requests) = ScriptedModel::new(&["stream"]);
+        let (model, _requests) = ScriptedModel::program("stream");
         let model = DynModelSession::new(model);
         let background = execution.is_some();
         let thread = if background {
-            AgentHost::start_current("tool-progress".into(), Some(model)).unwrap()
+            crate::support::start_current("tool-progress".into(), Some(model))
+                .await
+                .unwrap()
         } else {
-            AgentHost::start("tool-progress".into(), model).unwrap()
+            crate::support::start("tool-progress".into(), model)
+                .await
+                .unwrap()
         };
         let (reached, steps) = mpsc::unbounded_channel();
         let resume = Arc::new(Notify::new());
         let outcomes = Arc::new(Mutex::new(Vec::new()));
         let retained = Arc::new(Mutex::new(None));
-        let tool = prepare_text("stream", "Tool stream").unwrap().attach(
-            any_agent::tool::opaque::RuntimeTool::new(ProgressTool {
-                updates,
-                execution,
-                step: Step {
-                    reached,
-                    resume: resume.clone(),
-                },
-                outcomes: outcomes.clone(),
-                retained: retained.clone(),
-            }),
-        );
-        let tool = if background {
-            tool.with_background_request(|_| true)
-        } else {
-            tool
-        };
-        thread.register_tools(vec![tool]).await.unwrap();
+        let tool = crate::native_program::program(ProgressTool {
+            updates,
+            execution,
+            step: Step {
+                reached,
+                resume: resume.clone(),
+            },
+            outcomes: outcomes.clone(),
+            retained: retained.clone(),
+        });
+        thread
+            .register_tools(crate::native_program::controls(vec![tool]))
+            .await
+            .unwrap();
         let events = thread.subscribe_events();
         let runner = tokio::spawn({
             let thread = thread.clone();
@@ -274,7 +273,9 @@ async fn a_silent_background_call_publishes_and_saves_its_confirmed_target() {
     assert_eq!(preview.execution(), Some(&execution));
     assert_eq!(preview.version(), 1);
     assert!(preview.parts().is_empty());
-    let paused = AgentHost::restore_current(restored, None).unwrap();
+    let paused = crate::support::restore_current(restored, None)
+        .await
+        .unwrap();
     assert!(paused.snapshot().tool_progress.is_empty());
     let paused_current = within(paused.capture_current(Default::default()))
         .await
@@ -576,15 +577,14 @@ impl pl_agent_tool::Tool for StorageFaultTool {
 /// instead of being dropped.
 #[tokio::test]
 async fn a_tool_reliable_output_storage_fault_latches_and_keeps_accepted_output() {
-    let (model, _requests) = ScriptedModel::new(&["store"]);
-    let thread =
-        AgentHost::start("tool-storage-fault".into(), DynModelSession::new(model)).unwrap();
+    let (model, _requests) = ScriptedModel::program("store");
+    let thread = crate::support::start("tool-storage-fault".into(), DynModelSession::new(model))
+        .await
+        .unwrap();
     thread
-        .register_tools(vec![
-            prepare_text("store", "Tool store")
-                .unwrap()
-                .attach(any_agent::tool::opaque::RuntimeTool::new(StorageFaultTool)),
-        ])
+        .register_tools(crate::native_program::controls(vec![
+            crate::native_program::program(StorageFaultTool),
+        ]))
         .await
         .unwrap();
     // The tool returns a typed storage fault, so the failed result is committed and the Turn then
@@ -628,7 +628,7 @@ async fn a_tool_reliable_output_storage_fault_latches_and_keeps_accepted_output(
                 .collect();
             if deliveries
                 .iter()
-                .any(|delivery| delivery.tool_id == "store")
+                .any(|delivery| delivery.call_id.ends_with("-store"))
             {
                 return deliveries;
             }
@@ -638,7 +638,7 @@ async fn a_tool_reliable_output_storage_fault_latches_and_keeps_accepted_output(
     .await;
     let delivery = deliveries
         .iter()
-        .find(|delivery| delivery.tool_id == "store")
+        .find(|delivery| delivery.call_id.ends_with("-store"))
         .expect("the failed call's accepted output stays delivered");
     assert!(
         delivery.output.content().iter().any(|content| matches!(

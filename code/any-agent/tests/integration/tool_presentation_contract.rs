@@ -1,12 +1,11 @@
 //! Presentation evidence follows the frozen request, not a later tool-directory lookup.
-use crate::tool_support::prepare_text;
 use any_agent::{
     context::OpaquePayload,
     model::{
         DynModelSession, ModelError, ModelRequest, ModelSession, ModelToolCall, PreparedModelCall,
         ToolPresentationContract,
     },
-    thread::{AgentHost, TurnOutcome, current::ThreadCurrent},
+    thread::{TurnOutcome, current::ThreadCurrent},
     tool::{
         ToolOutput,
         opaque::{CallContext, Registration, ToolError},
@@ -31,7 +30,11 @@ impl ModelSession for FrozenRequestModel {
         let release = self.release.take();
         Ok(PreparedModelCall::new(async move {
             let calls = if let Some(entered) = entered {
-                let declaration = &request.tools[0];
+                let declaration = request
+                    .tools
+                    .iter()
+                    .find(|tool| tool.tool_id == "run_code")
+                    .unwrap();
                 let call = ModelToolCall {
                     call_id: "frozen-call".into(),
                     tool_id: declaration.tool_id.clone(),
@@ -99,13 +102,10 @@ impl pl_agent_tool::Tool for RecordingTool {
 }
 
 fn registration(generation: &'static str, events: &Arc<Mutex<Vec<String>>>) -> Registration {
-    prepare_text("same-tool", "unchanged declaration")
-        .unwrap()
-        .attach(any_agent::tool::opaque::RuntimeTool::new(RecordingTool {
-            generation,
-            events: events.clone(),
-        }))
-        .foreground_coexisting()
+    crate::native_program::program(RecordingTool {
+        generation,
+        events: events.clone(),
+    })
 }
 
 #[tokio::test]
@@ -115,7 +115,7 @@ async fn hot_refresh_preserves_frozen_marker_executor_and_saved_context() {
     let requests = Arc::new(Mutex::new(Vec::new()));
     let events = Arc::new(Mutex::new(Vec::new()));
     let contract = ToolPresentationContract::new("vendor.unknown@任意值");
-    let thread = AgentHost::start(
+    let thread = crate::support::start(
         "presentation".into(),
         DynModelSession::new(FrozenRequestModel {
             entered: Some(entered),
@@ -123,11 +123,12 @@ async fn hot_refresh_preserves_frozen_marker_executor_and_saved_context() {
             requests: requests.clone(),
         }),
     )
+    .await
     .unwrap();
     thread
-        .register_tools(vec![
+        .register_tools(crate::native_program::controls(vec![
             registration("original", &events).with_presentation_contract(contract.clone()),
-        ])
+        ]))
         .await
         .unwrap();
     let active = thread.clone();
@@ -138,7 +139,10 @@ async fn hot_refresh_preserves_frozen_marker_executor_and_saved_context() {
         .unwrap();
     // Only the presentation contract and executor generation change. The old call keeps its lease.
     thread
-        .register_tools(vec![registration("replacement", &events)])
+        .register_tools(crate::native_program::controls(vec![registration(
+            "replacement",
+            &events,
+        )]))
         .await
         .unwrap();
     assert!(events.lock().unwrap().is_empty());
@@ -149,14 +153,32 @@ async fn hot_refresh_preserves_frozen_marker_executor_and_saved_context() {
         let requests = requests.lock().unwrap();
         assert_eq!(requests.len(), 2);
         assert_eq!(
-            requests[0].tools[0].presentation_contract.as_ref(),
+            requests[0]
+                .tools
+                .iter()
+                .find(|tool| tool.tool_id == "run_code")
+                .unwrap()
+                .presentation_contract
+                .as_ref(),
             Some(&contract)
         );
         assert_eq!(
-            requests[1].tools[0].presentation_contract,
+            requests[1]
+                .tools
+                .iter()
+                .find(|tool| tool.tool_id == "run_code")
+                .unwrap()
+                .presentation_contract,
             Some(ToolPresentationContract::generic())
         );
-        let mut saved_declaration = serde_json::to_value(&requests[0].tools[0]).unwrap();
+        let mut saved_declaration = serde_json::to_value(
+            requests[0]
+                .tools
+                .iter()
+                .find(|tool| tool.tool_id == "run_code")
+                .unwrap(),
+        )
+        .unwrap();
         assert!(
             saved_declaration
                 .as_object_mut()
@@ -169,7 +191,12 @@ async fn hot_refresh_preserves_frozen_marker_executor_and_saved_context() {
         assert_eq!(saved_declaration.presentation_contract, None);
         assert_eq!(
             saved_declaration.definition,
-            requests[0].tools[0].definition
+            requests[0]
+                .tools
+                .iter()
+                .find(|tool| tool.tool_id == "run_code")
+                .unwrap()
+                .definition
         );
     }
     let before = thread.snapshot().context;
@@ -195,10 +222,11 @@ async fn hot_refresh_preserves_frozen_marker_executor_and_saved_context() {
         ["execute:original", "close:original", "close:replacement"]
     );
     let (model, observed) = support::ScriptedModel::new(&[]);
-    let restored = AgentHost::restore_current(
+    let restored = crate::support::restore_current(
         serde_json::from_slice(&saved).unwrap(),
         Some(DynModelSession::new(model)),
     )
+    .await
     .unwrap();
     assert_eq!(restored.snapshot().context, before);
     restored
@@ -240,7 +268,7 @@ async fn hot_refresh_preserves_frozen_marker_executor_and_saved_context() {
     }
     assert_eq!(removed, 1);
     let legacy: ThreadCurrent = serde_json::from_value(legacy).unwrap();
-    let restored = AgentHost::restore_current(legacy, None).unwrap();
+    let restored = crate::support::restore_current(legacy, None).await.unwrap();
     let context = restored.snapshot().context;
     let calls = context
         .records

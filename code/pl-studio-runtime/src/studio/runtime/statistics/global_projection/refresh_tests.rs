@@ -101,6 +101,12 @@ async fn retry_receipts_reach_the_periodic_session_costs() -> anyhow::Result<()>
                 .await?,
         ),
     )?;
+    thread_owner
+        .register_tools(crate::test_fixture_binding_host::native_tools(
+            pl_tool::lua::LuaTool::new(),
+            [],
+        ))
+        .await?;
     let sink = ThreadStorageSink::new(store.clone(), thread.clone()).await?;
     // The statistics sink is bound per Agent by the statistics service; this projection
     // fixture only needs the store's unattributed Native receipt channel.

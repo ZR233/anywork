@@ -10,7 +10,7 @@ use crate::{
     ToolApprovalResolutionPayload, UserInputAnswer, UserInputResolution,
 };
 use crate::{ThreadDirectoryFilter, ThreadDirectoryQuery};
-use any_agent::context::{OpaquePayload, ResourceReader, ResourceReference};
+use any_agent::context::{OpaquePayload, ResourceReference};
 use any_agent::tool::{
     ToolOutput,
     opaque::{CallContext, Registration, ToolError},
@@ -20,7 +20,6 @@ use pl_agent_tool::{Tool, ToolDefinition, ToolHandle};
 use pl_model::completion::ToolCallPolicy;
 use pl_tool::binding::prepare_registration;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
 use super::StudioRuntime;
@@ -115,8 +114,7 @@ pub(crate) fn connector_registrations(
         let definition = ToolDefinition::json(operation.name(), description, input_schema)?;
         let prepared = prepare_registration(operation.name(), &definition, ToolCallPolicy::DirectOnly)?;
         let tool = SessionTool { definition, bots: bots.clone(), source_thread_id: thread_id.into(), connector: connector.clone(), operation, reads:Default::default() };
-        let registration = prepared.attach(ToolHandle::new(tool));
-        Ok(if matches!(operation, Operation::Send | Operation::ApprovePlan | Operation::RevisePlan | Operation::Answer | Operation::DecideApproval) { registration.foreground() } else { registration.with_exposure(any_agent::tool::opaque::ToolExposure::NestedOnly { parallel: false }) })
+        Ok(prepared.attach(ToolHandle::new(tool)))
     }).collect()
 }
 
@@ -604,60 +602,12 @@ impl StudioRuntime {
                 };
                 (filename, resource)
             };
-            let bytes = connector
-                .resources
-                .read(reference, context.cancellation.clone())
-                .await?;
-            let filename = if filename == "file" && std::str::from_utf8(&bytes).is_ok() {
-                "attachment.txt".to_owned()
-            } else {
-                filename
-            };
-            attachments.push((id.clone(), filename, bytes.to_vec()));
-        }
-        let mut sources = Vec::new();
-        let uploads = self
-            .bots
-            .inner
-            .paths
-            .bot_dir(bot_id)
-            .join("workspace")
-            .join(pl_tool::workspace::SessionFiles::new(source).uploads());
-        for (id, filename, bytes) in attachments {
-            ensure!(
-                !context.cancellation.is_cancelled(),
-                "session message cancelled before admission"
-            );
-            let filename = std::path::Path::new(&filename)
-                .file_name()
-                .context("attachment has no filename")?;
-            let destination = uploads
-                .join(hex::encode(Sha256::digest(id.as_bytes())))
-                .join(filename);
-            tokio::fs::create_dir_all(destination.parent().context("attachment parent missing")?)
-                .await?;
-            let output = destination.clone();
-            tokio::task::spawn_blocking(move || {
-                pl_tool::workspace::write_file_atomically(&output, &bytes)
-            })
-            .await??;
-            sources.push(crate::StudioAttachmentDraftSource::LocalFile {
-                path: destination.to_string_lossy().into_owned(),
+            attachments.push(crate::ComposerAttachmentSource::Retained {
+                store: connector.resources.clone(),
+                reference,
+                filename,
             });
         }
-        let drafts = if sources.is_empty() {
-            Vec::new()
-        } else {
-            self.admit_attachment_drafts(crate::AdmitAttachmentDraftsRequest {
-                context: crate::StudioAttachmentAdmissionContext::ExistingThread {
-                    thread_id: args.session_id.clone(),
-                },
-                sources,
-            })
-            .await?
-            .drafts
-        };
-        let draft_ids: Vec<_> = drafts.into_iter().map(|draft| draft.draft_id).collect();
         let submitted = if context.cancellation.is_cancelled() {
             Err(anyhow::anyhow!(
                 "session message cancelled before submission"
@@ -669,7 +619,7 @@ impl StudioRuntime {
                     input: crate::StudioPromptInput {
                         input_id: input_id.clone(),
                         text: format!("[机器人代发 · {bot_id} · 来源会话 {source}]\n{}", args.text),
-                        attachment_draft_ids: draft_ids.clone(),
+                        attachments,
                     },
                     options: Default::default(),
                 },
@@ -677,11 +627,6 @@ impl StudioRuntime {
             )
             .await
         };
-        for id in draft_ids {
-            if let Err(error) = self.remove_attachment_draft(id).await {
-                tracing::warn!(%error, "failed to release forwarded attachment draft");
-            }
-        }
         submitted?;
         output(&receipt(false))
     }

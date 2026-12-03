@@ -1,7 +1,6 @@
 //! Production control, recovery, input delivery and physical cancellation contracts.
 use crate::preparation;
 use crate::support;
-use crate::tool_support;
 
 use std::sync::{
     Arc, Mutex,
@@ -26,7 +25,6 @@ use tokio::sync::{oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
 use support::{response, text, turn};
-use tool_support::tool;
 
 async fn resume_named(
     thread: &AgentHost,
@@ -168,7 +166,7 @@ impl ModelSession for OneToolCall {
                 presentation_contract: None,
                 rejection: None,
                 call_id: format!("{}-{}", request.turn_id, self.tool_id),
-                tool_id: self.tool_id.clone(),
+                tool_id: "run_code".into(),
                 arguments: OpaquePayload::text("arguments"),
             }]
         };
@@ -276,7 +274,9 @@ async fn idle_close_requires_durable_facts_and_only_reclaims_proven_residents() 
 
     let store = ManualStore::new();
     let (model, _) = support::ScriptedModel::new(&[]);
-    let thread = AgentHost::start("idle-retention".into(), DynModelSession::new(model)).unwrap();
+    let thread = crate::support::start("idle-retention".into(), DynModelSession::new(model))
+        .await
+        .unwrap();
     thread
         .attach_history(HistorySinkHandle::new(store.clone()))
         .await
@@ -338,7 +338,9 @@ async fn idle_close_requires_durable_facts_and_only_reclaims_proven_residents() 
 #[tokio::test]
 async fn stopping_a_preparing_execution_forms_a_point_and_a_stale_identity_stops_nothing() {
     let (model, requests) = support::ScriptedModel::new(&[]);
-    let thread = AgentHost::start("preparing".into(), DynModelSession::new(model)).unwrap();
+    let thread = crate::support::start("preparing".into(), DynModelSession::new(model))
+        .await
+        .unwrap();
     let hold = preparation::HoldPreparation::install(&thread).await;
     thread
         .submit_input(
@@ -396,7 +398,7 @@ async fn stopping_a_preparing_execution_forms_a_point_and_a_stale_identity_stops
 async fn recovery_offers_a_continuation_without_running_or_repeating_anything() {
     let log = Arc::new(Mutex::new(Vec::new()));
     let requests = Arc::new(Mutex::new(Vec::new()));
-    let thread = AgentHost::start(
+    let thread = crate::support::start(
         "restart".into(),
         DynModelSession::new(OneToolCall {
             requests: requests.clone(),
@@ -404,9 +406,12 @@ async fn recovery_offers_a_continuation_without_running_or_repeating_anything() 
             answered: false,
         }),
     )
+    .await
     .unwrap();
     thread
-        .register_tools(vec![tool("write", &log)])
+        .register_tools(crate::native_program::controls(vec![
+            crate::tool_support::recording_program(&log),
+        ]))
         .await
         .unwrap();
     thread
@@ -423,7 +428,11 @@ async fn recovery_offers_a_continuation_without_running_or_repeating_anything() 
         .await
         .unwrap();
     assert_eq!(output.tool_calls.len(), 1);
-    assert!(log.lock().unwrap().is_empty());
+    thread
+        .wait_task("task:interrupted-turn-write", CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(log.lock().unwrap().as_slice(), ["interrupted-turn-write"]);
     let current = thread
         .capture_current(CancellationToken::new())
         .await
@@ -432,7 +441,7 @@ async fn recovery_offers_a_continuation_without_running_or_repeating_anything() 
     thread.close().await.unwrap();
 
     let restored_requests = Arc::new(Mutex::new(Vec::new()));
-    let restored = AgentHost::restore_current(
+    let restored = crate::support::restore_current(
         serde_json::from_slice(&serialized).unwrap(),
         Some(DynModelSession::new(OneToolCall {
             requests: restored_requests.clone(),
@@ -440,6 +449,7 @@ async fn recovery_offers_a_continuation_without_running_or_repeating_anything() 
             answered: true,
         })),
     )
+    .await
     .unwrap();
     let snapshot = restored.snapshot();
     let point = snapshot
@@ -450,7 +460,7 @@ async fn recovery_offers_a_continuation_without_running_or_repeating_anything() 
     // Loading is not executing: nothing is enabled and nothing runs.
     assert!(paused(&restored));
     assert!(restored_requests.lock().unwrap().is_empty());
-    assert!(log.lock().unwrap().is_empty());
+    assert_eq!(log.lock().unwrap().as_slice(), ["interrupted-turn-write"]);
     // The interrupted call stays unpaired before explicit continuation (nothing replayed on restore).
     assert!(restored.snapshot().context.records.iter().any(|record| {
         record
@@ -470,9 +480,10 @@ async fn recovery_offers_a_continuation_without_running_or_repeating_anything() 
     .await;
     wait_until(|| restored.snapshot().continuation.is_none()).await;
     assert_eq!(restored_requests.lock().unwrap().len(), 1);
-    assert!(
-        log.lock().unwrap().is_empty(),
-        "the interrupted tool call must never be re-executed"
+    assert_eq!(
+        log.lock().unwrap().as_slice(),
+        ["interrupted-turn-write"],
+        "the recovered Program must never be re-executed"
     );
     // The original message is delivered exactly once, by the continuation Turn.
     let delivered = restored_requests.lock().unwrap()[0].clone();
@@ -493,7 +504,7 @@ async fn a_direct_turn_owns_a_stoppable_execution_identity() {
     let requests = Arc::new(Mutex::new(Vec::new()));
     let (entered, observed) = oneshot::channel();
     let (_release, held) = oneshot::channel();
-    let thread = AgentHost::start(
+    let thread = crate::support::start(
         "direct".into(),
         DynModelSession::new(HeldModel {
             requests: requests.clone(),
@@ -501,6 +512,7 @@ async fn a_direct_turn_owns_a_stoppable_execution_identity() {
             release: Some(held),
         }),
     )
+    .await
     .unwrap();
     let runner = tokio::spawn({
         let thread = thread.clone();
@@ -534,7 +546,7 @@ async fn a_direct_turn_owns_a_stoppable_execution_identity() {
 async fn a_step_limited_turn_stays_continuable_without_replaying_inputs_or_tools() {
     let log = Arc::new(Mutex::new(Vec::new()));
     let requests = Arc::new(Mutex::new(Vec::new()));
-    let thread = AgentHost::start(
+    let thread = crate::support::start(
         "step-limit".into(),
         DynModelSession::new(OneToolCall {
             requests: requests.clone(),
@@ -542,9 +554,12 @@ async fn a_step_limited_turn_stays_continuable_without_replaying_inputs_or_tools
             answered: false,
         }),
     )
+    .await
     .unwrap();
     thread
-        .register_tools(vec![tool("write", &log)])
+        .register_tools(crate::native_program::controls(vec![
+            crate::tool_support::recording_program(&log),
+        ]))
         .await
         .unwrap();
     thread
@@ -609,10 +624,11 @@ async fn only_an_unavailable_model_failure_stays_continuable() {
         ModelFailureKind::ImplementationPanicked,
         ModelFailureKind::IncompatibleContext,
     ] {
-        let thread = AgentHost::start(
+        let thread = crate::support::start(
             format!("failed-{kind:?}"),
             DynModelSession::new(FailingModel(kind)),
         )
+        .await
         .unwrap();
         thread
             .submit_input(
@@ -646,10 +662,11 @@ async fn only_an_unavailable_model_failure_stays_continuable() {
     }
 
     // An unavailable provider is the one category an explicit retry can still change.
-    let thread = AgentHost::start(
+    let thread = crate::support::start(
         "failed-unavailable".into(),
         DynModelSession::new(FailingModel(ModelFailureKind::Unavailable)),
     )
+    .await
     .unwrap();
     thread
         .submit_input(
@@ -675,7 +692,7 @@ async fn closing_with_live_work_keeps_it_as_a_host_shutdown_point() {
     let requests = Arc::new(Mutex::new(Vec::new()));
     let (entered, observed) = oneshot::channel();
     let (_release, held) = oneshot::channel();
-    let thread = AgentHost::start(
+    let thread = crate::support::start(
         "shutdown".into(),
         DynModelSession::new(HeldModel {
             requests: requests.clone(),
@@ -683,6 +700,7 @@ async fn closing_with_live_work_keeps_it_as_a_host_shutdown_point() {
             release: Some(held),
         }),
     )
+    .await
     .unwrap();
     thread
         .attach_history(HistorySinkHandle::new(store.clone()))
@@ -733,7 +751,7 @@ async fn closing_with_live_work_keeps_it_as_a_host_shutdown_point() {
     let mut restored_current = ThreadCurrent::new("shutdown".into(), epoch);
     restored_current.state = ThreadCurrentState::from_snapshot(&shutdown_state, epoch).unwrap();
     let resumed_requests = Arc::new(Mutex::new(Vec::new()));
-    let resumed = AgentHost::restore_current(
+    let resumed = crate::support::restore_current(
         restored_current,
         Some(DynModelSession::new(HeldModel {
             requests: resumed_requests.clone(),
@@ -741,6 +759,7 @@ async fn closing_with_live_work_keeps_it_as_a_host_shutdown_point() {
             release: None,
         })),
     )
+    .await
     .unwrap();
     assert!(paused(&resumed));
     assert!(resumed.snapshot().continuation.is_some());
@@ -757,7 +776,7 @@ async fn a_stopped_preparing_execution_never_hands_its_identity_to_a_later_turn(
     let requests = Arc::new(Mutex::new(Vec::new()));
     let (entered, observed) = oneshot::channel();
     let (release, held) = oneshot::channel();
-    let thread = AgentHost::start(
+    let thread = crate::support::start(
         "identity".into(),
         DynModelSession::new(HeldModel {
             requests: requests.clone(),
@@ -765,6 +784,7 @@ async fn a_stopped_preparing_execution_never_hands_its_identity_to_a_later_turn(
             release: Some(held),
         }),
     )
+    .await
     .unwrap();
     let hold = preparation::HoldPreparation::install(&thread).await;
     let first = tokio::spawn({
@@ -808,7 +828,9 @@ async fn a_stopped_preparing_execution_never_hands_its_identity_to_a_later_turn(
 #[tokio::test]
 async fn ordinary_content_may_not_claim_the_control_format() {
     let (model, requests) = support::ScriptedModel::new(&[]);
-    let thread = AgentHost::start("reserved-format".into(), DynModelSession::new(model)).unwrap();
+    let thread = crate::support::start("reserved-format".into(), DynModelSession::new(model))
+        .await
+        .unwrap();
     let control_payload = || {
         OpaquePayload::new(
             any_agent::thread::input::CONTINUATION_PAYLOAD_FORMAT,
@@ -849,7 +871,9 @@ async fn ordinary_content_may_not_claim_the_control_format() {
 async fn an_idle_close_does_not_make_the_thread_continuable() {
     let store = RecordingStore::new();
     let (model, _) = support::ScriptedModel::new(&[]);
-    let thread = AgentHost::start("idle-close".into(), DynModelSession::new(model)).unwrap();
+    let thread = crate::support::start("idle-close".into(), DynModelSession::new(model))
+        .await
+        .unwrap();
     thread
         .attach_history(HistorySinkHandle::new(store.clone()))
         .await
@@ -953,7 +977,7 @@ impl ModelSession for ToolThenFailure {
             presentation_contract: None,
             rejection: None,
             call_id: format!("{}-{}", request.turn_id, self.tool_id),
-            tool_id: self.tool_id.clone(),
+            tool_id: "run_code".into(),
             arguments: OpaquePayload::text("arguments"),
         };
         Ok(PreparedModelCall::new(async move {
@@ -972,7 +996,7 @@ async fn a_tool_then_failure_stays_continuable_after_a_binding_swap(
 ) {
     let log = Arc::new(Mutex::new(Vec::new()));
     let failed_requests = Arc::new(Mutex::new(Vec::new()));
-    let thread = AgentHost::start(
+    let thread = crate::support::start(
         thread_id.to_owned(),
         DynModelSession::new(ToolThenFailure {
             requests: failed_requests.clone(),
@@ -981,9 +1005,12 @@ async fn a_tool_then_failure_stays_continuable_after_a_binding_swap(
             answered: false,
         }),
     )
+    .await
     .unwrap();
     thread
-        .register_tools(vec![tool("write", &log)])
+        .register_tools(crate::native_program::controls(vec![
+            crate::tool_support::recording_program(&log),
+        ]))
         .await
         .unwrap();
     thread
@@ -1101,7 +1128,7 @@ async fn an_external_stop_before_the_cancellation_settles_keeps_the_queue_stoppe
     let requests = Arc::new(Mutex::new(Vec::new()));
     let (entered, observed) = oneshot::channel();
     let (release, held) = oneshot::channel();
-    let thread = AgentHost::start(
+    let thread = crate::support::start(
         "takeover-then-stop".into(),
         DynModelSession::new(IgnoringCancellation {
             requests: requests.clone(),
@@ -1109,6 +1136,7 @@ async fn an_external_stop_before_the_cancellation_settles_keeps_the_queue_stoppe
             release: Some(held),
         }),
     )
+    .await
     .unwrap();
     thread
         .submit_input(
@@ -1183,7 +1211,7 @@ async fn a_content_takeover_of_a_running_turn_continues_without_an_extra_stop() 
     let requests = Arc::new(Mutex::new(Vec::new()));
     let (entered, observed) = oneshot::channel();
     let (release, held) = oneshot::channel();
-    let thread = AgentHost::start(
+    let thread = crate::support::start(
         "takeover-continues".into(),
         DynModelSession::new(IgnoringCancellation {
             requests: requests.clone(),
@@ -1191,6 +1219,7 @@ async fn a_content_takeover_of_a_running_turn_continues_without_an_extra_stop() 
             release: Some(held),
         }),
     )
+    .await
     .unwrap();
     thread
         .submit_input(

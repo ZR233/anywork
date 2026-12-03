@@ -69,7 +69,7 @@ pub(in crate::studio::runtime) fn request(
         input: crate::StudioPromptInput {
             input_id: "standalone-start".into(),
             text: "hello".into(),
-            attachment_draft_ids: vec![],
+            attachments: vec![],
         },
         mode: crate::mode::ThreadModeId::auto().as_str().into(),
         route: crate::NewThreadModelRoute {

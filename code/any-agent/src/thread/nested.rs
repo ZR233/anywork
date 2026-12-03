@@ -1,23 +1,22 @@
-//! Nested calls retain ordinary task, authorization, output and persistence ownership.
+//! Program invocations reuse the Owner's reliable admission and execution registry.
 use super::*;
+use crate::tool::opaque::{BindingExecution, ExecutionAuthority, ProcessAdmissionContext};
 
 impl Owner {
     pub(super) fn begin_nested(
         &mut self,
         caller: String,
-        authority: crate::tool::opaque::ExecutionAuthority,
+        authority: ExecutionAuthority,
         tool_id: String,
         arguments: OpaquePayload,
         cancellation: CancellationToken,
-    ) -> Result<String, ThreadError> {
-        if !authority.may_call_nested() || !authority.remains_authorized(&self.tools) {
-            return Err(ThreadError::ToolPermissionRevoked);
-        }
+        spawned: bool,
+    ) -> Result<task::TaskReceipt, ThreadError> {
+        self.ensure_program_caller(&caller, &authority)?;
         let parent = self
             .state
             .tasks
             .get(&caller)
-            .filter(|task| task.status == task::TaskStatus::Running)
             .ok_or(ThreadError::TaskAccessExpired)?
             .clone();
         let scope = self
@@ -27,35 +26,38 @@ impl Owner {
         let executor = scope
             .plan
             .nested_get(&tool_id)
+            .filter(|tool| tool.remains_authorized(&self.tools))
             .ok_or(ThreadError::ToolPermissionRevoked)?
             .clone();
+        let process = match (executor.execution(), spawned) {
+            (BindingExecution::Awaited, false) => None,
+            (BindingExecution::Process(admission), true) => {
+                Some((admission.clone(), admission.validate(&arguments)?))
+            }
+            _ => return Err(ThreadError::InvalidExecutionMode),
+        };
         let context = scope.context.clone();
         let model_projection = scope.model_projection.clone();
         let invocations = scope.invocations.clone();
         if cancellation.is_cancelled() {
-            return Err(ThreadError::ToolPermissionRevoked);
+            return Err(ThreadError::Cancelled);
         }
-        self.nested_sequence = self
-            .nested_sequence
-            .checked_add(1)
-            .ok_or(ThreadError::RevisionExhausted)?;
-        let id = format!("{}:nested:{}", parent.call_id, self.nested_sequence);
         if !self.storage_admission_ready() {
             return Err(ThreadError::StoragePressure);
         }
+        let id = format!("nested:{}", uuid::Uuid::new_v4());
+        let task_id = super::tool_execution::tool_output_operation(&id);
         self.pending.insert(
             id.clone(),
             PendingCall {
-                restored_wait: None,
-                rebound_after_restart: false,
                 context,
                 model_projection,
                 turn_id: parent.turn_id,
                 call: crate::model::ModelToolCall {
                     call_id: id.clone(),
                     tool_id,
-                    arguments,
                     presentation_contract: executor.declaration().presentation_contract.clone(),
+                    arguments,
                     rejection: None,
                 },
                 executor,
@@ -67,18 +69,46 @@ impl Owner {
         let execution = (|| {
             self.reserve_tool_output(&id)
                 .map_err(super::tool_admission::ToolStartError::into_thread_error)?;
-            if !authority.remains_authorized(&self.tools)
-                || cancellation.is_cancelled()
-                || !self
-                    .state
-                    .tasks
-                    .get(&caller)
-                    .is_some_and(|task| task.status == task::TaskStatus::Running)
-            {
-                self.release_tool_admission(&id);
-                return Err(ThreadError::ToolPermissionRevoked);
-            }
-            self.start_admitted_tool(id.clone(), cancellation, false)
+            let preflight = (|| {
+                let bootstrap = process
+                    .map(|(admission, domain)| {
+                        admission.reserve(
+                            ProcessAdmissionContext {
+                                thread_id: &self.id,
+                                task_id: &task_id,
+                            },
+                            &domain,
+                        )
+                    })
+                    .transpose()?;
+                if cancellation.is_cancelled() {
+                    return Err(ThreadError::Cancelled);
+                }
+                self.ensure_program_caller(&caller, &authority)?;
+                let admission = match &bootstrap {
+                    Some(bootstrap) => task::TaskAdmission {
+                        kind: task::TaskKind::Process,
+                        lifetime_owner: task::LifetimeOwner::Thread,
+                        origin_program_id: Some(caller),
+                        process_domain: Some(bootstrap.domain().to_owned()),
+                        ..Default::default()
+                    },
+                    None => task::TaskAdmission {
+                        lifetime_owner: task::LifetimeOwner::Program(caller.clone()),
+                        origin_program_id: Some(caller),
+                        ..Default::default()
+                    },
+                };
+                Ok::<_, ThreadError>((admission, bootstrap))
+            })();
+            let (admission, bootstrap) = match preflight {
+                Ok(preflight) => preflight,
+                Err(error) => {
+                    self.release_tool_admission(&id);
+                    return Err(error);
+                }
+            };
+            self.start_admitted_tool(id.clone(), cancellation, admission, bootstrap)
         })();
         match execution {
             Ok(execution) => {
@@ -87,12 +117,58 @@ impl Owner {
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .push(id.clone());
                 self.background.push(execution);
-                Ok(id)
+                Ok(task::TaskReceipt {
+                    id: task_id,
+                    status: task::TaskStatus::Running,
+                })
             }
             Err(error) => {
                 self.pending.remove(&id);
                 Err(error)
             }
         }
+    }
+
+    pub(super) fn ensure_program_caller(
+        &self,
+        caller: &str,
+        authority: &ExecutionAuthority,
+    ) -> Result<(), ThreadError> {
+        if self.interrupt.is_closing() {
+            return Err(ThreadError::Closed);
+        }
+        if !authority.may_call_nested() || !authority.remains_authorized(&self.tools) {
+            return Err(ThreadError::ToolPermissionRevoked);
+        }
+        if !self.state.tasks.get(caller).is_some_and(|task| {
+            task.kind == task::TaskKind::Program && task.status == task::TaskStatus::Running
+        }) || self
+            .executions
+            .token(caller)
+            .is_none_or(|token| token.is_cancelled())
+        {
+            return Err(ThreadError::TaskAccessExpired);
+        }
+        Ok(())
+    }
+
+    pub(super) fn authorize_process(
+        &self,
+        caller: &str,
+        authority: &ExecutionAuthority,
+        tool_id: &str,
+    ) -> Result<(), ThreadError> {
+        self.ensure_program_caller(caller, authority)?;
+        let tool = self
+            .nested_plans
+            .get(caller)
+            .and_then(|scope| scope.plan.nested_get(tool_id));
+        if !tool.is_some_and(|tool| {
+            matches!(tool.execution(), BindingExecution::Process(_))
+                && tool.remains_authorized(&self.tools)
+        }) {
+            return Err(ThreadError::ToolPermissionRevoked);
+        }
+        Ok(())
     }
 }

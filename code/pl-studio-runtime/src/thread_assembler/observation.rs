@@ -311,9 +311,12 @@ impl SessionRuntime {
                 Some(lifetime) => Some(lifetime.gate.lock().await),
                 None => None,
             };
-            // Catalog instances only borrow this controller. The incarnation owns shutdown.
+            // Preserve close must keep the original capture until History confirms its handoff.
             if let Some(lifetime) = &lifetime {
-                lifetime.commands.close().await;
+                match purpose {
+                    ClosePurpose::Preserve => lifetime.commands.stop_and_join().await,
+                    ClosePurpose::Delete => lifetime.commands.close().await,
+                }
             }
             scope
                 .candidates

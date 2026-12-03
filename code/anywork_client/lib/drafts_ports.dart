@@ -18,6 +18,7 @@ abstract interface class DraftSubmissionCommands {
     required DelegationMode delegationMode,
     required DelegationPreference delegationPreference,
     String? workspaceMode,
+    Future<void> Function()? beforeDispatch,
     required void Function(ThreadPreparationProgress) onProgress,
   });
 }

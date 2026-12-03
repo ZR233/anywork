@@ -145,6 +145,7 @@ pub(crate) enum ExecutorBackend {
 }
 
 pub(crate) struct ExecutorInner {
+    pub transfer_slots: Arc<tokio::sync::Semaphore>,
     pub id: ExecutorId,
     pub info: TargetInfo,
     pub tasks: TaskTracker,
@@ -185,6 +186,7 @@ impl Executor {
         let (connection, hello) = crate::remote::RemoteConnection::connect(io).await?;
         Ok(Self {
             inner: Arc::new(ExecutorInner {
+                transfer_slots: Arc::new(tokio::sync::Semaphore::new(4)),
                 id: ExecutorId(NEXT_EXECUTOR.fetch_add(1, Ordering::Relaxed)),
                 info: hello.target,
                 tasks: connection.tasks.clone(),
@@ -205,6 +207,7 @@ impl Executor {
             .map_err(|_| ExecutionError::InvalidInput("initial directory is not UTF-8".into()))?;
         Ok(Self {
             inner: Arc::new(ExecutorInner {
+                transfer_slots: Arc::new(tokio::sync::Semaphore::new(4)),
                 backend: ExecutorBackend::Local,
                 id: ExecutorId(NEXT_EXECUTOR.fetch_add(1, Ordering::Relaxed)),
                 info: TargetInfo {
@@ -285,6 +288,39 @@ fn command_shell() -> Option<String> {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[tokio::test]
+    async fn wire_v3_rejects_v2_hello_without_downgrade() {
+        let local = Executor::local().unwrap();
+        let hello = crate::wire::Hello {
+            wire: 2,
+            build: "old-helper".into(),
+            target: local.target_info().clone(),
+        };
+        let (client, server) = tokio::io::duplex(4096);
+        let peer = tokio::spawn(async move {
+            let mut connection = h2::server::handshake(server).await.unwrap();
+            let (_, mut response) = connection.accept().await.unwrap().unwrap();
+            response
+                .send_response(http::Response::new(()), false)
+                .unwrap()
+                .send_data(serde_json::to_vec(&hello).unwrap().into(), true)
+                .unwrap();
+            while connection.accept().await.is_some() {}
+        });
+        assert!(matches!(
+            Executor::remote(client).await,
+            Err(ExecutionError::ProtocolMismatch {
+                expected: 3,
+                actual: 2
+            })
+        ));
+        tokio::time::timeout(Duration::from_secs(5), peer)
+            .await
+            .unwrap()
+            .unwrap();
+        local.close().await.unwrap();
+    }
 
     #[tokio::test]
     async fn remote_executor_uses_the_helpers_reported_architecture() {

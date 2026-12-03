@@ -26,12 +26,14 @@ abstract interface class RuntimeTransport {
 }
 
 abstract interface class AttachmentTransport {
-  Future<List<AttachmentDraftView>> admitAttachmentDrafts(
-    AttachmentAdmissionContext context,
-    List<AttachmentDraftSource> sources,
+  Future<AttachmentLocationView?> threadAttachmentLocation(
+    String threadId,
+    String attachmentId,
   );
-  Future<bool> removeAttachmentDraft(String draftId);
-  Future<Uint8List> readAttachmentDraft(String draftId);
+  Future<bool> cancelComposerOperation(String operationId);
+  Future<List<AttachmentRecordView>> listThreadAttachmentRecords(
+    String threadId,
+  );
   Future<Uint8List> readThreadAttachment(String threadId, String attachmentId);
 }
 
@@ -99,6 +101,9 @@ abstract class StudioTransport
         ConversationFeedPort,
         CommandTransport,
         ModeEditorTransport {
+  /// Reads the agent's information without activating a cold thread.
+  Future<NativeAgentInfoSnapshot> readThreadAgentInfo(String threadId);
+
   /// Exit admission belongs to this application transport instance.
   void sealForShutdown() {}
   Future<DartResourceCloseResult> cancelDartSubscriptions({

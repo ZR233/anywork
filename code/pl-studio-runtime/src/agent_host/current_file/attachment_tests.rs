@@ -29,6 +29,22 @@ const THREAD: &str = "attachment-current";
 const MATERIAL: &[u8] = b"complete retained attachment";
 
 #[tokio::test]
+async fn location_identity_does_not_require_a_resource_file_on_recovery() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let location = pl_model::runtime::location_attachment_content(
+        "attachment-external".into(),
+        "application/pdf".into(),
+        AttachmentModality::File,
+    )?;
+    let current = current_in(Slot::OriginalToolContext, location, RuntimeEpoch::new());
+    let file = file(directory.path());
+    file.save(current).await?;
+    assert!(file.load().await?.is_some());
+    assert!(!directory.path().join("resources").exists());
+    Ok(())
+}
+
+#[tokio::test]
 async fn tool_result_current_verifies_command_detail_resources_without_model_resources()
 -> Result<()> {
     let directory = tempfile::tempdir()?;

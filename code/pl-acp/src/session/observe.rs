@@ -6,7 +6,7 @@ use tokio::sync::{OwnedSemaphorePermit, watch};
 use tokio_util::sync::CancellationToken;
 
 use super::entries::{Cursor, EntryChange, EntryKind, Item, Position, Thread};
-use super::{Completed, Error, PermissionId, TimedTextPerformance, message_size, schema::*};
+use super::{Completed, Error, PermissionId, RunId, TimedTextPerformance, message_size, schema::*};
 
 const PAGE_ITEMS: usize = 32;
 const PAGE_BYTES: usize = 1024 * 1024;
@@ -41,6 +41,8 @@ pub enum Event {
     },
     Configured(SetSessionConfigOptionResponse),
     ModeSet(SessionModeId),
+    /// A host prompt was accepted by the local session owner.
+    HostPromptStarted(RunId),
     /// On reattachment, the latest completion precedes Ready and is included
     /// in the snapshot counters.
     Completed(Completed),
@@ -126,7 +128,7 @@ impl Feed {
         });
     }
 
-    fn update(&mut self, notification: SessionNotification, attached: bool) {
+    fn update(&mut self, notification: SessionNotification, attached: bool, projected: bool) {
         let position = self.position();
         match notification.update {
             SessionUpdate::UserMessageChunk(chunk) => {
@@ -139,8 +141,17 @@ impl Feed {
                 self.thread.message(position, EntryKind::Thought, chunk)
             }
             SessionUpdate::ToolCall(call) => {
-                if self.thread.tool(&call.tool_call_id).is_some() {
-                    self.update_tool(position, call.into(), attached);
+                if let Some((index, first, previous)) = self.thread.tool(&call.tool_call_id) {
+                    if attached {
+                        self.mark_tool_changed(index, first, position, previous.clone());
+                    }
+                    if projected {
+                        // The projection can intentionally remove fields. Folding it
+                        // as a protocol delta would retain the original values.
+                        self.thread.replace_tool(index, call);
+                    } else {
+                        self.thread.patch_tool(index, call.into());
+                    }
                 } else {
                     self.thread.insert_tool(position, call);
                 }
@@ -168,23 +179,31 @@ impl Feed {
             return;
         };
         if attached {
-            let already_read = index < self.cursor.entry;
-            let mut crosses_cut = false;
-            if !already_read
-                && let Some(cut) = &mut self.cut
-                && first < cut.end
-            {
-                cut.tools.entry(index).or_insert_with(|| call.clone());
-                crosses_cut = true;
-            }
-            if already_read || crosses_cut {
-                if let Some(previous) = self.dirty_tools.insert(index, position) {
-                    self.deliveries.remove(&previous);
-                }
-                self.deliveries.insert(position, Delivery::Tool(index));
-            }
+            self.mark_tool_changed(index, first, position, call.clone());
         }
         self.thread.patch_tool(index, patch);
+    }
+
+    fn mark_tool_changed(
+        &mut self,
+        index: usize,
+        first: Position,
+        position: Position,
+        call: Arc<ToolCall>,
+    ) {
+        if index >= self.cursor.entry {
+            let Some(cut) = &mut self.cut else {
+                return;
+            };
+            if first >= cut.end {
+                return;
+            }
+            cut.tools.entry(index).or_insert(call);
+        }
+        if let Some(previous) = self.dirty_tools.insert(index, position) {
+            self.deliveries.remove(&previous);
+        }
+        self.deliveries.insert(position, Delivery::Tool(index));
     }
 
     fn update_control(
@@ -302,6 +321,7 @@ fn entry_page(items: Vec<Item>) -> Event {
                 index,
                 part,
                 kind,
+                client_input_id,
                 chunk,
             } => {
                 if let Some(EntryChange::Message {
@@ -319,6 +339,7 @@ fn entry_page(items: Vec<Item>) -> Event {
                     index: index as u64,
                     part: part as u64,
                     kind,
+                    client_input_id,
                     chunks: vec![(*chunk).clone()],
                 }
             }
@@ -521,17 +542,23 @@ impl Sender {
     pub(super) fn publish_prompt(
         &mut self,
         content: Vec<ContentBlock>,
-        send: impl FnOnce() -> Result<(), agent_client_protocol::Error>,
-    ) -> Result<(), agent_client_protocol::Error> {
+        client_input_id: Option<Arc<str>>,
+        send: impl FnOnce() -> Result<(), Error>,
+    ) -> Result<(), Error> {
         let mut feed = lock(&self.feed);
-        if feed.probe.is_some() || content.is_empty() {
+        if feed.probe.is_some() {
             drop(feed);
             return send();
+        }
+        if content.is_empty() {
+            send()?;
+            feed.thread.start_prompt_without_user_entry();
+            return Ok(());
         }
         // Publish into the thread before dispatch. Readers cannot observe the
         // staged entry if the SDK fails to enqueue the request synchronously.
         let position = feed.next;
-        feed.thread.prompt(position, content);
+        feed.thread.prompt(position, content, client_input_id);
         if let Err(error) = send() {
             feed.thread.discard_unsent_prompt();
             return Err(error);
@@ -546,6 +573,7 @@ impl Sender {
         &mut self,
         notification: SessionNotification,
         performance: Option<TimedTextPerformance>,
+        projected: bool,
     ) {
         let mut feed = lock(&self.feed);
         let attached = !self.lifetime.is_cancelled();
@@ -566,7 +594,7 @@ impl Sender {
             feed.deliveries
                 .insert(position, Delivery::Update(Arc::new(notification)));
         } else {
-            feed.update(notification, attached);
+            feed.update(notification, attached, projected);
             if let Some(performance) = performance.filter(|_| attached) {
                 feed.sample(performance);
             }
@@ -627,10 +655,14 @@ mod tests {
     #[tokio::test]
     async fn replacing_a_tool_a_thousand_times_keeps_only_current_and_cut_payloads() {
         let (mut sender, observer) = channel();
-        sender.update(tool(ToolCall::new("tool", "first")), None);
+        sender.update(tool(ToolCall::new("tool", "first")), None, false);
         let bulky = "x".repeat(64 * 1024);
         for index in 0..1000 {
-            sender.update(tool(result("before cut", format!("{index}:{bulky}"))), None);
+            sender.update(
+                tool(result("before cut", format!("{index}:{bulky}"))),
+                None,
+                false,
+            );
         }
         {
             let feed = lock(&sender.feed);
@@ -653,7 +685,11 @@ mod tests {
             NewSessionResponse::new("session"),
         );
         for index in 0..1000 {
-            sender.update(tool(result("after cut", format!("{index}:{bulky}"))), None);
+            sender.update(
+                tool(result("after cut", format!("{index}:{bulky}"))),
+                None,
+                false,
+            );
             if index == 700 {
                 sender.send(Event::ModeSet("mode".into()), None).unwrap();
                 sender.update(
@@ -661,6 +697,7 @@ mod tests {
                         ContentBlock::Text(TextContent::new("other entry")),
                     ))),
                     None,
+                    false,
                 );
             }
         }
@@ -692,6 +729,7 @@ mod tests {
         assert!(
             matches!(observer.recv().await, Some(Event::EntryPage { changes }) if changes == [
                 EntryChange::Message { index: 1, part: 0, kind: EntryKind::Text,
+                    client_input_id: None,
                     chunks: vec![ContentChunk::new(ContentBlock::Text(TextContent::new("other entry")))] },
             ])
         );

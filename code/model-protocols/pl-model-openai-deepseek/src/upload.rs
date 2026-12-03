@@ -11,25 +11,25 @@ pub async fn upload_file(
     use pl_protocol::{
         ProviderFailure, ProviderFailureKind, ProviderFailureStage, RetryDisposition,
     };
-    let part = reqwest::multipart::Part::bytes(request.bytes.to_vec())
-        .file_name(
-            request
-                .input
-                .filename
-                .clone()
-                .unwrap_or_else(|| "attachment".into()),
-        )
-        .mime_str(&request.input.media_type)
-        .map_err(|error| FileUploadFailure {
-            source: transport::reqwest_error_to_pure(error),
-            outcome: UploadFailureOutcome::Rejected,
-        })?;
+    let purpose = purpose(request.input);
+    let length = request.source.byte_len();
+    let part = reqwest::multipart::Part::stream_with_length(
+        pl_model_wire::files::streaming_body(request.source),
+        length,
+    )
+    .file_name(
+        request
+            .input
+            .filename
+            .clone()
+            .unwrap_or_else(|| "attachment".into()),
+    )
+    .mime_str(&request.input.media_type)
+    .map_err(|error| FileUploadFailure {
+        source: transport::reqwest_error_to_pure(error),
+        outcome: UploadFailureOutcome::Rejected,
+    })?;
     // The Files endpoint chooses the PDF parser when it starts reading the file part.
-    let purpose = if request.input.media_type == "application/pdf" {
-        "text_recognition"
-    } else {
-        "user_data"
-    };
     let form = reqwest::multipart::Form::new()
         .text("purpose", purpose)
         .part("file", part)
@@ -144,3 +144,11 @@ pub static FILE_UPLOAD: pl_model_wire::files::FileUploadService =
         cache_revision: "deepseek:files-v2:86400",
         upload: |request| Box::pin(upload_file(request)),
     };
+
+pub(crate) fn purpose(input: &pl_model_wire::completion::AttachmentInput) -> &'static str {
+    if input.media_type == "application/pdf" {
+        "text_recognition"
+    } else {
+        "user_data"
+    }
+}

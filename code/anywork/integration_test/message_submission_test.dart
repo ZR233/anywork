@@ -32,7 +32,9 @@ import 'support/presentation_capture.dart';
 import 'support/timeline_observation.dart';
 
 const _first = '请保持第一轮运行，我将继续发送一条消息。';
+const _firstReply = '第一轮处理完成。';
 const _second = '这是运行中的第二条消息，请确认收到。';
+const _secondReply = '第二条消息已处理。';
 const _stage = 'submission-first-running';
 const _lifecycle = '请保持这次执行，等待我停止后再显式继续。';
 const _nextDraft = '这是下一条尚未发送的草稿，不应被上一条回执清除。';
@@ -208,7 +210,11 @@ void main() {
     await graph.client.directoryCommands.openProject(project);
     graph.setConversationPageVisible(true);
 
-    Future<void> until(bool Function() predicate, String reason) async {
+    Future<void> until(
+      bool Function() predicate,
+      String reason, {
+      Map<String, Object?> Function()? failureFacts,
+    }) async {
       final elapsed = Stopwatch()..start();
       while (!predicate()) {
         if (elapsed.elapsed > const Duration(seconds: 35)) {
@@ -227,6 +233,7 @@ void main() {
             'activeStatus': current?.activeTurn?.state.status.name,
             'lastTurnId': current?.lastTurn?.turnId,
             'lastStatus': current?.lastTurn?.state.status.name,
+            if (failureFacts != null) ...failureFacts(),
           };
           report['readinessFailure'] = {
             'reason': reason,
@@ -470,28 +477,59 @@ void main() {
       'heldFeedEvent': transport.lastHeldEvent,
     });
     await capturePresentation(tester, 'submission-canonical.png');
+    // The second input has reached canonical History while the first model
+    // response is still held. Native consumes it on the next Step of this Turn.
+    expect(activeTurn()?.turnId, firstTurn!.turnId);
+    expect(activeTurn()?.state.status, StudioTurnStatus.running);
     await fixtureGate(tester, provider, _stage, release: true);
     firstGateReleased = true;
+    record('first-model-response-released', {'turnId': firstTurn!.turnId});
     final completedTurn = await waitForCompletedTurn(
       feeds: transport,
       threadId: threadId,
       matches: (head) => head.turnId == firstTurn!.turnId,
-      description:
-          'canonical completed Turn after soft-preempting for the second input',
+      description: 'canonical completed Turn after processing the second input in its next Step',
       timeout: const Duration(minutes: 2),
     );
     expect(completedTurn.inputId, firstTurn!.inputId);
     await until(
       () {
-        return observed.main.whereType<TimelineAssistantText>().any(
-          (item) =>
-              item.turnId == completedTurn.turnId &&
-              item.seq > canonical.seq &&
-              item.text.contains('第二条消息已处理。') &&
-              item.isFinalTurnDelivery,
+        final replies = observed.main.whereType<TimelineAssistantText>().where(
+          (item) => item.turnId == completedTurn.turnId,
         );
+        final firstReply = replies
+            .where((item) => item.text.contains(_firstReply))
+            .firstOrNull;
+        return firstReply != null &&
+            replies.any(
+              (item) =>
+                  item.seq > firstReply.seq &&
+                  item.seq > canonical.seq &&
+                  item.text.contains(_secondReply) &&
+                  item.isFinalTurnDelivery,
+            );
       },
-      'real model reply for the injected second input completed in the same Turn',
+      'both model replies completed in order in the same Turn',
+      failureFacts: () => {
+        'expectedTurnId': completedTurn.turnId,
+        'canonicalInputSeq': canonical.seq,
+        'mainAssistantRows': [
+          for (final item in observed.main.whereType<TimelineAssistantText>())
+            {
+              'id': item.id,
+              'seq': item.seq,
+              'turnId': item.turnId,
+              'attemptId': item.attemptId,
+              'channel': item.channel,
+              'outcome': item.outcome,
+              'finalTurnDelivery': item.isFinalTurnDelivery,
+              'textLength': item.text.length,
+              'bodyBytes': item.bodyRef?.byteLength,
+              'containsFirstReply': item.text.contains(_firstReply),
+              'containsSecondReply': item.text.contains(_secondReply),
+            },
+        ],
+      },
     );
     expect(
       observed.main.whereType<TimelineTurnOutcome>().where(

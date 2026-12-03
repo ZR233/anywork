@@ -1,6 +1,11 @@
 //! Loopback transport through the real production host bindings and provider clients.
 use crate::binding_host as host;
-use any_agent::{context::OpaquePayload, tool::opaque::CallContext};
+use any_agent::{
+    context::OpaquePayload,
+    model::DynModelSession,
+    thread::{AgentHost, ToolOutcome},
+    tool::opaque::CallContext,
+};
 use axum::{
     Json, Router,
     extract::State,
@@ -12,8 +17,8 @@ use pl_model::{
     config::{AccountConfig, AccountId, AgentModelConfig, AgentRoleId, ModelRouteConfig},
     model::ModelDefinition,
 };
-use pl_model_openai_deepseek::tools::{ToolsClient, ToolsError, ToolsOptions};
-use pl_tool::{binding::prepare_native_tool, search::*};
+use pl_model_openai_deepseek::tools::ToolsError;
+use pl_tool::{binding::prepare_native_tool, lua::LuaTool, search::*};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 
@@ -109,6 +114,13 @@ impl Server {
 }
 fn args(value: Value) -> OpaquePayload {
     OpaquePayload::new("application/json", 1, value.to_string()).unwrap()
+}
+
+fn program_call(code: &str, args: Value) -> (String, String) {
+    (
+        "run_code".into(),
+        json!({"code":code, "args":args, "wakeIntervalMs":-1}).to_string(),
+    )
 }
 #[tokio::test]
 async fn standalone_search_host_preserves_frozen_options_commands_and_payload() {
@@ -230,33 +242,42 @@ async fn standalone_openai_search_sends_the_current_gpt_model_or_luna() {
             Some(search_model)
         );
         let binding = plan.build_thread(&config).unwrap();
-        let thread = any_agent::thread::AgentHost::start(
+        let thread = AgentHost::start(
             model_id.into(),
-            any_agent::model::DynModelSession::new(host::Calls {
-                calls: [(
-                    "web_search".into(),
-                    json!({"weather":[{"location":"济南"}]}).to_string(),
+            DynModelSession::new(host::Calls {
+                calls: [program_call(
+                    "return tools.web_search(args).output",
+                    json!({"weather":[{"location":"济南"}]}),
                 )]
                 .into(),
                 requests: Default::default(),
             }),
         )
         .unwrap();
-        thread.register_tools(binding.tools).await.unwrap();
+        thread
+            .register_tools(host::native_tools(LuaTool::new(), binding.tools))
+            .await
+            .unwrap();
         thread.run_turn(host::turn("weather")).await.unwrap();
-        let (_, request) = server
-            .state
-            .0
-            .lock()
-            .unwrap()
-            .pop()
-            .expect("search request");
+        let effects = thread.effects().await.unwrap();
+        thread.close().await.unwrap();
+        let program = effects
+            .iter()
+            .flat_map(|effect| effect.deliveries.iter())
+            .find(|delivery| delivery.tool_id == "run_code")
+            .expect("search program terminal result");
+        assert!(matches!(program.outcome, ToolOutcome::Succeeded));
+        assert_eq!(program.output.data().unwrap()["output"], "search body");
+        let requests = std::mem::take(&mut *server.state.0.lock().unwrap());
+        let [(endpoint, request)] = requests.as_slice() else {
+            panic!("expected one real search request: {requests:?}");
+        };
+        assert_eq!(endpoint, "/alpha/search");
         assert_eq!(
             request["model"], search_model,
             "conversation model {model_id}"
         );
         assert_eq!(request["commands"]["weather"][0]["location"], "济南");
-        thread.close().await.unwrap();
     }
     server.close().await;
 }
@@ -266,53 +287,87 @@ async fn deepseek_hosts_keep_real_client_wire_sources_and_observed_failures() {
     let server = Server::start().await;
     let mut endpoint = pl_model::protocol::providers::deepseek::endpoint(Some(server.url.clone()));
     endpoint.bearer_token = Some("fixture-key".into());
-    let client = ToolsClient::new(&endpoint, ToolsOptions::default()).unwrap();
-    let search = prepare_native_tool()
-        .unwrap()
-        .attach(ThreadDeepSeekWebSearchTool::new(client.clone()));
-    let output = search
-        .execute(args(json!({"queries":["question","question"]})), context())
-        .await
+    endpoint.service_capabilities.web_search.standalone =
+        Some(pl_model::protocol::providers::deepseek::SEARCH_DIALECT);
+    let account_id = AccountId::new("deepseek-search").unwrap();
+    let mut model = ModelDefinition::compatible("deepseek-v4-flash");
+    model.extra.capabilities.tools.function_calling = true;
+    let models = AgentModelConfig {
+        accounts: [(
+            account_id.clone(),
+            AccountConfig::from_explicit_models(endpoint, vec![model]),
+        )]
+        .into(),
+        routes: Default::default(),
+    };
+    let route = models
+        .resolve_route(
+            AgentRoleId::new("executor").unwrap(),
+            &ModelRouteConfig {
+                account_id,
+                model_id: "deepseek-v4-flash".into(),
+                effort: None,
+            },
+        )
         .unwrap();
-
-    let value: Value = output.data().unwrap().clone();
-    assert_eq!(value["queries"], json!(["question"]));
-    assert_eq!(
-        value["responses"][0]["sources"][0]["publishedAt"],
-        "2026-01-01"
-    );
-    let prepared = pl_tool::binding::prepare_registration(
-        "deepseek_web_search",
-        search.definition(),
-        pl_tool::binding::ToolCallPolicy::DirectOnly,
+    let config = WebSearchConfig::default();
+    let plan = plan_web_searches(
+        &models,
+        &route,
+        &config,
+        &WebSearchDeepSeekOptions::default(),
     )
     .unwrap();
-    let thread = any_agent::thread::AgentHost::start(
+    assert_eq!(
+        plan.deepseek.resolution.path,
+        Some(WebSearchPath::Standalone)
+    );
+    let binding = plan.build_thread(&config).unwrap();
+    let thread = AgentHost::start(
         "search-host".into(),
-        any_agent::model::DynModelSession::new(host::Calls {
-            calls: [(
-                "deepseek_web_search".into(),
-                json!({"queries":["failure"]}).to_string(),
-            )]
-            .into(),
-            requests: Arc::new(Mutex::new(Vec::new())),
+        DynModelSession::new(host::Calls {
+            calls: [
+                program_call("return tools.deepseek_web_search(args).responses[1].sources[1].title",
+                    json!({"queries":["question","question"]})),
+                program_call(
+                    "local ok, err = pcall(tools.deepseek_web_search, args); assert(not ok and err.output and err.output.responses[1]); return 'observed failure'",
+                    json!({"queries":["failure"]})),
+                program_call("return tools.deepseek_web_fetch(args).content",
+                    json!({"url":"https://example.org/"})),
+            ].into(),
+            requests: Default::default(),
         }),
     )
     .unwrap();
     thread
-        .register_tools(vec![
-            prepared.attach(pl_agent_tool::ToolHandle::new(search)),
-        ])
+        .register_tools(host::native_tools(LuaTool::new(), binding.tools))
         .await
         .unwrap();
-    thread.run_turn(host::turn("failed-search")).await.unwrap();
+    thread
+        .run_turn(host::turn("deepseek-search"))
+        .await
+        .unwrap();
     let effects = thread.effects().await.unwrap();
+    thread.close().await.unwrap();
     let deliveries: Vec<_> = effects
         .iter()
         .flat_map(|effect| effect.deliveries.iter())
         .collect();
-    assert_eq!(deliveries.len(), 1);
-    let any_agent::thread::ToolOutcome::Failed(error) = &deliveries[0].outcome else {
+    let [success, failure]: [_; 2] = deliveries
+        .iter()
+        .copied()
+        .filter(|delivery| delivery.tool_id == "deepseek_web_search")
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap();
+    assert!(matches!(success.outcome, ToolOutcome::Succeeded));
+    let value = success.output.data().unwrap();
+    assert_eq!(value["queries"], json!(["question"]));
+    let source = &value["responses"][0]["sources"][0];
+    assert_eq!(source["publishedAt"], "2026-01-01");
+    assert_eq!(source["url"], "https://example.org/");
+    assert_eq!(source["title"], "Source");
+    let ToolOutcome::Failed(error) = &failure.outcome else {
         panic!("provider failure became success")
     };
     assert!(matches!(
@@ -320,30 +375,46 @@ async fn deepseek_hosts_keep_real_client_wire_sources_and_observed_failures() {
         Some(ToolsError::HttpStatus { status: 502, .. })
     ));
     assert_eq!(
-        deliveries[0].output.details().unwrap()["rawResponses"][0]["observation"],
+        failure.output.details().unwrap()["rawResponses"][0]["observation"],
         "retained"
     );
     assert!(
-        deliveries[0].output.data().unwrap()["responses"][0]
+        failure.output.data().unwrap()["responses"][0]
             .get("rawResponse")
             .is_none()
     );
-    thread.close().await.unwrap();
-    let fetch = prepare_native_tool()
-        .unwrap()
-        .attach(ThreadDeepSeekWebFetchTool::new(client));
-    let output = fetch
-        .execute(args(json!({"url":"https://example.org/"})), context())
-        .await
-        .unwrap();
-
-    assert_eq!(output.data().unwrap().clone()["content"], "fetched body");
+    let programs: Vec<_> = deliveries
+        .iter()
+        .copied()
+        .filter(|delivery| delivery.tool_id == "run_code")
+        .collect();
+    assert_eq!(programs.len(), 3);
+    for (program, expected) in
+        programs
+            .into_iter()
+            .zip(["Source", "observed failure", "fetched body"])
+    {
+        assert!(
+            matches!(program.outcome, ToolOutcome::Succeeded),
+            "{program:?}"
+        );
+        assert_eq!(program.output.data().unwrap()["output"], expected);
+    }
     let requests = server.state.0.lock().unwrap().clone();
     assert_eq!(requests.len(), 3);
+    assert_eq!(requests[0].0, "/v1/tools/search");
     assert_eq!(
         requests[0].1,
         json!({"query":"question","count":10,"need_content":false})
     );
+    assert_eq!(
+        requests[1],
+        (
+            "/v1/tools/search".into(),
+            json!({"query":"failure","count":10,"need_content":false})
+        )
+    );
+    assert_eq!(requests[2].0, "/v1/tools/fetch");
     assert_eq!(requests[2].1, json!({"url":"https://example.org/"}));
     server.close().await;
 }

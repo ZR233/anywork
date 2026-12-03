@@ -9,7 +9,7 @@ use any_agent::{
         input::{InputExecution, InputState},
         interactions::InteractionState,
         permissions::PermissionState,
-        task::{TaskRecord, TaskStatus},
+        task::TaskRecord,
     },
 };
 use anyhow::{Context, Result, ensure};
@@ -111,7 +111,7 @@ fn settled_background_task<'a>(
                 .iter()
                 .find(|task| task.id == source_id)
         })
-        .filter(|task| task.acknowledgement.is_some() && task.status != TaskStatus::Running)
+        .filter(|task| task.acknowledgement.is_some() && task.status.is_terminal())
 }
 
 fn is_settled_background_inbox_record(snapshot: &ThreadSnapshot, record: &InboxRecord) -> bool {
@@ -153,7 +153,7 @@ pub(crate) fn validate_idle(snapshot: &ThreadSnapshot) -> Result<()> {
             && !snapshot
                 .tasks
                 .values()
-                .any(|task| task.status == TaskStatus::Running)
+                .any(|task| !task.status.is_terminal())
             && !snapshot
                 .inputs
                 .iter()
@@ -231,7 +231,7 @@ mod tests {
         thread::{
             ThreadSnapshot, ToolDelivery, ToolDeliveryTarget, ToolOutcome,
             inbox::{InboxRecord, ThreadMessage},
-            task::{TaskAcknowledgement, TaskRecord, TaskStatus},
+            task::{TaskAcknowledgement, TaskKind, TaskRecord, TaskStatus},
         },
         tool::ToolOutput,
     };
@@ -241,6 +241,13 @@ mod tests {
     fn task_record(call_id: &str, status: TaskStatus, acknowledged: bool) -> TaskRecord {
         TaskRecord {
             id: format!("task:{call_id}"),
+            kind: TaskKind::Tool,
+            lifetime_owner: Default::default(),
+            origin_program_id: None,
+            process_domain: None,
+            wake_interval: None,
+            started_at_ms: None,
+            finished_at_ms: None,
             parent_call_id: None,
             invocation: Some(ModelToolCall {
                 call_id: call_id.into(),
@@ -381,6 +388,18 @@ mod tests {
                         "task:call-run".into(),
                         task_record("call-run", TaskStatus::Running, true),
                     );
+                    s
+                },
+                false,
+            ),
+            (
+                "cancelling-process",
+                {
+                    let mut s = ThreadSnapshot::default();
+                    let mut task = task_record("call-stop", TaskStatus::Cancelling, false);
+                    task.kind = TaskKind::Process;
+                    task.cancel_requested = true;
+                    s.tasks.insert(task.id.clone(), task);
                     s
                 },
                 false,

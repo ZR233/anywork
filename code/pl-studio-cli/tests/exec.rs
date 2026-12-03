@@ -3,8 +3,12 @@ use pl_model::{
     config::{AccountConfig, AccountId, ModelRouteConfig},
     model::{ModelDefinition, ModelTransportProfile},
 };
-use pl_provider_fixture::{FixtureServer, Protocol, Reply, ReplyStage, Step};
+use pl_provider_fixture::{
+    FixtureServer, Protocol, RealtimeToolCall, RecordedRequest, Reply, ReplyStage, Step,
+    observed_tool_output, responses_tool_calls,
+};
 use pl_studio_runtime::{ConfigPaths, ConfigStore, StudioConfig};
+use serde_json::{Value, json};
 use std::{path::PathBuf, process::Stdio, time::Duration};
 use tokio::io::AsyncWriteExt;
 
@@ -150,18 +154,39 @@ impl Environment {
     }
 }
 
-fn native_tool(name: &str, call: &str, arguments: serde_json::Value) -> Reply {
-    Reply::Sse(pl_provider_fixture::responses_tool_calls(
+fn native_tool(name: &str, call: &str, arguments: Value) -> Reply {
+    Reply::Sse(responses_tool_calls(
         call,
         MODEL,
-        &[pl_provider_fixture::RealtimeToolCall {
+        &[RealtimeToolCall {
             item_id: call,
             call_id: call,
             name,
             arguments: arguments.to_string(),
-        }
-        .native(name)],
+        }],
     ))
+}
+
+fn program(call: &str, code: &str, args: Value) -> Reply {
+    native_tool(
+        "run_code",
+        call,
+        json!({"code": code, "args": args, "wakeIntervalMs": -1}),
+    )
+}
+
+fn assert_native_model_tools(requests: &[RecordedRequest]) {
+    assert!(!requests.is_empty(), "expected a Native model request");
+    for request in requests {
+        let mut names = request.body["tools"]
+            .as_array()
+            .expect("Native Responses request must declare tools")
+            .iter()
+            .map(|tool| tool["name"].as_str().expect("tool name"))
+            .collect::<Vec<_>>();
+        names.sort_unstable();
+        assert_eq!(names, ["discover_tools", "run_code", "task"]);
+    }
 }
 
 async fn output(command: &mut tokio::process::Command) -> Result<std::process::Output> {
@@ -255,35 +280,25 @@ async fn production_cli_runs_non_git_task_from_stdin_and_emits_only_final_text()
         1,
         "a fixed title must not invoke another model"
     );
+    assert_native_model_tools(&requests);
     Ok(())
 }
 
 #[tokio::test]
 async fn production_cli_preserves_blocked_budget_and_model_failure_exits() -> Result<()> {
-    let question = pl_provider_fixture::RealtimeToolCall { item_id: "ask", call_id: "ask", name: "request_user_input", arguments: serde_json::json!({"questions":[{"id":"choice","header":"Choice","question":"Choose?"}]}).to_string() };
-    let tool = pl_provider_fixture::RealtimeToolCall {
-        item_id: "list",
-        call_id: "list",
-        name: "skills_list",
-        arguments: "{}".into(),
-    }
-    .program("skills_list");
+    const QUESTION: &str = "Choose a CLI fixture option?";
     for (reply, expected, steps) in [
         (
-            Reply::Sse(pl_provider_fixture::responses_tool_calls(
-                "blocked",
-                MODEL,
-                &[question],
-            )),
+            program(
+                "ask",
+                "return tools.request_user_input(args)",
+                json!({"questions":[{"id":"choice","header":"Choice","question": QUESTION}]}),
+            ),
             3,
             None,
         ),
         (
-            Reply::Sse(pl_provider_fixture::responses_tool_calls(
-                "budget",
-                MODEL,
-                &[tool],
-            )),
+            program("list", "return tools.skills_list(args)", json!({})),
             4,
             Some("1"),
         ),
@@ -332,9 +347,12 @@ async fn production_cli_preserves_blocked_budget_and_model_failure_exits() -> Re
                 result.execution_outcome,
                 Some(pl_studio_runtime::ExecutionOutcome::BlockedOnInput)
             );
+            assert_eq!(result.exit_code, 3);
             assert!(result.error.is_none());
         }
-        server.finish().await?;
+        let requests = server.finish().await?;
+        assert_eq!(requests.len(), 1, "exit {expected} must end model requests");
+        assert_native_model_tools(&requests);
     }
     Ok(())
 }
@@ -763,13 +781,21 @@ async fn native_signals_cancel_the_same_runtime_and_release_its_lock() -> Result
 #[tokio::test]
 async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Result<()> {
     use pl_studio_runtime::{
-        EventBodyV3, EventV3, ExecutionOutcome, ExportedBlobV3, ExportedContentV3, ResultOutcome,
-        ResultV3, RunManifestV3,
+        ChatTerminalOutcome, EventBodyV3, EventV3, ExecutionOutcome, ExportedBlobV3,
+        ExportedContentV3, HistoryEntityState, ResultOutcome, ResultV3, RunManifestV3,
     };
 
     const CHILD_INPUT: &str = "child-export-input";
     const SKILL: &str = "cli-export-skill";
     const MARKER: &str = "CLI_EXPORT_SKILL_BODY";
+    const READ_SKILL: &str = r#"
+        local listing = tools.skills_list({query = args.skill})
+        assert(listing.success and listing.count == 1)
+        local selected = listing.skills[1].name
+        local viewed = tools.skill_view({name = selected})
+        assert(viewed.success)
+        return {name = selected, content = viewed.content}
+    "#;
     fn read_contents_manifest(
         root: &std::path::Path,
         manifest: &ExportedBlobV3,
@@ -797,18 +823,22 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
             Protocol::ResponsesHttp,
             CHILD_INPUT,
             0,
-            native_tool("skills_list", "child-list", serde_json::json!({"query": SKILL})),
+            native_tool(
+                "discover_tools",
+                "child-discover",
+                json!({"ids": ["skills_list", "skill_view"]}),
+            ),
         ),
         Step::tool_output(
             Protocol::ResponsesHttp,
-            "child-list",
-            SKILL,
+            "child-discover",
+            r#""id":"skill_view""#,
             1,
-            native_tool("skill_view", "child-view", serde_json::json!({"name": SKILL})),
+            program("child-skill", READ_SKILL, json!({"skill": SKILL})),
         ),
         Step::tool_output(
             Protocol::ResponsesHttp,
-            "child-view",
+            "child-skill",
             MARKER,
             2,
             child_stage.gated(
@@ -827,35 +857,33 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
             Protocol::ResponsesHttp,
             PROMPT,
             0,
-            native_tool("skills_list", "root-list", serde_json::json!({"query": SKILL})),
+            native_tool(
+                "discover_tools",
+                "root-discover",
+                json!({"ids": ["skills_list", "skill_view", "spawn_agent"]}),
+            ),
         ),
         Step::tool_output(
             Protocol::ResponsesHttp,
-            "root-list",
-            SKILL,
+            "root-discover",
+            r#""id":"spawn_agent""#,
             1,
-            native_tool("skill_view", "root-view", serde_json::json!({"name": SKILL})),
+            program("root-skill", READ_SKILL, json!({"skill": SKILL})),
         ),
         Step::tool_output(
             Protocol::ResponsesHttp,
-            "root-view",
+            "root-skill",
             MARKER,
             2,
-            Reply::Sse(pl_provider_fixture::responses_tool_calls(
+            program(
                 "spawn",
-                MODEL,
-                &[pl_provider_fixture::RealtimeToolCall {
-                    item_id: "spawn",
-                    call_id: "spawn",
-                    name: "spawn_agent",
-                    arguments: serde_json::json!({
-                        "profileId": "cli_child",
-                        "taskSummary": "check child export",
-                        "message": CHILD_INPUT
-                    })
-                    .to_string(),
-                }],
-            )),
+                "return tools.spawn_agent(args)",
+                json!({
+                    "profileId": "cli_child",
+                    "taskSummary": "check child export",
+                    "message": CHILD_INPUT
+                }),
+            ),
         ),
         Step::tool_output(
             Protocol::ResponsesHttp,
@@ -945,10 +973,9 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
     let collection = environment.temporary.path().join("evaluation-skills");
     let skill = collection.join(SKILL);
     std::fs::create_dir_all(&skill)?;
-    std::fs::write(
-        skill.join("SKILL.md"),
-        format!("---\nname: {SKILL}\ndescription: CLI export test\n---\n{MARKER}\n"),
-    )?;
+    let skill_document =
+        format!("---\nname: {SKILL}\ndescription: CLI export test\n---\n{MARKER}\n");
+    std::fs::write(skill.join("SKILL.md"), &skill_document)?;
 
     let export_dir = environment.temporary.path().join("export-run");
     let mut command = environment.command();
@@ -978,27 +1005,42 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
         format!("{huge_answer}\n")
     );
 
-    // The same real root/child journey proves the explicit collection policy without
-    // a second fixture whose shutdown races the child's terminal report.
-    for (provider, list_call, view_call) in [
-        (&root, "root-list", "root-view"),
-        (&child, "child-list", "child-view"),
+    let root_requests = root.finish().await?;
+    let child_requests = child.finish().await?;
+    for (requests, program_call, expected_bindings) in [
+        (
+            &root_requests,
+            "root-skill",
+            &["skills_list", "skill_view", "spawn_agent"][..],
+        ),
+        (
+            &child_requests,
+            "child-skill",
+            &["skills_list", "skill_view"][..],
+        ),
     ] {
-        let requests = provider.recorded();
-        assert!(
-            requests.iter().any(|request| {
-                pl_provider_fixture::observed_tool_output(&request.body, list_call)
-                    .is_some_and(|text| text.contains(SKILL))
-            }),
-            "{list_call} must return the explicit collection's skill"
+        assert_native_model_tools(requests);
+        let (request, result) = requests
+            .iter()
+            .find_map(|request| {
+                let result = observed_tool_output(&request.body, program_call)?;
+                Some((request, result))
+            })
+            .with_context(|| format!("{program_call} must deliver its terminal result"))?;
+        let result: Value = serde_json::from_str(&result)?;
+        assert_eq!(result["name"], SKILL, "{program_call}");
+        assert_eq!(
+            result["content"].as_str(),
+            Some(skill_document.as_str()),
+            "{program_call}"
         );
-        assert!(
-            requests.iter().any(|request| {
-                pl_provider_fixture::observed_tool_output(&request.body, view_call)
-                    .is_some_and(|text| text.contains(MARKER))
-            }),
-            "{view_call} must return the explicit skill body"
-        );
+        let bindings = pl_provider_fixture::callable_tool_names(&request.body);
+        for binding in expected_bindings {
+            assert!(
+                bindings.iter().any(|name| name == binding),
+                "{binding} must be discovered"
+            );
+        }
     }
     assert!(
         !skill.join(".usage.json").exists(),
@@ -1064,20 +1106,29 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
                 .map(|tool| tool.call_id.clone()),
             _ => None,
         })
-        .context("canonical parent spawn call")?;
-    let (child_thread, parent_thread) = events
+        .context("canonical nested spawn call")?;
+    assert_ne!(spawn_call, "spawn", "spawn has its own nested identity");
+    let (child_thread, parent_thread, child_agent) = events
         .iter()
         .find_map(|event| match &event.body {
             EventBodyV3::AgentRegistered {
+                agent_id,
                 thread_id,
                 parent_thread_id: Some(parent_thread),
                 parent_agent_id: Some(_),
                 spawn_tool_call_id: Some(call),
                 ..
-            } if call == &spawn_call => Some((thread_id, parent_thread)),
+            } if call == &spawn_call => Some((thread_id, parent_thread, agent_id)),
             _ => None,
         })
         .context("registered child and its direct parent")?;
+    let spawn_result = root_requests
+        .iter()
+        .find_map(|request| observed_tool_output(&request.body, "spawn"))
+        .context("missing parent Program's spawn result")?;
+    let spawn_result: Value = serde_json::from_str(&spawn_result)?;
+    assert_eq!(spawn_result["agentId"].as_str(), Some(child_agent.as_str()));
+    assert_eq!(spawn_result["messageAccepted"], true);
 
     for (idx, ev) in events.iter().enumerate() {
         assert_eq!(ev.event_seq, idx as u64 + 1);
@@ -1141,12 +1192,14 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
                     seen_child_input = true;
                 }
                 if ev.thread_id.as_ref() == Some(parent_thread)
-                    && atom
-                        .tool
-                        .as_ref()
-                        .is_some_and(|tool| tool.call_id == spawn_call)
+                    && let Some(tool) = &atom.tool
+                    && atom.state
+                        == (HistoryEntityState::KnownTerminal {
+                            outcome: ChatTerminalOutcome::Completed,
+                        })
                 {
-                    seen_spawn_completion = true;
+                    seen_spawn_completion |=
+                        tool.name == "spawn_agent" && tool.call_id == spawn_call;
                 }
                 let p_bytes = std::fs::read(export_dir.join(&payload.path))?;
                 assert_eq!(p_bytes.len() as u64, payload.byte_length);
@@ -1205,7 +1258,7 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
     );
     assert!(
         seen_spawn_completion,
-        "expected the parent spawn observation"
+        "expected the completed nested spawn observation"
     );
     assert!(seen_skills, "expected explicit skill provenance");
     assert!(seen_inference >= 4, "expected root + child inferences");
@@ -1239,8 +1292,6 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
     assert!(usage.by_thread.len() >= 2);
     assert!(!usage.by_model.is_empty());
 
-    root.finish().await?;
-    child.finish().await?;
     Ok(())
 }
 

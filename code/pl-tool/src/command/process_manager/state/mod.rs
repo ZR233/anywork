@@ -15,6 +15,7 @@ pub(super) enum CommandProcessTransition {
     },
     ProcessWaitFailed {
         error: String,
+        interrupted: bool,
     },
     StreamClosed(StreamKind),
 }
@@ -33,8 +34,6 @@ impl CommandProcessState {
             stderr_open,
             stdout: HeadTailBuffer::new(INTERNAL_BUFFER_BYTES),
             stderr: HeadTailBuffer::new(INTERNAL_BUFFER_BYTES),
-            pending_stdout: HeadTailBuffer::new(INTERNAL_BUFFER_BYTES),
-            pending_stderr: HeadTailBuffer::new(INTERNAL_BUFFER_BYTES),
             output_revision: 0,
             exit: None,
             capture_limit_bytes,
@@ -54,11 +53,9 @@ impl CommandProcessState {
         match stream {
             StreamKind::Stdout => {
                 self.stdout.push_chunk(chunk);
-                self.pending_stdout.push_chunk(chunk);
             }
             StreamKind::Stderr => {
                 self.stderr.push_chunk(chunk);
-                self.pending_stderr.push_chunk(chunk);
             }
         }
         self.output_revision
@@ -238,12 +235,18 @@ impl CommandProcessState {
                 };
                 self.finish_or_drain(result);
             }
-            CommandProcessTransition::ProcessWaitFailed { error } => {
+            CommandProcessTransition::ProcessWaitFailed { error, interrupted } => {
                 let result = match &self.lifecycle {
                     CommandProcessLifecycle::Terminating(_)
-                    | CommandProcessLifecycle::Running(_) => CommandProcessFinalResult::Failed {
-                        failure: CommandProcessFailure::Wait { message: error },
-                    },
+                    | CommandProcessLifecycle::Running(_) => {
+                        if interrupted {
+                            CommandProcessFinalResult::Interrupted { message: error }
+                        } else {
+                            CommandProcessFinalResult::Failed {
+                                failure: CommandProcessFailure::Wait { message: error },
+                            }
+                        }
+                    }
                     CommandProcessLifecycle::Draining(_) | CommandProcessLifecycle::Final(_) => {
                         return;
                     }

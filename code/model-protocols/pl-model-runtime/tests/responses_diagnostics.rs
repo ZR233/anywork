@@ -74,13 +74,13 @@ async fn model_sse(
         .extra
         .binding
         .set_transport(ModelTransportProfile::responses_http());
-    let runtime = ModelRuntime::bind(
+    let runtime = ModelRuntime::bind_with_files(
         "terminal-fixture",
         endpoint,
         model,
         &pl_model_openai_wire::OPENAI_WIRE_CODEC,
         pl_model_openai::adapter::COMPATIBLE_ADAPTER.error_policy,
-        None,
+        &pl_model_openai_wire::files::OpenAiFiles::new(),
     )
     .unwrap();
     let request = CompletionRequest::builder()

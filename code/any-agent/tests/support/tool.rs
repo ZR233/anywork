@@ -57,5 +57,8 @@ pub fn tool(id: &str, log: &Arc<Mutex<Vec<String>>>) -> Registration {
         .attach(any_agent::tool::opaque::RuntimeTool::new(RecordingTool {
             log: log.clone(),
         }))
-        .foreground_coexisting()
+}
+
+pub fn recording_program(log: &Arc<Mutex<Vec<String>>>) -> Registration {
+    crate::native_program::program(RecordingTool { log: log.clone() })
 }

@@ -106,6 +106,13 @@ final class _Phases {
     final state = owner.state;
     final calls = AgyHostTrace(state.content)
         .diagnostics(safeCommands: safeCommands, markers: markers);
+    String? hostEvidenceReadErrorType;
+    try {
+      await hostEvidence?.read();
+    } catch (error) {
+      // Preserve the ACP snapshot even when the independent Host log is unreadable.
+      hostEvidenceReadErrorType = error.runtimeType.toString();
+    }
     final pending = calls
         .where(
           (call) =>
@@ -146,16 +153,37 @@ final class _Phases {
       'samplingErrors': samplingErrors,
       'watchErrorType': watchError?.runtimeType.toString(),
       'userInputEvidence': submission?.diagnostics(),
-      'lastCompleteHostLogSnapshot': hostEvidence?.diagnostics(
-        safeCommands,
-        markers,
-      ),
+      'hostEvidenceReadErrorType': hostEvidenceReadErrorType,
+      'lastCompleteHostLogSnapshot': hostEvidence?.diagnostics(),
     };
     await File(p.join(scene.harness.artifacts.path, '$name.json'))
         .writeAsString(
           const JsonEncoder.withIndent('  ').convert(data),
           flush: true,
         );
+  }
+
+  Future<Map<String, Object?>> hostMcpBoundary() async {
+    try {
+      final info = await scene.graph.client.acpSessions.readAgentInfo(
+        owner.state.target!,
+      );
+      final hostMcp = info.hostMcp;
+      return {
+        'injected': hostMcp?.injected,
+        'transport': switch (hostMcp?.transport) {
+          'http' => 'http',
+          'stdio' => 'stdio',
+          _ => null,
+        },
+        'toolCount': hostMcp?.toolCount,
+        'observedToolCalls': hostMcp?.observedToolCalls,
+        'peerAdvertisesHttp': info.capabilities?.mcpHttp,
+        'workspaceIsSshRemote': info.workspace?.isSshRemote,
+      };
+    } catch (error) {
+      return {'readErrorType': error.runtimeType.toString()};
+    }
   }
 
   Future<void> run() async {
@@ -247,10 +275,7 @@ final class _Phases {
         final trace = AgyHostTrace(owner.state.content);
         evidence['finalHostToolCalls'] = trace.verifyCompletedHostCalls();
         final domain = AgyHostCalls(rootDomainCalls)..verifyGeneratedResults();
-        evidence['finalHostDomainCalls'] = domain.diagnostics(
-          safeCommands,
-          markers,
-        );
+        evidence['finalHostDomainCalls'] = domain.diagnostics();
         evidence['finalTasks'] = domain.verifyTasks(
           '${marker}A',
           remote!.processCommand,
@@ -411,6 +436,9 @@ final class _Phases {
       }
       await sample();
       await snapshot('phase-${spec.id}-before-send');
+      if (remote != null) {
+        result['hostMcpBeforeSubmit'] = await hostMcpBoundary();
+      }
       await record('phase-${spec.id}-dispatch-once');
       checkWatch();
       final beforeClick = owner.state;
@@ -470,6 +498,7 @@ final class _Phases {
         timeout: Duration(seconds: remote == null ? 120 : 240),
       );
       final completed = owner.state.lastCompleted!;
+      result['completion'] = _completed(completed);
       checkWatch();
       observed.verify();
       expect(completed.run, admittedRun);
@@ -488,15 +517,24 @@ final class _Phases {
             (message) => message.kind == AcpConversationMessageKind.assistant,
           )
           .toList();
+      final finalText = assistants.isEmpty
+          ? null
+          : _text(assistants.last).trim();
+      final markerOccurrences = RegExp(
+        '(?:^|[^A-Za-z0-9_-])${RegExp.escape(spec.marker)}'
+        r'(?=$|[^A-Za-z0-9_-])',
+      ).allMatches(finalText ?? '').length;
+      if (remote != null) {
+        result['finalAssistantMarker'] = {
+          'assistantEntries': assistants.length,
+          'trimmedMatchesExactly': finalText == spec.marker,
+          'distinctMarkerOccurrences': markerOccurrences,
+        };
+        result['hostMcpAtCompletion'] = await hostMcpBoundary();
+      }
       expect(assistants, isNotEmpty);
       if (remote == null) {
-        expect(_text(assistants.last).trim(), isNotEmpty);
-      } else {
-        expect(
-          _text(assistants.last).trim() == spec.marker,
-          isTrue,
-          reason: 'Final assistant marker differs; body not logged',
-        );
+        expect(finalText, isNotEmpty);
       }
       final trace = AgyHostTrace(
         owner.state.content.where(
@@ -505,7 +543,6 @@ final class _Phases {
               !previousCalls.contains(item.toolCallId),
         ),
       );
-      result['completion'] = _completed(completed);
       if (remote != null) {
         result['hostToolCalls'] = trace.verifyCompletedHostCalls();
         final domain = await hostEvidence!.matchPhase(
@@ -514,7 +551,7 @@ final class _Phases {
         );
         rootDomainCalls.addAll(domain.records);
         result['hostCollectionMatch'] = domain.collectionEvidence;
-        result['hostDomainCalls'] = domain.diagnostics(safeCommands, markers);
+        result['hostDomainCalls'] = domain.diagnostics();
         domain.verifyGeneratedResults();
         switch (spec.id) {
           case 'A':
@@ -537,10 +574,7 @@ final class _Phases {
               child['childObservedHostToolCalls'] as int,
             );
             childDomainCalls[childId] = childCalls.records;
-            result['childHostDomainCalls'] = childCalls.diagnostics(
-              safeCommands,
-              markers,
-            );
+            result['childHostDomainCalls'] = childCalls.diagnostics();
             childCalls.verifyGeneratedResults();
             result['readback'] = await remote!.verifyPhaseB(spec.marker);
           case 'C':
@@ -554,6 +588,13 @@ final class _Phases {
             result['readback'] = await remote!.verifyShutdownStarted();
         }
         result['hostEvidenceDrained'] = await hostEvidence!.verifyDrained();
+        // The marker associates the answer with the original phase. The Host
+        // results and independent readback establish what the phase performed.
+        expect(
+          markerOccurrences,
+          1,
+          reason: 'Final assistant reply needs one distinct phase marker',
+        );
       }
       final rows = mapAcpTimelineRows(
         threadId: threadId,

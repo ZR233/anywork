@@ -280,7 +280,7 @@ Future<StudioThread> _submitRoot(
     input: StudioPromptInput(
       inputId: inputId,
       text: 'Create an isolated LSP status test session.',
-      attachmentDraftIds: const [],
+      attachments: const [],
     ),
     mode: ThreadModeId.auto,
     route: route,

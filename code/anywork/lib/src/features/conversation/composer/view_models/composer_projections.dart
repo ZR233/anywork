@@ -44,7 +44,7 @@ final class ComposerProjections {
     final canEdit = project != null && accessIssue == null;
     final canonical = settings.canonical;
     final catalog = ref.watch(modeCatalogStoreProvider).value;
-    final attachments = ref.watch(attachmentDraftsProvider);
+    final attachments = ref.watch(attachmentReferencesProvider);
     return StartPageComposerViewState(
       project: project,
       accounts: accounts,
@@ -54,12 +54,9 @@ final class ComposerProjections {
       canSubmit: canEdit && recoveryIssue == null,
       recoveryIssue: recoveryIssue,
       commands: settings.commands,
-      diagnostics: attachments.forProject(workspaceId),
       modeCatalog: catalog,
       sessionDraft: sessionDraft,
       composer: attachments.newThread(workspaceId),
-      targetDiagnostic:
-          attachments.diagnostics[attachmentTargetKey(workspaceId, null)],
     );
   }
 
@@ -77,7 +74,6 @@ final class ComposerProjections {
     final draft = ref.watch(composerDraftControllerProvider(threadId));
     final settings = ref.watch(settingsStoreProvider);
     final accounts = ref.watch(modelSelectionAccountsProvider);
-    final attachments = ref.watch(attachmentDraftsProvider);
     final recovery = ref.watch(recoveryStoreProvider).value?.values ?? const [];
     final workspaceId = row?.workspaceId;
     // 已有线程只使用自己的项目身份，不借用主工作区选择。
@@ -166,10 +162,6 @@ final class ComposerProjections {
       workflow: session.workflow,
       accounts: accounts,
       settingsLoaded: settings.configLoaded,
-      targetDiagnostic: workspaceId == null
-          ? null
-          : attachments.diagnostics[attachmentTargetKey(workspaceId, threadId)],
-      additionalDiagnostics: attachments.forProject(workspaceId),
     );
   }
 

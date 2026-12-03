@@ -27,6 +27,13 @@ pub struct CommandTask {
 
 /// Receipt resolution and optional owner observation hooks, not a command scheduler.
 pub trait CommandTaskAccess: std::fmt::Debug + Send + Sync {
+    /// Whether this invocation must consume the Owner's one-shot process admission.
+    fn requires_process_bootstrap(&self) -> bool {
+        false
+    }
+    fn take_process_bootstrap(&self) -> Option<any_agent::tool::opaque::ProcessBootstrap> {
+        None
+    }
     fn is_nested(&self) -> bool {
         false
     }
@@ -82,6 +89,12 @@ impl From<any_agent::tool::opaque::CallContext> for WorkspaceInvocation {
 }
 
 impl CommandTaskAccess for any_agent::thread::TaskAccess {
+    fn requires_process_bootstrap(&self) -> bool {
+        true
+    }
+    fn take_process_bootstrap(&self) -> Option<any_agent::tool::opaque::ProcessBootstrap> {
+        any_agent::thread::TaskAccess::take_process_bootstrap(self)
+    }
     fn validate_execution(&self) -> BoxFuture<'_, Result<(), ToolError>> {
         Box::pin(async move {
             any_agent::thread::TaskAccess::validate_execution(self)

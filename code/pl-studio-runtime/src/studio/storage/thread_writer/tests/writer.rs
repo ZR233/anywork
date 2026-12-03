@@ -228,7 +228,7 @@ async fn assert_saved_tool_payload_is_queryable(
         thread::{
             ToolDelivery, ToolOutcome,
             inbox::{InboxRecord, ThreadMessage},
-            task::{TaskAcknowledgement, TaskRecord, TaskStatus},
+            task::{LifetimeOwner, TaskAcknowledgement, TaskKind, TaskRecord, TaskStatus},
         },
         tool::{ToolFailureKind, ToolOutput, opaque::ToolError},
     };
@@ -257,6 +257,13 @@ async fn assert_saved_tool_payload_is_queryable(
     };
     let task = TaskRecord {
         id: "task:original-tool".into(),
+        kind: TaskKind::Tool,
+        lifetime_owner: LifetimeOwner::Thread,
+        origin_program_id: None,
+        process_domain: None,
+        wake_interval: None,
+        started_at_ms: None,
+        finished_at_ms: None,
         call_id: "original-tool".into(),
         tool_id: "exec".into(),
         turn_id: "original-turn".into(),

@@ -1,20 +1,19 @@
 use crate::completion::{
-    AttachmentModality, ContentPart, MessageContent, MessageRole, ResponsesContextItem,
-    ToolCallCaller, ToolCallKind, ToolCallRecord, ToolCallerMode, ToolSpec,
+    ContentPart, MessageContent, MessageRole, ResponsesContextItem, ToolCallCaller, ToolCallKind,
+    ToolCallRecord, ToolCallerMode, ToolSpec,
 };
 use pl_protocol::Result;
 use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::completion::{CompletionRequest, ReasoningConfig, ReasoningSummary};
-use crate::model::info::MediaWireFormat;
 use crate::protocol::InstructionWireRole;
 
 use super::body::ToolFormatBody;
 use super::protocol_error;
 use pl_model_wire::completion::request_support::{
-    MediaRepresentationPlan, media_file_id, media_url, message_content_text, record_arguments_text,
-    record_custom_input, tool_callers_by_result_position, tool_media_content,
+    message_content_text, record_arguments_text, record_custom_input,
+    tool_callers_by_result_position, tool_media_content,
 };
 use pl_model_wire::completion::tool_schema::{
     HOSTED_OUTPUT_SCHEMA_DIALECT, HostedOutputSchemaResources,
@@ -141,7 +140,6 @@ impl ResponsesRequestBody {
                 },
             ));
         }
-        let media_plan = MediaRepresentationPlan::for_request(request, model)?;
         let tool_callers = tool_callers_by_result_position(&request.input);
 
         let mut replay_end = 0;
@@ -170,8 +168,7 @@ impl ResponsesRequestBody {
                     responses_content_for_message(
                         &content,
                         MessageRole::User,
-                        &request.prepared_content,
-                        &media_plan,
+                        (request, position),
                     )?,
                 ));
                 continue;
@@ -234,8 +231,7 @@ impl ResponsesRequestBody {
                         None => ResponsesToolOutput::Content(responses_content_for_message(
                             &msg.content,
                             MessageRole::Tool,
-                            &request.prepared_content,
-                            &media_plan,
+                            (request, position),
                         )?),
                     };
                     match record.kind {
@@ -262,12 +258,7 @@ impl ResponsesRequestBody {
                 MessageRole::System | MessageRole::User | MessageRole::Assistant => {
                     input.push(ResponsesInputItem::message(
                         responses_role(msg.role, instruction_role),
-                        responses_content_for_message(
-                            &msg.content,
-                            msg.role,
-                            &request.prepared_content,
-                            &media_plan,
-                        )?,
+                        responses_content_for_message(&msg.content, msg.role, (request, position))?,
                     ));
                 }
             }
@@ -431,34 +422,11 @@ enum ResponsesContent {
     InputText {
         text: String,
     },
-    InputImage {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        detail: Option<&'static str>,
-        #[serde(flatten)]
-        source: ImageReference,
-    },
-    InputFile {
-        #[serde(flatten)]
-        source: FileReference,
-    },
     OutputText {
         text: String,
     },
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(untagged)]
-enum ImageReference {
-    Url { image_url: String },
-    File { file_id: String },
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(untagged)]
-enum FileReference {
-    Data { filename: String, file_data: String },
-    Url { file_url: String },
-    File { file_id: String },
+    #[serde(untagged)]
+    Prepared(serde_json::Map<String, serde_json::Value>),
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -610,11 +578,16 @@ impl ResponsesReasoningSummary {
 fn responses_content_for_message(
     content: &MessageContent,
     role: MessageRole,
-    prepared_content: &[crate::completion::ResolvedAttachment],
-    media_plan: &MediaRepresentationPlan,
+    (request, position): (&crate::completion::CompletionRequest, usize),
 ) -> Result<Vec<ResponsesContent>> {
     let mut response_content = Vec::new();
-    for part in &content.parts {
+    for (index, part) in content.parts.iter().enumerate() {
+        if let Some(prepared) = request.wire_parts.get(&(position, index)) {
+            response_content.push(ResponsesContent::Prepared(
+                prepared.value(crate::protocol::WireApi::Responses)?.clone(),
+            ));
+            continue;
+        }
         match part {
             ContentPart::Text { text } => {
                 if role == MessageRole::Assistant {
@@ -623,83 +596,11 @@ fn responses_content_for_message(
                     response_content.push(ResponsesContent::InputText { text: text.clone() });
                 }
             }
-            ContentPart::Attachment {
-                attachment_id,
-                modality,
-                media_type,
-                filename,
-            } => match modality {
-                AttachmentModality::Image => {
-                    if media_plan.wire(*modality)? != MediaWireFormat::ResponsesInputImage {
-                        return Err(protocol_error(
-                            "Chat media wire cannot be serialized by Responses",
-                        ));
-                    }
-                    let source = if let Some(file_id) =
-                        media_file_id(attachment_id, prepared_content, media_plan)
-                    {
-                        ImageReference::File {
-                            file_id: file_id.to_owned(),
-                        }
-                    } else {
-                        ImageReference::Url {
-                            image_url: media_url(
-                                attachment_id,
-                                media_type,
-                                *modality,
-                                prepared_content,
-                                media_plan,
-                            )?,
-                        }
-                    };
-                    response_content.push(ResponsesContent::InputImage {
-                        detail: (role == MessageRole::Tool).then_some("auto"),
-                        source,
-                    });
-                }
-                AttachmentModality::File => {
-                    if media_plan.wire(*modality)? != MediaWireFormat::ResponsesInputFile {
-                        return Err(protocol_error(
-                            "Chat file wire cannot be serialized by Responses",
-                        ));
-                    }
-                    let source = if let Some(file_id) =
-                        media_file_id(attachment_id, prepared_content, media_plan)
-                    {
-                        FileReference::File {
-                            file_id: file_id.to_owned(),
-                        }
-                    } else {
-                        let value = media_url(
-                            attachment_id,
-                            media_type,
-                            *modality,
-                            prepared_content,
-                            media_plan,
-                        )?;
-                        if value.starts_with("data:") {
-                            let fallback = match media_type.as_str() {
-                                "application/pdf" => "attachment.pdf",
-                                "text/plain" => "attachment.txt",
-                                _ => "attachment",
-                            };
-                            FileReference::Data {
-                                filename: filename.clone().unwrap_or_else(|| fallback.into()),
-                                file_data: value,
-                            }
-                        } else {
-                            FileReference::Url { file_url: value }
-                        }
-                    };
-                    response_content.push(ResponsesContent::InputFile { source });
-                }
-                AttachmentModality::Video => {
-                    return Err(protocol_error(format!(
-                        "Responses does not support {:?} attachments",
-                        modality
-                    )));
-                }
-            },
+            ContentPart::Attachment { attachment_id, .. } => {
+                return Err(protocol_error(format!(
+                    "attachment {attachment_id} has no prepared wire part at ({position}, {index})"
+                )));
+            }
         }
     }
     Ok(response_content)

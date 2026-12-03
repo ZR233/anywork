@@ -19,6 +19,7 @@ class CompletionRunConnector extends StatefulWidget {
     required this.content,
     required this.images,
     this.readAttachment,
+    this.readLocation,
     this.bodyBuilder,
     this.monotonicMicros,
     this.onContentLayout,
@@ -28,6 +29,7 @@ class CompletionRunConnector extends StatefulWidget {
   final TimelineDisplayLease content;
   final TimelineImageResources images;
   final Future<Uint8List> Function(String)? readAttachment;
+  final Future<AttachmentLocationView?> Function(String)? readLocation;
   final Widget Function(String, String)? bodyBuilder;
   final int Function()? monotonicMicros;
   final void Function(String, int)? onContentLayout;
@@ -127,6 +129,7 @@ class _MembersState extends State<CompletionRunConnector>
               item: item,
               resources: widget.images,
               readAttachment: read,
+              readLocation: widget.readLocation,
               isActive: () => isCurrent,
             ),
     );

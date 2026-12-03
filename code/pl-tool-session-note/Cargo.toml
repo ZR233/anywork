@@ -17,8 +17,3 @@ pl-protocol = { workspace = true }
 schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-
-[dev-dependencies]
-pl-provider-fixture = { workspace = true }
-pretty_assertions = { workspace = true }
-tokio = { workspace = true }

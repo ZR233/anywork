@@ -7,6 +7,7 @@ import '../../../frb_generated.dart';
 import 'acp.dart';
 import 'acp_business/content.dart';
 import 'acp_business/notification.dart';
+import 'attachment.dart';
 import 'delegation.dart';
 import 'error.dart';
 import 'mode_editor.dart';
@@ -17,7 +18,7 @@ import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 import 'thread_stream.dart';
 part 'acp_business.freezed.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`
 
 class BridgeAcpAgentCapabilities {
   final bool image;
@@ -72,6 +73,14 @@ class BridgeAcpAgentCapabilities {
           mcpHttp == other.mcpHttp &&
           mcpSse == other.mcpSse &&
           meta == other.meta;
+}
+
+enum BridgeAcpAttachmentDelivery { direct, locationLink, locationText }
+
+enum BridgeAcpAttachmentFallbackReason {
+  unsupported,
+  unsafeInlineSource,
+  budget,
 }
 
 class BridgeAcpBusinessClose {
@@ -311,6 +320,39 @@ class BridgeAcpCompletedRun {
           textPerformance == other.textPerformance;
 }
 
+/// Compact acknowledgement for the frozen operation. `target_instance` binds it
+/// to the Studio observation owner, even when a user chunk arrives first.
+class BridgeAcpComposerReceipt {
+  final String operationId;
+  final BigInt targetInstance;
+  final BridgeAcpRunId run;
+  final List<BridgeAcpSubmittedAttachment> submittedPresentation;
+
+  const BridgeAcpComposerReceipt({
+    required this.operationId,
+    required this.targetInstance,
+    required this.run,
+    required this.submittedPresentation,
+  });
+
+  @override
+  int get hashCode =>
+      operationId.hashCode ^
+      targetInstance.hashCode ^
+      run.hashCode ^
+      submittedPresentation.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BridgeAcpComposerReceipt &&
+          runtimeType == other.runtimeType &&
+          operationId == other.operationId &&
+          targetInstance == other.targetInstance &&
+          run == other.run &&
+          submittedPresentation == other.submittedPresentation;
+}
+
 @freezed
 sealed class BridgeAcpConfigCategory with _$BridgeAcpConfigCategory {
   const BridgeAcpConfigCategory._();
@@ -510,6 +552,7 @@ sealed class BridgeAcpEntryChange with _$BridgeAcpEntryChange {
     required BigInt index,
     required BigInt part_,
     required BridgeAcpEntryKind kind,
+    String? operationId,
     required List<BridgeAcpContentChunk> chunks,
   }) = BridgeAcpEntryChange_Message;
   const factory BridgeAcpEntryChange.tool({
@@ -1132,6 +1175,9 @@ sealed class BridgeAcpSessionEvent with _$BridgeAcpSessionEvent {
   const factory BridgeAcpSessionEvent.gap({
     required BridgeAcpObservationGap gap,
   }) = BridgeAcpSessionEvent_Gap;
+  const factory BridgeAcpSessionEvent.hostPromptStarted({
+    required BridgeAcpRunId run,
+  }) = BridgeAcpSessionEvent_HostPromptStarted;
 }
 
 @freezed
@@ -1331,6 +1377,53 @@ enum BridgeAcpStopReason {
   maxTurnRequests,
   refusal,
   cancelled,
+}
+
+class BridgeAcpSubmittedAttachment {
+  final int slot;
+  final String filename;
+  final String mediaType;
+  final BridgeAcpAttachmentDelivery delivery;
+  final BridgeAcpAttachmentFallbackReason? fallbackReason;
+  final String? previewAttachmentId;
+  final BridgeAttachmentDomain? domain;
+  final String? location;
+
+  const BridgeAcpSubmittedAttachment({
+    required this.slot,
+    required this.filename,
+    required this.mediaType,
+    required this.delivery,
+    this.fallbackReason,
+    this.previewAttachmentId,
+    this.domain,
+    this.location,
+  });
+
+  @override
+  int get hashCode =>
+      slot.hashCode ^
+      filename.hashCode ^
+      mediaType.hashCode ^
+      delivery.hashCode ^
+      fallbackReason.hashCode ^
+      previewAttachmentId.hashCode ^
+      domain.hashCode ^
+      location.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BridgeAcpSubmittedAttachment &&
+          runtimeType == other.runtimeType &&
+          slot == other.slot &&
+          filename == other.filename &&
+          mediaType == other.mediaType &&
+          delivery == other.delivery &&
+          fallbackReason == other.fallbackReason &&
+          previewAttachmentId == other.previewAttachmentId &&
+          domain == other.domain &&
+          location == other.location;
 }
 
 class BridgeAcpTextPerformance {

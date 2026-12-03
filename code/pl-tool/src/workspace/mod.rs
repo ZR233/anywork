@@ -18,7 +18,10 @@ pub use path_policy::{PathAccess, ToolPathPolicy, resolve_absolute_path};
 
 mod instructions;
 
-pub use atomic_file::{WriteMode, move_owned_path, write_file_atomically, write_file_with_mode};
+pub use atomic_file::{
+    WriteMode, move_owned_path, write_file_atomically, write_file_atomically_in_existing_directory,
+    write_file_with_mode,
+};
 
 pub use instructions::{
     WorkspaceInstructionDocument, WorkspaceInstructions, load_workspace_instruction_documents,

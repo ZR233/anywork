@@ -120,6 +120,7 @@ pub(crate) fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(open))
         .routes(routes!(commit_draft))
         .routes(routes!(prompt))
+        .routes(routes!(submit_composer))
         .routes(routes!(replace))
         .routes(routes!(interrupt))
         .routes(routes!(configure))
@@ -127,6 +128,7 @@ pub(crate) fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(permission))
         .routes(routes!(list))
         .routes(routes!(snapshot))
+        .routes(routes!(agent_info))
         .routes(routes!(close))
 }
 
@@ -259,6 +261,26 @@ async fn prompt(
     ))
 }
 
+#[utoipa::path(post, path = "/api/v1/acp/sessions/submit-composer", operation_id = "acpSessions.submitComposer",
+    request_body = AcpSubmitComposerRequest,
+    responses(StudioApiErrors, (status = 200, body = AcpComposerReceipt), (status = 502, body = AcpBusinessFailure)))]
+async fn submit_composer(
+    State(state): State<AppState>,
+    ApiJson(request): ApiJson<AcpSubmitComposerRequest>,
+) -> Result<Json<AcpComposerReceipt>, AcpApiError> {
+    Ok(Json(
+        state
+            .runtime
+            .acp_submit_composer(
+                request.target,
+                request.operation_id,
+                request.text,
+                request.attachments,
+            )
+            .await?,
+    ))
+}
+
 #[utoipa::path(post, path = "/api/v1/acp/sessions/replace", operation_id = "acpSessions.replace",
     request_body = AcpReplaceRequest,
     responses(StudioApiErrors, (status = 200, body = AcpRunId), (status = 502, body = AcpBusinessFailure)))]
@@ -354,6 +376,16 @@ async fn snapshot(
     ApiJson(target): ApiJson<AcpSessionTarget>,
 ) -> Result<Json<AcpBusinessSnapshot>, AcpApiError> {
     Ok(Json(state.runtime.acp_session_snapshot(target).await?))
+}
+
+#[utoipa::path(post, path = "/api/v1/acp/sessions/agent-info", operation_id = "acpSessions.agentInfo",
+    request_body = AcpSessionTarget,
+    responses(StudioApiErrors, (status = 200, body = AcpAgentInfoSnapshot), (status = 502, body = AcpBusinessFailure)))]
+async fn agent_info(
+    State(state): State<AppState>,
+    ApiJson(target): ApiJson<AcpSessionTarget>,
+) -> Result<Json<AcpAgentInfoSnapshot>, AcpApiError> {
+    Ok(Json(state.runtime.read_acp_agent_info(target).await?))
 }
 
 #[utoipa::path(post, path = "/api/v1/acp/sessions/close", operation_id = "acpSessions.close",
@@ -865,6 +897,7 @@ mod tests {
                     index: 0,
                     part: 0,
                     kind: AcpEntryKind::Text,
+                    operation_id: None,
                     mut chunks,
                 } = changes.remove(0)
                 else {
@@ -1079,6 +1112,7 @@ mod tests {
                                         index: 0,
                                         part: 0,
                                         kind: AcpEntryKind::Text,
+                                        operation_id: None,
                                         chunks,
                                     } = change
                                     else {

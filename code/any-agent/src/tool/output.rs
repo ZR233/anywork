@@ -6,6 +6,27 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::Arc;
 
+type ProcessOutputHandoff = Box<dyn FnOnce() + Send>;
+
+/// Transient callback shared by copies of the same original delivery.
+#[derive(Clone, Default)]
+struct PendingProcessOutput(Option<Arc<std::sync::Mutex<Option<ProcessOutputHandoff>>>>);
+
+impl std::fmt::Debug for PendingProcessOutput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PendingProcessOutput")
+    }
+}
+
+// The callback is runtime-only and does not participate in delivery identity.
+impl PartialEq for PendingProcessOutput {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for PendingProcessOutput {}
+
 /// Trusted framework control, separate from arbitrary result content.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -42,6 +63,10 @@ pub struct ToolOutput {
     revealed_tools: Vec<String>,
     #[serde(default)]
     interaction: Option<OpaquePayload>,
+    #[serde(skip)]
+    committed_external_effect: bool,
+    #[serde(skip)]
+    process_output_handoff: PendingProcessOutput,
 }
 
 impl ToolOutput {
@@ -53,6 +78,8 @@ impl ToolOutput {
             extension_mutations: Vec::new(),
             revealed_tools: Vec::new(),
             interaction: None,
+            committed_external_effect: false,
+            process_output_handoff: PendingProcessOutput::default(),
         }
     }
 
@@ -135,6 +162,45 @@ impl ToolOutput {
         &self.result
     }
 
+    /// Reports an external operation whose authoritative success receipt was already obtained.
+    /// This does not permit framework controls to survive cancellation.
+    pub fn with_committed_external_effect(mut self) -> Self {
+        self.committed_external_effect = true;
+        self
+    }
+
+    pub(crate) fn take_committed_external_effect(&mut self) -> bool {
+        std::mem::take(&mut self.committed_external_effect)
+            && self.control == ToolControl::Continue
+            && self.extension_mutations.is_empty()
+            && self.revealed_tools.is_empty()
+            && self.interaction.is_none()
+    }
+
+    /// Binds physical retirement to the reliable History receipt for this Process delivery.
+    pub fn with_process_output_handoff(mut self, handoff: impl FnOnce() + Send + 'static) -> Self {
+        self.process_output_handoff = PendingProcessOutput(Some(Arc::new(std::sync::Mutex::new(
+            Some(Box::new(handoff)),
+        ))));
+        self
+    }
+
+    pub(crate) fn has_process_output_handoff(&self) -> bool {
+        self.process_output_handoff.0.is_some()
+    }
+
+    pub(crate) fn acknowledge_process_output(&self) {
+        if let Some(pending) = &self.process_output_handoff.0 {
+            let handoff = pending
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            if let Some(handoff) = handoff {
+                handoff();
+            }
+        }
+    }
+
     pub fn data(&self) -> Option<&Value> {
         self.result.data()
     }
@@ -150,6 +216,7 @@ impl ToolOutput {
 
     pub fn with_details(mut self, details: Value) -> Self {
         self.result = Arc::new(Arc::unwrap_or_clone(self.result).with_details(details));
+        self.process_output_handoff = PendingProcessOutput::default();
         self
     }
 }

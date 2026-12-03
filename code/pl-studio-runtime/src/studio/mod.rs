@@ -32,6 +32,7 @@ pub(crate) mod thread;
 pub(crate) mod thread_factory;
 pub(crate) mod thread_projection;
 mod toml_store;
+pub(crate) mod transfer;
 pub(crate) mod workspace_receipt;
 
 pub(crate) use ids::{content_owner_key, new_id, unix_seconds};
@@ -41,7 +42,10 @@ pub use persistence::*;
 pub use product_event_bus::{
     ProductEventBus, ProductTopicReceiver, ProductTopicRecvError, ProductTopicTryRecvError,
 };
-pub use records::{AttachmentRecord, ThreadKind, ThreadRecord, ThreadVisibility, WorkspaceRecord};
+pub use records::{
+    AttachmentRecord, AttachmentStorage, ThreadKind, ThreadRecord, ThreadVisibility,
+    WorkspaceRecord,
+};
 pub use recovery_registry::StudioRecoveryRegistry;
 pub use recovery_registry::{
     StudioRecoveryImpact, StudioRecoveryIssue, StudioRecoveryIssueAction,
@@ -54,6 +58,7 @@ pub use runtime_options::{StudioHostKind, StudioRuntimeOptions, StudioStartupPol
 pub use runtime_state::*;
 pub use startup::{StudioStartupError, StudioStartupErrorKind, StudioStartupRecovery};
 pub(crate) use storage::thread_writer::{HistoryChannel, ThreadStorageBinding};
+pub use store::attachment::authority::HostAttachmentAuthorization;
 pub use store::{StudioDatabaseError, StudioStore};
 pub use worktree::worktree_lease::WorkspaceUsageLease;
 
@@ -62,3 +67,6 @@ pub(crate) use thread_factory::StudioThreadFactory;
 pub(crate) mod history_delivery;
 
 pub(crate) mod history_resources;
+
+#[cfg(test)]
+pub(crate) mod io_pause;

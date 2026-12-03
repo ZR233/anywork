@@ -39,7 +39,7 @@ fn runtime_with_endpoint(endpoint: pl_model::protocol::ProtocolEndpoint) -> Mode
 #[tokio::test]
 async fn retry_publishes_each_api_call_without_waiting_for_a_consumer() {
     use any_agent::model::{ApiCallEvent, Model};
-    use any_agent::thread::{AgentHost, ApiCallEventSink};
+    use any_agent::thread::ApiCallEventSink;
 
     #[derive(Debug)]
     struct Sink(tokio::sync::mpsc::Sender<ApiCallEvent>);
@@ -77,7 +77,9 @@ async fn retry_publishes_each_api_call_without_waiting_for_a_consumer() {
     .unwrap();
     let runtime = runtime(fixture.base_url(), false);
     let model = pl_model::runtime::ThreadModel::new(runtime.clone(), None);
-    let owner = AgentHost::start("api-calls".into(), model.open_session().await.unwrap()).unwrap();
+    let owner = crate::support::start("api-calls".into(), model.open_session().await.unwrap())
+        .await
+        .unwrap();
     let (sender, mut receiver) = tokio::sync::mpsc::channel(2);
     owner.install_api_call_sink(Arc::new(Sink(sender)));
     let port = owner.begin_auxiliary_model_call(None).await.unwrap();
@@ -108,8 +110,7 @@ async fn context_compaction_resumes_the_original_retry_budget() {
     use any_agent::context::{ContextContent, ContextRecord, ContextSource};
     use any_agent::model::{CancellationToken, Model};
     use any_agent::thread::{
-        AgentHost, ContextReplacementReason, ModelStepLimit, ReplaceContext, ThreadError,
-        TurnInput,
+        ContextReplacementReason, ModelStepLimit, ReplaceContext, ThreadError, TurnInput,
         context_preparation::{
             ContextPreparation, ContextPreparationHook, ContextPreparationRequest, ContextPreparer,
         },
@@ -152,18 +153,20 @@ async fn context_compaction_resumes_the_original_retry_budget() {
         })]))
     }).collect()).await.unwrap();
     let route = runtime(fixture.base_url(), false);
-    let assembled = ModelRuntime::bind(
+    let assembled = ModelRuntime::bind_with_files(
         route.account_id(),
         route.endpoint().clone(),
         route.model().clone(),
         &pl_model_openai_wire::OPENAI_WIRE_CODEC,
         pl_model_openai::adapter::ADAPTER.error_policy,
-        None,
+        pl_model_openai::adapter::ADAPTER.files,
     )
     .unwrap();
     let model = pl_model::runtime::ThreadModel::new(assembled, None);
     let thread =
-        AgentHost::start("context-budget".into(), model.open_session().await.unwrap()).unwrap();
+        crate::support::start("context-budget".into(), model.open_session().await.unwrap())
+            .await
+            .unwrap();
     thread
         .replace_context(ReplaceContext {
             expected_revision: 0,

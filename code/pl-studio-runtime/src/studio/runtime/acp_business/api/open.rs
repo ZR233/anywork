@@ -289,7 +289,12 @@ impl AcpBusinessOwner {
             AcpOpenIntent::Draft { mode, .. } => mode.clone(),
             _ => None,
         };
-        let resources = AcpResources::new(project.id.clone(), completion.clone(), draft);
+        let resources = AcpResources::new(
+            project.id.clone(),
+            (&definition).into(),
+            completion.clone(),
+            draft,
+        );
         if identity.parent_agent_id.is_some() && previous.is_none() {
             resources.begin_initial_configuration();
         }
@@ -449,6 +454,9 @@ impl AcpBusinessOwner {
                         .bind_acp_result_delivery(&identity, &resources)
                         .await
                         .map_err(|error| projection::preparation(&error.to_string()))?;
+                    if !draft && identity.parent_agent_id.is_none() {
+                        resources.start_interaction_wakeups().await;
+                    }
                     Ok::<_, AcpBusinessFailure>(())
                 })
                 .catch_unwind();

@@ -92,63 +92,6 @@ class InteractionStopView extends StatelessWidget {
   }
 }
 
-class ComposerTargetDiagnosticView extends StatelessWidget {
-  const ComposerTargetDiagnosticView({required this.diagnostic, super.key});
-
-  final ComposerTargetDiagnostic diagnostic;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    return Align(
-      alignment: Alignment.centerLeft,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 2, 8, 6),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Padding(
-              padding: const EdgeInsets.only(top: 1),
-              child: Icon(
-                Icons.warning_amber_rounded,
-                size: 17,
-                color: colors.error,
-              ),
-            ),
-            const SizedBox(width: 7),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    diagnostic.message,
-                    key: ValueKey(
-                      'composer-target-diagnostic-${diagnostic.targetKey}',
-                    ),
-                    style: Theme.of(context).textTheme.bodySmall
-                        ?.copyWith(color: colors.error),
-                  ),
-                  if (diagnostic.cleanupFailureDraftIds.isNotEmpty)
-                    Text(
-                      'Cleanup failed draft IDs: '
-                      '${diagnostic.cleanupFailureDraftIds.join(', ')}',
-                      style: Theme.of(context).textTheme.bodySmall
-                          ?.copyWith(color: colors.error),
-                    ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-/// 子会话详情的只读说明。
-///
-/// 用户对子智能体的运行控制只有列表行内的停止；详情只展示历史、进展、模型、工作区与
-/// 待决状态，等待主智能体调度（design/19 §19.6.1、design/25 §25.8）。
 class AgentReadOnlyDockView extends StatelessWidget {
   const AgentReadOnlyDockView({required this.view, super.key});
 

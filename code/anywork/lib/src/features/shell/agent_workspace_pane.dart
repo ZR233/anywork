@@ -171,10 +171,15 @@ class AgentWorkspacePane extends ConsumerWidget {
     const planKind = ConversationSidebarPanelKind.plan;
     const workflowKind = ConversationSidebarPanelKind.workflow;
     const todoKind = ConversationSidebarPanelKind.todo;
+    const agentInfoKind = ConversationSidebarPanelKind.agentInfo;
     final showPlanEntry = pendingPlan == null && planHead != null;
 
     return ConversationWorkspace(
       threadId: threadId,
+      agentInfoPanel: (_) => NativeAgentInfoPanelConnector(
+        key: ValueKey(threadId),
+        threadId: threadId,
+      ),
       workflowPanel: hasWorkflow
           ? (_) => ThreadWorkflowGraphPanelConnector(threadId: threadId)
           : null,
@@ -299,6 +304,9 @@ class AgentWorkspacePane extends ConsumerWidget {
       ),
       statusBarBuilder: (_, sidebar) => ThreadStatusConnector(
         threadId: threadId,
+        showAgentInfoEntry: true,
+        agentInfoSelected: sidebar.isPanelOpen(agentInfoKind),
+        onToggleAgentInfo: sidebar.onTogglePanel(agentInfoKind),
         showTodo: hasTodo,
         todoExpanded: sidebar.isPanelOpen(todoKind),
         onToggleTodo: sidebar.onTogglePanel(todoKind),

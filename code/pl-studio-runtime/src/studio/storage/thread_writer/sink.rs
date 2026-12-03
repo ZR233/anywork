@@ -559,6 +559,12 @@ pub(super) async fn step(inner: &Inner) -> Result<Step> {
         }
     };
     batch::persist(inner, &selected).await?;
+    for candidate in &selected {
+        candidate.write.effect.acknowledge_durable_process_outputs();
+        for repair in candidate.write.effect.process_capture_repairs.iter() {
+            repair.acknowledge_verified();
+        }
+    }
     acknowledge_batch(inner, &selected)?;
     Ok(Step::Progressed)
 }
@@ -1210,6 +1216,26 @@ impl any_agent::thread::history_sink::HistorySink for ThreadStorageSink {
                 source: error.into_boxed_dyn_error(),
             })?;
         read(&self.0, id).await.map_err(|error| ColdStoreError {
+            source: error.into_boxed_dyn_error(),
+        })
+    }
+    async fn read_saved_process_capture(
+        &self,
+        thread: &str,
+        call: &str,
+        stream: any_agent::thread::cold::ProcessCaptureStream,
+    ) -> Result<Option<any_agent::thread::cold::ProcessCaptureRepair>, ColdStoreError> {
+        if thread != self.0.thread_id {
+            return Err(cold_error(
+                "process capture repair belongs to another Thread",
+            ));
+        }
+        // This query is deliberately a committed read. An admitted but failed repair remains absent.
+        let reader = self.0.history.reader();
+        let result =
+            crate::studio::storage::tool_task::read_capture_repair(&reader, call, stream).await;
+        reader.close().await;
+        result.map_err(|error| ColdStoreError {
             source: error.into_boxed_dyn_error(),
         })
     }

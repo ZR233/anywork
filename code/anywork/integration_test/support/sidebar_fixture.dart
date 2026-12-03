@@ -194,7 +194,7 @@ final class SidebarFixture {
         input: StudioPromptInput(
           inputId: inputId,
           text: prompt,
-          attachmentDraftIds: const [],
+          attachments: const [],
         ),
         mode: ThreadModeId.auto,
         workspaceMode: workspaceMode,
@@ -823,17 +823,21 @@ final class SidebarProviderFixture {
 
   List<Map<String, Object?>> _responsesToolCall(String id, String callId) {
     final arguments = jsonEncode({
-      'questions': [
-        {
-          'id': 'sidebar-attention-question',
-          'header': 'Sidebar fixture',
-          'question': 'Keep this synthetic thread waiting for attention?',
-          'isSecret': false,
-          'options': [
-            {'label': 'Continue', 'description': 'Fixture option'},
-          ],
-        },
-      ],
+      'code': 'return tools.request_user_input(args)',
+      'args': {
+        'questions': [
+          {
+            'id': 'sidebar-attention-question',
+            'header': 'Sidebar fixture',
+            'question': 'Keep this synthetic thread waiting for attention?',
+            'isSecret': false,
+            'options': [
+              {'label': 'Continue', 'description': 'Fixture option'},
+            ],
+          },
+        ],
+      },
+      'wakeIntervalMs': -1,
     });
     return [
       {
@@ -846,7 +850,7 @@ final class SidebarProviderFixture {
         'item': {
           'id': callId,
           'type': 'function_call',
-          'name': 'request_user_input',
+          'name': 'run_code',
           'call_id': callId,
         },
       },
@@ -863,7 +867,7 @@ final class SidebarProviderFixture {
         'item': {
           'id': callId,
           'type': 'function_call',
-          'name': 'request_user_input',
+          'name': 'run_code',
           'call_id': callId,
           'arguments': arguments,
         },

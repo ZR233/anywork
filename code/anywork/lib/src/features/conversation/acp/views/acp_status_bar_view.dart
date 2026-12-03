@@ -18,6 +18,7 @@ class AcpStatusBarView extends StatelessWidget {
   const AcpStatusBarView({
     super.key,
     required this.status,
+    this.agentInfo,
     this.workflow = const SizedBox.shrink(),
     this.plan = const SizedBox.shrink(),
     this.steps = const SizedBox.shrink(),
@@ -30,6 +31,7 @@ class AcpStatusBarView extends StatelessWidget {
   });
 
   final Widget status;
+  final Widget? agentInfo;
   final Widget workflow;
   final Widget plan;
   final Widget steps;
@@ -44,7 +46,7 @@ class AcpStatusBarView extends StatelessWidget {
   Widget build(BuildContext _) => StatusBarLayout(
     leftSlot: Row(
       mainAxisSize: MainAxisSize.min,
-      children: [status, workflow, plan, steps],
+      children: [status, ?agentInfo, workflow, plan, steps],
     ),
     rightSlot: Row(
       mainAxisSize: MainAxisSize.min,

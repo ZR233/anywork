@@ -33,6 +33,9 @@ class ThreadStatusConnector extends ConsumerWidget {
     this.hasSidebarPanels = false,
     this.sidebarOpen = false,
     this.onToggleSidebar,
+    this.showAgentInfoEntry = false,
+    this.agentInfoSelected = false,
+    this.onToggleAgentInfo,
   });
 
   final String threadId;
@@ -47,6 +50,9 @@ class ThreadStatusConnector extends ConsumerWidget {
   final bool hasSidebarPanels;
   final bool sidebarOpen;
   final VoidCallback? onToggleSidebar;
+  final bool showAgentInfoEntry;
+  final bool agentInfoSelected;
+  final VoidCallback? onToggleAgentInfo;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -74,6 +80,9 @@ class ThreadStatusConnector extends ConsumerWidget {
       hasSidebarPanels: hasSidebarPanels,
       sidebarOpen: sidebarOpen,
       onToggleSidebar: onToggleSidebar,
+      showAgentInfoEntry: showAgentInfoEntry,
+      agentInfoSelected: agentInfoSelected,
+      onToggleAgentInfo: onToggleAgentInfo,
     );
   }
 }
@@ -96,6 +105,9 @@ class ThreadStatusBar extends StatelessWidget {
     this.hasSidebarPanels = false,
     this.sidebarOpen = false,
     this.onToggleSidebar,
+    this.showAgentInfoEntry = false,
+    this.agentInfoSelected = false,
+    this.onToggleAgentInfo,
   });
 
   final StatusBarView status;
@@ -112,6 +124,9 @@ class ThreadStatusBar extends StatelessWidget {
   final bool hasSidebarPanels;
   final bool sidebarOpen;
   final VoidCallback? onToggleSidebar;
+  final bool showAgentInfoEntry;
+  final bool agentInfoSelected;
+  final VoidCallback? onToggleAgentInfo;
 
   @override
   Widget build(BuildContext context) {
@@ -165,6 +180,20 @@ class ThreadStatusBar extends StatelessWidget {
               tooltip: context.l10n.statusPlanEntry,
               selected: planExpanded,
               onPressed: onOpenPlan,
+            ),
+          ],
+          if (showAgentInfoEntry) ...[
+            const SizedBox(width: 4),
+            StatusBarButton(
+              key: StudioDriverKeys.statusAgentInfoButton,
+              icon: agentInfoSelected
+                  ? Icons.smart_toy
+                  : Icons.smart_toy_outlined,
+              iconOnly: true,
+              label: context.l10n.statusAgentInfoEntry,
+              tooltip: context.l10n.statusAgentInfoEntry,
+              selected: agentInfoSelected,
+              onPressed: onToggleAgentInfo,
             ),
           ],
         ],

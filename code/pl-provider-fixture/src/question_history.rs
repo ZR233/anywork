@@ -1,7 +1,7 @@
 //! 普通问答历史的 GUI 人工验收样本。
 //!
 //! 场景先让脚本模型发起一次真正的 `request_user_input`，再由验收操作者在真实 GUI 里作答；
-//! 收束步骤严格匹配 runtime 为隐藏 continuation 合成的答案 JSON，因此「历史里的问答回执」
+//! 收束步骤严格匹配 用户回答后 Program 返回的实际答案 JSON，因此「历史里的问答回执」
 //! 只能来自用户真实提交的那一份答案，不能靠工具成功状态伪造。
 use super::*;
 
@@ -22,7 +22,7 @@ pub const GUI_QUESTION_HISTORY_NOTES_ANSWER: &str =
 /// 第三题的合成敏感值：只应出现在私有回执里，公开历史必须隐藏。
 pub const GUI_QUESTION_HISTORY_TOKEN_ANSWER: &str = "sk-question-history-fixture";
 
-/// 隐藏 continuation 的严格匹配文本。
+/// Program 完成事件中实际答案的严格匹配文本。
 ///
 /// runtime 按 `BTreeMap` 序列化答案映射，因此这里用同一容器重建，键顺序与编码都由权威
 /// 结构决定，而不是由本文件的手写顺序决定。
@@ -101,7 +101,7 @@ fn question_history_arguments() -> String {
     .to_string()
 }
 
-/// 一次真实的三题问答，再用用户答案的隐藏 continuation 收束这一轮。
+/// 一次真实的三题问答，再用用户答案的 Program 完成事件收束这一轮。
 pub fn gui_question_history_script() -> Vec<Step> {
     script(None)
 }
@@ -119,7 +119,8 @@ pub(super) fn script(gate: Option<&ReplyStage>) -> Vec<Step> {
                 call_id: "question-history-call",
                 name: "request_user_input",
                 arguments: question_history_arguments(),
-            }],
+            }
+            .program("request_user_input")],
         );
         Step::prompt(
             Protocol::ResponsesHttp,
@@ -135,6 +136,7 @@ pub(super) fn script(gate: Option<&ReplyStage>) -> Vec<Step> {
     script.add(|step| Step {
         protocol: Protocol::ResponsesHttp,
         request: RequestMatch::InteractionAnswers {
+            call_id: "question-history-call".into(),
             text: gui_question_history_answers_json(),
             step,
         },

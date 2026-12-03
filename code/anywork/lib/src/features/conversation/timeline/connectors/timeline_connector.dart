@@ -359,6 +359,16 @@ final class _TimelineRows {
     return bytes;
   }
 
+  Future<AttachmentLocationView?> readLocation(String id) async {
+    if (!isActive()) throw StateError('Timeline display retired');
+    final location = await owner.client.threadAttachmentLocation(
+      lease.threadId,
+      id,
+    );
+    if (!isActive()) throw StateError('Timeline display retired');
+    return location;
+  }
+
   void openLink(String raw) {
     if (isActive()) onLink(raw);
   }
@@ -374,6 +384,7 @@ final class _TimelineRows {
     content: lease,
     images: lease.imageResources,
     readAttachment: readAttachment,
+    readLocation: readLocation,
     bodyBuilder: markdown,
     monotonicMicros: monotonicMicros,
     onContentLayout: recordLayout,
@@ -387,6 +398,7 @@ final class _TimelineRows {
     item: item,
     resources: lease.imageResources,
     readAttachment: readAttachment,
+    readLocation: readLocation,
     isActive: isActive,
   );
 }

@@ -19,6 +19,7 @@ pub struct Adapter {
     pub discovery: DiscoveryPolicy,
     pub discovery_query_params: &'static [(&'static str, &'static str)],
     pub discovery_page_token_param: Option<&'static str>,
+    pub files: &'static dyn crate::files::ProtocolFiles,
     pub file_upload: Option<&'static crate::files::FileUploadService>,
     pub prepare_request: Option<fn(&ProtocolEndpoint, &mut ModelRequestProfile)>,
     /// Optional legacy API label for a hosted search dialect with a different stored ID.

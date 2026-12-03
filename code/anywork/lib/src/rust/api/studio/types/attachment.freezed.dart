@@ -13,7 +13,7 @@ part of 'attachment.dart';
 // dart format off
 T _$identity<T>(T value) => value;
 /// @nodoc
-mixin _$BridgeAttachmentAdmissionContext {
+mixin _$BridgeAttachmentStorage {
 
 
 
@@ -21,7 +21,7 @@ mixin _$BridgeAttachmentAdmissionContext {
 
 @override
 bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeAttachmentAdmissionContext);
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeAttachmentStorage);
 }
 
 
@@ -30,20 +30,20 @@ int get hashCode => runtimeType.hashCode;
 
 @override
 String toString() {
-    return 'BridgeAttachmentAdmissionContext()';
+    return 'BridgeAttachmentStorage()';
 }
 
 
 }
 
 /// @nodoc
-class $BridgeAttachmentAdmissionContextCopyWith<$Res>  {
-$BridgeAttachmentAdmissionContextCopyWith(BridgeAttachmentAdmissionContext _, $Res Function(BridgeAttachmentAdmissionContext) __);
+class $BridgeAttachmentStorageCopyWith<$Res>  {
+$BridgeAttachmentStorageCopyWith(BridgeAttachmentStorage _, $Res Function(BridgeAttachmentStorage) __);
 }
 
 
-/// Adds pattern-matching-related methods to [BridgeAttachmentAdmissionContext].
-extension BridgeAttachmentAdmissionContextPatterns on BridgeAttachmentAdmissionContext {
+/// Adds pattern-matching-related methods to [BridgeAttachmentStorage].
+extension BridgeAttachmentStoragePatterns on BridgeAttachmentStorage {
 /// A variant of `map` that fallback to returning `orElse`.
 ///
 /// It is equivalent to doing:
@@ -56,12 +56,12 @@ extension BridgeAttachmentAdmissionContextPatterns on BridgeAttachmentAdmissionC
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( BridgeAttachmentAdmissionContext_ExistingThread value)?  existingThread,TResult Function( BridgeAttachmentAdmissionContext_NewThread value)?  newThread,required TResult orElse(),}){
+@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( BridgeAttachmentStorage_Snapshot value)?  snapshot,TResult Function( BridgeAttachmentStorage_Location value)?  location,required TResult orElse(),}){
 final _that = this;
 switch (_that) {
-case BridgeAttachmentAdmissionContext_ExistingThread() when existingThread != null:
-return existingThread(_that);case BridgeAttachmentAdmissionContext_NewThread() when newThread != null:
-return newThread(_that);case _:
+case BridgeAttachmentStorage_Snapshot() when snapshot != null:
+return snapshot(_that);case BridgeAttachmentStorage_Location() when location != null:
+return location(_that);case _:
   return orElse();
 
 }
@@ -79,12 +79,12 @@ return newThread(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( BridgeAttachmentAdmissionContext_ExistingThread value)  existingThread,required TResult Function( BridgeAttachmentAdmissionContext_NewThread value)  newThread,}){
+@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( BridgeAttachmentStorage_Snapshot value)  snapshot,required TResult Function( BridgeAttachmentStorage_Location value)  location,}){
 final _that = this;
 switch (_that) {
-case BridgeAttachmentAdmissionContext_ExistingThread():
-return existingThread(_that);case BridgeAttachmentAdmissionContext_NewThread():
-return newThread(_that);}
+case BridgeAttachmentStorage_Snapshot():
+return snapshot(_that);case BridgeAttachmentStorage_Location():
+return location(_that);}
 }
 /// A variant of `map` that fallback to returning `null`.
 ///
@@ -98,12 +98,12 @@ return newThread(_that);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( BridgeAttachmentAdmissionContext_ExistingThread value)?  existingThread,TResult? Function( BridgeAttachmentAdmissionContext_NewThread value)?  newThread,}){
+@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( BridgeAttachmentStorage_Snapshot value)?  snapshot,TResult? Function( BridgeAttachmentStorage_Location value)?  location,}){
 final _that = this;
 switch (_that) {
-case BridgeAttachmentAdmissionContext_ExistingThread() when existingThread != null:
-return existingThread(_that);case BridgeAttachmentAdmissionContext_NewThread() when newThread != null:
-return newThread(_that);case _:
+case BridgeAttachmentStorage_Snapshot() when snapshot != null:
+return snapshot(_that);case BridgeAttachmentStorage_Location() when location != null:
+return location(_that);case _:
   return null;
 
 }
@@ -120,11 +120,11 @@ return newThread(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( String threadId)?  existingThread,TResult Function( BridgeNewThreadModelRoute route)?  newThread,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function()?  snapshot,TResult Function( BridgeAttachmentDomain domain)?  location,required TResult orElse(),}) {final _that = this;
 switch (_that) {
-case BridgeAttachmentAdmissionContext_ExistingThread() when existingThread != null:
-return existingThread(_that.threadId);case BridgeAttachmentAdmissionContext_NewThread() when newThread != null:
-return newThread(_that.route);case _:
+case BridgeAttachmentStorage_Snapshot() when snapshot != null:
+return snapshot();case BridgeAttachmentStorage_Location() when location != null:
+return location(_that.domain);case _:
   return orElse();
 
 }
@@ -142,11 +142,11 @@ return newThread(_that.route);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( String threadId)  existingThread,required TResult Function( BridgeNewThreadModelRoute route)  newThread,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function()  snapshot,required TResult Function( BridgeAttachmentDomain domain)  location,}) {final _that = this;
 switch (_that) {
-case BridgeAttachmentAdmissionContext_ExistingThread():
-return existingThread(_that.threadId);case BridgeAttachmentAdmissionContext_NewThread():
-return newThread(_that.route);}
+case BridgeAttachmentStorage_Snapshot():
+return snapshot();case BridgeAttachmentStorage_Location():
+return location(_that.domain);}
 }
 /// A variant of `when` that fallback to returning `null`
 ///
@@ -160,11 +160,11 @@ return newThread(_that.route);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( String threadId)?  existingThread,TResult? Function( BridgeNewThreadModelRoute route)?  newThread,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function()?  snapshot,TResult? Function( BridgeAttachmentDomain domain)?  location,}) {final _that = this;
 switch (_that) {
-case BridgeAttachmentAdmissionContext_ExistingThread() when existingThread != null:
-return existingThread(_that.threadId);case BridgeAttachmentAdmissionContext_NewThread() when newThread != null:
-return newThread(_that.route);case _:
+case BridgeAttachmentStorage_Snapshot() when snapshot != null:
+return snapshot();case BridgeAttachmentStorage_Location() when location != null:
+return location(_that.domain);case _:
   return null;
 
 }
@@ -175,141 +175,10 @@ return newThread(_that.route);case _:
 /// @nodoc
 
 
-class BridgeAttachmentAdmissionContext_ExistingThread extends BridgeAttachmentAdmissionContext {
-  const BridgeAttachmentAdmissionContext_ExistingThread({required this.threadId}): super._();
+class BridgeAttachmentStorage_Snapshot extends BridgeAttachmentStorage {
+  const BridgeAttachmentStorage_Snapshot(): super._();
 
 
- final  String threadId;
-
-/// Create a copy of BridgeAttachmentAdmissionContext
-/// with the given fields replaced by the non-null parameter values.
-@JsonKey(includeFromJson: false, includeToJson: false)
-@pragma('vm:prefer-inline')
-$BridgeAttachmentAdmissionContext_ExistingThreadCopyWith<BridgeAttachmentAdmissionContext_ExistingThread> get copyWith => _$BridgeAttachmentAdmissionContext_ExistingThreadCopyWithImpl<BridgeAttachmentAdmissionContext_ExistingThread>(this, _$identity);
-
-
-
-@override
-bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeAttachmentAdmissionContext_ExistingThread&&(identical(other.threadId, threadId) || other.threadId == threadId));
-}
-
-
-@override
-int get hashCode {
-    return Object.hash(runtimeType,threadId);
-}
-
-@override
-String toString() {
-    return 'BridgeAttachmentAdmissionContext.existingThread(threadId: $threadId)';
-}
-
-
-}
-
-/// @nodoc
-abstract mixin class $BridgeAttachmentAdmissionContext_ExistingThreadCopyWith<$Res> implements $BridgeAttachmentAdmissionContextCopyWith<$Res> {
-  factory $BridgeAttachmentAdmissionContext_ExistingThreadCopyWith(BridgeAttachmentAdmissionContext_ExistingThread value, $Res Function(BridgeAttachmentAdmissionContext_ExistingThread) _then) = _$BridgeAttachmentAdmissionContext_ExistingThreadCopyWithImpl;
-@useResult
-$Res call({
- String threadId
-});
-
-
-
-
-}
-/// @nodoc
-class _$BridgeAttachmentAdmissionContext_ExistingThreadCopyWithImpl<$Res>
-    implements $BridgeAttachmentAdmissionContext_ExistingThreadCopyWith<$Res> {
-  _$BridgeAttachmentAdmissionContext_ExistingThreadCopyWithImpl(this._self, this._then);
-
-  final BridgeAttachmentAdmissionContext_ExistingThread _self;
-  final $Res Function(BridgeAttachmentAdmissionContext_ExistingThread) _then;
-
-/// Create a copy of BridgeAttachmentAdmissionContext
-/// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') $Res call({Object? threadId = null,}) {
-  return _then(BridgeAttachmentAdmissionContext_ExistingThread(
-threadId: null == threadId ? _self.threadId : threadId // ignore: cast_nullable_to_non_nullable
-as String,
-  ));
-}
-
-
-}
-
-/// @nodoc
-
-
-class BridgeAttachmentAdmissionContext_NewThread extends BridgeAttachmentAdmissionContext {
-  const BridgeAttachmentAdmissionContext_NewThread({required this.route}): super._();
-
-
- final  BridgeNewThreadModelRoute route;
-
-/// Create a copy of BridgeAttachmentAdmissionContext
-/// with the given fields replaced by the non-null parameter values.
-@JsonKey(includeFromJson: false, includeToJson: false)
-@pragma('vm:prefer-inline')
-$BridgeAttachmentAdmissionContext_NewThreadCopyWith<BridgeAttachmentAdmissionContext_NewThread> get copyWith => _$BridgeAttachmentAdmissionContext_NewThreadCopyWithImpl<BridgeAttachmentAdmissionContext_NewThread>(this, _$identity);
-
-
-
-@override
-bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeAttachmentAdmissionContext_NewThread&&(identical(other.route, route) || other.route == route));
-}
-
-
-@override
-int get hashCode {
-    return Object.hash(runtimeType,route);
-}
-
-@override
-String toString() {
-    return 'BridgeAttachmentAdmissionContext.newThread(route: $route)';
-}
-
-
-}
-
-/// @nodoc
-abstract mixin class $BridgeAttachmentAdmissionContext_NewThreadCopyWith<$Res> implements $BridgeAttachmentAdmissionContextCopyWith<$Res> {
-  factory $BridgeAttachmentAdmissionContext_NewThreadCopyWith(BridgeAttachmentAdmissionContext_NewThread value, $Res Function(BridgeAttachmentAdmissionContext_NewThread) _then) = _$BridgeAttachmentAdmissionContext_NewThreadCopyWithImpl;
-@useResult
-$Res call({
- BridgeNewThreadModelRoute route
-});
-
-
-
-
-}
-/// @nodoc
-class _$BridgeAttachmentAdmissionContext_NewThreadCopyWithImpl<$Res>
-    implements $BridgeAttachmentAdmissionContext_NewThreadCopyWith<$Res> {
-  _$BridgeAttachmentAdmissionContext_NewThreadCopyWithImpl(this._self, this._then);
-
-  final BridgeAttachmentAdmissionContext_NewThread _self;
-  final $Res Function(BridgeAttachmentAdmissionContext_NewThread) _then;
-
-/// Create a copy of BridgeAttachmentAdmissionContext
-/// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') $Res call({Object? route = null,}) {
-  return _then(BridgeAttachmentAdmissionContext_NewThread(
-route: null == route ? _self.route : route // ignore: cast_nullable_to_non_nullable
-as BridgeNewThreadModelRoute,
-  ));
-}
-
-
-}
-
-/// @nodoc
-mixin _$BridgeAttachmentDraftSource {
 
 
 
@@ -317,7 +186,7 @@ mixin _$BridgeAttachmentDraftSource {
 
 @override
 bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeAttachmentDraftSource);
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeAttachmentStorage_Snapshot);
 }
 
 
@@ -326,20 +195,115 @@ int get hashCode => runtimeType.hashCode;
 
 @override
 String toString() {
-    return 'BridgeAttachmentDraftSource()';
+    return 'BridgeAttachmentStorage.snapshot()';
+}
+
+
+}
+
+
+
+
+/// @nodoc
+
+
+class BridgeAttachmentStorage_Location extends BridgeAttachmentStorage {
+  const BridgeAttachmentStorage_Location({required this.domain}): super._();
+
+
+ final  BridgeAttachmentDomain domain;
+
+/// Create a copy of BridgeAttachmentStorage
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$BridgeAttachmentStorage_LocationCopyWith<BridgeAttachmentStorage_Location> get copyWith => _$BridgeAttachmentStorage_LocationCopyWithImpl<BridgeAttachmentStorage_Location>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeAttachmentStorage_Location&&(identical(other.domain, domain) || other.domain == domain));
+}
+
+
+@override
+int get hashCode {
+    return Object.hash(runtimeType,domain);
+}
+
+@override
+String toString() {
+    return 'BridgeAttachmentStorage.location(domain: $domain)';
 }
 
 
 }
 
 /// @nodoc
-class $BridgeAttachmentDraftSourceCopyWith<$Res>  {
-$BridgeAttachmentDraftSourceCopyWith(BridgeAttachmentDraftSource _, $Res Function(BridgeAttachmentDraftSource) __);
+abstract mixin class $BridgeAttachmentStorage_LocationCopyWith<$Res> implements $BridgeAttachmentStorageCopyWith<$Res> {
+  factory $BridgeAttachmentStorage_LocationCopyWith(BridgeAttachmentStorage_Location value, $Res Function(BridgeAttachmentStorage_Location) _then) = _$BridgeAttachmentStorage_LocationCopyWithImpl;
+@useResult
+$Res call({
+ BridgeAttachmentDomain domain
+});
+
+
+
+
+}
+/// @nodoc
+class _$BridgeAttachmentStorage_LocationCopyWithImpl<$Res>
+    implements $BridgeAttachmentStorage_LocationCopyWith<$Res> {
+  _$BridgeAttachmentStorage_LocationCopyWithImpl(this._self, this._then);
+
+  final BridgeAttachmentStorage_Location _self;
+  final $Res Function(BridgeAttachmentStorage_Location) _then;
+
+/// Create a copy of BridgeAttachmentStorage
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? domain = null,}) {
+  return _then(BridgeAttachmentStorage_Location(
+domain: null == domain ? _self.domain : domain // ignore: cast_nullable_to_non_nullable
+as BridgeAttachmentDomain,
+  ));
 }
 
 
-/// Adds pattern-matching-related methods to [BridgeAttachmentDraftSource].
-extension BridgeAttachmentDraftSourcePatterns on BridgeAttachmentDraftSource {
+}
+
+/// @nodoc
+mixin _$BridgeComposerAttachmentSource {
+
+
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeComposerAttachmentSource);
+}
+
+
+@override
+int get hashCode => runtimeType.hashCode;
+
+@override
+String toString() {
+    return 'BridgeComposerAttachmentSource()';
+}
+
+
+}
+
+/// @nodoc
+class $BridgeComposerAttachmentSourceCopyWith<$Res>  {
+$BridgeComposerAttachmentSourceCopyWith(BridgeComposerAttachmentSource _, $Res Function(BridgeComposerAttachmentSource) __);
+}
+
+
+/// Adds pattern-matching-related methods to [BridgeComposerAttachmentSource].
+extension BridgeComposerAttachmentSourcePatterns on BridgeComposerAttachmentSource {
 /// A variant of `map` that fallback to returning `orElse`.
 ///
 /// It is equivalent to doing:
@@ -352,11 +316,12 @@ extension BridgeAttachmentDraftSourcePatterns on BridgeAttachmentDraftSource {
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( BridgeAttachmentDraftSource_LocalFile value)?  localFile,TResult Function( BridgeAttachmentDraftSource_RemoteUrl value)?  remoteUrl,required TResult orElse(),}){
+@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( BridgeComposerAttachmentSource_LocalFile value)?  localFile,TResult Function( BridgeComposerAttachmentSource_Bytes value)?  bytes,TResult Function( BridgeComposerAttachmentSource_RemoteUrl value)?  remoteUrl,required TResult orElse(),}){
 final _that = this;
 switch (_that) {
-case BridgeAttachmentDraftSource_LocalFile() when localFile != null:
-return localFile(_that);case BridgeAttachmentDraftSource_RemoteUrl() when remoteUrl != null:
+case BridgeComposerAttachmentSource_LocalFile() when localFile != null:
+return localFile(_that);case BridgeComposerAttachmentSource_Bytes() when bytes != null:
+return bytes(_that);case BridgeComposerAttachmentSource_RemoteUrl() when remoteUrl != null:
 return remoteUrl(_that);case _:
   return orElse();
 
@@ -375,11 +340,12 @@ return remoteUrl(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( BridgeAttachmentDraftSource_LocalFile value)  localFile,required TResult Function( BridgeAttachmentDraftSource_RemoteUrl value)  remoteUrl,}){
+@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( BridgeComposerAttachmentSource_LocalFile value)  localFile,required TResult Function( BridgeComposerAttachmentSource_Bytes value)  bytes,required TResult Function( BridgeComposerAttachmentSource_RemoteUrl value)  remoteUrl,}){
 final _that = this;
 switch (_that) {
-case BridgeAttachmentDraftSource_LocalFile():
-return localFile(_that);case BridgeAttachmentDraftSource_RemoteUrl():
+case BridgeComposerAttachmentSource_LocalFile():
+return localFile(_that);case BridgeComposerAttachmentSource_Bytes():
+return bytes(_that);case BridgeComposerAttachmentSource_RemoteUrl():
 return remoteUrl(_that);}
 }
 /// A variant of `map` that fallback to returning `null`.
@@ -394,11 +360,12 @@ return remoteUrl(_that);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( BridgeAttachmentDraftSource_LocalFile value)?  localFile,TResult? Function( BridgeAttachmentDraftSource_RemoteUrl value)?  remoteUrl,}){
+@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( BridgeComposerAttachmentSource_LocalFile value)?  localFile,TResult? Function( BridgeComposerAttachmentSource_Bytes value)?  bytes,TResult? Function( BridgeComposerAttachmentSource_RemoteUrl value)?  remoteUrl,}){
 final _that = this;
 switch (_that) {
-case BridgeAttachmentDraftSource_LocalFile() when localFile != null:
-return localFile(_that);case BridgeAttachmentDraftSource_RemoteUrl() when remoteUrl != null:
+case BridgeComposerAttachmentSource_LocalFile() when localFile != null:
+return localFile(_that);case BridgeComposerAttachmentSource_Bytes() when bytes != null:
+return bytes(_that);case BridgeComposerAttachmentSource_RemoteUrl() when remoteUrl != null:
 return remoteUrl(_that);case _:
   return null;
 
@@ -416,10 +383,11 @@ return remoteUrl(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( String path)?  localFile,TResult Function( String url,  String? filename)?  remoteUrl,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( String path,  Uint8List? securityBookmark)?  localFile,TResult Function( String filename,  Uint8List bytes)?  bytes,TResult Function( String url,  String? filename)?  remoteUrl,required TResult orElse(),}) {final _that = this;
 switch (_that) {
-case BridgeAttachmentDraftSource_LocalFile() when localFile != null:
-return localFile(_that.path);case BridgeAttachmentDraftSource_RemoteUrl() when remoteUrl != null:
+case BridgeComposerAttachmentSource_LocalFile() when localFile != null:
+return localFile(_that.path,_that.securityBookmark);case BridgeComposerAttachmentSource_Bytes() when bytes != null:
+return bytes(_that.filename,_that.bytes);case BridgeComposerAttachmentSource_RemoteUrl() when remoteUrl != null:
 return remoteUrl(_that.url,_that.filename);case _:
   return orElse();
 
@@ -438,10 +406,11 @@ return remoteUrl(_that.url,_that.filename);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( String path)  localFile,required TResult Function( String url,  String? filename)  remoteUrl,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( String path,  Uint8List? securityBookmark)  localFile,required TResult Function( String filename,  Uint8List bytes)  bytes,required TResult Function( String url,  String? filename)  remoteUrl,}) {final _that = this;
 switch (_that) {
-case BridgeAttachmentDraftSource_LocalFile():
-return localFile(_that.path);case BridgeAttachmentDraftSource_RemoteUrl():
+case BridgeComposerAttachmentSource_LocalFile():
+return localFile(_that.path,_that.securityBookmark);case BridgeComposerAttachmentSource_Bytes():
+return bytes(_that.filename,_that.bytes);case BridgeComposerAttachmentSource_RemoteUrl():
 return remoteUrl(_that.url,_that.filename);}
 }
 /// A variant of `when` that fallback to returning `null`
@@ -456,10 +425,11 @@ return remoteUrl(_that.url,_that.filename);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( String path)?  localFile,TResult? Function( String url,  String? filename)?  remoteUrl,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( String path,  Uint8List? securityBookmark)?  localFile,TResult? Function( String filename,  Uint8List bytes)?  bytes,TResult? Function( String url,  String? filename)?  remoteUrl,}) {final _that = this;
 switch (_that) {
-case BridgeAttachmentDraftSource_LocalFile() when localFile != null:
-return localFile(_that.path);case BridgeAttachmentDraftSource_RemoteUrl() when remoteUrl != null:
+case BridgeComposerAttachmentSource_LocalFile() when localFile != null:
+return localFile(_that.path,_that.securityBookmark);case BridgeComposerAttachmentSource_Bytes() when bytes != null:
+return bytes(_that.filename,_that.bytes);case BridgeComposerAttachmentSource_RemoteUrl() when remoteUrl != null:
 return remoteUrl(_that.url,_that.filename);case _:
   return null;
 
@@ -471,45 +441,46 @@ return remoteUrl(_that.url,_that.filename);case _:
 /// @nodoc
 
 
-class BridgeAttachmentDraftSource_LocalFile extends BridgeAttachmentDraftSource {
-  const BridgeAttachmentDraftSource_LocalFile({required this.path}): super._();
+class BridgeComposerAttachmentSource_LocalFile extends BridgeComposerAttachmentSource {
+  const BridgeComposerAttachmentSource_LocalFile({required this.path, this.securityBookmark}): super._();
 
 
  final  String path;
+ final  Uint8List? securityBookmark;
 
-/// Create a copy of BridgeAttachmentDraftSource
+/// Create a copy of BridgeComposerAttachmentSource
 /// with the given fields replaced by the non-null parameter values.
 @JsonKey(includeFromJson: false, includeToJson: false)
 @pragma('vm:prefer-inline')
-$BridgeAttachmentDraftSource_LocalFileCopyWith<BridgeAttachmentDraftSource_LocalFile> get copyWith => _$BridgeAttachmentDraftSource_LocalFileCopyWithImpl<BridgeAttachmentDraftSource_LocalFile>(this, _$identity);
+$BridgeComposerAttachmentSource_LocalFileCopyWith<BridgeComposerAttachmentSource_LocalFile> get copyWith => _$BridgeComposerAttachmentSource_LocalFileCopyWithImpl<BridgeComposerAttachmentSource_LocalFile>(this, _$identity);
 
 
 
 @override
 bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeAttachmentDraftSource_LocalFile&&(identical(other.path, path) || other.path == path));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeComposerAttachmentSource_LocalFile&&(identical(other.path, path) || other.path == path)&&const DeepCollectionEquality().equals(other.securityBookmark, securityBookmark));
 }
 
 
 @override
 int get hashCode {
-    return Object.hash(runtimeType,path);
+    return Object.hash(runtimeType,path,const DeepCollectionEquality().hash(securityBookmark));
 }
 
 @override
 String toString() {
-    return 'BridgeAttachmentDraftSource.localFile(path: $path)';
+    return 'BridgeComposerAttachmentSource.localFile(path: $path, securityBookmark: $securityBookmark)';
 }
 
 
 }
 
 /// @nodoc
-abstract mixin class $BridgeAttachmentDraftSource_LocalFileCopyWith<$Res> implements $BridgeAttachmentDraftSourceCopyWith<$Res> {
-  factory $BridgeAttachmentDraftSource_LocalFileCopyWith(BridgeAttachmentDraftSource_LocalFile value, $Res Function(BridgeAttachmentDraftSource_LocalFile) _then) = _$BridgeAttachmentDraftSource_LocalFileCopyWithImpl;
+abstract mixin class $BridgeComposerAttachmentSource_LocalFileCopyWith<$Res> implements $BridgeComposerAttachmentSourceCopyWith<$Res> {
+  factory $BridgeComposerAttachmentSource_LocalFileCopyWith(BridgeComposerAttachmentSource_LocalFile value, $Res Function(BridgeComposerAttachmentSource_LocalFile) _then) = _$BridgeComposerAttachmentSource_LocalFileCopyWithImpl;
 @useResult
 $Res call({
- String path
+ String path, Uint8List? securityBookmark
 });
 
 
@@ -517,19 +488,20 @@ $Res call({
 
 }
 /// @nodoc
-class _$BridgeAttachmentDraftSource_LocalFileCopyWithImpl<$Res>
-    implements $BridgeAttachmentDraftSource_LocalFileCopyWith<$Res> {
-  _$BridgeAttachmentDraftSource_LocalFileCopyWithImpl(this._self, this._then);
+class _$BridgeComposerAttachmentSource_LocalFileCopyWithImpl<$Res>
+    implements $BridgeComposerAttachmentSource_LocalFileCopyWith<$Res> {
+  _$BridgeComposerAttachmentSource_LocalFileCopyWithImpl(this._self, this._then);
 
-  final BridgeAttachmentDraftSource_LocalFile _self;
-  final $Res Function(BridgeAttachmentDraftSource_LocalFile) _then;
+  final BridgeComposerAttachmentSource_LocalFile _self;
+  final $Res Function(BridgeComposerAttachmentSource_LocalFile) _then;
 
-/// Create a copy of BridgeAttachmentDraftSource
+/// Create a copy of BridgeComposerAttachmentSource
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') $Res call({Object? path = null,}) {
-  return _then(BridgeAttachmentDraftSource_LocalFile(
+@pragma('vm:prefer-inline') $Res call({Object? path = null,Object? securityBookmark = freezed,}) {
+  return _then(BridgeComposerAttachmentSource_LocalFile(
 path: null == path ? _self.path : path // ignore: cast_nullable_to_non_nullable
-as String,
+as String,securityBookmark: freezed == securityBookmark ? _self.securityBookmark : securityBookmark // ignore: cast_nullable_to_non_nullable
+as Uint8List?,
   ));
 }
 
@@ -539,24 +511,94 @@ as String,
 /// @nodoc
 
 
-class BridgeAttachmentDraftSource_RemoteUrl extends BridgeAttachmentDraftSource {
-  const BridgeAttachmentDraftSource_RemoteUrl({required this.url, this.filename}): super._();
+class BridgeComposerAttachmentSource_Bytes extends BridgeComposerAttachmentSource {
+  const BridgeComposerAttachmentSource_Bytes({required this.filename, required this.bytes}): super._();
 
 
- final  String url;
- final  String? filename;
+ final  String filename;
+ final  Uint8List bytes;
 
-/// Create a copy of BridgeAttachmentDraftSource
+/// Create a copy of BridgeComposerAttachmentSource
 /// with the given fields replaced by the non-null parameter values.
 @JsonKey(includeFromJson: false, includeToJson: false)
 @pragma('vm:prefer-inline')
-$BridgeAttachmentDraftSource_RemoteUrlCopyWith<BridgeAttachmentDraftSource_RemoteUrl> get copyWith => _$BridgeAttachmentDraftSource_RemoteUrlCopyWithImpl<BridgeAttachmentDraftSource_RemoteUrl>(this, _$identity);
+$BridgeComposerAttachmentSource_BytesCopyWith<BridgeComposerAttachmentSource_Bytes> get copyWith => _$BridgeComposerAttachmentSource_BytesCopyWithImpl<BridgeComposerAttachmentSource_Bytes>(this, _$identity);
 
 
 
 @override
 bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeAttachmentDraftSource_RemoteUrl&&(identical(other.url, url) || other.url == url)&&(identical(other.filename, filename) || other.filename == filename));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeComposerAttachmentSource_Bytes&&(identical(other.filename, filename) || other.filename == filename)&&const DeepCollectionEquality().equals(other.bytes, bytes));
+}
+
+
+@override
+int get hashCode {
+    return Object.hash(runtimeType,filename,const DeepCollectionEquality().hash(bytes));
+}
+
+@override
+String toString() {
+    return 'BridgeComposerAttachmentSource.bytes(filename: $filename, bytes: $bytes)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $BridgeComposerAttachmentSource_BytesCopyWith<$Res> implements $BridgeComposerAttachmentSourceCopyWith<$Res> {
+  factory $BridgeComposerAttachmentSource_BytesCopyWith(BridgeComposerAttachmentSource_Bytes value, $Res Function(BridgeComposerAttachmentSource_Bytes) _then) = _$BridgeComposerAttachmentSource_BytesCopyWithImpl;
+@useResult
+$Res call({
+ String filename, Uint8List bytes
+});
+
+
+
+
+}
+/// @nodoc
+class _$BridgeComposerAttachmentSource_BytesCopyWithImpl<$Res>
+    implements $BridgeComposerAttachmentSource_BytesCopyWith<$Res> {
+  _$BridgeComposerAttachmentSource_BytesCopyWithImpl(this._self, this._then);
+
+  final BridgeComposerAttachmentSource_Bytes _self;
+  final $Res Function(BridgeComposerAttachmentSource_Bytes) _then;
+
+/// Create a copy of BridgeComposerAttachmentSource
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? filename = null,Object? bytes = null,}) {
+  return _then(BridgeComposerAttachmentSource_Bytes(
+filename: null == filename ? _self.filename : filename // ignore: cast_nullable_to_non_nullable
+as String,bytes: null == bytes ? _self.bytes : bytes // ignore: cast_nullable_to_non_nullable
+as Uint8List,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class BridgeComposerAttachmentSource_RemoteUrl extends BridgeComposerAttachmentSource {
+  const BridgeComposerAttachmentSource_RemoteUrl({required this.url, this.filename}): super._();
+
+
+ final  String url;
+ final  String? filename;
+
+/// Create a copy of BridgeComposerAttachmentSource
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$BridgeComposerAttachmentSource_RemoteUrlCopyWith<BridgeComposerAttachmentSource_RemoteUrl> get copyWith => _$BridgeComposerAttachmentSource_RemoteUrlCopyWithImpl<BridgeComposerAttachmentSource_RemoteUrl>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeComposerAttachmentSource_RemoteUrl&&(identical(other.url, url) || other.url == url)&&(identical(other.filename, filename) || other.filename == filename));
 }
 
 
@@ -567,15 +609,15 @@ int get hashCode {
 
 @override
 String toString() {
-    return 'BridgeAttachmentDraftSource.remoteUrl(url: $url, filename: $filename)';
+    return 'BridgeComposerAttachmentSource.remoteUrl(url: $url, filename: $filename)';
 }
 
 
 }
 
 /// @nodoc
-abstract mixin class $BridgeAttachmentDraftSource_RemoteUrlCopyWith<$Res> implements $BridgeAttachmentDraftSourceCopyWith<$Res> {
-  factory $BridgeAttachmentDraftSource_RemoteUrlCopyWith(BridgeAttachmentDraftSource_RemoteUrl value, $Res Function(BridgeAttachmentDraftSource_RemoteUrl) _then) = _$BridgeAttachmentDraftSource_RemoteUrlCopyWithImpl;
+abstract mixin class $BridgeComposerAttachmentSource_RemoteUrlCopyWith<$Res> implements $BridgeComposerAttachmentSourceCopyWith<$Res> {
+  factory $BridgeComposerAttachmentSource_RemoteUrlCopyWith(BridgeComposerAttachmentSource_RemoteUrl value, $Res Function(BridgeComposerAttachmentSource_RemoteUrl) _then) = _$BridgeComposerAttachmentSource_RemoteUrlCopyWithImpl;
 @useResult
 $Res call({
  String url, String? filename
@@ -586,17 +628,17 @@ $Res call({
 
 }
 /// @nodoc
-class _$BridgeAttachmentDraftSource_RemoteUrlCopyWithImpl<$Res>
-    implements $BridgeAttachmentDraftSource_RemoteUrlCopyWith<$Res> {
-  _$BridgeAttachmentDraftSource_RemoteUrlCopyWithImpl(this._self, this._then);
+class _$BridgeComposerAttachmentSource_RemoteUrlCopyWithImpl<$Res>
+    implements $BridgeComposerAttachmentSource_RemoteUrlCopyWith<$Res> {
+  _$BridgeComposerAttachmentSource_RemoteUrlCopyWithImpl(this._self, this._then);
 
-  final BridgeAttachmentDraftSource_RemoteUrl _self;
-  final $Res Function(BridgeAttachmentDraftSource_RemoteUrl) _then;
+  final BridgeComposerAttachmentSource_RemoteUrl _self;
+  final $Res Function(BridgeComposerAttachmentSource_RemoteUrl) _then;
 
-/// Create a copy of BridgeAttachmentDraftSource
+/// Create a copy of BridgeComposerAttachmentSource
 /// with the given fields replaced by the non-null parameter values.
 @pragma('vm:prefer-inline') $Res call({Object? url = null,Object? filename = freezed,}) {
-  return _then(BridgeAttachmentDraftSource_RemoteUrl(
+  return _then(BridgeComposerAttachmentSource_RemoteUrl(
 url: null == url ? _self.url : url // ignore: cast_nullable_to_non_nullable
 as String,filename: freezed == filename ? _self.filename : filename // ignore: cast_nullable_to_non_nullable
 as String?,

@@ -517,7 +517,6 @@ ComposerThreadState _newThreadComposer(
       submissionRevision: attachments.submissionRevision,
       attachmentGeneration: attachments.attachmentGeneration,
       inputId: attachments.inputId,
-      cleanupFailureDraftIds: attachments.cleanupFailureDraftIds,
     );
   }
   if (submitting) {
@@ -529,7 +528,6 @@ ComposerThreadState _newThreadComposer(
       inputId: attachments is SubmittingComposerThreadState
           ? attachments.inputId
           : '',
-      cleanupFailureDraftIds: attachments.cleanupFailureDraftIds,
     );
   }
   return IdleComposerThreadState(
@@ -537,7 +535,6 @@ ComposerThreadState _newThreadComposer(
     attachments: attachments.attachments,
     submissionRevision: attachments.submissionRevision,
     attachmentGeneration: attachments.attachmentGeneration,
-    cleanupFailureDraftIds: attachments.cleanupFailureDraftIds,
   );
 }
 

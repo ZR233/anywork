@@ -232,11 +232,11 @@ pub(super) fn legacy_details(tool_id: &str, payload: OpaquePayload) -> Result<Va
         (file_display::TOOL_SHOW_FILES, file_display::FILE_DISPLAY_FORMAT, false) => {
             file_display_details(&payload)?
         }
-        (
-            "exec" | pl_tool::exec::TOOL_EXEC | pl_tool::exec::TOOL_WRITE_STDIN,
-            "pl.tool.exec",
-            false,
-        ) if payload.version() == 2 => legacy_command_details(&payload)?,
+        ("exec" | "exec_command" | "write_stdin", "pl.tool.exec", false)
+            if payload.version() == 2 =>
+        {
+            legacy_command_details(&payload)?
+        }
         (image::TOOL_VIEW_IMAGE, image::VIEW_IMAGE_RECEIPT_FORMAT, false) => {
             ensure!(
                 payload.version() == image::VIEW_IMAGE_RECEIPT_VERSION,

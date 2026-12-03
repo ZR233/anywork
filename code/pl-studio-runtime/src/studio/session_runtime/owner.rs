@@ -576,6 +576,11 @@ mod tests {
         let sink = ThreadStorageSink::new(store.clone(), record).await?;
         let projection = spawn_live_projection_for_thread(store.clone(), "root");
         let mut spec = super::super::agents::archive_tests::spec("root".into(), None, dir.path());
+        spec.tools = vec![
+            pl_tool::lua::LuaTool::new().registration()?,
+            crate::agent_host::tools::discovery()?,
+            pl_tool::task_control::register()?,
+        ];
         spec.initial_extensions.insert(
             crate::studio::delegation::EXTENSION.into(),
             crate::studio::delegation::encode(Default::default())?,

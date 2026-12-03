@@ -40,7 +40,7 @@ void main() {
     expect(result.paths, paths);
   });
 
-  testWidgets('没有文件时读取图片并交付可解码的 PNG', (tester) async {
+  testWidgets('没有文件时原样交付图片编码字节', (tester) async {
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
       channel,
       (call) async => switch (call.method) {
@@ -57,7 +57,7 @@ void main() {
     );
     final result = await tester.runAsync(reader.read);
     final bytes = (result as ClipboardAttachmentImage).pngBytes;
-    expect(bytes.take(8), [137, 80, 78, 71, 13, 10, 26, 10]);
+    expect(bytes, base64Decode(gifBase64));
     await tester.runAsync(() async {
       final codec = await ui.instantiateImageCodec(bytes);
       try {
@@ -73,7 +73,7 @@ void main() {
     });
   });
 
-  testWidgets('空剪贴板交回文本动作，读取或图片解码失败向调用方传播', (tester) async {
+  testWidgets('空剪贴板交回文本动作，读取失败传播且添加时不解码图片', (tester) async {
     Object? image;
     var failFiles = false;
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
@@ -102,8 +102,7 @@ void main() {
     await expectLater(reader.read(), throwsA(isA<PlatformException>()));
     failFiles = false;
     image = Uint8List.fromList([1, 2, 3]);
-    await tester.runAsync(
-      () => expectLater(reader.read(), throwsA(isA<Exception>())),
-    );
+    final result = await tester.runAsync(reader.read);
+    expect((result as ClipboardAttachmentImage).pngBytes, [1, 2, 3]);
   });
 }

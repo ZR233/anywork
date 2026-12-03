@@ -225,7 +225,7 @@ async fn failed_root_preparation_preserves_original_resources_and_reports_cause(
                 input: StudioPromptInput {
                     input_id: "input-conflicting-worktree".into(),
                     text: "must not reach a model".into(),
-                    attachment_draft_ids: Vec::new(),
+                    attachments: Vec::new(),
                 },
                 mode: pl_studio_runtime::mode::ThreadModeId::auto().to_string(),
                 route: pl_studio_runtime::NewThreadModelRoute {
@@ -314,28 +314,7 @@ async fn failed_root_preparation_preserves_original_resources_and_reports_cause(
             model_id: support::MODEL.into(),
             effort: None,
         };
-        let drafts = env
-            .runtime
-            .admit_attachment_drafts(pl_studio_runtime::AdmitAttachmentDraftsRequest {
-                context: pl_studio_runtime::StudioAttachmentAdmissionContext::NewThread {
-                    route: route.clone(),
-                },
-                sources: vec![
-                    pl_studio_runtime::StudioAttachmentDraftSource::LocalFile {
-                        path: source.to_string_lossy().into_owned(),
-                    },
-                ],
-            })
-            .await?;
-        let draft = drafts
-            .drafts
-            .first()
-            .context("admitted initial attachment")?;
-        std::fs::remove_file(
-            env.home
-                .join("data/temp/attachment-drafts")
-                .join(&draft.draft_id),
-        )?;
+        std::fs::remove_file(&source)?;
         let progress = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let recorded = progress.clone();
         let failure = env
@@ -347,7 +326,10 @@ async fn failed_root_preparation_preserves_original_resources_and_reports_cause(
                     input: StudioPromptInput {
                         input_id: "input-rejected-initial".into(),
                         text: "must not reach a model".into(),
-                        attachment_draft_ids: vec![draft.draft_id.clone()],
+                        attachments: vec![pl_studio_runtime::ComposerAttachmentSource::LocalFile {
+                            path: source,
+                            security_bookmark: None,
+                        }],
                     },
                     mode: pl_studio_runtime::mode::ThreadModeId::auto().to_string(),
                     route,
@@ -505,7 +487,7 @@ async fn parent_send_confirms_cold_clean_dirty_and_legacy_child_bindings() -> Re
                 prompt_step(
                     "cold-resume-parent",
                     2,
-                    support::tool_reply(
+                    support::program_reply(
                         "send_message",
                         "cold-send",
                         serde_json::json!({"target":id,"message":"cold-resume-child"}),
@@ -563,7 +545,7 @@ async fn parent_send_confirms_cold_clean_dirty_and_legacy_child_bindings() -> Re
                         input: StudioPromptInput {
                             input_id: "input-cold-resume-parent".into(),
                             text: "cold-resume-parent".into(),
-                            attachment_draft_ids: vec![],
+                            attachments: vec![],
                         },
                         expected_model_route_revision: parent
                             .model_route
@@ -974,7 +956,7 @@ async fn factory_missing_error_stays_typed_and_recovery_never_calls_missing_deta
                     input: StudioPromptInput {
                         input_id: "input-missing-identity-rejected".into(),
                         text: "must not execute in the missing workspace".into(),
-                        attachment_draft_ids: vec![],
+                        attachments: vec![],
                     },
                     expected_model_route_revision: original_snapshot
                         .model_route
@@ -1344,13 +1326,13 @@ async fn worktree_child_can_be_evaluated_after_shorter_followup_turn() -> Result
                 support::tool_reply(
                     "discover_tools",
                     "child-disc-2",
-                    serde_json::json!({"query": "wait"}),
+                    serde_json::json!({"ids": ["apply_patch"]}),
                 ),
             ),
             Step::tool_output(
                 Protocol::ResponsesHttp,
                 "child-disc-2",
-                "wait",
+                "apply_patch",
                 2,
                 held_reply(&child_round1_done, "eval-child-r1-done"),
             ),
@@ -1376,7 +1358,7 @@ async fn worktree_child_can_be_evaluated_after_shorter_followup_turn() -> Result
                 Protocol::ResponsesHttp,
                 "released",
                 2,
-                support::tool_reply(
+                support::program_reply(
                     "send_message",
                     "eval-send-2",
                     serde_json::json!({
@@ -1419,7 +1401,7 @@ async fn worktree_child_can_be_evaluated_after_shorter_followup_turn() -> Result
                 Protocol::ResponsesHttp,
                 "short-followup-complete",
                 4,
-                support::tool_reply(
+                support::program_reply(
                     "evaluate_agent",
                     "eval-call-4",
                     serde_json::json!({
@@ -1452,8 +1434,39 @@ async fn worktree_child_can_be_evaluated_after_shorter_followup_turn() -> Result
         let eval_receipt = support::receipt(&env.root_provider, "eval-call-4")?;
         ensure!(eval_receipt["write"] == "created");
         ensure!(eval_receipt["evaluation"]["turnId"] == turn2.id);
+        let feed = env
+            .runtime
+            .open_conversation_feed(&root.thread.id, 64)
+            .await?;
+        env.runtime
+            .synchronize_thread_observation(&root.thread.id)
+            .await?;
+        let evaluating = feed
+            .session_meta_snapshot()
+            .active_turn
+            .context("parent Turn consuming evaluation")?;
         evaluated_done.release();
-        completed_turns(&env.runtime, &root.thread.id, 3).await?;
+        tokio::time::timeout(support::integration_test_deadline()?, async {
+            loop {
+                if let Some(last) = feed.session_meta_snapshot().last_turn
+                    && last.id == evaluating.id
+                {
+                    ensure!(
+                        matches!(last.state, pl_studio_runtime::TurnState::Completed(_)),
+                        "parent evaluation Turn did not complete: {last:?}"
+                    );
+                    break;
+                }
+                ensure!(
+                    feed.next_event().await.is_some(),
+                    "feed closed before the parent evaluation Turn finished"
+                );
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .await
+        .context("parent evaluation Turn did not settle")??;
+        feed.close().await;
         Ok(())
     }
     .await;
@@ -1463,6 +1476,18 @@ async fn worktree_child_can_be_evaluated_after_shorter_followup_turn() -> Result
     send2_done.release();
     evaluated_done.release();
     env.finish(result).await
+}
+
+fn dirty_close_reply(call: &str, child_id: &str) -> pl_provider_fixture::Reply {
+    support::tool_reply(
+        "run_code",
+        call,
+        serde_json::json!({
+            "code": "local ok, err = pcall(tools.close_agent, args); assert(not ok); return err.output",
+            "args": {"target":child_id, "force":false},
+            "wakeIntervalMs":-1,
+        }),
+    )
 }
 
 #[tokio::test]
@@ -1516,11 +1541,7 @@ async fn dirty_worktree_close_publishes_close_failed_then_force_retry_cleans_wor
             prompt_step(
                 "close-non-force",
                 3,
-                support::tool_reply(
-                    "close_agent",
-                    "close-call-1",
-                    serde_json::json!({ "target": child_id, "force": false }),
-                ),
+                dirty_close_reply("close-call-1", &child_id),
             ),
             Step::tool_output(
                 Protocol::ResponsesHttp,
@@ -1578,7 +1599,7 @@ async fn dirty_worktree_close_publishes_close_failed_then_force_retry_cleans_wor
             prompt_step(
                 "close-force",
                 5,
-                support::tool_reply(
+                support::program_reply(
                     "close_agent",
                     "close-call-2",
                     serde_json::json!({ "target": child_id, "force": true }),
@@ -1701,11 +1722,7 @@ async fn cold_startup_resumes_unfinished_agent_close_without_resident_session() 
             prompt_step(
                 "cold-close-attempt",
                 3,
-                support::tool_reply(
-                    "close_agent",
-                    "cold-close-call-1",
-                    serde_json::json!({ "target": child_id, "force": false }),
-                ),
+                dirty_close_reply("cold-close-call-1", &child_id),
             ),
             Step::tool_output(
                 Protocol::ResponsesHttp,

@@ -5,30 +5,34 @@
 
 import '../../../frb_generated.dart';
 import '../types/attachment.dart';
-import '../types/delegation.dart';
 import '../types/error.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-Future<List<BridgeAttachmentDraft>> admitAttachmentDrafts({
-  required BridgeAttachmentAdmissionContext context,
-  required List<BridgeAttachmentDraftSource> sources,
-}) =>
-    RustLib.instance.api.crateApiStudioHandlersAttachmentAdmitAttachmentDrafts(
-      context: context,
-      sources: sources,
+Future<BridgeThreadAttachmentLocation?> threadAttachmentLocation({
+  required String threadId,
+  required String attachmentId,
+}) => RustLib.instance.api
+    .crateApiStudioHandlersAttachmentThreadAttachmentLocation(
+      threadId: threadId,
+      attachmentId: attachmentId,
     );
 
-Future<bool> removeAttachmentDraft({required String draftId}) => RustLib
+Future<bool> cancelComposerOperation({required String operationId}) => RustLib
     .instance
     .api
-    .crateApiStudioHandlersAttachmentRemoveAttachmentDraft(draftId: draftId);
+    .crateApiStudioHandlersAttachmentCancelComposerOperation(
+      operationId: operationId,
+    );
 
-Future<Uint8List> readAttachmentDraft({required String draftId}) => RustLib
-    .instance
-    .api
-    .crateApiStudioHandlersAttachmentReadAttachmentDraft(draftId: draftId);
+Future<List<BridgeAttachmentRecord>> listThreadAttachmentRecords({
+  required String threadId,
+}) => RustLib.instance.api
+    .crateApiStudioHandlersAttachmentListThreadAttachmentRecords(
+      threadId: threadId,
+    );
 
+/// Reads a retained snapshot using its owning Thread and attachment identity.
 Future<Uint8List> readThreadAttachment({
   required String threadId,
   required String attachmentId,

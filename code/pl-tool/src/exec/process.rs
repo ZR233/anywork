@@ -1,0 +1,593 @@
+//! Same-Thread authorization and physical I/O over the Owner's Process identity.
+use crate::command::{
+    CommandBackend, CommandProcessManager, ProcessCancelReceipt, ProcessCloseReceipt,
+    ProcessControl, ProcessError, ProcessErrorCode, ProcessInfo, ProcessReadOptions,
+    ProcessReadPage, ProcessResult, ProcessStatus, ProcessWaitTimeout, ProcessWriteReceipt,
+};
+use crate::execution_domain::{ExecutionDomainError, ThreadExecutionDomains};
+use any_agent::thread::{
+    ProcessObservation, ProcessWait, TaskAccess, ToolDelivery,
+    task::{TaskRecord, TaskStatus},
+};
+use any_agent::tool::{opaque::ToolAuthorization, task::TaskCancellationReceipt};
+use std::{sync::Arc, time::Duration};
+use tokio_util::sync::CancellationToken;
+
+/// A capability for the calling Program, sharing the Thread's existing physical manager.
+#[derive(Debug)]
+pub struct ThreadProcessControl<B: CommandBackend = crate::command::ExecutorCommandBackend> {
+    processes: Arc<CommandProcessManager<B>>,
+    domains: Arc<ThreadExecutionDomains<B>>,
+    tasks: TaskAccess,
+    resources: Option<any_agent::context::ResourceAccess>,
+}
+
+/// A reliable terminal delivery offered to Lua. Confirm only after preparing a successful return.
+#[derive(Debug)]
+pub enum ThreadProcessWait {
+    Terminal {
+        result: Box<ProcessResult>,
+        observation: Box<ProcessObservation>,
+    },
+    Timeout(ProcessWaitTimeout),
+}
+
+impl<B: CommandBackend> ThreadProcessControl<B> {
+    pub fn new(
+        processes: Arc<CommandProcessManager<B>>,
+        domains: Arc<ThreadExecutionDomains<B>>,
+        tasks: TaskAccess,
+    ) -> Self {
+        Self {
+            processes,
+            domains,
+            tasks,
+            resources: None,
+        }
+    }
+
+    /// Reuses the Thread's verified resource service for archived captures, including cold results.
+    pub fn with_resources(mut self, resources: any_agent::context::ResourceAccess) -> Self {
+        self.resources = Some(resources);
+        self
+    }
+
+    pub async fn ps(
+        &self,
+        pid: Option<&str>,
+        domain: Option<&str>,
+    ) -> Result<Vec<ProcessInfo>, ProcessError> {
+        let records = match pid {
+            Some(pid) => vec![self.authorize_process(pid, domain).await?],
+            None => {
+                if let Some(domain) = domain {
+                    self.authorize_domain(domain)?;
+                }
+                self.tasks
+                    .list_processes(domain)
+                    .await
+                    .map_err(owner_error)?
+            }
+        };
+        let mut results = Vec::with_capacity(records.len());
+        for record in records {
+            if pid.is_none() {
+                match self.authorize_record(&record).await {
+                    Ok(_) => {}
+                    Err(error)
+                        if matches!(
+                            error.code,
+                            ProcessErrorCode::PermissionDenied | ProcessErrorCode::NotFound
+                        ) =>
+                    {
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            if record.status.is_terminal() {
+                results.push(self.terminal_result(&record).await?.info);
+            } else {
+                match self
+                    .processes
+                    .process_result(&record.id, record.process_domain.as_deref(), 0)
+                    .await
+                {
+                    Ok(mut result) => {
+                        result.info.cancel_requested |= record.cancel_requested;
+                        results.push(result.info);
+                    }
+                    Err(error) if error.code == ProcessErrorCode::NotFound => {
+                        // The original terminal fact may win while the physical lookup is in flight.
+                        let latest = self
+                            .authorize_process(&record.id, record.process_domain.as_deref())
+                            .await?;
+                        results.push(if latest.status.is_terminal() {
+                            self.terminal_result(&latest).await?.info
+                        } else {
+                            starting_info(&latest)
+                        });
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        Ok(results)
+    }
+
+    pub async fn read(
+        &self,
+        pid: &str,
+        fd: u8,
+        options: ProcessReadOptions,
+    ) -> Result<ProcessReadPage, ProcessError> {
+        let record = self
+            .authorize_process(pid, options.domain.as_deref())
+            .await?;
+        if record.status.is_terminal()
+            && let Some(resources) = &self.resources
+        {
+            return self.archived_page(&record, fd, options, resources).await;
+        }
+        let page = self
+            .processes
+            .read_if_registered(pid, fd, options.clone())
+            .await?;
+        let record = self
+            .authorize_process(pid, options.domain.as_deref())
+            .await?;
+        if let Some(page) = page {
+            return Ok(page);
+        }
+        if record.status.is_terminal() {
+            return match &self.resources {
+                Some(resources) => self.archived_page(&record, fd, options, resources).await,
+                None => Err(CommandProcessManager::<B>::missing_process()),
+            };
+        }
+        // The Owner has accepted the PID, but the backend had no registered capture at lookup.
+        crate::command::process_manager::capture_page(
+            pid,
+            fd,
+            options,
+            crate::command::CommandCapturePage {
+                bytes: Vec::new(),
+                available_bytes: 0,
+            },
+            false,
+            false,
+        )
+    }
+
+    async fn archived_page(
+        &self,
+        record: &TaskRecord,
+        fd: u8,
+        options: ProcessReadOptions,
+        resources: &any_agent::context::ResourceAccess,
+    ) -> Result<ProcessReadPage, ProcessError> {
+        let delivery = self.terminal_delivery(record).await?;
+        let page = read_retained(&self.tasks, record, &delivery, fd, options, resources).await?;
+        self.authorize_process(&record.id, record.process_domain.as_deref())
+            .await?;
+        Ok(page)
+    }
+
+    pub async fn write(
+        &self,
+        pid: &str,
+        fd: u8,
+        data: &[u8],
+        domain: Option<&str>,
+        cancellation: CancellationToken,
+    ) -> Result<ProcessWriteReceipt, ProcessError> {
+        self.wait_for_pipe(pid, domain, &cancellation).await?;
+        self.processes
+            .write(pid, fd, data, domain, cancellation)
+            .await
+    }
+
+    pub async fn close(
+        &self,
+        pid: &str,
+        fd: u8,
+        domain: Option<&str>,
+        cancellation: CancellationToken,
+    ) -> Result<ProcessCloseReceipt, ProcessError> {
+        self.wait_for_pipe(pid, domain, &cancellation).await?;
+        ProcessControl::close(self.processes.as_ref(), pid, fd, domain, cancellation).await
+    }
+
+    async fn wait_for_pipe(
+        &self,
+        pid: &str,
+        domain: Option<&str>,
+        cancellation: &CancellationToken,
+    ) -> Result<(), ProcessError> {
+        let record = self.authorize_process(pid, domain).await?;
+        if record.status.is_terminal() {
+            return Ok(()); // The manager can still confirm a previously closed stdin.
+        }
+        tokio::select! {
+            biased;
+            () = cancellation.cancelled() => {
+                return Err(ProcessError::new(ProcessErrorCode::Cancelled, "process operation cancelled"));
+            }
+            stopped = self.tasks.observe_task_stop(pid) => {
+                stopped.map_err(owner_error)?;
+                return Err(ProcessError::new(ProcessErrorCode::NotAvailable, "process stopped before stdin was ready"));
+            }
+            result = self.processes.wait_for_registration(pid) => result?,
+        }
+        self.authorize_process(pid, domain).await?;
+        Ok(())
+    }
+
+    pub async fn kill(
+        &self,
+        pid: &str,
+        domain: Option<&str>,
+    ) -> Result<ProcessCancelReceipt, ProcessError> {
+        let receipt = self.cancel(pid, domain).await?;
+        Ok(ProcessCancelReceipt {
+            id: pid.into(),
+            cancel_requested: !matches!(receipt, TaskCancellationReceipt::AlreadyFinished),
+        })
+    }
+
+    pub(crate) async fn cancel(
+        &self,
+        pid: &str,
+        domain: Option<&str>,
+    ) -> Result<TaskCancellationReceipt, ProcessError> {
+        self.authorize_process(pid, domain).await?;
+        self.tasks
+            .cancel_process(pid, domain)
+            .await
+            .map_err(owner_error)
+    }
+
+    /// Waits for Owner commit, including reliable capture archive, rather than physical exit alone.
+    pub async fn wait(
+        &self,
+        pid: &str,
+        domain: Option<&str>,
+        timeout: Option<Duration>,
+    ) -> Result<ThreadProcessWait, ProcessError> {
+        self.wait_with_lifetime(pid, domain, timeout, CancellationToken::new())
+            .await
+    }
+
+    pub(crate) async fn wait_with_lifetime(
+        &self,
+        pid: &str,
+        domain: Option<&str>,
+        timeout: Option<Duration>,
+        lifetime: CancellationToken,
+    ) -> Result<ThreadProcessWait, ProcessError> {
+        if timeout.is_some_and(|timeout| timeout.is_zero()) {
+            return Err(ProcessError::new(
+                ProcessErrorCode::InvalidArgument,
+                "wait timeout must be positive",
+            ));
+        }
+        let deadline = timeout
+            .map(|timeout| {
+                tokio::time::Instant::now()
+                    .checked_add(timeout)
+                    .ok_or_else(|| {
+                        ProcessError::new(
+                            ProcessErrorCode::InvalidArgument,
+                            "wait timeout overflows platform clock",
+                        )
+                    })
+            })
+            .transpose()?;
+        self.authorize_process(pid, domain).await?;
+        match self
+            .tasks
+            .wait_terminal_with_lifetime(pid, domain, deadline, lifetime)
+            .await
+            .map_err(owner_error)?
+        {
+            ProcessWait::Terminal(mut observation) => {
+                for grant in self
+                    .authorize_record(observation.task())
+                    .await?
+                    .into_iter()
+                    .flatten()
+                {
+                    observation.bind_domain_authorization(grant);
+                }
+                let result = saved_process_result(observation.task(), observation.delivery())?;
+                Ok(ThreadProcessWait::Terminal {
+                    result: Box::new(result),
+                    observation,
+                })
+            }
+            ProcessWait::TimedOut(record) => {
+                let info = self
+                    .ps(Some(pid), domain)
+                    .await?
+                    .into_iter()
+                    .next()
+                    .unwrap_or_else(|| starting_info(&record));
+                Ok(ThreadProcessWait::Timeout(ProcessWaitTimeout {
+                    pid: info.pid,
+                    domain: info.domain,
+                    status: if info.status == ProcessStatus::Starting {
+                        ProcessStatus::Starting
+                    } else {
+                        ProcessStatus::Running
+                    },
+                    timed_out: true,
+                }))
+            }
+        }
+    }
+
+    async fn authorize_process(
+        &self,
+        pid: &str,
+        domain: Option<&str>,
+    ) -> Result<TaskRecord, ProcessError> {
+        let record = self.tasks.process(pid, domain).await.map_err(owner_error)?;
+        self.authorize_record(&record).await?;
+        Ok(record)
+    }
+
+    async fn authorize_record(
+        &self,
+        record: &TaskRecord,
+    ) -> Result<[Option<ToolAuthorization>; 2], ProcessError> {
+        let domain = record.process_domain.as_deref().ok_or_else(|| {
+            ProcessError::new(
+                ProcessErrorCode::NotAvailable,
+                "process domain is unavailable",
+            )
+        })?;
+        let route = self.authorize_domain(domain)?;
+        let original = self.processes.authorize_bound_process(&record.id, domain)?;
+        Ok([original, route])
+    }
+
+    fn authorize_domain(&self, domain: &str) -> Result<Option<ToolAuthorization>, ProcessError> {
+        self.domains.authorize_process(domain).map_err(|error| {
+            let code = match error {
+                ExecutionDomainError::InvalidId(_) => ProcessErrorCode::InvalidArgument,
+                ExecutionDomainError::Unknown(_) => ProcessErrorCode::NotFound,
+                ExecutionDomainError::NoCommands(_) | ExecutionDomainError::PermissionDenied(_) => {
+                    ProcessErrorCode::PermissionDenied
+                }
+                _ => ProcessErrorCode::DomainUnavailable,
+            };
+            ProcessError::new(code, error.to_string())
+        })
+    }
+
+    async fn terminal_result(&self, record: &TaskRecord) -> Result<ProcessResult, ProcessError> {
+        let delivery = self.terminal_delivery(record).await?;
+        saved_process_result(record, &delivery)
+    }
+
+    async fn terminal_delivery(&self, record: &TaskRecord) -> Result<ToolDelivery, ProcessError> {
+        let fact = self
+            .tasks
+            .durable(&record.id)
+            .await
+            .map_err(owner_error)?
+            .ok_or_else(|| {
+                ProcessError::new(
+                    ProcessErrorCode::NotAvailable,
+                    "terminal process fact is unavailable",
+                )
+            })?;
+        let delivery = fact.delivery.ok_or_else(|| {
+            ProcessError::new(
+                ProcessErrorCode::NotAvailable,
+                "terminal process delivery is unavailable",
+            )
+        })?;
+        Ok(delivery)
+    }
+}
+
+async fn read_retained(
+    tasks: &TaskAccess,
+    task: &TaskRecord,
+    delivery: &ToolDelivery,
+    fd: u8,
+    options: ProcessReadOptions,
+    resources: &any_agent::context::ResourceAccess,
+) -> Result<ProcessReadPage, ProcessError> {
+    use tokio::io::AsyncReadExt;
+    let result = saved_process_result(task, delivery)?;
+    let (stream, expected_id) = match fd {
+        1 => (
+            crate::command::CommandCaptureStream::Stdout,
+            result.stdout_ref.as_deref(),
+        ),
+        2 => (
+            crate::command::CommandCaptureStream::Stderr,
+            result.stderr_ref.as_deref(),
+        ),
+        _ => {
+            return Err(ProcessError::new(
+                ProcessErrorCode::InvalidArgument,
+                "read requires fd 1 or 2",
+            ));
+        }
+    };
+    let limit = options.limit.unwrap_or(16_384);
+    if !(1..=65_536).contains(&limit) {
+        return Err(ProcessError::new(
+            ProcessErrorCode::InvalidArgument,
+            "limit must be in 1..65536",
+        ));
+    }
+    let reference = if expected_id.is_some() {
+        crate::command::process_manager::retained_capture_reference(
+            delivery.output.details(),
+            stream,
+            expected_id,
+        )?
+    } else {
+        let proof = tasks
+            .repaired_process_capture(
+                &task.id,
+                task.process_domain.as_deref(),
+                super::capture_retention::process_capture_stream(stream),
+            )
+            .await
+            .map_err(owner_error)?
+            .ok_or_else(|| {
+                ProcessError::new(
+                    ProcessErrorCode::NotAvailable,
+                    "process has no retained raw capture for this fd",
+                )
+            })?;
+        proof.validate_original(task, delivery).map_err(|error| {
+            ProcessError::new(ProcessErrorCode::NotAvailable, error.to_string())
+        })?;
+        proof.reference
+    };
+    let cursor = options.cursor.unwrap_or(0);
+    if cursor > 9_007_199_254_740_991 || cursor > reference.byte_len() {
+        return Err(ProcessError::new(
+            ProcessErrorCode::StaleCursor,
+            "cursor exceeds retained capture",
+        ));
+    }
+    let available_bytes = reference.byte_len();
+    let source = resources
+        .open_stream(&reference, CancellationToken::new())
+        .await
+        .map_err(|error| ProcessError::new(ProcessErrorCode::NotAvailable, error.to_string()))?;
+    let mut reader = source.into_reader();
+    let skipped = tokio::io::copy(&mut (&mut reader).take(cursor), &mut tokio::io::sink())
+        .await
+        .map_err(|error| ProcessError::new(ProcessErrorCode::NotAvailable, error.to_string()))?;
+    if skipped != cursor {
+        return Err(ProcessError::new(
+            ProcessErrorCode::NotAvailable,
+            "verified capture prefix is missing",
+        ));
+    }
+    let count = (available_bytes - cursor).min((limit + 3) as u64);
+    let mut bytes = Vec::new();
+    reader
+        .take(count)
+        .read_to_end(&mut bytes)
+        .await
+        .map_err(|error| ProcessError::new(ProcessErrorCode::NotAvailable, error.to_string()))?;
+    if bytes.len() as u64 != count {
+        return Err(ProcessError::new(
+            ProcessErrorCode::NotAvailable,
+            "verified capture page is incomplete",
+        ));
+    }
+    // Preview truncation is independent of the retained original. Only capture failure
+    // makes a retained byte stream partial.
+    let capture_partial = delivery
+        .output
+        .details()
+        .and_then(|details| details["command"]["captureStatus"].as_str())
+        .is_some_and(|status| status != "complete");
+    crate::command::process_manager::capture_page(
+        &task.id,
+        fd,
+        options,
+        crate::command::CommandCapturePage {
+            bytes,
+            available_bytes,
+        },
+        true,
+        capture_partial,
+    )
+}
+
+fn starting_info(task: &TaskRecord) -> ProcessInfo {
+    ProcessInfo {
+        pid: task.id.clone(),
+        domain: task
+            .process_domain
+            .clone()
+            .unwrap_or_else(|| "workspace".into()),
+        status: ProcessStatus::Starting,
+        elapsed_ms: task.elapsed_ms(),
+        cancel_requested: task.cancel_requested,
+        code: None,
+        signal: None,
+    }
+}
+
+/// Reads only a Process Task's authored result. Never interprets arbitrary tool JSON as a process.
+pub fn saved_process_result(
+    task: &TaskRecord,
+    delivery: &ToolDelivery,
+) -> Result<ProcessResult, ProcessError> {
+    use any_agent::thread::task::TaskKind;
+    if task.kind != TaskKind::Process
+        || task.call_id != delivery.call_id
+        || task.tool_id != delivery.tool_id
+    {
+        return Err(ProcessError::new(
+            ProcessErrorCode::NotAvailable,
+            "process delivery identity is inconsistent",
+        ));
+    }
+    if let Some(data) = delivery.output.data()
+        && data.get("pid").is_some()
+    {
+        let mut result: ProcessResult = serde_json::from_value(data.clone()).map_err(|error| {
+            ProcessError::new(ProcessErrorCode::NotAvailable, error.to_string())
+        })?;
+        if result.info.pid != task.id || Some(&result.info.domain) != task.process_domain.as_ref() {
+            return Err(ProcessError::new(
+                ProcessErrorCode::DomainMismatch,
+                "saved process domain or pid is inconsistent",
+            ));
+        }
+        result.info.cancel_requested |= task.cancel_requested;
+        return Ok(result);
+    }
+    // Cancellation, denial, cold interruption or failure before author startup may have no capture.
+    let (status, code) = match task.status {
+        TaskStatus::Interrupted => (ProcessStatus::Interrupted, ProcessErrorCode::Interrupted),
+        TaskStatus::TimedOut => (ProcessStatus::TimedOut, ProcessErrorCode::TimedOut),
+        TaskStatus::Cancelled => (ProcessStatus::Failed, ProcessErrorCode::Cancelled),
+        _ => (ProcessStatus::Failed, ProcessErrorCode::ExecutionFailed),
+    };
+    let mut info = starting_info(task);
+    info.status = status;
+    Ok(ProcessResult {
+        info,
+        stdout: String::new(),
+        stderr: String::new(),
+        stdout_truncated: false,
+        stderr_truncated: false,
+        stdout_ref: None,
+        stderr_ref: None,
+        error: Some(ProcessError::new(
+            code,
+            format!("process ended with task status {:?}", task.status),
+        )),
+    })
+}
+
+fn owner_error(error: any_agent::thread::ThreadError) -> ProcessError {
+    use any_agent::thread::ThreadError as Error;
+    let code = match &error {
+        Error::ProcessDomainMismatch => ProcessErrorCode::DomainMismatch,
+        Error::TaskNotFound { .. } => ProcessErrorCode::NotFound,
+        Error::TaskNotAvailable => ProcessErrorCode::NotAvailable,
+        Error::Cancelled => ProcessErrorCode::Cancelled,
+        Error::TaskTimedOut => ProcessErrorCode::TimedOut,
+        Error::TaskInterrupted | Error::Closed => ProcessErrorCode::Interrupted,
+        Error::TaskAccessDenied | Error::ToolPermissionRevoked | Error::TaskAccessExpired => {
+            ProcessErrorCode::PermissionDenied
+        }
+        _ => ProcessErrorCode::ExecutionFailed,
+    };
+    ProcessError::new(code, error.to_string())
+}

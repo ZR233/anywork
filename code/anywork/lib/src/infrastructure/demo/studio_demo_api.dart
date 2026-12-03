@@ -1111,7 +1111,6 @@ class DemoStudioTransport extends StudioTransport
       ),
     ),
   };
-  final Map<String, AttachmentDraftView> _attachmentDrafts = {};
   final Set<String> _archivedProjectIds = {};
   final Map<String, String> _projectNames = {};
   final Set<String> _archivedThreadIds = {};
@@ -1238,7 +1237,6 @@ class DemoStudioTransport extends StudioTransport
   int _turnSequence = 0;
   int _threadSequence = 0;
   int _settingsRevision = 1;
-  int _attachmentSequence = 0;
   int _skillsRevision = 1;
   int _accountUsageRevision = 1;
   List<AcpAccountSettingsView> _acpAccounts = const [];
@@ -2053,6 +2051,45 @@ class DemoStudioTransport extends StudioTransport
       'row': row == null ? null : _demoRowWireFields(row),
     });
     return ThreadMetadataFrame(threadId: threadId, stamp: stamp, row: row);
+  }
+
+  @override
+  Future<NativeAgentInfoSnapshot> readThreadAgentInfo(String threadId) async {
+    final row = _readMetadataFrame(threadId).row;
+    if (row == null || row.backend is! NativeAgentBackendView) {
+      throw StateError('No demo Native thread for $threadId');
+    }
+    final resident = _workspaces[threadId];
+    return NativeAgentInfoSnapshot(
+      threadId: row.threadId,
+      role: row.role,
+      isChild: row.isChildRow,
+      parentThreadId: _demoAllRows()
+          .where((candidate) => candidate.agentId == row.parentAgentId)
+          .firstOrNull
+          ?.threadId,
+      mode: row.mode == null ? null : AgentModeSummary(modeId: row.mode!.id),
+      modelRoute: resident?.modelRoute,
+      modelRouteFrozen: row.isChildRow,
+      workspace: AgentWorkspaceSummary(
+        mode: row.workspaceMode.name,
+        workspaceRoot: row.workspacePath,
+        readOnlyWithinProject: false,
+      ),
+      prompt: NativePromptInfo(
+        status: resident == null
+            ? NativePromptStatus.unavailableCold
+            : NativePromptStatus.notInitialized,
+        charCount: 0,
+        byteCount: 0,
+        trustedBlocks: const [],
+        userContextBlocks: const [],
+      ),
+      activeSkills: resident?.runtime.activeSkills ?? const [],
+      activeMcpServers: resident?.runtime.activeMcpServers ?? const [],
+      activeLspServers: resident?.runtime.activeLspServers ?? const [],
+      snapshotAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+    );
   }
 
   @override
@@ -3051,7 +3088,7 @@ class DemoStudioTransport extends StudioTransport
       if (project == null) {
         throw StateError('unknown demo project $workspaceId');
       }
-      if (input.text.trim().isEmpty && input.attachmentDraftIds.isEmpty) {
+      if (input.text.trim().isEmpty && input.attachmentIds.toList().isEmpty) {
         throw ArgumentError.value(input.text, 'text', 'empty');
       }
       final requestedWorkspaceMode = switch (workspaceMode?.trim()) {
@@ -4797,30 +4834,22 @@ class DemoStudioTransport extends StudioTransport
   );
 
   @override
-  Future<List<AttachmentDraftView>> admitAttachmentDrafts(
-    AttachmentAdmissionContext context,
-    List<AttachmentDraftSource> sources,
+  Future<bool> cancelComposerOperation(String operationId) async => true;
+
+  @override
+  Future<AttachmentLocationView?> threadAttachmentLocation(
+    String threadId,
+    String attachmentId,
   ) async {
-    return [
-      for (final source in sources)
-        _demoAttachmentDraft(source, ++_attachmentSequence),
-    ].map((draft) {
-      _attachmentDrafts[draft.id] = draft;
-      return draft;
-    }).toList();
+    _ensureDemoRunning();
+    // Demo has no retained Location records; do not invent a local authority.
+    throw StateError('Unknown demo attachment $threadId/$attachmentId');
   }
 
   @override
-  Future<bool> removeAttachmentDraft(String draftId) async =>
-      _attachmentDrafts.remove(draftId) != null;
-
-  @override
-  Future<Uint8List> readAttachmentDraft(String draftId) async {
-    if (!_attachmentDrafts.containsKey(draftId)) {
-      throw StateError('unknown demo attachment draft');
-    }
-    return Uint8List(0);
-  }
+  Future<List<AttachmentRecordView>> listThreadAttachmentRecords(
+    String threadId,
+  ) async => const [];
 
   @override
   Future<Uint8List> readThreadAttachment(
@@ -4835,7 +4864,7 @@ class DemoStudioTransport extends StudioTransport
   }) async {
     _ensureDemoRunning();
     final trimmed = input.text.trim();
-    if (trimmed.isEmpty && input.attachmentDraftIds.isEmpty) {
+    if (trimmed.isEmpty && input.attachmentIds.toList().isEmpty) {
       throw ArgumentError.value(input.text, 'text', 'empty');
     }
     final workspace = _workspaces[threadId];
@@ -4900,17 +4929,16 @@ class DemoStudioTransport extends StudioTransport
         text: trimmed,
         createdAt: now,
         attachments: [
-          for (final id in input.attachmentDraftIds)
-            if (_attachmentDrafts[id] case final draft?)
-              ThreadAttachmentView(
-                id: draft.id,
-                modality: draft.modality,
-                mediaType: draft.mediaType,
-                filename: draft.filename,
-                width: draft.width,
-                height: draft.height,
-                byteSize: draft.byteSize,
-              ),
+          for (final draft in input.attachments)
+            ThreadAttachmentView(
+              id: draft.id,
+              modality: draft.modality,
+              mediaType: draft.mediaType,
+              filename: draft.filename,
+              width: draft.width,
+              height: draft.height,
+              byteSize: draft.byteSize,
+            ),
         ],
       ),
     );
@@ -7195,35 +7223,6 @@ _DemoItem _messageItem({
     lifecycle: CompletedThreadContentView(createdAt),
   ),
 );
-
-AttachmentDraftView _demoAttachmentDraft(
-  AttachmentDraftSource source,
-  int sequence,
-) {
-  final filename = switch (source) {
-    LocalFileAttachmentDraftSource(:final path) =>
-      path.replaceAll('\\', '/').split('/').last,
-    RemoteUrlAttachmentDraftSource(:final url, :final filename) =>
-      filename ?? Uri.parse(url).pathSegments.last,
-  };
-  final extension = filename.split('.').last.toLowerCase();
-  final modality = switch (extension) {
-    'png' || 'jpg' || 'jpeg' || 'webp' => AttachmentModalityView.image,
-    'mp4' || 'mov' || 'webm' || 'mkv' => AttachmentModalityView.video,
-    _ => AttachmentModalityView.file,
-  };
-  return AttachmentDraftView(
-    id: 'demo-attachment-$sequence',
-    modality: modality,
-    mediaType: switch (modality) {
-      AttachmentModalityView.image => 'image/png',
-      AttachmentModalityView.video => 'video/mp4',
-      AttachmentModalityView.file => 'application/octet-stream',
-    },
-    filename: filename,
-    byteSize: 0,
-  );
-}
 
 class DriverDemoStudioTransport extends DemoStudioTransport {
   DriverDemoStudioTransport({

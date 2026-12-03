@@ -9,6 +9,88 @@ part of 'acp_content_view_model.dart';
 // GENERATED CODE - DO NOT MODIFY BY HAND
 // ignore_for_file: type=lint, type=warning
 
+@ProviderFor(acpSubmittedAttachmentPreview)
+final acpSubmittedAttachmentPreviewProvider =
+    AcpSubmittedAttachmentPreviewFamily._();
+
+final class AcpSubmittedAttachmentPreviewProvider
+    extends
+        $FunctionalProvider<
+          AsyncValue<Uint8List>,
+          Uint8List,
+          FutureOr<Uint8List>
+        >
+    with $FutureModifier<Uint8List>, $FutureProvider<Uint8List> {
+  AcpSubmittedAttachmentPreviewProvider._({
+    required AcpSubmittedAttachmentPreviewFamily super.from,
+    required (String, String) super.argument,
+  }) : super(
+         retry: null,
+         name: r'acpSubmittedAttachmentPreviewProvider',
+         isAutoDispose: true,
+         dependencies: null,
+         $allTransitiveDependencies: null,
+       );
+
+  @override
+  String debugGetCreateSourceHash() => _$acpSubmittedAttachmentPreviewHash();
+
+  @override
+  String toString() {
+    return r'acpSubmittedAttachmentPreviewProvider'
+        ''
+        '$argument';
+  }
+
+  @$internal
+  @override
+  $FutureProviderElement<Uint8List> $createElement($ProviderPointer pointer) =>
+      $FutureProviderElement(pointer);
+
+  @override
+  FutureOr<Uint8List> create(Ref ref) {
+    final argument = this.argument as (String, String);
+    return acpSubmittedAttachmentPreview(ref, argument.$1, argument.$2);
+  }
+
+  @override
+  bool operator ==(Object other) {
+    return other is AcpSubmittedAttachmentPreviewProvider &&
+        other.argument == argument;
+  }
+
+  @override
+  int get hashCode {
+    return argument.hashCode;
+  }
+}
+
+String _$acpSubmittedAttachmentPreviewHash() =>
+    r'eacc96c99a86424ba6907d919bad763cca17c0e9';
+
+final class AcpSubmittedAttachmentPreviewFamily extends $Family
+    with $FunctionalFamilyOverride<FutureOr<Uint8List>, (String, String)> {
+  AcpSubmittedAttachmentPreviewFamily._()
+    : super(
+        retry: null,
+        name: r'acpSubmittedAttachmentPreviewProvider',
+        dependencies: null,
+        $allTransitiveDependencies: null,
+        isAutoDispose: true,
+      );
+
+  AcpSubmittedAttachmentPreviewProvider call(
+    String threadId,
+    String attachmentId,
+  ) => AcpSubmittedAttachmentPreviewProvider._(
+    argument: (threadId, attachmentId),
+    from: this,
+  );
+
+  @override
+  String toString() => r'acpSubmittedAttachmentPreviewProvider';
+}
+
 @ProviderFor(acpDecodedImage)
 final acpDecodedImageProvider = AcpDecodedImageFamily._();
 

@@ -68,8 +68,6 @@ class _ComposerContentViewState extends State<ComposerContentView> {
     final thread = state.thread;
     final start = state.start;
     final error = switch (state.actionFailure) {
-      ComposerClipboardFailure.unsupportedImage =>
-        context.l10n.composerClipboardImageUnsupported,
       ComposerClipboardFailure.readFailed =>
         context.l10n.composerClipboardReadFailed,
       final failure? => '$failure',
@@ -156,9 +154,6 @@ class _ComposerContentViewState extends State<ComposerContentView> {
       compact: widget.compact,
       additionalDiagnostics: [
         if (thread.interactionReadError case final error?) Text('$error'),
-        for (final diagnostic in thread.additionalDiagnostics)
-          if (diagnostic != thread.targetDiagnostic)
-            ComposerTargetDiagnosticView(diagnostic: diagnostic),
       ],
       childInteractions: row.isChildRow
           ? null

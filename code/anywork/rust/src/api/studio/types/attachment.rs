@@ -1,8 +1,9 @@
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BridgeStudioPromptInput {
+    /// Also used as the operation identity for the ordered attachment sources.
     pub input_id: String,
     pub text: String,
-    pub attachment_draft_ids: Vec<String>,
+    pub attachments: Vec<BridgeComposerAttachmentSource>,
 }
 
 impl From<BridgeStudioPromptInput> for pl_studio_runtime::StudioPromptInput {
@@ -10,44 +11,22 @@ impl From<BridgeStudioPromptInput> for pl_studio_runtime::StudioPromptInput {
         Self {
             input_id: value.input_id,
             text: value.text,
-            attachment_draft_ids: value.attachment_draft_ids,
+            attachments: value.attachments.into_iter().map(Into::into).collect(),
         }
     }
 }
 
+/// Sources frozen by a single Composer operation. A local caller keeps any
+/// security-scoped file access active until the submit future completes.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BridgeAttachmentAdmissionContext {
-    ExistingThread {
-        thread_id: String,
-    },
-    NewThread {
-        route: super::BridgeNewThreadModelRoute,
-    },
-}
-
-impl From<BridgeAttachmentAdmissionContext>
-    for pl_studio_runtime::StudioAttachmentAdmissionContext
-{
-    fn from(value: BridgeAttachmentAdmissionContext) -> Self {
-        match value {
-            BridgeAttachmentAdmissionContext::ExistingThread { thread_id } => {
-                Self::ExistingThread { thread_id }
-            }
-            BridgeAttachmentAdmissionContext::NewThread { route } => Self::NewThread {
-                route: pl_studio_runtime::NewThreadModelRoute {
-                    account_id: route.account_id,
-                    model_id: route.model_id,
-                    effort: route.effort,
-                },
-            },
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BridgeAttachmentDraftSource {
+pub enum BridgeComposerAttachmentSource {
     LocalFile {
         path: String,
+        security_bookmark: Option<Vec<u8>>,
+    },
+    Bytes {
+        filename: String,
+        bytes: Vec<u8>,
     },
     RemoteUrl {
         url: String,
@@ -55,11 +34,21 @@ pub enum BridgeAttachmentDraftSource {
     },
 }
 
-impl From<BridgeAttachmentDraftSource> for pl_studio_runtime::StudioAttachmentDraftSource {
-    fn from(value: BridgeAttachmentDraftSource) -> Self {
+impl From<BridgeComposerAttachmentSource> for pl_studio_runtime::ComposerAttachmentSource {
+    fn from(value: BridgeComposerAttachmentSource) -> Self {
         match value {
-            BridgeAttachmentDraftSource::LocalFile { path } => Self::LocalFile { path },
-            BridgeAttachmentDraftSource::RemoteUrl { url, filename } => {
+            BridgeComposerAttachmentSource::LocalFile {
+                path,
+                security_bookmark,
+            } => Self::LocalFile {
+                path: path.into(),
+                security_bookmark,
+            },
+            BridgeComposerAttachmentSource::Bytes { filename, bytes } => Self::Bytes {
+                filename,
+                bytes: bytes.into(),
+            },
+            BridgeComposerAttachmentSource::RemoteUrl { url, filename } => {
                 Self::RemoteUrl { url, filename }
             }
         }
@@ -73,37 +62,81 @@ pub enum BridgeAttachmentModality {
     File,
 }
 
-impl From<pl_studio_runtime::StudioAttachmentModality> for BridgeAttachmentModality {
-    fn from(value: pl_studio_runtime::StudioAttachmentModality) -> Self {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BridgeAttachmentDomain {
+    Host,
+    Workspace,
+}
+
+impl From<pl_studio_runtime::AttachmentDomain> for BridgeAttachmentDomain {
+    fn from(value: pl_studio_runtime::AttachmentDomain) -> Self {
         match value {
-            pl_studio_runtime::StudioAttachmentModality::Image => Self::Image,
-            pl_studio_runtime::StudioAttachmentModality::Video => Self::Video,
-            pl_studio_runtime::StudioAttachmentModality::File => Self::File,
+            pl_studio_runtime::AttachmentDomain::Host => Self::Host,
+            pl_studio_runtime::AttachmentDomain::Workspace => Self::Workspace,
         }
     }
 }
 
+/// Read-only projection for a precise historical attachment identity.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BridgeAttachmentDraft {
-    pub draft_id: String,
-    pub modality: BridgeAttachmentModality,
-    pub media_type: String,
-    pub filename: String,
-    pub byte_size: u64,
-    pub width: Option<u32>,
-    pub height: Option<u32>,
+pub struct BridgeThreadAttachmentLocation {
+    pub domain: BridgeAttachmentDomain,
+    pub display_path: String,
+    pub local_path: Option<String>,
 }
 
-impl From<pl_studio_runtime::StudioAttachmentDraft> for BridgeAttachmentDraft {
-    fn from(value: pl_studio_runtime::StudioAttachmentDraft) -> Self {
+impl From<pl_studio_runtime::ThreadAttachmentLocation> for BridgeThreadAttachmentLocation {
+    fn from(value: pl_studio_runtime::ThreadAttachmentLocation) -> Self {
         Self {
-            draft_id: value.draft_id,
-            modality: value.modality.into(),
+            domain: value.domain.into(),
+            display_path: value.display_path,
+            local_path: value.local_path,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BridgeAttachmentStorage {
+    Snapshot,
+    Location { domain: BridgeAttachmentDomain },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BridgeAttachmentRecord {
+    pub id: String,
+    pub modality: BridgeAttachmentModality,
+    pub media_type: String,
+    pub filename: Option<String>,
+    pub byte_size: Option<u64>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub storage: BridgeAttachmentStorage,
+}
+
+impl From<pl_studio_runtime::AttachmentRecord> for BridgeAttachmentRecord {
+    fn from(value: pl_studio_runtime::AttachmentRecord) -> Self {
+        use pl_studio_runtime::{AttachmentDomain, AttachmentStorage, StudioAttachmentModality};
+        Self {
+            id: value.id,
+            modality: match value.modality {
+                StudioAttachmentModality::Image => BridgeAttachmentModality::Image,
+                StudioAttachmentModality::Video => BridgeAttachmentModality::Video,
+                StudioAttachmentModality::File => BridgeAttachmentModality::File,
+            },
             media_type: value.media_type,
             filename: value.filename,
-            byte_size: value.byte_size,
+            byte_size: value.storage.byte_size(),
             width: value.width,
             height: value.height,
+            storage: match value.storage {
+                AttachmentStorage::Snapshot { .. } => BridgeAttachmentStorage::Snapshot,
+                AttachmentStorage::Location { domain, .. } => BridgeAttachmentStorage::Location {
+                    domain: match domain {
+                        AttachmentDomain::Host => BridgeAttachmentDomain::Host,
+                        AttachmentDomain::Workspace => BridgeAttachmentDomain::Workspace,
+                    },
+                },
+            },
         }
     }
 }

@@ -39,7 +39,9 @@
   "accountsVisibleCount": "Showing {count} accounts",
   "@accountsVisibleCount": {
     "placeholders": {
-      "count": { "type": "int" }
+      "count": {
+        "type": "int"
+      }
     }
   },
   "accountsTemplateProtocol": "Protocol",
@@ -63,7 +65,9 @@
   "accountsBackToAccount": "Back to {accountName}",
   "@accountsBackToAccount": {
     "placeholders": {
-      "accountName": { "type": "String" }
+      "accountName": {
+        "type": "String"
+      }
     }
   },
   "accountsStateStale": "The connection changed. Showing previous data until the current account is observed. Your input is kept.",
@@ -150,13 +154,21 @@
   "shutdownUpdateHandoffFailed": "Couldn’t start the installer for version {version} ({reason}). Reopen the app and use Update to try again.",
   "@shutdownUpdateHandoffFailed": {
     "placeholders": {
-      "version": {"type": "String"},
-      "reason": {"type": "String"}
+      "version": {
+        "type": "String"
+      },
+      "reason": {
+        "type": "String"
+      }
     }
   },
   "shutdownUpdateHandoffUnknown": "The installation outcome for version {version} is unknown. Wait for the installer to finish, then check the installed version.",
   "@shutdownUpdateHandoffUnknown": {
-    "placeholders": {"version": {"type": "String"}}
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
   },
   "shutdownUpdateVersionUnknown": "unknown",
   "shutdownUpdateNotReady": "the verified update is no longer ready",
@@ -164,7 +176,11 @@
   "shutdownUpdateInstallerLaunchFailed": "the system could not start it",
   "shutdownUpdateInstallerWaiting": "The installer for version {version} has started and will wait for the app to close.",
   "@shutdownUpdateInstallerWaiting": {
-    "placeholders": {"version": {"type": "String"}}
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
   },
   "shutdownIncomplete": "The app could not finish shutting down cleanly.",
   "shutdownFinalizing": "Finishing up",
@@ -214,11 +230,22 @@
   "sidebarArchiveSessionConfirmAction": "Archive",
   "sidebarArchiveSessionSucceeded": "Archived “{title}”",
   "@sidebarArchiveSessionSucceeded": {
-    "placeholders": { "title": { "type": "String" } }
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
   },
   "sidebarArchiveSessionResultFailed": "Could not archive “{title}”. {reason}",
   "@sidebarArchiveSessionResultFailed": {
-    "placeholders": { "title": { "type": "String" }, "reason": { "type": "String" } }
+    "placeholders": {
+      "title": {
+        "type": "String"
+      },
+      "reason": {
+        "type": "String"
+      }
+    }
   },
   "sidebarDeleteSession": "Delete session",
   "sidebarDeleteSessionConfirmTitle": "Permanently delete “{title}” and all its child sessions?",
@@ -233,11 +260,22 @@
   "sidebarDeleteSessionConfirmAction": "Delete permanently",
   "sidebarDeleteSessionSucceeded": "Deleted “{title}”",
   "@sidebarDeleteSessionSucceeded": {
-    "placeholders": { "title": { "type": "String" } }
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
   },
   "sidebarDeleteSessionResultFailed": "Could not delete “{title}”. {reason}",
   "@sidebarDeleteSessionResultFailed": {
-    "placeholders": { "title": { "type": "String" }, "reason": { "type": "String" } }
+    "placeholders": {
+      "title": {
+        "type": "String"
+      },
+      "reason": {
+        "type": "String"
+      }
+    }
   },
   "sidebarRenameSession": "Rename session",
   "sidebarRenameSessionTitle": "Rename session",
@@ -513,7 +551,9 @@
   "botsDeleteConfigTitle": "Delete configuration for {name}?",
   "@botsDeleteConfigTitle": {
     "placeholders": {
-      "name": { "type": "String" }
+      "name": {
+        "type": "String"
+      }
     }
   },
   "botsDeleteConfigBody": "This disconnects the bot and removes its local credentials. Saved conversations and the Feishu app are kept.",
@@ -718,16 +758,26 @@
   "statisticsItemRange": "{first}–{last} of {total}",
   "@statisticsItemRange": {
     "placeholders": {
-      "first": {"type": "int"},
-      "last": {"type": "int"},
-      "total": {"type": "int"}
+      "first": {
+        "type": "int"
+      },
+      "last": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
     }
   },
   "statisticsPageNumber": "{page} / {pages}",
   "@statisticsPageNumber": {
     "placeholders": {
-      "page": {"type": "int"},
-      "pages": {"type": "int"}
+      "page": {
+        "type": "int"
+      },
+      "pages": {
+        "type": "int"
+      }
     }
   },
   "settingsStatisticsAllModels": "All models",
@@ -1679,7 +1729,13 @@
   "settingsAgentsAddUserProfile": "Add user profile",
   "settingsAgentsEditTooltip": "Edit",
   "settingsWorktreeRecoveryTitle": "Workspace checks ({count})",
-  "@settingsWorktreeRecoveryTitle": {"placeholders": {"count": {"type": "int"}}},
+  "@settingsWorktreeRecoveryTitle": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "sidebarOriginalWorkspace": "View original workspace",
   "sidebarOriginalWorkspaceUnknown": "No original workspace was recorded for this session.",
   "settingsWorktreeBase": "base {commit}",
@@ -1701,7 +1757,13 @@
   "settingsWorktreeHeadUnavailable": "head unavailable",
   "settingsWorktreeChangedFiles": "Pending Git changes: {files}",
   "settingsWorktreeIgnoredFiles": "Ignored local files: {files}",
-  "@settingsWorktreeIgnoredFiles": {"placeholders": {"files": {"type": "String"}}},
+  "@settingsWorktreeIgnoredFiles": {
+    "placeholders": {
+      "files": {
+        "type": "String"
+      }
+    }
+  },
   "@settingsWorktreeChangedFiles": {
     "placeholders": {
       "files": {
@@ -2257,7 +2319,9 @@
   "modeEditorDimmedEdges": "{count, plural, other{Dimmed {count} unrelated transitions}}",
   "@modeEditorDimmedEdges": {
     "placeholders": {
-      "count": { "type": "int" }
+      "count": {
+        "type": "int"
+      }
     }
   },
   "modeEditorViewStage": "View stage",
@@ -2980,23 +3044,41 @@
   "recoveryDiagnostic": "Recovery issue {id}\n{owner} · {impact}\n{detail}\nAvailable recovery actions: {actions}",
   "@recoveryDiagnostic": {
     "placeholders": {
-      "id": { "type": "String" },
-      "owner": { "type": "String" },
-      "impact": { "type": "String" },
-      "detail": { "type": "String" },
-      "actions": { "type": "String" }
-}
+      "id": {
+        "type": "String"
+      },
+      "owner": {
+        "type": "String"
+      },
+      "impact": {
+        "type": "String"
+      },
+      "detail": {
+        "type": "String"
+      },
+      "actions": {
+        "type": "String"
+      }
+    }
   },
   "recoveryOwnerApplication": "Application",
   "recoveryOwnerProject": "Project {workspaceId}",
   "@recoveryOwnerProject": {
-    "placeholders": { "workspaceId": { "type": "String" } }
+    "placeholders": {
+      "workspaceId": {
+        "type": "String"
+      }
+    }
   },
   "recoveryOwnerThread": "Session {threadId} · workspace {workspaceId}",
   "@recoveryOwnerThread": {
     "placeholders": {
-      "threadId": { "type": "String" },
-      "workspaceId": { "type": "String" }
+      "threadId": {
+        "type": "String"
+      },
+      "workspaceId": {
+        "type": "String"
+      }
     }
   },
   "accountsAuthApiKey": "API key",
@@ -3075,7 +3157,13 @@
   "timelineGroupUnfinished": "Work unfinished",
   "timelineGroupRecord": "Work record",
   "timelineGroupActiveCount": "{count} running",
-  "@timelineGroupActiveCount": {"placeholders": {"count": {"type": "int"}}},
+  "@timelineGroupActiveCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "composerNoProject": "No project",
   "composerProjectSearch": "Search projects, paths or SSH",
   "composerNewProject": "New project…",
@@ -3399,20 +3487,28 @@
   "timelineLspResultCountFiles": "{count, plural, =1{1 match} other{{count} matches}} · {files, plural, =1{1 file} other{{files} files}}",
   "@timelineLspResultCountFiles": {
     "placeholders": {
-      "count": {"type": "int"},
-      "files": {"type": "int"}
+      "count": {
+        "type": "int"
+      },
+      "files": {
+        "type": "int"
+      }
     }
   },
   "timelineLspResultCountOnly": "{count, plural, =1{1 result} other{{count} results}}",
   "@timelineLspResultCountOnly": {
     "placeholders": {
-      "count": {"type": "int"}
+      "count": {
+        "type": "int"
+      }
     }
   },
   "timelineLspMaxResultsLimit": "Limit {limit}",
   "@timelineLspMaxResultsLimit": {
     "placeholders": {
-      "limit": {"type": "int"}
+      "limit": {
+        "type": "int"
+      }
     }
   },
   "timelineLspQueryKeywordLabel": "Query",
@@ -3427,27 +3523,37 @@
   "timelineLspOmittedItems": "{count, plural, =1{1 more item omitted} other{{count} more items omitted}}",
   "@timelineLspOmittedItems": {
     "placeholders": {
-      "count": {"type": "int"}
+      "count": {
+        "type": "int"
+      }
     }
   },
   "timelineLspPreviewTruncated": "Result preview truncated ({size} omitted)",
   "@timelineLspPreviewTruncated": {
     "placeholders": {
-      "size": {"type": "String"}
+      "size": {
+        "type": "String"
+      }
     }
   },
   "timelineLspCapabilitiesSummary": "{count, plural, =1{1 ready language server} other{{count} ready language servers}}",
   "@timelineLspCapabilitiesSummary": {
     "placeholders": {
-      "count": {"type": "int"}
+      "count": {
+        "type": "int"
+      }
     }
   },
   "timelineLspCapabilitiesEmpty": "No ready language servers in this workspace",
   "timelineLspStatusSummary": "{ready} ready of {total}",
   "@timelineLspStatusSummary": {
     "placeholders": {
-      "ready": {"type": "int"},
-      "total": {"type": "int"}
+      "ready": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
     }
   },
   "timelineLspStatusEmpty": "No language servers configured in this workspace",
@@ -3668,6 +3774,7 @@
   "timelineToolFileTypeDirectory": "Directory",
   "timelineToolFileTypeOther": "Other",
   "timelineToolNameExec": "Execute command",
+  "timelineToolNameRunCode": "Run code",
   "timelineToolNameWriteStdin": "Write standard input",
   "timelineToolNameReadSessionNote": "Read session note",
   "timelineToolNameSearchSessionNote": "Search session note",
@@ -3956,35 +4063,63 @@
   "timelineRecoveryRetryCount": "Retries used: {count} of {limit}",
   "@timelineRecoveryRetryCount": {
     "placeholders": {
-      "count": {"type": "int"},
-      "limit": {"type": "int"}
+      "count": {
+        "type": "int"
+      },
+      "limit": {
+        "type": "int"
+      }
     }
   },
   "timelineRecoveryRetryCountOnly": "Retries used: {count}",
   "@timelineRecoveryRetryCountOnly": {
-    "placeholders": {"count": {"type": "int"}}
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
   },
   "timelineRecoveryRetryLimit": "Retry limit: {limit}",
   "@timelineRecoveryRetryLimit": {
-    "placeholders": {"limit": {"type": "int"}}
+    "placeholders": {
+      "limit": {
+        "type": "int"
+      }
+    }
   },
   "timelineRecoveryWaitMillis": "{millis} ms",
   "@timelineRecoveryWaitMillis": {
-    "placeholders": {"millis": {"type": "String"}}
+    "placeholders": {
+      "millis": {
+        "type": "String"
+      }
+    }
   },
   "timelineRecoveryWaitSeconds": "{seconds} s",
   "@timelineRecoveryWaitSeconds": {
-    "placeholders": {"seconds": {"type": "String"}}
+    "placeholders": {
+      "seconds": {
+        "type": "String"
+      }
+    }
   },
   "timelineRecoveryScheduledWait": "Scheduled wait: {duration}",
   "@timelineRecoveryScheduledWait": {
-    "placeholders": {"duration": {"type": "String"}}
+    "placeholders": {
+      "duration": {
+        "type": "String"
+      }
+    }
   },
   "timelineRecoveryAttempt": "Retry {count} of {limit}",
   "@timelineRecoveryAttempt": {
     "placeholders": {
-      "count": {"type": "int"},
-      "limit": {"type": "int"}
+      "count": {
+        "type": "int"
+      },
+      "limit": {
+        "type": "int"
+      }
     }
   },
   "timelineRecoveryRepairing": "Repairing the model request",
@@ -4313,5 +4448,122 @@
   "statisticsEvidenceMeasured": "Measured",
   "statisticsEvidenceEstimated": "Estimated",
   "statisticsUnitApiAttempt": "API attempt",
-  "statisticsUnitAcpPrompt": "ACP prompt"
+  "statisticsUnitAcpPrompt": "ACP prompt",
+  "composerCancelPreparation": "Cancel preparation",
+  "attachmentSnapshot": "Snapshot",
+  "attachmentLocation": "Location",
+  "attachmentLocationUnavailable": "No accessible path is available",
+  "attachmentLocate": "Show file location",
+  "attachmentAwaitingReceipt": "Awaiting confirmation",
+  "attachmentSubmitted": "Sent",
+  "attachmentFallbackUnsupported": "Direct delivery is not supported by this model",
+  "attachmentFallbackUnsafe": "This source cannot be delivered directly",
+  "attachmentFallbackBudget": "Exceeds the direct delivery budget",
+  "attachmentLocationChecking": "Checking file location",
+  "attachmentLocationUnreachable": "File is missing or unavailable on this device",
+  "attachmentLocationQueryFailed": "Could not check file location",
+  "attachmentLocationRevealFailed": "Could not show file location",
+  "statusAgentInfoEntry": "Agent information",
+  "agentInfoRoot": "Root agent",
+  "agentInfoChild": "Child agent",
+  "agentInfoRefresh": "Refresh information",
+  "agentInfoModel": "Model",
+  "agentInfoEffort": "Reasoning effort",
+  "agentInfoModeAndContext": "Mode and context",
+  "agentInfoMode": "Mode",
+  "agentInfoContextUsage": "Context usage",
+  "agentInfoHostMode": "Host Mode",
+  "agentInfoPeerMode": "Peer Mode",
+  "agentInfoUnavailable": "Unavailable",
+  "agentInfoNotSpecified": "Not specified",
+  "agentInfoNotReported": "Not reported",
+  "agentInfoRouteFrozen": "Route frozen",
+  "agentInfoModelUnavailable": "Model unavailable",
+  "agentInfoLatestRun": "Latest run",
+  "agentInfoContextWindow": "Context window",
+  "agentInfoMaximum": "Maximum context window",
+  "agentInfoAutoCompact": "Auto compact threshold",
+  "agentInfoPrompt": "Final system prompt",
+  "agentInfoHostInstructions": "Studio host instructions",
+  "agentInfoMerged": "Merged",
+  "agentInfoSearch": "Search prompt",
+  "agentInfoShowRaw": "Show raw text",
+  "agentInfoShowMarkdown": "Show Markdown",
+  "agentInfoCopy": "Copy",
+  "agentInfoCopied": "Copied",
+  "agentInfoHash": "Hash",
+  "agentInfoColdUnreadable": "Unavailable in cold session",
+  "agentInfoPromptNotInitialized": "Not initialized",
+  "agentInfoPromptUnavailable": "No content",
+  "agentInfoUserContext": "Project and user context",
+  "agentInfoWorkspace": "Workspace and permissions",
+  "agentInfoWorkspaceRoot": "Workspace root",
+  "agentInfoProjectRoot": "Project root",
+  "agentInfoWorkspaceMode": "Workspace mode",
+  "agentInfoWritablePaths": "Writable scope",
+  "agentInfoWritableScopeUnnarrowed": "Writable scope is not narrowed",
+  "agentInfoProjectReadOnly": "Read-only within the project",
+  "agentInfoActiveTools": "Active services",
+  "agentInfoSkills": "Skills",
+  "agentInfoDelegation": "Auto delegation",
+  "agentInfoHostState": "Latest host state",
+  "agentInfoConfigOptions": "Peer configuration",
+  "agentInfoNoOptions": "No options",
+  "agentInfoCapabilities": "Protocol capabilities",
+  "agentInfoServerInfo": "Server",
+  "agentInfoWorkspaceAndHost": "Workspace and Host MCP",
+  "agentInfoBusinessRoot": "Business workspace root",
+  "agentInfoRemoteTarget": "SSH remote target",
+  "agentInfoProtocolCwd": "ACP local cwd",
+  "agentInfoHostMcp": "Host MCP",
+  "agentInfoInjected": "Injected",
+  "agentInfoNotInjected": "Not injected",
+  "agentInfoInstructionsSent": "Sent",
+  "agentInfoInstructionsPending": "Pending first turn",
+  "agentInfoRetry": "Retry",
+  "agentInfoSource": "Source",
+  "agentInfoScope": "Scope",
+  "agentInfoRevision": "Revision",
+  "agentInfoServiceKind": "Service kind",
+  "agentInfoPeerSession": "Peer session",
+  "agentInfoCompletedTurns": "Completed turns",
+  "agentInfoStopReason": "Stop reason",
+  "agentInfoSources": "{count} sources",
+  "@agentInfoSources": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "agentInfoCharacterCount": "{count} characters",
+  "@agentInfoCharacterCount": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "agentInfoMatches": "{count} matches",
+  "@agentInfoMatches": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "agentInfoToolCount": "{count} tools",
+  "@agentInfoToolCount": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "conversationTaskProcess": "Process",
+  "conversationTaskWakeInterval": "Wake every {interval}",
+  "@conversationTaskWakeInterval": {
+    "placeholders": {
+      "interval": { "type": "String" }
+    }
+  },
+  "conversationTaskWakeDisabled": "Periodic wakeups disabled",
+  "agentInfoObservedCalls": "{count} calls observed",
+  "@agentInfoObservedCalls": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  }
 }

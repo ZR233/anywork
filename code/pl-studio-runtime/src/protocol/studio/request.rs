@@ -45,7 +45,10 @@ pub struct CreateThreadRequest {
 pub struct StudioPromptInput {
     pub input_id: String,
     pub text: String,
-    pub attachment_draft_ids: Vec<String>,
+    /// Ordered references frozen for this input. `input_id` is the Native
+    /// operation identifier used when uploading an HTTP source.
+    #[serde(default)]
+    pub attachments: Vec<crate::ComposerAttachmentSource>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]

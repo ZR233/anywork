@@ -18,6 +18,28 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
+  testWidgets(
+    'Native preparing with no execution exposes cancellation of the frozen operation',
+    (tester) async {
+      final key = GlobalKey<_EditorHostState>();
+      await tester.pumpWidget(_host(key));
+      key.currentState!.show(
+        const ComposerInputState(
+          composer: ComposerThreadState.idle(),
+          enabled: true,
+          nowMs: 0,
+          preparingOperationId: 'frozen-operation',
+        ),
+      );
+      await tester.pump();
+      expect(find.byTooltip('Cancel preparation'), findsOneWidget);
+      await tester.tap(find.byKey(StudioDriverKeys.composerStop));
+      expect(key.currentState!.cancellations, 1);
+      expect(key.currentState!.submits, 0);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
   for (final width in [320.0, 800.0]) {
     testWidgets('宽度 $width 主操作原位切换且不重复文字，语义和大字保留', (tester) async {
       tester.view.physicalSize = Size(width, 800);
@@ -520,6 +542,7 @@ class _EditorHostState extends State<_EditorHost> implements ComposerActions {
   String text = '';
   final changes = <String>[];
   int submits = 0;
+  int cancellations = 0;
   int continues = 0;
   ComposerInputState? projection;
   void show(ComposerInputState value) => setState(() => projection = value);
@@ -543,6 +566,8 @@ class _EditorHostState extends State<_EditorHost> implements ComposerActions {
   });
   @override
   void submit() => submits++;
+  @override
+  void cancelPreparation() => cancellations++;
   @override
   void stop(String expectedExecutionId) {}
   @override

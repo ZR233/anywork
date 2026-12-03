@@ -166,14 +166,6 @@ fn project_with_mode(
                 )
         })
         .transpose()?;
-    let active_skills = state
-        .extensions
-        .values()
-        .filter(|record| record.payload.format() == "pl.tool.skill-view")
-        .map(|record| pl_tool::skill::saved_skill_extension_name(&record.payload))
-        .collect::<Result<std::collections::BTreeSet<_>, _>>()?
-        .into_iter()
-        .collect();
     Ok(ThreadRuntimeSnapshot {
         thread_id: thread_id.into(),
         deferred: Vec::new(),
@@ -214,13 +206,26 @@ fn project_with_mode(
         todo,
         workflow,
         plan,
-        active_skills,
+        active_skills: active_skills(state)?,
         active_mcp_servers: Vec::new(),
         active_lsp_servers: Vec::new(),
         progress: None,
         mcp_health: None,
         updated_at,
     })
+}
+
+pub(in crate::studio) fn active_skills(
+    state: &ThreadSnapshot,
+) -> Result<Vec<String>, ProjectionError> {
+    Ok(state
+        .extensions
+        .values()
+        .filter(|record| record.payload.format() == "pl.tool.skill-view")
+        .map(|record| pl_tool::skill::saved_skill_extension_name(&record.payload))
+        .collect::<Result<std::collections::BTreeSet<_>, _>>()?
+        .into_iter()
+        .collect())
 }
 
 fn protocol_costs(costs: &[any_agent::thread::UsageCost]) -> Vec<crate::RuntimeCostAmount> {

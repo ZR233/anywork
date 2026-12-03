@@ -1,7 +1,8 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:anywork_client/studio_client.dart'
-    show AttachmentDraftView, AttachmentModalityView, ModelInputCapabilityView;
+    show AttachmentRef, AttachmentModalityView, ModelInputCapabilityView;
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../l10n/studio_l10n.dart';
@@ -26,53 +27,47 @@ class AttachmentMenu extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final hasAny =
-        localCapabilities.isNotEmpty || remoteCapabilities.isNotEmpty;
     return StudioMenuButton.icon(
       key: StudioDriverKeys.attachmentEntry,
-      enabled: enabled && hasAny,
-      tooltip: hasAny
-          ? context.l10n.composerAttachmentAddTooltip
-          : context.l10n.composerAttachmentUnsupportedTooltip,
+      enabled: enabled,
+      tooltip: context.l10n.composerAttachmentAddTooltip,
       icon: const Icon(Icons.attach_file),
       alignmentOffset: const Offset(6, 6),
       menuChildren: [
-        if (localCapabilities.isNotEmpty)
-          MenuItemButton(
-            key: StudioDriverKeys.attachmentLocal,
-            overflowAxis: Axis.vertical,
-            onPressed: enabled
-                ? () => unawaited(onPickLocal(localCapabilities))
-                : null,
-            child: ListTile(
-              leading: const Icon(Icons.folder_open_outlined),
-              title: Text(context.l10n.composerAttachmentPickLocal),
-            ),
+        MenuItemButton(
+          key: StudioDriverKeys.attachmentLocal,
+          overflowAxis: Axis.vertical,
+          onPressed: enabled
+              ? () => unawaited(onPickLocal(localCapabilities))
+              : null,
+          child: ListTile(
+            leading: const Icon(Icons.folder_open_outlined),
+            title: Text(context.l10n.composerAttachmentPickLocal),
           ),
-        if (remoteCapabilities.isNotEmpty)
-          MenuItemButton(
-            key: StudioDriverKeys.attachmentUrl,
-            overflowAxis: Axis.vertical,
-            onPressed: enabled ? () => unawaited(onAddUrl()) : null,
-            child: ListTile(
-              leading: const Icon(Icons.link),
-              title: Text(context.l10n.composerAddUrlTitle),
-            ),
+        ),
+        MenuItemButton(
+          key: StudioDriverKeys.attachmentUrl,
+          overflowAxis: Axis.vertical,
+          onPressed: enabled ? () => unawaited(onAddUrl()) : null,
+          child: ListTile(
+            leading: const Icon(Icons.link),
+            title: Text(context.l10n.composerAddUrlTitle),
           ),
+        ),
       ],
     );
   }
 }
 
-class AttachmentDraftRail extends StatelessWidget {
-  const AttachmentDraftRail({
+class AttachmentReferenceRail extends StatelessWidget {
+  const AttachmentReferenceRail({
     required this.attachments,
     required this.enabled,
     required this.onRemove,
     super.key,
   });
 
-  final List<AttachmentDraftView> attachments;
+  final List<AttachmentRef> attachments;
   final bool enabled;
   final ValueChanged<String> onRemove;
 
@@ -106,8 +101,20 @@ class AttachmentDraftRail extends StatelessWidget {
                           borderRadius: BorderRadius.circular(7),
                           child: Image.memory(
                             attachment.previewBytes!,
+                            cacheWidth: 96,
                             fit: BoxFit.cover,
+                            errorBuilder: (_, _, _) =>
+                                const Icon(Icons.broken_image_outlined),
                           ),
+                        )
+                      : attachment.modality == AttachmentModalityView.image &&
+                            attachment.localPath != null
+                      ? Image.file(
+                          File(attachment.localPath!),
+                          cacheWidth: 96,
+                          fit: BoxFit.cover,
+                          errorBuilder: (_, _, _) =>
+                              const Icon(Icons.broken_image_outlined),
                         )
                       : Icon(_attachmentIcon(attachment.modality)),
                 ),
@@ -123,7 +130,11 @@ class AttachmentDraftRail extends StatelessWidget {
                         overflow: TextOverflow.ellipsis,
                       ),
                       Text(
-                        '${context.attachmentModalityLabel(attachment.modality)} · ${_formatBytes(attachment.byteSize)}',
+                        attachment.byteSize > 0
+                            ? '${context.attachmentModalityLabel(attachment.modality)} · ${_formatBytes(attachment.byteSize)}'
+                            : context.attachmentModalityLabel(
+                                attachment.modality,
+                              ),
                         key: StudioDriverKeys.attachmentModality(attachment.id),
                         style: Theme.of(context).textTheme.labelSmall,
                       ),

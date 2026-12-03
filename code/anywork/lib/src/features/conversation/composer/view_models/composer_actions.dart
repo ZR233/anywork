@@ -6,6 +6,7 @@ import '../../../../platform/dropped_file.dart';
 abstract interface class ComposerActions {
   void updateText(String text);
   void submit();
+  void cancelPreparation();
   void stop(String expectedExecutionId);
   void continueConversation();
   void removeAttachment(String draftId);

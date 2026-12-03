@@ -75,6 +75,7 @@ impl StudioRuntime {
     ) -> StudioShutdownReport {
         // 同步封闭 runtime 准入闩：先于任何 await 与锁等待，退出期间拒绝迟到安装与新 mutation。
         self.shutdown_latch.arm();
+        self.composer_staging.close();
         let requested = Duration::from_millis(u64::from(remaining_ms));
         let deadline = self.shutdown_run.fixed_deadline(requested);
         let budget = ShutdownBudget::at_deadline(deadline);
@@ -107,6 +108,7 @@ impl StudioRuntime {
     /// 推进只持有无 await 的短临界区，绝不在任何锁上无界等待。
     pub async fn fence_exit_admission(&self) -> Vec<StudioShutdownIssue> {
         self.shutdown_latch.arm();
+        self.composer_staging.close();
         let mut issues = Vec::new();
         let snapshot = self.runtime_state.snapshot();
         // 只对可关闭状态推进为 `ShuttingDown`；未安装 / 初始化中 / 已进入关闭或终态既不触发

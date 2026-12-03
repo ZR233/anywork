@@ -272,16 +272,13 @@ impl CommonCommand {
                     summary: None,
                 });
                 adapter.bind(&mut endpoint, &mut model);
-                let upload = adapter
-                    .file_upload
-                    .filter(|service| service.id == endpoint.service_capabilities.files);
-                let runtime = ModelRuntime::bind(
+                let runtime = ModelRuntime::bind_with_files(
                     "manual-protocol-example",
                     endpoint.clone(),
                     model,
                     adapter.codec,
                     adapter.error_policy,
-                    upload,
+                    adapter.files,
                 )?;
                 let cancellation = CancellationToken::new();
                 let mut context = ModelInvocationContext::new(Default::default())

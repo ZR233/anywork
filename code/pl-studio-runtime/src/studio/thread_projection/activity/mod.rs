@@ -30,7 +30,7 @@ use any_agent::thread::{
     input::InputExecution,
     interactions::InteractionState,
     permissions::PermissionState,
-    task::{TaskRecord, TaskStatus},
+    task::{TaskKind, TaskRecord},
 };
 
 mod origin;
@@ -54,7 +54,6 @@ use origin::*;
 pub(in crate::studio::thread_projection) use summary::bounded_summary;
 use summary::*;
 use tools::*;
-pub(in crate::studio::thread_projection) use tools::{call_arguments, command_line};
 
 /// A frame-local view of the original current owner's admitted activity and part locations.
 /// It borrows the same immutable observation as current content; it owns no retained history.

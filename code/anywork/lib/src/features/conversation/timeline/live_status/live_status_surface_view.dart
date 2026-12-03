@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:anywork_client/models.dart' show WorkGroupToolCall;
+import 'package:anywork_client/models.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../app/theme/studio_tokens.dart';
@@ -12,6 +12,7 @@ import '../tools/tool_item_registry.dart';
 import '../widgets/conversation_activity_bar.dart';
 import '../widgets/conversation_activity_viewport.dart';
 import '../widgets/conversation_current_views.dart';
+import '../widgets/conversation_task_activity_view.dart';
 import '../widgets/timeline_activity_clock.dart';
 import '../widgets/timeline_activity_row.dart';
 import '../widgets/timeline_activity_section.dart';
@@ -21,6 +22,7 @@ import '../widgets/timeline_work_group_shell.dart';
 import '../work_group/items/tool_member_item.dart';
 import '../work_group/work_group_members_view.dart';
 import 'live_status_state.dart';
+import 'live_status_header_spec.dart';
 
 /// 实时状态栏唯一纯 UI 表面：直接消费扁平单状态 [LiveStatusState]。
 ///
@@ -34,6 +36,7 @@ class LiveStatusSurfaceView extends StatelessWidget {
     this.now,
     this.bodyBuilder,
     this.attachmentBuilder,
+    this.activity,
     super.key,
   });
 
@@ -43,9 +46,51 @@ class LiveStatusSurfaceView extends StatelessWidget {
   final DateTime Function()? now;
   final Widget Function(String id, String text)? bodyBuilder;
   final Widget Function(ChatItemPresentation item)? attachmentBuilder;
+  final ConversationActivityView? activity;
 
   @override
-  Widget build(BuildContext context) => switch (state) {
+  Widget build(BuildContext context) {
+    final current = activity;
+    final hasTasks = current?.activeTools.isNotEmpty ?? false;
+    final parked =
+        current != null &&
+        (current.kind == ConversationActivityKind.waiting ||
+            current.kind == ConversationActivityKind.idle) &&
+        (state is LiveStatusWorkingState ||
+            state is LiveStatusHidden ||
+            state is LiveStatusStreamingState);
+    final phase = parked
+        ? _ActivityPhaseHeader(activity: current)
+        : _buildPhase(context);
+    if (!hasTasks) return phase;
+    // The same active collection survives model streaming, Turn completion and
+    // interaction presentation. No task list is retained by the Flutter view.
+    final members = switch (state) {
+      LiveStatusWorkingState(:final items) => items,
+      _ => const <WorkGroupMember>[],
+    };
+    return ConversationActivityViewport(
+      key: viewportKey,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          phase,
+          ConversationActivityBar(
+            children: [
+              ConversationTaskActivityView(
+                activity: current!,
+                members: members,
+                now: now,
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPhase(BuildContext context) => switch (state) {
     LiveStatusHidden() => const SizedBox.shrink(),
     LiveStatusChildInteractionState(:final interactionId, :final payload) =>
       ConversationActivityViewport(
@@ -61,7 +106,16 @@ class LiveStatusSurfaceView extends StatelessWidget {
       children: [
         _WorkingCard(
           key: ValueKey(('live-work', working.threadId)),
-          working: working,
+          working: (activity?.activeTools.isEmpty ?? true)
+              ? working
+              : LiveStatusWorkingState(
+                  threadId: working.threadId,
+                  items: working.items
+                      .where((item) => item is! WorkGroupToolCall)
+                      .toList(),
+                  reasoningPreview: working.reasoningPreview,
+                  startedAtMs: working.startedAtMs,
+                ),
           initiallyExpanded: liveWorkInitiallyExpanded,
           now: now,
           bodyBuilder: bodyBuilder,
@@ -111,6 +165,31 @@ class LiveStatusSurfaceView extends StatelessWidget {
       child: _AlertRow(alert: alert),
     ),
   };
+}
+
+class _ActivityPhaseHeader extends StatelessWidget {
+  const _ActivityPhaseHeader({required this.activity});
+
+  final ConversationActivityView activity;
+
+  @override
+  Widget build(BuildContext context) {
+    final spec = LiveStatusHeaderSpec.forActivity(context, activity);
+    return ConversationActivityBar(
+      children: [
+        TimelineActivityRow(
+          label: spec.label,
+          icon: spec.icon,
+          iconColor: spec.iconColor,
+          labelColor: spec.labelColor,
+          active: spec.active,
+          indicatorStyle: spec.indicatorStyle,
+          header: true,
+          expandable: false,
+        ),
+      ],
+    );
+  }
 }
 
 class _SingleStatusCard extends StatelessWidget {

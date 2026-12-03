@@ -58,9 +58,7 @@ pub mod approval;
 
 pub mod environment;
 
-pub mod discover_tools;
-
-pub mod task_control;
+pub use any_agent::control::task_control;
 
 pub mod thread_catalog;
 
@@ -68,11 +66,11 @@ pub mod collaboration;
 
 pub mod bots;
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 #[path = "../tests/support/helper.rs"]
 mod test_fixture_helper;
 
 pub mod lua;
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 #[path = "../tests/support/remote.rs"]
 mod test_fixture_remote;

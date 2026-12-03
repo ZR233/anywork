@@ -24,15 +24,16 @@ pub(crate) struct RemoteConnection {
     reason: Arc<Mutex<Option<String>>>,
     ordinary: Arc<Semaphore>,
     control: Arc<Semaphore>,
+    transfer: Arc<Semaphore>,
 }
 
 #[derive(Default)]
-struct SpawnGuard {
+pub(crate) struct SpawnGuard {
     streams: Vec<Reset>,
     permits: Vec<Permit>,
 }
 impl SpawnGuard {
-    fn new(stream: Reset, permit: Permit) -> Self {
+    pub(crate) fn new(stream: Reset, permit: Permit) -> Self {
         Self {
             streams: vec![stream],
             permits: vec![permit],
@@ -42,7 +43,7 @@ impl SpawnGuard {
         self.streams.push(stream);
         self.permits.push(permit);
     }
-    fn disarm(&mut self) {
+    pub(crate) fn disarm(&mut self) {
         self.streams.clear();
         self.permits.clear();
     }
@@ -191,7 +192,11 @@ impl RemoteConnection {
                 "descriptor exceeds 1 MiB".into(),
             ));
         }
-        let permit = self.permit(1, false).await?;
+        let control = matches!(
+            path,
+            "/fs/transfer/status" | "/fs/transfer/abort" | "/fs/transfer/commit"
+        );
+        let permit = self.permit(1, control).await?;
         let (response, send) = self.open("POST", path, false).await?;
         let send = Arc::new(Mutex::new(send));
         let guard = SpawnGuard::new(send.clone(), permit.clone());
@@ -227,14 +232,20 @@ impl RemoteConnection {
         path: &str,
         descriptor: &S,
     ) -> Result<stream::BodyReader, ExecutionError> {
+        let quota = if path == "/fs/read-range" {
+            Some(self.transfer_quota().await?)
+        } else {
+            None
+        };
         let (response, send, permit, mut guard) = self.exchange_json(path, descriptor).await?;
-        let (reader, _) = stream::receive(
+        let (mut reader, _) = stream::receive(
             response.into_body(),
             send.into(),
             &self.tasks,
             self.closing.clone(),
             Some(permit),
         );
+        reader.transfer_quota = quota;
         guard.disarm();
         Ok(reader)
     }
@@ -268,6 +279,7 @@ impl RemoteConnection {
             reason,
             ordinary: Arc::new(Semaphore::new(stream::ORDINARY)),
             control: Arc::new(Semaphore::new(stream::CONTROL)),
+            transfer: Arc::new(Semaphore::new(4)),
         };
         struct Connecting(Option<CancellationToken>);
         impl Drop for Connecting {
@@ -314,6 +326,15 @@ impl RemoteConnection {
                 .clone()
                 .unwrap_or_else(|| "connection closed".into()),
         )
+    }
+
+    pub(crate) async fn transfer_quota(
+        &self,
+    ) -> Result<tokio::sync::OwnedSemaphorePermit, ExecutionError> {
+        tokio::select! {
+            _ = self.closing.cancelled() => Err(self.failure()),
+            permit = self.transfer.clone().acquire_owned() => permit.map_err(|_| self.failure()),
+        }
     }
 
     pub(crate) async fn permit(&self, count: u32, control: bool) -> Result<Permit, ExecutionError> {

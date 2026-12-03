@@ -5,12 +5,30 @@ import 'package:anywork_client/acp_sessions.dart';
 
 /// Supplies source frames and records boundary calls, without Client semantics.
 final class ControlledAcpBusinessPort implements AcpBusinessPort {
+  Future<AcpAgentInfoSnapshot> Function(AcpSessionTargetView target)?
+  onReadAgentInfo;
+
+  @override
+  Future<AcpAgentInfoSnapshot> readAgentInfo(
+    AcpSessionTargetView target,
+  ) async {
+    calls.add(('readAgentInfo', target));
+    return onReadAgentInfo?.call(target) ??
+        (throw UnsupportedError('No ACP agent info response configured'));
+  }
+
   final calls = <(String, Object)>[];
   final enteredOpen = Completer<void>();
   final sources = Queue<ControlledAcpObservation>();
   Completer<AcpSessionObservationPort>? admission;
   Object? commandError;
   Completer<AcpRunIdView>? promptResult;
+  Future<void> Function(AcpComposerRequest request)? onPrepareComposer;
+  Future<bool> Function(AcpComposerRequest request)? onCancelComposer;
+  final enteredComposerPrepare = Completer<void>();
+  Completer<AcpComposerReceipt>? composerResult;
+  final enteredComposer = Completer<void>();
+  final enteredComposerCancel = Completer<void>();
   Completer<void>? configureResult;
   final enteredCommit = Completer<void>();
   Completer<void>? commitDraftResult;
@@ -58,6 +76,39 @@ final class ControlledAcpBusinessPort implements AcpBusinessPort {
     if (!enteredCommit.isCompleted) enteredCommit.complete();
     if (commitDraftError case final error?) throw error;
     await commitDraftResult?.future;
+  }
+
+  @override
+  Future<AcpPreparedComposer> prepareComposer(
+    AcpComposerRequest request,
+  ) async {
+    calls.add(('prepareComposer', request));
+    if (!enteredComposerPrepare.isCompleted) enteredComposerPrepare.complete();
+    if (onPrepareComposer case final prepare?) await prepare(request);
+    return _ControlledPreparedComposer(this, request);
+  }
+
+  Future<AcpComposerReceipt> _submitComposer(AcpComposerRequest request) async {
+    if (!enteredComposer.isCompleted) enteredComposer.complete();
+    record('submitComposer', request, null);
+    if (composerResult != null) return composerResult!.future;
+    final submittedRun = promptResult == null
+        ? run
+        : await promptResult!.future;
+    return AcpComposerReceipt(
+      operationId: request.operationId,
+      targetInstance: request.target.instance,
+      run: submittedRun,
+      submittedPresentation: [
+        for (var slot = 0; slot < request.attachments.length; slot++)
+          AcpSubmittedAttachment(
+            slot: slot,
+            filename: request.attachments[slot].filename,
+            mediaType: request.attachments[slot].mediaType,
+            delivery: AcpAttachmentDelivery.direct,
+          ),
+      ],
+    );
   }
 
   @override
@@ -123,6 +174,25 @@ final class ControlledAcpBusinessPort implements AcpBusinessPort {
   @override
   Future<AcpBusinessCloseView> closeMember(AcpSessionTargetView target) async =>
       record('closeMember', target, closeValue);
+}
+
+final class _ControlledPreparedComposer implements AcpPreparedComposer {
+  _ControlledPreparedComposer(this.port, this.request);
+
+  final ControlledAcpBusinessPort port;
+  final AcpComposerRequest request;
+
+  @override
+  Future<AcpComposerReceipt> submit() => port._submitComposer(request);
+
+  @override
+  Future<bool> cancel() async {
+    port.calls.add(('cancelComposer', request));
+    if (!port.enteredComposerCancel.isCompleted) {
+      port.enteredComposerCancel.complete();
+    }
+    return await port.onCancelComposer?.call(request) ?? false;
+  }
 }
 
 final class ControlledAcpObservation implements AcpSessionObservationPort {

@@ -231,7 +231,9 @@ fn message(id: &str) -> ThreadMessage {
 }
 
 async fn idle_thread(store: &Arc<Store>) -> AgentHost {
-    let thread = AgentHost::start_current("idle-flush".into(), None).unwrap();
+    let thread = crate::support::start_current("idle-flush".into(), None)
+        .await
+        .unwrap();
     thread
         .attach_history(HistorySinkHandle::new(Storage(store.clone())))
         .await
@@ -244,10 +246,11 @@ async fn receipt_releases_window(while_running: bool) {
     let store = Store::new();
     let (thread, runner) = if while_running {
         let (ready, receiver) = oneshot::channel();
-        let thread = AgentHost::start(
+        let thread = crate::support::start(
             "network-wait".into(),
             DynModelSession::new(WaitingModel(Some(ready))),
         )
+        .await
         .unwrap();
         thread
             .attach_history(HistorySinkHandle::new(Storage(store.clone())))
@@ -307,10 +310,11 @@ async fn pressure_receipt_advances_durability_while_idle() {
 async fn report_at_running_handoff(handoff: PressureHandoff) {
     let store = Store::with_handoff(Some(handoff));
     let (ready, receiver) = oneshot::channel();
-    let thread = AgentHost::start(
+    let thread = crate::support::start(
         "pressure-handoff".into(),
         DynModelSession::new(WaitingModel(Some(ready))),
     )
+    .await
     .unwrap();
     within(thread.attach_history(HistorySinkHandle::new(Storage(store.clone()))))
         .await
@@ -408,10 +412,11 @@ async fn fault_report_at_running_handoff_latches_before_network_wait() {
 async fn close_joins_invocation_but_reports_unsaved_tail_and_can_retry_preservation() {
     let store = Store::new();
     let (ready, receiver) = oneshot::channel();
-    let thread = AgentHost::start(
+    let thread = crate::support::start(
         "close-unsaved-tail".into(),
         DynModelSession::new(WaitingModel(Some(ready))),
     )
+    .await
     .unwrap();
     thread
         .attach_history(HistorySinkHandle::new(Storage(store.clone())))
@@ -527,10 +532,11 @@ async fn capacity_backpressure_holds_model_admission_then_resumes_on_actual_prog
     let store = Store::new();
     store.backpressure.store(true, Ordering::SeqCst);
     let (ready, mut receiver) = oneshot::channel();
-    let thread = AgentHost::start(
+    let thread = crate::support::start(
         "backpressure-admission".into(),
         DynModelSession::new(WaitingModel(Some(ready))),
     )
+    .await
     .unwrap();
     within(thread.attach_history(HistorySinkHandle::new(Storage(store.clone()))))
         .await

@@ -1,5 +1,6 @@
 mod activity;
 mod agent;
+mod agent_info;
 mod agent_profile;
 mod budget;
 mod context_section;
@@ -24,6 +25,7 @@ mod usage_diagnostics;
 
 pub use activity::*;
 pub use agent::*;
+pub use agent_info::*;
 pub use agent_profile::*;
 pub use budget::*;
 pub use context_section::*;

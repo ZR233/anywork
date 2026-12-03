@@ -1,23 +1,30 @@
 //! Lua's narrow binding to the original Thread owner; no direct executor access.
+mod process;
+mod progress;
+
 use any_agent::{
-    context::{ContextContent, OpaquePayload},
-    thread::{TaskAccess, ToolOutcome},
+    binding::{BindingError, ToolCallPolicy, prepare_registration},
+    context::{ContextContent, OpaquePayload, ResourceAccess},
+    control::ProgramTiming,
+    model::ToolPresentationContract,
+    thread::{TaskAccess, ThreadError, ToolOutcome},
     tool::{
         ToolOutput,
-        opaque::{CallContext, ToolError, ToolFailureKind},
+        opaque::{CallContext, ExecutionMode, Registration, ToolError, ToolFailureKind},
     },
 };
 use pl_agent_tool::{InputFormat, Tool, ToolDefinition};
+use pl_tool_lua::{ProcessCall, ProcessError, ProcessOutput};
 use std::{
     collections::BTreeMap,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::{Arc, Mutex},
 };
+use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
-pub use pl_tool_lua::{BindingKind, ExecInput};
+pub use pl_tool_lua::{BindingKind, ExecInput, TOOL_RUN_CODE, ValidatedRunCodeInput};
+
+pub const PRESENTATION_CONTRACT: &str = "builtin.run_code@2";
 
 /// The same binding classification drives execution and discovery guidance.
 fn binding_kind(definition: &ToolDefinition) -> BindingKind {
@@ -27,25 +34,6 @@ fn binding_kind(definition: &ToolDefinition) -> BindingKind {
         }
         InputFormat::JsonSchema(_) => BindingKind::JsonValue,
         InputFormat::Text | InputFormat::Grammar { .. } => BindingKind::Text,
-    }
-}
-
-pub(crate) fn call_form(definition: &ToolDefinition) -> String {
-    let mut name = String::with_capacity(definition.name().len() + 2);
-    name.push('"');
-    for ch in definition.name().chars() {
-        if ch.is_control() || matches!(ch, '"' | '\\') {
-            // Lua accepts Rust's escape_default forms, including the delimited \u{0}.
-            name.extend(ch.escape_default());
-        } else {
-            name.push(ch);
-        }
-    }
-    name.push('"');
-    match binding_kind(definition) {
-        BindingKind::JsonValue => format!("tools[{name}](args)"),
-        BindingKind::Text => format!("tools[{name}](text)"),
-        BindingKind::McpJson => format!("mcp.call({name}, json_text)"),
     }
 }
 
@@ -76,19 +64,48 @@ pub fn saved_forwarded_call_ids(details: Option<&serde_json::Value>) -> Vec<Stri
 #[derive(Debug)]
 pub struct LuaTool {
     definition: ToolDefinition,
+    processes: Option<process::ProcessBackend>,
 }
 impl LuaTool {
-    pub fn requests_background(input: &OpaquePayload) -> bool {
-        input.format() == "application/json"
-            && input.version() == 1
-            && pl_agent_tool::typed::decode_json::<ExecInput>(input.content())
-                .is_ok_and(|input| input.background)
+    /// Pure pre-registration validation for the Thread Owner.
+    pub fn validate_input(input: &OpaquePayload) -> Result<ProgramTiming, ToolError> {
+        let validated = validated_input(input)?;
+        Ok(ProgramTiming {
+            wake_interval: validated.wake_interval(),
+            timeout: validated.timeout(),
+        })
     }
 
     pub fn new() -> Self {
         Self {
-            definition: pl_tool_lua::definition(),
+            definition: pl_tool_lua::run_code_definition(),
+            processes: None,
         }
+    }
+
+    /// Prepares the framework control from this Lua author and its frozen process capability.
+    pub fn registration(self) -> Result<Registration, BindingError> {
+        let prepared =
+            prepare_registration(TOOL_RUN_CODE, self.definition(), ToolCallPolicy::DirectOnly)?;
+        Ok(any_agent::control::register_run_code(
+            prepared
+                .attach(pl_agent_tool::ToolHandle::new(self))
+                .with_presentation_contract(ToolPresentationContract::new(PRESENTATION_CONTRACT)),
+            Self::validate_input,
+        )?)
+    }
+
+    /// Shares the same physical process manager and domain routes as this Thread's exec author.
+    pub fn with_processes(
+        mut self,
+        processes: Arc<
+            crate::command::CommandProcessManager<crate::command::ExecutorCommandBackend>,
+        >,
+        domains: Arc<crate::execution_domain::ThreadExecutionDomains>,
+        resources: ResourceAccess,
+    ) -> Self {
+        self.processes = Some(process::ProcessBackend::new(processes, domains, resources));
+        self
     }
 }
 
@@ -102,28 +119,31 @@ struct Binding {
     id: String,
     kind: BindingKind,
     parallel: bool,
+    execution: ExecutionMode,
 }
 struct Host {
     tasks: TaskAccess,
     bindings: BTreeMap<String, Binding>,
     cancellation: CancellationToken,
     resources: Arc<Mutex<HostResources>>,
-    max_child_output_bytes: Arc<AtomicUsize>,
+    processes: Option<process::ProcessBackend>,
+    preview: watch::Sender<Arc<str>>,
 }
 
 #[derive(Default)]
 struct HostResources {
     content: Vec<ContextContent>,
     has_non_text: bool,
+    has_spawned_process: bool,
 }
 
 impl Host {
-    fn retain_resources(&self, output: &ToolOutput) {
+    fn retain_resources<'a>(&self, content: impl IntoIterator<Item = &'a ContextContent>) {
         let mut saved = self
             .resources
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for part in output.content() {
+        for part in content {
             saved.has_non_text |= !matches!(part, ContextContent::Text { .. });
             if matches!(
                 part,
@@ -147,73 +167,96 @@ impl pl_tool_lua::ToolHost for Host {
             })
             .collect()
     }
+    fn output_preview(&self) -> Option<watch::Sender<Arc<str>>> {
+        Some(self.preview.clone())
+    }
+
     async fn call(
         &self,
         name: String,
         arguments: String,
     ) -> Result<Option<serde_json::Value>, pl_tool_lua::CallFailure> {
         let binding = self.bindings.get(&name).ok_or("unknown program tool")?;
-        let requested_child_chars = (name == "exec_command")
-            .then(|| {
-                serde_json::from_str::<serde_json::Value>(&arguments)
-                    .ok()
-                    .and_then(|value| {
-                        value
-                            .get("maxOutputChars")
-                            .and_then(serde_json::Value::as_u64)
-                    })
-            })
-            .flatten();
         let arguments = match binding.kind {
             BindingKind::Text => OpaquePayload::text(arguments),
             BindingKind::JsonValue | BindingKind::McpJson => {
                 OpaquePayload::new("application/json", 1, arguments).map_err(|e| e.to_string())?
             }
         };
+        match binding.execution {
+            ExecutionMode::Spawned => {
+                let receipt = self
+                    .tasks
+                    .spawn_nested(binding.id.clone(), arguments)
+                    .await
+                    .map_err(thread_failure)?;
+                self.resources
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .has_spawned_process = true;
+                return Ok(Some(serde_json::Value::String(receipt.id)));
+            }
+            ExecutionMode::Awaited => {}
+            ExecutionMode::Inline => {
+                return Err("inline controls are unavailable in Lua".into());
+            }
+        }
         let completion = self
             .tasks
             .call_nested(binding.id.clone(), arguments, self.cancellation.clone())
             .await
-            .map_err(|error| error.to_string())?;
+            .map_err(thread_failure)?;
         let observed = completion.output();
-        if let Some(requested) = requested_child_chars {
-            let approved = observed
-                .and_then(ToolOutput::details)
-                .and_then(|details| details.get("command"))
-                .and_then(|command| command.get("effectiveBodyBytes"))
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or(requested)
-                .min(65_536) as usize;
-            self.max_child_output_bytes
-                .fetch_max(approved, Ordering::AcqRel);
-        }
         let output = observed.and_then(ToolOutput::data).cloned();
-        let message = match completion.outcome() {
+        let diagnostic = match completion.outcome() {
             ToolOutcome::Succeeded => None,
             ToolOutcome::Failed(error) if error.kind() == ToolFailureKind::Operation => None,
-            ToolOutcome::Failed(error) => Some(error.to_string()),
-            outcome @ (ToolOutcome::Cancelled | ToolOutcome::Interrupted) => {
-                let mut message = if matches!(outcome, ToolOutcome::Cancelled) {
-                    String::from("tool execution cancelled")
-                } else {
-                    String::from("tool execution interrupted")
+            ToolOutcome::Failed(error) => Some((error.control_error_code(), error.to_string())),
+            outcome @ (ToolOutcome::Cancelled
+            | ToolOutcome::TimedOut
+            | ToolOutcome::Interrupted) => {
+                let (code, message) = match outcome {
+                    ToolOutcome::Cancelled => ("cancelled", "tool execution cancelled"),
+                    ToolOutcome::TimedOut => ("timed_out", "tool execution timed out"),
+                    ToolOutcome::Interrupted => ("interrupted", "tool execution interrupted"),
+                    _ => unreachable!("match limits the outcome to cancellation or interruption"),
                 };
+                let mut message = message.to_owned();
                 if let Some(cause) = completion.error() {
                     message.push_str(&format!(": {cause}"));
                 }
-                Some(message)
+                Some((code, message))
             }
         };
-        let Some(mut message) = message else {
+        let Some((code, mut message)) = diagnostic else {
             if let Some(observed) = observed {
-                self.retain_resources(observed);
+                self.retain_resources(observed.content());
             }
             return Ok(output);
         };
         if let Some(observed) = observed {
             append_invocation_diagnostic(&mut message, observed);
         }
-        Err(pl_tool_lua::CallFailure { message, output })
+        Err(pl_tool_lua::CallFailure {
+            message,
+            code: Some(code),
+            output,
+        })
+    }
+
+    async fn process(&self, call: ProcessCall) -> Result<ProcessOutput<'_>, ProcessError> {
+        let backend = self.processes.as_ref().ok_or_else(|| {
+            ProcessError::new("not_available", "managed processes are unavailable")
+        })?;
+        backend.execute(self, call).await
+    }
+}
+
+fn thread_failure(error: ThreadError) -> pl_tool_lua::CallFailure {
+    pl_tool_lua::CallFailure {
+        message: error.to_string(),
+        code: Some(error.control_error_code()),
+        output: None,
     }
 }
 
@@ -236,206 +279,9 @@ fn append_invocation_diagnostic(message: &mut String, output: &ToolOutput) {
     }
 }
 
-fn compact_exec_command_text(raw: &str) -> Option<String> {
-    if let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) {
-        match value {
-            serde_json::Value::Object(ref map) => compact_exec_command_object(map),
-            serde_json::Value::Array(ref items) => compact_exec_command_array(items),
-            _ => None,
-        }
-    } else {
-        None
-    }
-}
-
-fn compact_exec_command_array(items: &[serde_json::Value]) -> Option<String> {
-    if items.is_empty() {
-        return None;
-    }
-    let mut has_exec = false;
-    let mut sections = Vec::with_capacity(items.len());
-    for (idx, item) in items.iter().enumerate() {
-        match item {
-            serde_json::Value::Null => {
-                sections.push(format!("=== [{}] null ===", idx + 1));
-            }
-            serde_json::Value::Object(map) => {
-                let compact = compact_exec_command_object(map)?;
-                has_exec = true;
-                let (header, body) = compact
-                    .split_once('\n')
-                    .map_or((compact.as_str(), ""), |(h, b)| (h, b));
-                if body.is_empty() {
-                    sections.push(format!("=== [{}] {header} ===", idx + 1));
-                } else {
-                    sections.push(format!("=== [{}] {header} ===\n{body}", idx + 1));
-                }
-            }
-            _ => return None,
-        }
-    }
-    has_exec.then(|| sections.join("\n"))
-}
-
-fn compact_exec_command_object(map: &serde_json::Map<String, serde_json::Value>) -> Option<String> {
-    const ALLOWED_KEYS: &[&str] = &[
-        "taskId",
-        "exitCode",
-        "execution",
-        "signal",
-        "stdout",
-        "stderr",
-        "diagnostic",
-        "captureStatus",
-        "archiveStatus",
-        "stdoutFile",
-        "stderrFile",
-        "outputRoot",
-        "stdoutWasTruncated",
-        "stdoutOmittedBytes",
-        "stdoutTextLossy",
-        "stderrWasTruncated",
-        "stderrOmittedBytes",
-        "stderrTextLossy",
-    ];
-    if !map.keys().all(|key| ALLOWED_KEYS.contains(&key.as_str())) {
-        return None;
-    }
-    let exit_code_num = match map.get("exitCode")? {
-        serde_json::Value::Number(num) => Some(num.as_i64()?),
-        serde_json::Value::Null => None,
-        _ => return None,
-    };
-    let stdout = map.get("stdout")?.as_str()?;
-    let stderr = map.get("stderr")?.as_str()?;
-    let task_id = match map.get("taskId")? {
-        serde_json::Value::String(id) => Some(id.as_str()),
-        serde_json::Value::Null => None,
-        _ => return None,
-    };
-    let signal = map.get("signal").and_then(serde_json::Value::as_i64);
-    let execution = map.get("execution");
-    let domain = execution
-        .and_then(|execution| execution.get("domain"))
-        .and_then(serde_json::Value::as_str);
-    let cwd = execution
-        .and_then(|execution| execution.get("cwd"))
-        .and_then(serde_json::Value::as_str);
-    let output_root = map.get("outputRoot").and_then(serde_json::Value::as_str);
-
-    let mut out = String::new();
-    match exit_code_num {
-        Some(code) => out.push_str(&format!("exitCode: {code}")),
-        None => out.push_str("exitCode: null"),
-    }
-    if let Some(sig) = signal {
-        out.push_str(&format!(" signal: {sig}"));
-    }
-    if let Some(domain) = domain {
-        out.push_str(&format!(" domain={domain}"));
-    }
-    if let Some(cwd) = cwd {
-        out.push_str(&format!(" cwd={cwd}"));
-    }
-    if let Some(id) = task_id {
-        out.push_str(&format!(" taskId: {id}"));
-    }
-
-    if !stdout.is_empty() && stderr.is_empty() {
-        out.push('\n');
-        out.push_str(stdout);
-    } else {
-        if !stdout.is_empty() {
-            out.push_str("\nstdout:\n");
-            out.push_str(stdout);
-        }
-        if !stderr.is_empty() {
-            out.push_str("\nstderr:\n");
-            out.push_str(stderr);
-        }
-    }
-
-    let mut meta_lines = Vec::new();
-    for (flag, omitted_key, file_key, lossy_key, label) in [
-        (
-            "stdoutWasTruncated",
-            "stdoutOmittedBytes",
-            "stdoutFile",
-            "stdoutTextLossy",
-            "stdout",
-        ),
-        (
-            "stderrWasTruncated",
-            "stderrOmittedBytes",
-            "stderrFile",
-            "stderrTextLossy",
-            "stderr",
-        ),
-    ] {
-        let truncated = map.get(flag) == Some(&serde_json::Value::Bool(true));
-        let lossy = map.get(lossy_key) == Some(&serde_json::Value::Bool(true));
-        let file = map.get(file_key).and_then(serde_json::Value::as_str);
-        if truncated || lossy || file.is_some() {
-            let mut parts = Vec::new();
-            if truncated {
-                if let Some(omitted) = map.get(omitted_key).and_then(serde_json::Value::as_u64) {
-                    parts.push(format!("truncated(omittedBytes={omitted})"));
-                } else {
-                    parts.push("truncated".to_string());
-                }
-            }
-            if lossy {
-                parts.push("textLossy".to_string());
-            }
-            if let Some(file) = file {
-                let mut location = format!("file={file}");
-                if let Some(domain) = domain {
-                    location.push_str(&format!(" domain={domain}"));
-                }
-                if let Some(root) = output_root {
-                    location.push_str(&format!(" outputRoot={root}"));
-                }
-                parts.push(location);
-            }
-            meta_lines.push(format!("{label}: {}", parts.join(", ")));
-        }
-    }
-    for key in ["captureStatus", "archiveStatus"] {
-        if let Some(value) = map.get(key).and_then(serde_json::Value::as_str) {
-            meta_lines.push(format!("{key}: {value}"));
-        }
-    }
-    if let Some(diag) = map.get("diagnostic").and_then(serde_json::Value::as_object) {
-        let code = diag
-            .get("code")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("unknown");
-        let detail = diag
-            .get("detail")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("");
-        if detail.is_empty() {
-            meta_lines.push(format!("diagnostic: {code}"));
-        } else {
-            meta_lines.push(format!("diagnostic: {code}: {detail}"));
-        }
-    }
-    if !meta_lines.is_empty() {
-        if !out.ends_with('\n') {
-            out.push('\n');
-        }
-        out.push_str(&meta_lines.join("\n"));
-    }
-    Some(out)
-}
-
 fn selected_text(result: &pl_tool_lua::ExecOutput, task_id: &str) -> (String, bool) {
     let maximum = result.model_output_bytes;
-    let mut text = if result.error.is_none() {
-        compact_exec_command_text(&result.output).unwrap_or_else(|| result.output.clone())
-    } else {
-        result.output.clone()
-    };
+    let mut text = result.output.clone();
     if let Some(error) = &result.error {
         text.push_str(&format!("\nLua execution failed: {error}"));
     }
@@ -455,17 +301,33 @@ fn selected_text(result: &pl_tool_lua::ExecOutput, task_id: &str) -> (String, bo
     };
     let original_lines = text.lines().count();
     let notice = format!(
-        "[{status}Output truncated; originalBytes={}; originalLines={original_lines}; tools.get_tool_task({{taskId={},resultCursor=0}})]\n",
+        "[{status}Output truncated; originalBytes={}; originalLines={original_lines}; use task with op=read, id={}, cursor=0]\n",
         text.len(),
         serde_json::to_string(task_id).expect("task identity encodes as JSON")
     );
-    // The original cannot be recovered if its identity or paging arguments are cut off.
-    // A budget smaller than this control receipt leaves no room for a content preview.
-    let mut selected = notice;
+    // The completion event carries the task ID even when the preview has room only for output.
+    let mut selected = if notice.len() <= maximum {
+        notice
+    } else {
+        String::new()
+    };
     let preview = pl_output::OutputExcerpt::from_parts(text.into_bytes(), Vec::new(), 0)
         .project(maximum.saturating_sub(selected.len()));
     selected.push_str(&preview.content);
     (selected, true)
+}
+
+fn validated_input(input: &OpaquePayload) -> Result<ValidatedRunCodeInput, ToolError> {
+    if input.format() != "application/json" || input.version() != 1 {
+        return Err(ToolError::new(
+            pl_agent_tool::typed::ArgumentError::UnsupportedPayload {
+                format: input.format().into(),
+                version: input.version(),
+            },
+        ));
+    }
+    ValidatedRunCodeInput::parse(input.content())
+        .map_err(|error| ToolError::new(<serde_json::Error as serde::de::Error>::custom(error)))
 }
 
 impl Tool for LuaTool {
@@ -481,11 +343,7 @@ impl Tool for LuaTool {
         input: OpaquePayload,
         context: CallContext,
     ) -> Result<ToolOutput, ToolError> {
-        if input.format() != "application/json" || input.version() != 1 {
-            return Err(ToolError::new(std::io::Error::other(
-                "Lua exec requires application/json@1 arguments",
-            )));
-        }
+        let input = validated_input(&input)?;
         let tasks = context
             .tasks
             .ok_or_else(|| ToolError::new(std::io::Error::other("missing Lua task scope")))?;
@@ -498,40 +356,29 @@ impl Tool for LuaTool {
                     id: tool.declaration.tool_id,
                     kind: binding_kind(definition),
                     parallel: tool.parallel,
+                    execution: tool.execution,
                 },
             );
         }
-        let explicit_max_output_bytes = serde_json::from_str::<serde_json::Value>(input.content())
-            .ok()
-            .and_then(|value| value.get("maxOutputBytes").cloned())
-            .is_some_and(|value| !value.is_null());
         let scope = context.cancellation.child_token();
         let resources = Arc::new(Mutex::new(HostResources::default()));
-        let max_child_output_bytes = Arc::new(AtomicUsize::new(0));
-        let result = pl_tool_lua::ExecTool::<Host>::new(self.definition.clone())
-            .execute(
-                input.content().to_owned(),
-                pl_tool_lua::ExecContext {
-                    host: Host {
-                        tasks: tasks.clone(),
-                        bindings,
-                        cancellation: scope.clone(),
-                        resources: resources.clone(),
-                        max_child_output_bytes: max_child_output_bytes.clone(),
-                    },
-                    cancellation: scope.clone(),
-                },
-            )
-            .await;
+        let (preview, previews) = watch::channel(Arc::from(""));
+        let program = pl_tool_lua::execute_admitted(
+            input,
+            Host {
+                tasks: tasks.clone(),
+                bindings,
+                cancellation: scope.clone(),
+                resources: resources.clone(),
+                processes: self.processes.clone(),
+                preview,
+            },
+            scope.clone(),
+        );
+        let result = progress::drive(program, previews, &tasks).await;
         scope.cancel();
         tasks.drain_nested().await.map_err(ToolError::new)?;
-        let mut result = result.map_err(ToolError::new)?;
-        if !explicit_max_output_bytes {
-            let child_budget = max_child_output_bytes.load(Ordering::Acquire).min(65_536);
-            if child_budget > result.model_output_bytes {
-                result.model_output_bytes = child_budget;
-            }
-        }
+        let result = result.map_err(ToolError::new)?;
         let (text, truncated) = selected_text(&result, tasks.current_task_id());
         let nested_call_ids = tasks.nested_call_ids();
         let resources = resources
@@ -543,6 +390,7 @@ impl Tool for LuaTool {
         });
         if result.error.is_none()
             && !resources.has_non_text
+            && !resources.has_spawned_process
             && !truncated
             && result.forwarded_nested_count != 0
             && result.forwarded_nested_count == nested_call_ids.len()
@@ -582,7 +430,8 @@ impl Tool for LuaTool {
 mod tests {
     #[tokio::test]
     async fn discovered_call_form_round_trips_a_native_tool_name() {
-        use super::{BindingKind, ExecInput, ToolDefinition, call_form};
+        use super::{BindingKind, ExecInput, ToolDefinition};
+        use any_agent::control::discover_tools::call_form;
         use pl_tool_lua::{Binding, CallFailure, ToolHost};
         use serde_json::{Value, json};
 
@@ -635,120 +484,71 @@ mod tests {
     }
 
     #[test]
-    fn truncated_output_keeps_complete_recovery_receipt_with_a_tiny_budget() {
-        let task_id = format!(
-            "task:model-call:36:{}:37:call_{}",
-            "a".repeat(36),
-            "b".repeat(32)
+    fn registered_program_has_the_spawned_control_and_versioned_presentation() {
+        use any_agent::tool::opaque::{ExecutionMode, ToolExposure};
+
+        let registration = super::LuaTool::new().registration().unwrap();
+        assert_eq!(registration.tool_id(), "run_code");
+        assert_eq!(registration.exposure(), ToolExposure::Control);
+        assert_eq!(registration.execution_mode(), ExecutionMode::Spawned);
+        assert_eq!(
+            registration.declaration().presentation_contract.as_ref(),
+            Some(&any_agent::model::ToolPresentationContract::new(
+                "builtin.run_code@2"
+            )),
         );
-        for (maximum, error) in [1, 8, 64, 128].into_iter().flat_map(|maximum| {
-            [None, Some("EXPECTED_FAILURE".into())].map(|error| (maximum, error))
-        }) {
-            let result = pl_tool_lua::ExecOutput {
+    }
+
+    #[test]
+    fn truncated_output_includes_complete_task_recovery_notice_when_it_fits() {
+        let task_id = "task:model-call:36:3c170a19-9bba-4ed1-923f-d8c70588b052:37:call_e5cb";
+        for error in [None, Some("EXPECTED_FAILURE".into())] {
+            let mut result = pl_tool_lua::ExecOutput {
                 output: "中文🧭".repeat(4096),
-                model_output_bytes: maximum,
+                model_output_bytes: 256,
                 error,
                 forwarded_nested_count: 0,
             };
-            let (text, truncated) = super::selected_text(&result, &task_id);
+            let (text, truncated) = super::selected_text(&result, task_id);
             assert!(truncated);
-            assert!(
-                text.contains(&format!("taskId=\"{task_id}\",resultCursor=0}})]\n")),
-                "incomplete recovery receipt: {text}"
-            );
-            assert!(
-                !text.contains("中文🧭"),
-                "a tiny budget must not include an output preview"
-            );
+            assert!(text.len() <= 256);
+            assert!(text.contains(&format!(
+                r#"use task with op=read, id="{task_id}", cursor=0"#
+            )));
+
+            for budget in [1, 8, 64, 128] {
+                result.model_output_bytes = budget;
+                let (text, truncated) = super::selected_text(&result, task_id);
+                assert!(truncated);
+                assert!(text.len() <= budget);
+                assert!(!text.contains("use task"));
+            }
         }
     }
 
     #[test]
-    fn selected_text_renders_compact_plain_text_for_exec_command_receipts() {
-        let raw_ok = serde_json::json!({
-            "taskId": "task:model-call:36:abc:nested:1",
-            "exitCode": 0,
-            "stdout": "line1\n\"quoted\"\nline3\n",
-            "stderr": ""
-        })
-        .to_string();
-        let ok_result = pl_tool_lua::ExecOutput {
-            output: raw_ok,
-            model_output_bytes: 32 * 1024,
-            error: None,
-            forwarded_nested_count: 0,
-        };
-        let (rendered_ok, truncated) = super::selected_text(&ok_result, "task:outer");
-        assert!(!truncated);
-        assert_eq!(
-            rendered_ok,
-            "exitCode: 0 taskId: task:model-call:36:abc:nested:1\nline1\n\"quoted\"\nline3\n"
-        );
+    fn selected_output_preserves_process_json_and_parallel_result_order() {
+        use serde_json::json;
 
-        let raw_err = serde_json::json!({
-            "taskId": "task:model-call:36:abc:nested:2",
-            "exitCode": 101,
-            "stdout": "head\n",
-            "stderr": "boom\n",
-            "stdoutWasTruncated": true,
-            "stdoutOmittedBytes": 1234,
-            "stdoutFile": ".anywork/sessions/s1/temp/commands/k/stdout.log"
-        })
-        .to_string();
-        let err_result = pl_tool_lua::ExecOutput {
-            output: raw_err,
-            model_output_bytes: 32 * 1024,
-            error: None,
-            forwarded_nested_count: 0,
-        };
-        let (rendered_err, truncated) = super::selected_text(&err_result, "task:outer");
-        assert!(!truncated);
-        assert!(rendered_err.contains("exitCode: 101 taskId: task:model-call:36:abc:nested:2"));
-        assert!(rendered_err.contains("stdout:\nhead\n\nstderr:\nboom\n"));
-        assert!(rendered_err.contains("stdout: truncated(omittedBytes=1234), file=.anywork/sessions/s1/temp/commands/k/stdout.log"));
-
-        let custom_json = serde_json::json!({"exitCode": 0, "stdout": "hi", "stderr": "", "taskId": "t", "custom": true}).to_string();
-        let custom_result = pl_tool_lua::ExecOutput {
-            output: custom_json.clone(),
-            model_output_bytes: 32 * 1024,
-            error: None,
-            forwarded_nested_count: 0,
-        };
-        assert_eq!(
-            super::selected_text(&custom_result, "task:outer"),
-            (custom_json, false)
-        );
-    }
-
-    #[test]
-    fn selected_text_renders_compact_plain_text_for_parallel_exec_command_arrays() {
-        let arr = serde_json::json!([
-            {
-                "taskId": "task:nested:1",
-                "exitCode": 0,
-                "stdout": "alpha\n\"beta\"\n",
-                "stderr": ""
-            },
-            serde_json::Value::Null,
-            {
-                "taskId": "task:nested:3",
-                "exitCode": 2,
-                "stdout": "",
-                "stderr": "warn\n"
-            }
-        ])
-        .to_string();
-        let result = pl_tool_lua::ExecOutput {
-            output: arr,
-            model_output_bytes: 32 * 1024,
-            error: None,
-            forwarded_nested_count: 0,
-        };
-        let (rendered, truncated) = super::selected_text(&result, "task:outer");
-        assert!(!truncated);
-        assert_eq!(
-            rendered,
-            "=== [1] exitCode: 0 taskId: task:nested:1 ===\nalpha\n\"beta\"\n\n=== [2] null ===\n=== [3] exitCode: 2 taskId: task:nested:3 ===\nstderr:\nwarn\n"
-        );
+        let exited = json!({
+            "pid": "task:p1", "domain": "workspace", "status": "exited",
+            "elapsedMs": 12, "cancelRequested": false, "code": 7, "signal": null,
+            "stdout": "first\n\"quoted\"", "stderr": "boom\n",
+            "stdoutTruncated": false, "stderrTruncated": true, "stderrRef": "capture:stderr",
+        });
+        let timed_out = json!({
+            "pid": "task:p2", "domain": "host", "status": "running", "timedOut": true,
+        });
+        let batch = json!([timed_out, null, exited]);
+        for value in [exited, batch] {
+            let raw = value.to_string();
+            let result = pl_tool_lua::ExecOutput {
+                output: raw.clone(),
+                model_output_bytes: 32 * 1024,
+                error: None,
+                forwarded_nested_count: 0,
+            };
+            assert_eq!(super::selected_text(&result, "task:outer"), (raw, false));
+        }
     }
 }

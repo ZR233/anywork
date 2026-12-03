@@ -202,6 +202,34 @@ abstract final class StudioDriverKeys {
   static const composerStop = ValueKey<String>('composer-stop');
   static const composerPending = ValueKey<String>('composer-pending');
   static const composerError = ValueKey<String>('composer-error');
+  static const statusAgentInfoButton = ValueKey<String>(
+    'status-agent-info-button',
+  );
+  static const agentInfoPanel = ValueKey<String>('agent-info-panel');
+  static const agentInfoPromptViewToggle = ValueKey<String>(
+    'agent-info-prompt-view-toggle',
+  );
+  static const agentInfoRawPromptToggle = ValueKey<String>(
+    'agent-info-raw-prompt-toggle',
+  );
+  static const agentInfoCopyPromptButton = ValueKey<String>(
+    'agent-info-copy-prompt-button',
+  );
+  static const agentInfoSearchToggle = ValueKey<String>(
+    'agent-info-search-toggle',
+  );
+  static const agentInfoSearchField = ValueKey<String>(
+    'agent-info-search-field',
+  );
+  static const agentInfoRefreshButton = ValueKey<String>(
+    'agent-info-refresh-button',
+  );
+  static const agentInfoUserContextSection = ValueKey<String>(
+    'agent-info-user-context-section',
+  );
+  static const agentInfoHostStateSection = ValueKey<String>(
+    'agent-info-host-state-section',
+  );
 
   /// 中断与清理态的主按钮，以及类型化阻塞说明。
   static const composerContinue = ValueKey<String>(

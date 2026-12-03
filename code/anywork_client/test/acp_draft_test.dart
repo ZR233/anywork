@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:anywork_client/lifecycle.dart';
@@ -72,8 +71,9 @@ SessionDirectoryRow _row() => SessionDirectoryRow(
   updatedAt: DateTime.utc(2026),
 );
 
-AttachmentDraftView _attachment(String id, AttachmentModalityView modality) =>
-    AttachmentDraftView(
+AttachmentRef _attachment(String id, AttachmentModalityView modality) =>
+    AttachmentRef(
+      source: const AttachmentSource.localFile('/fixture/file.png'),
       id: id,
       modality: modality,
       mediaType: modality == AttachmentModalityView.image
@@ -94,36 +94,30 @@ final class _NoNative
 }
 
 final class _Transport extends AccountsTestTransport with DirectoryFeedFixture {
-  final removed = <String>[];
-  final reads = <String>[];
-  Completer<Uint8List>? bytesGate;
-  final readEntered = Completer<void>();
-  List<AttachmentDraftView> admissionResult = [];
-  int admissions = 0;
-  bool removeSucceeds = true;
+  int attachmentRpcCalls = 0;
+  final cancelledOperationIds = <String>[];
   @override
-  Future<List<AttachmentDraftView>> admitAttachmentDrafts(
-    AttachmentAdmissionContext context,
-    List<AttachmentDraftSource> sources,
+  Future<bool> cancelComposerOperation(String operationId) async {
+    cancelledOperationIds.add(operationId);
+    attachmentRpcCalls++;
+    return true;
+  }
+
+  @override
+  Future<List<AttachmentRecordView>> listThreadAttachmentRecords(
+    String threadId,
   ) async {
-    admissions++;
-    expect(context, isA<ExistingThreadAttachmentAdmissionContext>());
-    return admissionResult;
+    attachmentRpcCalls++;
+    return const [];
   }
 
   @override
-  Future<Uint8List> readAttachmentDraft(String draftId) async {
-    reads.add(draftId);
-    if (!readEntered.isCompleted) readEntered.complete();
-    return bytesGate == null
-        ? Uint8List.fromList([1, 2, 3])
-        : await bytesGate!.future;
-  }
-
-  @override
-  Future<bool> removeAttachmentDraft(String draftId) async {
-    removed.add(draftId);
-    return removeSucceeds;
+  Future<Uint8List> readThreadAttachment(
+    String threadId,
+    String attachmentId,
+  ) async {
+    attachmentRpcCalls++;
+    return Uint8List(0);
   }
 }
 
@@ -267,6 +261,9 @@ final class _Harness {
 
   Iterable<Object> calls(String name) =>
       port.calls.where((call) => call.$1 == name).map((call) => call.$2);
+
+  Iterable<AcpComposerRequest> get submissions =>
+      calls('submitComposer').cast<AcpComposerRequest>();
 }
 
 const _draftFlag = AcpSessionConfigOptionView(
@@ -308,6 +305,211 @@ void _pushTo(ControlledAcpObservation source, AcpSessionFrameView frame) {
 }
 
 void main() {
+  test('ACP preparing without active run cancels the frozen id and keeps the editable draft', () async {
+    final h = _Harness(ready: false);
+    await h.sessions.openConversation(
+      OpenAcpSessionRequestView(
+        accountId: 'account',
+        expectedConnectionRevision: BigInt.from(17),
+        workspaceId: 'workspace',
+        threadId: 'thread',
+        intent: const AcpLoadIntentView(AcpRemoteSessionId('remote')),
+      ),
+    );
+    final composer = await h.composer();
+    composer.updateDraft('keep my input');
+    final sending = composer.submit();
+    await composer.source.waitFor((state) => state.isSubmissionPending);
+    final id = composer.state.inputId;
+    expect(id, isNotNull);
+    expect(h.sessions.conversationForThread('thread')!.state.activeRun, isNull);
+    await composer.cancelSubmission();
+    await sending;
+    expect(h.transport.cancelledOperationIds, isEmpty);
+    expect(h.calls('prepareComposer'), isEmpty);
+    expect(h.submissions, isEmpty);
+    expect(composer.state.draft, 'keep my input');
+    expect(composer.state.isSubmissionPending, isFalse);
+  });
+
+  test('cancelling while host prepare is pending releases its reservation without sending', () async {
+    final h = _Harness();
+    final owner = await h.open();
+    final composer = await h.composer();
+    final gate = Completer<void>();
+    AcpComposerRequest? reserved;
+    h.port.onPrepareComposer = (request) async {
+      if (reserved != null) {
+        throw AcpBusinessFailureView(
+          kind: AcpBusinessFailureKindView.busy,
+          message: 'Only one preparation is available',
+        );
+      }
+      reserved = request;
+      await gate.future;
+    };
+    h.port.onCancelComposer = (request) async {
+      expect(request, same(reserved));
+      reserved = null;
+      return true;
+    };
+    composer.updateDraft('keep prepared input');
+    final submitting = composer.submit();
+    await h.port.enteredComposerPrepare.future;
+    final original = h.calls('prepareComposer').single as AcpComposerRequest;
+    expect(original.operationId, composer.state.inputId);
+    final cancelling = composer.cancelSubmission();
+    expect(h.calls('cancelComposer'), isEmpty);
+    gate.complete();
+    await cancelling;
+    await submitting;
+    expect(h.calls('cancelComposer'), [same(original)]);
+    expect(h.submissions, isEmpty);
+    expect(h.transport.cancelledOperationIds, isEmpty);
+    expect(owner.state.content, isEmpty);
+    expect(composer.state.draft, 'keep prepared input');
+    await composer.submit();
+    expect(h.submissions.single.text, 'keep prepared input');
+    expect(h.submissions.single.operationId, isNot(original.operationId));
+  });
+
+  test('first ACP submit uses the start frozen id for actual submit and cancellation', () async {
+    final h = _Harness();
+    final start = h.repository.startDraft;
+    start.setAcpService('workspace', 'account');
+    await start.prepareAcp('workspace');
+    start.updateDraft('workspace', 'first frozen input');
+    h.port.composerResult = Completer<AcpComposerReceipt>();
+    final hostCancellation = Completer<bool>();
+    h.port.onCancelComposer = (_) => hostCancellation.future;
+    final sending = start.submit('workspace');
+    await h.port.enteredComposer.future;
+    final request =
+        h.port.calls.where((call) => call.$1 == 'submitComposer').single.$2
+            as AcpComposerRequest;
+    final cancel = start.cancelSubmission('workspace');
+    await h.port.enteredComposerCancel.future;
+    expect(h.calls('prepareComposer'), [same(request)]);
+    expect(h.calls('cancelComposer'), [same(request)]);
+    h.port.composerResult!.completeError(
+      const AcpCommandOutcomeUnknown(
+        command: 'submitComposer',
+        cause: 'lost reply during preparation cancellation',
+      ),
+    );
+    hostCancellation.complete(true);
+    expect(await sending, isFalse);
+    await cancel;
+    expect(h.transport.cancelledOperationIds, isEmpty);
+    expect(h.sessions.conversationForThread('thread')!.state.activeRun, isNull);
+    h.port.composerResult = null;
+    expect(await start.submit('workspace'), isTrue);
+    final retry =
+        h.port.calls.where((call) => call.$1 == 'submitComposer').last.$2
+            as AcpComposerRequest;
+    expect(retry.operationId, isNot(request.operationId));
+  });
+
+  test('a refused cancellation keeps an admitted submission with a lost receipt sealed', () async {
+    final h = _Harness();
+    final owner = await h.open();
+    final composer = await h.composer();
+    final receipt = h.port.composerResult = Completer<AcpComposerReceipt>();
+    final hostCancellation = Completer<bool>();
+    h.port.onCancelComposer = (_) => hostCancellation.future;
+    composer.updateDraft('accepted by host');
+    final submitting = composer.submit();
+    await h.port.enteredComposer.future;
+    final original = h.submissions.single;
+    final cancelling = composer.cancelSubmission();
+    await h.port.enteredComposerCancel.future;
+    const unknown = AcpCommandOutcomeUnknown(
+      command: 'submitComposer',
+      cause: 'lost acceptance receipt',
+    );
+    receipt.completeError(unknown);
+    hostCancellation.complete(false);
+    await cancelling;
+    await submitting;
+    expect(h.calls('cancelComposer'), [same(original)]);
+    expect(h.transport.cancelledOperationIds, isEmpty);
+    expect(owner.state.error, same(unknown));
+    expect(
+      (owner.state.content.single as AcpConversationMessageItem).operationId,
+      original.operationId,
+    );
+    expect(composer.state.draft, 'accepted by host');
+    h.port.composerResult = null;
+    await composer.submit();
+    composer.updateDraft('new draft');
+    await composer.submit();
+    expect(h.submissions, [same(original)]);
+    expect(composer.state.draft, 'new draft');
+  });
+
+  for (final prepareFailure in [
+    AcpBusinessFailureView(
+      kind: AcpBusinessFailureKindView.busy,
+      message: 'Composer capacity unavailable',
+    ),
+    const AcpCommandOutcomeUnknown(
+      command: 'prepareComposer',
+      cause: 'lost prepare response',
+    ),
+  ]) {
+    test(
+      'first ACP prepare failure is unsent and permits explicit retry ($prepareFailure)',
+      () async {
+        final h = _Harness();
+        final start = h.repository.startDraft;
+        start.setAcpService('workspace', 'account');
+        await start.prepareAcp('workspace');
+        start.updateDraft('workspace', 'retry confirmed unsent input');
+        h.port.onPrepareComposer = (_) async => throw prepareFailure;
+        expect(await start.submit('workspace'), isFalse);
+        expect(h.calls('prepareComposer'), hasLength(1));
+        expect(h.submissions, isEmpty);
+        final composer = h.repository.composer('thread');
+        expect(composer.state.draft, 'retry confirmed unsent input');
+        final owner = h.sessions.conversationForThread('thread')!;
+        expect(owner.state.content, isEmpty);
+        expect(
+          owner.state.error,
+          isA<AcpBusinessFailureView>().having(
+            (error) => error.kind,
+            'kind',
+            prepareFailure is AcpBusinessFailureView
+                ? AcpBusinessFailureKindView.busy
+                : AcpBusinessFailureKindView.preparation,
+          ),
+        );
+        h.port.onPrepareComposer = null;
+        expect(await start.submit('workspace'), isTrue);
+        expect(h.calls('open'), hasLength(1));
+        expect(h.submissions.single.text, 'retry confirmed unsent input');
+      },
+    );
+  }
+
+  test('cancelling while first ACP commit is pending never dispatches a later composer submit', () async {
+    final h = _Harness();
+    final start = h.repository.startDraft;
+    start.setAcpService('workspace', 'account');
+    await start.prepareAcp('workspace');
+    start.updateDraft('workspace', 'cancel before prompt');
+    h.port.commitDraftResult = Completer<void>();
+    final sending = start.submit('workspace');
+    await h.port.enteredCommit.future;
+    final cancel = start.cancelSubmission('workspace');
+    expect(h.transport.cancelledOperationIds, isEmpty);
+    h.port.commitDraftResult!.complete();
+    expect(await sending, isFalse);
+    await cancel;
+    expect(h.calls('prepareComposer'), isEmpty);
+    expect(h.submissions, isEmpty);
+    expect(h.repository.composer('thread').state.draft, 'cancel before prompt');
+  });
+
   test(
     'selecting ACP prepares configuration without submitting empty input',
     () async {
@@ -319,7 +521,7 @@ void main() {
       await start.prepareAcp('workspace');
       expect(h.calls('open'), hasLength(1));
       expect(h.calls('commitDraft'), isEmpty);
-      expect(h.calls('prompt'), isEmpty);
+      expect(h.submissions, isEmpty);
     },
   );
 
@@ -358,7 +560,7 @@ void main() {
     );
     expect(start.state.forProject('workspace').text, 'keep this input');
     expect(h.calls('commitDraft'), isEmpty);
-    expect(h.calls('prompt'), isEmpty);
+    expect(h.submissions, isEmpty);
   });
 
   for (final hasFlag in [true, false]) {
@@ -447,7 +649,7 @@ void main() {
           );
         }
         expect(h.calls('commitDraft'), isEmpty);
-        expect(h.calls('prompt'), isEmpty);
+        expect(h.submissions, isEmpty);
       },
     );
   }
@@ -465,12 +667,12 @@ void main() {
     expect(await start.submit('workspace'), isFalse);
     expect(start.state.acpPreparations['workspace'], isA<AcpDraftReady>());
     expect(h.calls('open'), hasLength(1));
-    expect(h.calls('prompt'), isEmpty);
+    expect(h.submissions, isEmpty);
     h.port.commitDraftError = null;
     expect(await start.submit('workspace'), isTrue);
     expect(h.calls('open'), hasLength(1));
     expect(h.calls('commitDraft'), hasLength(2));
-    expect(h.calls('prompt'), hasLength(1));
+    expect(h.submissions, hasLength(1));
   });
 
   test(
@@ -511,11 +713,8 @@ void main() {
         'thread-2',
       );
       expect(h.calls('open'), hasLength(2));
-      expect(h.calls('prompt'), hasLength(1));
-      expect(
-        (h.calls('prompt').single as AcpPromptRequestView).target.threadId,
-        'thread',
-      );
+      expect(h.submissions, hasLength(1));
+      expect(h.submissions.single.target.threadId, 'thread');
       expect(replacement.closes, 0);
     },
   );
@@ -531,7 +730,7 @@ void main() {
       expect(h.calls('closeMember'), hasLength(1));
       expect(h.source.closes, 1);
       expect(h.calls('commitDraft'), isEmpty);
-      expect(h.calls('prompt'), isEmpty);
+      expect(h.submissions, isEmpty);
     },
   );
 
@@ -570,8 +769,8 @@ void main() {
             .id,
         'blob',
       );
-      expect(h.calls('prompt'), isEmpty);
-      expect(h.transport.removed, isEmpty);
+      expect(h.submissions, isEmpty);
+      expect(h.transport.attachmentRpcCalls, 0);
       expect(h.selection.state.selectedThreadId, isNull);
     },
   );
@@ -601,7 +800,7 @@ void main() {
         h.port.commandError = null;
         expect(await start.submit('workspace'), !unknown);
         expect(h.calls('open'), hasLength(1));
-        expect(h.calls('prompt'), hasLength(unknown ? 1 : 2));
+        expect(h.submissions, hasLength(unknown ? 1 : 2));
         expect(composer.state.draft, unknown ? 'first' : 'later draft');
         expect(
           start.state.forProject('workspace').text,
@@ -628,7 +827,7 @@ void main() {
     h.port.promptResult = Completer<AcpRunIdView>();
     final retrying = start.submit('workspace');
     await Future<void>.delayed(Duration.zero);
-    expect(h.calls('prompt'), hasLength(2));
+    expect(h.submissions, hasLength(2));
     h.selection.selectProject('other');
     h.selection.selectProject('workspace');
     start.updateDraft('workspace', 'new page draft');
@@ -715,13 +914,10 @@ void main() {
           (h.calls('open').last as OpenAcpSessionRequestView).accountId,
           accountId,
         );
-        expect(h.calls('prompt'), hasLength(2));
-        final prompt = h.calls('prompt').last as AcpPromptRequestView;
+        expect(h.submissions, hasLength(2));
+        final prompt = h.submissions.last;
         expect(prompt.target, target);
-        expect(
-          (prompt.content.single as AcpTextContentView).text,
-          'replacement input',
-        );
+        expect(prompt.text, 'replacement input');
         expect(oldComposer.state.draft, 'first');
         expect(h.selection.state.selectedThreadId, target.threadId);
       },
@@ -741,7 +937,7 @@ void main() {
     expect(await start.submit('workspace'), isTrue);
     expect(h.transport.openedMetadataThreadIds, ['thread', 'thread']);
     expect(h.calls('commitDraft'), hasLength(1));
-    expect(h.calls('prompt'), hasLength(1));
+    expect(h.submissions, hasLength(1));
     expect(composer.state.draft, isEmpty);
   });
 
@@ -767,19 +963,16 @@ void main() {
     await Future<void>.delayed(Duration.zero);
     composer.updateDraft('later conversation edit');
     final repeated = composer.submit();
-    expect(h.calls('prompt'), isEmpty);
+    expect(h.submissions, isEmpty);
     metadataGate.complete();
     expect(await creating, isTrue);
     await repeated;
     expect(h.calls('open'), hasLength(1));
-    expect(h.calls('prompt'), hasLength(1));
-    expect(
-      (h.calls('prompt').single as AcpPromptRequestView).content.first,
-      isA<AcpTextContentView>().having((value) => value.text, 'text', 'first'),
-    );
+    expect(h.submissions, hasLength(1));
+    expect(h.submissions.single.text, 'first');
     expect(composer.state.draft, 'later conversation edit');
     expect(composer.state.attachments, isEmpty);
-    expect(h.transport.removed, ['first-attachment']);
+    expect(h.transport.attachmentRpcCalls, 0);
   });
 
   test(
@@ -800,14 +993,14 @@ void main() {
         'workspace',
         'frozen',
       );
-      expect(h.transport.removed, isEmpty);
+      expect(h.transport.attachmentRpcCalls, 0);
       h.push(const AcpEventFrameView(AcpInitializedEventView(_capabilities)));
       h.push(_ready);
       h.push(_accepted);
       expect(await creating, isTrue);
-      expect(h.calls('prompt'), hasLength(1));
-      expect(h.transport.reads, ['frozen']);
-      expect(h.transport.removed, ['frozen']);
+      expect(h.submissions, hasLength(1));
+      expect(h.transport.attachmentRpcCalls, 0);
+      expect(h.transport.attachmentRpcCalls, 0);
       expect(h.calls('commitDraft').single, (
         target: _target,
         firstPromptText: '',
@@ -829,7 +1022,7 @@ void main() {
     expect(await creating, isFalse);
     expect(start.state.forProject('workspace').text, 'replacement');
     expect(h.selection.state.selectedThreadId, isNull);
-    expect(h.calls('prompt'), isEmpty);
+    expect(h.submissions, isEmpty);
     expect(h.calls('closeMember'), hasLength(1));
   });
 
@@ -842,7 +1035,7 @@ void main() {
     final creating = start.submit('workspace');
     await h.source.enteredRead.future;
     await Future<void>.delayed(Duration.zero);
-    expect(h.calls('prompt'), hasLength(1));
+    expect(h.submissions, hasLength(1));
     start.updateDraft('workspace', 'next input');
     h.port.promptResult!.completeError(
       AcpBusinessFailureView(
@@ -860,31 +1053,9 @@ void main() {
       (value) => value.forProject('workspace').text.isEmpty,
     );
     expect(h.calls('open'), hasLength(1));
-    expect(h.calls('prompt'), hasLength(2));
+    expect(h.submissions, hasLength(2));
     expect(composer.state.draft, 'next input');
     expect(start.state.forProject('workspace').text, isEmpty);
-  });
-
-  test('failed attachment removal follows the transferred draft for explicit cleanup', () async {
-    final h = _Harness(capabilities: null);
-    final start = h.repository.startDraft;
-    start.setAcpService('workspace', 'account');
-    h.repository.attachments.seedNewThreadIfEmpty(
-      'workspace',
-      ComposerThreadState.idle(
-        attachments: [_attachment('blob', AttachmentModalityView.file)],
-      ),
-    );
-    h.transport.removeSucceeds = false;
-    await h.repository.attachments.removeNewThreadDraft('workspace', 'blob');
-    expect(h.repository.attachments.unresolvedAttachmentIds, ['blob']);
-    expect(await start.submit('workspace'), isFalse);
-    final composer = await h.composer();
-    expect(composer.state.attachments.single.id, 'blob');
-    h.transport.removeSucceeds = true;
-    await h.repository.retryCleanup();
-    expect(composer.state.attachments, isEmpty);
-    expect(h.repository.attachments.unresolvedAttachmentIds, isEmpty);
   });
 
   test('creation waits for Ready and settled, sends frozen input once and retains later edits', () async {
@@ -915,18 +1086,18 @@ void main() {
     await Future<void>.delayed(Duration.zero);
     expect(finished, isFalse);
     expect(h.calls('commitDraft'), isEmpty);
-    expect(h.calls('prompt'), isEmpty);
+    expect(h.submissions, isEmpty);
     h.push(_accepted);
     await h.port.enteredCommit.future;
     expect(h.calls('commitDraft').single, (
       target: _target,
       firstPromptText: firstPromptText,
     ));
-    expect(h.calls('prompt'), isEmpty);
-    expect(h.transport.reads, isEmpty);
+    expect(h.submissions, isEmpty);
+    expect(h.transport.attachmentRpcCalls, 0);
     expect(h.selection.state.selectedThreadId, isNull);
     h.port.commitDraftResult!.complete();
-    await h.transport.readEntered.future;
+    await h.port.enteredComposer.future;
     await Future<void>.delayed(Duration.zero);
     start.updateDraft('workspace', 'edited while sending');
     expect(await start.submit('workspace'), isFalse);
@@ -942,15 +1113,17 @@ void main() {
           .expectedConnectionRevision,
       BigInt.from(17),
     );
-    final content = (h.calls('prompt').single as AcpPromptRequestView).content;
-    expect((content.first as AcpTextContentView).text, firstPromptText);
-    expect(content.last, isA<AcpEmbeddedResourceView>());
-    expect(h.transport.removed, ['old']);
+    final request = h.submissions.single;
+    expect(request.text, firstPromptText);
+    expect(request.attachments.single.id, 'old');
+    expect(h.transport.attachmentRpcCalls, 0);
     expect(start.state.forProject('workspace').text, isEmpty);
     await composer.discard();
-    expect(h.transport.removed, [
-      'old',
-    ], reason: 'consumed attachment is released only once');
+    expect(
+      h.transport.attachmentRpcCalls,
+      0,
+      reason: 'borrowed sources are never deleted',
+    );
   });
 
   test(
@@ -964,15 +1137,8 @@ void main() {
       final sending = composer.submit();
       await Future<void>.delayed(Duration.zero);
       composer.updateDraft('newer');
-      expect(h.calls('prompt'), hasLength(1));
-      expect(
-        (h.calls('prompt').single as AcpPromptRequestView).content.single,
-        isA<AcpTextContentView>().having(
-          (value) => value.text,
-          'text',
-          'frozen',
-        ),
-      );
+      expect(h.submissions, hasLength(1));
+      expect(h.submissions.single.text, 'frozen');
       h.port.promptResult!.complete(h.port.run);
       await sending;
       expect(composer.state.draft, 'newer');
@@ -1028,20 +1194,17 @@ void main() {
       ),
     );
     expect(h.source.closes, 1);
-    expect(h.calls('prompt'), isEmpty);
+    expect(h.submissions, isEmpty);
     replacement.frames.add(_ready);
     replacement.read!.complete(replacement.frames.removeFirst());
     await owner.source.waitFor((state) => state.ready);
-    expect(h.calls('prompt'), isEmpty, reason: 'Ready is not Settled');
+    expect(h.submissions, isEmpty, reason: 'Ready is not Settled');
     replacement.read!.complete(_accepted);
     await sending;
-    expect(h.calls('prompt'), hasLength(1));
-    final prompt = h.calls('prompt').single as AcpPromptRequestView;
+    expect(h.submissions, hasLength(1));
+    final prompt = h.submissions.single;
     expect(prompt.target, nextTarget);
-    expect(
-      (prompt.content.single as AcpTextContentView).text,
-      'frozen recovery input',
-    );
+    expect(prompt.text, 'frozen recovery input');
     expect(composer.state.draft, 'later edit');
     expect(owner.state.content, isNot(same(previous.state.content)));
   });
@@ -1075,7 +1238,7 @@ void main() {
           await composer.discard();
         }
         await sending.timeout(const Duration(seconds: 5));
-        expect(h.calls('prompt'), isEmpty);
+        expect(h.submissions, isEmpty);
         expect(composer.state.isSubmissionPending, isFalse);
       },
     );
@@ -1136,11 +1299,7 @@ void main() {
     expect(owner.state.pendingPermissions, isEmpty);
     expect(owner.state.activeRun, h.port.run);
     expect(h.port.calls.map((call) => call.$1), ['open', 'prompt', 'open']);
-    expect(
-      h.calls('prompt'),
-      hasLength(1),
-      reason: 'old prompt is still active',
-    );
+    expect(h.submissions, isEmpty, reason: 'old prompt is still active');
     expect(composer.state.draft, 'wait for the old run');
     expect(composer.state.error, contains('busy'));
 
@@ -1160,17 +1319,11 @@ void main() {
       ),
     );
     await owner.source.waitFor((state) => state.activeRun == null);
-    expect(h.calls('prompt'), hasLength(1), reason: 'completion never resends');
+    expect(h.submissions, isEmpty, reason: 'completion never resends');
     composer.updateDraft('new explicit send');
     await composer.submit();
     expect(h.calls('open'), hasLength(2), reason: 'healthy owner is reused');
-    expect(h.calls('prompt'), hasLength(2));
-    expect(
-      ((h.calls('prompt').last as AcpPromptRequestView).content.single
-              as AcpTextContentView)
-          .text,
-      'new explicit send',
-    );
+    expect(h.submissions.single.text, 'new explicit send');
   });
 
   test('recovery failure retains edited draft and only a new send retries the member', () async {
@@ -1206,7 +1359,7 @@ void main() {
       AcpSettledFrameView(AcpFailureView<void>(failure)),
     );
     await sending;
-    expect(h.calls('prompt'), isEmpty);
+    expect(h.submissions, isEmpty);
     expect(composer.state.draft, 'send only this edit next');
     expect(composer.state.error, failure.toString());
     expect(failed.state.content, same(previous.state.content));
@@ -1224,13 +1377,8 @@ void main() {
     );
     await composer.submit();
     expect(h.calls('open'), hasLength(3));
-    expect(h.calls('prompt'), hasLength(1));
-    expect(
-      ((h.calls('prompt').single as AcpPromptRequestView).content.single
-              as AcpTextContentView)
-          .text,
-      'send only this edit next',
-    );
+    expect(h.submissions, hasLength(1));
+    expect(h.submissions.single.text, 'send only this edit next');
     expect(composer.state.draft, isEmpty);
     expect(failedSource.closes, 1);
   });
@@ -1292,7 +1440,7 @@ void main() {
           'visible partial replay',
         );
         expect(draft.state.draft, 'keep typed input');
-        expect(h.calls('prompt'), isEmpty);
+        expect(h.submissions, isEmpty);
 
         h.port.sources.add(
           ControlledAcpObservation([
@@ -1302,7 +1450,7 @@ void main() {
           ]),
         );
         await draft.submit();
-        expect(h.calls('prompt'), hasLength(1));
+        expect(h.submissions, hasLength(1));
         expect(draft.state.draft, isEmpty);
       },
     );
@@ -1340,7 +1488,7 @@ void main() {
       );
       expect(unavailableOwner.canRecover, isTrue);
       expect(unavailable.closes, 1);
-      expect(h.calls('prompt'), isEmpty);
+      expect(h.submissions, isEmpty);
       expect(h.calls('open'), hasLength(attempt + 2));
     }
     h.port.sources.add(
@@ -1352,7 +1500,7 @@ void main() {
     );
     await composer.submit();
     expect(h.calls('open'), hasLength(4));
-    expect(h.calls('prompt'), hasLength(1));
+    expect(h.submissions, hasLength(1));
     expect(composer.state.draft, isEmpty);
   });
 
@@ -1377,7 +1525,7 @@ void main() {
       (h.calls('open').last as OpenAcpSessionRequestView).intent,
       isA<AcpRecoverIntentView>(),
     );
-    expect(h.calls('prompt'), hasLength(1));
+    expect(h.submissions, hasLength(1));
     expect(composer.state.draft, isEmpty);
   });
 
@@ -1399,68 +1547,7 @@ void main() {
       expect(h.selection.state.selectedThreadId, isNull);
       expect(start.state.forProject('workspace').text, 'new page draft');
       expect(h.repository.composer('thread').state.draft, isEmpty);
-      expect(
-        (h.calls('prompt').single as AcpPromptRequestView).content.single,
-        isA<AcpTextContentView>().having(
-          (value) => value.text,
-          'text',
-          'preserved in created composer',
-        ),
-      );
-    },
-  );
-
-  test(
-    'attachment bytes and ledger survive removal during serialization and send',
-    () async {
-      final h = _Harness();
-      await h.open();
-      final composer = await h.composer();
-      h.transport.admissionResult = [
-        _attachment('blob', AttachmentModalityView.file),
-      ];
-      await composer.addLocalAttachments(['/input.bin']);
-      h.transport.bytesGate = Completer<Uint8List>();
-      h.port.promptResult = Completer<AcpRunIdView>();
-      final sending = composer.submit();
-      await h.transport.readEntered.future;
-      await composer.removeAttachment('blob');
-      expect(h.transport.removed, isEmpty);
-      h.transport.bytesGate!.complete(Uint8List.fromList([9, 8, 7]));
-      await Future<void>.delayed(Duration.zero);
-      final block =
-          (h.calls('prompt').single as AcpPromptRequestView).content.single
-              as AcpEmbeddedResourceView;
-      expect(
-        (block.resource as AcpBlobResourceContentsView).blob,
-        base64Encode([9, 8, 7]),
-      );
-      expect(block.resource.uri, isNot(contains('/input.bin')));
-      expect(h.transport.removed, isEmpty);
-      h.port.promptResult!.complete(h.port.run);
-      await sending;
-      expect(h.transport.removed, ['blob']);
-    },
-  );
-
-  test(
-    'image uses original bytes, not preview, and clears after admission',
-    () async {
-      final h = _Harness();
-      await h.open();
-      final composer = await h.composer();
-      h.transport.admissionResult = [
-        _attachment('image', AttachmentModalityView.image),
-      ];
-      await composer.addLocalAttachments(['/image.png']);
-      await composer.submit();
-      final image =
-          (h.calls('prompt').single as AcpPromptRequestView).content.single
-              as AcpImageContentView;
-      expect(image.data, base64Encode([1, 2, 3]));
-      expect(image.mimeType, 'image/png');
-      expect(composer.state.attachments, isEmpty);
-      expect(h.transport.removed, ['image']);
+      expect(h.submissions.single.text, 'preserved in created composer');
     },
   );
 
@@ -1480,7 +1567,7 @@ void main() {
       composer.updateDraft('edited');
       h.port.commandError = null;
       await composer.submit();
-      expect(h.calls('prompt'), hasLength(1));
+      expect(h.submissions, hasLength(1));
       expect(composer.state.draft, 'edited');
     },
   );
@@ -1539,7 +1626,7 @@ void main() {
         if (!completedBeforeReceipt) {
           await composer.submit();
           expect(
-            h.calls('prompt'),
+            h.submissions,
             hasLength(1),
             reason: 'no new completion evidence in the original instance',
           );
@@ -1554,18 +1641,15 @@ void main() {
         );
         await composer.submit();
         expect(h.calls('open'), hasLength(1));
-        expect(h.calls('prompt'), hasLength(2));
-        final sent = h.calls('prompt').last as AcpPromptRequestView;
+        expect(h.submissions, hasLength(2));
+        final sent = h.submissions.last;
         expect(sent.target, _target);
-        expect(
-          (sent.content.single as AcpTextContentView).text,
-          'different new input',
-        );
+        expect(sent.text, 'different new input');
         expect(composer.state.draft, isEmpty);
         composer.updateDraft('sealed unknown input');
         await composer.submit();
         expect(
-          h.calls('prompt'),
+          h.submissions,
           hasLength(2),
           reason: 'unknown frozen input stays sealed',
         );
@@ -1631,14 +1715,14 @@ void main() {
     expect(owner, isNot(same(original)));
     expect(owner.state.target, _target);
     expect(
-      h.calls('prompt'),
+      h.submissions,
       hasLength(1),
       reason: 'reattachment alone is not completion',
     );
     expect(owner.state.lastCompleted, same(original.state.lastCompleted));
     await composer.submit();
     expect(
-      h.calls('prompt'),
+      h.submissions,
       hasLength(1),
       reason: 'old completion cannot unlock input',
     );
@@ -1668,7 +1752,7 @@ void main() {
     expect(latest, isNot(same(owner)));
     expect(latest.state.target, _target);
     expect(latest.state.lastCompleted?.run, unknownRun);
-    expect(h.calls('prompt'), hasLength(1), reason: 'completion never sends');
+    expect(h.submissions, hasLength(1), reason: 'completion never sends');
     expect(latest.state.activeRun, isNull);
     expect(latest.state.pendingPermissions, isEmpty);
     h.port.run = AcpRunIdView(
@@ -1677,17 +1761,12 @@ void main() {
     );
     await composer.submit();
     expect(h.calls('open'), hasLength(3));
-    expect(h.calls('prompt'), hasLength(2));
-    expect(
-      ((h.calls('prompt').last as AcpPromptRequestView).content.single
-              as AcpTextContentView)
-          .text,
-      'new input after real completion',
-    );
+    expect(h.submissions, hasLength(2));
+    expect(h.submissions.last.text, 'new input after real completion');
     expect(composer.state.draft, isEmpty);
     composer.updateDraft('sealed original input');
     await composer.submit();
-    expect(h.calls('prompt'), hasLength(2));
+    expect(h.submissions, hasLength(2));
     expect(composer.state.draft, 'sealed original input');
     // A different Rust instance must start without the old terminal or active run.
     final nextTarget = AcpSessionTargetView(
@@ -1758,7 +1837,7 @@ void main() {
     );
     await composer.submit();
     expect(h.calls('open'), hasLength(2));
-    expect(h.calls('prompt'), hasLength(1));
+    expect(h.submissions, hasLength(1));
     expect(composer.state.error, failure.toString());
     expect(composer.state.draft, 'different explicit input');
     composer.updateDraft('original unknown input');
@@ -1779,7 +1858,7 @@ void main() {
     await composer.submit();
     expect(h.calls('open'), hasLength(3));
     expect(
-      h.calls('prompt'),
+      h.submissions,
       hasLength(1),
       reason: 'same runtime cannot retire an unknown prompt outcome',
     );
@@ -1807,21 +1886,14 @@ void main() {
     );
     await composer.submit();
     expect(h.calls('open'), hasLength(4));
-    final prompts = h.calls('prompt').cast<AcpPromptRequestView>().toList();
+    final prompts = h.submissions.toList();
     expect(prompts, hasLength(2));
     expect(prompts.last.target, nextTarget);
-    expect(
-      (prompts.last.content.single as AcpTextContentView).text,
-      'different explicit input',
-    );
+    expect(prompts.last.text, 'different explicit input');
     expect(composer.state.draft, isEmpty);
     composer.updateDraft('original unknown input');
     await composer.submit();
-    expect(
-      h.calls('prompt'),
-      hasLength(2),
-      reason: 'never replay unknown input',
-    );
+    expect(h.submissions, hasLength(2), reason: 'never replay unknown input');
     expect(composer.state.draft, 'original unknown input');
   });
 
@@ -1872,7 +1944,7 @@ void main() {
       await composer.submit();
       await closeComposer;
       composerWatch.cancel();
-      expect(sending.calls('prompt'), isEmpty);
+      expect(sending.submissions, isEmpty);
       expect(composer.state.draft, 'preserved');
     },
   );
@@ -1921,27 +1993,31 @@ void main() {
     expect(otherSource.closes, 1);
   });
 
-  test('metadata removal during preparation blocks the frozen target and keeps the draft', () async {
-    final h = _Harness();
-    await h.open();
+  test('metadata removal while waiting for Ready blocks the frozen target and keeps the draft', () async {
+    final h = _Harness(ready: false);
+    await h.sessions.openConversation(
+      OpenAcpSessionRequestView(
+        accountId: 'account',
+        expectedConnectionRevision: BigInt.one,
+        workspaceId: 'workspace',
+        threadId: 'thread',
+        intent: const AcpLoadIntentView(AcpRemoteSessionId('remote')),
+      ),
+    );
     final composer = await h.composer();
     composer.updateDraft('do not redirect');
-    h.transport.admissionResult = [
-      _attachment('frozen', AttachmentModalityView.file),
-    ];
     await composer.addRemoteAttachment('https://example.test/context.bin');
-    h.transport.bytesGate = Completer<Uint8List>();
+    final ref = composer.state.attachments.single;
     final sending = composer.submit();
-    await h.transport.readEntered.future;
+    await h.source.enteredRead.future;
     h.transport.emitThread(null, 'thread', revision: 2);
-    await Future<void>.delayed(Duration.zero);
-    h.transport.bytesGate!.complete(Uint8List.fromList([1, 2, 3]));
+    h.push(const AcpEventFrameView(AcpInitializedEventView(_capabilities)));
+    h.push(_ready);
+    h.push(_accepted);
     await sending;
-    expect(h.calls('prompt'), isEmpty);
+    expect(h.submissions, isEmpty);
     expect(composer.state.draft, 'do not redirect');
-    expect(composer.state.attachments.single.id, 'frozen');
-    await composer.close();
-    expect(h.transport.directoryCloseCalls, greaterThan(0));
+    expect(composer.state.attachments.single, ref);
   });
 
   test(
@@ -1950,22 +2026,22 @@ void main() {
       final h = _Harness();
       await h.open();
       final composer = await h.composer();
-      h.transport.admissionResult = [
-        _attachment('blob', AttachmentModalityView.file),
-      ];
       await composer.addRemoteAttachment('https://example.test/data.bin');
       h.port.commandError = AcpBusinessFailureView(
         kind: AcpBusinessFailureKindView.invalidOption,
         message: 'rejected',
       );
       await composer.submit();
-      expect(composer.state.attachments.single.id, 'blob');
-      expect(h.transport.removed, isEmpty);
+      expect(
+        composer.state.attachments.single.source,
+        isA<RemoteUrlAttachmentSource>(),
+      );
+      expect(h.transport.attachmentRpcCalls, 0);
       h.port.commandError = null;
       await composer.submit();
-      expect(h.calls('prompt'), hasLength(2));
+      expect(h.submissions, hasLength(2));
       expect(composer.state.attachments, isEmpty);
-      expect(h.transport.removed, ['blob']);
+      expect(h.transport.attachmentRpcCalls, 0);
     },
   );
 
@@ -1982,37 +2058,14 @@ void main() {
         const AcpBooleanConfigValueView(true),
       );
       await composer.submit();
-      expect(h.calls('prompt'), isEmpty);
+      expect(h.submissions, isEmpty);
       h.port.configureResult!.completeError(StateError('failed'));
       await expectLater(configuring, throwsStateError);
       await composer.submit();
-      expect(h.calls('prompt'), isEmpty);
+      expect(h.submissions, isEmpty);
       expect(composer.state.draft, 'preserved');
     },
   );
-
-  test('unsupported video and unknown image capability keep attachments without reading', () async {
-    for (final modality in [
-      AttachmentModalityView.video,
-      AttachmentModalityView.image,
-    ]) {
-      final h = _Harness(capabilities: null);
-      h.repository.attachments.seedNewThreadIfEmpty(
-        'workspace',
-        ComposerThreadState.idle(
-          attachments: [_attachment('unsupported', modality)],
-        ),
-      );
-      h.repository.startDraft.setAcpService('workspace', 'account');
-      expect(await h.repository.startDraft.submit('workspace'), isFalse);
-      final composer = await h.composer();
-      await composer.submit();
-      expect(composer.state.attachments.single.id, 'unsupported');
-      expect(h.transport.reads, isEmpty);
-      expect(h.calls('prompt'), isEmpty);
-      expect(h.transport.removed, isEmpty);
-    }
-  });
 
   test(
     'ACP preparation carries worktree intent without creating a Native session',
@@ -2024,7 +2077,7 @@ void main() {
       start.updateDraft('workspace', 'first');
       expect(await start.submit('workspace'), isTrue);
       expect(h.calls('open'), hasLength(1));
-      expect(h.calls('prompt'), hasLength(1));
+      expect(h.submissions, hasLength(1));
       expect(h.native.calls, 0);
     },
   );
@@ -2071,15 +2124,8 @@ void main() {
       final composer = await h.composer();
       expect(composer.state.draft, isEmpty);
       expect(await start.submit('workspace'), isFalse);
-      expect(h.calls('prompt'), hasLength(1));
-      expect(
-        (h.calls('prompt').single as AcpPromptRequestView).content.single,
-        isA<AcpTextContentView>().having(
-          (value) => value.text,
-          'text',
-          'remote draft',
-        ),
-      );
+      expect(h.submissions, hasLength(1));
+      expect(h.submissions.single.text, 'remote draft');
       expect(h.native.calls, 0);
     },
   );

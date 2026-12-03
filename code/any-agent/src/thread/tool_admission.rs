@@ -54,14 +54,11 @@ impl From<ColdStoreError> for AdmissionRefusal {
 }
 
 impl AdmissionRefusal {
-    pub(super) fn is_temporary(&self) -> bool {
-        self.error.source.is::<StorageAdmissionBackpressure>()
-    }
-
-    pub(super) fn release(self) {
+    pub(super) fn release(self) -> ColdStoreError {
         for budget in self.provisional {
             budget.release();
         }
+        self.error
     }
 }
 

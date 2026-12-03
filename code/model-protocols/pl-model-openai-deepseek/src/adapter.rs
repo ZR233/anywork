@@ -19,6 +19,10 @@ pub static ADAPTER: Adapter = Adapter {
     discovery: CATALOG,
     discovery_query_params: &[],
     discovery_page_token_param: None,
+    files: &pl_model_openai_wire::files::OpenAiFiles::with_upload(
+        &crate::upload::FILE_UPLOAD,
+        crate::upload::purpose,
+    ),
     file_upload: Some(&crate::upload::FILE_UPLOAD),
     prepare_request: None,
     hosted_search_label: Some((crate::endpoint::HOSTED_SEARCH_DIALECT, "deepseek_responses")),

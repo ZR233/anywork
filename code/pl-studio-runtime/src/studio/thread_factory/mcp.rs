@@ -7,7 +7,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 use crate::{McpScope, ThreadMcpLifecycleKind, ThreadMcpServerState, ThreadMcpStateSnapshot};
 use anyhow::Result;
-use pl_tool::command::ExecutorCommandBackend;
+use pl_tool::command::WorkspaceExecutionBinding;
 use pl_tool::mcp::{
     McpAvailabilityKind, McpAvailabilitySnapshot, McpResetScope, McpRuntime, McpRuntimeHandle,
     McpTurnLease,
@@ -116,7 +116,7 @@ pub(crate) struct ThreadMcpOwner {
     pub(super) lifetime: Arc<ThreadToolLifetime>,
     pub(super) scope: McpScope,
     pub(super) workspace_root: PathBuf,
-    remote_commands: Mutex<Option<Arc<ExecutorCommandBackend>>>,
+    remote_binding: Mutex<Option<WorkspaceExecutionBinding>>,
     pub(super) runtime: McpRuntimeHandle,
     servers: Mutex<BTreeMap<String, ResolvedThreadMcpServer>>,
     settings_revision: Mutex<u64>,
@@ -141,7 +141,7 @@ impl ThreadMcpOwner {
         lifetime: Arc<ThreadToolLifetime>,
         scope: McpScope,
         workspace_root: PathBuf,
-        remote_commands: Option<Arc<ExecutorCommandBackend>>,
+        remote_binding: Option<WorkspaceExecutionBinding>,
         runtime: McpRuntimeHandle,
         servers: BTreeMap<String, ResolvedThreadMcpServer>,
     ) -> Arc<Self> {
@@ -159,7 +159,7 @@ impl ThreadMcpOwner {
             lifetime,
             scope,
             workspace_root,
-            remote_commands: Mutex::new(remote_commands),
+            remote_binding: Mutex::new(remote_binding),
             runtime,
             servers: Mutex::new(servers),
             settings_revision: Mutex::new(0),
@@ -282,15 +282,15 @@ impl ThreadMcpOwner {
         self.start_close(events).await
     }
 
-    fn remote_commands(&self) -> Option<Arc<ExecutorCommandBackend>> {
-        self.remote_commands
+    fn remote_binding(&self) -> Option<WorkspaceExecutionBinding> {
+        self.remote_binding
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
     }
 
-    fn matches_remote(&self, remote: Option<&ExecutorCommandBackend>) -> bool {
-        match (self.remote_commands().as_deref(), remote) {
+    fn matches_remote(&self, remote: Option<&WorkspaceExecutionBinding>) -> bool {
+        match (self.remote_binding().as_ref(), remote) {
             (None, None) => true,
             (Some(previous), Some(current)) => previous.is_same_binding(current),
             _ => false,
@@ -300,10 +300,10 @@ impl ThreadMcpOwner {
     fn update_resolved(
         &self,
         servers: BTreeMap<String, ResolvedThreadMcpServer>,
-        remote: Option<Arc<ExecutorCommandBackend>>,
+        remote: Option<WorkspaceExecutionBinding>,
     ) {
         *self
-            .remote_commands
+            .remote_binding
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = remote;
         self.set_servers(servers);
@@ -459,7 +459,7 @@ impl ThreadMcpOwner {
         self: &Arc<Self>,
         resolved: BTreeMap<String, ResolvedThreadMcpServer>,
         authorization: Option<any_agent::tool::opaque::ToolAuthorization>,
-        remote: Option<Arc<ExecutorCommandBackend>>,
+        remote: Option<WorkspaceExecutionBinding>,
         events: &ProductEventBus,
         cancellation: &CancellationToken,
     ) -> Result<McpTurnLease, ThreadAssemblyError> {
@@ -471,7 +471,7 @@ impl ThreadMcpOwner {
         };
         // A refresh may have queued behind the initial required gate. Recheck after acquiring
         // the lock so it cannot turn into a second waiter for the optional background batch.
-        if self.matches_servers(&resolved) && self.matches_remote(remote.as_deref()) {
+        if self.matches_servers(&resolved) && self.matches_remote(remote.as_ref()) {
             self.preparation_error()?;
             return self
                 .runtime
@@ -773,7 +773,7 @@ impl StudioThreadFactory {
             },
             None => McpScope::Host,
         };
-        let remote_commands = remote.map(|host| Arc::new(host.commands().clone()));
+        let remote_binding = remote.map(|host| host.commands().binding());
         let resolved = self
             .services
             .config_runtime
@@ -781,7 +781,7 @@ impl StudioThreadFactory {
                 &scope,
                 workspace.root(),
                 self.services.store.paths().home(),
-                remote_commands.clone(),
+                remote_binding.clone(),
             )
             .map_err(|error| resource_error("resolve Thread MCP servers", error))?;
         match preparation {
@@ -795,7 +795,7 @@ impl StudioThreadFactory {
                     lifetime.clone(),
                     scope,
                     workspace.root().to_path_buf(),
-                    remote_commands.clone(),
+                    remote_binding.clone(),
                     runtime.handle(),
                     resolved.servers.clone(),
                 );
@@ -815,7 +815,7 @@ impl StudioThreadFactory {
                     .prepare_required(
                         resolved.servers,
                         Some(resolved.authorization.clone()),
-                        remote_commands,
+                        remote_binding,
                         &self.services.product_events,
                         cancellation,
                     )
@@ -860,7 +860,7 @@ impl StudioThreadFactory {
                             lifetime.clone(),
                             scope,
                             workspace.root().to_path_buf(),
-                            remote_commands.clone(),
+                            remote_binding.clone(),
                             runtime.handle(),
                             resolved.servers.clone(),
                         );
@@ -883,7 +883,7 @@ impl StudioThreadFactory {
                     return Err(any_agent::thread::ThreadError::Cancelled.into());
                 }
                 if owner.matches_servers(&resolved.servers)
-                    && owner.matches_remote(remote_commands.as_deref())
+                    && owner.matches_remote(remote_binding.as_ref())
                 {
                     owner.preparation_error()?;
                     let lease = self
@@ -900,7 +900,7 @@ impl StudioThreadFactory {
                     .prepare_required(
                         resolved.servers,
                         Some(resolved.authorization.clone()),
-                        remote_commands,
+                        remote_binding,
                         &self.services.product_events,
                         cancellation,
                     )
@@ -1098,7 +1098,7 @@ impl StudioThreadFactory {
                 &owner.scope,
                 &owner.workspace_root,
                 self.services.store.paths().home(),
-                owner.remote_commands(),
+                owner.remote_binding(),
             )
             .map_err(|_| anyhow::anyhow!("failed to resolve Thread MCP configuration"))
     }
@@ -1790,23 +1790,29 @@ mod refresh_tests {
                     tool.definition(),
                     ToolCallPolicy::DirectOnly,
                 )?;
+                let call = pl_provider_fixture::RealtimeToolCall {
+                    item_id: "late-call",
+                    call_id: "late-call",
+                    name: &descriptor.exposed_name,
+                    arguments: "{}".into(),
+                }
+                .program(&descriptor.exposed_name);
                 thread = Some(AgentHost::start(
                     owner.thread_id.clone(),
                     DynModelSession::new(binding_host::Calls {
-                        calls: [(descriptor.exposed_name.clone(), "{}".into())].into(),
+                        calls: [(call.name.into(), call.arguments)].into(),
                         requests: Default::default(),
                     }),
                 )?);
                 let current_thread = thread.as_ref().unwrap();
                 let registration = current_thread
-                    .register_tools(vec![tool.registration(prepared)])
+                    .register_tools(binding_host::native_tools(
+                        pl_tool::lua::LuaTool::new(),
+                        [tool.registration(prepared)],
+                    ))
                     .await;
                 if registration.is_ok() {
-                    // If registration regresses, actually try the new invocation and retain the
-                    // peer-call assertion below; an authorization comparison alone is insufficient.
-                    current_thread
-                        .reveal_tools(vec![descriptor.exposed_name])
-                        .await?;
+                    // Try the call through Lua so the peer log exposes any regranted binding.
                     let _outcome = current_thread
                         .run_turn(binding_host::turn("late-call"))
                         .await;
@@ -1907,9 +1913,9 @@ mod refresh_tests {
         use crate::test_support::storage::close_factory;
         use crate::{CreateMcpDocumentRequest, McpScope};
         use any_agent::{
-            context::{ContextContent, ContextSource},
+            context::ContextContent,
             model::DynModelSession,
-            thread::AgentHost,
+            thread::{AgentHost, ToolOutcome},
             tool::opaque::Registration,
         };
         use anyhow::Context;
@@ -1934,25 +1940,13 @@ mod refresh_tests {
             registration: Registration,
             raw: &str,
         ) -> anyhow::Result<String> {
-            use any_agent::tool::opaque::ToolExposure;
-            use pl_agent_tool::{Tool, ToolHandle};
-            use pl_tool::binding::{ToolCallPolicy, prepare_registration};
-
-            let mut call = pl_provider_fixture::RealtimeToolCall {
+            let call = pl_provider_fixture::RealtimeToolCall {
                 item_id: "probe",
                 call_id: "probe",
                 name: tool_id,
                 arguments: raw.to_owned(),
-            };
-            let mut registrations = Vec::new();
-            if matches!(registration.exposure(), ToolExposure::NestedOnly { .. }) {
-                let lua = pl_tool::lua::LuaTool::new();
-                let exec =
-                    prepare_registration("exec", lua.definition(), ToolCallPolicy::DirectOnly)?;
-                registrations.push(exec.attach(ToolHandle::new(lua)).with_nested_calls());
-                call = call.program(tool_id);
             }
-            registrations.push(registration);
+            .program(tool_id);
             let thread = AgentHost::start(
                 id.into(),
                 DynModelSession::new(binding_host::Calls {
@@ -1961,24 +1955,39 @@ mod refresh_tests {
                 }),
             )?;
             let result = async {
-                thread.register_tools(registrations).await?;
-                thread.reveal_tools(vec![tool_id.into()]).await?;
+                thread
+                    .register_tools(binding_host::native_tools(
+                        pl_tool::lua::LuaTool::new(),
+                        [registration],
+                    ))
+                    .await?;
                 thread
                     .run_turn(binding_host::turn("reconnect-proof"))
                     .await?;
-                let snapshot = thread.snapshot();
-                Ok(snapshot
-                    .context
-                    .records
+                let effects = thread.effects().await?;
+                let mut deliveries = effects
                     .iter()
-                    .filter(|record| matches!(record.source, ContextSource::ToolResult { .. }))
-                    .flat_map(|record| &record.content)
-                    .filter_map(|part| match part {
-                        ContextContent::Text { text } => Some(text.as_ref()),
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n"))
+                    .flat_map(|effect| effect.deliveries.iter())
+                    .filter(|delivery| delivery.tool_id == tool_id);
+                let delivery = deliveries
+                    .next()
+                    .context("original business tool delivery")?;
+                anyhow::ensure!(deliveries.next().is_none(), "business call was repeated");
+                match &delivery.outcome {
+                    // Text-only MCP responses have no Lua data value.
+                    ToolOutcome::Succeeded => Ok(delivery
+                        .output
+                        .content()
+                        .iter()
+                        .filter_map(|part| match part {
+                            ContextContent::Text { text } => Some(text.as_ref()),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n")),
+                    ToolOutcome::Failed(error) => Ok(error.to_string()),
+                    outcome => anyhow::bail!("unexpected business call outcome: {outcome:?}"),
+                }
             }
             .await;
             thread.close().await?;

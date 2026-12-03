@@ -2,9 +2,9 @@
 use super::*;
 use crate::ThreadMcpLifecycleKind as Lifecycle;
 use crate::config::{ConfigPaths, ConfigStore};
-use crate::studio::runtime::thread_service::test_support::{options, request, standalone_config};
+use crate::studio::runtime::discovery_fixture::{self, Discovery, Probe};
+use crate::studio::runtime::thread_service::test_support::{options, request};
 use anyhow::Context;
-use pl_model::model::ModelDefinition;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -224,13 +224,8 @@ impl Environment {
             .optional(),
         ])
         .await?;
-        let mut model = ModelDefinition::compatible("standalone-model");
-        model
-            .extra
-            .binding
-            .set_transport(pl_model::model::ModelTransportProfile::responses_http());
         let store = ConfigStore::new(ConfigPaths::from_config_dir(&home));
-        let mut config = standalone_config(provider.base_url(), model)
+        let mut config = discovery_fixture::configuration(&provider)
             .context("prepare MCP fixture configuration")?;
         config.skills.enabled = false;
         store
@@ -269,6 +264,45 @@ impl Environment {
             .create_thread_command(self.project_id.clone(), request, None)
             .await
     }
+
+    async fn discover(
+        &self,
+        thread: &any_agent::thread::AgentHost,
+        ids: &[&str],
+    ) -> Result<Discovery> {
+        let mut snapshots = thread.subscribe();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(snapshot) = snapshots.next().await {
+                use any_agent::thread::input::InputState;
+                if let any_agent::thread::input::InputExecution::Failed { error } =
+                    &snapshot.input_execution
+                {
+                    return Err(anyhow::Error::new(error.clone()));
+                }
+                if snapshot.execution.is_none()
+                    && snapshot
+                        .inputs
+                        .iter()
+                        .all(|input| input.state != InputState::Pending)
+                {
+                    return Ok(());
+                }
+            }
+            anyhow::bail!("Thread closed before its submitted input settled")
+        })
+        .await
+        .context("initial MCP fixture input did not settle")??;
+        let probe = Probe::queue(
+            self.provider
+                .lock()
+                .unwrap()
+                .as_mut()
+                .context("fixture provider")?,
+            ids,
+        );
+        probe.run(thread).await
+    }
+
     async fn shutdown(&self) -> Result<()> {
         let result = self.runtime.shutdown_runtime().await;
         let provider = self.provider.lock().unwrap().take();
@@ -314,37 +348,27 @@ fn tool_id(server: &str) -> String {
     format!("mcp__{server}__probe")
 }
 async fn wait_tool(
-    runtime: &StudioRuntime,
+    env: &Environment,
     thread: &any_agent::thread::AgentHost,
     id: String,
 ) -> Result<()> {
     let mut snapshots = thread.subscribe();
-    let mut events = runtime.agent_facility.product_events.subscribe_internal();
+    let mut events = env
+        .runtime
+        .agent_facility
+        .product_events
+        .subscribe_internal();
+    let mut checked_revision = None;
 
     loop {
-        if tokio::time::timeout(
-            Duration::from_secs(5),
-            thread.reveal_tools(vec![id.clone()]),
-        )
-        .await
-        .with_context(|| {
-            format!(
-                "actor did not answer reveal; model={:?}",
-                thread.snapshot().model_execution
-            )
-        })?
-        .is_ok()
-        {
-            assert!(
-                thread
-                    .snapshot()
-                    .discovered_tools
-                    .iter()
-                    .any(|tool| tool.tool_id == id)
-            );
-            return Ok(());
+        let revision = thread.snapshot().runtime_bundle.revision;
+        if checked_revision != Some(revision) {
+            checked_revision = Some(revision);
+            if env.discover(thread, &[&id]).await?.found(&id) {
+                return Ok(());
+            }
         }
-        let issues = runtime.recovery_issues();
+        let issues = env.runtime.recovery_issues();
         if let Some(issue) = issues
             .iter()
             .find(|issue| issue.category == crate::studio::StudioRecoveryIssueCategory::ToolCatalog)
@@ -380,12 +404,8 @@ async fn optional_preparation_accepts_before_handshake_then_refreshes_and_report
 
         let thread = env.runtime.ensure_thread_owner(&response.thread.id).await?;
 
-        assert!(
-            thread
-                .reveal_tools(vec![tool_id("optional")])
-                .await
-                .is_err()
-        );
+        let optional = tool_id("optional");
+        assert!(!env.discover(&thread, &[&optional]).await?.found(&optional));
 
         let initial = env.runtime.read_thread_mcp(&response.thread.id).await?;
         assert!(
@@ -410,7 +430,7 @@ async fn optional_preparation_accepts_before_handshake_then_refreshes_and_report
             Lifecycle::Unavailable,
         )
         .await?;
-        wait_tool(&env.runtime, &thread, tool_id("optional")).await?;
+        wait_tool(&env, &thread, optional).await?;
 
         assert!(
             env.runtime
@@ -454,16 +474,13 @@ async fn mixed_preparation_waits_only_required_and_reuses_its_ready_connection()
         assert!(!optional.gate.release.is_cancelled());
         assert!(response.submission.cursor > 0);
         let thread = env.runtime.ensure_thread_owner(&response.thread.id).await?;
-        // Immediate discovery checks the actual first catalog, not just the health projection.
-        thread.reveal_tools(vec![tool_id("required")]).await?;
-        assert!(
-            thread
-                .reveal_tools(vec![tool_id("optional")])
-                .await
-                .is_err()
-        );
+        let required_id = tool_id("required");
+        let optional_id = tool_id("optional");
+        let initial = env.discover(&thread, &[&required_id, &optional_id]).await?;
+        assert!(initial.found(&required_id));
+        assert!(!initial.found(&optional_id));
         optional.gate.release.cancel();
-        wait_tool(&env.runtime, &thread, tool_id("optional")).await?;
+        wait_tool(&env, &thread, optional_id).await?;
         assert_eq!(required.gate.handshakes.load(Ordering::SeqCst), 1);
         env.shutdown().await?;
         required.close().await?;
@@ -556,7 +573,8 @@ async fn invalid_reconnect_preserves_pending_optional_preparation() -> Result<()
             let thread = env.runtime.ensure_thread_owner(&response.thread.id).await?;
             // The actor's initial directory is installed and answers discovery while the
             // optional handshake remains held. A rejected command must not fence that owner.
-            thread.reveal_tools(vec!["discover_tools".into()]).await?;
+            let optional = tool_id("optional");
+            assert!(!env.discover(&thread, &[&optional]).await?.found(&optional));
             let before = env.runtime.read_thread_mcp(&response.thread.id).await?;
             assert_eq!(before.servers[0].lifecycle, Lifecycle::Connecting);
 
@@ -591,7 +609,7 @@ async fn invalid_reconnect_preserves_pending_optional_preparation() -> Result<()
             };
             wait_state(&env.runtime, &response.thread.id, "optional", expected).await?;
             if failure.is_empty() {
-                wait_tool(&env.runtime, &thread, tool_id("optional")).await?;
+                wait_tool(&env, &thread, optional).await?;
             }
             assert_eq!(server.gate.handshakes.load(Ordering::SeqCst), 1);
             env.shutdown().await?;

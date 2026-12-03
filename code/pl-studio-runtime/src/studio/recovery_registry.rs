@@ -227,19 +227,28 @@ enum ThreadAccess {
 
 impl StudioRecoveryRegistry {
     pub(crate) fn ensure_thread_read_access(&self, thread: &crate::Thread) -> anyhow::Result<()> {
-        self.ensure_thread_access(thread, ThreadAccess::Read)
+        self.ensure_member_read_access(&thread.id, &thread.workspace_id)
+    }
+
+    pub(in crate::studio) fn ensure_member_read_access(
+        &self,
+        thread_id: &str,
+        workspace_id: &str,
+    ) -> anyhow::Result<()> {
+        self.ensure_thread_access(thread_id, workspace_id, ThreadAccess::Read)
     }
 
     pub(crate) fn ensure_thread_execution_access(
         &self,
         thread: &crate::Thread,
     ) -> anyhow::Result<()> {
-        self.ensure_thread_access(thread, ThreadAccess::Execute)
+        self.ensure_thread_access(&thread.id, &thread.workspace_id, ThreadAccess::Execute)
     }
 
     fn ensure_thread_access(
         &self,
-        thread: &crate::Thread,
+        thread_id: &str,
+        workspace_id: &str,
         access: ThreadAccess,
     ) -> anyhow::Result<()> {
         use crate::{StudioRecoveryImpact as Impact, StudioRecoveryIssueScope as Scope};
@@ -251,11 +260,10 @@ impl StudioRecoveryRegistry {
                     Scope::Application => true,
                     Scope::Project => false,
                     Scope::Thread => {
-                        issue.thread_id.as_deref() == Some(thread.id.as_str())
+                        issue.thread_id.as_deref() == Some(thread_id)
                             && (issue.workspace_id.is_none()
-                                || thread.workspace_id.is_empty()
-                                || issue.workspace_id.as_deref()
-                                    == Some(thread.workspace_id.as_str()))
+                                || workspace_id.is_empty()
+                                || issue.workspace_id.as_deref() == Some(workspace_id))
                     }
                 };
                 applies

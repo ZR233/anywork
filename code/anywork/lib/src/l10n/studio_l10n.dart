@@ -106,6 +106,8 @@ extension StudioLocalizationsX on BuildContext {
       ConversationActivityKind.responding =>
         l10n.conversationActivityResponding,
       ConversationActivityKind.planning => l10n.statusTurnPlanning,
+      ConversationActivityKind.waiting => l10n.timelineToolStateWaiting,
+      ConversationActivityKind.idle => l10n.threadStatusIdle,
       ConversationActivityKind.runningTool =>
         view.wait == null
             ? l10n.timelineReasoningActive
@@ -416,6 +418,8 @@ extension ConversationActivityKindX on ConversationActivityKind {
     ConversationActivityKind.responding => Icons.edit_note_outlined,
     ConversationActivityKind.planning => Icons.route_outlined,
     ConversationActivityKind.runningTool => Icons.build_outlined,
+    ConversationActivityKind.waiting => Icons.hourglass_empty,
+    ConversationActivityKind.idle => Icons.pause_circle_outline,
     ConversationActivityKind.awaitingApproval => Icons.verified_outlined,
     ConversationActivityKind.awaitingInput => Icons.help_outline,
     ConversationActivityKind.stopping => Icons.stop_circle_outlined,

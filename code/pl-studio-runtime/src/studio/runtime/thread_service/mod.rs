@@ -36,6 +36,7 @@ impl StudioRuntime {
         operation: impl std::future::Future<Output = Result<T>> + Send + 'static,
     ) -> impl std::future::Future<Output = Result<T>> + Send {
         // A lifecycle worker retains the whole archive/delete state while waiting for admission.
+        // Composer publications are tracked by staging and ordered by the target's own permit.
         // Allocate before constructing that waiter, so its initial state and the caller's future
         // do not also inline the worker. This remains the same awaited, supervised operation.
         let operation = Box::pin(operation);
@@ -95,5 +96,7 @@ impl StudioRuntime {
 mod archive_tests;
 #[cfg(test)]
 mod delete_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod process_close_tests;
 #[cfg(test)]
 pub(super) mod test_support;

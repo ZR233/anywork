@@ -74,8 +74,7 @@ abstract class AcpStartComposerViewState with _$AcpStartComposerViewState {
     @Default(false) bool ready,
     @Default(false) bool preparing,
     String? preparedThreadId,
-    @Default(<AttachmentDraftView>[])
-    List<AttachmentDraftView> stagedAttachments,
+    @Default(<AttachmentRef>[]) List<AttachmentRef> stagedAttachments,
     String? failureMessage,
   }) = _AcpStartComposerViewState;
 
@@ -138,6 +137,11 @@ enum AcpToolStatusKind { pending, inProgress, completed, failed, unknown }
 
 @freezed
 sealed class AcpContentBlockPresentation with _$AcpContentBlockPresentation {
+  const factory AcpContentBlockPresentation.submittedAttachment({
+    required AcpSubmittedAttachment attachment,
+    @Default(false) bool pending,
+  }) = AcpSubmittedAttachmentBlockPresentation;
+
   const factory AcpContentBlockPresentation.text({required String text}) =
       AcpTextBlockPresentation;
 
@@ -422,7 +426,7 @@ abstract class AcpComposerViewState with _$AcpComposerViewState {
   const factory AcpComposerViewState({
     required String threadId,
     @Default('') String draftText,
-    @Default(<AttachmentDraftView>[]) List<AttachmentDraftView> attachments,
+    @Default(<AttachmentRef>[]) List<AttachmentRef> attachments,
     @Default(<ModelInputCapabilityView>[])
     List<ModelInputCapabilityView> localCapabilities,
     @Default(<ModelInputCapabilityView>[])

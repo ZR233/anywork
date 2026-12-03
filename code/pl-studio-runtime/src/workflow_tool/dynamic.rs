@@ -16,7 +16,7 @@ use any_agent::{
     model::ToolPresentationContract,
     tool::{
         ToolOutput,
-        opaque::{CallContext, Registration, ToolError, ToolExposure},
+        opaque::{CallContext, Registration, ToolError},
     },
 };
 use pl_agent_tool::typed::{input_schema_for, output_schema_for};
@@ -282,14 +282,10 @@ pub(crate) fn workflow_registrations(
             }))
             .with_presentation_contract(ToolPresentationContract::new(contract));
         Ok(match kind {
-            WorkflowOperationKind::Transition => registration.with_extension_updates(),
-            WorkflowOperationKind::Restart => registration.with_extension_updates().deferred(),
-            WorkflowOperationKind::Current
-            | WorkflowOperationKind::Next
-            | WorkflowOperationKind::Graph
-            | WorkflowOperationKind::History => registration
-                .with_exposure(ToolExposure::NestedOnly { parallel: false })
-                .deferred(),
+            WorkflowOperationKind::Transition | WorkflowOperationKind::Restart => {
+                registration.with_extension_updates()
+            }
+            _ => registration,
         })
     })
     .collect()

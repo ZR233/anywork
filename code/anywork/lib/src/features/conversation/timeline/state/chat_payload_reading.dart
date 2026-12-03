@@ -3,8 +3,6 @@ import 'dart:convert';
 import 'package:anywork_client/models.dart';
 
 import 'chat_item_presentation.dart';
-import '../tools/items/wait/sleep_tool_item.dart';
-import '../tools/items/wait/wait_tool_item.dart';
 import '../tools/support/tool_status_labels.dart';
 import '../tools/tool_item_registry.dart';
 import 'tool_data_artifact.dart';
@@ -57,7 +55,15 @@ List<ThreadAttachmentView> chatAttachments(Object? value) {
           'attachment.modality',
         ),
         mediaType: chatString(item['mediaType'], 'attachment.mediaType'),
-        byteSize: chatInteger(item['byteSize'], 'attachment.byteSize'),
+        byteSize: item['byteSize'] == null
+            ? null
+            : chatInteger(item['byteSize'], 'attachment.byteSize'),
+        storage: switch (item['storage']) {
+          {'kind': 'location', 'domain': final String domain} =>
+            LocationAttachmentStorage(AttachmentDomain.values.byName(domain)),
+          null || {'kind': 'snapshot'} => const SnapshotAttachmentStorage(),
+          _ => throw const FormatException('Unknown attachment storage'),
+        },
         filename: chatOptionalString(item['filename'], 'attachment.filename'),
         width: item['width'] == null
             ? null
@@ -216,9 +222,9 @@ ToolCardReading readToolCard(
             List<String>.unmodifiable(ids.cast<String>()),
           _ => const [],
         },
-        wait:
-            (adapter is WaitToolItem || adapter is SleepToolItem) &&
-                item.data['wait'] != null
+        // Saved wait facts are decoded independently of the current registry.
+        // Retiring an executable tool must not change the original history.
+        wait: item.data['wait'] != null
             ? readThreadWaitPresentation(item.data['wait'])
             : null,
       ),

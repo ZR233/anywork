@@ -7,6 +7,7 @@ pub mod member_decoder;
 pub(crate) use member_decoder::decode_execution;
 pub mod meta_bus;
 pub mod models;
+pub(crate) mod public_tool_history;
 mod session_detail;
 pub mod timeline_layer;
 

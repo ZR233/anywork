@@ -303,9 +303,9 @@ impl StudioThreadFactory {
         let export_history = self.open_native_export_history(id).await?;
         tracing::debug!(target: "thread_preparation", thread_id = id, stage = "persistence", elapsed_ms = persistence_started.elapsed().as_millis() as u64, "completed");
         let model = self.bind_native_model(
+            id,
             &route,
             &config,
-            prepared.hosted,
             if model_available {
                 super::native_assembly::NativeModelAvailability::Bind
             } else {

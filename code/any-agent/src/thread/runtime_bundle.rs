@@ -126,7 +126,8 @@ pub struct RuntimeBundle {
     pub desired: Arc<str>,
     pub model: Option<RuntimeModel>,
     pub require_idle: bool,
-    /// Keep the next input-driven turn at its start boundary until this model is installed.
+    /// If this candidate must open a model, keep the next input-driven turn at its start
+    /// boundary until the model is installed.
     pub wait_for_model_before_input: bool,
     pub model_context_revision: Option<u64>,
     pub tools: Option<RuntimeTools>,
@@ -272,7 +273,7 @@ impl Owner {
 
     fn stage_runtime_bundle(
         &mut self,
-        update: RuntimeBundle,
+        mut update: RuntimeBundle,
         registrations: &[Registration],
     ) -> Result<RuntimeBundleReceipt, ThreadError> {
         self.check_runtime_base(&update)?;
@@ -313,6 +314,9 @@ impl Owner {
         self.bundle_generation = generation;
         self.reject_pending_bundle(ThreadError::StaleRuntimeBundle);
         let opening = factory.is_some();
+        // The host may have sampled model availability before the current request started.
+        // Reusing the live model must not tie inputs to this candidate's installation.
+        update.wait_for_model_before_input &= opening;
         let (result, receiver) = watch::channel(if opening {
             InstallState::Opening
         } else {
@@ -482,7 +486,9 @@ impl Owner {
         if !matches!(
             phase,
             None | Some(
-                super::execution::RunPhase::Starting | super::execution::RunPhase::NextStep { .. }
+                super::execution::RunPhase::Starting
+                    | super::execution::RunPhase::NextStep { .. }
+                    | super::execution::RunPhase::Waiting { .. }
             )
         ) || (pending.model.is_some()
             && matches!(phase, Some(super::execution::RunPhase::NextStep { .. })))
@@ -553,7 +559,6 @@ impl Owner {
         }
         if let Some(tools) = pending.tools.take() {
             self.tools.install(tools);
-            state.discovered_tools = self.tools.discovery();
             self.runtime_binding = pending.update.tools.take().map(|tools| tools.binding);
             self.revoked_runtime_tools = false;
             self.retry_plan = None;
@@ -604,7 +609,6 @@ impl Owner {
         }
         self.revoked_runtime_tools = true;
         self.retry_plan = None;
-        self.state.discovered_tools = self.tools.discovery();
         let revoked = self
             .executing_authorities
             .iter()

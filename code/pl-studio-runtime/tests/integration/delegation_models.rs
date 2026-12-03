@@ -4,12 +4,13 @@ use crate::support;
 
 #[tokio::test]
 async fn profile_tool_reports_frozen_mode_without_automatic_preset_routes() -> Result<()> {
+    use pl_provider_fixture::{Protocol, Step};
     use pl_studio_runtime::{
         CreateThreadRequest, DelegationMode, NewThreadModelRoute, StudioPromptInput,
         ThreadWorkspaceMode,
     };
     use serde_json::json;
-    use support::{Environment, completed_prompt, prompt_step, receipt, text_reply, tool_reply};
+    use support::{Environment, completed_prompt, program_reply, prompt_step, receipt, text_reply};
     let cases = [
         ("automatic", DelegationMode::Automatic),
         ("profile", DelegationMode::Profile),
@@ -20,10 +21,12 @@ async fn profile_tool_reports_frozen_mode_without_automatic_preset_routes() -> R
                 prompt_step(
                     label,
                     0,
-                    tool_reply("list_agent_profiles", label, json!({})),
+                    program_reply("list_agent_profiles", label, json!({})),
                 ),
-                prompt_step(
+                Step::tool_output(
+                    Protocol::ResponsesHttp,
                     label,
+                    "delegationMode",
                     1,
                     text_reply("catalog received", &format!("done-{label}")),
                 ),
@@ -41,7 +44,7 @@ async fn profile_tool_reports_frozen_mode_without_automatic_preset_routes() -> R
                         input: StudioPromptInput {
                             input_id: format!("input-{label}"),
                             text: label.into(),
-                            attachment_draft_ids: vec![],
+                            attachments: vec![],
                         },
                         mode: "mode.auto".into(),
                         route: NewThreadModelRoute {

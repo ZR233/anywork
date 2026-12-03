@@ -524,7 +524,7 @@ impl PreviewCache {
             let Some(task) = state.tasks.get(task_id) else {
                 continue;
             };
-            if task.status != any_agent::thread::task::TaskStatus::Running {
+            if task.status.is_terminal() {
                 continue;
             }
             if progress.bytes() == 0 && progress.execution().is_none() {

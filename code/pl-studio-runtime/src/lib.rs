@@ -9,7 +9,9 @@ extern crate self as pl_studio_runtime;
 
 pub(crate) use any_agent::context::content_hash as canonical_content_hash;
 pub(crate) use studio::thread_projection::{ExecutionItem, ExecutionShape, ItemStamp};
-pub use studio::{AcpSessionCompletion, AcpSessionObservation, AcpSessionOpen};
+pub use studio::{
+    AcpSessionCompletion, AcpSessionObservation, AcpSessionOpen, PreparedAcpComposer,
+};
 mod hash;
 mod toml_schema;
 mod tool_json;
@@ -21,10 +23,12 @@ pub(crate) mod approval;
 pub(crate) mod channel_output;
 #[doc(hidden)] // Shared with the crate's timeline integration tests.
 pub mod chat;
+pub mod composer;
 pub mod config;
 mod config_editor;
 mod connectors;
 mod context_preparation;
+pub mod diagnostics;
 mod error_mapping;
 pub mod history;
 mod instruction;
@@ -35,6 +39,7 @@ pub use studio::accounts;
 #[cfg(feature = "benchmarks")]
 #[doc(hidden)]
 pub use studio::benchmark;
+pub use studio::{ComposerAttachmentUpload, HostAttachmentAuthorization};
 mod executable_assets;
 mod host_mcp_assets;
 pub(crate) mod session;
@@ -70,14 +75,14 @@ pub use protocol::*;
 
 pub(crate) use studio::StudioDatabaseError;
 pub use studio::{
-    AgentStatisticsEvent, AgentStatisticsFeed, AttachmentRecord, DisplayDownloadOutcome,
-    DisplayDownloadRequest, PersistenceState, PersistenceStateSnapshot, ProductEventBus,
-    ProductTopicReceiver, ProductTopicRecvError, ProductTopicTryRecvError, SkillSearchResult,
-    SkillsStateSnapshot, SshPasswordUpdate, SshServerRuntimeEntry, StudioHostKind, StudioInstance,
-    StudioInstanceLease, StudioProductTopicSubscription, StudioReadyUpdate, StudioRecoveryImpact,
-    StudioRecoveryIssue, StudioRecoveryIssueAction, StudioRecoveryIssueCategory,
-    StudioRecoveryIssueScope, StudioRecoveryWorktreeOwner, StudioRuntime,
-    StudioRuntimeLifecycleState, StudioRuntimeOptions, StudioRuntimeSnapshot,
+    AgentStatisticsEvent, AgentStatisticsFeed, AttachmentRecord, AttachmentStorage,
+    DisplayDownloadOutcome, DisplayDownloadRequest, PersistenceState, PersistenceStateSnapshot,
+    ProductEventBus, ProductTopicReceiver, ProductTopicRecvError, ProductTopicTryRecvError,
+    SkillSearchResult, SkillsStateSnapshot, SshPasswordUpdate, SshServerRuntimeEntry,
+    StudioHostKind, StudioInstance, StudioInstanceLease, StudioProductTopicSubscription,
+    StudioReadyUpdate, StudioRecoveryImpact, StudioRecoveryIssue, StudioRecoveryIssueAction,
+    StudioRecoveryIssueCategory, StudioRecoveryIssueScope, StudioRecoveryWorktreeOwner,
+    StudioRuntime, StudioRuntimeLifecycleState, StudioRuntimeOptions, StudioRuntimeSnapshot,
     StudioRuntimeStateKind, StudioStartNewThreadRequest, StudioStartNewThreadResponse,
     StudioStartupError, StudioStartupErrorKind, StudioStartupPolicy, StudioStartupRecovery,
     StudioStore, StudioSubmitPromptOptions, StudioSubmitPromptRequest, StudioSubmitPromptResponse,
@@ -107,11 +112,9 @@ pub use worker_assets::RemoteHelperSource;
 pub use any_agent::model::ModelRecoveryPhase;
 pub(crate) use pl_model::completion::{
     AttachmentModality, InferenceModelObservation, InferenceTiming, MessageContent, MessageRole,
-    ToolSpec,
 };
 pub use pl_model::completion::{
-    InferenceBillingRecord, Message, MessagePresentation, ModelContextItem, ThreadAttachment,
-    ToolResultRecord,
+    InferenceBillingRecord, Message, MessagePresentation, ModelContextItem, ToolResultRecord,
 };
 pub(crate) use pl_model::config::AgentRoleId;
 pub use pl_model::config::{
@@ -149,8 +152,6 @@ pub(crate) use pl_tool::request_user_input::UserQuestionOption;
 pub use pl_tool::request_user_input::{AGENT_SESSION_PLAN_CONFIRMATION_QUESTION_ID, UserQuestion};
 pub use pl_tool::todo::{TodoItem, TodoListSnapshot, TodoStatus};
 
-mod programmatic;
-
 pub mod plan_tool;
 
 pub mod timeline;
@@ -186,6 +187,10 @@ mod test_fixture_timeline;
 #[cfg(test)]
 #[path = "../../pl-tool/tests/support/binding_host.rs"]
 mod test_fixture_binding_host;
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "../../pl-tool/tests/support/program_evidence.rs"]
+mod test_fixture_program_evidence;
 
 #[cfg(test)]
 #[expect(dead_code, reason = "shared real stdio protocol fixture")]

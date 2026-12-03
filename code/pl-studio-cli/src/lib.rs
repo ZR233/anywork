@@ -385,7 +385,7 @@ async fn execute_observed(
                         input: StudioPromptInput {
                             input_id: format!("anywk-{}", uuid::Uuid::new_v4()),
                             text: request.prompt,
-                            attachment_draft_ids: Vec::new(),
+                            attachments: Vec::new(),
                         },
                         mode: request.mode,
                         route: request.route,

@@ -282,6 +282,7 @@ mod real_transport {
                                 index: 0,
                                 part: 0,
                                 kind: BridgeAcpEntryKind::User,
+                                operation_id: None,
                                 chunks,
                             },
                         ] = changes.as_slice()
@@ -403,6 +404,7 @@ mod real_transport {
                                     index: 0,
                                     part: 0,
                                     kind: BridgeAcpEntryKind::Text,
+                                    operation_id: None,
                                     chunks,
                                 } = change
                                 else {

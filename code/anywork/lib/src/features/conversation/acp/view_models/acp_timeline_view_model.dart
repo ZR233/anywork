@@ -267,7 +267,10 @@ List<AcpTimelineRow> _projectRows(
         source is AcpConversationMessageItem &&
         position.part == source.parts.length - 1 &&
         part?.kind == AcpEntryKindView.thought;
-    final identity = part ?? source;
+    final identity =
+        source is AcpConversationMessageItem && source.operationId != null
+        ? source
+        : part ?? source;
     final cached = presented[position];
     if (cached != null &&
         identical(cached.source, identity) &&

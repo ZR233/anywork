@@ -7,11 +7,17 @@ use any_agent::{
         ModelTurnAction, PreparedModelCall,
     },
     thread::{
-        AgentHost, ModelStepLimit, TurnInput, TurnOutcome, extensions::ExtensionMutation,
-        interactions::InteractionState,
+        AgentHost, ModelStepLimit, TurnInput, TurnState, extensions::ExtensionMutation,
+        interactions::InteractionState, task::TaskStatus,
     },
 };
-use std::sync::Arc;
+use anyhow::Context;
+use serde_json::json;
+use std::{sync::Arc, time::Duration};
+
+const TURN: &str = "planning-turn";
+const PROGRESS: &str = "调查完成，接下来提交计划。";
+const DOCUMENT: &str = "# 修复计划\n\n确认根因、实施修复并验证。";
 
 struct PlanningModel {
     requests: usize,
@@ -22,31 +28,32 @@ impl ModelSession for PlanningModel {
         self.requests += 1;
         let step = self.requests;
         assert!(step <= 2, "plan submission must suspend for confirmation");
-        let calls = if step == 1 {
-            Vec::new()
+        let (call_id, tool_id, arguments) = if step == 1 {
+            // A Native Turn needs work that can wake the next Step alongside the progress text.
+            (
+                "discover-plan",
+                "discover_tools",
+                json!({"ids":[TOOL_PLAN_TRANSITION]}),
+            )
         } else {
             assert!(request.context.records.iter().any(|record| {
                 record.content.contains(&ContextContent::Text {
-                    text: Arc::from("调查完成，接下来提交计划。"),
+                    text: Arc::from(PROGRESS),
                 })
             }));
-            vec![ModelToolCall {
-                call_id: "transition-plan".into(),
-                tool_id: TOOL_PLAN_TRANSITION.into(),
-                arguments: OpaquePayload::new(
-                    "application/json",
-                    1,
-                    serde_json::json!({
+            (
+                "transition-plan",
+                "run_code",
+                json!({
+                    "code": "return tools.plan_transition(args)",
+                    "wakeIntervalMs": -1,
+                    "args": {
                         "targetState": "awaitingConfirmation",
                         "expectedRevision": 0,
-                        "content": "# 修复计划\n\n确认根因、实施修复并验证。"
-                    })
-                    .to_string(),
-                )
-                .unwrap(),
-                presentation_contract: None,
-                rejection: None,
-            }]
+                        "content": DOCUMENT
+                    }
+                }),
+            )
         };
         Ok(PreparedModelCall::new(async move {
             Ok(ModelStepOutput {
@@ -55,12 +62,19 @@ impl ModelSession for PlanningModel {
                 base_context_revision: request.context.revision,
                 content: if step == 1 {
                     vec![ContextContent::Text {
-                        text: Arc::from("调查完成，接下来提交计划。"),
+                        text: Arc::from(PROGRESS),
                     }]
                 } else {
                     Vec::new()
                 },
-                tool_calls: calls,
+                tool_calls: vec![ModelToolCall {
+                    call_id: call_id.into(),
+                    tool_id: tool_id.into(),
+                    arguments: OpaquePayload::new("application/json", 1, arguments.to_string())
+                        .unwrap(),
+                    presentation_contract: None,
+                    rejection: None,
+                }],
                 private_context: None,
                 usage: Default::default(),
             })
@@ -73,55 +87,81 @@ impl ModelSession for PlanningModel {
 }
 
 #[tokio::test]
-async fn planning_progress_continues_to_real_plan_confirmation() {
+async fn planning_progress_continues_to_real_plan_confirmation() -> anyhow::Result<()> {
     let thread = AgentHost::start(
         "planning-thread".into(),
         DynModelSession::new(PlanningModel { requests: 0 }),
-    )
-    .unwrap();
-    thread
-        .register_tools(
-            plan_registrations(
-                AgentSessionPlanOptions::default().with_confirmation_interaction(true),
-            )
-            .unwrap(),
-        )
-        .await
-        .unwrap();
+    )?;
+    let mut tools =
+        plan_registrations(AgentSessionPlanOptions::default().with_confirmation_interaction(true))?;
+    tools.extend([
+        pl_tool::lua::LuaTool::new().registration()?,
+        crate::agent_host::tools::discovery()?,
+        pl_tool::task_control::register()?,
+    ]);
+    thread.register_tools(tools).await?;
     thread
         .mutate_extensions(vec![ExtensionMutation::Put {
             id: PLAN_EXTENSION.into(),
             expected_revision: None,
-            payload: encode_plan_state(&Default::default()).unwrap(),
+            payload: encode_plan_state(&Default::default())?,
         }])
-        .await
-        .unwrap();
-    let completion = thread
-        .run_turn(TurnInput {
-            turn_id: "planning-turn".into(),
+        .await?;
+    let mut updates = thread.subscribe();
+    let snapshot = tokio::time::timeout(Duration::from_secs(5), async {
+        let run = thread.run_turn(TurnInput {
+            turn_id: TURN.into(),
             attempt_prefix: "planning-attempt".into(),
             content: vec![ContextContent::Text {
                 text: Arc::from("修复并提 PR"),
             }],
             max_model_steps: ModelStepLimit::Limited(3.try_into().unwrap()),
             cancellation: Default::default(),
-        })
-        .await
-        .unwrap();
-    assert_eq!(completion.model_steps, 2);
-    assert_eq!(completion.outcome, TurnOutcome::WaitingInteraction);
-    let snapshot = thread.snapshot();
-    let plan = decode_plan_state(&snapshot.extensions[PLAN_EXTENSION].payload).unwrap();
+        });
+        tokio::pin!(run);
+        loop {
+            tokio::select! {
+                biased;
+                result = &mut run => anyhow::bail!("Turn ended before Plan confirmation: {result:?}"),
+                update = updates.next() => {
+                    let snapshot = update.context("owner closed before Plan confirmation")?;
+                    if !snapshot.interactions.is_empty() {
+                        return Ok(snapshot);
+                    }
+                }
+            }
+        }
+    })
+    .await
+    .context("waiting for Plan confirmation");
+    let closed = thread.close().await;
+    let snapshot = snapshot??;
+    closed?;
+    assert_eq!(
+        snapshot
+            .attempt_ids
+            .values()
+            .filter(|id| *id == TURN)
+            .count(),
+        2
+    );
+    assert_eq!(snapshot.turns[0].turn_id, TURN);
+    assert_eq!(snapshot.turns[0].state, TurnState::Running);
+    let program = &snapshot.tasks["task:transition-plan"];
+    assert_eq!(program.status, TaskStatus::Running);
+    assert_eq!(program.turn_id, TURN);
+    let plan = decode_plan_state(&snapshot.extensions[PLAN_EXTENSION].payload)?;
     assert_eq!(plan.plan.state, PlanState::AwaitingConfirmation);
+    assert_eq!(snapshot.interactions.len(), 1);
     let pending = &snapshot.interactions[plan.pending_interaction_id.as_ref().unwrap()];
     assert_eq!(pending.state, InteractionState::Pending);
-    assert_eq!(pending.request.turn_id, "planning-turn");
-    assert!(
-        plan.plan
-            .document
-            .unwrap()
-            .content
-            .starts_with("# 修复计划")
+    assert_eq!(pending.request.turn_id, TURN);
+    let document = plan.plan.document.context("pending Plan document")?;
+    assert_eq!(document.content, DOCUMENT);
+    let identity = crate::thread_assembler::plan_confirmation_document_identity(pending)?;
+    assert_eq!(
+        identity.content_hash,
+        any_agent::context::content_hash(DOCUMENT.as_bytes())
     );
-    thread.close().await.unwrap();
+    Ok(())
 }

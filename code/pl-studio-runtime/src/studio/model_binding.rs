@@ -22,13 +22,57 @@ pub(crate) fn resolve_saved(
     Ok(route)
 }
 
-pub(crate) fn validate_media<'a>(
+fn validate_media<'a>(
     content: impl IntoIterator<Item = &'a ContextContent>,
-    model: &pl_model::model::ModelDefinition,
+    route: &ResolvedModelRoute,
 ) -> Result<()> {
-    pl_model::runtime::validate_attachment_content(content, model).map_err(|error| {
-        crate::PureError::ConfigError(format!("所选模型无法读取这些附件：{error}")).into()
-    })
+    use pl_model::attachment_delivery::{FileFacts, Phase, negotiate};
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct LocationIdentity {
+        id: String,
+        media_type: String,
+        modality: crate::AttachmentModality,
+    }
+    let mut facts = Vec::new();
+    for content in content {
+        let ContextContent::Media { payload } = content else {
+            continue;
+        };
+        let (id, media_type, modality, bytes) =
+            if let Some(snapshot) = pl_model::runtime::decode_attachment(payload)? {
+                (
+                    snapshot.reference.id().to_owned(),
+                    snapshot.reference.media_type().to_owned(),
+                    snapshot.modality,
+                    Some(snapshot.reference.byte_len()),
+                )
+            } else if payload.format() == "pl.model.attachment.location" && payload.version() == 1 {
+                // This is the private identity format emitted by Wave 1A's location_attachment_content.
+                let location: LocationIdentity = serde_json::from_str(payload.content())?;
+                (location.id, location.media_type, location.modality, None)
+            } else {
+                anyhow::bail!("unrecognized attachment projection in saved model context");
+            };
+        facts.push(FileFacts {
+            slot: facts.len(),
+            source_id: id.into(),
+            phase: Phase::Replay,
+            modality,
+            media_type: Some(media_type.into()),
+            bytes,
+            dimensions: None,
+            has_safe_url: false,
+            may_disclose_location: true,
+            has_readable_location: true,
+        });
+    }
+    let methods = pl_model::runtime::file_methods_from_route(route)?;
+    negotiate(&facts, &methods, &[])
+        .map_err(|error| {
+            crate::PureError::ConfigError(format!("所选模型无法读取这些附件：{error}")).into()
+        })
+        .map(drop)
 }
 
 pub(crate) fn validate_context(
@@ -45,7 +89,7 @@ pub(crate) fn validate_context(
         .iter()
         .filter(|record| record.state == any_agent::thread::input::InputState::Pending)
         .flat_map(|record| &record.input.context);
-    validate_media(history.chain(pending), &route.model)?;
+    validate_media(history.chain(pending), route)?;
     let model = ThreadModel::new(
         pl_model::runtime::from_route(route)?,
         route.reasoning_config(),
@@ -58,19 +102,9 @@ pub(crate) fn deferred_update(
     route: &ResolvedModelRoute,
     config: &crate::StudioConfig,
     modes: crate::mode::ThreadModeManager,
+    locations: Option<Arc<dyn pl_model::files::LocationResolver>>,
 ) -> Result<RuntimeModel> {
-    let search = pl_tool::search::plan_web_searches(
-        &config.models,
-        route,
-        &config.web_search,
-        &pl_tool::search::WebSearchDeepSeekOptions {
-            enabled: config.deepseek_web_search.enabled,
-            fetch_enabled: config.deepseek_web_search.fetch_enabled,
-        },
-    )?;
-    let mut hosted = search.hosted_tools(&config.web_search)?;
-    hosted.extend(crate::programmatic::hosted_tool(route));
-    crate::agent_host::configured_model(route, config, Some(modes), hosted)
+    crate::agent_host::configured_model(route, config, Some(modes), locations)
 }
 
 /// Prepares matching provider and tools from one settings/catalog cut.
@@ -114,10 +148,16 @@ impl NativeModelConfiguration {
     pub fn resolve(
         config_owner: &crate::config::ConfigRuntime,
         snapshot: &ThreadSnapshot,
+        locations: Arc<dyn pl_model::files::LocationResolver>,
     ) -> Result<Self> {
         let (config, revision) = config_owner.native_configuration()?;
         let route = resolve_saved(snapshot, &config)?;
-        let model = deferred_update(&route, &config, config_owner.thread_mode_manager())?;
+        let model = deferred_update(
+            &route,
+            &config,
+            config_owner.thread_mode_manager(),
+            Some(locations),
+        )?;
         Ok(Self {
             route,
             model,

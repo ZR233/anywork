@@ -469,11 +469,15 @@ final class AcpMessageEntryChangeView extends AcpEntryChangeView {
     required this.part,
     required this.kind,
     required Iterable<AcpContentChunkView> chunks,
+    this.operationId,
   }) : chunks = List.unmodifiable(chunks);
 
   final int part;
   final AcpEntryKindView kind;
   final List<AcpContentChunkView> chunks;
+
+  /// Identity of the local Composer command that created this user entry.
+  final String? operationId;
 }
 
 final class AcpToolEntryChangeView extends AcpEntryChangeView {
@@ -565,6 +569,12 @@ final class AcpPendingQuestionView extends AcpPendingInteractionView {
 
 final class AcpPendingPlanConfirmationView extends AcpPendingInteractionView {
   const AcpPendingPlanConfirmationView(super.id);
+}
+
+/// Admission of a host prompt in this observation's original SDK session.
+final class AcpHostPromptStartedEventView extends AcpSessionEventView {
+  const AcpHostPromptStartedEventView(this.run);
+  final AcpRunIdView run;
 }
 
 final class AcpCompletedEventView extends AcpSessionEventView {

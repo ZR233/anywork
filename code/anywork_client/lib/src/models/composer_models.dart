@@ -1,5 +1,4 @@
 import 'dart:math';
-import 'dart:typed_data';
 
 import 'attachment_models.dart';
 import 'delegation_models.dart';
@@ -20,45 +19,6 @@ class SubmitPromptReceipt {
   final String inputId;
   final int cursor;
 }
-
-/// A target-scoped diagnostic that remains observable even after the target
-/// composer or workspace has been removed from canonical state.
-class ComposerTargetDiagnostic {
-  ComposerTargetDiagnostic({
-    required this.workspaceId,
-    required this.threadId,
-    required this.message,
-    List<String> cleanupFailureDraftIds = const [],
-  }) : cleanupFailureDraftIds = List.unmodifiable(cleanupFailureDraftIds);
-
-  final String workspaceId;
-  final String? threadId;
-  final String message;
-  final List<String> cleanupFailureDraftIds;
-
-  String get targetKey => attachmentTargetKey(workspaceId, threadId);
-
-  @override
-  bool operator ==(Object other) {
-    return identical(this, other) ||
-        other is ComposerTargetDiagnostic &&
-            workspaceId == other.workspaceId &&
-            threadId == other.threadId &&
-            message == other.message &&
-            listEquals(cleanupFailureDraftIds, other.cleanupFailureDraftIds);
-  }
-
-  @override
-  int get hashCode => Object.hash(
-    workspaceId,
-    threadId,
-    message,
-    Object.hashAll(cleanupFailureDraftIds),
-  );
-}
-
-String attachmentTargetKey(String workspaceId, String? threadId) =>
-    '$workspaceId\u0000${threadId ?? '<new>'}';
 
 class StartNewThreadResult {
   const StartNewThreadResult({required this.thread, required this.receipt});
@@ -101,26 +61,23 @@ sealed class ComposerThreadState {
   const ComposerThreadState();
   const factory ComposerThreadState.idle({
     String draft,
-    List<AttachmentDraftView> attachments,
+    List<AttachmentRef> attachments,
     int submissionRevision,
     int attachmentGeneration,
-    List<String> cleanupFailureDraftIds,
   }) = IdleComposerThreadState;
   const factory ComposerThreadState.failure({
     required Object error,
     String draft,
-    List<AttachmentDraftView> attachments,
+    List<AttachmentRef> attachments,
     int submissionRevision,
     int attachmentGeneration,
     String? inputId,
-    List<String> cleanupFailureDraftIds,
   }) = FailedComposerThreadState;
 
   String get draft;
-  List<AttachmentDraftView> get attachments;
+  List<AttachmentRef> get attachments;
   int get submissionRevision;
   int get attachmentGeneration;
-  List<String> get cleanupFailureDraftIds;
   String? get inputId => switch (this) {
     SubmittingComposerThreadState(:final inputId) => inputId,
     FailedComposerThreadState(:final inputId) => inputId,
@@ -130,14 +87,7 @@ sealed class ComposerThreadState {
     FailedComposerThreadState(:final failure) => failure,
     IdleComposerThreadState() || SubmittingComposerThreadState() => null,
   };
-  String? get error => switch (this) {
-    FailedComposerThreadState(:final failure, :final cleanupFailureDraftIds) =>
-      _composerError(failure.toString(), cleanupFailureDraftIds),
-    IdleComposerThreadState(:final cleanupFailureDraftIds) =>
-      _cleanupFailureMessage(cleanupFailureDraftIds),
-    SubmittingComposerThreadState(:final cleanupFailureDraftIds) =>
-      _cleanupFailureMessage(cleanupFailureDraftIds),
-  };
+  String? get error => failure?.toString();
   bool get isSubmissionPending => this is SubmittingComposerThreadState;
 
   ComposerThreadState updateDraft(String value) {
@@ -149,7 +99,6 @@ sealed class ComposerThreadState {
         submissionRevision: submissionRevision,
         attachmentGeneration: attachmentGeneration,
         inputId: inputId,
-        cleanupFailureDraftIds: cleanupFailureDraftIds,
       );
     }
     return IdleComposerThreadState(
@@ -157,11 +106,10 @@ sealed class ComposerThreadState {
       attachments: attachments,
       submissionRevision: submissionRevision,
       attachmentGeneration: attachmentGeneration,
-      cleanupFailureDraftIds: cleanupFailureDraftIds,
     );
   }
 
-  ComposerThreadState updateAttachments(List<AttachmentDraftView> value) {
+  ComposerThreadState updateAttachments(List<AttachmentRef> value) {
     if (this case SubmittingComposerThreadState(:final inputId)) {
       return SubmittingComposerThreadState(
         draft: draft,
@@ -169,7 +117,6 @@ sealed class ComposerThreadState {
         submissionRevision: submissionRevision,
         attachmentGeneration: attachmentGeneration + 1,
         inputId: inputId,
-        cleanupFailureDraftIds: cleanupFailureDraftIds,
       );
     }
     return IdleComposerThreadState(
@@ -177,19 +124,15 @@ sealed class ComposerThreadState {
       attachments: List.unmodifiable(value),
       submissionRevision: submissionRevision,
       attachmentGeneration: attachmentGeneration + 1,
-      cleanupFailureDraftIds: cleanupFailureDraftIds,
     );
   }
 
-  /// Remove one durable draft from the current canonical composer. The
-  /// collection generation advances so previews that captured the old
-  /// collection must revalidate before writing; the controller reschedules
-  /// still-present drafts against that newer generation.
+  /// Remove only this reference; an in-flight submission keeps its frozen copy.
   ComposerThreadState removeAttachment(String draftId) {
     if (!attachments.any((attachment) => attachment.id == draftId)) {
       return this;
     }
-    final next = <AttachmentDraftView>[
+    final next = <AttachmentRef>[
       for (final attachment in attachments)
         if (attachment.id != draftId) attachment,
     ];
@@ -200,110 +143,9 @@ sealed class ComposerThreadState {
         submissionRevision: submissionRevision,
         attachmentGeneration: attachmentGeneration + 1,
         inputId: inputId!,
-        cleanupFailureDraftIds: cleanupFailureDraftIds,
       );
     }
     return updateAttachments(next);
-  }
-
-  /// Replace one admitted draft's preview without starting another attachment
-  /// generation. All previews from one admission batch can therefore finish
-  /// independently while retaining the same race guard.
-  ComposerThreadState updateAttachmentPreview(
-    String draftId,
-    Uint8List previewBytes,
-  ) {
-    final index = attachments.indexWhere(
-      (attachment) => attachment.id == draftId,
-    );
-    if (index < 0 ||
-        listEquals(attachments[index].previewBytes, previewBytes)) {
-      return this;
-    }
-    final next = <AttachmentDraftView>[...attachments];
-    next[index] = next[index].copyWith(previewBytes: previewBytes);
-    return _replaceAttachments(next);
-  }
-
-  ComposerThreadState _replaceAttachments(List<AttachmentDraftView> value) {
-    final List<AttachmentDraftView> next = List.unmodifiable(value);
-    return switch (this) {
-      IdleComposerThreadState() => IdleComposerThreadState(
-        draft: draft,
-        attachments: next,
-        submissionRevision: submissionRevision,
-        attachmentGeneration: attachmentGeneration,
-        cleanupFailureDraftIds: cleanupFailureDraftIds,
-      ),
-      FailedComposerThreadState(:final failure) => FailedComposerThreadState(
-        error: failure,
-        draft: draft,
-        attachments: next,
-        submissionRevision: submissionRevision,
-        attachmentGeneration: attachmentGeneration,
-        inputId: inputId,
-        cleanupFailureDraftIds: cleanupFailureDraftIds,
-      ),
-      SubmittingComposerThreadState(:final inputId) =>
-        SubmittingComposerThreadState(
-          draft: draft,
-          attachments: next,
-          submissionRevision: submissionRevision,
-          attachmentGeneration: attachmentGeneration,
-          inputId: inputId,
-          cleanupFailureDraftIds: cleanupFailureDraftIds,
-        ),
-    };
-  }
-
-  /// Preserve an already admitted batch when a preview fails.
-  ComposerThreadState reportAttachmentFailure(Object error) {
-    if (isSubmissionPending) return this;
-    return FailedComposerThreadState(
-      draft: draft,
-      attachments: attachments,
-      error: error,
-      submissionRevision: submissionRevision,
-      attachmentGeneration: attachmentGeneration,
-      inputId: inputId,
-      cleanupFailureDraftIds: cleanupFailureDraftIds,
-    );
-  }
-
-  /// Preserve cleanup obligations even while a submission is in flight. A
-  /// normal composer failure cannot represent an error on a submitting state,
-  /// so the IDs are carried as a dedicated typed diagnostic.
-  ComposerThreadState reportAttachmentCleanupFailure(
-    Iterable<String> draftIds,
-  ) {
-    final ids = {...cleanupFailureDraftIds, ...draftIds}.toList()..sort();
-    if (ids.isEmpty) return this;
-    return switch (this) {
-      IdleComposerThreadState() => IdleComposerThreadState(
-        draft: draft,
-        attachments: attachments,
-        submissionRevision: submissionRevision,
-        attachmentGeneration: attachmentGeneration,
-        cleanupFailureDraftIds: ids,
-      ),
-      SubmittingComposerThreadState() => SubmittingComposerThreadState(
-        draft: draft,
-        attachments: attachments,
-        submissionRevision: submissionRevision,
-        attachmentGeneration: attachmentGeneration,
-        inputId: inputId!,
-        cleanupFailureDraftIds: ids,
-      ),
-      FailedComposerThreadState(:final failure) => FailedComposerThreadState(
-        error: failure,
-        draft: draft,
-        attachments: attachments,
-        submissionRevision: submissionRevision,
-        attachmentGeneration: attachmentGeneration,
-        inputId: inputId,
-        cleanupFailureDraftIds: ids,
-      ),
-    };
   }
 
   @override
@@ -316,8 +158,7 @@ sealed class ComposerThreadState {
             submissionRevision == other.submissionRevision &&
             attachmentGeneration == other.attachmentGeneration &&
             inputId == other.inputId &&
-            failure == other.failure &&
-            listEquals(cleanupFailureDraftIds, other.cleanupFailureDraftIds);
+            failure == other.failure;
   }
 
   @override
@@ -329,7 +170,6 @@ sealed class ComposerThreadState {
     attachmentGeneration,
     inputId,
     failure,
-    Object.hashAll(cleanupFailureDraftIds),
   );
 
   ComposerThreadState reportFailure(Object error) {
@@ -341,7 +181,6 @@ sealed class ComposerThreadState {
       submissionRevision: submissionRevision,
       attachmentGeneration: attachmentGeneration,
       inputId: inputId,
-      cleanupFailureDraftIds: cleanupFailureDraftIds,
     );
   }
 
@@ -360,7 +199,6 @@ sealed class ComposerThreadState {
     submissionRevision: submissionRevision + 1,
     attachmentGeneration: attachmentGeneration,
     inputId: inputId ?? newPromptInputId(),
-    cleanupFailureDraftIds: cleanupFailureDraftIds,
   );
 
   ComposerThreadState accept(
@@ -375,7 +213,6 @@ sealed class ComposerThreadState {
     return IdleComposerThreadState(
       submissionRevision: this.submissionRevision,
       attachmentGeneration: attachmentGeneration,
-      cleanupFailureDraftIds: cleanupFailureDraftIds,
     );
   }
 
@@ -388,24 +225,11 @@ sealed class ComposerThreadState {
       submissionRevision: this.submissionRevision,
       attachmentGeneration: attachmentGeneration,
       inputId: inputId,
-      cleanupFailureDraftIds: cleanupFailureDraftIds,
     );
   }
 
   bool _matchesSubmittingRevision(int revision) =>
       this is SubmittingComposerThreadState && submissionRevision == revision;
-}
-
-String? _cleanupFailureMessage(List<String> draftIds) {
-  if (draftIds.isEmpty) return null;
-  return 'Attachment cleanup failed for draft IDs: ${draftIds.join(', ')}';
-}
-
-String? _composerError(String? error, List<String> cleanupFailureDraftIds) {
-  final cleanup = _cleanupFailureMessage(cleanupFailureDraftIds);
-  if (cleanup == null || error == cleanup) return error ?? cleanup;
-  if (error == null || error.isEmpty) return cleanup;
-  return '$cleanup\n$error';
 }
 
 final class IdleComposerThreadState extends ComposerThreadState {
@@ -414,18 +238,15 @@ final class IdleComposerThreadState extends ComposerThreadState {
     this.attachments = const [],
     this.submissionRevision = 0,
     this.attachmentGeneration = 0,
-    this.cleanupFailureDraftIds = const [],
   });
   @override
   final String draft;
   @override
-  final List<AttachmentDraftView> attachments;
+  final List<AttachmentRef> attachments;
   @override
   final int submissionRevision;
   @override
   final int attachmentGeneration;
-  @override
-  final List<String> cleanupFailureDraftIds;
 }
 
 final class SubmittingComposerThreadState extends ComposerThreadState {
@@ -435,20 +256,17 @@ final class SubmittingComposerThreadState extends ComposerThreadState {
     required this.submissionRevision,
     required this.attachmentGeneration,
     required this.inputId,
-    this.cleanupFailureDraftIds = const [],
   });
   @override
   final String draft;
   @override
-  final List<AttachmentDraftView> attachments;
+  final List<AttachmentRef> attachments;
   @override
   final int submissionRevision;
   @override
   final int attachmentGeneration;
   @override
   final String inputId;
-  @override
-  final List<String> cleanupFailureDraftIds;
 }
 
 final class FailedComposerThreadState extends ComposerThreadState {
@@ -459,25 +277,21 @@ final class FailedComposerThreadState extends ComposerThreadState {
     this.submissionRevision = 0,
     this.attachmentGeneration = 0,
     this.inputId,
-    this.cleanupFailureDraftIds = const [],
   }) : failure = error;
   @override
   final Object failure;
   @override
-  String get error =>
-      _composerError(failure.toString(), cleanupFailureDraftIds)!;
+  String get error => failure.toString();
   @override
   final String draft;
   @override
-  final List<AttachmentDraftView> attachments;
+  final List<AttachmentRef> attachments;
   @override
   final int submissionRevision;
   @override
   final int attachmentGeneration;
   @override
   final String? inputId;
-  @override
-  final List<String> cleanupFailureDraftIds;
 }
 
 /// 起始页草稿。相等性按值比较，供 ViewProvider 过滤通知。
@@ -732,76 +546,21 @@ int _mapHash<K, V>(Map<K, V> values) => Object.hashAll(
       .map((entry) => Object.hash(entry.key, entry.value)),
 );
 
-class AttachmentDraftBoard {
-  const AttachmentDraftBoard({
-    this.diagnostics = const {},
-    this.newThreadDrafts = const {},
-  });
-
-  final Map<String, ComposerTargetDiagnostic> diagnostics;
+final class AttachmentReferenceBoard {
+  const AttachmentReferenceBoard({this.newThreadDrafts = const {}});
   final Map<String, ComposerThreadState> newThreadDrafts;
-
   ComposerThreadState newThread(String workspaceId) =>
       newThreadDrafts[workspaceId] ?? const ComposerThreadState.idle();
-
-  List<ComposerTargetDiagnostic> forProject(String? workspaceId) {
-    if (workspaceId == null) return const [];
-    return [
-      for (final diagnostic in diagnostics.values)
-        if (diagnostic.workspaceId == workspaceId) diagnostic,
-    ];
-  }
-
-  AttachmentDraftBoard copyWith({
-    Map<String, ComposerTargetDiagnostic>? diagnostics,
+  AttachmentReferenceBoard copyWith({
     Map<String, ComposerThreadState>? newThreadDrafts,
-  }) {
-    return AttachmentDraftBoard(
-      diagnostics: diagnostics ?? this.diagnostics,
-      newThreadDrafts: newThreadDrafts ?? this.newThreadDrafts,
-    );
-  }
-
+  }) => AttachmentReferenceBoard(
+    newThreadDrafts: newThreadDrafts ?? this.newThreadDrafts,
+  );
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
-      other is AttachmentDraftBoard &&
-          _diagnosticsEqual(diagnostics, other.diagnostics) &&
-          _draftsEqual(newThreadDrafts, other.newThreadDrafts);
-
+      other is AttachmentReferenceBoard &&
+          _mapEquals(newThreadDrafts, other.newThreadDrafts);
   @override
-  int get hashCode => Object.hash(
-    Object.hashAll(
-      diagnostics.entries.map((entry) => Object.hash(entry.key, entry.value)),
-    ),
-    Object.hashAll(
-      newThreadDrafts.entries.map(
-        (entry) => Object.hash(entry.key, entry.value),
-      ),
-    ),
-  );
-}
-
-bool _diagnosticsEqual(
-  Map<String, ComposerTargetDiagnostic> left,
-  Map<String, ComposerTargetDiagnostic> right,
-) {
-  if (identical(left, right)) return true;
-  if (left.length != right.length) return false;
-  for (final entry in left.entries) {
-    if (right[entry.key] != entry.value) return false;
-  }
-  return true;
-}
-
-bool _draftsEqual(
-  Map<String, ComposerThreadState> left,
-  Map<String, ComposerThreadState> right,
-) {
-  if (identical(left, right)) return true;
-  if (left.length != right.length) return false;
-  for (final entry in left.entries) {
-    if (right[entry.key] != entry.value) return false;
-  }
-  return true;
+  int get hashCode => _mapHash(newThreadDrafts);
 }

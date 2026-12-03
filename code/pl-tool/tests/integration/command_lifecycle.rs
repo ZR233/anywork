@@ -1,28 +1,26 @@
-//! Top-level command receipts and stdin startup races through the real Thread owner.
+//! Command startup, ownership, and input through Native Lua and the process manager.
 use crate::binding_host as host;
 use any_agent::{
     context::{OpaquePayload, ResourceReference},
-    model::{
-        DynModelSession, ModelRequest, ModelSession, ModelStepOutput, ModelToolCall,
-        PreparedModelCall,
+    model::DynModelSession,
+    thread::{
+        AgentHost, ToolDeliveryTarget,
+        task::{LifetimeOwner, TaskKind, TaskRecord, TaskStatus},
     },
-    thread::{AgentHost, ToolDeliveryTarget, task::TaskStatus},
-    tool::{
-        ToolOutput,
-        opaque::{ToolError, ToolExposure},
-    },
+    tool::opaque::{Registration, ToolError},
 };
-use pl_agent_tool::{Tool, ToolDefinition, ToolHandle};
+use pl_agent_tool::{Tool, ToolHandle};
 use pl_tool::{
     binding::{ToolCallPolicy, prepare_registration},
     command::*,
-    exec::{CommandOutputArchive, ThreadExecTool, ThreadWriteStdinTool},
+    exec::{CommandOutputArchive, ThreadExecTool},
+    execution_domain::{ExecutionDomainLease, ThreadExecutionDomains},
     invocation::WorkspaceInvocation,
+    lua::LuaTool,
+    workspace::{AgentWorkspace, ToolWorkspace},
 };
 use serde_json::{Value, json};
 use std::{
-    collections::VecDeque,
-    future::Future,
     path::Path,
     sync::{
         Arc,
@@ -32,84 +30,10 @@ use std::{
     time::Duration,
 };
 use tokio::sync::Semaphore;
+use tokio_util::sync::CancellationToken;
 
-struct Script(VecDeque<Vec<ModelToolCall>>);
-impl ModelSession for Script {
-    async fn close(&mut self) -> Result<(), any_agent::model::ModelError> {
-        Ok(())
-    }
-    async fn prepare(
-        &mut self,
-        request: ModelRequest,
-    ) -> Result<PreparedModelCall, any_agent::model::ModelError> {
-        tokio::task::yield_now().await;
-        // Background completion is also an inbox wake. Reissue the same selected-task
-        // wait after such a wake, using a new call identity and the original task IDs.
-        let latest_wait = request.context.records.iter().rev().find(|record| {
-            matches!(
-                &record.source,
-                any_agent::context::ContextSource::ToolResult { tool_id, .. } if tool_id == "wait"
-            )
-        });
-        let retry = latest_wait.and_then(|record| {
-            let any_agent::context::ContextSource::ToolResult { call_id, .. } = &record.source
-            else {
-                return None;
-            };
-            let result = record.content.iter().find_map(|content| match content {
-                any_agent::context::ContextContent::Text { text } => {
-                    serde_json::from_str::<Value>(text).ok()
-                }
-                _ => None,
-            })?;
-            let still_running = result["tasks"]
-                .as_array()?
-                .iter()
-                .any(|task| task["status"] == "running");
-            if !still_running {
-                return None;
-            }
-            assert_eq!(
-                result["timedOut"], false,
-                "selected command tasks must settle before the wait deadline"
-            );
-            let mut call = request
-                .context
-                .records
-                .iter()
-                .flat_map(|record| record.tool_calls.iter())
-                .find(|call| &call.call_id == call_id)?
-                .clone();
-            call.call_id = format!("retry-{}", request.attempt_id);
-            Some(call)
-        });
-        let calls = retry
-            .map(|call| vec![call])
-            .unwrap_or_else(|| self.0.pop_front().unwrap_or_default());
-        Ok(PreparedModelCall::new(async move {
-            Ok(ModelStepOutput {
-                turn_action: Default::default(),
-                attempt_id: request.attempt_id,
-                base_context_revision: request.context.revision,
-                content: Vec::new(),
-                tool_calls: calls,
-                private_context: None,
-                usage: Default::default(),
-            })
-        }))
-    }
-}
-fn call(id: &str, tool: &str, input: Value) -> ModelToolCall {
-    ModelToolCall {
-        call_id: id.into(),
-        tool_id: tool.into(),
-        arguments: OpaquePayload::new("application/json", 1, input.to_string()).unwrap(),
-        rejection: None,
-        presentation_contract: None,
-    }
-}
 #[derive(Debug)]
-struct Archive;
+struct Archive(tempfile::TempDir);
 impl CommandOutputArchive for Archive {
     async fn retain(
         &self,
@@ -123,9 +47,13 @@ impl CommandOutputArchive for Archive {
         };
         let bytes = tokio::fs::read(path).await.map_err(ToolError::new)?;
         use sha2::{Digest, Sha256};
+        let id = hex::encode(Sha256::digest(&bytes));
+        tokio::fs::write(self.0.path().join(&id), &bytes)
+            .await
+            .map_err(ToolError::new)?;
         ResourceReference::new(
-            path.to_string_lossy().into_owned(),
-            format!("sha256:{}", hex::encode(Sha256::digest(&bytes))),
+            id.clone(),
+            format!("sha256:{id}"),
             bytes.len() as u64,
             "text/plain".into(),
         )
@@ -218,40 +146,6 @@ impl CommandBackend for GatedBackend {
             .map_err(|e| e.to_string())
     }
 }
-/// Signals only after the actual stdin author has suspended while startup is still held.
-struct ProbeStdin {
-    inner: ThreadWriteStdinTool<GatedBackend>,
-    pending: Arc<Semaphore>,
-}
-impl Tool for ProbeStdin {
-    type Input = OpaquePayload;
-    type Context = WorkspaceInvocation;
-    type Output = ToolOutput;
-    type Error = ToolError;
-    fn definition(&self) -> &ToolDefinition {
-        self.inner.definition()
-    }
-    async fn execute(
-        &self,
-        input: OpaquePayload,
-        context: WorkspaceInvocation,
-    ) -> Result<ToolOutput, ToolError> {
-        let future = self.inner.execute(input, context);
-        tokio::pin!(future);
-        let mut signalled = false;
-        std::future::poll_fn(|cx| match future.as_mut().poll(cx) {
-            Poll::Pending => {
-                if !signalled {
-                    self.pending.add_permits(1);
-                    signalled = true;
-                }
-                Poll::Pending
-            }
-            Poll::Ready(result) => Poll::Ready(result),
-        })
-        .await
-    }
-}
 async fn permit(semaphore: &Semaphore) {
     tokio::time::timeout(Duration::from_secs(10), semaphore.acquire())
         .await
@@ -259,57 +153,84 @@ async fn permit(semaphore: &Semaphore) {
         .unwrap()
         .forget();
 }
-fn data(effects: &[Arc<any_agent::thread::ThreadEffectBatch>], id: &str) -> Value {
-    effects
-        .iter()
-        .flat_map(|effect| effect.deliveries.iter())
-        .rev()
-        .find(|d| d.call_id == id && d.output.data().is_some())
-        .unwrap_or_else(|| {
-            panic!(
-                "missing result for {id}: {:?}",
-                effects
-                    .iter()
-                    .flat_map(|effect| effect.deliveries.iter())
-                    .map(|delivery| (&delivery.call_id, delivery.output.data()))
-                    .collect::<Vec<_>>()
-            )
-        })
-        .output
-        .data()
-        .unwrap()
-        .clone()
-}
-fn terminal(effects: &[Arc<any_agent::thread::ThreadEffectBatch>], id: &str) -> TaskStatus {
-    effects
-        .iter()
-        .rev()
-        .flat_map(|effect| effect.tasks.iter())
-        .find(|task| task.call_id == id && task.status != TaskStatus::Running)
-        .unwrap_or_else(|| panic!("missing terminal task {id}"))
-        .status
-}
-
-fn command_domains<B: CommandBackend>(
-    backend: Arc<B>,
-    target: &ExecutorCommandBackend,
-) -> Arc<pl_tool::execution_domain::ThreadExecutionDomains<B>> {
-    use pl_tool::{
-        execution_domain::{ExecutionDomainLease, ThreadExecutionDomains},
-        workspace::{AgentWorkspace, ToolWorkspace},
-    };
-    let binding = target.binding();
+fn gated_exec(
+    backend: Arc<GatedBackend>,
+    manager: Arc<CommandProcessManager<GatedBackend>>,
+    archive: Arc<Archive>,
+) -> Registration {
+    let binding = backend.inner.binding();
     let workspace = ToolWorkspace::new(AgentWorkspace::local(binding.root()));
-    Arc::new(ThreadExecutionDomains::single(
+    let shell = backend.inner.environment().shell;
+    let domains = Arc::new(ThreadExecutionDomains::single(
         workspace,
-        ExecutionDomainLease::new(binding, "local", None).with_commands(
-            backend,
-            target.environment().shell,
-            Arc::new(Archive),
-        ),
+        ExecutionDomainLease::new(binding, "local", None).with_commands(backend, shell, archive),
         "Workspace",
         Some("local".into()),
-    ))
+    ));
+    let definition = domains.exec_definition();
+    let prepared = prepare_registration("exec", &definition, ToolCallPolicy::DirectOnly).unwrap();
+    ThreadExecTool::from_process_manager(manager, domains, definition).registration(prepared)
+}
+
+async fn start_program(
+    name: &str,
+    code: &str,
+    args: Value,
+    business: impl IntoIterator<Item = Registration>,
+) -> AgentHost {
+    let thread = AgentHost::start(
+        name.into(),
+        DynModelSession::new(host::Calls {
+            calls: [(
+                "run_code".into(),
+                json!({"code":code,"args":args,"wakeIntervalMs":-1}).to_string(),
+            )]
+            .into(),
+            requests: Default::default(),
+        }),
+    )
+    .unwrap();
+    thread
+        .register_tools(host::native_tools(LuaTool::new(), business))
+        .await
+        .unwrap();
+    thread
+}
+
+async fn await_process(thread: &AgentHost, pid: &str) -> TaskRecord {
+    let mut snapshots = thread.subscribe();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let snapshot = snapshots
+                .next()
+                .await
+                .expect("Thread closed while waiting for process");
+            if let Some(task) = snapshot.terminal_tasks.iter().find(|task| task.id == pid) {
+                return task.clone();
+            }
+        }
+    })
+    .await
+    .expect("process must settle")
+}
+
+fn program_output(thread: &AgentHost) -> (String, Value) {
+    let snapshot = thread.snapshot();
+    let [(_, receipt)] = crate::program_evidence::program_receipts(&snapshot.context)
+        .try_into()
+        .unwrap();
+    let [report] = crate::program_evidence::program_reports(&snapshot.context)
+        .try_into()
+        .unwrap();
+    assert_eq!(report.event["id"], receipt["id"]);
+    assert_eq!(report.event["status"], "succeeded", "{report:?}");
+    let [any_agent::context::ContextContent::Text { text }] = report.content else {
+        panic!("expected Lua output: {report:?}");
+    };
+    (
+        receipt["id"].as_str().unwrap().to_owned(),
+        serde_json::from_str(text).unwrap(),
+    )
 }
 
 #[tokio::test]
@@ -339,7 +260,7 @@ async fn revoked_workspace_lease_blocks_spawn_after_preparation_and_leaves_host_
         ExecutionDomainLease::new(backend.inner.binding(), "local", None).with_commands(
             backend.clone(),
             backend.inner.environment().shell,
-            Arc::new(Archive),
+            Arc::new(Archive(tempfile::tempdir().unwrap())),
         )
     };
     let authority = ToolAuthorization::unique();
@@ -382,32 +303,37 @@ async fn revoked_workspace_lease_blocks_spawn_after_preparation_and_leaves_host_
     authority.revoke();
     workspace_backend.release.add_permits(1);
     let error = workspace_call.await.unwrap_err();
-    let data = error.observed_output().unwrap().data().unwrap();
-    assert_eq!(data["diagnostic"]["code"], "exec.target_unavailable");
-    assert_eq!(data["processStarted"], false);
-    assert_eq!(data["execution"]["domain"], "workspace");
-    assert_eq!(data["execution"]["cwd"], workspace.path().to_str().unwrap());
+    let output = error.observed_output().unwrap();
+    let data = output.data().unwrap();
+    let details = output.details().unwrap();
+    assert_eq!(data["domain"], "workspace");
+    assert_eq!(data["error"]["code"], "permission_denied");
+    assert_eq!(details["command"]["processStarted"], false);
+    assert_eq!(details["execution"]["domain"], "workspace");
+    assert_eq!(
+        details["execution"]["cwd"],
+        workspace.path().to_str().unwrap()
+    );
     assert_eq!(workspace_backend.starts.load(Ordering::SeqCst), 0);
     assert!(!workspace.path().join("forbidden").exists());
 
     let host_output = invoke("host", json!({"command":"printf host", "domain":"host"})).await?;
     let data = host_output.data().unwrap();
-    assert_eq!(data["execution"]["domain"], "host");
-    assert_eq!(data["execution"]["cwd"], host.path().to_str().unwrap());
+    let details = host_output.details().unwrap();
+    assert_eq!(data["domain"], "host");
+    assert_eq!(details["execution"]["cwd"], host.path().to_str().unwrap());
     assert_eq!(data["stdout"], "host");
     tool.close().await?;
     Ok(())
 }
 
 #[tokio::test]
-async fn top_level_background_receipt_accepts_immediate_input_or_eof_before_startup() {
-    for (chars, fail, cancel, revoke, expire) in [
-        ("hello\n", false, false, false, false),
-        ("", false, false, false, false),
-        ("never sent", true, false, false, false),
-        ("never sent", false, true, false, false),
-        ("revoked input", false, false, true, false),
-        ("expired input", false, false, false, true),
+async fn lua_exec_returns_pid_before_start_and_keeps_capacity_until_settlement() {
+    for (case, expected_status, expected_error) in [
+        ("success", TaskStatus::Succeeded, None),
+        ("failed", TaskStatus::Failed, Some("execution_failed")),
+        ("cancelled", TaskStatus::Cancelled, Some("cancelled")),
+        ("expired", TaskStatus::TimedOut, Some("timed_out")),
     ] {
         let root = tempfile::tempdir().unwrap();
         let backend = Arc::new(GatedBackend {
@@ -415,173 +341,118 @@ async fn top_level_background_receipt_accepts_immediate_input_or_eof_before_star
             entered: Semaphore::new(0),
             release: Semaphore::new(0),
             starts: AtomicUsize::new(0),
-            fail,
+            fail: case == "failed",
             prefix: None,
         });
-        let manager = Arc::new(CommandProcessManager::unbound());
-        let domains = command_domains(backend.clone(), &backend.inner);
-        let definition = pl_tool::exec::exec_definition();
-        let exec =
-            ThreadExecTool::from_process_manager(manager.clone(), domains, definition.clone())
-                .registration(
-                    prepare_registration("exec_command", &definition, ToolCallPolicy::DirectOnly)
-                        .unwrap(),
-                );
-        let pending = Arc::new(Semaphore::new(0));
-        let definition = pl_tool::exec::write_stdin_definition();
-        let authority = any_agent::tool::opaque::ToolAuthorization::unique();
-        let stdin = prepare_registration("write_stdin", &definition, ToolCallPolicy::DirectOnly)
-            .unwrap()
-            .attach(ToolHandle::new(pl_tool::binding::NativeWorkspaceTool::new(
-                ProbeStdin {
-                    inner: ThreadWriteStdinTool::new(manager.clone(), definition),
-                    pending: pending.clone(),
-                },
-            )))
-            .with_background_request(|_| true)
-            .with_authorization(authority.clone());
-        let definition = pl_tool::task_control::wait_definition();
-        let wait = pl_tool::task_control::TaskControlKind::Wait.registration(
-            definition.clone(),
-            prepare_registration("wait", &definition, ToolCallPolicy::DirectOnly).unwrap(),
-        );
-        let definition = pl_tool::task_control::query_definition();
-        let query = pl_tool::task_control::TaskControlKind::Query.registration(
-            definition.clone(),
-            prepare_registration("get_tool_task", &definition, ToolCallPolicy::DirectOnly).unwrap(),
-        );
-        let model = Script([
-            vec![call("original", "exec_command", json!({"command":"printf 'once\\n' >> launches; cat", "interactive":true,"background":true,"timeoutSeconds":if expire {1} else {10}}))],
-            vec![call("input", "write_stdin", json!({"taskId":"task:original","chars":chars,"closeStdin":true}))],
-            vec![call("joined", "wait", json!({"kind":"task","mode":"all","refs":[{"taskId":"task:original"},{"taskId":"task:input"}],"timeoutMs":10000}))],
-            vec![call("saved", "get_tool_task", json!({"taskId":"task:original","resultCursor":0}))],
-        ].into());
-        let thread =
-            AgentHost::start("command-startup".into(), DynModelSession::new(model)).unwrap();
-        thread
-            .register_tools(vec![exec, stdin, wait, query])
-            .await
-            .unwrap();
+        let manager = Arc::new(CommandProcessManager::with_limits(CommandProcessLimits {
+            total: Some(1),
+            ..Default::default()
+        }));
+        let archive = Arc::new(Archive(tempfile::tempdir().unwrap()));
+        let thread = start_program(
+            "command-startup",
+            r#"
+            local valid, invalid = pcall(tools.exec, {command="touch invalid-launch", timeoutMs=0})
+            assert(not valid and invalid.code == "invalid_argument", json.encode(invalid))
+            local pid = tools.exec(args)
+            assert(type(pid) == "string")
+            local ok, err = pcall(tools.exec, {command="touch extra-launch"})
+            assert(not ok and err.code == "capacity_unavailable", json.encode(err))
+            return {pid=pid}
+            "#,
+            json!({"command":"printf 'once\n' > launches; printf ready; printf diagnostic >&2", "timeoutMs": if case == "expired" {2000} else {10000}}),
+            [gated_exec(backend.clone(), manager.clone(), archive.clone())],
+        ).await;
         let runner = tokio::spawn({
             let thread = thread.clone();
-            async move {
-                let mut input = host::turn("start");
-                input.max_model_steps =
-                    any_agent::thread::ModelStepLimit::Limited(8.try_into().unwrap());
-                thread.run_turn(input).await
-            }
+            async move { thread.run_turn(host::turn("launch")).await }
         });
         permit(&backend.entered).await;
-        let snapshot = thread.snapshot();
-        let progress = &snapshot.tool_progress["task:original"];
-        let execution = progress
-            .execution()
-            .expect("startup publishes its selected execution target");
-        assert_eq!(execution.domain, "workspace");
-        assert_eq!(execution.resolved_cwd.as_deref(), root.path().to_str());
-        assert!(progress.parts().is_empty(), "startup is silent");
-        permit(&pending).await;
-        assert_eq!(backend.starts.load(Ordering::SeqCst), 0);
-        if cancel {
-            thread.cancel_task("task:original".into()).await.unwrap();
-        }
-        if revoke {
-            authority.revoke();
-        }
-        if !cancel && !expire {
-            backend.release.add_permits(1);
-        }
-        if revoke {
-            tokio::time::timeout(Duration::from_secs(5), async {
-                loop {
-                    let snapshot = thread.snapshot();
-                    if snapshot
-                        .tasks
-                        .values()
-                        .chain(snapshot.terminal_tasks.iter())
-                        .any(|task| task.call_id == "input" && task.status != TaskStatus::Running)
-                    {
-                        break;
-                    }
-                    tokio::task::yield_now().await;
+        let (program_id, pid) = tokio::time::timeout(Duration::from_secs(5), async {
+            let mut snapshots = thread.subscribe();
+            loop {
+                let snapshot = snapshots.next().await.unwrap();
+                if !crate::program_evidence::program_reports(&snapshot.context).is_empty() {
+                    let (id, output) = program_output(&thread);
+                    return (id, output["pid"].as_str().unwrap().to_owned());
                 }
-            })
-            .await
-            .expect("revoked input must stop after startup readiness");
-            thread.cancel_task("task:original".into()).await.unwrap();
+            }
+        })
+        .await
+        .expect("Lua must return the logical PID while physical startup is gated");
+        let snapshot = thread.snapshot();
+        let process = &snapshot.tasks[&pid];
+        assert_eq!(process.kind, TaskKind::Process);
+        assert_eq!(process.lifetime_owner, LifetimeOwner::Thread);
+        assert_eq!(
+            process.origin_program_id.as_deref(),
+            Some(program_id.as_str())
+        );
+        assert_eq!(
+            snapshot.tool_progress[&pid]
+                .execution()
+                .unwrap()
+                .resolved_cwd
+                .as_deref(),
+            root.path().to_str()
+        );
+        assert!(snapshot.tool_progress[&pid].parts().is_empty());
+        assert_eq!(backend.starts.load(Ordering::SeqCst), 0);
+        assert!(manager.snapshot(&pid, 0).await.is_none());
+        assert!(!root.path().join("launches").exists());
+        match case {
+            "cancelled" => {
+                thread.cancel_task(pid.clone()).await.unwrap();
+            }
+            "expired" => {}
+            _ => backend.release.add_permits(1),
         }
-        tokio::time::timeout(Duration::from_secs(15), runner)
+        let task = await_process(&thread, &pid).await;
+        assert_eq!(task.status, expected_status, "{case}");
+        tokio::time::timeout(Duration::from_secs(10), runner)
             .await
-            .expect("startup/input must settle")
+            .unwrap()
             .unwrap()
             .unwrap();
         let effects = thread.effects().await.unwrap();
-        let receipt = thread.snapshot().context.records.iter()
-            .filter(|record| matches!(&record.source, any_agent::context::ContextSource::ToolResult { call_id, .. } if call_id == "original"))
-            .flat_map(|record| record.content.iter())
-            .filter_map(|content| match content { any_agent::context::ContextContent::Text { text } => serde_json::from_str::<Value>(text).ok(), _ => None })
-            .find(|value| value["status"] == "running")
-            .expect("the original command must acknowledge its own task identity");
-        assert_eq!(receipt["taskId"], "task:original");
-        if fail || cancel || revoke || expire {
-            if revoke {
-                assert!(backend.starts.load(Ordering::SeqCst) <= 1);
-            } else {
-                assert_eq!(backend.starts.load(Ordering::SeqCst), 0);
-            }
-            if !revoke {
-                assert!(!root.path().join("launches").exists());
-            }
-            assert_eq!(terminal(&effects, "input"), TaskStatus::Failed);
-            if !revoke {
-                let input = data(&effects, "input");
-                assert_eq!(input["targetTaskId"], "task:original");
-                assert_eq!(input["inputReceipt"]["acceptedBytes"], 0);
-                assert_eq!(input["inputReceipt"]["outcome"], "notSent");
-            }
+        let deliveries: Vec<_> = effects
+            .iter()
+            .flat_map(|effect| effect.deliveries.iter())
+            .filter(|delivery| delivery.call_id == task.call_id)
+            .collect();
+        let [delivery] = deliveries.as_slice() else {
+            panic!("expected one terminal delivery for {pid}: {deliveries:?}");
+        };
+        assert!(!matches!(delivery.target, ToolDeliveryTarget::CallResult));
+        let output = delivery.output.data().unwrap();
+        assert_eq!(output["pid"], pid);
+        let details = delivery.output.details().unwrap();
+        if let Some(error) = expected_error {
+            assert_eq!(output["error"]["code"], error, "{case}: {output}");
+            assert_eq!(details["command"]["processStarted"], false);
+            assert_eq!(backend.starts.load(Ordering::SeqCst), 0);
+            assert!(!root.path().join("launches").exists());
         } else {
-            assert_eq!(terminal(&effects, "original"), TaskStatus::Succeeded);
-            assert_eq!(terminal(&effects, "input"), TaskStatus::Succeeded);
-            assert_eq!(backend.starts.load(Ordering::SeqCst), 1);
+            assert_eq!(output["status"], "exited");
+            assert_eq!(output["code"], 0);
+            assert_eq!(output["stdout"], "ready");
+            assert_eq!(output["stderr"], "diagnostic");
+            for (field, expected) in [("stdoutRef", "ready"), ("stderrRef", "diagnostic")] {
+                let id = output[field].as_str().expect("durable capture reference");
+                assert_eq!(
+                    std::fs::read_to_string(archive.0.path().join(id)).unwrap(),
+                    expected
+                );
+            }
+            assert_eq!(details["command"]["archiveStatus"], "retained");
             assert_eq!(
                 std::fs::read_to_string(root.path().join("launches")).unwrap(),
                 "once\n"
             );
-            let input = data(&effects, "input");
-            assert_eq!(input["targetTaskId"], "task:original");
-            assert_eq!(input["inputReceipt"]["acceptedBytes"], chars.len());
-            assert_eq!(input["inputReceipt"]["closeState"], "closed");
+            assert_eq!(backend.starts.load(Ordering::SeqCst), 1);
         }
-        let saved = data(&effects, "saved");
-        assert_eq!(saved["task"]["taskId"], "task:original");
-        let saved_result: Value = serde_json::from_str(
-            saved["result"]["content"]
-                .as_str()
-                .unwrap_or_else(|| panic!("terminal result missing: {saved}")),
-        )
-        .unwrap();
-        if fail {
-            assert!(
-                saved_result
-                    .to_string()
-                    .contains("injected startup failure")
-            );
-        } else if cancel || revoke {
-            assert!(saved_result.to_string().contains("cancel"));
-        } else if expire {
-            assert!(saved_result.to_string().contains("timed_out"));
-        } else {
-            assert_eq!(saved_result["data"]["value"]["stdout"], chars);
-            assert_eq!(saved_result["data"]["value"]["taskId"], "task:original");
-        }
-        if revoke {
-            assert!(
-                !saved["result"]["content"]
-                    .as_str()
-                    .unwrap()
-                    .contains("revoked input")
-            );
-        }
+        assert!(!root.path().join("invalid-launch").exists());
+        assert!(!root.path().join("extra-launch").exists());
         thread.close().await.unwrap();
         manager.close().await;
         backend.inner.executor().close().await.unwrap();
@@ -589,41 +460,64 @@ async fn top_level_background_receipt_accepts_immediate_input_or_eof_before_star
 }
 
 #[tokio::test]
-async fn lua_child_background_request_is_rejected_without_starting_a_process() {
+async fn two_lua_exec_calls_start_before_either_process_is_released() {
     let root = tempfile::tempdir().unwrap();
-    let definition = pl_tool::exec::exec_definition();
-    let backend = Arc::new(ExecutorCommandBackend::local(root.path()).unwrap());
-    let exec = ThreadExecTool::new(
-        command_domains(backend.clone(), &backend),
-        definition.clone(),
-    )
-    .registration(
-        prepare_registration("exec_command", &definition, ToolCallPolicy::DirectOnly).unwrap(),
-    )
-    .with_exposure(ToolExposure::Dual { parallel: true });
-    let lua = pl_tool::lua::LuaTool::new();
-    let lua = prepare_registration("exec", lua.definition(), ToolCallPolicy::DirectOnly)
+    let backend = Arc::new(GatedBackend {
+        inner: ExecutorCommandBackend::local(root.path()).unwrap(),
+        entered: Semaphore::new(0),
+        release: Semaphore::new(0),
+        starts: AtomicUsize::new(0),
+        fail: false,
+        prefix: None,
+    });
+    let manager = Arc::new(CommandProcessManager::unbound());
+    let thread = start_program(
+        "parallel-command",
+        "local a=tools.exec({command='printf first'}); local b=tools.exec({command='printf second'}); return {a=a,b=b}",
+        json!({}),
+        [gated_exec(
+            backend.clone(),
+            manager.clone(),
+            Arc::new(Archive(tempfile::tempdir().unwrap())),
+        )],
+    ).await;
+    let runner = tokio::spawn({
+        let thread = thread.clone();
+        async move { thread.run_turn(host::turn("parallel")).await }
+    });
+    permit(&backend.entered).await;
+    permit(&backend.entered).await;
+    assert_eq!(backend.starts.load(Ordering::SeqCst), 0);
+    backend.release.add_permits(2);
+    tokio::time::timeout(Duration::from_secs(10), runner)
+        .await
         .unwrap()
-        .attach(ToolHandle::new(lua))
-        .with_nested_calls();
-    let model = Script([vec![call("program", "exec", json!({"code":"local ok, err = pcall(tools.exec_command, {command='touch forbidden', background=true}); assert(not ok); return err"}))]].into());
-    let thread = AgentHost::start("nested-background".into(), DynModelSession::new(model)).unwrap();
-    thread.register_tools(vec![exec, lua]).await.unwrap();
-    thread.run_turn(host::turn("nested")).await.unwrap();
-    assert!(!root.path().join("forbidden").exists());
-    let effects = thread.effects().await.unwrap();
-    assert!(
-        effects
+        .unwrap()
+        .unwrap();
+    let (_, pids) = program_output(&thread);
+    assert_ne!(pids["a"], pids["b"]);
+    for (key, expected) in [("a", "first"), ("b", "second")] {
+        let pid = pids[key].as_str().unwrap();
+        let task = await_process(&thread, pid).await;
+        assert_eq!(task.status, TaskStatus::Succeeded);
+        let effects = thread.effects().await.unwrap();
+        let deliveries: Vec<_> = effects
             .iter()
             .flat_map(|effect| effect.deliveries.iter())
-            .any(|d| {
-                d.output
-                    .data()
-                    .is_some_and(|v| v["diagnostic"]["code"] == "exec.nested_background")
-            })
-    );
+            .filter(|delivery| delivery.call_id == task.call_id)
+            .collect();
+        let [delivery] = deliveries.as_slice() else {
+            panic!("expected one terminal delivery for {pid}: {deliveries:?}");
+        };
+        let data = delivery.output.data().unwrap();
+        assert_eq!(data["pid"], pid);
+        assert_eq!(data["stdout"], expected);
+        assert_eq!(data["code"], 0);
+    }
+    assert_eq!(backend.starts.load(Ordering::SeqCst), 2);
     thread.close().await.unwrap();
-    backend.executor().close().await.unwrap();
+    manager.close().await;
+    backend.inner.executor().close().await.unwrap();
 }
 
 #[derive(Clone, Debug)]
@@ -678,14 +572,15 @@ impl Drop for PrefixWriter {
 }
 
 #[tokio::test]
-async fn cancelled_partial_input_preserves_exact_acceptance_and_keeps_target_owned() {
-    let root = tempfile::tempdir().unwrap();
+async fn cancelled_partial_input_preserves_exact_acceptance_and_keeps_target_owned()
+-> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
     let prefix = PrefixControl {
         bytes: Default::default(),
-        cancel_input: Default::default(),
+        cancel_input: CancellationToken::new(),
     };
     let backend = Arc::new(GatedBackend {
-        inner: ExecutorCommandBackend::local(root.path()).unwrap(),
+        inner: ExecutorCommandBackend::local(root.path())?,
         entered: Semaphore::new(0),
         release: Semaphore::new(1),
         starts: AtomicUsize::new(0),
@@ -693,127 +588,59 @@ async fn cancelled_partial_input_preserves_exact_acceptance_and_keeps_target_own
         prefix: Some(prefix.clone()),
     });
     let manager = CommandProcessManager::new(backend.clone());
-    let snapshot = manager
-        .start(CommandStartRequest {
-            command: "deterministic input transport".into(),
-            interactive: true,
-            cwd: None,
-
-            timeout: Duration::from_secs(10),
-            yield_time: Duration::ZERO,
-            max_output_chars: 4096,
-            session_id: "partial".into(),
-            tool_id: "exec_command".into(),
-            call_id: "original".into(),
-            cancellation_token: None,
-            output_observer: None,
-        })
-        .await
-        .unwrap();
-    let process_id = snapshot.process_id.unwrap();
-    let first = manager
-        .write_stdin(CommandWriteRequest {
-            process_id: process_id.clone(),
-            chars: "abcdef".into(),
-            close_stdin: true,
-            cancellation: prefix.cancel_input.clone(),
-            yield_time: Duration::ZERO,
-            max_output_chars: 4096,
-        })
-        .await
-        .unwrap();
-    let receipt = first.input_receipt.unwrap();
-    assert_eq!(receipt.accepted_bytes, 3);
-    assert!(matches!(receipt.outcome, CommandInputOutcome::Cancelled));
-    assert_eq!(receipt.close_state, Some(StdinCloseState::Open));
-    assert!(
-        first.process_id.is_some(),
-        "input cancellation must leave the original process owned"
-    );
-    let second = manager
-        .write_stdin(CommandWriteRequest {
-            process_id,
-            chars: "tail".into(),
-            close_stdin: true,
-            cancellation: Default::default(),
-            yield_time: Duration::ZERO,
-            max_output_chars: 4096,
-        })
-        .await
-        .unwrap();
-    let receipt = second.input_receipt.unwrap();
-    assert_eq!(receipt.accepted_bytes, 4);
-    assert!(matches!(receipt.outcome, CommandInputOutcome::Complete));
-    assert_eq!(receipt.close_state, Some(StdinCloseState::Closed));
+    let pid = "pid:partial";
+    let request = CommandStartRequest {
+        command: "deterministic input transport".into(),
+        interactive: true,
+        cwd: None,
+        timeout: Some(Duration::from_secs(10)),
+        max_output_bytes: 4096,
+        session_id: "partial".into(),
+        tool_id: "exec".into(),
+        call_id: "original".into(),
+        cancellation_token: None,
+        output_observer: None,
+    };
+    let write = async {
+        tokio::time::timeout(Duration::from_secs(5), manager.wait_for_registration(pid)).await??;
+        let first = manager
+            .write(pid, 0, b"abcdef", None, prefix.cancel_input.clone())
+            .await?;
+        assert_eq!(first.written_bytes, 3);
+        assert!(prefix.cancel_input.is_cancelled());
+        let cancelled = manager
+            .write(pid, 0, b"def", None, prefix.cancel_input.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(cancelled.code, ProcessErrorCode::Cancelled);
+        assert_eq!(
+            manager.ps(Some(pid), None).await?[0].status,
+            ProcessStatus::Running
+        );
+        let second = manager
+            .write(pid, 0, b"tail", None, CancellationToken::new())
+            .await?;
+        assert_eq!(second.written_bytes, 4);
+        assert!(
+            ProcessControl::close(&manager, pid, 0, None, CancellationToken::new())
+                .await?
+                .closed
+        );
+        Ok::<_, anyhow::Error>(())
+    };
+    let (snapshot, ()) =
+        tokio::try_join!(async { Ok(manager.run_task(pid, request).await?) }, write)?;
+    assert_eq!(snapshot.exit_code, Some(0));
+    assert_eq!(snapshot.process_id, pid);
     assert_eq!(&*prefix.bytes.lock().unwrap(), b"abctail");
     assert_eq!(backend.starts.load(Ordering::SeqCst), 1);
     manager.close().await;
-    backend.inner.executor().close().await.unwrap();
+    backend.inner.executor().close().await?;
+    Ok(())
 }
 
 #[tokio::test]
-async fn ordinary_top_level_commands_in_one_batch_start_concurrently() {
-    let root = tempfile::tempdir().unwrap();
-    let backend = Arc::new(GatedBackend {
-        inner: ExecutorCommandBackend::local(root.path()).unwrap(),
-        entered: Semaphore::new(0),
-        release: Semaphore::new(0),
-        starts: AtomicUsize::new(0),
-        fail: false,
-        prefix: None,
-    });
-    let definition = pl_tool::exec::exec_definition();
-    let exec = ThreadExecTool::new(
-        command_domains(backend.clone(), &backend.inner),
-        definition.clone(),
-    )
-    .registration(
-        prepare_registration("exec_command", &definition, ToolCallPolicy::DirectOnly).unwrap(),
-    );
-    let model = Script(
-        [vec![
-            call("first", "exec_command", json!({"command":"printf first"})),
-            call("second", "exec_command", json!({"command":"printf second"})),
-        ]]
-        .into(),
-    );
-    let thread = AgentHost::start("parallel-command".into(), DynModelSession::new(model)).unwrap();
-    thread.register_tools(vec![exec]).await.unwrap();
-    let runner = tokio::spawn({
-        let thread = thread.clone();
-        async move { thread.run_turn(host::turn("parallel")).await }
-    });
-    permit(&backend.entered).await;
-    permit(&backend.entered).await; // Neither command has been released yet.
-    backend.release.add_permits(2);
-    tokio::time::timeout(Duration::from_secs(15), runner)
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-    let effects = thread.effects().await.unwrap();
-    assert_eq!(data(&effects, "first")["stdout"], "first");
-    assert_eq!(data(&effects, "second")["stdout"], "second");
-    for id in ["first", "second"] {
-        assert_eq!(data(&effects, id)["taskId"], format!("task:{id}"));
-        assert_eq!(data(&effects, id)["exitCode"], 0);
-        assert_eq!(
-            effects
-                .iter()
-                .flat_map(|effect| effect.deliveries.iter())
-                .filter(|delivery| delivery.call_id == id
-                    && delivery.target == ToolDeliveryTarget::CallResult)
-                .count(),
-            1
-        );
-    }
-    assert_eq!(backend.starts.load(Ordering::SeqCst), 2);
-    thread.close().await.unwrap();
-    backend.inner.executor().close().await.unwrap();
-}
-
-#[tokio::test]
-async fn top_level_raw_patches_in_one_batch_finish_in_submission_order() {
+async fn lua_raw_patches_finish_in_program_order() {
     use pl_tool::workspace::{AgentWorkspace, ToolWorkspace, WorkspaceMutability};
     use pl_tool::workspace_file::{
         ExecutorWorkspaceFileBackend, ThreadWorkspaceFileTool, WorkspaceFileToolKind,
@@ -846,30 +673,17 @@ async fn top_level_raw_patches_in_one_batch_finish_in_submission_order() {
                 )),
                 definition,
             ),
-        )))
-        .foreground_coexisting()
-        .with_exposure(ToolExposure::Dual { parallel: false });
-    let patches = [
-        "*** Begin Patch\n*** Add File: order.txt\n+first\n*** End Patch",
-        "*** Begin Patch\n*** Update File: order.txt\n@@\n-first\n+second\n*** End Patch",
-    ];
-    let calls = patches
-        .into_iter()
-        .enumerate()
-        .map(|(index, patch)| ModelToolCall {
-            call_id: format!("patch-{index}"),
-            tool_id: "apply_patch".into(),
-            arguments: OpaquePayload::text(patch),
-            rejection: None,
-            presentation_contract: None,
-        })
-        .collect();
-    let thread = AgentHost::start(
-        "ordered-patches".into(),
-        DynModelSession::new(Script([calls].into())),
+        )));
+    let thread = start_program(
+        "ordered-patches",
+        "tools.apply_patch(args.first); tools.apply_patch(args.second)",
+        json!({
+            "first": "*** Begin Patch\n*** Add File: order.txt\n+first\n*** End Patch",
+            "second": "*** Begin Patch\n*** Update File: order.txt\n@@\n-first\n+second\n*** End Patch"
+        }),
+        [patch],
     )
-    .unwrap();
-    thread.register_tools(vec![patch]).await.unwrap();
+    .await;
     let guard = workspace.write_lock().await;
     let mut snapshots = thread.subscribe();
     let runner = tokio::spawn({
@@ -896,13 +710,31 @@ async fn top_level_raw_patches_in_one_batch_finish_in_submission_order() {
     .await
     .unwrap();
     drop(guard);
-    runner.await.unwrap().unwrap();
+    tokio::time::timeout(Duration::from_secs(10), runner)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
     assert_eq!(
         std::fs::read_to_string(root.path().join("order.txt")).unwrap(),
         "second\n"
     );
+    let snapshot = thread.snapshot();
+    let [report] = crate::program_evidence::program_reports(&snapshot.context)
+        .try_into()
+        .unwrap();
+    assert_eq!(report.event["status"], "succeeded");
     let effects = thread.effects().await.unwrap();
-    assert_eq!(terminal(&effects, "patch-0"), TaskStatus::Succeeded);
-    assert_eq!(terminal(&effects, "patch-1"), TaskStatus::Succeeded);
+    assert_eq!(
+        effects
+            .iter()
+            .flat_map(|effect| effect.deliveries.iter())
+            .filter(|delivery| {
+                delivery.tool_id == "apply_patch"
+                    && matches!(delivery.outcome, any_agent::thread::ToolOutcome::Succeeded)
+            })
+            .count(),
+        2
+    );
     thread.close().await.unwrap();
 }

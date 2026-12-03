@@ -22,6 +22,7 @@ pub(in crate::studio) struct PreparedAcpWorkspace {
     )>,
     pub store: crate::resource_store::FileResourceStore,
     pub host_scratch: PathBuf,
+    pub transfer: Option<crate::studio::transfer::TransferBinding>,
 }
 
 pub(in crate::studio) struct AcpWorkspaceRequest<'a> {
@@ -204,7 +205,7 @@ impl StudioThreadFactory {
         };
         self.services
             .worktrees
-            .preserve_workspace_resources(id, identity);
+            .preserve_workspace_resources(id, identity.clone());
         let workspace = if self.services.worktrees.get(id).is_some()
             || session_mode == crate::ThreadWorkspaceMode::Worktree
         {
@@ -247,6 +248,22 @@ impl StudioThreadFactory {
         } else {
             None
         };
+        let transfer =
+            project
+                .ssh_alias
+                .as_ref()
+                .map(|alias| crate::studio::transfer::TransferBinding {
+                    store: self.services.store.clone(),
+                    thread_id: id.into(),
+                    workspace: workspace.clone(),
+                    identity,
+                    host: self.services.local_executor.clone(),
+                    shutdown: cancellation.clone(),
+                    remote: crate::studio::transfer::Remote::Ssh {
+                        manager: self.services.ssh_manager.clone(),
+                        alias: alias.clone(),
+                    },
+                });
         Ok(PreparedAcpWorkspace {
             workspace,
             remote,
@@ -263,6 +280,7 @@ impl StudioThreadFactory {
                 .services
                 .store
                 .session_scratch_dir_for(&project.id, id)?,
+            transfer,
         })
     }
 }

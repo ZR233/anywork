@@ -1,11 +1,9 @@
 //! Restricted task capabilities; weak commands never keep their Thread alive.
-use super::barrier::{BarrierSignal, TaskWaitMode};
 use super::*;
-use futures::future::select_all;
+use crate::tool::opaque::{ProcessBootstrap, ToolAuthorization};
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
-    sync::{RwLock, Weak},
-    time::Duration,
+    collections::{BTreeMap, VecDeque},
+    sync::{Mutex, RwLock, Weak},
 };
 
 const COMPLETED_LEDGER_CAPACITY: usize = 256;
@@ -20,7 +18,7 @@ pub(super) struct CompletedTaskLedger {
 
 impl CompletedTaskLedger {
     pub(super) fn record(&mut self, task: task::TaskRecord, delivery: Option<ToolDelivery>) {
-        if task.status == task::TaskStatus::Running {
+        if !task.status.is_terminal() {
             return;
         }
         let id = task.id.clone();
@@ -55,16 +53,19 @@ impl CompletedTaskLedger {
     }
 }
 
-/// A coherent wait result; pending messages remain unconsumed until model admission.
-#[derive(Debug, Clone)]
-pub struct TaskWaitSnapshot {
-    pub mode: TaskWaitMode,
-    /// Known selected tasks in request order. A pending lookup can leave an identity unresolved.
-    pub tasks: Vec<task::TaskRecord>,
-    pub messages_ready: bool,
-    pub user_inputs_ready: bool,
-    /// True only when the fixed deadline was reached without a ready task, message, or user input.
-    pub timed_out: bool,
+/// The invocation owns this guard even if the author retains clones of its TaskAccess.
+pub(crate) struct ProcessBootstrapGuard(Arc<Mutex<Option<ProcessBootstrap>>>);
+
+impl Drop for ProcessBootstrapGuard {
+    fn drop(&mut self) {
+        let bootstrap = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        // Dropping the author's reservation may take its manager's admission lock.
+        drop(bootstrap);
+    }
 }
 
 /// Thread-local task reads and explicitly granted controls for one running tool call.
@@ -80,10 +81,9 @@ pub struct TaskAccess {
     cancellation: CancellationToken,
     commands: mpsc::WeakSender<handle::LoopEvent>,
     caller: String,
-    may_wait: bool,
     may_cancel: bool,
-    pub(super) restored_plan_wait: bool,
     nested_catalog: Arc<[NestedToolDeclaration]>,
+    process_bootstrap: Option<Arc<Mutex<Option<ProcessBootstrap>>>>,
     pub(super) nested_invocations: Arc<std::sync::Mutex<Vec<String>>>,
 }
 
@@ -92,12 +92,63 @@ pub struct TaskAccess {
 pub struct NestedToolDeclaration {
     pub declaration: ModelToolDeclaration,
     pub parallel: bool,
+    pub execution: crate::tool::opaque::ExecutionMode,
 }
 impl TaskAccess {
     /// Owner-assigned identity of the invocation holding this capability.
     /// Reading it neither creates a task nor grants additional control permission.
     pub fn current_task_id(&self) -> &str {
         &self.caller
+    }
+
+    /// Transfers this Process invocation's original reservation to its authorized author once.
+    /// Other calls and the context used during policy evaluation have no reservation.
+    pub fn take_process_bootstrap(&self) -> Option<ProcessBootstrap> {
+        let slot = self.process_bootstrap.as_ref()?;
+        let mut bootstrap = slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.cancellation.is_cancelled() {
+            return None;
+        }
+        bootstrap.take()
+    }
+
+    pub(crate) fn offer_process_bootstrap(
+        &mut self,
+        bootstrap: ProcessBootstrap,
+    ) -> ProcessBootstrapGuard {
+        let slot = Arc::new(Mutex::new(Some(bootstrap)));
+        self.process_bootstrap = Some(Arc::clone(&slot));
+        ProcessBootstrapGuard(slot)
+    }
+
+    pub(crate) async fn wait_process_durable(&self, fence: u64) -> Result<(), ThreadError> {
+        if self.storage.is_none() {
+            return Ok(());
+        }
+        let mut snapshots = self.snapshots.clone();
+        loop {
+            let (durable, failed) = {
+                let snapshot = snapshots.borrow_and_update();
+                self.ensure_running(&snapshot)?;
+                (
+                    snapshot.persistence.durable_sequence >= fence,
+                    snapshot.persistence.error.is_some(),
+                )
+            };
+            if failed {
+                self.validate_execution().await?;
+            }
+            if durable {
+                return Ok(());
+            }
+            tokio::select! {
+                biased;
+                () = self.cancellation.cancelled() => return Err(ThreadError::Cancelled),
+                changed = snapshots.changed() => changed.map_err(|_| ThreadError::Closed)?,
+            }
+        }
     }
 
     pub(crate) fn with_nested_plan(
@@ -111,6 +162,7 @@ impl TaskAccess {
                     .map(|(tool, parallel)| NestedToolDeclaration {
                         declaration: tool.declaration().clone(),
                         parallel,
+                        execution: tool.execution_mode(),
                     })
                     .collect::<Vec<_>>()
                     .into()
@@ -156,17 +208,37 @@ impl TaskAccess {
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?
     }
+    /// Admits a detached Process using the frozen Spawned binding.
+    pub async fn spawn_nested(
+        &self,
+        tool_id: String,
+        arguments: OpaquePayload,
+    ) -> Result<task::TaskReceipt, ThreadError> {
+        let cancellation = self.cancellation.child_token();
+        let _admission = cancellation.clone().drop_guard();
+        let commands = self.commands.upgrade().ok_or(ThreadError::Closed)?;
+        let (reply, response) = oneshot::channel();
+        commands
+            .send(handle::LoopEvent::SpawnNested {
+                caller: self.caller.clone(),
+                executor: self.executor.clone(),
+                tool_id,
+                arguments,
+                cancellation,
+                reply,
+            })
+            .await
+            .map_err(|_| ThreadError::Closed)?;
+        response.await.map_err(|_| ThreadError::Closed)?
+    }
+
     /// Waits for every admitted child to settle, even after the program was cancelled.
     pub async fn drain_nested(&self) -> Result<(), ThreadError> {
-        let parent = self
-            .caller
-            .strip_prefix("task:")
-            .ok_or(ThreadError::InvalidIdentity)?;
         let mut snapshots = self.snapshots.clone();
         loop {
             if !snapshots.borrow_and_update().tasks.values().any(|task| {
-                task.parent_call_id.as_deref() == Some(parent)
-                    && task.status == task::TaskStatus::Running
+                matches!(&task.lifetime_owner, task::LifetimeOwner::Program(id) if id == &self.caller)
+                    && !task.status.is_terminal()
             }) {
                 return Ok(());
             }
@@ -194,10 +266,9 @@ impl TaskAccess {
             cancellation,
             commands: owner.task_commands.clone(),
             caller: format!("task:{caller}"),
-            may_wait: permissions.wait,
             may_cancel: permissions.cancel,
-            restored_plan_wait: false,
             nested_catalog: Arc::from([]),
+            process_bootstrap: None,
             nested_invocations: Arc::new(std::sync::Mutex::new(Vec::new())),
         }
     }
@@ -435,6 +506,14 @@ impl TaskAccess {
             .ok_or_else(|| ThreadError::TaskNotFound { task_id: id.into() })
     }
 
+    pub(crate) fn preview(&self, id: &str) -> String {
+        self.snapshots
+            .borrow()
+            .tool_progress
+            .get(id)
+            .map_or_else(String::new, super::background::preview_progress)
+    }
+
     /// Observes an owned task until it stops accepting work. This is a read capability;
     /// it neither controls the target nor consumes events or results.
     pub async fn observe_task_stop(&self, id: &str) -> Result<(), ThreadError> {
@@ -448,7 +527,7 @@ impl TaskAccess {
                     .get(id)
                     .or_else(|| snapshot.terminal_tasks.iter().find(|task| task.id == id))
                     .ok_or_else(|| ThreadError::TaskNotFound { task_id: id.into() })?;
-                if target.status != task::TaskStatus::Running || target.cancel_requested {
+                if target.status.is_terminal() || target.cancel_requested {
                     return Ok(());
                 }
             }
@@ -477,7 +556,7 @@ impl TaskAccess {
             })
             .ok_or_else(|| ThreadError::TaskNotFound { task_id: id.into() })?;
 
-        if task.status == task::TaskStatus::Running {
+        if !task.status.is_terminal() {
             return Ok(None);
         }
         if let Some(delivery) = self
@@ -524,7 +603,7 @@ impl TaskAccess {
                 .tasks
                 .get(id)
                 .or_else(|| snapshot.tasks.values().find(|task| task.call_id == id))
-                && task.status != task::TaskStatus::Running
+                && task.status.is_terminal()
                 && let Some(delivery) = snapshot
                     .deliveries
                     .iter()
@@ -537,9 +616,10 @@ impl TaskAccess {
             }
         }
         if let Some(fact) = recent_effect_fact(&self.effect_window, |effect| {
-            let task = effect.tasks.iter().find(|task| {
-                task.status != task::TaskStatus::Running && (task.id == id || task.call_id == id)
-            })?;
+            let task = effect
+                .tasks
+                .iter()
+                .find(|task| task.status.is_terminal() && (task.id == id || task.call_id == id))?;
             let delivery = effect
                 .deliveries
                 .iter()
@@ -565,7 +645,7 @@ impl TaskAccess {
             let task = &fact.task;
             if (task.id != id && task.call_id != id)
                 || task.id != format!("task:{}", task.call_id)
-                || task.status == task::TaskStatus::Running
+                || !task.status.is_terminal()
                 || task.invocation.as_ref().is_some_and(|invocation| {
                     invocation.call_id != task.call_id || invocation.tool_id != task.tool_id
                 })
@@ -577,7 +657,10 @@ impl TaskAccess {
                             ToolDeliveryTarget::Nested { parent_call_id } => {
                                 task.parent_call_id.as_ref() != Some(parent_call_id)
                             }
-                            _ => task.parent_call_id.is_some(),
+                            _ => {
+                                task.parent_call_id.is_some()
+                                    && task.kind != task::TaskKind::Process
+                            }
                         }
                 })
             {
@@ -594,246 +677,6 @@ impl TaskAccess {
             .get(id)
     }
 
-    /// Waits for any selected task to finish or for a pending Thread message.
-    /// Empty IDs wait only for messages. This operation never consumes inbox contents or cancels
-    /// selected tasks. The readiness deadline is fixed on entry, including across unrelated wakes;
-    /// the final observation always checks committed readiness before reporting a timeout.
-    ///
-    /// While waiting for readiness, archived identities are resolved from the Thread's durable
-    /// facts. Readiness and the fixed deadline may return a snapshot with unresolved identities
-    /// omitted. A missing or unreadable original reported by storage is an error.
-    ///
-    /// # Errors
-    /// Rejects missing or revoked permission, self-waits, stale callers, unknown tasks, an
-    /// unrepresentable deadline, cancelled waits and durable read failures.
-    pub async fn wait(
-        &self,
-        ids: &[String],
-        timeout: Duration,
-        cancellation: CancellationToken,
-    ) -> Result<TaskWaitSnapshot, ThreadError> {
-        let deadline = tokio::time::Instant::now()
-            .checked_add(timeout)
-            .ok_or(ThreadError::InvalidWaitTimeout)?;
-        self.wait_for_task_deadline(ids, TaskWaitMode::AnyOrMessage, deadline, cancellation)
-            .await
-    }
-
-    pub(super) async fn wait_for_task_deadline(
-        &self,
-        ids: &[String],
-        mode: TaskWaitMode,
-        deadline: tokio::time::Instant,
-        cancellation: CancellationToken,
-    ) -> Result<TaskWaitSnapshot, ThreadError> {
-        if !self.may_wait {
-            return Err(ThreadError::TaskAccessDenied);
-        }
-        if ids.iter().any(|id| id == &self.caller) {
-            return Err(ThreadError::TaskSelfWait);
-        }
-        let mut snapshots = self.snapshots.clone();
-        // Only immutable terminal facts are retained locally, for this wait alone. Live task and
-        // inbox state always come from the same owner observation, never from a second registry.
-        let mut archived = BTreeMap::new();
-        let mut lookups = BTreeMap::new();
-        loop {
-            if cancellation.is_cancelled() {
-                return Err(ThreadError::Cancelled);
-            }
-            tokio::select! {
-                biased;
-                _ = cancellation.cancelled() => return Err(ThreadError::Cancelled),
-                validated = self.validate_execution() => validated?,
-            }
-            let (observed, missing, ready) = {
-                let snapshot = snapshots.borrow_and_update();
-                self.ensure_running(&snapshot)?;
-                let mut tasks = Vec::with_capacity(ids.len());
-                let mut missing = BTreeSet::new();
-                for id in ids {
-                    let known = snapshot
-                        .tasks
-                        .get(id)
-                        .filter(|task| {
-                            !self.restored_plan_wait || task.status != task::TaskStatus::Running
-                        })
-                        .or_else(|| {
-                            snapshot
-                                .terminal_tasks
-                                .iter()
-                                .find(|record| record.id == *id)
-                        })
-                        .or_else(|| archived.get(id.as_str()))
-                        .cloned()
-                        .or_else(|| {
-                            self.completed(id)
-                                .map(|fact| fact.task)
-                                .filter(|task| task.id == *id)
-                        })
-                        .or_else(|| {
-                            recent_effect_fact(&self.effect_window, |effect| {
-                                effect
-                                    .tasks
-                                    .iter()
-                                    .rev()
-                                    .find(|task| {
-                                        task.id == *id && task.status != task::TaskStatus::Running
-                                    })
-                                    .cloned()
-                            })
-                        });
-                    match known {
-                        Some(task) => tasks.push(task),
-                        None => {
-                            missing.insert(id.as_str());
-                        }
-                    }
-                }
-
-                // The resident queue holds only pending messages/inputs, so readiness checks for any
-                // pending entry instead of polling lengths.
-                let messages_ready = snapshot
-                    .inbox
-                    .iter()
-                    .any(|record| record.sequence > snapshot.consumed_messages);
-                let user_inputs_ready = snapshot
-                    .inputs
-                    .iter()
-                    .any(|record| record.state == input::InputState::Pending);
-                let any_terminal = || {
-                    tasks
-                        .iter()
-                        .any(|task| task.status != task::TaskStatus::Running)
-                };
-                let ready = user_inputs_ready
-                    || match mode {
-                        TaskWaitMode::AnyOrMessage => messages_ready || any_terminal(),
-                        TaskWaitMode::Any => any_terminal() && missing.is_empty(),
-                        TaskWaitMode::All => {
-                            missing.is_empty()
-                                && (tasks
-                                    .iter()
-                                    .all(|task| task.status == task::TaskStatus::Succeeded)
-                                    || tasks.iter().any(|task| {
-                                        !matches!(
-                                            task.status,
-                                            task::TaskStatus::Running | task::TaskStatus::Succeeded
-                                        )
-                                    }))
-                        }
-                    };
-                (
-                    TaskWaitSnapshot {
-                        mode,
-                        tasks,
-                        messages_ready,
-                        user_inputs_ready,
-                        // Check the clock while still borrowing this exact observation: a publish
-                        // between releasing the borrow and checking the clock cannot be missed.
-                        timed_out: !ready && tokio::time::Instant::now() >= deadline,
-                    },
-                    missing,
-                    ready,
-                )
-            };
-            if ready {
-                return Ok(observed);
-            }
-            if self.restored_plan_wait && observed.timed_out {
-                return Ok(observed);
-            }
-            if self.storage.is_none()
-                && let Some(id) = ids.iter().find(|id| missing.contains(id.as_str()))
-            {
-                return Err(ThreadError::TaskNotFound {
-                    task_id: id.clone(),
-                });
-            }
-            if observed.timed_out {
-                return Ok(observed);
-            }
-            // Keep each in-flight lookup through unrelated publications. Drop reads when their
-            // identities become resident or when this wait returns.
-            lookups.retain(|id, _| missing.contains(id));
-            for id in missing {
-                lookups
-                    .entry(id)
-                    .or_insert_with(|| Box::pin(async move { (id, self.durable(id).await) }));
-            }
-            tokio::select! {
-                biased;
-                _ = cancellation.cancelled() => return Err(ThreadError::Cancelled),
-                changed = snapshots.changed() => changed.map_err(|_| ThreadError::Closed)?,
-                _ = tokio::time::sleep_until(deadline) => {},
-                (id, fact) = async { select_all(lookups.values_mut()).await.0 }, if !lookups.is_empty() => {
-                    lookups.remove(id);
-                    match fact? {
-                        Some(fact) if fact.task.id == id && fact.task.status != task::TaskStatus::Running => {
-                            archived.insert(id, fact.task);
-                        }
-                        _ => return Err(ThreadError::TaskNotFound { task_id: id.into() }),
-                    }
-                }
-            }
-        }
-    }
-
-    pub(super) async fn wait_for_barrier_signal(
-        &self,
-        inbox: Option<(u64, Option<&str>)>,
-        deadline: tokio::time::Instant,
-        cancellation: CancellationToken,
-    ) -> Result<BarrierSignal, ThreadError> {
-        if !self.may_wait {
-            return Err(ThreadError::TaskAccessDenied);
-        }
-        let mut snapshots = self.snapshots.clone();
-        loop {
-            tokio::select! {
-                biased;
-                () = cancellation.cancelled() => return Err(ThreadError::Cancelled),
-                validated = self.validate_execution() => validated?,
-            }
-            {
-                // One observation covers both the inbox cursor and pending user input.
-                let snapshot = snapshots.borrow_and_update();
-                self.ensure_running(&snapshot)?;
-                if snapshot
-                    .inputs
-                    .iter()
-                    .any(|input| input.state == input::InputState::Pending)
-                {
-                    return Ok(BarrierSignal::Interrupted);
-                }
-                if let Some((cursor, source)) = inbox {
-                    if cursor < snapshot.consumed_messages {
-                        return Ok(BarrierSignal::EventSourceGap);
-                    }
-                    if let Some(record) = snapshot.inbox.iter().find(|record| {
-                        record.sequence > cursor
-                            && source.is_none_or(|id| record.message.source_id == id)
-                    }) {
-                        return Ok(BarrierSignal::Event(record.sequence));
-                    }
-                }
-                if tokio::time::Instant::now() >= deadline {
-                    return Ok(if inbox.is_some() {
-                        BarrierSignal::TimedOut
-                    } else {
-                        BarrierSignal::DelayElapsed
-                    });
-                }
-            }
-            tokio::select! {
-                biased;
-                () = cancellation.cancelled() => return Err(ThreadError::Cancelled),
-                changed = snapshots.changed() => changed.map_err(|_| ThreadError::Closed)?,
-                () = tokio::time::sleep_until(deadline) => {},
-            }
-        }
-    }
-
     /// Requests cancellation only while the granted caller task is still active.
     ///
     /// # Errors
@@ -842,7 +685,7 @@ impl TaskAccess {
         if !self.may_cancel {
             return Err(ThreadError::TaskAccessDenied);
         }
-        self.ensure_running(&self.snapshots.borrow())?;
+        self.validate_execution().await?;
         let commands = self.commands.upgrade().ok_or(ThreadError::Closed)?;
         let (reply, response) = oneshot::channel();
         commands
@@ -862,10 +705,18 @@ impl TaskAccess {
             // already requested: neither answer revives the task nor starts new work.
             Err(ThreadError::TaskNotFound { .. }) => {
                 match self.durable(&id).await? {
-                    Some(fact) if fact.task.status != task::TaskStatus::Running => {
+                    Some(fact)
+                        if fact.task.id == id
+                            && fact.task.kind == task::TaskKind::Program
+                            && fact.task.status.is_terminal() =>
+                    {
                         Ok(task::TaskCancellationReceipt::AlreadyFinished)
                     }
-                    Some(fact) if fact.task.cancel_requested => {
+                    Some(fact)
+                        if fact.task.id == id
+                            && fact.task.kind == task::TaskKind::Program
+                            && fact.task.cancel_requested =>
+                    {
                         Ok(task::TaskCancellationReceipt::AlreadyRequested)
                     }
                     // A still-running task the owner does not know about is a real inconsistency:
@@ -874,6 +725,225 @@ impl TaskAccess {
                 }
             }
             Err(error) => Err(error),
+        }
+    }
+
+    async fn authorize_process(&self, tool_id: &str) -> Result<(), ThreadError> {
+        let commands = self.commands.upgrade().ok_or(ThreadError::Closed)?;
+        let (reply, response) = oneshot::channel();
+        commands
+            .send(handle::LoopEvent::AuthorizeProcess {
+                caller: self.caller.clone(),
+                executor: self.executor.clone(),
+                tool_id: tool_id.to_owned(),
+                reply,
+            })
+            .await
+            .map_err(|_| ThreadError::Closed)?;
+        response.await.map_err(|_| ThreadError::Closed)?
+    }
+
+    /// Lists current Process records permitted by the calling Program's frozen bindings.
+    pub async fn list_processes(
+        &self,
+        domain: Option<&str>,
+    ) -> Result<Vec<task::TaskRecord>, ThreadError> {
+        self.validate_execution().await?;
+        let mut tasks = Vec::new();
+        let mut allowed = BTreeMap::new();
+        for task in self
+            .list()
+            .into_iter()
+            .filter(|task| super::process_delivery::validate_target(task, domain).is_ok())
+        {
+            let authorized = match allowed.get(&task.tool_id) {
+                Some(allowed) => *allowed,
+                None => {
+                    let authorized = match self.authorize_process(&task.tool_id).await {
+                        Ok(()) => true,
+                        Err(ThreadError::ToolPermissionRevoked) => false,
+                        Err(error) => return Err(error),
+                    };
+                    allowed.insert(task.tool_id.clone(), authorized);
+                    authorized
+                }
+            };
+            if authorized {
+                tasks.push(task);
+            }
+        }
+        tasks
+            .sort_unstable_by(|a, b| (a.started_sequence, &a.id).cmp(&(b.started_sequence, &b.id)));
+        Ok(tasks)
+    }
+
+    pub async fn process(
+        &self,
+        id: &str,
+        domain: Option<&str>,
+    ) -> Result<task::TaskRecord, ThreadError> {
+        let record = match self.get(id) {
+            Ok(record) => record,
+            Err(ThreadError::TaskNotFound { .. }) => self
+                .durable(id)
+                .await?
+                .filter(|fact| fact.task.id == id)
+                .map(|fact| fact.task)
+                .ok_or_else(|| ThreadError::TaskNotFound {
+                    task_id: id.to_owned(),
+                })?,
+            Err(error) => return Err(error),
+        };
+        self.authorize_process(&record.tool_id).await?;
+        super::process_delivery::validate_target(&record, domain)?;
+        Ok(record)
+    }
+
+    /// Reads a committed capture supplement through the calling Program's original authority.
+    pub async fn repaired_process_capture(
+        &self,
+        pid: &str,
+        domain: Option<&str>,
+        stream: cold::ProcessCaptureStream,
+    ) -> Result<Option<cold::ProcessCaptureRepair>, ThreadError> {
+        let task = self.process(pid, domain).await?;
+        if !task.status.is_terminal() {
+            return Err(ThreadError::TaskNotAvailable);
+        }
+        self.validate_execution().await?;
+        let Some(storage) = self.storage.as_ref().and_then(Weak::upgrade) else {
+            return Ok(None);
+        };
+        let repair = tokio::select! {
+            biased;
+            _ = self.cancellation.cancelled() => return Err(ThreadError::Cancelled),
+            read = storage.read_saved_process_capture(&self.thread_id, &task.call_id, stream) => read,
+        }.map_err(|error| ThreadError::Storage(Arc::new(error)))?;
+        self.validate_execution().await?;
+        self.authorize_process(&task.tool_id).await?;
+        if repair.as_ref().is_some_and(|repair| {
+            repair.pid != task.id
+                || repair.call_id != task.call_id
+                || repair.stream != stream
+                || task.process_domain.as_deref() != Some(repair.domain.as_str())
+        }) {
+            return Err(ThreadError::InvalidIdentity);
+        }
+        Ok(repair)
+    }
+
+    pub async fn cancel_process(
+        &self,
+        id: &str,
+        domain: Option<&str>,
+    ) -> Result<task::TaskCancellationReceipt, ThreadError> {
+        let commands = self.commands.upgrade().ok_or(ThreadError::Closed)?;
+        let (reply, response) = oneshot::channel();
+        commands
+            .send(handle::LoopEvent::CancelProcess {
+                caller: self.caller.clone(),
+                executor: self.executor.clone(),
+                target: id.to_owned(),
+                domain: domain.map(str::to_owned),
+                reply,
+            })
+            .await
+            .map_err(|_| ThreadError::Closed)?;
+        match response.await.map_err(|_| ThreadError::Closed)? {
+            Err(ThreadError::TaskNotFound { .. })
+                if self.process(id, domain).await?.status.is_terminal() =>
+            {
+                Ok(task::TaskCancellationReceipt::AlreadyFinished)
+            }
+            other => other,
+        }
+    }
+
+    /// Waits for a committed process terminal result, without taking its execution lifetime.
+    pub async fn wait_terminal(
+        &self,
+        id: &str,
+        domain: Option<&str>,
+        deadline: Option<tokio::time::Instant>,
+    ) -> Result<ProcessWait, ThreadError> {
+        self.wait_terminal_with_lifetime(id, domain, deadline, CancellationToken::new())
+            .await
+    }
+
+    /// Registers the calling frame's lifetime with the Owner before waiting for
+    /// the process. Closing that frame releases only its own wait registration.
+    pub async fn wait_terminal_with_lifetime(
+        &self,
+        id: &str,
+        domain: Option<&str>,
+        deadline: Option<tokio::time::Instant>,
+        token: CancellationToken,
+    ) -> Result<ProcessWait, ThreadError> {
+        let dropped = token.clone().drop_guard();
+        let commands = self.commands.upgrade().ok_or(ThreadError::Closed)?;
+        let (reply, response) = oneshot::channel();
+        commands
+            .send(handle::LoopEvent::RegisterProcessWait {
+                caller: self.caller.clone(),
+                executor: self.executor.clone(),
+                target: id.to_owned(),
+                domain: domain.map(str::to_owned),
+                dropped: token.clone(),
+                reply,
+            })
+            .await
+            .map_err(|_| ThreadError::Closed)?;
+        let observation = match response.await.map_err(|_| ThreadError::Closed)? {
+            Ok(observation) => Some(observation),
+            Err(ThreadError::TaskNotFound { .. }) => {
+                self.process(id, domain).await?;
+                None
+            }
+            Err(error) => return Err(error),
+        };
+        let mut snapshots = self.snapshots.clone();
+        loop {
+            let (record, closed) = {
+                let snapshot = snapshots.borrow_and_update();
+                let record = snapshot
+                    .tasks
+                    .get(id)
+                    .or_else(|| snapshot.terminal_tasks.iter().find(|task| task.id == id))
+                    .cloned();
+                (record, snapshot.lifecycle != ThreadLifecycle::Open)
+            };
+            if closed {
+                return Err(ThreadError::Closed);
+            }
+            if let Some(record) = record.filter(|task| !task.status.is_terminal()) {
+                if deadline.is_some_and(|deadline| deadline <= tokio::time::Instant::now()) {
+                    return Ok(ProcessWait::TimedOut(Box::new(record)));
+                }
+            } else {
+                let fact = self
+                    .durable(id)
+                    .await?
+                    .filter(|fact| fact.task.id == id)
+                    .ok_or(ThreadError::TaskNotAvailable)?;
+                self.authorize_process(&fact.task.tool_id).await?;
+                super::process_delivery::validate_target(&fact.task, domain)?;
+                let delivery = fact.delivery.ok_or(ThreadError::TaskNotAvailable)?;
+                return Ok(ProcessWait::Terminal(Box::new(ProcessObservation {
+                    task: fact.task,
+                    delivery,
+                    observation,
+                    domain_authorization: None,
+                    access: self.clone(),
+                    dropped,
+                })));
+            }
+            tokio::select! {
+                biased;
+                () = token.cancelled() => return Err(ThreadError::Cancelled),
+                () = self.cancellation.cancelled() => return Err(ThreadError::Cancelled),
+                result = snapshots.changed() => result.map_err(|_| ThreadError::Closed)?,
+                () = async { match deadline { Some(deadline) => tokio::time::sleep_until(deadline).await, None => std::future::pending().await } } => {},
+            }
         }
     }
 
@@ -888,11 +958,189 @@ impl TaskAccess {
         if snapshot
             .tasks
             .get(&self.caller)
-            .is_some_and(|task| task.status == task::TaskStatus::Running)
+            .is_some_and(|task| !task.status.is_terminal())
         {
             Ok(())
         } else {
             Err(ThreadError::TaskAccessExpired)
         }
+    }
+}
+
+/// A settled Process or the last observation at the waiter's own deadline.
+#[derive(Debug)]
+pub enum ProcessWait {
+    Terminal(Box<ProcessObservation>),
+    TimedOut(Box<task::TaskRecord>),
+}
+
+/// Terminal delivery offered to one live Lua observer. Dropping it releases only this wait.
+#[derive(Debug)]
+pub struct ProcessObservation {
+    task: task::TaskRecord,
+    delivery: ToolDelivery,
+    observation: Option<u64>,
+    domain_authorization: Option<ToolAuthorization>,
+    access: TaskAccess,
+    dropped: tokio_util::sync::DropGuard,
+}
+
+impl ProcessObservation {
+    pub fn task(&self) -> &task::TaskRecord {
+        &self.task
+    }
+    pub fn delivery(&self) -> &ToolDelivery {
+        &self.delivery
+    }
+
+    /// Releases this exact wait registration when its Lua frame closes. The
+    /// observation future can remain in the VM until a later garbage collection.
+    pub fn wait_lifetime(&self) -> CancellationToken {
+        self.dropped.token().clone()
+    }
+
+    /// Constrains receipt of this result to the supplied domain lease. Bind the original
+    /// PID's grant before handing the observation to the caller. Additional grants narrow it.
+    pub fn bind_domain_authorization(&mut self, grant: ToolAuthorization) {
+        self.domain_authorization = Some(match self.domain_authorization.take() {
+            Some(original) if original.same_instance(&grant) => original,
+            Some(original) => original.guarded_by(&grant),
+            None => grant,
+        });
+    }
+
+    /// Confirms that the result is ready to return to Lua.
+    ///
+    /// The Owner revalidates the binding and, with a Current writer attached, waits for the
+    /// writer to commit a recoverable copy before offering the verdict. Only the successful
+    /// receiver consumes the pending notice for subsequent Current saves.
+    pub async fn observed(self) -> Result<(), ThreadError> {
+        self.observed_with_handoff(None).await
+    }
+
+    /// The Lua runner keeps its installed return frame alive through the selected
+    /// wait's irreversible write, even if cancellation stops evaluation.
+    pub async fn observed_with_handoff(
+        self,
+        handoffs: Option<&Arc<tokio::sync::RwLock<()>>>,
+    ) -> Result<(), ThreadError> {
+        self.observe_installed(handoffs, None).await
+    }
+
+    /// The VM holds this Program's write guard during each poll. The writer holds
+    /// a read guard from the exact wait's seal through its definitive outcome.
+    pub async fn observed_in_frame(
+        self,
+        handoffs: &Arc<tokio::sync::RwLock<()>>,
+        running: &Arc<tokio::sync::RwLock<bool>>,
+    ) -> Result<(), ThreadError> {
+        self.observe_installed(Some(handoffs), Some(running)).await
+    }
+
+    async fn observe_installed(
+        self,
+        handoffs: Option<&Arc<tokio::sync::RwLock<()>>>,
+        running: Option<&Arc<tokio::sync::RwLock<bool>>>,
+    ) -> Result<(), ThreadError> {
+        use super::process_delivery::{CommitOutcome, CommitResult, CommitWait};
+        let wait = |mut done: watch::Receiver<CommitResult>| async move {
+            let result = done
+                .wait_for(Option::is_some)
+                .await
+                .map_err(|_| ThreadError::Closed)?;
+            result
+                .as_ref()
+                .expect("confirmed verdict")
+                .clone()
+                .map_err(ThreadError::Storage)
+        };
+        loop {
+            let commit = tokio::select! {
+                biased;
+                () = self.access.cancellation.cancelled() => return Err(ThreadError::Cancelled),
+                result = self.confirm_observed(handoffs, running) => result?,
+            };
+            match commit {
+                None => return Ok(()),
+                Some(CommitWait::Receiver(done)) => {
+                    return match wait(done).await? {
+                        CommitOutcome::Saved => Ok(()),
+                        CommitOutcome::Abandoned => Err(ThreadError::Cancelled),
+                    };
+                }
+                Some(CommitWait::Other(done, authorization)) => {
+                    let outcome = tokio::select! {
+                        biased;
+                        () = self.access.cancellation.cancelled() => return Err(ThreadError::Cancelled),
+                        result = wait(done) => result?,
+                    };
+                    if authorization.is_some_and(|grant| !grant.is_active()) {
+                        return Err(ThreadError::ToolPermissionRevoked);
+                    }
+                    self.validate_receiver()?;
+                    if matches!(outcome, CommitOutcome::Saved) {
+                        return Ok(());
+                    }
+                    // The previous candidate lost its frame before seal. Compete
+                    // for the original notice again with this wait's own identity.
+                }
+            }
+        }
+    }
+
+    async fn confirm_observed(
+        &self,
+        handoffs: Option<&Arc<tokio::sync::RwLock<()>>>,
+        running: Option<&Arc<tokio::sync::RwLock<bool>>>,
+    ) -> Result<Option<super::process_delivery::CommitWait>, ThreadError> {
+        let Some(observation) = self.observation else {
+            self.access.authorize_process(&self.task.tool_id).await?;
+            self.validate_receiver()?;
+            return Ok(None);
+        };
+        let commands = self.access.commands.upgrade().ok_or(ThreadError::Closed)?;
+        let (reply, response) = oneshot::channel();
+        commands
+            .send(handle::LoopEvent::ObserveProcessTerminal {
+                caller: self.access.caller.clone(),
+                executor: self.access.executor.clone(),
+                observation,
+                reply,
+            })
+            .await
+            .map_err(|_| ThreadError::Closed)?;
+        let receipt = response.await.map_err(|_| ThreadError::Closed)??;
+        // The Current receipt names the original call. A live terminal cache hit
+        // can precede History's commit of that call. Wait outside the PID lock.
+        if let Some(fence) = receipt.original_fence {
+            self.access.wait_process_durable(fence).await?;
+        }
+        let permit = commands.reserve().await.map_err(|_| ThreadError::Closed)?;
+        receipt.receive(
+            self,
+            current::ProcessReceiver {
+                program: self.access.caller.clone(),
+                wait: observation,
+            },
+            permit,
+            handoffs,
+            running,
+        )
+    }
+
+    pub(super) fn validate_receiver(&self) -> Result<(), ThreadError> {
+        if self.access.cancellation.is_cancelled() || self.dropped.token().is_cancelled() {
+            return Err(ThreadError::Cancelled);
+        }
+        self.access
+            .ensure_running(&self.access.snapshots.borrow())?;
+        if self
+            .domain_authorization
+            .as_ref()
+            .is_some_and(|grant| !grant.is_active())
+        {
+            return Err(ThreadError::ToolPermissionRevoked);
+        }
+        Ok(())
     }
 }

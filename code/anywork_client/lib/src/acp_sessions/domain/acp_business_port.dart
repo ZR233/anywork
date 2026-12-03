@@ -1,4 +1,6 @@
+import '../../models/agent_info_models.dart';
 import 'acp_business_models.dart';
+import 'acp_composer.dart';
 import 'acp_session_payloads.dart';
 
 /// A pull resource for exactly one admitted open and its original observation.
@@ -27,6 +29,14 @@ abstract interface class AcpSessionObservationPort {
   Future<void> close();
 }
 
+/// One host-registered Composer operation for the original session instance.
+abstract interface class AcpPreparedComposer {
+  Future<AcpComposerReceipt> submit();
+
+  /// True only when the host confirms that this operation cannot be accepted.
+  Future<bool> cancel();
+}
+
 /// The independent ACP business boundary implemented by an application adapter.
 ///
 /// Commands are sent once; typed business failures and unknown transport
@@ -34,6 +44,9 @@ abstract interface class AcpSessionObservationPort {
 /// load, login or local configuration fallback are permitted. Official payload
 /// variants not representable here must fail with [AcpUnsupportedPayload].
 abstract interface class AcpBusinessPort {
+  /// Reads host-owned information without opening a connection or calling the peer.
+  Future<AcpAgentInfoSnapshot> readAgentInfo(AcpSessionTargetView target);
+
   /// Admits open and returns its resource before waiting for product Settled.
   Future<AcpSessionObservationPort> open(OpenAcpSessionRequestView request);
   Future<void> commitDraft(
@@ -41,6 +54,9 @@ abstract interface class AcpBusinessPort {
     required String firstPromptText,
   });
   Future<AcpRunIdView> prompt(AcpPromptRequestView request);
+
+  /// Registers the frozen operation. Only the returned handle can submit it.
+  Future<AcpPreparedComposer> prepareComposer(AcpComposerRequest request);
   Future<AcpRunIdView> replace(AcpReplaceRequestView request);
   Future<void> interrupt(AcpInterruptRequestView request);
   Future<void> configure(AcpConfigureRequestView request);

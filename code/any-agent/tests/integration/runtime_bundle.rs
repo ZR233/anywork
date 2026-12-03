@@ -1,5 +1,4 @@
 use crate::support;
-use crate::tool_support;
 #[allow(dead_code)]
 use crate::tool_support::prepare_text;
 
@@ -18,7 +17,10 @@ use any_agent::{
     },
     tool::{
         ToolOutput,
-        opaque::{CallContext, Registration, RuntimeTool, ToolAuthorization, ToolError},
+        opaque::{
+            CallContext, ProcessAdmission, ProcessBootstrap, Registration, RuntimeTool,
+            ToolAuthorization, ToolError,
+        },
     },
 };
 use std::{
@@ -44,7 +46,7 @@ fn bundle(
         wait_for_model_before_input: false,
         model_context_revision: None,
         tools: Some(RuntimeTools {
-            registrations,
+            registrations: crate::native_program::controls(registrations),
             binding: RuntimeBinding::new(Binding(label)),
             facts: vec![RuntimeFact {
                 source_id: "fixture".into(),
@@ -125,8 +127,16 @@ impl Model for ProbeModel {
 impl ModelSession for ProbeModel {
     async fn prepare(&mut self, request: ModelRequest) -> Result<PreparedModelCall, ModelError> {
         assert_eq!(binding(&self.reader), Some(self.label));
-        assert_eq!(request.tools.len(), 1);
-        assert_eq!(request.tools[0].tool_id, self.label);
+        assert_eq!(request.tools.len(), 3);
+        let run_code = request
+            .tools
+            .iter()
+            .find(|tool| tool.tool_id == "run_code")
+            .unwrap();
+        assert_eq!(
+            run_code.presentation_contract,
+            Some(any_agent::model::ToolPresentationContract::new(self.label))
+        );
         self.requests.lock().unwrap().push(self.label);
         Ok(PreparedModelCall::new(async move {
             Ok(support::response(&request, Vec::new()))
@@ -140,7 +150,8 @@ impl ModelSession for ProbeModel {
 }
 
 fn probe_bundle(thread: &AgentHost, model: &ProbeModel) -> RuntimeBundle {
-    let tool = tool_support::tool(model.label, &Arc::new(Mutex::new(Vec::new())));
+    let tool = crate::native_program::program(crate::native_program::CallTool)
+        .with_presentation_contract(any_agent::model::ToolPresentationContract::new(model.label));
     let mut candidate = bundle(thread, model.label, vec![tool]);
     candidate.model = Some(model.update());
     candidate
@@ -148,7 +159,9 @@ fn probe_bundle(thread: &AgentHost, model: &ProbeModel) -> RuntimeBundle {
 
 #[tokio::test]
 async fn requests_see_whole_installed_bundles_and_stale_opening_is_retired() {
-    let thread = AgentHost::start_current("atomic".into(), None).unwrap();
+    let thread = crate::support::start_current("atomic".into(), None)
+        .await
+        .unwrap();
     let reader = thread.runtime_binding();
     let (closed, mut closes) = mpsc::unbounded_channel();
     let original = ProbeModel {
@@ -265,7 +278,9 @@ impl ContextPreparationHook for CompactRetainingFacts {
 #[tokio::test]
 async fn physical_refresh_preserves_the_prompt_prefix_and_compaction_replays_latest_facts() {
     let (model, requests) = support::ScriptedModel::new(&[]);
-    let thread = AgentHost::start("runtime-facts".into(), DynModelSession::new(model)).unwrap();
+    let thread = crate::support::start("runtime-facts".into(), DynModelSession::new(model))
+        .await
+        .unwrap();
     let reader = thread.runtime_binding();
     let platform = |body| RuntimeFact {
         source_id: "studio.platform".into(),
@@ -361,7 +376,9 @@ async fn check_preparing_execution_stop(stop: PreparingStop) {
     };
     use std::time::Duration;
 
-    let host = AgentHost::start_current("starting-turn".into(), None).unwrap();
+    let host = crate::support::start_current("starting-turn".into(), None)
+        .await
+        .unwrap();
     let (closed, _closes) = mpsc::unbounded_channel();
     let entered = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
@@ -477,7 +494,9 @@ async fn opening_failure_stops_the_waiting_input_without_sending_it_to_the_old_m
     };
     use std::time::Duration;
 
-    let host = AgentHost::start_current("model-open-failure".into(), None).unwrap();
+    let host = crate::support::start_current("model-open-failure".into(), None)
+        .await
+        .unwrap();
     let (closed, _closes) = mpsc::unbounded_channel();
     let original = ProbeModel {
         label: "original",
@@ -574,7 +593,9 @@ async fn opening_failure_stops_the_waiting_input_without_sending_it_to_the_old_m
 
 #[tokio::test]
 async fn same_route_installs_new_preparation_with_new_facts_without_reopening_model() {
-    let host = AgentHost::start_current("same-route".into(), None).unwrap();
+    let host = crate::support::start_current("same-route".into(), None)
+        .await
+        .unwrap();
     let (closed, mut closes) = mpsc::unbounded_channel();
     let original = ProbeModel {
         label: "model",
@@ -590,7 +611,8 @@ async fn same_route_installs_new_preparation_with_new_facts_without_reopening_mo
             .unwrap(),
     )
     .await;
-    let tool = tool_support::tool("model", &Arc::new(Mutex::new(Vec::new())));
+    let tool = crate::native_program::program(crate::native_program::CallTool)
+        .with_presentation_contract(any_agent::model::ToolPresentationContract::new("model"));
     let mut next = bundle(&host, "new-policy", vec![tool]);
     let tools = next.tools.as_mut().unwrap();
     tools.binding = RuntimeBinding::new(Binding("model"));
@@ -646,7 +668,7 @@ async fn second_close_retries_the_retired_model_that_failed_during_shutdown() {
     let entered = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
     let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let host = AgentHost::start_current(
+    let host = crate::support::start_current(
         "close-retirement".into(),
         Some(DynModelSession::new(FailsOnceOnClose {
             first: true,
@@ -655,6 +677,7 @@ async fn second_close_retries_the_retired_model_that_failed_during_shutdown() {
             attempts: Arc::clone(&attempts),
         })),
     )
+    .await
     .unwrap();
     let (closed, mut close_events) = mpsc::unbounded_channel();
     let next = ProbeModel {
@@ -692,7 +715,9 @@ async fn second_close_retries_the_retired_model_that_failed_during_shutdown() {
 
 #[tokio::test]
 async fn close_joins_a_late_opened_candidate_without_publishing_it() {
-    let thread = AgentHost::start_current("join-opening".into(), None).unwrap();
+    let thread = crate::support::start_current("join-opening".into(), None)
+        .await
+        .unwrap();
     let reader = thread.runtime_binding();
     let (closed, mut closes) = mpsc::unbounded_channel();
     let entered = Arc::new(Notify::new());
@@ -747,8 +772,18 @@ impl ModelSession for TaskModel {
             })
             .map(|tool| ModelToolCall {
                 call_id: format!("{}:{tool}", request.turn_id),
-                tool_id: tool.into(),
-                arguments: OpaquePayload::text(request.turn_id.clone()),
+                tool_id: "run_code".into(),
+                arguments: OpaquePayload::new(
+                    "application/json",
+                    1,
+                    serde_json::json!({
+                        "tool": tool,
+                        "arguments": request.turn_id,
+                        "spawn": tool == "command",
+                    })
+                    .to_string(),
+                )
+                .unwrap(),
                 rejection: None,
                 presentation_contract: None,
             })
@@ -796,6 +831,16 @@ impl pl_agent_tool::Tool for CommandTool {
         input: OpaquePayload,
         context: CallContext,
     ) -> Result<ToolOutput, ToolError> {
+        if !matches!(self, Self::Write(_)) {
+            context
+                .tasks
+                .as_ref()
+                .unwrap()
+                .take_process_bootstrap()
+                .expect("admitted bootstrap")
+                .into_reservation::<()>()
+                .map_err(ToolError::new)?;
+        }
         match self {
             Self::Wait { input, cancelled } => {
                 if let Some(cancelled) = cancelled {
@@ -841,22 +886,29 @@ impl pl_agent_tool::Tool for CommandTool {
 }
 
 fn command(id: &str, tool: CommandTool) -> Registration {
-    let background = matches!(
-        &tool,
-        CommandTool::Wait { .. } | CommandTool::MultiDomain { .. }
-    );
-    let tool = prepare_text(id, id).unwrap().attach(RuntimeTool::new(tool));
-    if background {
-        tool.with_background_request(|_| true)
+    let registration = prepare_text(id, id).unwrap().attach(RuntimeTool::new(tool));
+    if id == "command" {
+        registration.with_process_spawn(ProcessAdmission::new(
+            |input| {
+                Ok(if input.content() == "start-host" {
+                    "host"
+                } else {
+                    "workspace"
+                }
+                .into())
+            },
+            |_, domain| Ok(ProcessBootstrap::new(domain.to_owned(), ())),
+        ))
     } else {
-        tool
+        registration
     }
 }
 
 #[tokio::test(start_paused = true)]
 async fn workspace_endpoint_revocation_and_refresh_preserve_an_in_flight_host_call() {
-    let thread =
-        AgentHost::start("endpoint-leases".into(), DynModelSession::new(TaskModel)).unwrap();
+    let thread = crate::support::start("endpoint-leases".into(), DynModelSession::new(TaskModel))
+        .await
+        .unwrap();
     let reader = thread.runtime_binding();
     let workspace = CancellationToken::new();
     let host_eof = Arc::new(Notify::new());
@@ -890,7 +942,7 @@ async fn workspace_endpoint_revocation_and_refresh_preserve_an_in_flight_host_ca
             .snapshot()
             .tasks
             .values()
-            .find(|task| task.call_id == format!("{turn_id}:command"))
+            .find(|task| task.tool_id == "command" && task.turn_id == turn_id)
             .unwrap()
             .id
             .clone()
@@ -934,7 +986,9 @@ async fn workspace_endpoint_revocation_and_refresh_preserve_an_in_flight_host_ca
 
 #[tokio::test(start_paused = true)]
 async fn ordinary_incompatible_refresh_waits_for_the_original_command_input() {
-    let thread = AgentHost::start("stdin".into(), DynModelSession::new(TaskModel)).unwrap();
+    let thread = crate::support::start("stdin".into(), DynModelSession::new(TaskModel))
+        .await
+        .unwrap();
     let input = Arc::new(Notify::new());
     let reader = thread.runtime_binding();
     let first = bundle(
@@ -985,7 +1039,8 @@ async fn ordinary_incompatible_refresh_waits_for_the_original_command_input() {
 #[tokio::test(start_paused = true)]
 async fn revoked_authority_cancels_the_old_task_and_waits_for_its_exit() {
     let thread =
-        AgentHost::start_current("revocation".into(), Some(DynModelSession::new(TaskModel)))
+        crate::support::start_current("revocation".into(), Some(DynModelSession::new(TaskModel)))
+            .await
             .unwrap();
     let input = Arc::new(Notify::new());
     let cancelled = Arc::new(Notify::new());
@@ -1035,13 +1090,21 @@ async fn revoked_authority_cancels_the_old_task_and_waits_for_its_exit() {
                     && task.status == any_agent::thread::task::TaskStatus::Cancelled
             })
     );
-    assert!(snapshot.deliveries.iter().any(|delivery| {
-        delivery.tool_id == "command"
-            && delivery
-                .output
-                .content()
-                .contains(&support::text("original output"))
-    }));
+    assert!(
+        thread
+            .effects()
+            .await
+            .unwrap()
+            .iter()
+            .flat_map(|effect| effect.deliveries.iter())
+            .any(|delivery| {
+                delivery.tool_id == "command"
+                    && delivery
+                        .output
+                        .content()
+                        .contains(&support::text("original output"))
+            })
+    );
     thread.close().await.unwrap();
 }
 
@@ -1056,7 +1119,9 @@ async fn reconfiguration_binds_instructions_to_the_version_assigned_after_concur
             },
         },
     };
-    let thread = AgentHost::start_current("mode-change".into(), None).unwrap();
+    let thread = crate::support::start_current("mode-change".into(), None)
+        .await
+        .unwrap();
     let snapshot = thread.snapshot();
     let mut candidate = bundle(&thread, "tools", Vec::new());
     candidate.base.extension_inputs =

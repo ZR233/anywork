@@ -75,7 +75,7 @@ pub(super) fn decide(request: &Request, environment: &Environment) -> Result<Dec
         Ok(decision) => Ok(decision),
         Err(Stop::Call(mut decision)) => {
             if decision.call.as_ref().is_some_and(|call| {
-                call.name == "exec" && call.id == format!("{}-review-surface", flow.prefix)
+                call.name == "run_code" && call.id == format!("{}-review-surface", flow.prefix)
             }) {
                 for case in ["busy", "changed", "closed"] {
                     if prompt.starts_with(&format!("[[delegation:child:rf-review:{case}]]")) {
@@ -105,7 +105,7 @@ fn child(request: &Request, prompt: &str, environment: &Environment) -> Progress
         )?;
         require(
             ROOT_ONLY_TOOLS.iter().all(|tool| !request.declared(tool)),
-            "child discovery revealed a deferred root-only tool",
+            "child discovery included root-only guidance",
         )?;
     }
     if let Some(decision) = super::review_child::child(&flow, prompt, environment)? {
@@ -471,7 +471,12 @@ fn disabled_spawn(flow: &Flow<'_>, environment: &Environment) -> Progress<Decisi
     let arguments = json!({"profileId":"explorer","taskSummary":"Reject disabled route","message":message,"modelSelection":b});
     let call_id = format!("{}-disabled-spawn", flow.prefix);
     let error = match flow.raw("disabled-spawn", "spawn_agent", arguments.clone()) {
-        Err(Stop::Call(mut decision)) => {
+        Err(Stop::Call(mut decision))
+            if decision
+                .call
+                .as_ref()
+                .is_some_and(|call| call.id == call_id) =>
+        {
             decision.receipt = Some(json!(DisabledSpawnAttempt {
                 call_id,
                 tool: "spawn_agent".into(),
@@ -498,14 +503,15 @@ fn disabled_spawn(flow: &Flow<'_>, environment: &Environment) -> Progress<Decisi
     )
     .context("decode disabled-spawn arguments")?;
     require(
-        declaration.name.as_deref() == Some("spawn_agent") && declared_arguments == arguments,
+        declaration.name.as_deref() == Some("run_code")
+            && declared_arguments == crate::lua::arguments("spawn_agent", &arguments),
         "disabled-spawn callId/name/arguments changed",
     )?;
     require(
         serde_json::from_str::<Spawn>(&error).is_err()
             && serde_json::from_str::<Sent>(&error).is_err()
             && serde_json::from_str::<Value>(&error).is_err()
-            && error == "child configuration resolution failed",
+            && error.contains("child configuration resolution failed"),
         "disabled-spawn did not return the exact configuration failure; other errors/ACKs are not evidence",
     )?;
     let attempt = {

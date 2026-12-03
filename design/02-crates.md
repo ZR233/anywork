@@ -32,8 +32,8 @@ pl-lsp / pl-tool / pl-studio-runtime → pl-remote-helper → pl-patch
 - `pl-lifecycle` 只负责作用域、资源构造交接、取消、清理完成观察与原实例重试，不依赖业务 crate、产品协议、存储或界面；调用方仍负责领域资源的关闭顺序。同步解绑回调须快速、非阻塞，截止时刻不能中断已经开始的同步回调；可能耗时的清理使用异步资源。
 - 独立工具按能力家族组成 crate，同家族工具用模块组织，拥有各自声明、参数校验、领域执行编排与结果；不机械按每个工具名称拆包。MCP 动态工具与资源门面同属 MCP 家族，不按远端目录名称创建静态包。家族及其独立支持层不得直接或传递依赖 `pl-tool`、`any-agent`、`pl-model` 或 Studio；必要的算法、SDK 与领域能力接口不属于宿主依赖。产品 DTO、注册、授权、任务交付与历史保存不进入独立工具的公开契约。
 - `pl-tool` 是 Anywork 工具宿主适配及运行基础设施，不是独立工具的依赖入口。它将冻结的调用事实和受限能力传给工具，并将领域结果适配为内核输出；配置、凭据解析、工作区选择、持久化及产品事件仍归 Studio。共享支持只承载实际复用的文件、进程、媒体或服务能力，不建立通用产品上下文、第二套状态、注册表或调度器。
-- `any-agent` 拥有唯一的 Tokio 执行所有者，负责冻结工具声明、授权、曝光、运行配置和执行租约。默认纯内存运行，启动时提示词与工具集为空。Studio 和外部宿主经同一入口装配原生会话。具体工具由宿主选择和注册，协议投影由模型适配层完成。
-- `pl-model-types` 定义模型与上下文契约、展示身份和窄观察端口。`pl-model` 及其协议栈只消费这些契约，依赖方向从 `any-agent` 到模型栈。Studio 拥有对话时间线索引、历史查询和产品展示分类。
+- `any-agent` 拥有唯一的 Tokio 执行所有者，负责冻结工具声明、授权、暴露面、运行配置和执行租约。默认纯内存运行。Native SDK 装配三项固定控制，Lua 作者和业务工具由实际宿主提供。Studio 和外部宿主沿用同一 Thread 所有者，协议投影由模型适配层完成。
+- `pl-model-types` 定义模型与上下文契约、展示身份、窄观察端口以及协议无关的附件交付规划与擦除核心（`attachment_delivery`：`FileFacts`、`Quote`、`MethodFailure`、`FileMethod<C, P>`、`Method`、`BoundMethods`、`negotiate`、`prepare_batch`）。`pl-model` 及其协议栈与 Studio 产品适配器消费同一套算法，依赖方向从 `any-agent` / `pl-studio-runtime` 指向下层，无依赖环。Studio 拥有对话时间线索引、历史查询和产品展示分类。
 - 工作区完整成员清单以根目录 `Cargo.toml` 为准；Flutter 应用目录本身不是 Cargo 工作区成员，其 Rust 桥接库 `pl-studio-bridge` 单独纳入工作区。
 - 厂商目录解析和独立服务客户端归属对应协议 crate。协议无关的模型绑定契约、HTTP/SSE 传输与 `WireCodec`/`WireStreamDecoder` 抽象归属 `pl-model-wire`；Chat Completions 与 Responses 编解码归属 `pl-model-openai-wire`；原生 Gemini REST（`generateContent` / `streamGenerateContent`）独立归属 `pl-model-gemini` 且不依赖 `pl-model-openai-wire`；`pl-model` 负责账号路由和选择厂商实现，`pl-model-runtime` 仅通过 `WireCodec` trait 驱动 HTTP/SSE 协议族（并保留 Responses WebSocket 专用通道），不依赖具体厂商协议 crate。协议客户端测试覆盖公开 HTTP 边界，`pl-tool` 负责参数校验、结果编排和媒体文件归档。
 - 原生账号的 OAuth/OIDC、身份校验和刷新会话归属 `pl-model-auth`。OpenAI 协议通过 `pl-protocol::credential` 的凭据接口读取当前令牌，Codex 配额查询由 `pl-model-openai` 执行。Studio 装配受保护存储并持有登录操作、编辑意图绑定、配置提交及关闭责任。认证不会引入第二个模型执行器，公共状态由 `pl-studio-runtime` 向 HTTP、FRB 和 Client 发布，具体认证契约见 [20.18](./20-config.md#2018-openai-api-与-chatgpt-订阅认证)。
@@ -50,21 +50,21 @@ pl-lsp / pl-tool / pl-studio-runtime → pl-remote-helper → pl-patch
 | `pl-lifecycle` | 弱作用域能力、父子资源归属、同步解绑、异步构造接管、关闭回执与失败原实例重试；不拥有业务数据或业务关闭顺序 |
 | `any-agent` | 空白 Agent SDK 与执行所有者，工具注册及调度、取消、Current、按序事件与可靠 History 交接 |
 | `pl-model` | 账号配置、有效模型目录、正式路由与协议装配 |
-| `pl-model-types` | 上下文、模型会话、展示身份、用量分析、模型元数据与窄端口 |
-| `pl-model-runtime` | Core 会话适配、请求执行、连接和续接、重试、取消、附件缓存与计量 |
-| `pl-model-wire` | 协议无关模型绑定、HTTP/SSE 传输、`WireCodec`/`WireStreamDecoder` 与供应商错误策略契约；公共错误上下文和等待提示归一化，具体业务码归各厂商协议 crate |
+| `pl-model-types` | 上下文、模型会话、展示身份、用量分析、模型元数据、流式资源读取契约、通用附件交付规划核心（`attachment_delivery`）与窄端口 |
+| `pl-model-runtime` | Core 会话适配、请求执行、连接和续接、重试、取消、基于 `BoundMethods` 的懒读/懒 Base64 附件准备与上传缓存、计量 |
+| `pl-model-wire` | 协议无关模型绑定、HTTP/SSE 传输、`WireCodec`/`WireStreamDecoder`、`ProtocolFiles` 文件适配器契约与供应商错误策略契约；公共错误上下文和等待提示归一化，具体业务码与附件 wire 格式归各厂商协议 crate |
 | `pl-model-openai-wire` | OpenAI Chat Completions 与 Responses 线协议编解码与共享请求构建 |
 | `pl-model-gemini` | 原生 Gemini REST（`streamGenerateContent`、Vertex AI API Key 与 Gemini API）独立编解码与模型目录 |
 | `code/model-protocols/` 中的其他厂商 crate | 目录解释、内置模型声明与服务实现，OpenAI 系派生协议组合 `pl-model-openai-wire` |
 | `pl-model-auth` | 模型账号认证协议、身份值对象与凭据刷新会话；存储由宿主注入，不拥有产品登录操作、配置提交或模型执行 |
 | `pl-acp` | 外部智能体的 ACP 协商、认证与业务会话协议，类型化请求、有序更新及错误定义；不持有产品业务状态或操作系统进程 |
 | `pl-provider-fixture` | 独立的本地环回（loopback）模拟模型与外部平台协议对端（peer）、严格请求校验、场景控制与环境证据采集；不实现被测产品业务逻辑 |
-| 独立工具家族 crate | 文件、命令、Git、LSP、MCP、搜索、媒体与文件展示、技能、机器人各自聚合相关工具，以模块保存各工具的声明、校验、领域编排、结果与错误；通过 `pl-agent-tool` 被独立宿主消费，跨家族只共享必要的窄领域支持 |
-| `pl-tool` | Anywork 工具宿主适配、统一执行器的工作区/工具策略、容器窄后端与共享服务所有权、内核结果及控制映射；保留用户交互、笔记、待办、轮次完成、任务治理和多智能体等宿主控制工具 |
+| 独立工具家族 crate | 文件、跨端传输（`code/tools/transfer` / `pl-tool-transfer`）、命令、Git、LSP、MCP、搜索、媒体与文件展示、技能、机器人各自聚合相关工具，以模块保存各工具的声明、校验、领域编排、结果与错误；通过 `pl-agent-tool` 被独立宿主消费，跨家族只共享必要的窄领域支持 |
+| `pl-tool` | Anywork 工具宿主适配、统一执行器的工作区与工具策略、共享服务所有权、Lua 业务绑定和结果投影 |
 | `pl-protocol` | 多个同级 crate 直接同时依赖的最小跨层基础原语：统一错误与供应商失败分类（`PureError`/`Result`/`ProviderFailure*`/`RetryDisposition`/`StateError`）、稳定标签枚举契约（`LabeledEnum`）、跨层身份标识（`SessionId`/`AgentId`/`ThreadId`）、首包观测来源（`FirstOutputSource`）以及 `pl-tool` 与 Studio 同时直接依赖的协作工作区/派发路由原语；单归属 crate 或细分领域协议直接归属对应 owner crate 与领域子模块 |
 | `pl-lsp` | 语言服务器连接、二进制探测与协议通信；通过 `pl-remote-helper` 复用原生进程树所有权与异步管道驱动 |
 | `pl-output` / `pl-patch` / `pl-skill-core` | 终端输出截断算法、补丁（patch）解析规则、技能元数据解析与路径规范化规则 |
-| `pl-remote-helper` | 统一执行机器、受管进程、目标文件与 HTTP 字节接口；本地执行与 Linux 前台服务共用原生所有者。私有执行协议不依赖产品 DTO，不持有工作区、Thread 或跨连接恢复状态 |
+| `pl-remote-helper` | 统一执行机器、受管进程、目标文件（含私有 staging 顺序分片写、检查点与同卷排他发布原语）与 HTTP 字节接口；本地执行与 Linux 前台服务共用原生所有者。私有执行协议不依赖产品 DTO，不持有工作区、Thread、凭据、业务授权或可脱离宿主自行运行的业务任务（仅允许目标端文件传输事务元数据） |
 | `pl-studio-mcp` | 传输无关的 Host MCP 服务、工具消费投影与领域调用端口、本地 IPC 契约及客户端，以及宿主原生 stdio 服务程序；不依赖 Studio runtime、Flutter/FRB、`any-agent`、`pl-model` 或 `pl-tool`，不拥有产品存储、成员目录或业务调度。Studio 实现该端口并持有原实例 IPC 服务 |
 | `pl-studio-update` | 稳定更新清单与来源校验、可信下载、安装缓存锁、长度/摘要/签名流式验证、只读安装包租约和安装器交接；不依赖 Studio runtime、模型、工具、配置或数据库，不持有产品更新状态机，也不决定应用退出 |
 | `pl-studio-statistics` | 来源无关的统计合同与纯计算：Agent 身份（`AgentKey`、`AgentExecutionKey`）、显式枚举的输入事实（`StatisticsInput`）、归一化终态、按 Agent 的绝对快照与 keyset 历史分页合同，以及 Live 差分速率、加权性能、累计用量与费用的纯 reducer；另含全局模型性能快照与分页契约、同源不可变统计材料的发布、读取信用及关闭生命周期。只依赖 `pl-protocol` 的身份类型，不依赖 Studio runtime、模型、工具或数据库，不执行 IO、不拥有任务，不聚合计费事实，也不读取调用库。Runtime 唯一统计服务负责身份绑定、持久化、查询与发布 |
@@ -95,7 +95,7 @@ Native 完成记录的读取分类由 Runtime 唯一确定，Core 只比较不�
 
 ### 内核与远程工具职责切分
 
-`any-agent` 不内置默认工具安装、账号配置、MCP 目录、产品工作集或旧版引擎门面。工具实例通过不透明注册句柄向线程转移所有权（见 [09](./09-tool-runtime.md)），模型实例通过核心模型会话契约注入；底层共享的物理服务通过显式租约复用，不同线程之间不共享可变工具实例。
+`any-agent` 的 Native SDK 只装配运行时控制。账号配置、MCP 目录和产品业务集合由实际宿主持有。工具实例通过不透明注册句柄向线程转移所有权（见 [09](./09-tool-runtime.md)），模型实例通过核心模型会话契约注入。底层共享的物理服务通过显式租约复用，不同线程之间不共享可变工具实例。
 
 SSH 远程开发场景中，技能发现与目录选择的过滤、排序由宿主侧 `pl-tool` 编排；文件接口增量交付单层目录项，同一目标内的递归复制在执行侧完成。模型自主文件搜索与读取遵循 [工具运行时](./09-tool-runtime.md#97-文件发现与读取归属命令工具) 的显式命令契约。本地与远程业务统一消费 `Executor / Command / Child`，产品 `CommandProcessManager` 保存任务、标准输入及有限预览，分别观察根退出与输出捕获完成；不恢复未知输出或重放命令。HTTP/2 通信统一使用 `h2` 组件。
 

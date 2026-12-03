@@ -9,7 +9,7 @@ use any_agent::context::OpaquePayload;
 use any_agent::model::{
     DynModelSession, ModelError, ModelRequest, ModelSession, PreparedModelCall,
 };
-use any_agent::thread::{AgentHost, ContextCapacity, ThreadError};
+use any_agent::thread::{ContextCapacity, ThreadError};
 use any_agent::tool::{
     ToolOutput,
     opaque::{CallContext, RuntimeTool, ToolError},
@@ -89,18 +89,19 @@ impl ModelSession for SettlingModel {
 async fn owner_loop_latency() {
     let (inner, requests) = support::ScriptedModel::new(&["first", "second"]);
     let calls = Arc::new(Mutex::new(Vec::new()));
-    let thread = AgentHost::start(
+    let thread = crate::support::start(
         "latency".into(),
         DynModelSession::new(TimedModel {
             inner,
             calls: calls.clone(),
         }),
     )
+    .await
     .unwrap();
     let starts = Arc::new(Mutex::new(Vec::new()));
     let (started, mut receiver) = tokio::sync::mpsc::unbounded_channel();
     thread
-        .register_tools(
+        .register_tools(crate::native_program::controls(
             ["first", "second"]
                 .map(|id| {
                     prepare_text(id, id)
@@ -112,7 +113,7 @@ async fn owner_loop_latency() {
                 })
                 .into_iter()
                 .collect(),
-        )
+        ))
         .await
         .unwrap();
     let run = {
@@ -140,10 +141,11 @@ async fn owner_loop_latency() {
     thread.close().await.unwrap();
 
     let (started, mut receiver) = tokio::sync::mpsc::unbounded_channel();
-    let thread = AgentHost::start(
+    let thread = crate::support::start(
         "stop-latency".into(),
         DynModelSession::new(SettlingModel(started)),
     )
+    .await
     .unwrap();
     let run = {
         let thread = thread.clone();

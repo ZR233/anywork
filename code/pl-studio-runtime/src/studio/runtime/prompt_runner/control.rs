@@ -45,7 +45,7 @@ impl UserThreadAction {
 /// The child's execution belongs to its parent agent: the user may stop it from the agent list, but
 /// sending, continuing or answering its questions is the parent's scheduling decision. The check
 /// reads the trusted directory association, so hiding a button or spoofing a caller field cannot
-/// pass it, and it runs before the owner is activated or attachment drafts are resolved.
+/// pass it, and it runs before the owner is activated or Composer sources are resolved.
 pub(in crate::studio::runtime) fn ensure_user_root_target(
     record: &ThreadRecord,
     action: UserThreadAction,
@@ -114,8 +114,8 @@ fn stale_identity(
 impl StudioRuntime {
     /// Explicit user reduction, serialized with prompt admission and normal context preparation.
     pub async fn compact_thread(&self, thread_id: &str) -> Result<()> {
-        let lifecycle = self.lifecycle_lock.lock().await;
         self.read_owned_thread(thread_id).await?;
+        anyhow::ensure!(!self.shutdown_committed(), "Studio is shutting down");
         anyhow::ensure!(!self.thread_is_busy(thread_id).await?, "Thread is busy");
         let thread = self.ensure_thread_owner(thread_id).await?;
         let (gate, cancellation) = self.thread_factory.tool_operation(thread_id)?;
@@ -124,8 +124,6 @@ impl StudioRuntime {
             () = cancellation.cancelled() => return Err(any_agent::thread::ThreadError::Closed.into()),
             guard = gate.lock_owned() => guard,
         };
-        // The per-Thread gate now owns admission; shutdown must be able to cancel this model call.
-        drop(lifecycle);
         thread
             .compact_context(thread.snapshot().context.revision, cancellation)
             .await?;
@@ -227,14 +225,14 @@ impl StudioRuntime {
         {
             return Ok(self.continue_response(thread_id, operation));
         }
-        let lifecycle_guard = self.lifecycle_lock.lock().await;
-        let (_, thread, agent_operation) = self
+        let (record, thread, session, agent_operation) = self
             .prepare_prompt_admission(
                 &thread_id,
                 UserThreadAction::Continue,
                 &request.operation_id,
             )
             .await?;
+        ensure_thread_not_archived(&record, UserThreadAction::Continue)?;
         // Activation precedes the per-agent operation permit. Recheck after acquiring that permit.
         if let any_agent::thread::ContinuationRead::Known(operation) = thread
             .read_resume(core_request.clone())
@@ -244,9 +242,19 @@ impl StudioRuntime {
             return Ok(self.continue_response(thread_id, operation));
         }
         check_route_revision(&thread.snapshot(), request.expected_model_route_revision)?;
-        self.require_session(&thread_id)?
-            .prepare_native_input(&thread_id, &thread)
-            .await?;
+        let config_revision = self.config_runtime.native_runtime_revision()?;
+        tokio::select! {
+            biased;
+            () = self.shutdown_latch.committed() => anyhow::bail!("Studio is shutting down"),
+            route = session.prepare_native_input(&thread_id, &thread) => { route?; }
+        }
+        self.validate_prompt_owner(&thread_id, &session, &thread)?;
+        check_route_revision(&thread.snapshot(), request.expected_model_route_revision)?;
+        anyhow::ensure!(
+            config_revision == self.config_runtime.native_runtime_revision()?
+                && !self.shutdown_committed(),
+            "runtime configuration or lifecycle changed during continuation"
+        );
         let operation = thread
             .resume_execution(
                 core_request,
@@ -257,7 +265,6 @@ impl StudioRuntime {
             .await
             .map_err(control_error)?;
         drop(agent_operation);
-        drop(lifecycle_guard);
         self.residency.touch(&thread_id);
         Ok(self.continue_response(thread_id, operation))
     }

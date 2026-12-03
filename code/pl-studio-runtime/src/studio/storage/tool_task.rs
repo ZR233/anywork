@@ -1,7 +1,7 @@
 //! Native task queries read the producer receipt carried by the canonical tool original.
 use std::sync::Arc;
 
-use any_agent::thread::cold::DurableToolTask;
+use any_agent::thread::cold::{DurableToolTask, ProcessCaptureRepair, ProcessCaptureStream};
 use any_agent::thread::{ToolDelivery, task::TaskRecord};
 
 use crate::history::{HistoryBody, HistoryBodyRole, HistoryError, HistoryReader, Result};
@@ -27,6 +27,9 @@ impl StoredToolTask {
             }
             any_agent::thread::ToolOutcome::Cancelled => {
                 any_agent::thread::task::TaskStatus::Cancelled
+            }
+            any_agent::thread::ToolOutcome::TimedOut => {
+                any_agent::thread::task::TaskStatus::TimedOut
             }
             any_agent::thread::ToolOutcome::Interrupted => {
                 any_agent::thread::task::TaskStatus::Interrupted
@@ -96,12 +99,16 @@ pub(crate) async fn read_by_call(
     else {
         return Ok(None);
     };
-    let saved: StoredToolTask = serde_json::from_slice(&bytes)?;
+    Ok(Some(decode_original(&bytes, call_id)?))
+}
+
+fn decode_original(bytes: &[u8], call_id: &str) -> Result<DurableToolTask> {
+    let saved: StoredToolTask = serde_json::from_slice(bytes)?;
     saved.validate(call_id)?;
-    Ok(Some(DurableToolTask {
+    Ok(DurableToolTask {
         task: saved.task,
         delivery: Some(saved.delivery),
-    }))
+    })
 }
 
 pub(crate) async fn read(reader: &HistoryReader, id: &str) -> Result<Option<DurableToolTask>> {
@@ -122,4 +129,70 @@ pub(crate) async fn read(reader: &HistoryReader, id: &str) -> Result<Option<Dura
         ));
     }
     Ok(by_task.or(by_exact_call))
+}
+
+/// Reads the exact original body in the frozen event destined for this same SQLite transaction.
+pub(crate) fn read_frozen_original(
+    event: &crate::history::HistoryEvent,
+    call_id: &str,
+) -> anyhow::Result<DurableToolTask> {
+    use anyhow::{Context, ensure};
+    ensure!(
+        event.kind == crate::history::HistoryEventKind::ToolCompleted
+            && event.call_id.as_deref() == Some(call_id),
+        "frozen tool original has the wrong identity"
+    );
+    let envelope = crate::history::decode_event_envelope(&event.to_record())?;
+    let mut bodies = envelope.bodies.iter().filter(|entry| entry.key == BODY_KEY);
+    let entry = bodies
+        .next()
+        .context("frozen tool original lacks its receipt body")?;
+    ensure!(
+        bodies.next().is_none(),
+        "frozen tool original has duplicate receipt bodies"
+    );
+    let bytes = match (&entry.inline_text, &entry.reference) {
+        (Some(text), None) => text.as_bytes(),
+        (None, Some(reference)) => {
+            ensure!(
+                reference.owner_event_id == event.event_id
+                    && reference.body_key == BODY_KEY
+                    && reference.byte_start == 0
+                    && reference.byte_length == entry.byte_length,
+                "frozen original receipt points to another body"
+            );
+            event
+                .bodies
+                .iter()
+                .find(|body| body.body_id == reference.body_id && body.body_key == BODY_KEY)
+                .context("frozen original receipt body is missing")?
+                .bytes
+                .as_ref()
+        }
+        _ => anyhow::bail!("invalid frozen original receipt manifest"),
+    };
+    ensure!(
+        bytes.len() as u64 == entry.byte_length,
+        "frozen original receipt has the wrong length"
+    );
+    Ok(decode_original(bytes, call_id)?)
+}
+
+/// Reads only committed evidence, then checks the actual immutable original again.
+pub(crate) async fn read_capture_repair(
+    reader: &HistoryReader,
+    call_id: &str,
+    stream: ProcessCaptureStream,
+) -> anyhow::Result<Option<ProcessCaptureRepair>> {
+    use anyhow::Context;
+    let Some(repair) =
+        crate::studio::history_resources::read_capture_repair(reader, call_id, stream).await?
+    else {
+        return Ok(None);
+    };
+    let original = read_by_call(reader, call_id)
+        .await?
+        .context("committed process capture proof has no original terminal")?;
+    repair.validate_saved(&original)?;
+    Ok(Some(repair))
 }

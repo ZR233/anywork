@@ -96,13 +96,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     endpoint.bearer_token = Some(key);
     let model = resolve_model(&args.model)?;
-    let runtime = ModelRuntime::bind(
+    let runtime = ModelRuntime::bind_with_files(
         "gemini-live",
         endpoint,
         model,
         ADAPTER.codec,
         ADAPTER.error_policy,
-        None,
+        ADAPTER.files,
     )?;
     let context = || {
         ModelInvocationContext::new(Default::default())

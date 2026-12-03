@@ -13,6 +13,10 @@ pub(crate) fn prepare(reply: &mut Reply, body: &Value, scope: &str) -> Result<Op
     if !lua::declarations(body).any(|tool| tool["name"] == "discover_tools") {
         return Ok(None);
     }
+    ensure!(
+        lua::has_native_surface(body),
+        "Native provider must declare exactly the three control tools"
+    );
     let mut calls = BTreeMap::new();
     for frame in frames(reply) {
         if frame["type"] == "response.output_item.done" {
@@ -20,6 +24,9 @@ pub(crate) fn prepare(reply: &mut Reply, body: &Value, scope: &str) -> Result<Op
             if item["type"] == "function_call" {
                 let id = item["id"].as_str().context("fixture tool item id")?;
                 let name = item["name"].as_str().context("fixture tool name")?;
+                if matches!(name, "run_code" | "discover_tools" | "task") {
+                    continue;
+                }
                 let input = item["arguments"]
                     .as_str()
                     .context("fixture tool arguments")?;
@@ -43,17 +50,12 @@ pub(crate) fn prepare(reply: &mut Reply, body: &Value, scope: &str) -> Result<Op
             _ => selection,
         }));
     }
-    let mapped = calls
+    let arguments = calls
         .into_iter()
-        .map(|(id, (name, input))| {
-            let (name, input) = lua::invocation(body, &name, &input);
-            let custom = lua::declarations(body)
-                .any(|tool| tool["name"] == name && tool["type"] == "custom");
-            (id, (name, input, custom))
-        })
+        .map(|(id, (name, input))| (id, lua::arguments(&name, &input).to_string()))
         .collect::<BTreeMap<_, _>>();
     for frame in frames(reply) {
-        rewrite(frame, &mapped);
+        rewrite(frame, &arguments);
     }
     Ok(None)
 }
@@ -108,41 +110,22 @@ fn frames(reply: &mut Reply) -> Vec<&mut Value> {
     }
 }
 
-fn rewrite(frame: &mut Value, calls: &BTreeMap<String, (String, String, bool)>) {
+fn rewrite(frame: &mut Value, calls: &BTreeMap<String, String>) {
     if let Some(item) = frame.get_mut("item")
-        && let Some((name, input, custom)) = item["id"].as_str().and_then(|id| calls.get(id))
+        && let Some(input) = item["id"].as_str().and_then(|id| calls.get(id))
     {
-        item["name"] = name.clone().into();
-        if *custom {
-            item["type"] = "custom_tool_call".into();
-        }
+        item["name"] = "run_code".into();
         if item.get("arguments").is_some() {
-            item.as_object_mut().unwrap().remove("arguments");
-            item[if *custom { "input" } else { "arguments" }] = input.clone().into();
+            item["arguments"] = input.clone().into();
         }
     }
-    if let Some((_, input, custom)) = frame["item_id"].as_str().and_then(|id| calls.get(id)) {
-        let delta = frame["type"] == "response.function_call_arguments.delta";
-        let done = frame["type"] == "response.function_call_arguments.done";
-        if delta || done {
-            if *custom {
-                frame["type"] = if delta {
-                    "response.custom_tool_call_input.delta"
-                } else {
-                    "response.custom_tool_call_input.done"
-                }
-                .into();
+    if let Some(input) = frame["item_id"].as_str().and_then(|id| calls.get(id)) {
+        match frame["type"].as_str() {
+            Some("response.function_call_arguments.delta") => frame["delta"] = input.clone().into(),
+            Some("response.function_call_arguments.done") => {
+                frame["arguments"] = input.clone().into()
             }
-            frame[if delta {
-                "delta"
-            } else if *custom {
-                "input"
-            } else {
-                "arguments"
-            }] = input.clone().into();
-            if done && *custom {
-                frame.as_object_mut().unwrap().remove("arguments");
-            }
+            _ => {}
         }
     }
 }
@@ -166,7 +149,7 @@ mod tests {
 
     #[test]
     fn selection_is_exclusive_and_does_not_emit_business_calls_early() -> Result<()> {
-        let body = json!({"tools":[{"name":"exec"},{"name":"discover_tools"}]});
+        let body = json!({"tools":[{"name":"run_code"},{"name":"discover_tools"},{"name":"task"}]});
         let mut business = reply("lsp_query", json!({"operation":"hover"}));
         let mut selection = prepare(&mut business, &body, "0")?.context("selection response")?;
         let calls = frames(&mut selection)
@@ -184,77 +167,38 @@ mod tests {
     }
 
     #[test]
-    fn next_request_uses_custom_patch_declaration_without_json_quoting() -> Result<()> {
-        let patch = "*** Begin Patch\n*** Add File: a.sh\n+echo `pwd` $HOME $(date)\n*** End Patch";
-        let body =
-            json!({"tools":[{"name":"discover_tools"},{"type":"custom","name":"apply_patch"}]});
-        let mut business = reply("apply_patch", json!(patch));
-        assert!(prepare(&mut business, &body, "0")?.is_none());
-        for frame in frames(&mut business) {
-            if frame["type"] == "response.output_item.done" {
-                assert_eq!(frame["item"]["type"], "custom_tool_call");
-                assert_eq!(frame["item"]["input"], patch);
-                assert!(frame["item"].get("arguments").is_none());
-            }
-            if frame["type"] == "response.custom_tool_call_input.delta" {
-                assert_eq!(frame["delta"], patch);
-            }
-        }
+    fn native_request_rejects_direct_business_declaration() {
+        let body = json!({"tools":[{"name":"run_code"},{"name":"discover_tools"},{"name":"task"},{"type":"custom","name":"apply_patch"}]});
+        let mut business = reply("apply_patch", json!("*** Begin Patch"));
+        assert!(prepare(&mut business, &body, "0").is_err());
+    }
+
+    #[test]
+    fn planning_keeps_authored_program_argument_bytes() -> Result<()> {
+        let body = json!({"tools":[{"name":"run_code"},{"name":"discover_tools"},{"name":"task"}]});
+        let original = crate::replay_tool_arguments();
+        let mut reply = Reply::Sse(responses_tool_calls(
+            "replay",
+            "fixture-model",
+            &[RealtimeToolCall {
+                name: "run_code",
+                arguments: original.clone(),
+                item_id: "item",
+                call_id: "call",
+            }],
+        ));
+        assert!(prepare(&mut reply, &body, "replay")?.is_none());
+        let frames = frames(&mut reply);
+        assert!(frames.iter().any(|event| event["type"]
+            == "response.function_call_arguments.delta"
+            && event["delta"] == original));
+        assert!(
+            frames
+                .iter()
+                .any(|event| event["type"] == "response.output_item.done"
+                    && event["item"]["arguments"] == original)
+        );
         Ok(())
-    }
-
-    #[test]
-    fn task_controls_use_the_original_receipt_instead_of_predicting_its_id() {
-        let body = json!({"input":[{"type":"function_call_output","call_id":"start","output":json!({"status":"running","toolName":"exec_command","taskId":"task:attempt-7:original-command"}).to_string()}]});
-        for name in ["write_stdin", "get_tool_task", "cancel_tool_task", "wait"] {
-            let input = if name == "wait" {
-                json!({"taskIds":["task:start"]})
-            } else {
-                json!({"taskId":"task:start"})
-            };
-            let mut control = reply(name, input);
-            crate::bind_reply_task_receipts(&mut control, &body);
-            let call = frames(&mut control)
-                .into_iter()
-                .find(|frame| frame["type"] == "response.output_item.done")
-                .unwrap();
-            let input: Value =
-                serde_json::from_str(call["item"]["arguments"].as_str().unwrap()).unwrap();
-            assert_eq!(
-                if name == "wait" {
-                    &input["taskIds"][0]
-                } else {
-                    &input["taskId"]
-                },
-                "task:attempt-7:original-command",
-                "{name}"
-            );
-        }
-    }
-
-    #[test]
-    fn native_background_completion_matches_both_the_tool_and_opaque_task() {
-        let mut body = json!({"input":[
-            {"type":"function_call","name":"exec_command","call_id":"start","arguments":"{}"},
-            {"type":"function_call_output","call_id":"start","output":json!({"status":"running","toolName":"exec_command","taskId":"command-attempt-7"}).to_string()},
-            {"role":"user","content":[{"type":"input_text","text":"Task command-attempt-7 for tool exec finished: Succeeded."},{"type":"input_text","text":"all done"}]},
-            {"role":"user","content":[{"type":"input_text","text":"Task other-command for tool exec_command finished: Succeeded."},{"type":"input_text","text":"all done"}]}
-        ]});
-        let outputs = [("start".into(), "all done".into())];
-        assert_eq!(
-            crate::pending_programs(&body, &outputs),
-            Some(vec!["command-attempt-7".into()])
-        );
-        assert_ne!(
-            crate::observed_tool_output(&body, "start").as_deref(),
-            Some("all done")
-        );
-        body["input"].as_array_mut().unwrap().push(json!({"role":"user","content":[{"type":"input_text","text":"Task command-attempt-7 for tool exec_command finished: Succeeded."},{"type":"input_text","text":"all done"}]}));
-        assert_eq!(crate::pending_programs(&body, &outputs), Some(Vec::new()));
-        assert_eq!(
-            crate::observed_tool_output(&body, "start").as_deref(),
-            Some("all done")
-        );
     }
 
     #[tokio::test]
@@ -279,20 +223,21 @@ mod tests {
         .await?;
         let result = async {
             let client = reqwest::Client::new();
-            let mut body = json!({"stream":true,"tools":[{"type":"function","name":"discover_tools"},{"type":"function","name":"exec"}],"input":[{"role":"user","content":"inspect"}]});
+            let mut body = json!({"stream":true,"tools":[{"type":"function","name":"discover_tools"},{"type":"function","name":"run_code"},{"type":"function","name":"task"}],"input":[{"role":"user","content":"inspect"}]});
             let send = |body: Value| client.post(format!("{}/responses", server.base_url())).json(&body).send();
             let first = send(body.clone()).await?.error_for_status()?.text().await?;
             ensure!(first.contains("discover_tools") && !first.contains("tools["));
             let id = "fixture-select-0-lsp_query";
             body["input"].as_array_mut().unwrap().extend([
                 json!({"type":"function_call","name":"discover_tools","call_id":id,"arguments":json!({"ids":["lsp_query"]}).to_string()}),
-                json!({"type":"function_call_output","call_id":id,"output":json!({"tools":[{"id":"lsp_query","topLevel":false,"lua":{"call":"tools.lsp_query(args)"}}],"unavailableIds":[]}).to_string()}),
+                json!({"type":"function_call_output","call_id":id,"output":json!({"tools":[{"id":"lsp_query","name":"lsp_query","call":"tools.lsp_query(args)"}],"unavailableIds":[]}).to_string()}),
             ]);
             let second = send(body.clone()).await?.error_for_status()?.text().await?;
-            ensure!(second.contains("lsp_query") && second.contains("hover") && second.contains("exec"));
+            ensure!(second.contains("lsp_query") && second.contains("hover") && second.contains("run_code"));
             body["input"].as_array_mut().unwrap().extend([
-                json!({"type":"function_call","name":"exec","call_id":"call","arguments":lua::arguments("lsp_query", &json!({"operation":"hover"})).to_string()}),
-                json!({"type":"function_call_output","call_id":"call","output":"fixture hover"}),
+                json!({"type":"function_call","name":"run_code","call_id":"call","arguments":lua::arguments("lsp_query", &json!({"operation":"hover"})).to_string()}),
+                json!({"type":"function_call_output","call_id":"call","output":crate::tool_running_receipt("call")}),
+                crate::test_completion("task:call", "succeeded", "fixture hover"),
             ]);
             let third = send(body).await?.error_for_status()?.text().await?;
             ensure!(third.contains("done"));

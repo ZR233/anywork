@@ -1,9 +1,9 @@
 //! Focused opt-in SSH acceptance. All business I/O uses the production helper backend.
 use super::{Media, host};
 use any_agent::{
-    context::{ContextContent, ContextSource, ResourceReference},
+    context::{ContextContent, ResourceReference},
     model::{DynModelSession, ToolPresentationContract},
-    thread::AgentHost,
+    thread::{AgentHost, ToolDeliveryTarget, ToolOutcome},
 };
 use anyhow::{Context, Result, ensure};
 use pl_agent_tool::ToolHandle;
@@ -19,7 +19,7 @@ use pl_tool::{
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::Arc,
 };
 use tokio::io::AsyncReadExt;
 
@@ -229,54 +229,73 @@ async fn exercise(manager: &SshManager, remote_path: &str, artifacts: &Path) -> 
         prepared.definition(),
         ToolCallPolicy::DirectOnly,
     )?;
-    let requests = Arc::new(Mutex::new(Vec::new()));
     let thread = AgentHost::start(
         "ssh-file-display".into(),
         DynModelSession::new(host::Calls {
             calls: [(
-                "show_files".into(),
+                "run_code".into(),
                 serde_json::json!({
-                    "caption":" remote originals ", "files":[
+                    "code":"return tools.show_files(args)",
+                    "wakeIntervalMs":-1,
+                    "args":{"caption":" remote originals ", "files":[
                         {"kind":"workspace","path":"report.md"},
                         {"kind":"workspace","path":"valid.png"},
                         {"kind":"workspace","path":"missing.txt"},
                         {"kind":"workspace","path":"opaque.bin"},
                         {"kind":"workspace","path":"report.md"}
-                    ]
+                    ]}
                 })
                 .to_string(),
             )]
             .into(),
-            requests: requests.clone(),
+            requests: Default::default(),
         }),
     )?;
     let tested = async {
-        thread.register_tools(vec![registration
+        let show_files = registration
             .attach(ToolHandle::new(prepared.attach(ThreadShowFilesTool::new(files.clone(), media.clone()))))
-            .with_presentation_contract(ToolPresentationContract::new("builtin.show_files@1"))
-            .foreground_coexisting()]).await?;
+            .with_presentation_contract(ToolPresentationContract::new("builtin.show_files@1"));
+        thread.register_tools(host::native_tools(pl_tool::lua::LuaTool::new(), [show_files])).await?;
         thread.run_turn(host::turn("ssh-display")).await?;
         let effects = thread.effects().await?;
         let deliveries = effects.iter().flat_map(|effect| effect.deliveries.iter()).collect::<Vec<_>>();
-        ensure!(deliveries.len() == 1, "expected exactly one actual Thread tool delivery");
-        let delivery = deliveries[0];
+        let [delivery]: [_; 1] = deliveries.iter().copied()
+            .filter(|delivery| delivery.tool_id == "show_files")
+            .collect::<Vec<_>>().try_into()
+            .map_err(|_| anyhow::anyhow!("expected exactly one show_files delivery"))?;
+        ensure!(matches!(delivery.outcome, ToolOutcome::Succeeded));
+        let context = thread.snapshot().context;
+        let [(call_id, accepted)]: [_; 1] = crate::program_evidence::program_receipts(&context).try_into()
+            .map_err(|_| anyhow::anyhow!("expected one Lua acceptance receipt"))?;
+        let [report]: [_; 1] = crate::program_evidence::program_reports(&context).try_into()
+            .map_err(|_| anyhow::anyhow!("expected one Lua terminal report"))?;
+        ensure!(accepted["status"] == "running" && accepted["id"] == report.source_id);
+        ensure!(report.event["status"] == "succeeded");
+        ensure!(matches!(&delivery.target, ToolDeliveryTarget::Nested { parent_call_id } if parent_call_id == call_id));
+        ensure!(delivery.delivered_context.is_empty());
         let receipt = saved_file_display_receipt(delivery.output.details())?.context("show_files receipt")?;
         ensure!(receipt.caption.as_deref() == Some("remote originals") && receipt.files.len() == 5);
         ensure!(matches!(&receipt.files[2], FileDisplayResult::Failed { filename, .. } if filename == "missing.txt"));
-        ensure!(delivery.delivered_context.iter().all(|content| !matches!(content, ContextContent::Opaque { .. })),
+        ensure!(report.content.iter().all(|content| matches!(content, ContextContent::Text { .. } | ContextContent::Resource { .. })),
             "display injected model media despite a model without image input");
-        ensure!(requests.lock().unwrap().iter().flat_map(|request| request.context.records.iter())
-            .filter(|record| matches!(record.source, ContextSource::ToolResult { .. }))
-            .flat_map(|record| &record.content)
-            .all(|content| !matches!(content, ContextContent::Opaque { .. })));
+        let reported_resources: Vec<_> = report.content.iter().filter_map(|part| match part {
+            ContextContent::Resource { reference } => Some(reference.id()),
+            _ => None,
+        }).collect();
+        let ready_resources: BTreeSet<_> = receipt.files.iter().filter_map(|file| match file {
+            FileDisplayResult::Ready { resource, .. } => Some(resource.id()),
+            _ => None,
+        }).collect();
+        ensure!(ready_resources.len() == 2);
+        ensure!(reported_resources.len() == ready_resources.len()
+            && reported_resources.into_iter().collect::<BTreeSet<_>>() == ready_resources,
+            "the report must carry each selected retained resource once");
         ensure!(media.0.lock().unwrap().len() == 3, "deferred/missing source retained bytes or preview duplicates were dropped");
         ensure!(media.0.lock().unwrap().iter().all(|bytes| bytes != &binary),
             "opaque source was eagerly retained during tool execution");
         let FileDisplayResult::Deferred { filename, target } = &receipt.files[3]
             else { anyhow::bail!("opaque source must be deferred: {:?}", receipt.files[3]); };
         ensure!(filename == "opaque.bin" && target.size == binary.len() as u64);
-        ensure!(delivery.delivered_context.iter().filter(|part| matches!(part, ContextContent::Resource { .. })).count() == 3,
-            "deferred source became a model resource");
         // Cold decoding and reconstructing the view of the original physical executor
         // preserve the saved download fact without a temporary in-memory capability map.
         let saved = serde_json::to_string(target)?;
