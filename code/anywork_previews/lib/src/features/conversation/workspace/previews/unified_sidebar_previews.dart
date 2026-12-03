@@ -718,7 +718,7 @@ Widget unifiedSidebar08AcpUnifiedSidebar() => _host(
                 ),
                 cost: AcpCostReadoutView(
                   state: AgentCostSummary(
-                    currencies: const [
+                    currencies: [
                       CurrencyCost(
                         currency: 'USD',
                         reportedAcpAttributed: 0.18,

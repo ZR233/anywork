@@ -50,7 +50,7 @@ final _liveContextDetail = AcpContextDetailViewState(
 );
 
 final _retainedCostDetail = AgentCostSummary(
-  currencies: const [
+  currencies: [
     CurrencyCost(
       currency: 'USD',
       reportedAcpAttributed: 0.15,
