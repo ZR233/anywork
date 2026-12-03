@@ -3051,7 +3051,7 @@ mod tests {
                     if state["task"]["status"] != "running" {
                         break Ok::<_, anyhow::Error>(());
                     }
-                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    tokio::time::sleep(Duration::from_millis(2)).await;
                 }
             })
             .await??;
@@ -4617,7 +4617,7 @@ mod tests {
                         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                         Err(error) => break Err(error),
                     }
-                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    tokio::time::sleep(Duration::from_millis(2)).await;
                 }
             })
             .await
@@ -4641,7 +4641,7 @@ mod tests {
                             .any(|failure| failure.thread_id == open.target.thread_id),
                     "incomplete close did not retain and report the original member: {closed:?}"
                 );
-                tokio::time::sleep(Duration::from_millis(20)).await;
+                tokio::time::sleep(Duration::from_millis(2)).await;
                 closed = tokio::time::timeout_at(
                     deadline,
                     fixture.runtime.close_acp_session(open.target.clone()),

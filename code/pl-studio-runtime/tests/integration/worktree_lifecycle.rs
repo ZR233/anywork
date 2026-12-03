@@ -7,7 +7,7 @@ use std::{path::Path, process::Command, sync::Arc};
 
 fn git(path: &Path, args: &[&str]) -> Result<String> {
     let output = Command::new("git")
-        .arg("-C")
+        .args(["-c", "core.fsync=none", "-c", "gc.auto=0", "-C"])
         .arg(path)
         .args(args)
         .env("GIT_CONFIG_NOSYSTEM", "1")

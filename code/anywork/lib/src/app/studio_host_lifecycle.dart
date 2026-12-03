@@ -203,6 +203,7 @@ class StudioExitCoordinator {
     this.closeClient,
     this.closeRoot,
     this.onBeginExit,
+    this.failureDisplayDuration = const Duration(milliseconds: 1200),
   });
 
   final StudioTransport _api;
@@ -216,6 +217,9 @@ class StudioExitCoordinator {
   final Future<CloseReport> Function(ClientCloseBudget budget)? closeClient;
   final Future<CloseReport> Function(ClientCloseBudget budget)? closeRoot;
   final void Function(String? version, bool restart)? onBeginExit;
+
+  /// 失败提示在进程退出前的最短可见停留预算；测试可注入更短时长。
+  final Duration failureDisplayDuration;
   StudioExitIntent? _intent;
   String? _updateVersion;
 
@@ -470,9 +474,10 @@ class StudioExitCoordinator {
   Future<void> _showFailureBeforeExit() async {
     await _waitForNoticeFrame();
     final visible = _remainingDiagnosticsDuration();
-    const readBudget = Duration(milliseconds: 1200);
-    if (visible > Duration.zero) {
-      await Future<void>.delayed(visible < readBudget ? visible : readBudget);
+    if (visible > Duration.zero && failureDisplayDuration > Duration.zero) {
+      await Future<void>.delayed(
+        visible < failureDisplayDuration ? visible : failureDisplayDuration,
+      );
     }
   }
 

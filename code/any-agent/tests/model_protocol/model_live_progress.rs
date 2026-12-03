@@ -1131,7 +1131,9 @@ async fn observed_progress(
         .expect("thread starts");
     let progress = {
         let mut subscription = thread.subscribe();
-        let turn = thread.run_turn(user_turn(prompt));
+        let input = user_turn(prompt);
+        let cancellation = input.cancellation.clone();
+        let turn = thread.run_turn(input);
         tokio::pin!(turn);
         let observed = tokio::time::timeout(Duration::from_secs(10), async {
             loop {
@@ -1148,10 +1150,11 @@ async fn observed_progress(
         })
         .await
         .expect("live observation arrives before the stream ends");
-        // The provider stream never completes, so it ends without a terminal event once the fixture
-        // stops; bound the wait instead of depending on retry timing.
-        let _ = fixture.shutdown().await;
+        // Cancel the in-flight turn before closing the fixture so the transport does not spend
+        // seconds running retry backoff against a torn-down server.
+        cancellation.cancel();
         let _ = tokio::time::timeout(Duration::from_secs(10), turn).await;
+        let _ = fixture.shutdown().await;
         observed
     };
     // The pinned turn future was dropped with its scope, so its borrow of the Thread is gone and the

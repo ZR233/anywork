@@ -51,7 +51,7 @@ for line in sys.stdin:
         if mode == 'initialize-hold':
             (root / 'initializing').write_text('received')
             while not (root / 'release-init').exists():
-                time.sleep(0.01)
+                time.sleep(0.002)
             mode=(root / 'mode').read_text()
         # Ordinary lifecycle cases use HTTP so they do not require the separately
         # packaged stdio executable. Dedicated stdio cases exercise that transport.
@@ -134,7 +134,7 @@ for line in sys.stdin:
         if mode == 'load-hold':
             (root / 'opening').write_text('received')
             while not (root / 'release').exists():
-                time.sleep(0.01)
+                time.sleep(0.002)
         if mode == 'large-replay':
             for i in range(65):
                 update(sid, 'history ' + str(i))
@@ -143,7 +143,7 @@ for line in sys.stdin:
             (root / 'child').write_text(str(child.pid))
             (root / 'opening').write_text('received')
             while not (root / 'release').exists():
-                time.sleep(0.01)
+                time.sleep(0.002)
             if mode == 'hang-auth':
                 emit({'jsonrpc':'2.0','id':rid,'error':{'code':-32000,'message':'Authentication required'}})
                 continue
@@ -235,7 +235,7 @@ for line in sys.stdin:
         if (root / 'mode').read_text() == 'prompt-hold':
             (root / 'prompting').write_text('received')
             while not (root / 'release').exists():
-                time.sleep(0.01)
+                time.sleep(0.002)
             if (root / 'interaction-echo.json').exists():
                 interaction_echo(sid)
         usage = msg['params']['prompt'] == [{'type':'text','text':'/usage'}]

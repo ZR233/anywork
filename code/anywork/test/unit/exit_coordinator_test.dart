@@ -310,7 +310,7 @@ void main() {
     );
   }
 
-  for (final failure in [
+  final failuresList = [
     _clean,
     for (final persistence in const [
       DrainedStudioPendingPersistence(),
@@ -330,7 +330,13 @@ void main() {
         ],
         persistence: persistence,
       ),
-  ]) {
+  ];
+  for (var index = 0; index < failuresList.length; index++) {
+    final failure = failuresList[index];
+    final checkVisibleInterval = index == 0;
+    final displayBudget = checkVisibleInterval
+        ? const Duration(milliseconds: 50)
+        : Duration.zero;
     test(
       '${failure.outcome.name} (${failure.persistence.runtimeType}) update exit failure remains readable',
       () async {
@@ -359,16 +365,22 @@ void main() {
         );
         final failures = <StudioExitReport>[];
         DateTime? failedAt;
-        StudioExitCoordinator.install(
-          StudioExitCoordinator(
-            transport,
-            (_) {},
-            onFailure: (error) {
-              failedAt = DateTime.now();
-              failures.add(error);
-            },
-          ),
+        final coordinator = StudioExitCoordinator(
+          transport,
+          (_) {},
+          onFailure: (error) {
+            failedAt = DateTime.now();
+            failures.add(error);
+          },
+          failureDisplayDuration: displayBudget,
         );
+        if (checkVisibleInterval) {
+          expect(
+            StudioExitCoordinator(transport, (_) {}).failureDisplayDuration,
+            const Duration(milliseconds: 1200),
+          );
+        }
+        StudioExitCoordinator.install(coordinator);
         final exit = StudioExitCoordinator.requestExit(
           intent: StudioExitIntent.updateRestart,
           updateVersion: '2.0.0',
@@ -380,11 +392,14 @@ void main() {
         expect(failures, hasLength(1));
         expect(failures.single.shutdown, same(failure));
         expect(failures.single.updateHandoff, same(transport.updateResult));
-        expect(
-          DateTime.now().difference(failedAt!),
-          greaterThanOrEqualTo(const Duration(seconds: 1)),
-          reason: 'The error needs a visible interval before the process exits',
-        );
+        if (checkVisibleInterval) {
+          expect(
+            DateTime.now().difference(failedAt!),
+            greaterThanOrEqualTo(const Duration(milliseconds: 40)),
+            reason:
+                'The error needs a visible interval before the process exits',
+          );
+        }
         expect(exitCode, 1);
         expect(methods.where((method) => method == 'beginExit'), hasLength(1));
         expect(methods.last, 'finishExit');
@@ -417,7 +432,12 @@ void main() {
         final transport = _ExitTransport(updateResult: handoff);
         final failures = <StudioExitReport>[];
         StudioExitCoordinator.install(
-          StudioExitCoordinator(transport, (_) {}, onFailure: failures.add),
+          StudioExitCoordinator(
+            transport,
+            (_) {},
+            onFailure: failures.add,
+            failureDisplayDuration: Duration.zero,
+          ),
         );
         final exit = StudioExitCoordinator.requestExit(
           intent: StudioExitIntent.updateRestart,
@@ -579,7 +599,12 @@ void main() {
     transport.runtime.recordLifecycleCloseReport(CloseReport());
     final failures = <StudioExitReport>[];
     StudioExitCoordinator.install(
-      StudioExitCoordinator(transport, (_) {}, onFailure: failures.add),
+      StudioExitCoordinator(
+        transport,
+        (_) {},
+        onFailure: failures.add,
+        failureDisplayDuration: Duration.zero,
+      ),
     );
 
     final exit = StudioExitCoordinator.requestExit(

@@ -219,3 +219,6 @@ pl-provider-fixture = { path = "code/pl-provider-fixture" }
 # existing SHA-2 backend optimized so validation costs less than rebuilding.
 [profile.dev.package.sha2]
 opt-level = 3
+
+[profile.dev.package.zstd-sys]
+opt-level = 3
