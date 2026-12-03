@@ -127,7 +127,12 @@ impl StatisticsService {
         isolated_identity(persisted_id)
     }
 
-    /// 执行实例关闭：停止并等待该执行的 Live 转发，再结束租约（Live 状态结束、准入关闭）。
+    /// 执行实例关闭：先撤销租约——停止该执行的 Live 转发、结束前台状态、关闭准入并移除
+    /// 登记——再等待转发任务真实退出。
+    ///
+    /// 撤销不跨任何等待，在首次 poll 内同步完成：调用方即使在等待转发退出时被取消，租约
+    /// 也已经结束，迟到输入被拒绝且不复活前台状态，重试是幂等 no-op，不丢任何收尾。转发
+    /// 任务在等待开始前已收到取消令牌，脱离等待后自行退出，不需要任何一方补做 join。
     /// 未知或已结束的执行是 no-op；统计任务自身的问题只记录，不改变调用方的关闭结论。
     pub(crate) async fn end_native_execution(&self, execution: &AgentExecutionKey) {
         let Some(lease) = self
@@ -145,16 +150,17 @@ impl StatisticsService {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
+        let _ = self.inner.submit(&lease, StatisticsInput::ExecutionEnded);
         if let Some(forwarder) = forwarder {
             forwarder.join().await;
         }
-        let _ = self.inner.submit(&lease, StatisticsInput::ExecutionEnded);
     }
 }
 
 /// 统计适配器拥有的低层订阅转发任务；`Drop` 取消，`join` 等待真实退出。
 ///
 /// 任务只持租约与服务的弱引用：租约由服务登记表拥有，任务不会把执行实例留在内存里。
+/// 等待被取消时任务已带取消令牌，下一次 poll 即退出，不需要任何一方补做 join。
 pub(crate) struct LiveForwarder {
     cancellation: CancellationToken,
     task: Option<JoinHandle<()>>,
@@ -172,6 +178,7 @@ impl LiveForwarder {
         }
     }
 
+    /// 取消先于等待：即使等待方被取消，任务也会自行退出。
     async fn join(mut self) {
         self.cancellation.cancel();
         if let Some(task) = self.task.take()

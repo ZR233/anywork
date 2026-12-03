@@ -1803,6 +1803,127 @@ async fn native_live_forwarder_collects_without_observers_and_ends_with_the_exec
     fixture.close().await
 }
 
+/// 结束动作的撤销段不跨等待：`end_native_execution` 在首次 poll 内就停止转发、结束租约并移除
+/// 登记，只有等待转发真实退出会 Pending。关闭流程在该等待期间被取消时，租约已经结束：
+/// 迟到 Live 输入被拒绝且不复活前台状态，重试是幂等 no-op，不需要任何一方补做 join。
+#[tokio::test]
+async fn native_execution_end_revokes_the_lease_before_the_cancellable_join() -> Result<()> {
+    use std::future::Future as _;
+
+    use any_agent::context::ContextContent;
+    use any_agent::model::DynModelSession;
+    use any_agent::thread::{AgentHost, ModelStepLimit, TurnInput};
+    use tokio_util::sync::CancellationToken;
+
+    let member = member("session-a", "agent-1", "thread-1", "root-1");
+    let fixture = fixture(std::slice::from_ref(&member)).await?;
+    let execution = member.execution("instance-1");
+    let script = TelemetryScript {
+        release: None,
+        attempt_id: Arc::new(Mutex::new(String::new())),
+        samples: vec![(0, 1_000, 12)],
+    };
+    let thread = AgentHost::start_current(
+        member.thread_id.as_str().into(),
+        Some(DynModelSession::new(script)),
+    )?;
+    let native =
+        fixture
+            .service
+            .bind_native_execution(execution.clone(), &thread, Some("run-1".into()))?;
+    thread.install_api_call_sink(Arc::new(native));
+    tokio::time::timeout(Duration::from_secs(10), async {
+        thread
+            .run_turn(TurnInput {
+                turn_id: "turn-1".into(),
+                attempt_prefix: "turn-1".into(),
+                content: vec![ContextContent::Text {
+                    text: "hello".into(),
+                }],
+                max_model_steps: ModelStepLimit::Limited(1_u32.try_into().unwrap()),
+                cancellation: CancellationToken::new(),
+            })
+            .await
+    })
+    .await??;
+    let agent = &member.agent;
+    wait_live(&fixture, agent, |active| active.elapsed_ms == 1_000).await?;
+    let sink = StatisticsSink::new(
+        fixture
+            .service
+            .inner
+            .leases
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&execution)
+            .cloned()
+            .expect("registered lease"),
+    );
+    {
+        let registered = || {
+            fixture
+                .service
+                .inner
+                .leases
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains_key(&execution)
+        };
+        let live = || {
+            fixture
+                .service
+                .inner
+                .projection
+                .live_active(agent)
+                .is_some()
+        };
+        assert!(
+            registered() && live(),
+            "the execution is registered and live before it ends"
+        );
+
+        // 单次 poll、不让出执行器：转发任务收到取消令牌后还没有机会被重新 poll，等待因此一定
+        // Pending（`#[tokio::test]` 的 current_thread 运行时）；此时租约必须已经结束。
+        let waker = futures::task::noop_waker();
+        let mut cx = std::task::Context::from_waker(&waker);
+        let mut end = Box::pin(fixture.service.end_native_execution(&execution));
+        assert!(
+            end.as_mut().poll(&mut cx).is_pending(),
+            "only the forwarder join is awaited"
+        );
+        assert!(
+            !registered(),
+            "the lease is revoked before the join completes"
+        );
+        assert!(!live(), "the foreground state ended with the lease");
+        drop(end);
+
+        // 等待期间被取消：转发任务已带取消令牌脱离等待、自行退出；重试是幂等 no-op。
+        fixture.service.end_native_execution(&execution).await;
+        assert!(
+            !registered() && !live(),
+            "a retry neither re-registers nor revives the execution"
+        );
+        assert_eq!(
+            sink.try_submit(StatisticsInput::Live(live_at(
+                "instance-1",
+                2,
+                2_000,
+                24,
+                0
+            ))),
+            Err(StatisticsAdmissionError::Closed),
+            "late live input of the ended execution is rejected"
+        );
+        assert!(
+            !live(),
+            "rejected input does not revive the foreground state"
+        );
+    }
+    thread.close().await?;
+    fixture.close().await
+}
+
 /// 转发任务对 Core 遥测总线的 `Lagged` 作废本实例的差分基线并标记 live gap：被跳过样本之后
 /// 首条样本只重建基线，再下一条重新差分；Core owner 关闭总线后任务自行结束租约并退出。
 #[tokio::test]

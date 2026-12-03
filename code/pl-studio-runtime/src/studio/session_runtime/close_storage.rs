@@ -346,9 +346,11 @@ impl SessionRuntime {
         Ok(Some(execution))
     }
 
-    /// 核心关闭后结束这次执行的统计绑定：停止 Live 转发、等待任务退出并结束租约。
-    /// 没有绑定（非 Studio 装配或已结束）时什么也不做；统计任务的问题只记录，不改变
-    /// 已经确认的核心关闭结果。
+    /// 核心关闭后结束这次执行的统计绑定：服务先同步撤销租约（停止 Live 转发、关闭准入、
+    /// 结束前台状态并移除登记），再等待转发任务退出。执行键在此取出是安全的：撤销在首次
+    /// poll 内完成、不跨等待，关闭流程即使在该等待期间被取消，租约也已经结束；重试时键为
+    /// 空的 no-op 不会漏掉任何收尾。没有绑定（非 Studio 装配或已结束）时什么也不做；统计
+    /// 任务的问题只记录，不改变已经确认的核心关闭结果。
     pub(crate) async fn finish_execution_statistics(&self, id: &str) {
         let (statistics, service) = {
             let mut state = self.0.state();
