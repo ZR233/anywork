@@ -59,9 +59,19 @@ impl InteractionCalls {
     }
 
     pub(super) async fn cancel(&self, task: &str) -> Result<(), HostError> {
-        let call = self.get(task, CancellationToken::new()).await?;
+        let id = task
+            .strip_prefix("task:")
+            .ok_or(HostError::CallUnavailable)?;
+        let owner = self.workflow.as_ref().ok_or(HostError::CallUnavailable)?;
+        let receipt = owner
+            .list_interaction_receipts()
+            .await
+            .map_err(|_| HostError::ResultUnavailable)?
+            .into_iter()
+            .find(|receipt| receipt.interaction_id == id)
+            .ok_or(HostError::CallUnavailable)?;
         // An admitted question or confirmation is decided through its Studio card.
-        if matches!(call.state, HostCallState::AwaitingInteraction(_)) {
+        if matches!(receipt.status, InteractionStatus::Pending) {
             return Err(HostError::InvalidRequest);
         }
         Ok(())

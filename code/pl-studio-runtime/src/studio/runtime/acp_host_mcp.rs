@@ -1995,7 +1995,9 @@ mod tests {
                 host: pl_remote_helper::Executor::local()?,
                 shutdown: self.cancellation.clone(),
                 remote: Remote::Test {
-                    executor: Arc::new(tokio::sync::RwLock::new(self.executor.clone())),
+                    executor: Arc::new(tokio::sync::RwLock::new(
+                        self.binding.execution.executor().clone(),
+                    )),
                     host_root: self
                         .fixture
                         .runtime
