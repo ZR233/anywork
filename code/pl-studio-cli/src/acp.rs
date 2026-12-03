@@ -9,7 +9,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use clap::Args;
 use pl_studio_runtime::{
-    AcpBusinessFailure, AcpBusinessFailureKind, AcpBusinessSnapshot, AcpCompletedRun,
+    AcpAuthState, AcpBusinessFailure, AcpBusinessFailureKind, AcpBusinessSnapshot, AcpCompletedRun,
     AcpConfigCacheState, AcpEntryChange, AcpEntryKind, AcpOpenIntent, AcpRunId, AcpSessionEvent,
     AcpSessionObservation, AcpSessionTarget, OpenAcpSessionRequest, SessionConfigId,
     SessionConfigOptionValue, SkillSearchOptions, StudioPendingPersistence, StudioRuntime,
@@ -258,10 +258,22 @@ async fn read_options<S: Future<Output = CancellationSignal>>(
                 return Ok(());
             }
             AcpConfigCacheState::AuthenticationRequired => {
-                return Err(Failure {
-                    code: 10,
-                    message: "ACP 账号需要登录".into(),
-                });
+                let mut message = String::from("ACP 账号需要登录");
+                if let Some(AcpAuthState::Required { methods, .. }) = runtime
+                    .read_acp_auth_state()
+                    .accounts
+                    .into_iter()
+                    .find(|state| {
+                        state.account_id == account && state.connection_revision == revision
+                    })
+                    .map(|state| state.state)
+                {
+                    for method in methods {
+                        message.push('\n');
+                        message.push_str(method.description.as_deref().unwrap_or(&method.name));
+                    }
+                }
+                return Err(Failure { code: 10, message });
             }
             AcpConfigCacheState::Failed { failure }
             | AcpConfigCacheState::Stale {

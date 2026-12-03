@@ -964,15 +964,20 @@ async fn acp_cli_uses_the_peer_with_missing_native_credentials() -> Result<()> {
     assert_eq!(std::fs::read_to_string(&calls)?, methods);
 
     std::fs::write(store.paths().config_file(), canonical)?;
+    std::fs::write(&mode, "auth")?;
+    let cached = output(&mut command("acp-options")).await?;
+    assert!(cached.status.success());
+    assert_eq!(cached.stdout, discovered.stdout);
+    assert_eq!(std::fs::read_to_string(&calls)?, methods);
+
+    // Rewriting the account definition invalidates the persisted configuration.
+    environment.configure_acp_peer()?;
     std::fs::write(mode, "auth")?;
     let auth = output(&mut command("acp-options")).await?;
     let diagnostic = String::from_utf8_lossy(&auth.stderr);
     assert_eq!(auth.status.code(), Some(10), "{diagnostic}");
     assert!(auth.stdout.is_empty());
-    assert!(
-        diagnostic.contains("Authentication required"),
-        "{diagnostic}"
-    );
+    assert!(diagnostic.contains("ACP 账号需要登录"), "{diagnostic}");
     assert!(
         diagnostic.contains("Use the official server login"),
         "{diagnostic}"
