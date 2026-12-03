@@ -114,6 +114,12 @@ final class _DraftTransport extends AccountsTestTransport
   }
 
   @override
+  Future<String?> readAcpFileDisplay(String threadId, String displayId) async {
+    attachmentRpcCalls++;
+    return null;
+  }
+
+  @override
   Future<ConversationFeedHandle> openConversationFeed(
     String threadId, {
     int initialLimit = 50,

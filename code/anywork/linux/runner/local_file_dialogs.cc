@@ -153,6 +153,55 @@ FlMethodResponse* Reveal(FlMethodCall* call) {
   return nullptr;  // The retained method call is completed by RevealFinished.
 }
 
+void OpenFinished(GObject* source, GAsyncResult* result, gpointer user_data) {
+  (void)source;
+  g_autoptr(FlMethodCall) call = FL_METHOD_CALL(user_data);
+  g_autoptr(GError) error = nullptr;
+  const gboolean launched =
+      g_app_info_launch_default_for_uri_finish(result, &error);
+  g_autoptr(FlMethodResponse) response =
+      launched
+          ? FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr))
+          : Error("open_file_failed",
+                  error != nullptr ? error->message
+                                   : "Could not open file with default app.");
+  g_autoptr(GError) send_error = nullptr;
+  if (!fl_method_call_respond(call, response, &send_error)) {
+    g_warning("Failed to send open response: %s", send_error->message);
+  }
+}
+
+FlMethodResponse* Open(GtkWindow* window, FlMethodCall* call) {
+  FlValue* arguments = fl_method_call_get_args(call);
+  if (arguments == nullptr ||
+      fl_value_get_type(arguments) != FL_VALUE_TYPE_STRING) {
+    return Error("invalid_arguments", "Expected an absolute local path.");
+  }
+  const gchar* path = fl_value_get_string(arguments);
+  if (!g_path_is_absolute(path) || !g_file_test(path, G_FILE_TEST_IS_REGULAR)) {
+    return Error("open_file_failed", "The original local file does not exist.");
+  }
+  g_autoptr(GError) error = nullptr;
+  g_autofree gchar* uri = g_filename_to_uri(path, nullptr, &error);
+  if (uri == nullptr) {
+    return Error("open_file_failed",
+                 error != nullptr ? error->message : "Invalid file URI.");
+  }
+  g_autoptr(GdkAppLaunchContext) launch_context = nullptr;
+  if (window != nullptr) {
+    GdkDisplay* display = gtk_widget_get_display(GTK_WIDGET(window));
+    if (display != nullptr) {
+      launch_context = gdk_display_get_app_launch_context(display);
+    }
+  }
+  g_app_info_launch_default_for_uri_async(
+      uri,
+      launch_context != nullptr ? G_APP_LAUNCH_CONTEXT(launch_context)
+                                : nullptr,
+      nullptr, OpenFinished, g_object_ref(call));
+  return nullptr;  // The retained method call is completed by OpenFinished.
+}
+
 void OnMethodCall(FlMethodChannel* channel, FlMethodCall* call, gpointer user_data) {
   (void)channel;
   const gchar* method = fl_method_call_get_name(call);
@@ -160,6 +209,9 @@ void OnMethodCall(FlMethodChannel* channel, FlMethodCall* call, gpointer user_da
   g_autoptr(FlMethodResponse) response = nullptr;
   if (g_strcmp0(method, "revealFile") == 0) {
     response = Reveal(call);
+    if (response == nullptr) return;
+  } else if (g_strcmp0(method, "openFile") == 0) {
+    response = Open(GTK_WINDOW(user_data), call);
     if (response == nullptr) return;
   } else if (g_strcmp0(method, "saveFile") == 0) {
     response = Save(GTK_WINDOW(user_data), fl_method_call_get_args(call));

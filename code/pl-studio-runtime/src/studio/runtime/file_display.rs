@@ -29,6 +29,42 @@ pub enum DisplayDownloadOutcome {
 }
 
 impl StudioRuntime {
+    fn ensure_acp_display_read_access(&self, thread_id: &str) -> Result<()> {
+        let member = match self
+            .agent_facility
+            .product_events
+            .directory_member(thread_id)?
+        {
+            Some(member) => Some(member),
+            None => self.store.directory_member(thread_id)?,
+        }
+        .ok_or_else(|| crate::StudioError::not_found("session"))?;
+        ensure!(
+            matches!(member.agent.backend, crate::AgentBackend::Acp { .. }),
+            "Session is not an ACP thread"
+        );
+        self.recovery
+            .ensure_member_read_access(thread_id, &member.session.workspace_id)?;
+        Ok(())
+    }
+
+    /// Reads an authoritative host-persisted ACP file display receipt as JSON.
+    pub async fn read_acp_file_display(
+        &self,
+        thread_id: String,
+        display_id: String,
+    ) -> Result<Option<String>> {
+        self.ensure_acp_display_read_access(&thread_id)?;
+        let Some(receipt) = self
+            .store
+            .load_acp_file_display(&thread_id, &display_id)
+            .await?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(serde_json::to_string(&receipt)?))
+    }
+
     /// Saves one published item to an already confirmed device-local destination.
     /// The observer receives cumulative staged bytes and the acknowledged pause state.
     pub async fn download_display_file(
@@ -88,7 +124,7 @@ impl StudioRuntime {
         Ok(DisplayDownloadOutcome::Saved)
     }
 
-    async fn display_download_target(
+    pub(super) async fn display_download_target(
         &self,
         thread_id: &str,
         item_id: &str,
@@ -97,6 +133,20 @@ impl StudioRuntime {
         use crate::studio::{
             runtime::chat_item::TOOL_OUTPUT_ARTIFACTS_FIELD, thread_projection::order,
         };
+        if let Some(display_id) = item_id.strip_prefix("acp-display:") {
+            self.ensure_acp_display_read_access(thread_id)?;
+            let receipt = self
+                .store
+                .load_acp_file_display(thread_id, display_id)
+                .await?
+                .context("File display receipt is missing")?;
+            let Some(FileDisplayResult::Deferred { target, .. }) =
+                receipt.files.into_iter().nth(index)
+            else {
+                anyhow::bail!("File display item does not have a deferred source");
+            };
+            return Ok(target);
+        }
         // Work-group rows use a call key while a standalone atom uses its entity key.
         let call_id = order::business_id("tool", item_id)
             .or_else(|| item_id.strip_prefix("call:").filter(|id| !id.is_empty()))
@@ -158,6 +208,42 @@ impl StudioRuntime {
     }
 
     fn display_file_binding(&self, thread_id: &str) -> Result<DisplayFileBinding> {
+        if let Some((session, agent)) = self
+            .agent_facility
+            .product_events
+            .directory_facts(thread_id)
+            && matches!(agent.backend, crate::AgentBackend::Acp { .. })
+        {
+            let session_id = crate::SessionId::new(session.session_id)
+                .map_err(|_| anyhow::anyhow!("Original SSH workspace is unavailable"))?;
+            let owner = self
+                .sessions
+                .get(&session_id)
+                .context("Original SSH workspace is unavailable")?;
+            let resources = owner
+                .resident_acp(thread_id)?
+                .context("Original SSH workspace is unavailable")?;
+            let tools = resources
+                .workspace_tools
+                .get()
+                .context("Original SSH workspace is unavailable")?;
+            ensure!(
+                !tools.closed.is_cancelled(),
+                "Original SSH workspace is unavailable"
+            );
+            let remote = tools
+                .binding
+                .remote
+                .as_ref()
+                .context("Original SSH workspace is unavailable")?;
+            return Ok(DisplayFileBinding {
+                files: remote
+                    .files()
+                    .with_workspace(tools.binding.workspace.clone()),
+                cancel: tools.closed.clone(),
+                _usage: None,
+            });
+        }
         let binding = self
             .thread_factory
             .binding_snapshot(thread_id)
@@ -177,7 +263,7 @@ impl StudioRuntime {
         Ok(DisplayFileBinding {
             files: remote.files().with_workspace(binding.workspace),
             cancel: binding.lifetime.cancellation.clone(),
-            _usage: usage,
+            _usage: Some(usage),
         })
     }
 }
@@ -211,7 +297,7 @@ fn deferred_target(
 struct DisplayFileBinding {
     files: ExecutorWorkspaceFileBackend,
     cancel: CancellationToken,
-    _usage: crate::studio::worktree::worktree_lease::WorkspaceUsageLease,
+    _usage: Option<crate::studio::worktree::worktree_lease::WorkspaceUsageLease>,
 }
 
 impl DisplayFileBinding {

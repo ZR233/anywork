@@ -3593,6 +3593,36 @@ abstract class AppLocalizations {
   /// **'Download complete'**
   String get timelineFileDownloadComplete;
 
+  /// No description provided for @timelineFileDownloadPaused.
+  ///
+  /// In en, this message translates to:
+  /// **'Paused'**
+  String get timelineFileDownloadPaused;
+
+  /// No description provided for @timelineFileDownloadSelecting.
+  ///
+  /// In en, this message translates to:
+  /// **'Choosing destination'**
+  String get timelineFileDownloadSelecting;
+
+  /// No description provided for @timelineFileOpenExternal.
+  ///
+  /// In en, this message translates to:
+  /// **'Open with default app'**
+  String get timelineFileOpenExternal;
+
+  /// No description provided for @timelineFileOpenFolder.
+  ///
+  /// In en, this message translates to:
+  /// **'Open containing folder'**
+  String get timelineFileOpenFolder;
+
+  /// No description provided for @timelineFileSaveAs.
+  ///
+  /// In en, this message translates to:
+  /// **'Save as'**
+  String get timelineFileSaveAs;
+
   /// No description provided for @timelineJumpToLatest.
   ///
   /// In en, this message translates to:

@@ -781,6 +781,9 @@ class AnyworkClient {
   Future<Uint8List> readAttachmentBytes(String threadId, String attachmentId) =>
       _query(() => transport.readThreadAttachment(threadId, attachmentId));
 
+  Future<String?> readAcpFileDisplay(String threadId, String displayId) =>
+      _query(() => transport.readAcpFileDisplay(threadId, displayId));
+
   Future<AttachmentLocationView?> threadAttachmentLocation(
     String threadId,
     String attachmentId,

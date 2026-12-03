@@ -250,6 +250,7 @@ sealed class AcpTimelineItemPresentation with _$AcpTimelineItemPresentation {
     required AcpToolStatusKind status,
     String? kindLabel,
     String? rawName,
+    String? fileDisplayId,
     @Default(<String>[]) List<String> locations,
     @Default(<String>[]) List<String> terminals,
     @Default(<TimelinePatchDocument>[]) List<TimelinePatchDocument> diffs,

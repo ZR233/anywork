@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:anywork_client/models.dart';
 import 'package:material_ui/material_ui.dart';
@@ -11,7 +13,10 @@ import 'package:anywork/src/domain/models/timeline_commands.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/features/conversation/timeline/state/chat_item_presentation.dart';
 import 'package:anywork/src/features/conversation/timeline/connectors/timeline_feed_body_connector.dart';
+import 'package:anywork/src/domain/timeline_file_download.dart';
+import 'package:anywork/src/features/conversation/timeline/connectors/timeline_file_download.dart';
 import 'package:anywork/src/features/conversation/timeline/connectors/timeline_media_connector.dart';
+import 'package:anywork/src/shared/widgets/attachment_lightbox.dart';
 import 'package:anywork/src/features/conversation/timeline/live_status/live_status_state.dart';
 import 'package:anywork/src/features/conversation/timeline/live_status/live_status_surface_view.dart';
 import 'package:anywork/src/features/conversation/timeline/state/chat_payload_reading.dart';
@@ -193,8 +198,8 @@ Widget _previewAttachments(
   ),
 );
 
-@Preview(name: '文件 / 混合附件与局部失败', group: 'Timeline · 文件', size: Size(820, 480))
-@Preview(name: '文件 / 窄窗自然换行', group: 'Timeline · 文件', size: Size(320, 700))
+@Preview(name: '文件 / 多文件连续列表卡', group: 'Timeline · 文件', size: Size(820, 480))
+@Preview(name: '文件 / 窄窗自然换行', group: 'Timeline · 文件', size: Size(360, 700))
 Widget timelineFilesPreview() => _timelinePreviewHost(
   SingleChildScrollView(
     child: TimelineAttachmentsView(
@@ -203,14 +208,27 @@ Widget timelineFilesPreview() => _timelinePreviewHost(
       files: [
         TimelineFileEntry.archived(TimelinePreviewFixtures.imageAttachment),
         const TimelineFileEntry(
-          filename: '实现说明与验收记录.markdown',
-          origin: TimelineFileOrigin.remote,
+          filename: 'Q4-架构演进评审报告.markdown',
+          origin: TimelineFileOrigin.local,
+          localPath: '/workspace/artifacts/Q4-架构演进评审报告.markdown',
           attachment: ThreadAttachmentView(
             id: 'preview-markdown',
-            filename: '实现说明与验收记录.markdown',
+            filename: 'Q4-架构演进评审报告.markdown',
             modality: AttachmentModalityView.file,
             mediaType: 'text/markdown',
-            byteSize: 2048,
+            byteSize: 42300,
+          ),
+        ),
+        const TimelineFileEntry(
+          filename: '核心指标对比明细.xlsx',
+          origin: TimelineFileOrigin.local,
+          localPath: '/workspace/artifacts/核心指标对比明细.xlsx',
+          attachment: ThreadAttachmentView(
+            id: 'preview-xlsx',
+            filename: '核心指标对比明细.xlsx',
+            modality: AttachmentModalityView.file,
+            mediaType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            byteSize: 1843200,
           ),
         ),
         const TimelineFileEntry(
@@ -227,6 +245,12 @@ Widget timelineFilesPreview() => _timelinePreviewHost(
           error: '文件不可读取',
         ),
       ],
+      attachmentImageBuilder: (file) => AttachmentImage(
+        filename: file.filename,
+        image: MemoryImage(
+          Uint8List.fromList(TimelinePreviewFixtures.imageBytes),
+        ),
+      ),
       imageBuilder: (attachment) => TimelineImageView(
         itemId: 'preview-files',
         attachment: attachment,
@@ -237,9 +261,76 @@ Widget timelineFilesPreview() => _timelinePreviewHost(
       ),
       onSave: (_) {},
       onOpen: (_) {},
+      onOpenExternal: (_) {},
+      onReveal: (_) {},
     ),
   ),
 );
+
+@Preview(name: '文件 / 多图画廊与远程下载', group: 'Timeline · 文件', size: Size(820, 560))
+Widget timelineGalleryAndDownloadPreview() {
+  final galleryFiles = [
+    for (var i = 1; i <= 4; i++)
+      TimelineFileEntry(
+        filename: 'chart-$i.png',
+        origin: TimelineFileOrigin.local,
+        localPath: '/workspace/artifacts/chart-$i.png',
+        attachment: ThreadAttachmentView(
+          id: 'gallery-$i',
+          filename: 'chart-$i.png',
+          modality: AttachmentModalityView.image,
+          mediaType: 'image/png',
+          byteSize: TimelinePreviewFixtures.imageBytes.length,
+        ),
+      ),
+    const TimelineFileEntry(
+      filename: 'release-linux-x64.tar.gz',
+      deferredSize: 130547712,
+    ),
+  ];
+  return _timelinePreviewHost(
+    TimelineFileDownloadScope(
+      pickSavePath: (name) async => '/tmp/$name',
+      start: ({required itemId, required index, required destination}) =>
+          _PreviewDownload(),
+      child: SingleChildScrollView(
+        child: TimelineAttachmentsView(
+          attachments: const [],
+          itemId: 'preview-gallery',
+          isActive: () => true,
+          files: galleryFiles,
+          attachmentImageBuilder: (file) => AttachmentImage(
+            filename: file.filename,
+            image: MemoryImage(
+              Uint8List.fromList(TimelinePreviewFixtures.imageBytes),
+            ),
+          ),
+          imageBuilder: (_) => const SizedBox.shrink(),
+          onSave: (_) {},
+          onOpenExternal: (_) {},
+          onReveal: (_) {},
+        ),
+      ),
+    ),
+  );
+}
+
+class _PreviewDownload implements TimelineFileDownload {
+  @override
+  Stream<int> get progress => Stream<int>.value(64000000);
+
+  @override
+  Future<void> get finished => Completer<void>().future;
+
+  @override
+  Future<void> pause() async {}
+
+  @override
+  Future<void> resume() async {}
+
+  @override
+  Future<void> stop() async {}
+}
 
 @Preview(name: '历史 / 正文、思考与工具', group: 'Timeline · 历史组件', size: Size(820, 720))
 Widget timelineHistoryTypesPreview() => _timelinePreviewHost(

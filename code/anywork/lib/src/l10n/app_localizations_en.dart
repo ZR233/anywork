@@ -1970,6 +1970,21 @@ class AppLocalizationsEn extends AppLocalizations {
   String get timelineFileDownloadComplete => 'Download complete';
 
   @override
+  String get timelineFileDownloadPaused => 'Paused';
+
+  @override
+  String get timelineFileDownloadSelecting => 'Choosing destination';
+
+  @override
+  String get timelineFileOpenExternal => 'Open with default app';
+
+  @override
+  String get timelineFileOpenFolder => 'Open containing folder';
+
+  @override
+  String get timelineFileSaveAs => 'Save as';
+
+  @override
   String get timelineJumpToLatest => 'Back to latest';
 
   @override

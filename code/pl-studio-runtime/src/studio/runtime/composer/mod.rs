@@ -10,15 +10,25 @@ use crate::{
     StudioRuntime,
     resource_store::{FileResourceStore, RESOURCE_ID_PREFIX},
 };
+use any_agent::context::ResourceReader;
 use anyhow::Result;
 
 impl StudioRuntime {
-    fn ensure_attachment_owner(&self, thread_id: &str) -> Result<()> {
+    fn attachment_owner(
+        &self,
+        thread_id: &str,
+    ) -> Result<(
+        crate::studio::records::SessionDirectoryRecord,
+        crate::studio::records::AgentDirectoryRecord,
+    )> {
         self.agent_facility
             .product_events
             .directory_facts(thread_id)
-            .ok_or_else(|| crate::StudioError::not_found("session"))?;
-        Ok(())
+            .ok_or_else(|| crate::StudioError::not_found("session").into())
+    }
+
+    fn ensure_attachment_owner(&self, thread_id: &str) -> Result<()> {
+        self.attachment_owner(thread_id).map(|_| ())
     }
 
     pub async fn list_thread_attachment_records(
@@ -45,8 +55,23 @@ impl StudioRuntime {
         thread_id: String,
         attachment_id: String,
     ) -> Result<Vec<u8>> {
-        self.ensure_attachment_owner(&thread_id)?;
+        let (session, agent) = self.attachment_owner(&thread_id)?;
         if attachment_id.starts_with(RESOURCE_ID_PREFIX) {
+            if matches!(agent.backend, crate::AgentBackend::Acp { .. }) {
+                let reference = self
+                    .store
+                    .find_acp_file_display_resource(&thread_id, &attachment_id)
+                    .await?
+                    .ok_or_else(|| crate::StudioError::not_found("attachment"))?;
+                let resources = FileResourceStore::new(
+                    self.store
+                        .session_resources_dir_for(&session.workspace_id, &thread_id)?,
+                );
+                let bytes = resources
+                    .read(reference, tokio_util::sync::CancellationToken::new())
+                    .await?;
+                return Ok(bytes.to_vec());
+            }
             let facts = self.read_thread_state(&thread_id).await?;
             let mut deliveries = facts.deliveries.to_vec();
             // A completed delivery leaves the resident snapshot. Read pending effects first:

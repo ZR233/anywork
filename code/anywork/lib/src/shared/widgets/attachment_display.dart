@@ -212,18 +212,32 @@ class AttachmentThumbnail extends StatelessWidget {
     required this.entry,
     required this.onOpen,
     this.square,
+    this.tileSize,
     this.draft = false,
+    this.overlay,
+    this.singleConstraints,
+    this.backgroundColor,
+    this.fit,
+    this.errorBuilder,
   });
 
   final AttachmentImage entry;
   final VoidCallback onOpen;
   final double? square;
+  final Size? tileSize;
   final bool draft;
+  final Widget? overlay;
+  final BoxConstraints? singleConstraints;
+  final Color? backgroundColor;
+  final BoxFit? fit;
+  final Widget Function(BuildContext context)? errorBuilder;
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    final border = BorderRadius.circular(square == null ? 12 : 10);
+    final resolvedSize =
+        tileSize ?? (square == null ? null : Size.square(square!));
+    final border = BorderRadius.circular(resolvedSize == null ? 12 : 10);
     final placeholderSize = entry.placeholderSize ?? const Size(112, 112);
     final placeholder = SizedBox.fromSize(
       size: placeholderSize,
@@ -231,25 +245,37 @@ class AttachmentThumbnail extends StatelessWidget {
     );
     final key = entry.thumbnailKey;
 
-    Widget failure() => AttachmentFilePill(
-      key: key,
-      filename: entry.filename,
-      icon: Icons.broken_image_outlined,
-      status: AppLocalizations.of(context).timelineImageLoadFailed,
-      action: entry.onRetry == null
-          ? null
-          : IconButton(
-              key: entry.retryKey,
-              tooltip: AppLocalizations.of(context).composerRetrySubmission,
-              icon: const Icon(Icons.refresh, size: 17),
-              onPressed: entry.active ? entry.onRetry : null,
-            ),
-    );
+    Widget failure() =>
+        errorBuilder?.call(context) ??
+        AttachmentFilePill(
+          key: key,
+          filename: entry.filename,
+          icon: Icons.broken_image_outlined,
+          status: AppLocalizations.of(context).timelineImageLoadFailed,
+          action: entry.onRetry == null
+              ? null
+              : IconButton(
+                  key: entry.retryKey,
+                  tooltip: AppLocalizations.of(context).composerRetrySubmission,
+                  icon: const Icon(Icons.refresh, size: 17),
+                  onPressed: entry.active ? entry.onRetry : null,
+                ),
+        );
 
     Widget frame(Widget child, {bool canOpen = false}) {
-      final constraints = square == null
-          ? const BoxConstraints(maxWidth: 280, maxHeight: 220)
-          : BoxConstraints.tightFor(width: square, height: square);
+      final constraints = resolvedSize == null
+          ? (singleConstraints ??
+                const BoxConstraints(maxWidth: 280, maxHeight: 220))
+          : BoxConstraints.tightFor(
+              width: resolvedSize.width,
+              height: resolvedSize.height,
+            );
+      final interactive = InkWell(
+        key: key,
+        mouseCursor: canOpen ? SystemMouseCursors.zoomIn : null,
+        onTap: canOpen && entry.active ? onOpen : null,
+        child: child,
+      );
       return ConstrainedBox(
         constraints: constraints,
         child: DecoratedBox(
@@ -261,13 +287,18 @@ class AttachmentThumbnail extends StatelessWidget {
           child: ClipRRect(
             borderRadius: border,
             child: Material(
-              color: colors.surfaceContainerHigh,
-              child: InkWell(
-                key: key,
-                mouseCursor: canOpen ? SystemMouseCursors.zoomIn : null,
-                onTap: canOpen && entry.active ? onOpen : null,
-                child: child,
-              ),
+              color: backgroundColor ?? colors.surfaceContainerHigh,
+              child: overlay == null || !canOpen
+                  ? interactive
+                  : Stack(
+                      fit: resolvedSize == null
+                          ? StackFit.passthrough
+                          : StackFit.expand,
+                      children: [
+                        interactive,
+                        PositionedDirectional(top: 6, end: 6, child: overlay!),
+                      ],
+                    ),
             ),
           ),
         ),
@@ -286,7 +317,7 @@ class AttachmentThumbnail extends StatelessWidget {
                 height: 560,
                 policy: ResizeImagePolicy.fit,
               ),
-        fit: square == null ? BoxFit.contain : BoxFit.cover,
+        fit: fit ?? (resolvedSize == null ? BoxFit.contain : BoxFit.cover),
         semanticLabel: entry.filename,
         frameBuilder: (_, child, frameNumber, _) =>
             frame(frameNumber == null ? placeholder : child, canOpen: true),

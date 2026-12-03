@@ -35,6 +35,7 @@ abstract interface class AttachmentTransport {
     String threadId,
   );
   Future<Uint8List> readThreadAttachment(String threadId, String attachmentId);
+  Future<String?> readAcpFileDisplay(String threadId, String displayId);
 }
 
 abstract interface class BootstrapTransport {

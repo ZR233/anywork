@@ -63,6 +63,9 @@ final class TimelineFilesPresentation {
     return _decode(receipts.single);
   }
 
+  static TimelineFilesPresentation fromReceipt(String text) =>
+      _decode(chatObject(jsonDecode(text), 'fileDisplay'));
+
   static TimelineFilesPresentation _decode(Map<String, Object?> payload) {
     final entries = payload['files'];
     if (entries is! List) {

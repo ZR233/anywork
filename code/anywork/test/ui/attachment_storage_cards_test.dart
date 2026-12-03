@@ -181,9 +181,10 @@ void main() {
   );
 
   testWidgets(
-    'Snapshot renders archived image and save action with its storage label',
+    'Snapshot renders archived image without secondary description and allows saving',
     (tester) async {
       var imageReads = 0;
+      var saves = 0;
       await tester.pumpWidget(
         _app(
           TimelineAttachmentsView(
@@ -196,29 +197,34 @@ void main() {
                 byteSize: 12,
               ),
             ],
+            files: const [
+              TimelineFileEntry(
+                filename: '归档.png',
+                origin: TimelineFileOrigin.archive,
+                attachment: ThreadAttachmentView(
+                  id: 'snapshot',
+                  filename: '归档.png',
+                  modality: AttachmentModalityView.image,
+                  mediaType: 'image/png',
+                  byteSize: 12,
+                ),
+              ),
+            ],
             imageBuilder: (_) {
               imageReads++;
               return const Text('归档预览');
             },
-            onSave: (_) {},
+            onSave: (_) => saves++,
           ),
         ),
       );
-      expect(find.text('快照'), findsOneWidget);
-      expect(find.text('归档.png'), findsOneWidget);
+      expect(find.text('快照'), findsNothing);
       expect(find.text('归档预览'), findsOneWidget);
       expect(imageReads, 1);
-      expect(
-        tester
-            .widget<IconButton>(
-              find.ancestor(
-                of: find.byIcon(Icons.more_horiz),
-                matching: find.byType(IconButton),
-              ),
-            )
-            .onPressed,
-        isNotNull,
-      );
+      final downloadButton = find.byIcon(Icons.download_outlined);
+      expect(downloadButton, findsOneWidget);
+      await tester.tap(downloadButton, warnIfMissed: false);
+      expect(saves, 1);
     },
   );
 }

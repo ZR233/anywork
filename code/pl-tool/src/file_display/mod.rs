@@ -8,7 +8,10 @@ use any_agent::tool::opaque::ToolError;
 pub use archive::archived_file;
 pub use pl_model::completion::AttachmentModality;
 pub use pl_tool_media::show_files::{Input as ShowFilesInput, Source as ShowFileSource};
-pub use thread::ThreadShowFilesTool;
+pub use thread::{
+    ArchivedFileLookup, ExecutedShowFiles, ThreadShowFilesTool, UnsupportedArchivedFileLookup,
+    execute_show_files,
+};
 
 pub const TOOL_SHOW_FILES: &str = "show_files";
 pub const FILE_DISPLAY_FORMAT: &str = "pl.tool.files";
@@ -53,18 +56,7 @@ pub enum FileDisplayOrigin {
     Archive,
 }
 
-/// Reads a saved display fact, never invoking the tool or reopening its source.
-///
-/// # Errors
-/// Rejects malformed receipts and invalid resource metadata.
-pub fn saved_file_display_receipt(
-    details: Option<&serde_json::Value>,
-) -> Result<Option<FileDisplayReceipt>, ToolError> {
-    let Some(value) = details.and_then(|details| details.get("fileDisplay")) else {
-        return Ok(None);
-    };
-    let receipt: FileDisplayReceipt =
-        serde_json::from_value(value.clone()).map_err(ToolError::new)?;
+pub fn validate_file_display_receipt(receipt: &FileDisplayReceipt) -> Result<(), ToolError> {
     if receipt.files.is_empty()
         || receipt.caption.as_ref().is_some_and(|caption| {
             caption.trim() != caption || caption.is_empty() || caption.chars().count() > 240
@@ -85,6 +77,22 @@ pub fn saved_file_display_receipt(
             FileDisplayResult::Deferred { .. } => {}
         }
     }
+    Ok(())
+}
+
+/// Reads a saved display fact, never invoking the tool or reopening its source.
+///
+/// # Errors
+/// Rejects malformed receipts and invalid resource metadata.
+pub fn saved_file_display_receipt(
+    details: Option<&serde_json::Value>,
+) -> Result<Option<FileDisplayReceipt>, ToolError> {
+    let Some(value) = details.and_then(|details| details.get("fileDisplay")) else {
+        return Ok(None);
+    };
+    let receipt: FileDisplayReceipt =
+        serde_json::from_value(value.clone()).map_err(ToolError::new)?;
+    validate_file_display_receipt(&receipt)?;
     Ok(Some(receipt))
 }
 

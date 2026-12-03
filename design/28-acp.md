@@ -369,7 +369,7 @@ ACP 任务工具由本实例的实际回执类型生成输出声明。`anywork_w
 
 宿主指令分别标明 ACP 本机目录与业务执行端、Shell、根目录及执行侧会话文件路径，要求远程操作使用上述 MCP 工具；项目指令也由原业务文件后端读取。工具输入不能选择 caller、SSH 目标或扩大工作区权限。外部代理自带的本机工具不受这些 MCP 权限约束，不能把提示词或前缀声称为沙箱。
 
-本地与 SSH 项目的图片读取通过 ACP 会话注入的标准 Host MCP 提供：`workspace_files` 开启时，`anywork_view_image` 读取 PNG、JPEG、WebP 或 GIF，按共享媒体规则准备图片，在最多 2 MiB 的图片数据内返回含 MIME 类型的 MCP `image`。工作区文本与文件检查不再额外暴露 `anywork_read_text_file`，统一使用 `anywork_exec`；工作区写入编辑使用 `anywork_apply_patch`。读取受会话工作区和权限约束，可独立于命令执行启用；在短时观察内完成时直接交付结果，超出观察时间时先交付原任务 ID，调用方可据此等待或查询。HTTP 与 stdio 共用同一结果投影，保留图像及超限或格式错误等原工具结果。
+本地与 SSH 项目的图片读取与用户文件交付通过 ACP 会话注入的标准 Host MCP 提供：`workspace_files` 开启时，`anywork_view_image` 读取 PNG、JPEG、WebP 或 GIF，按共享媒体规则准备图片，在最多 2 MiB 的图片数据内返回含 MIME 类型的 MCP `image`；`anywork_show_files` 复用共享 `execute_show_files` 执行逻辑保留工作区文件与图片到会话资源目录，将权威 `FileDisplayReceipt` 持久化到产品库 `studio_objects`（`owner_kind='thread'`、`object_kind='acpFileDisplay:<displayId>'`），并只向对端返回不透明 `displayId`、规范化摘要和不含宿主路径的文件列表。前端与下载链路绝不信任对端 `rawOutput` 里的路径或内容：界面识别 `anywork_show_files` 完成后独立成行提升展示，凭 `displayId` 经 `read_acp_file_display` 读取权威回执，并复用统一的 `TimelineAttachmentsView` 渲染画廊与连续文件列表卡；归档资源经 `read_thread_attachment` 按 `studio_objects` 权威登记授权读取，SSH 延期下载通过 `acp-display:<displayId>` 绑定驻留 `WorkspaceTools` 执行。工作区文本与文件检查不再额外暴露 `anywork_read_text_file`，统一使用 `anywork_exec`；工作区写入编辑使用 `anywork_apply_patch`。读取与交付均受会话工作区和权限约束，可独立于命令执行启用；在短时观察内完成时直接交付结果，超出观察时间时先交付原任务 ID，调用方可据此等待或查询。HTTP 与 stdio 共用同一结果投影，保留图像及超限或格式错误等原工具结果；宿主指令同时引导代理在交付文件与图片时主动一次性批量调用 `anywork_show_files`。
 
 Native 与 ACP 共用受控工作区文件后端和图片准备逻辑。Native 由其媒体所有者交付模型内容并保存历史。ACP 以标准 MCP 内容块交付文件内容，ACP 文件回调维持关闭。
 
