@@ -3,12 +3,14 @@ import 'dart:ui' as ui;
 
 import 'package:anywork/src/app/theme/material3_theme.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_markdown.dart';
+import 'package:anywork/src/features/conversation/timeline/widgets/timeline_plain_text.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/shared/studio_code_block.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:gpt_markdown/custom_widgets/code_field.dart';
 import 'package:gpt_markdown/gpt_markdown.dart';
 
 Widget host(Widget child) => MaterialApp(
@@ -372,7 +374,9 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('Timeline Markdown 长链接、行内代码、代码块和表格在窄列折行且保留原文', (tester) async {
+  testWidgets('Timeline Markdown 长链接、行内代码、表格在窄列折行，代码块横向滚动且保留原文', (
+    tester,
+  ) async {
     final token = 'LongUnbrokenValue' * 10;
     final code = '  final value = "$token";\n  print(value);';
     final markdown =
@@ -408,15 +412,39 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('强调文字', findRichText: true), findsOneWidget);
     expect(find.text('第二列', findRichText: true), findsOneWidget);
-    expect(find.byType(StudioCodeBlock), findsOneWidget);
-    expect(
-      tester.widget<SelectableText>(find.byType(SelectableText)).data,
-      code,
-      reason: '代码块保留原始字符、缩进和换行',
-    );
+    expect(find.byType(StudioCodeBlock), findsNothing);
+    expect(find.byType(CodeField), findsOneWidget);
+    final codeField = tester.widget<CodeField>(find.byType(CodeField));
+    expect(codeField.name, 'dart');
+    expect(codeField.codes, code, reason: '代码块保留原始字符、缩进和换行');
     expect(tester.widget<GptMarkdown>(find.byType(GptMarkdown)).data, markdown);
 
     final narrowHeight = tester.getSize(find.byType(TimelineMarkdown)).height;
+    final codeRect = tester.getRect(find.byType(CodeField));
+    final markdownRect = tester.getRect(find.byType(TimelineMarkdown));
+    expect(codeRect.left, greaterThanOrEqualTo(markdownRect.left - .5));
+    expect(codeRect.right, lessThanOrEqualTo(markdownRect.right + .5));
+
+    final codeScroll = find.descendant(
+      of: find.byType(CodeField),
+      matching: find.byType(SingleChildScrollView),
+    );
+    expect(codeScroll, findsOneWidget);
+    expect(
+      tester.widget<SingleChildScrollView>(codeScroll).scrollDirection,
+      Axis.horizontal,
+    );
+    expect(
+      tester
+          .state<ScrollableState>(
+            find.descendant(of: codeScroll, matching: find.byType(Scrollable)),
+          )
+          .position
+          .maxScrollExtent,
+      greaterThan(0),
+      reason: '超长代码行应在原生代码块容器内横向滚动，不撑破窄列',
+    );
+
     for (final element
         in find
             .descendant(
@@ -424,6 +452,11 @@ void main() {
               matching: find.byWidgetPredicate((widget) => widget is RichText),
             )
             .evaluate()) {
+      final isInsideHorizontalCode = find
+          .ancestor(of: find.byWidget(element.widget), matching: codeScroll)
+          .evaluate()
+          .isNotEmpty;
+      if (isInsideHorizontalCode) continue;
       final paragraph = element.renderObject! as RenderParagraph;
       final text = paragraph.text.toPlainText();
       expect(paragraph.didExceedMaxLines, isFalse);
@@ -433,25 +466,6 @@ void main() {
         expect(box.right, lessThanOrEqualTo(paragraph.size.width + .5));
       }
     }
-    final codeRender = tester
-        .state<EditableTextState>(
-          find.descendant(
-            of: find.byType(SelectableText),
-            matching: find.byType(EditableText),
-          ),
-        )
-        .renderEditable;
-    expect(
-      codeRender
-          .getBoxesForSelection(
-            TextSelection(baseOffset: 0, extentOffset: code.length),
-          )
-          .map((box) => box.top)
-          .toSet()
-          .length,
-      greaterThan(1),
-      reason: '代码必须真实折行，不是横向滚动或裁剪',
-    );
     expect(tester.takeException(), isNull);
 
     await tester.pumpWidget(surface(640, markdown));
@@ -490,7 +504,8 @@ void main() {
     addTearDown(() => tester.binding.setSurfaceSize(null));
     await tester.pumpWidget(
       MaterialApp(
-        theme: pureStudioTheme(),
+        theme: pureStudioTheme(locale: const Locale('zh')),
+        locale: const Locale('zh'),
         localizationsDelegates: [
           AppLocalizations.delegate,
           ...GlobalMaterialLocalizations.delegates,
@@ -539,27 +554,204 @@ void main() {
     );
   });
 
-  testWidgets('代码块在有限宽度下换行，缩放后仍不溢出', (tester) async {
+  testWidgets('代码块在有限宽度下横向滚动，缩放后容器仍不溢出', (tester) async {
     const code =
         'fn very_long_identifier_without_spaces_abcdefghijklmnopqrstuvwxyz()';
     await pumpWrappedMarkdown(
       tester,
-      text: '```dart\n$code\n```',
+      text: '```rust\n$code\n```',
       textScale: 1.4,
       size: const Size(220, 640),
     );
     expect(tester.takeException(), isNull);
     final markdown = tester.getRect(find.byType(TimelineMarkdown));
     _expectWithinParent(tester, markdown);
-    expect(find.textContaining('very_long_identifier'), findsOneWidget);
-    final codeParagraph = _paragraphs(
-      tester,
-    ).singleWhere((paragraph) => paragraph.text.toPlainText().contains(code));
-    expect(
-      _lineCount(codeParagraph),
-      greaterThan(1),
-      reason: 'the long code line wraps instead of scrolling or clipping',
+    expect(find.byType(CodeField), findsOneWidget);
+    final codeFieldRect = tester.getRect(find.byType(CodeField));
+    expect(codeFieldRect.left, greaterThanOrEqualTo(markdown.left - .5));
+    expect(codeFieldRect.right, lessThanOrEqualTo(markdown.right + .5));
+    final scrollView = find.descendant(
+      of: find.byType(CodeField),
+      matching: find.byType(SingleChildScrollView),
     );
+    expect(scrollView, findsOneWidget);
+    expect(
+      tester.widget<SingleChildScrollView>(scrollView).scrollDirection,
+      Axis.horizontal,
+    );
+    expect(
+      tester
+          .state<ScrollableState>(
+            find.descendant(of: scrollView, matching: find.byType(Scrollable)),
+          )
+          .position
+          .maxScrollExtent,
+      greaterThan(0),
+      reason:
+          'the long code line scrolls horizontally without overflowing parent',
+    );
+  });
+
+  testWidgets('代码块支持多语言语法高亮、语言标签与中文一键复制', (tester) async {
+    const dartCode = 'void greet(String name) {\n  print("hello \$name");\n}';
+    const rustCode = 'fn add(a: i32, b: i32) -> i32 {\n    a + b\n}';
+    const jsonCode = '{"enabled": true, "count": 42}';
+    const markdown =
+        '```dart\n$dartCode\n```\n\n'
+        '```rust\n$rustCode\n```\n\n'
+        '```json\n$jsonCode\n```';
+
+    String? copied;
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        copied = (call.arguments as Map)['text'] as String;
+      }
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+
+    await pumpWrappedMarkdown(
+      tester,
+      text: markdown,
+      size: const Size(640, 800),
+    );
+    expect(find.byType(CodeField), findsNWidgets(3));
+    expect(find.text('dart'), findsOneWidget);
+    expect(find.text('rust'), findsOneWidget);
+    expect(find.text('json'), findsOneWidget);
+
+    Set<Color?> collectColors(InlineSpan span) {
+      final colors = <Color?>{};
+      void visit(InlineSpan node) {
+        if (node is TextSpan) {
+          if ((node.text ?? '').trim().isNotEmpty &&
+              node.style?.color != null) {
+            colors.add(node.style!.color);
+          }
+          for (final child in node.children ?? const <InlineSpan>[]) {
+            visit(child);
+          }
+        }
+      }
+
+      visit(span);
+      return colors;
+    }
+
+    final codeFields = tester
+        .widgetList<CodeField>(find.byType(CodeField))
+        .toList();
+    expect(codeFields[0].codes, dartCode);
+    expect(codeFields[1].codes, rustCode);
+    expect(codeFields[2].codes, jsonCode);
+
+    final firstCodeRichText = tester.widget<RichText>(
+      find.descendant(
+        of: find.descendant(
+          of: find.byType(CodeField).first,
+          matching: find.byType(SingleChildScrollView),
+        ),
+        matching: find.bySubtype<RichText>(),
+      ),
+    );
+    expect(firstCodeRichText.text.toPlainText(), dartCode);
+    expect(
+      collectColors(firstCodeRichText.text).length,
+      greaterThanOrEqualTo(3),
+      reason: '语法高亮应为不同词法元素应用多种前景色',
+    );
+
+    // 验证中文复制按钮提示与点击复制原文
+    expect(find.byTooltip('复制代码'), findsNWidgets(3));
+    await tester.tap(find.byTooltip('复制代码').first);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(copied, dartCode);
+    expect(find.byTooltip('已复制'), findsOneWidget);
+
+    // 等待 CodeField 2 秒恢复定时器结束，避免挂起定时器检查失败
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('复制代码'), findsNWidgets(3));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('支持美元符号 LaTeX 公式并避免价格文本误判，单美元保持纯文本快路径', (tester) async {
+    await pumpWrappedMarkdown(
+      tester,
+      text:
+          r'行内 $E = mc^2$ 公式'
+          '\n\n'
+          r'$$\sum_{i=1}^n x_i$$',
+      size: const Size(640, 640),
+    );
+    expect(tester.takeException(), isNull);
+    expect(find.byType(GptMarkdown), findsOneWidget);
+    expect(
+      find.byWidgetPredicate(
+        (widget) => widget.runtimeType.toString() == 'Math',
+      ),
+      findsNWidgets(2),
+      reason: '行内 \$...\$ 与块级 \$\$...\$\$ 均应渲染为 LaTeX Math 组件',
+    );
+    expect(
+      find.textContaining(r'$E = mc^2$', findRichText: true),
+      findsNothing,
+    );
+
+    await pumpWrappedMarkdown(
+      tester,
+      text: r'Total between $5 and $10 today.',
+      size: const Size(640, 320),
+    );
+    expect(tester.takeException(), isNull);
+    expect(
+      find.byWidgetPredicate(
+        (widget) => widget.runtimeType.toString() == 'Math',
+      ),
+      findsNothing,
+      reason: '价格成对美元符不应被误解析为数学公式',
+    );
+    expect(
+      find.textContaining(r'$5 and $10', findRichText: true),
+      findsOneWidget,
+    );
+
+    await pumpWrappedMarkdown(
+      tester,
+      text: r'Cost: $100',
+      size: const Size(640, 320),
+    );
+    expect(tester.takeException(), isNull);
+    expect(find.byType(TimelinePlainText), findsOneWidget);
+    expect(find.byType(GptMarkdown), findsNothing);
+  });
+
+  testWidgets('支持 GitHub Alerts 与任务列表原生渲染，单行摘要保持紧凑文本', (tester) async {
+    await pumpWrappedMarkdown(
+      tester,
+      text: '> [!NOTE]\n> 提示内容\n\n- [x] 已完成\n- [ ] 待处理',
+      size: const Size(480, 480),
+    );
+    expect(tester.takeException(), isNull);
+    expect(find.textContaining('提示内容', findRichText: true), findsOneWidget);
+    expect(find.textContaining('已完成', findRichText: true), findsOneWidget);
+    expect(find.textContaining('待处理', findRichText: true), findsOneWidget);
+
+    await pumpWrappedMarkdown(
+      tester,
+      text: '```dart\nprint(1);\n```',
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      size: const Size(240, 80),
+    );
+    expect(tester.takeException(), isNull);
+    expect(find.byType(CodeField), findsNothing);
+    expect(find.text('print(1);'), findsOneWidget);
   });
 
   testWidgets('摘要路径保持单行省略，不展开全文', (tester) async {
@@ -690,6 +882,19 @@ void _expectWithinParent(WidgetTester tester, Rect markdown) {
   expect(markdown.top, greaterThanOrEqualTo(parent.top));
   expect(markdown.bottom, lessThanOrEqualTo(parent.bottom));
   for (final paragraph in _paragraphs(tester)) {
+    final horizontalScrollAncestors = find.ancestor(
+      of: find.byElementPredicate(
+        (element) => element.renderObject == paragraph,
+      ),
+      matching: find.byWidgetPredicate(
+        (widget) =>
+            widget is SingleChildScrollView &&
+            widget.scrollDirection == Axis.horizontal,
+      ),
+    );
+    if (horizontalScrollAncestors.evaluate().isNotEmpty) {
+      continue;
+    }
     final rect = paragraph.localToGlobal(Offset.zero) & paragraph.size;
     expect(rect.left, greaterThanOrEqualTo(markdown.left));
     expect(rect.right, lessThanOrEqualTo(markdown.right));

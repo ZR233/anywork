@@ -16316,6 +16316,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'{count} calls observed'**
   String agentInfoObservedCalls(int count);
+
+  /// No description provided for @markdownCopyCode.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy code'**
+  String get markdownCopyCode;
+
+  /// No description provided for @markdownCodeCopied.
+  ///
+  /// In en, this message translates to:
+  /// **'Copied!'**
+  String get markdownCodeCopied;
 }
 
 class _AppLocalizationsDelegate

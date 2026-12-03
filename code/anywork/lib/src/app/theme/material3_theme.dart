@@ -249,6 +249,13 @@ ThemeData _createStudioTheme({String? fontFamily}) {
         hrLineColor: scheme.outlineVariant,
         linkColor: scheme.primary,
         linkHoverColor: scheme.onPrimaryContainer,
+        styleSheet: GptMarkdownStyleSheet(
+          codeBlock: CodeBlockStyle(
+            backgroundColor: const Color(0xFFFAFAFB),
+            textColor: const Color(0xFF2B2F36),
+            borderColor: scheme.outlineVariant,
+          ),
+        ),
       ),
     ],
   );
