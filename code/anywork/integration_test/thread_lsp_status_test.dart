@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:path/path.dart' as p;
 
+import 'support/history_turns.dart';
 import 'support/production_studio_harness.dart';
 import 'support/sidebar_fixture.dart';
 
@@ -294,23 +295,12 @@ Future<StudioThread> _submitRoot(
   }
   // First-input admission can precede its turn finishing and the deferred tool
   // bundle becoming current. Observe completion before capturing LSP bindings.
-  final session = graph.client.conversations.session(result.thread.id);
-  final feed = await graph.client.conversations.openConversationFeed(
-    result.thread.id,
+  await waitForCompletedTurn(
+    feeds: graph.client.transport,
+    threadId: result.thread.id,
+    matches: (turn) => turn.inputId == inputId,
+    description: 'first turn of the LSP fixture',
   );
-  try {
-    await session.source
-        .waitFor(
-          (state) => switch (state.lastTurn?.state) {
-            CompletedStudioTurnState(completion: StudioTurnCompletion.normal) =>
-              true,
-            _ => false,
-          },
-        )
-        .timeout(const Duration(seconds: 30));
-  } finally {
-    await feed.close();
-  }
   return result.thread;
 }
 
