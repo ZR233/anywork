@@ -1485,7 +1485,7 @@ async fn external_inbox_original_survives_ack_and_cold_window_release() -> Resul
             ContextContent::Resource {
                 reference: ResourceReference::new(
                     "archive-original".into(),
-                    format!("sha256:{}", "a".repeat(64)).into(),
+                    format!("sha256:{}", "a".repeat(64)),
                     3,
                     "text/plain".into(),
                 )?,

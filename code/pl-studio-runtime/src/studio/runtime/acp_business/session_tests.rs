@@ -834,7 +834,7 @@ async fn factory_stream_publication_prompt_and_real_reclamation() -> Result<()> 
     let demand = crate::history::HistoryDemand::default();
     assert!(
         reader
-            .turns_page(None, None, demand.clone())
+            .turns_page(None, None, demand)
             .await?
             .entries
             .is_empty()
