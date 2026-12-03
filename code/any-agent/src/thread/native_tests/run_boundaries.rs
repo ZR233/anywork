@@ -519,3 +519,76 @@ async fn owner_settles_model_completion_in_observation_order_and_rechecks_unsent
         thread.close().await.unwrap();
     }
 }
+
+struct InteractionAtProviderReady {
+    model: ScriptedModel,
+    host: Option<oneshot::Receiver<AgentHost>>,
+}
+
+impl ModelSession for InteractionAtProviderReady {
+    async fn prepare(&mut self, request: ModelRequest) -> Result<PreparedModelCall, ModelError> {
+        let turn_id = request.turn_id.clone();
+        let prepared = self.model.prepare(request).await?;
+        if let Some(host) = self.host.take() {
+            let host = host.await.unwrap();
+            let mut ask =
+                std::pin::pin!(host.request_interaction(interactions::InteractionRequest {
+                    id: "new-question".into(),
+                    turn_id,
+                    payload: OpaquePayload::text("question"),
+                }));
+            assert!(futures::poll!(&mut ask).is_pending());
+        }
+        Ok(prepared)
+    }
+
+    async fn close(&mut self) -> Result<(), ModelError> {
+        Ok(())
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_interaction_queued_with_provider_readiness_defers_the_unsent_candidate() {
+    let (send_host, host) = oneshot::channel();
+    let (requests, mut steps) = mpsc::unbounded_channel();
+    let thread = AgentHost::start(
+        "interaction-at-provider-ready".into(),
+        DynModelSession::new(InteractionAtProviderReady {
+            model: ScriptedModel(requests),
+            host: Some(host),
+        }),
+    )
+    .unwrap();
+    send_host.send(thread.clone()).unwrap();
+    install_idle_controls(&thread).await;
+    let running = run(&thread);
+    let waiting = observe(&thread, |snapshot| {
+        snapshot.interactions.contains_key("new-question") && snapshot.model_execution.is_none()
+    })
+    .await;
+    assert!(waiting.attempts.is_empty());
+    assert_no_step(&mut steps);
+
+    thread
+        .resolve_interaction(interactions::InteractionResolution {
+            continuation: None,
+            id: "new-question".into(),
+            expected_revision: waiting.interactions["new-question"].revision,
+            response: interactions::InteractionResponse {
+                payload: OpaquePayload::text("answer"),
+                context: vec![ContextContent::Text {
+                    text: "answer after deferral".into(),
+                }],
+            },
+            mutations: Vec::new(),
+        })
+        .await
+        .unwrap();
+    let resumed = next_step(&mut steps).await;
+    assert!(resumed.request.context.records.iter().flat_map(|record| &record.content)
+        .any(|content| matches!(content, ContextContent::Text { text } if text.as_ref() == "answer after deferral")));
+    resumed.respond.send(vec![]).unwrap();
+    assert_eq!(complete(running).await.model_steps, 1);
+    assert_no_step(&mut steps);
+    thread.close().await.unwrap();
+}
