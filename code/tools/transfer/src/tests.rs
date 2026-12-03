@@ -346,8 +346,8 @@ async fn native_source_punctuation_is_cleaned_only_for_the_default_destination()
 
 #[tokio::test]
 async fn two_explicit_resumes_restore_source_hash_checkpoint_in_both_directions() {
-    for remote_source in [false, true] {
-        let fixture = Fixture::new(40 * 1024 * 1024 + 17);
+    let run_direction = |remote_source: bool| async move {
+        let fixture = Fixture::new(2 * (transfer::CHECKPOINT_BYTES as usize) + 17);
         let tool = TransferFileTool::new(fixture.host.clone());
         for round in 0..3 {
             let (client, server) = tokio::io::duplex(64 * 1024);
@@ -458,7 +458,8 @@ async fn two_explicit_resumes_restore_source_hash_checkpoint_in_both_directions(
             fixture.host.checkpoints.lock().unwrap().len() <= 2,
             "source checkpoint storage grew with file size"
         );
-    }
+    };
+    tokio::join!(run_direction(false), run_direction(true));
 }
 
 #[tokio::test]

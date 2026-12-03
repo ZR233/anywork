@@ -595,40 +595,56 @@ async fn http_early_response_survives_infinite_upload_and_returns_stream_credit(
     // The batch itself has a 30-second progress deadline; its outer owner must
     // allow that deadline and final cleanup, rather than cutting it off at ten seconds.
     both_with_timeout(Duration::from_secs(40), |executor| async move {
+        use futures::stream::{self, StreamExt};
         use pl_remote_helper::http::HttpRequest;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let peer = tokio::spawn(async move {
+            let mut handlers = tokio::task::JoinSet::new();
             for _ in 0..270 {
                 let (mut socket, _) = listener.accept().await.unwrap();
-                let mut header = Vec::new();
-                while !header.windows(4).any(|bytes| bytes == b"\r\n\r\n") {
-                    let mut bytes = [0; 1024];
-                    let count = socket.read(&mut bytes).await.unwrap();
-                    assert_ne!(count, 0);
-                    header.extend_from_slice(&bytes[..count]);
-                }
-                socket.write_all(b"HTTP/1.1 413 Payload Too Large\r\nContent-Length: 3\r\nConnection: close\r\n\r\nend").await.unwrap();
-                socket.shutdown().await.unwrap();
-                // Keep the TCP read half alive until the client stops uploading;
-                // dropping a socket with unread input would inject RST and invalidate
-                // the HTTP response independently of the execution transport.
-                let _ = tokio::io::copy(&mut socket, &mut tokio::io::sink()).await;
+                handlers.spawn(async move {
+                    let mut header = Vec::new();
+                    while !header.windows(4).any(|bytes| bytes == b"\r\n\r\n") {
+                        let mut bytes = [0; 1024];
+                        let count = socket.read(&mut bytes).await.unwrap();
+                        assert_ne!(count, 0);
+                        header.extend_from_slice(&bytes[..count]);
+                    }
+                    socket.write_all(b"HTTP/1.1 413 Payload Too Large\r\nContent-Length: 3\r\nConnection: close\r\n\r\nend").await.unwrap();
+                    socket.shutdown().await.unwrap();
+                    // Keep the TCP read half alive until the client stops uploading;
+                    // dropping a socket with unread input would inject RST and invalidate
+                    // the HTTP response independently of the execution transport.
+                    let _ = tokio::io::copy(&mut socket, &mut tokio::io::sink()).await;
+                });
+            }
+            while let Some(joined) = handlers.join_next().await {
+                joined.unwrap();
             }
         });
         let http = executor.http();
+        let url = format!("http://{address}/early");
         tokio::time::timeout(Duration::from_secs(30), async {
-            for _ in 0..270 {
-                let mut response = http.execute(HttpRequest {
-                    method: "POST".into(), url: format!("http://{address}/early"), headers: vec![], bearer_token_env_var: None,
-                }, Box::pin(tokio::io::repeat(0x80))).await.unwrap();
-                assert_eq!(response.head.status, 413);
-                let mut body = Vec::new();
-                response.body.read_to_end(&mut body).await.unwrap();
-                assert_eq!(body, b"end");
-            }
+            stream::iter(0..270)
+                .map(|_| {
+                    let http = &http;
+                    let url = &url;
+                    async move {
+                        let mut response = http.execute(HttpRequest {
+                            method: "POST".into(), url: url.clone(), headers: vec![], bearer_token_env_var: None,
+                        }, Box::pin(tokio::io::repeat(0x80))).await.unwrap();
+                        assert_eq!(response.head.status, 413);
+                        let mut body = Vec::new();
+                        response.body.read_to_end(&mut body).await.unwrap();
+                        assert_eq!(body, b"end");
+                    }
+                })
+                .buffer_unordered(16)
+                .collect::<Vec<()>>()
+                .await;
         }).await.expect("early responses must release upload owner, credit and admission");
-        tokio::time::timeout(Duration::from_secs(2),peer).await.expect("HTTP peer cleanup timed out").unwrap();
+        tokio::time::timeout(Duration::from_secs(2), peer).await.expect("HTTP peer cleanup timed out").unwrap();
         assert_eq!(executor.command("/bin/true").status().await.unwrap(), ProcessExit::Code(0));
     }).await;
 }

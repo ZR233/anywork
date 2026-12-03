@@ -1353,12 +1353,31 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
             "export-run",
         ])
         .env("ANYWK_TEST_ENV_TOKEN", "synthetic-secret-should-not-leak");
-    let process = RunningCommand::spawn(&mut command)?;
-    tokio::time::timeout(Duration::from_secs(60), child_stage.wait_reached()).await?;
-    tokio::time::timeout(Duration::from_secs(60), root_stage.wait_reached()).await?;
+    let process = RunningCommand::spawn(&mut command)?.finish();
+    tokio::pin!(process);
+    for (name, stage, fixture) in [
+        ("child", &child_stage, &child),
+        ("root", &root_stage, &root),
+    ] {
+        tokio::select! {
+            reached = tokio::time::timeout(Duration::from_secs(60), stage.wait_reached()) => {
+                reached.with_context(|| format!(
+                    "{name} export reply did not reach its gate: {:?}", fixture.live_status()
+                ))?;
+            }
+            exited = &mut process => {
+                let output = exited?;
+                anyhow::bail!(
+                    "CLI exited before the {name} export reply reached its gate ({}): {}",
+                    output.status,
+                    String::from_utf8_lossy(&output.stderr),
+                );
+            }
+        }
+    }
     child_stage.release();
     root_stage.release();
-    let result = tokio::time::timeout(Duration::from_secs(90), process.finish()).await??;
+    let result = tokio::time::timeout(Duration::from_secs(90), process).await??;
     assert_eq!(
         result.status.code(),
         Some(0),

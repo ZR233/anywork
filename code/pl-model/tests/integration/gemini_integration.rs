@@ -564,7 +564,7 @@ async fn runtime_recovers_malformed_gemini_response_without_replaying_failed_out
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn malformed_gemini_recovery_respects_retry_budget_and_cancellation() {
     use pl_model::completion::stream::event::ModelStreamEvent;
     use pl_model::runtime::CancellationToken;
@@ -638,7 +638,7 @@ async fn malformed_gemini_recovery_respects_retry_budget_and_cancellation() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn unspecified_gemini_finish_reason_allows_retry_after_stream_loss() {
     for truncated in [true, false] {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

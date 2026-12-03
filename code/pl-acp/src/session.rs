@@ -3513,7 +3513,7 @@ mod tests {
         harness.finish().await;
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn snapshot_reads_original_completion_after_driver_exit_before_join() {
         for ending in ["close", "eof", "driver-drop", "close-timeout"] {
             let mut harness = Harness::with_cleanup(
@@ -5014,7 +5014,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn opened_ends_on_eof_close_or_driver_cancellation_before_ready() {
         for ending in ["eof", "close", "close-then-response", "driver-drop"] {
             let mut harness = Harness::new(

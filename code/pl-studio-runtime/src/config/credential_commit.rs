@@ -1899,114 +1899,77 @@ mod tests {
     #[tokio::test]
     async fn every_release_directory_must_be_confirmed_before_any_recovery_material_is_destroyed() {
         use pl_model_auth::chatgpt::ChatGptAuthError;
-        for phase in [Phase::Staged, Phase::Committed, Phase::RolledBack] {
-            for home_local in [false, true] {
-                let fixture = multi_entry_fixture();
-                let old_b = fixture.b.load().unwrap();
-                let old_session = old_b.models.accounts[&AccountId::new(ID).unwrap()]
-                    .chatgpt_session
-                    .clone()
-                    .unwrap();
-                let journal = interrupted_multi_entry_cleanup(&fixture, phase);
-                // Both current and supported home-local receipts can be visible after only
-                // rename, without any successful marker-parent sync. No complete move helper.
-                let mut receipts = Vec::new();
-                for entry in &journal.entries {
-                    let destination = if home_local {
-                        fixture
-                            .a
-                            .transaction_dir(&journal)
-                            .join(format!("released-{}.json", entry.digest))
-                    } else {
-                        fixture.a.released_marker_path(&journal, entry).unwrap()
-                    };
-                    assert!(
-                        rename_marker_then_sync_failure(
-                            &fixture.a.pending_path(&entry.account_id).unwrap(),
-                            &destination,
-                        )
-                        .is_err()
-                    );
-                    receipts.push(destination);
-                }
-                let owner_directory = fixture
-                    .a
-                    .pending_path(ID)
-                    .unwrap()
-                    .parent()
-                    .unwrap()
-                    .to_owned();
-                let fail = Cell::new(true);
-                let confirmations = Cell::new(0);
-                let second_receipt = fixture
-                    .a
-                    .released_marker_path(&journal, &journal.entries[1])
-                    .unwrap();
-                let release_write = |path: &Path, bytes: &[u8]| {
-                    // A home-local receipt must NOT cause a home-only durability confirmation.
-                    assert_eq!(path.parent(), Some(owner_directory.as_path()));
-                    confirmations.set(confirmations.get() + 1);
-                    if fail.get() && path == second_receipt {
-                        visible_replace_then_sync_failure(path, bytes)
-                    } else {
-                        atomic(path, bytes)
-                    }
-                };
-                let io = CleanupIo {
-                    journal_write: &atomic,
-                    marker_move: &move_owned,
-                    release_write: &release_write,
-                };
-                // Reentry sees no pending marker and visible receipts. A failed confirmation
-                // of the second entry must not destroy even the first entry's secret snapshots.
-                for _ in 0..2 {
-                    assert!(fixture.a.recover_credentials_with_io(&atomic, &io).is_err());
-                    assert!(
-                        fixture
-                            .a
-                            .transaction_dir(&journal)
-                            .join("journal.json")
-                            .exists()
-                    );
-                    for receipt in &receipts {
-                        assert!(receipt.exists());
-                    }
-                    for entry in &journal.entries {
-                        for side in ["old", "new"] {
-                            assert!(
-                                fixture
-                                    .credentials
-                                    .read_transaction(&alias(&journal, entry, side))
-                                    .unwrap()
-                                    .is_some()
-                            );
-                        }
-                    }
-                }
-                assert_eq!(confirmations.get(), 4);
-
-                // No terminal/staged cleanup may replay old snapshots. A real second owner
-                // can adopt the canonical binding and commit a later R2 after visible release.
-                let b = fixture.b.load().unwrap();
-                let r2 = with_record(&fixture.b, &b, "R2");
-                fixture.b.commit_config(&b, &r2, &intent()).unwrap();
-                assert_eq!(
-                    old_session.access_token().await,
-                    Err(ChatGptAuthError::Revoked)
-                );
-                let foreign_path = fixture.a.pending_path(ID).unwrap();
-                let foreign = encoded(&Marker {
-                    schema_version: 1,
-                    transaction_id: uuid::Uuid::new_v4().to_string(),
-                    owner: fixture.b.paths().config_dir().canonicalize().unwrap(),
-                })
+        let run = |phase: Phase, home_local: bool| async move {
+            let fixture = multi_entry_fixture();
+            let old_b = fixture.b.load().unwrap();
+            let old_session = old_b.models.accounts[&AccountId::new(ID).unwrap()]
+                .chatgpt_session
+                .clone()
                 .unwrap();
-                atomic(&foreign_path, &foreign).unwrap();
-                fail.set(false);
-                fixture.a.recover_credentials_with_io(&atomic, &io).unwrap();
-                assert_eq!(current(&fixture).registration_id, "R2");
-                assert_eq!(fs::read(&foreign_path).unwrap(), foreign);
-                assert!(!fixture.a.transaction_dir(&journal).exists());
+            let journal = interrupted_multi_entry_cleanup(&fixture, phase);
+            // Both current and supported home-local receipts can be visible after only
+            // rename, without any successful marker-parent sync. No complete move helper.
+            let mut receipts = Vec::new();
+            for entry in &journal.entries {
+                let destination = if home_local {
+                    fixture
+                        .a
+                        .transaction_dir(&journal)
+                        .join(format!("released-{}.json", entry.digest))
+                } else {
+                    fixture.a.released_marker_path(&journal, entry).unwrap()
+                };
+                assert!(
+                    rename_marker_then_sync_failure(
+                        &fixture.a.pending_path(&entry.account_id).unwrap(),
+                        &destination,
+                    )
+                    .is_err()
+                );
+                receipts.push(destination);
+            }
+            let owner_directory = fixture
+                .a
+                .pending_path(ID)
+                .unwrap()
+                .parent()
+                .unwrap()
+                .to_owned();
+            let fail = Cell::new(true);
+            let confirmations = Cell::new(0);
+            let second_receipt = fixture
+                .a
+                .released_marker_path(&journal, &journal.entries[1])
+                .unwrap();
+            let release_write = |path: &Path, bytes: &[u8]| {
+                // A home-local receipt must NOT cause a home-only durability confirmation.
+                assert_eq!(path.parent(), Some(owner_directory.as_path()));
+                confirmations.set(confirmations.get() + 1);
+                if fail.get() && path == second_receipt {
+                    visible_replace_then_sync_failure(path, bytes)
+                } else {
+                    atomic(path, bytes)
+                }
+            };
+            let io = CleanupIo {
+                journal_write: &atomic,
+                marker_move: &move_owned,
+                release_write: &release_write,
+            };
+            // Reentry sees no pending marker and visible receipts. A failed confirmation
+            // of the second entry must not destroy even the first entry's secret snapshots.
+            for _ in 0..2 {
+                assert!(fixture.a.recover_credentials_with_io(&atomic, &io).is_err());
+                assert!(
+                    fixture
+                        .a
+                        .transaction_dir(&journal)
+                        .join("journal.json")
+                        .exists()
+                );
+                for receipt in &receipts {
+                    assert!(receipt.exists());
+                }
                 for entry in &journal.entries {
                     for side in ["old", "new"] {
                         assert!(
@@ -2014,18 +1977,61 @@ mod tests {
                                 .credentials
                                 .read_transaction(&alias(&journal, entry, side))
                                 .unwrap()
-                                .is_none()
+                                .is_some()
                         );
                     }
-                    assert!(
-                        !fixture
-                            .a
-                            .released_marker_path(&journal, entry)
-                            .unwrap()
-                            .exists()
-                    );
                 }
             }
-        }
+            assert_eq!(confirmations.get(), 4);
+
+            // No terminal/staged cleanup may replay old snapshots. A real second owner
+            // can adopt the canonical binding and commit a later R2 after visible release.
+            let b = fixture.b.load().unwrap();
+            let r2 = with_record(&fixture.b, &b, "R2");
+            fixture.b.commit_config(&b, &r2, &intent()).unwrap();
+            assert_eq!(
+                old_session.access_token().await,
+                Err(ChatGptAuthError::Revoked)
+            );
+            let foreign_path = fixture.a.pending_path(ID).unwrap();
+            let foreign = encoded(&Marker {
+                schema_version: 1,
+                transaction_id: uuid::Uuid::new_v4().to_string(),
+                owner: fixture.b.paths().config_dir().canonicalize().unwrap(),
+            })
+            .unwrap();
+            atomic(&foreign_path, &foreign).unwrap();
+            fail.set(false);
+            fixture.a.recover_credentials_with_io(&atomic, &io).unwrap();
+            assert_eq!(current(&fixture).registration_id, "R2");
+            assert_eq!(fs::read(&foreign_path).unwrap(), foreign);
+            assert!(!fixture.a.transaction_dir(&journal).exists());
+            for entry in &journal.entries {
+                for side in ["old", "new"] {
+                    assert!(
+                        fixture
+                            .credentials
+                            .read_transaction(&alias(&journal, entry, side))
+                            .unwrap()
+                            .is_none()
+                    );
+                }
+                assert!(
+                    !fixture
+                        .a
+                        .released_marker_path(&journal, entry)
+                        .unwrap()
+                        .exists()
+                );
+            }
+        };
+        tokio::join!(
+            run(Phase::Staged, false),
+            run(Phase::Staged, true),
+            run(Phase::Committed, false),
+            run(Phase::Committed, true),
+            run(Phase::RolledBack, false),
+            run(Phase::RolledBack, true),
+        );
     }
 }

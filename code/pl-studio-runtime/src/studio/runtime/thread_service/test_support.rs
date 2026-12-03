@@ -86,6 +86,7 @@ pub(in crate::studio::runtime) fn request(
 
 pub(super) async fn git_fixture(root: &Path, args: &[&str]) -> Result<String> {
     let output = tokio::process::Command::new("git")
+        .args(["-c", "core.fsync=none", "-c", "gc.auto=0"])
         .args(args)
         .current_dir(root)
         .output()
