@@ -24,7 +24,7 @@ use tokio_util::sync::CancellationToken;
 
 pub use pl_tool_lua::{BindingKind, ExecInput, TOOL_RUN_CODE, ValidatedRunCodeInput};
 
-pub const PRESENTATION_CONTRACT: &str = "builtin.run_code@2";
+pub const PRESENTATION_CONTRACT: &str = "builtin.run_code@3";
 
 /// The same binding classification drives execution and discovery guidance.
 fn binding_kind(definition: &ToolDefinition) -> BindingKind {
@@ -318,7 +318,7 @@ fn selected_text(result: &pl_tool_lua::ExecOutput, task_id: &str) -> (String, bo
 }
 
 fn validated_input(input: &OpaquePayload) -> Result<ValidatedRunCodeInput, ToolError> {
-    if input.format() != "application/json" || input.version() != 1 {
+    if input.format() != "text/plain" || input.version() != 1 {
         return Err(ToolError::new(
             pl_agent_tool::typed::ArgumentError::UnsupportedPayload {
                 format: input.format().into(),
@@ -326,7 +326,7 @@ fn validated_input(input: &OpaquePayload) -> Result<ValidatedRunCodeInput, ToolE
             },
         ));
     }
-    ValidatedRunCodeInput::parse(input.content())
+    ValidatedRunCodeInput::parse_source(input.content())
         .map_err(|error| ToolError::new(<serde_json::Error as serde::de::Error>::custom(error)))
 }
 
@@ -484,6 +484,19 @@ mod tests {
     }
 
     #[test]
+    fn program_admission_uses_text_not_a_json_envelope() {
+        use any_agent::context::OpaquePayload;
+        use std::time::Duration;
+
+        let source = OpaquePayload::text("--! wake_ms=-1\n--! timeout_ms=70\nreturn 1");
+        let timing = super::LuaTool::validate_input(&source).unwrap();
+        assert_eq!(timing.wake_interval, None);
+        assert_eq!(timing.timeout, Some(Duration::from_millis(70)));
+        let old = OpaquePayload::new("application/json", 1, r#"{"code":"return 1"}"#).unwrap();
+        assert!(super::LuaTool::validate_input(&old).is_err());
+    }
+
+    #[test]
     fn registered_program_has_the_spawned_control_and_versioned_presentation() {
         use any_agent::tool::opaque::{ExecutionMode, ToolExposure};
 
@@ -494,7 +507,7 @@ mod tests {
         assert_eq!(
             registration.declaration().presentation_contract.as_ref(),
             Some(&any_agent::model::ToolPresentationContract::new(
-                "builtin.run_code@2"
+                "builtin.run_code@3"
             )),
         );
     }

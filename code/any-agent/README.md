@@ -2,6 +2,8 @@
 
 `any-agent` 是糊来帮和外部 Rust 应用共用的原生 Agent SDK。它默认在内存运行。Native 模型使用 `run_code`、`discover_tools` 和 `task`。宿主可提供自己的指令、模型路由和 Lua 业务工具。
 
+模型向 `run_code` 提交原始 Lua，例如 `return proc.wait(tools.exec{command="pwd"})`。调用方实现模型适配时，交给 Native Program 注册的载荷是 `text/plain` v1。只支持 Function Calling 的供应商通过 `{"input":"..."}` 承载同一源码。
+
 首版以 Git revision 交付。在 `Cargo.toml` 中锁定到含本 crate 的完整提交。
 
 ```toml

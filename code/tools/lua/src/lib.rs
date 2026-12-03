@@ -175,11 +175,14 @@ fn input_schema() -> serde_json::Value {
 
 /// Native submission declaration. The Thread Owner returns its receipt before running the worker.
 pub fn run_code_definition() -> pl_agent_tool::ToolDefinition {
-    pl_agent_tool::ToolDefinition::json(TOOL_RUN_CODE, r#"Start an asynchronous Lua 5.4 program and return its task ID. The runtime delivers the terminal result automatically. Programs wake the agent every 5 minutes unless wakeIntervalMs sets a different interval or -1 disables intermediate wakeups. A wakeup leaves the program running. Use task to inspect or cancel programs. If an event wakes you but the needed result is still pending, use task({op:"wait"}) to wait for the next deliverable event.
-Submit each interactive Plan confirmation (plan_transition to awaitingConfirmation) or ordinary user question (request_user_input) in its own run_code call. While the interaction awaits the user, the host pauses that program's timeout and periodic wakeups. The answer resumes the original Lua program.
-Use discover_tools for authorized call forms and schemas. Ordinary business calls await their results. tools.exec(args) returns a managed process PID. For one command, use `return proc.wait(tools.exec({command="pwd"}))`. Process controls are `proc.ps({pid?,domain?}?)`, `proc.wait(pid,{domain?,timeoutMs?}?)`, `proc.kill(pid,{domain?}?)`, `proc.read(pid,fd,{domain?,cursor?,limit?,encoding?}?)`, `proc.write(pid,0,data,{domain?}?)` and `proc.close(pid,0,{domain?}?)`. Read fd 1 for stdout or 2 for stderr. A PID retains its original domain. `sleep(ms)` suspends the Lua coroutine for a positive integer number of milliseconds.
-Pass structured inputs via args. `mcp.call(name, json_text)` takes raw JSON such as `args_json`, `raw_args.input` or `json.encode(args)` and returns JSON text from structuredContent, or nil when absent and allowed by the tool. Use `json.decode`, `json.encode`, `json.null` and `json.array`. `pcall` catches tool errors and may expose observed output. `parallel({function() return tools.a(args.a) end, function() return tools.b(args.b) end})` preserves result order and runs up to four eligible calls at a time. Use print or return for selected output. The host delivers permitted media separately and retains the full result for task.read."#,
-        input_schema()).expect("static Lua declaration")
+    pl_agent_tool::ToolDefinition::text(TOOL_RUN_CODE, r#"Submit one Lua 5.4 script without Markdown fences. Use self-contained local values and Lua tables with key=value. Use authorized tools for file and shell operations; the Lua VM has no io or os library. A long string's closing delimiter must be absent from its contents (for text containing ]=], use [==[...]==]). Decode a long JSON string with json.decode for deeply nested inputs. Lua string.format('%q', value) quotes Lua literals. For shell data with special characters, follow the shell quoting rules in exec or send bytes over stdin.
+Use the exact Lua call returned by discover_tools. The host already provides the tools, proc, json and mcp globals. Use them directly without require. Native bindings use tools. External MCP bindings use mcp.call(name, json_text), with json.encode for dynamic inputs and json.decode to read a non-nil result. Call discover_tools and task at the top level, outside Lua.
+For a command: local r = proc.wait(tools.exec{command="pwd"}); assert(r.code == 0, r.stderr); return r.stdout. tools.exec returns a PID. proc.wait returns the process result table, including code, stdout and stderr. Other business tools such as apply_patch return their own results directly.
+For parallel commands: local results = parallel({function() return proc.wait(tools.exec{command="cat a.txt"}) end, function() return proc.wait(tools.exec{command="cat b.txt"}) end}). Use results[1].stdout and results[2].stdout in the original order. Use print or return for selected output; pcall can catch errors and expose observed output.
+For stdin, start the process with tools.exec{command=..., interactive=true}, then use proc.write(pid,0,data) and check writtenBytes. Call proc.close(pid,0) to send EOF before proc.wait(pid).
+proc.ps({pid?,domain?}?), proc.wait(pid,{domain?,timeoutMs?}?), proc.kill(pid,{domain?}?), proc.read(pid,fd,{domain?,cursor?,limit?,encoding?}?), proc.write(pid,0,data,{domain?}?), proc.close(pid,0,{domain?}?). Read fd 1 for stdout or 2 for stderr. Process PIDs retain their original domain. sleep(ms) takes a positive integer.
+Submit each interactive plan confirmation or user question in its own run_code call. While it awaits the answer, the host pauses this Program’s deadline and periodic wakeups. The answer resumes the same Lua script.
+The receipt identifies an asynchronous Program. The terminal result is delivered automatically; use top-level task to read a retained Program result by its receipt ID. To change defaults, add leading directives: --! wake_ms=300000 (-1 disables intermediate wakeups), --! timeout_ms=600000 (optional deadline), --! max_output_bytes=32768."#).expect("static Lua declaration")
         .with_output_schema(serde_json::json!({"type":"object","properties":{
             "id":{"type":"string"},"status":{"enum":["queued","running"]}
         },"required":["id","status"],"additionalProperties":false}))
@@ -267,11 +270,11 @@ async fn run<H: ToolHost>(
 ) -> Result<ExecOutput, ExecError> {
     let ValidatedRunCodeInput {
         code,
-        args,
-        raw_args,
+        worker_args,
         max_output_bytes,
         ..
     } = input;
+    let structured_worker_input = worker_args.is_some();
     let logs = Arc::new(Mutex::new(Capture::default()));
     let forwarding = Arc::new(Mutex::new(Forwarding::default()));
     let lua = Lua::new_with(
@@ -297,13 +300,15 @@ async fn run<H: ToolHost>(
     .map_err(|e| ExecError::Worker(e.to_string()))?;
     let result: mlua::Result<usize> = async {
         let globals = lua.globals();
-        globals.set("args", lua.to_value(&args)?)?;
-        globals.set("args_json", lua.create_string(&raw_args.whole)?)?;
-        let raw_table = lua.create_table()?;
-        for (key, raw_value) in raw_args.fields {
-            raw_table.set(key, lua.create_string(&raw_value)?)?;
+        if let Some(args) = worker_args {
+            globals.set("args", lua.to_value(&args.value)?)?;
+            globals.set("args_json", lua.create_string(&args.raw.whole)?)?;
+            let raw_table = lua.create_table()?;
+            for (key, raw_value) in args.raw.fields {
+                raw_table.set(key, lua.create_string(&raw_value)?)?;
+            }
+            globals.set("raw_args", raw_table)?;
         }
-        globals.set("raw_args", raw_table)?;
         for name in ["dofile", "loadfile", "load"] { globals.set(name, Value::Nil)?; }
         let tools = lua.create_table()?;
         let mcp_handlers = lua.create_table()?;
@@ -336,7 +341,7 @@ async fn run<H: ToolHost>(
                         BindingKind::Text | BindingKind::McpJson => {
                             let Value::String(text) = value else {
                                 let msg = if kind == BindingKind::McpJson {
-                                    "mcp.call requires a raw JSON string argument; pass args_json, raw_args.<key>, [=[...]=], or json.encode(...)"
+                                    "mcp.call requires a raw JSON string argument; pass [=[...]=] or json.encode(...)"
                                 } else {
                                     "this tool requires a string argument"
                                 };
@@ -422,7 +427,7 @@ async fn run<H: ToolHost>(
             Err(mlua::Error::RuntimeError(format!("tools[{name:?}] is absent from this program's frozen bindings. Use discover_tools to inspect available calls.")))
         })?)?;
         tools.set_metatable(Some(tools_meta))?;
-        globals.set("tools", tools)?;
+        globals.set("tools", tools.clone())?;
         let handoffs = Arc::new(tokio::sync::RwLock::new(()));
         let running = Arc::new(tokio::sync::RwLock::new(true));
         process::install(&lua, host.clone(), handoffs.clone(), running.clone(), cancellation.clone())?;
@@ -436,17 +441,20 @@ async fn run<H: ToolHost>(
             Ok(())
         })?)?;
         let mcp_wrap: Function = lua.load(
-            r#"return function(handlers)
+            r#"return function(handlers, native)
                 return function(name, payload)
                     if type(name) ~= "string" then
                         error("mcp.call requires a string tool name", 0)
                     end
                     local fn = rawget(handlers, name)
                     if fn == nil then
+                        if type(rawget(native, name)) == "function" then
+                            error(string.format("%q is a Native tool. Call tools[%q] with the argument described by discover_tools.", name, name), 0)
+                        end
                         error(string.format("mcp.call(%q, ...) is absent from this program's frozen bindings. Use discover_tools to inspect available calls.", name), 0)
                     end
                     if type(payload) ~= "string" then
-                        error("mcp.call requires a raw JSON string argument; pass args_json, raw_args.<key>, [=[...]=], or json.encode(...)", 0)
+                        error("mcp.call requires a raw JSON string argument; pass [=[...]=] or json.encode(...)", 0)
                     end
                     local ok, value = fn(payload)
                     if not ok then error(value, 0) end
@@ -455,7 +463,7 @@ async fn run<H: ToolHost>(
             end"#,
         ).eval()?;
         let mcp = lua.create_table()?;
-        mcp.set("call", mcp_wrap.call::<Function>(mcp_handlers)?)?;
+        mcp.set("call", mcp_wrap.call::<Function>((mcp_handlers, tools))?)?;
         let mcp_meta = lua.create_table()?;
         mcp_meta.set("__index", lua.create_function(|_, (_, key): (mlua::Table, String)| -> mlua::Result<Value> {
             Err(mlua::Error::RuntimeError(format!(
@@ -599,16 +607,43 @@ async fn run<H: ToolHost>(
             .clone(),
         model_output_bytes: DEFAULT_MODEL_OUTPUT_BYTES,
         forwarded_nested_count: result.as_ref().copied().unwrap_or_default(),
-        error: result.err().map(|error| diagnostic(&code, error)),
+        error: result
+            .err()
+            .map(|error| diagnostic(&code, error, structured_worker_input)),
     })
 }
 
-fn diagnostic(code: &str, error: mlua::Error) -> String {
+fn diagnostic(code: &str, error: mlua::Error, structured_worker_input: bool) -> String {
     let mlua::Error::SyntaxError { message, .. } = &error else {
+        if let mlua::Error::RuntimeError(message) = &error
+            && let Some((_, detail)) = message
+                .lines()
+                .next()
+                .and_then(|line| line.strip_prefix("[string \"run_code\"]:"))
+                .and_then(|line| line.split_once(": "))
+        {
+            let guidance = match detail {
+                "attempt to call a nil value (global 'task')" => "Call task as a top-level tool.",
+                "attempt to call a nil value (global 'discover_tools')" => {
+                    "Call discover_tools as a top-level tool."
+                }
+                "attempt to index a nil value (global 'io')"
+                | "attempt to index a nil value (global 'os')" => {
+                    "The Lua VM provides no io or os library. Use an authorized file tool or proc.wait(tools.exec{command=...}) to access your workspace."
+                }
+                "attempt to call a nil value (global 'require')" => {
+                    "Remove require and use the preloaded tools, proc, json or mcp global directly. Call discover_tools at the top level if you need the exact call signature."
+                }
+                _ => return error.to_string(),
+            };
+            return format!(
+                "{error}\n{guidance} Inspect earlier results before resubmitting the Program."
+            );
+        }
         return error.to_string();
     };
     let mut text = format!(
-        "{error}\nLua parsing failed before any tool started. No child calls or side effects ran.\nRepair the Lua syntax locally, preserving the original args and intended tool sequence, then resubmit explicitly."
+        "{error}\nLua parsing failed before any tool started. No child calls or side effects ran.\nRepair the Lua syntax locally, preserving the intended tool calls and data, then resubmit explicitly."
     );
     // Read only the location emitted by our named Lua chunk, not Lua source tokens.
     // MLua exposes the native parser message, without a separate line/column field.
@@ -629,6 +664,12 @@ fn diagnostic(code: &str, error: mlua::Error) -> String {
                 "\nIf this is a result table, Lua fields use key=value: write stderr=r.stderr, not stderr:r.stderr. Keep valid obj:method(...) calls and colons inside strings unchanged."
             );
         }
+        if detail.starts_with("'}' expected near") {
+            text.push_str("\nCheck the innermost Lua table before the reported token for a missing }. For example: tools.example({options = {enabled = true}}).");
+        }
+        if detail.starts_with("unfinished long string") {
+            text.push_str("\nCheck that the Lua long string ends with the same number of = signs as it opens.");
+        }
         text.push_str("\nSource excerpt (quoted data, numbered; long lines keep head/tail):");
         let start = line.saturating_sub(1).max(1);
         for (index, source) in code.split('\n').enumerate().skip(start - 1).take(3) {
@@ -640,9 +681,15 @@ fn diagnostic(code: &str, error: mlua::Error) -> String {
             text.push_str(&format!("\n{} | {quoted}", index + 1));
         }
     }
-    text.push_str(&format!(
-        "\nTo avoid Lua table syntax errors, pass structured tool arguments in the JSON args object instead of hand-building nested Lua tables in code:\n- Any single tool: {{\"code\":\"return tools.<name>(args)\",\"args\":{{...}}}}\n- Shell command: {COMMAND_EXAMPLE}"
-    ));
+    if structured_worker_input {
+        text.push_str(&format!(
+            "\nTo avoid Lua table syntax errors, pass structured tool arguments in the JSON args object instead of hand-building nested Lua tables in code:\n- Any single tool: {{\"code\":\"return tools.<name>(args)\",\"args\":{{...}}}}\n- Shell command: {COMMAND_EXAMPLE}"
+        ));
+    } else {
+        text.push_str(
+            "\nResubmit the corrected Lua source. For deeply nested data, use json.decode with a Lua long string, for example: local values = json.decode([=[{\"n\":1}]=]). Use a closing delimiter absent from the embedded text.",
+        );
+    }
     text
 }
 

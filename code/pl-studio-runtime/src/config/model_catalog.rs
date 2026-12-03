@@ -174,7 +174,7 @@ pub(super) fn reconcile(
 ) -> Result<BTreeMap<AccountId, Observation>> {
     let mut next = BTreeMap::new();
     for (id, account) in &desired.models.accounts {
-        let supported = account.discovery_profile()?.is_some();
+        let supported = paths.reads_user_configuration() && account.discovery_profile()?.is_some();
         let query = if supported {
             match ModelCatalogQuery::for_account(account) {
                 Ok(query) => Some(query),

@@ -106,7 +106,7 @@ impl WorkflowOperationKind {
             ),
             Self::Transition => (
                 super::TOOL_WORKFLOW_TRANSITION,
-                "Complete the current workflow state and transition along a valid edge (or set force=true to jump to any valid state ID in the graph). Call this tool alone.",
+                "Complete the current workflow state and transition along a valid edge. Set expectedRunId, expectedRevision and expectedStateId from the current workflow snapshot, and targetStateId from the selected outgoing edge. Supply completion={reason=..., summary=..., evidence={...}} with the guard justification and completed result. Call this tool alone. Use force=true only for an intentional override.",
                 input_schema_for::<TransitionInput>(),
                 output_schema_for::<WorkflowMutationResponse>(),
             ),

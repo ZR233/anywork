@@ -257,12 +257,16 @@ async fn native_errors_keep_source_output_and_close_identity() {
         DynModelSession::new(host::Calls {
             calls: [(
                 "run_code".into(),
-                serde_json::json!({"code":r#"
+                format!(
+                    "--! wake_ms=-1\n{}",
+                    r#"
+                    local used_mcp, wrong_api = pcall(mcp.call, "observed_failure", "{}")
+                    assert(not used_mcp and wrong_api:find('Call tools["observed_failure"]', 1, true))
                     local ok, err = pcall(function() return tools.observed_failure({}) end)
                     assert(not ok and err.output == 'observed before failure')
                     return 'caught native failure'
-                "#, "wakeIntervalMs":-1})
-                .to_string(),
+                "#
+                ),
             )]
             .into(),
             requests: Arc::new(Mutex::new(Vec::new())),
@@ -341,11 +345,11 @@ async fn typed_business_tools_are_discoverable_and_callable_only_through_lua() {
             calls: [
                 ("discover_tools".into(), json!({"ids":["example.add", "submit_report", "run_code"]}).to_string()),
                 ("example.add".into(), r#"{"left":2,"right":3}"#.into()),
-                ("run_code".into(), json!({"code":r#"
+                ("run_code".into(), format!("--! wake_ms=-1\n{}", pl_provider_fixture::source_with_args(r#"
                     local sum = tools.add(args)
                     local report = tools.submit_report({message = '# Result\n\nSum = ' .. sum.value})
                     return {value = sum.value, report = report}
-                "#, "args":{"left":2,"right":3}, "wakeIntervalMs":-1}).to_string()),
+                "#, &json!({"left":2,"right":3})))),
             ].into(),
             requests: requests.clone(),
         }),

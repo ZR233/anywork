@@ -68,7 +68,7 @@ fn queue_program(
                 item_id: &format!("fc_{call}"),
                 call_id: call,
                 name: "run_code",
-                arguments: json!({"code": code, "args": args, "wakeIntervalMs": -1}).to_string(),
+                arguments: json!({"input": format!("--! wake_ms=-1\n{}", pl_provider_fixture::source_with_args(code, &args))}).to_string(),
             }],
         )),
     );

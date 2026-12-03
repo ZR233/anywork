@@ -396,11 +396,11 @@ impl<'a> Flow<'a> {
             .request
             .input
             .iter()
-            .find(|item| item.kind == "function_call" && item.call_id.as_deref() == Some(&id))
+            .find(|item| item.is_call() && item.call_id.as_deref() == Some(&id))
             .context("discovery result lost its call declaration")?;
         let arguments: Value = serde_json::from_str(
             declaration
-                .arguments
+                .wire_arguments()
                 .as_deref()
                 .context("discovery call lacks query arguments")?,
         )
@@ -828,18 +828,18 @@ impl<'a> Flow<'a> {
             .request
             .input
             .iter()
-            .find(|item| item.kind == "function_call" && item.call_id.as_deref() == Some(&call_id))
+            .find(|item| item.is_call() && item.call_id.as_deref() == Some(&call_id))
             .context("closed-send result lost its exact call declaration")?;
         let declared_arguments: Value = serde_json::from_str(
             declaration
-                .arguments
+                .wire_arguments()
                 .as_deref()
                 .context("closed-send declaration has no arguments")?,
         )
         .context("decode closed-send arguments")?;
         require(
             declaration.name.as_deref() == Some("run_code")
-                && declared_arguments == crate::lua::arguments("send_message", &arguments),
+                && declared_arguments == crate::lua::program_input("send_message", &arguments),
             "closed-send callId/name/target/message association changed",
         )?;
         require(

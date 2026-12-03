@@ -1195,14 +1195,90 @@ void main() {
     },
   );
 
+  test('raw run_code input and legacy JSON use distinct contracts', () {
+    const source = r'''--! wake_ms=-1
+return [=[雪\n"quoted"]=]''';
+    final current = timelineToolItemRegistry.lookupExact('builtin.run_code@3')!;
+    expect(
+      current.decodeInput(_zh, source).whereType<ToolDetailText>().single.text,
+      source,
+    );
+    for (final contract in ['builtin.run_code@1', 'builtin.run_code@2']) {
+      expect(timelineToolItemRegistry.lookupExact(contract), isNull);
+      expect(
+        timelineToolItemRegistry
+            .resolve(
+              TimelineToolMatchContext(
+                toolName: 'run_code',
+                presentationContract: contract,
+              ),
+            )
+            .id,
+        'generic@1',
+      );
+    }
+    final receipt = _decodeOutputData('builtin.run_code@3', {
+      'id': 'task:program',
+      'status': 'queued',
+    });
+    expect(jsonDecode(receipt.whereType<ToolDetailText>().single.text), {
+      'id': 'task:program',
+      'status': 'queued',
+    });
+  });
+
+  testWidgets(
+    'saved run_code wraps the source and result without changing the text',
+    (tester) async {
+      final source = 'return "${List.filled(36, '雪').join()}"\n';
+      final result = List.filled(8, 'saved Lua output').join(' ');
+      final saved = _historyToolCard(
+        id: 'history-lua',
+        name: 'run_code',
+        contract: 'builtin.run_code@3',
+        status: 'succeeded',
+        arguments: source,
+        result: result,
+        toolData: null,
+        includeArtifact: false,
+      );
+      expect(readToolCard(saved), isA<DecodedToolCard>());
+      await tester.pumpWidget(
+        _host(
+          Center(
+            child: SizedBox(
+              width: 280,
+              child: ChatItemView(item: saved, initiallyExpanded: true),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      for (final text in [source, result]) {
+        final block = find.byWidgetPredicate(
+          (widget) => widget is StudioCodeBlock && widget.text == text,
+        );
+        expect(block, findsOneWidget);
+        expect(tester.widget<StudioCodeBlock>(block).horizontalScroll, isFalse);
+        final paragraph = find.descendant(
+          of: block,
+          matching: find.byWidgetPredicate(
+            (widget) => widget is RichText && widget.text.toPlainText() == text,
+          ),
+        );
+        expect(tester.getSize(paragraph).height, greaterThan(28));
+      }
+    },
+  );
+
   test('a run_code receipt and program output keep separate meanings', () {
-    final receipt = _decodeOutputData('builtin.run_code@2', {
+    final receipt = _decodeOutputData('builtin.run_code@3', {
       'taskId': 'task:program',
       'status': 'queued',
     });
     final text = receipt.whereType<ToolDetailText>().single.text;
     expect(jsonDecode(text), {'taskId': 'task:program', 'status': 'queued'});
-    final program = _decodeOutputData('builtin.run_code@2', {
+    final program = _decodeOutputData('builtin.run_code@3', {
       'output': 'hello from lua',
       'error': null,
     });
@@ -1295,10 +1371,9 @@ void main() {
   test('every exact tool contract is registered, parseable and immutable', () {
     const expectedContracts = {
       'generic@1',
-      'builtin.run_code@1',
       'builtin.exec@2',
       'builtin.exec@3',
-      'builtin.run_code@2',
+      'builtin.run_code@3',
       'builtin.write_stdin@1',
       'builtin.wait@1',
       'builtin.sleep@1',
@@ -1348,7 +1423,6 @@ void main() {
       final adapter = rebuilt.lookupExact(contract)!;
       expect(adapter.id, switch (contract) {
         'builtin.exec@2' => 'builtin.exec@3',
-        'builtin.run_code@1' => 'builtin.run_code@2',
         _ => contract,
       });
       expect(
@@ -1396,7 +1470,7 @@ void main() {
           'DeepSeek web search',
         ),
         ('builtin.exec@3', '执行命令', 'Execute command'),
-        ('builtin.run_code@2', '运行代码', 'Run code'),
+        ('builtin.run_code@3', '运行代码', 'Run code'),
         ('builtin.plan_current@1', '查询当前计划', 'Read current plan'),
         ('builtin.plan_history@1', '查询计划历史', 'Read plan history'),
         ('builtin.plan_next@1', '查询计划可用操作', 'Read available plan operations'),
@@ -1850,140 +1924,112 @@ void main() {
     ]);
   });
 
-  testWidgets(
-    'run_code renders Lua block plus unwrapped output and matches legacy exec & ACP history calls',
-    (tester) async {
-      final runCodeItem = TimelineToolPresentation(
-        id: 'run-code-1',
-        toolCallId: 'call-run-code-1',
-        name: 'run_code',
-        presentationContract: 'builtin.run_code@1',
-        statusString: 'succeeded',
-        arguments: jsonEncode({
-          'code': 'local out = tools.exec_command({ command = "ls" })\nreturn out.output',
-        }),
-        output: jsonEncode({'output': 'notes.txt\n', 'error': null}),
-        toolData: const ToolDataArtifactPresent({
-          'nestedCallIds': ['call:internal-child'],
-          'modelOutputBytes': 10,
-          'forwardsNestedResults': true,
-        }),
-      );
-      expect(
-        timelineToolItemRegistry
-            .resolve(TimelineToolMatchContext.fromPresentation(runCodeItem))
-            .id,
-        'builtin.run_code@2',
-      );
+  testWidgets('run_code renders Lua source and ACP retains its own display', (
+    tester,
+  ) async {
+    final runCodeItem = TimelineToolPresentation(
+      id: 'run-code-1',
+      toolCallId: 'call-run-code-1',
+      name: 'run_code',
+      presentationContract: 'builtin.run_code@3',
+      statusString: 'succeeded',
+      arguments:
+          'local out = proc.wait(tools.exec{command="ls"})\nreturn out.stdout',
+      output: jsonEncode({'output': 'notes.txt\n', 'error': null}),
+    );
+    expect(
+      timelineToolItemRegistry
+          .resolve(TimelineToolMatchContext.fromPresentation(runCodeItem))
+          .id,
+      'builtin.run_code@3',
+    );
 
-      final legacyLuaExec = TimelineToolPresentation(
-        id: 'legacy-lua-exec',
-        toolCallId: 'call-legacy-lua',
-        name: 'exec',
-        presentationContract: '',
-        statusString: 'succeeded',
-        arguments: jsonEncode({'code': 'return 1 + 1'}),
-        output: '2',
-      );
-      expect(
-        timelineToolItemRegistry
-            .resolve(TimelineToolMatchContext.fromPresentation(legacyLuaExec))
-            .id,
-        'builtin.run_code@2',
-      );
+    final legacyShellExec = TimelineToolPresentation(
+      id: 'legacy-shell-exec',
+      toolCallId: 'call-legacy-shell',
+      name: 'exec',
+      presentationContract: '',
+      statusString: 'succeeded',
+      arguments: jsonEncode({'command': 'pwd'}),
+      output: '/workspace',
+    );
+    expect(
+      timelineToolItemRegistry
+          .resolve(TimelineToolMatchContext.fromPresentation(legacyShellExec))
+          .id,
+      'builtin.exec@3',
+    );
 
-      final legacyShellExec = TimelineToolPresentation(
-        id: 'legacy-shell-exec',
-        toolCallId: 'call-legacy-shell',
-        name: 'exec',
-        presentationContract: '',
-        statusString: 'succeeded',
-        arguments: jsonEncode({'command': 'pwd'}),
-        output: '/workspace',
-      );
-      expect(
-        timelineToolItemRegistry
-            .resolve(TimelineToolMatchContext.fromPresentation(legacyShellExec))
-            .id,
-        'builtin.exec@3',
-      );
+    final removedLegacyFs = TimelineToolPresentation(
+      id: 'legacy-write-file',
+      toolCallId: 'call-legacy-write',
+      name: 'write_file',
+      presentationContract: 'builtin.write_file@1',
+      statusString: 'succeeded',
+      arguments: jsonEncode({'path': 'a.txt', 'content': 'hi'}),
+      output: '',
+    );
+    expect(
+      timelineToolItemRegistry
+          .resolve(TimelineToolMatchContext.fromPresentation(removedLegacyFs))
+          .id,
+      'generic@1',
+    );
 
-      final removedLegacyFs = TimelineToolPresentation(
-        id: 'legacy-write-file',
-        toolCallId: 'call-legacy-write',
-        name: 'write_file',
-        presentationContract: 'builtin.write_file@1',
-        statusString: 'succeeded',
-        arguments: jsonEncode({'path': 'a.txt', 'content': 'hi'}),
-        output: '',
-      );
-      expect(
-        timelineToolItemRegistry
-            .resolve(TimelineToolMatchContext.fromPresentation(removedLegacyFs))
-            .id,
-        'generic@1',
-      );
+    final acpCodeHistory = TimelineToolPresentation(
+      id: 'acp-run-code-history',
+      toolCallId: 'call-acp-lua',
+      name: 'mcp_anywork_anywork_run_code',
+      presentationContract: 'acp.tool.execute',
+      statusString: 'succeeded',
+      arguments: jsonEncode({
+        'code': 'return "from-acp-lua"',
+        'args': {'env': 'prod'},
+      }),
+      output: jsonEncode({'output': 'from-acp-lua', 'error': null}),
+    );
+    final acpLegacyRemoved = TimelineToolPresentation(
+      id: 'acp-legacy-fs',
+      toolCallId: 'call-acp-fs',
+      name: 'anywork_write_file',
+      presentationContract: 'acp.tool.edit',
+      statusString: 'succeeded',
+      arguments: jsonEncode({'path': 'old.txt'}),
+      output: 'ok',
+    );
+    expect(
+      timelineToolItemRegistry
+          .resolve(TimelineToolMatchContext.fromPresentation(acpCodeHistory))
+          .id,
+      'acp.tool',
+    );
+    expect(
+      timelineToolItemRegistry
+          .resolve(TimelineToolMatchContext.fromPresentation(acpLegacyRemoved))
+          .id,
+      'acp.tool',
+    );
 
-      final acpCodeHistory = TimelineToolPresentation(
-        id: 'acp-run-code-history',
-        toolCallId: 'call-acp-lua',
-        name: 'mcp_anywork_anywork_run_code',
-        presentationContract: 'acp.tool.execute',
-        statusString: 'succeeded',
-        arguments: jsonEncode({
-          'code': 'return "from-acp-lua"',
-          'args': {'env': 'prod'},
-        }),
-        output: jsonEncode({'output': 'from-acp-lua', 'error': null}),
-      );
-      final acpLegacyRemoved = TimelineToolPresentation(
-        id: 'acp-legacy-fs',
-        toolCallId: 'call-acp-fs',
-        name: 'anywork_write_file',
-        presentationContract: 'acp.tool.edit',
-        statusString: 'succeeded',
-        arguments: jsonEncode({'path': 'old.txt'}),
-        output: 'ok',
-      );
-      expect(
-        timelineToolItemRegistry
-            .resolve(TimelineToolMatchContext.fromPresentation(acpCodeHistory))
-            .id,
-        'acp.tool',
-      );
-      expect(
-        timelineToolItemRegistry
-            .resolve(
-              TimelineToolMatchContext.fromPresentation(acpLegacyRemoved),
-            )
-            .id,
-        'acp.tool',
-      );
-
-      await tester.pumpWidget(
-        _host(
-          Column(
-            children: [
-              TimelineToolItemView(item: runCodeItem, initiallyExpanded: true),
-              TimelineToolItemView(
-                item: acpCodeHistory,
-                initiallyExpanded: true,
-              ),
-            ],
-          ),
+    await tester.pumpWidget(
+      _host(
+        Column(
+          children: [
+            TimelineToolItemView(item: runCodeItem, initiallyExpanded: true),
+            TimelineToolItemView(item: acpCodeHistory, initiallyExpanded: true),
+          ],
         ),
-      );
-      await tester.pumpAndSettle();
+      ),
+    );
+    await tester.pumpAndSettle();
 
-      expect(find.text('lua'), findsNWidgets(2));
-      expect(find.text('args'), findsOneWidget);
-      expect(find.textContaining('notes.txt'), findsOneWidget);
-      expect(find.textContaining('from-acp-lua'), findsWidgets);
-      expect(find.textContaining('nestedCallIds'), findsNothing);
-      expect(find.textContaining('modelOutputBytes'), findsNothing);
-      expect(find.textContaining('"error":null'), findsNothing);
-    },
-  );
+    expect(find.text('lua'), findsNWidgets(2));
+    expect(find.text('args'), findsOneWidget);
+    expect(find.textContaining('notes.txt'), findsOneWidget);
+    expect(find.textContaining('from-acp-lua'), findsWidgets);
+    expect(find.textContaining('nestedCallIds'), findsNothing);
+    expect(find.textContaining('modelOutputBytes'), findsNothing);
+    expect(find.textContaining('"error":null'), findsNothing);
+  });
 
   testWidgets(
     'inline command uses shared selectable panel without raw parameters or transport identity',

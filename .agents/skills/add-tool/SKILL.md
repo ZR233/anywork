@@ -24,9 +24,13 @@ description: Use when implementing, registering, migrating, or testing a 糊来�
 4. 在 StudioThreadFactory/Assembler 中显式装配根会话、子会话与恢复工具。每个 Thread 独占实例和命令管理器，共用物理服务使用隔离租约。Native 工具目录、执行绑定与事实通过 `InstallRuntimeBundle` 同时安装，从同一发布读取当前绑定。普通刷新复用仍有效的授权与物理租约，明确撤权后由原所有者取消并收束对应任务。
 5. 可共享宿主工具进入所属能力家族的公共注册入口，由 Native/MCP 消费器准备各自投影并附着实例。新增工具不要再写一份 ACP 名称分支、参数 schema 或 execute 闭包；业务上下文只包含真实所需能力，Native 状态效果仍交原 owner。不要用假 CallContext 借执行入口，也不要在通用接口库增加产品注册表。
 
+## Native Lua 程序输入
+
+Native 的 `run_code` 作者声明为 Text，统一由模型适配层处理协议差异。宿主收到 `text/plain` v1 后无损传递源码，只解释文件开头的连续执行参数指令。程序用局部变量和 table 表达数据。新时间线使用 `builtin.run_code@3`，旧版条目走通用展示。普通工具继续使用各自的作者声明。
+
 ## 输出、失败与控制
 
-- 作者提供 `ToolResult<C>`：`data` 是程序值，`content` 是模型内容，`details` 只存确有诊断、界面或保存用途的附加材料。Core `ToolOutput` 承载这个结果和独立可信控制。`ToolData::Absent`、JSON null、空数组、空对象和字符串分别保留；看起来像 JSON 的字符串仍是字符串。普通 native 工具在 Lua 中通过 `tools.<name>(args)`（或 Custom 文本工具 `tools.<name>(text)`）读写普通值；外部 `mcp__*` 工具通过 `mcp.call("mcp__...", json_text)` 以原始 UTF-8 JSON 字符串透传（静态载荷可直接使用宿主零转换注入的 `args_json` / `raw_args.<key>`，动态场景按需显式调用 `json.decode` / `json.encode`），输出由脚本的 print/return 选择，不反解正文或替换成原呈现。
+- 作者提供 `ToolResult<C>`：`data` 是程序值，`content` 是模型内容，`details` 只存确有诊断、界面或保存用途的附加材料。Core `ToolOutput` 承载这个结果和独立可信控制。`ToolData::Absent`、JSON null、空数组、空对象和字符串分别保留；看起来像 JSON 的字符串仍是字符串。普通 native 工具在 Lua 中通过 `tools.<name>(args)`（或 Custom 文本工具 `tools.<name>(text)`）读写普通值；外部 `mcp__*` 工具通过 `mcp.call("mcp__...", json_text)` 以原始 UTF-8 JSON 字符串透传（静态载荷可用 Lua 长字符串，动态载荷用 `json.encode` 构造），输出由脚本的 print/return 选择，不反解正文或替换成原呈现。
 - native helper 原样通过 ToolOutput 和已有 ToolError，包括 observed_output；禁止再次 ToolError::new 包装已有错误。已执行且有可检查业务结果的失败用 `ToolError::operation`，调用无法完成用 Invocation 类别并在有观测时使用 `with_output`。子任务真实失败与 Lua 能否处理返回值分别记录，不 downcast 某一种命令错误，不提交迟到控制。
 - 嵌套调用消费 owner 提交后的 `ToolCompletion`，先判断真实终态，再读取可选 output 和原 typed error。取消／中断仍是错误，活跃父脚本可以从 `err.output` 读取部分数据；父脚本自己取消仍需退出并收束。没有完成事实的准入／提交故障不伪装成作者结果。
 - 外部 MCP 的程序值只来自 `structuredContent`。`mcp.call` 成功有结构值时返回原始 JSON 字符串（含 `"null"`），无输出 schema 的成功回执缺结构值时返回 `nil`；已声明 schema 的成功回执缺值时明确失败。`isError=true` 保持调用失败，`pcall` 的 `err.output` 在有已观察结构值时为 JSON 字符串，缺值则为 `nil`；不能把协议 content record 冒充程序值。禁止为外部 MCP 保留 `tools.mcp__*` 旧表入口或普通 native 占用 `mcp__` 前缀。由同一作者定义派生发现回执中的调用形式与参数说明；`exec` 常驻声明独立于已冻结的工具数量。

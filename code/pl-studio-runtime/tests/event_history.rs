@@ -339,13 +339,12 @@ async fn transparent_program_forwarding_preserves_each_questions_public_result()
     const SECRET: &str = "synthetic-first-question-secret";
     const PUBLIC: &str = "synthetic-second-question-public";
     let pause = ReplyStage::new();
-    let arguments = json!({
-        "code": "local secret = tools.request_user_input(args); \
-                 args.questions[1].isSecret = false; \
-                 local ordinary = tools.request_user_input(args); return {secret, ordinary}",
-        "args": {"questions": [{"id": "answer", "header": "Fixture", "question": "Value?", "isSecret": true}]},
-        "wakeIntervalMs": -1,
-    });
+    let arguments = json!({"input": r#"--! wake_ms=-1
+local args = {questions={{id="answer", header="Fixture", question="Value?", isSecret=true}}}
+local secret = tools.request_user_input(args)
+args.questions[1].isSecret = false
+local ordinary = tools.request_user_input(args)
+return {secret, ordinary}"#});
     let env = Environment::new(
         vec![
             prompt_step(

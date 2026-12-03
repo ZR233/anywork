@@ -111,7 +111,7 @@ Widget toolDetailPreviewMediaSlot(TimelineToolPresentation item) {
 }
 
 @Preview(name: '工具展开 / run_code', group: '工具详情', size: Size(960, 640))
-Widget runCodeToolDetailPreview() => _tool('builtin.run_code@1');
+Widget runCodeToolDetailPreview() => _tool('builtin.run_code@3');
 @Preview(name: '工具展开 / exec', group: '工具详情', size: Size(960, 640))
 Widget execToolDetailPreview() => _tool('builtin.exec@2');
 @Preview(name: '工具展开 / exec 失败与退出码', group: '工具详情', size: Size(960, 640))

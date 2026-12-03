@@ -244,14 +244,23 @@ impl InstructionSnapshot {
     }
 
     /// Rebinds model-owned defaults while preserving explicit host/config overrides.
-    pub(crate) fn rebind_model_base(&mut self, instructions: &str) -> bool {
+    pub(crate) fn rebind_model_base(
+        &mut self,
+        instructions: &str,
+        wire_api: pl_model::protocol::WireApi,
+    ) -> bool {
         if !matches!(
             self.base.source.kind,
             InstructionSourceKind::BuiltInBase | InstructionSourceKind::ModelBase
         ) {
             return false;
         }
-        let base = super::assembler::model_base_block(instructions);
+        let delegation_available = self.base.source.kind != InstructionSourceKind::BuiltInBase
+            || self
+                .base
+                .content
+                .contains(super::assembler::DELEGATION_START_MARKER.trim_start_matches('\n'));
+        let base = super::assembler::model_base_block(instructions, wire_api, delegation_available);
         if self.base == base {
             return false;
         }

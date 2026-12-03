@@ -32,7 +32,7 @@ async fn strict_startup_preserves_pending_recovery_without_resuming_it() -> Resu
     let journal = std::fs::read(home.join("startup-recovery.toml"))?;
     let archive = std::path::PathBuf::from(recovery.backup_path).join("original/config.toml");
     let original = std::fs::read(&archive)?;
-    let error = StudioRuntime::initialize(StudioRuntimeOptions::cli(home))
+    let error = StudioRuntime::initialize(StudioRuntimeOptions::cli(Some(home.to_owned())))
         .await
         .err()
         .expect("strict recovery must fail");
@@ -50,10 +50,33 @@ async fn strict_startup_preserves_pending_recovery_without_resuming_it() -> Resu
 }
 
 #[tokio::test]
+async fn cli_startup_leaves_existing_bot_directories_dormant() -> Result<()> {
+    let temporary = tempfile::tempdir()?;
+    let home = temporary.path();
+    crate::studio::startup::storage_layout::prepare(&StudioPaths::resolve(Some(home.to_owned()))?)
+        .await?;
+    let directory = home.join("data/bots/bot-fixture-one");
+    std::fs::create_dir_all(&directory)?;
+    let original = b"invalid bot configuration must remain unopened";
+    std::fs::write(directory.join("config.toml"), original)?;
+    let mut options = options(home);
+    options.host = StudioHostKind::Cli;
+    options.configuration = crate::StudioConfigurationSource::Transient(Box::new(
+        crate::StudioConfig::default_config()?,
+    ));
+    let runtime = StudioRuntime::initialize(options).await?;
+    let bots = runtime.read_bots().await?;
+    runtime.shutdown_runtime().await?;
+    assert!(bots.bots.is_empty());
+    assert_eq!(std::fs::read(directory.join("config.toml"))?, original);
+    Ok(())
+}
+
+#[tokio::test]
 async fn strict_missing_configuration_closes_storage_and_never_creates_defaults() -> Result<()> {
     let temporary = tempfile::tempdir()?;
     let home = temporary.path();
-    let error = StudioRuntime::initialize(StudioRuntimeOptions::cli(home))
+    let error = StudioRuntime::initialize(StudioRuntimeOptions::cli(Some(home.to_owned())))
         .await
         .err()
         .expect("strict config required");

@@ -144,14 +144,21 @@ pub fn write_run_manifest(options: &RunExportOptions) -> Result<(RunManifestV3, 
     let started_at = format_utc_rfc3339(SystemTime::now());
     let paths = StudioPaths::resolve(Some(options.studio_home.clone()))?;
     let config_paths = paths.config_paths();
-    let config_inputs = collect_config_inputs(&paths, &config_paths);
+    let config_inputs = if options.read_user_configuration {
+        collect_config_inputs(&paths, &config_paths)
+    } else {
+        Vec::new()
+    };
     let (external_dirs, system_enabled, skills_enabled) = match &options.config {
         Some(config) => (
             config.skills.external_dirs.clone(),
             config.skills.system.enabled,
             config.skills.enabled,
         ),
-        None => read_skills_manifest_readonly(config_paths.config_file()),
+        None if options.read_user_configuration => {
+            read_skills_manifest_readonly(config_paths.config_file())
+        }
+        None => (Vec::new(), true, true),
     };
     let manifest = RunManifestV3 {
         schema_version: RUN_MANIFEST_SCHEMA_VERSION,

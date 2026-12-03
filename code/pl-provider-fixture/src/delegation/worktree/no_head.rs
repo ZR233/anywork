@@ -382,7 +382,7 @@ fn setting_finished(flow: &Flow<'_>) -> Progress<()> {
         .request
         .input
         .iter()
-        .filter(|item| item.kind == "function_call" && item.call_id.as_deref() == Some(&call_id))
+        .filter(|item| item.is_call() && item.call_id.as_deref() == Some(&call_id))
         .collect();
     require(
         calls.len() == 1,
@@ -394,7 +394,7 @@ fn setting_finished(flow: &Flow<'_>) -> Progress<()> {
         "noHEAD setting call was not run_code",
     )?;
     let arguments: Value = serde_json::from_str(
-        call.arguments
+        call.wire_arguments()
             .as_deref()
             .context("noHEAD setting call lost its arguments")?,
     )

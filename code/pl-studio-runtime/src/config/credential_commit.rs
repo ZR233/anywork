@@ -250,6 +250,7 @@ impl ConfigStore {
         intents: &CredentialIntents,
         replace: &impl Fn(&Path, &[u8]) -> Result<()>,
     ) -> Result<()> {
+        self.paths().ensure_user_configuration()?;
         self.recover_credentials_with(replace)
             .map_err(|_| recovery_required())?;
         candidate.validate_declarations()?;
@@ -509,24 +510,7 @@ impl ConfigStore {
     }
 
     pub(super) fn recover_credentials(&self) -> Result<()> {
-        if self.uses_environment_credentials() {
-            // A process-local empty store cannot acknowledge a durable credential recovery.
-            for relative in [
-                "data/credential-transactions",
-                "v2/credential-transactions",
-                "studio/v2/credential-transactions",
-            ] {
-                let root = self.paths().config_dir().join(relative);
-                match fs::read_dir(&root) {
-                    Ok(mut entries) => {
-                        if entries.next().transpose()?.is_some() {
-                            return Err(recovery_required());
-                        }
-                    }
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(error) => return Err(error.into()),
-                }
-            }
+        if !self.paths().reads_user_configuration() {
             return Ok(());
         }
         self.recover_credentials_with(&atomic)

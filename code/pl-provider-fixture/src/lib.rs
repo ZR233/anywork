@@ -34,6 +34,7 @@ mod context_replay_recovery;
 pub mod delegation;
 mod lua;
 pub use lua::catalogue as callable_tool_names;
+pub use lua::{lua_string, program_source as lua_program_source, source_with_args};
 mod model_catalog;
 mod provider_usage;
 mod question_history;
@@ -274,8 +275,9 @@ pub fn gui_call_lifecycle_recovery_script() -> Vec<Step> {
                             item_id: "wait-item",
                             call_id: "wait-call",
                             name: "run_code",
-                            arguments: json!({"code":"sleep(300000)","wakeIntervalMs":-1})
-                                .to_string(),
+                            arguments:
+                                json!({"input": format!("--! wake_ms=-1\n{}", "sleep(300000)")})
+                                    .to_string(),
                         }],
                     )
                 } else {
@@ -2357,17 +2359,12 @@ pub fn gui_script() -> Vec<Step> {
                     item_id: "file-display-item",
                     call_id: "file-display-call",
                     name: "run_code",
-                    arguments: json!({
-                        "code": "local result = tools.show_files(args); assert(#result.files == 3); for _, file in ipairs(result.files) do assert(file.status == 'ready') end; return result",
-                        "wakeIntervalMs": -1,
-                        "args": {"caption": "设计说明、界面素材与项目配置",
+                    arguments: json!({"input": format!("--! wake_ms=-1\n{}", crate::source_with_args("local result = tools.show_files(args); assert(#result.files == 3); for _, file in ipairs(result.files) do assert(file.status == 'ready') end; return result", &json!({"caption": "设计说明、界面素材与项目配置",
                         "files": [
                             {"kind": "workspace", "path": "design/09-tool-runtime.md"},
                             {"kind": "workspace", "path": "code/anywork/assets/branding/anywork-startup-cat.png"},
                             {"kind": "workspace", "path": "Cargo.toml"}
-                        ]}
-                    })
-                    .to_string(),
+                        ]})))}).to_string(),
                 }],
             )),
         )
@@ -3721,7 +3718,7 @@ pub fn gui_shutdown_script() -> Vec<Step> {
                     item_id: "shutdown-tool-item",
                     call_id: "shutdown-tool-call",
                     name: "run_code",
-                    arguments: json!({"code":"return {pid=tools.exec(args)}", "args":{"command": shutdown_tool_command(), "timeoutMs": 600000}, "wakeIntervalMs":-1}).to_string(),
+                    arguments: json!({"input": format!("--! wake_ms=-1\n{}", crate::source_with_args("return {pid=tools.exec(args)}", &json!({"command": shutdown_tool_command(), "timeoutMs": 600000})))}).to_string(),
                 }],
             )),
         )
@@ -3814,7 +3811,7 @@ impl<'a> RealtimeToolCall<'a> {
             serde_json::from_str(&self.arguments).expect("fixture JSON arguments");
         Self {
             name: "run_code",
-            arguments: lua::arguments(name, &arguments).to_string(),
+            arguments: lua::program_input(name, &arguments).to_string(),
             ..self
         }
     }
@@ -4821,7 +4818,11 @@ fn match_step(
                             && body["input"].to_string().contains(marker)
                     }
                     RequestMatch::Delivery { marker, step } => {
-                        *step == index && user_messages_contain(body, marker)
+                        *step == index
+                            && user_messages_contain(
+                                &step_context(body, &script.steps[index].request),
+                                marker,
+                            )
                     }
                     RequestMatch::AgentReport { marker, step } => {
                         *step == index && agent_report_contains(body, marker)
@@ -4959,7 +4960,7 @@ fn step_context<'a>(body: &'a Value, request: &RequestMatch) -> Cow<'a, Value> {
     let preceding_calls = expected
         .history
         .iter()
-        .filter(|item| item["type"] == "function_call");
+        .filter(|item| is_responses_tool_call(item));
     context["input"] = Value::Array(preceding_calls.chain(items).cloned().collect());
     Cow::Owned(context)
 }
@@ -5256,9 +5257,10 @@ fn tool_images_pending(
     let mut previous_media = None;
     let mut immediate_media = Vec::new();
     for image in images {
-        let mut results = items.iter().enumerate().filter(|(_, item)| {
-            item["type"] == "function_call_output" && item["call_id"] == image.call_id
-        });
+        let mut results = items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| is_output_for(item, &image.call_id));
         let (position, result) = results.next()?;
         if results.next().is_some() || previous_result.is_some_and(|before| position <= before) {
             return None;
@@ -5633,8 +5635,15 @@ fn tool_scroll_pending(body: &Value, call_ids: &[String]) -> Option<Vec<String>>
     Some(pending)
 }
 
+fn is_responses_tool_call(item: &Value) -> bool {
+    matches!(
+        item["type"].as_str(),
+        Some("function_call" | "custom_tool_call")
+    )
+}
+
 fn calls_in_item<'a>(item: &'a Value, id: &'a str) -> impl Iterator<Item = &'a str> {
-    let responses = (item["type"] == "function_call" && item["call_id"] == id)
+    let responses = (is_responses_tool_call(item) && item["call_id"] == id)
         .then(|| item["name"].as_str())
         .flatten();
     let chat = item["tool_calls"]
@@ -5648,7 +5657,7 @@ fn calls_in_item<'a>(item: &'a Value, id: &'a str) -> impl Iterator<Item = &'a s
 
 fn call_tool_name<'a>(body: &'a Value, id: &str) -> Option<&'a str> {
     request_items(body)?.iter().find_map(|item| {
-        if item["type"] == "function_call" && item["call_id"] == id {
+        if is_responses_tool_call(item) && item["call_id"] == id {
             item["name"].as_str()
         } else if item["role"] == "assistant" {
             item["tool_calls"]

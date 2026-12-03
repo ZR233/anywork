@@ -10,9 +10,8 @@ use std::sync::{Arc, Mutex, RwLock};
 use crate::studio::unix_seconds;
 use crate::{PureError, Result};
 
-use super::agent_profile::{NativeProfileCheck, validate_native_profile_declaration};
+use super::agent_profile::NativeProfileCheck;
 use super::model_catalog::{self, Observation};
-use super::store::CredentialPolicy;
 use super::{AgentProfilesResource, ConfigStore, McpCatalogResource, StudioConfig};
 use crate::StudioModelCatalogStatus;
 use crate::mode::ThreadModeDocument;
@@ -202,6 +201,17 @@ impl From<ConfigRuntimeError> for PureError {
 impl ConfigRuntime {
     /// 从磁盘加载并校验初始 desired config。
     pub fn initialize(store: ConfigStore) -> ConfigRuntimeResult<Self> {
+        Self::initialize_with_native_check(store, NativeProfileCheck::OnScan)
+    }
+
+    pub(crate) fn initialize_for_acp(store: ConfigStore) -> ConfigRuntimeResult<Self> {
+        Self::initialize_with_native_check(store, NativeProfileCheck::OnDispatch)
+    }
+
+    fn initialize_with_native_check(
+        store: ConfigStore,
+        native_check: NativeProfileCheck,
+    ) -> ConfigRuntimeResult<Self> {
         crate::agent::catalog::validate_startup_entries()
             .map_err(|error| ConfigRuntimeError::BundledAgentCatalog(anyhow::Error::new(error)))?;
         let desired = store.load_for_startup()?;
@@ -212,54 +222,12 @@ impl ConfigRuntime {
         // canonical Agent Profiles 资源：启动装载一次扫描，之后查询/订阅只读缓存。
         let acp = super::AcpDefinitionsResource::new(store.paths());
         let acp_snapshot = acp.read();
-        let native_check = match store.credential_policy {
-            CredentialPolicy::Stored | CredentialPolicy::NativeEnvironment => {
-                NativeProfileCheck::OnScan
-            }
-            CredentialPolicy::AcpEnvironment => NativeProfileCheck::OnDispatch,
-        };
         let profiles = AgentProfilesResource::with_native_check(
             store.paths(),
             &config,
             &acp_snapshot,
             native_check,
         );
-        if store.credential_policy == CredentialPolicy::NativeEnvironment {
-            for (role, selector) in &config.models.routes {
-                crate::studio::delegation::validate_credential(
-                    &config.models.resolve_route(role.clone(), selector)?,
-                )?;
-            }
-            for selector in config.mode_model_routes.values() {
-                crate::studio::delegation::validate_credential(
-                    &config
-                        .models
-                        .resolve_route(super::root_agent_route_id(), selector)?,
-                )?;
-            }
-        }
-        if store.credential_policy != CredentialPolicy::Stored {
-            for profile in profiles
-                .read()
-                .catalog
-                .profiles
-                .iter()
-                .filter(|profile| profile.enabled)
-            {
-                if matches!(profile.binding, crate::AgentBinding::Native(_)) {
-                    match native_check {
-                        NativeProfileCheck::OnScan => {
-                            crate::studio::delegation::validate_credential(
-                                &super::resolve_profile_route(&config, profile)?,
-                            )?
-                        }
-                        NativeProfileCheck::OnDispatch => {
-                            validate_native_profile_declaration(&config, profile)?;
-                        }
-                    }
-                }
-            }
-        }
         let mcp_catalog = McpCatalogResource::new(store.paths(), &config.models);
         let (modes, mode_documents) = mode_definitions::initialize(store.paths())
             .map_err(ConfigRuntimeError::ModeDefinitions)?;
@@ -304,6 +272,10 @@ impl ConfigRuntime {
             modes,
             mode_documents: Arc::new(RwLock::new(mode_documents)),
         })
+    }
+
+    pub(crate) fn uses_user_configuration(&self) -> bool {
+        self.store.paths().reads_user_configuration()
     }
 
     /// 返回内存 canonical snapshot，不访问磁盘。
@@ -528,6 +500,7 @@ impl ConfigRuntime {
         if let Some(expected) = expected_revision.into() {
             ensure_revision(expected, before.snapshot.revision)?;
         }
+        self.store.paths().ensure_user_configuration()?;
         let mut next_config = edit(&before.desired, &before.snapshot.config)?;
         for account in next_config.models.accounts.values_mut() {
             account.clear_model_catalog_overlay();
@@ -1117,6 +1090,50 @@ mod tests {
         }
     }
 
+    #[test]
+    fn transient_owner_uses_builtins_without_scanning_or_persisting_user_resources()
+    -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let paths = ConfigPaths::from_config_dir(directory.path());
+        std::fs::write(paths.config_file(), "broken main")?;
+        for (folder, file) in [
+            ("agents", "broken.toml"),
+            ("acp", "broken.toml"),
+            ("modes", "broken.json"),
+            ("mcp/host", "broken.toml"),
+        ] {
+            std::fs::create_dir_all(directory.path().join(folder))?;
+            std::fs::write(directory.path().join(folder).join(file), "broken resource")?;
+        }
+        let config = StudioConfig::default_config()?;
+        let runtime = ConfigRuntime::initialize(ConfigStore::transient(paths.clone(), config))?;
+        assert!(!runtime.uses_user_configuration());
+        assert!(runtime.read_acp_definitions().definitions.is_empty());
+        let profiles = runtime.agent_profiles_snapshot()?;
+        assert!(!profiles.catalog.profiles.is_empty());
+        assert!(
+            profiles
+                .catalog
+                .profiles
+                .iter()
+                .all(|profile| !profile.definition.definition_id.contains("broken"))
+        );
+        assert!(
+            runtime
+                .resolve_thread_mcp_configs(
+                    &crate::McpScope::Host,
+                    directory.path(),
+                    directory.path(),
+                    None
+                )?
+                .is_empty()
+        );
+        let snapshot = runtime.read()?;
+        assert!(runtime.replace(snapshot.revision, snapshot.config).is_err());
+        assert_eq!(std::fs::read_to_string(paths.config_file())?, "broken main");
+        Ok(())
+    }
+
     fn runtime() -> (tempfile::TempDir, ConfigRuntime) {
         let directory = tempfile::tempdir().expect("isolated config directory");
         let store = ConfigStore::new(ConfigPaths::from_config_dir(directory.path()));
@@ -1176,7 +1193,8 @@ mod tests {
             "native-configured"
         ));
 
-        let acp = ConfigRuntime::initialize(ConfigStore::for_acp_cli(directory.path()))?;
+        let acp =
+            ConfigRuntime::initialize_for_acp(ConfigStore::new(paths.clone()).require_existing())?;
         let startup = acp.agent_profiles_snapshot()?;
         assert!(!has_diagnostic(&startup, "native-configured"));
         save("native-reloaded")?;
