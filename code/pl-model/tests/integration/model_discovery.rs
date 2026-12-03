@@ -5,8 +5,8 @@ use pl_model::{
         ModelRouteAvailability, ModelRouteConfig, ReasoningEffort, model_descriptor,
     },
     model::{
-        ModelDefinition, ModelModality, ModelPricing, ModelTransportProfile, ModelType,
-        ModelTypeExclusion, bundled_model_definition,
+        ModelDefinition, ModelMetadataField, ModelModality, ModelPricing, ModelTransportProfile,
+        ModelType, ModelTypeExclusion, bundled_model_definition,
     },
     protocol::{
         ConnectionMode, ProtocolId,
@@ -130,6 +130,123 @@ fn accept_observation(provider: &mut AccountConfig, mut models: Vec<ModelDefinit
         }
     }
     provider.set_model_catalog_overlay(models).unwrap();
+}
+
+#[tokio::test]
+async fn online_catalog_base_instructions_stay_out_of_routes_after_fetch_and_cache_reload() {
+    let model_id = "future-online-model";
+    let messages = json!({"provider_hint":{"variant":"compact"}});
+    let models = discover(
+        json!({"models":[{
+            "slug": model_id,
+            "display_name": "Provider alias",
+            "context_window": 64_000,
+            "input_modalities": ["text", "image"],
+            "model_messages": {
+                "instructions_template": "untrusted HTTP instructions",
+                "provider_hint": messages["provider_hint"],
+            },
+        }]}),
+        pl_model::protocol::providers::openai::ID,
+    )
+    .await;
+    let cached_models = serde_json::from_slice(&serde_json::to_vec(&models).unwrap()).unwrap();
+    for (source, models) in [("HTTP", models), ("reloaded cache", cached_models)] {
+        let mut account = provider(
+            "http://127.0.0.1:1",
+            pl_model::protocol::providers::openai::ID,
+        );
+        accept_observation(&mut account, models, 1);
+        let account_id = AccountId::new("online").unwrap();
+        let role = AgentRoleId::new("test").unwrap();
+        let mut config = AgentModelConfig {
+            accounts: [(account_id.clone(), account)].into(),
+            routes: [(
+                role.clone(),
+                ModelRouteConfig {
+                    account_id,
+                    model_id: model_id.into(),
+                    effort: None,
+                },
+            )]
+            .into(),
+        };
+        for reconciled in [false, true] {
+            if reconciled {
+                config.reconcile_model_catalog().unwrap();
+            }
+            let model = config.resolve(&role).unwrap().model;
+            assert_eq!(
+                model.base.model_messages.instructions_template, "",
+                "{source}, reconciled={reconciled}"
+            );
+            assert_eq!(json!(model.base.model_messages.fields), messages);
+            assert_eq!(model.base.display_name, "Provider alias");
+            assert_eq!(model.base.context_window, Some(64_000));
+            assert!(
+                model
+                    .extra
+                    .capabilities
+                    .supports_input_modality(ModelModality::Image)
+            );
+        }
+    }
+}
+
+#[test]
+fn legacy_cached_base_instructions_yield_to_explicit_local_template() {
+    let model_id = "local-model";
+    let mut local = cached_model(model_id, pl_model::protocol::providers::openai::ID);
+    local.base.model_messages.instructions_template = "trusted local instructions".into();
+    let mut account = AccountConfig::from_bundled_catalog(
+        pl_model::protocol::providers::openai::endpoint(Some("http://127.0.0.1:1".into())),
+        ModelCatalogId::new("openai").unwrap(),
+        vec![local],
+    );
+    let mut saved = json!(cached_model(
+        model_id,
+        pl_model::protocol::providers::openai::ID
+    ));
+    saved["base"]["model_messages"] = json!({
+        "instructions_template": "untrusted cached instructions",
+        "provider_hint": ["legacy", "preserved"],
+    });
+    saved["base"]["context_window"] = json!(64_000);
+    saved["observation"] = json!({"fields":{"baseInstructions":7,"contextWindow":7}});
+    account
+        .set_model_catalog_overlay(vec![serde_json::from_value(saved).unwrap()])
+        .unwrap();
+    let account_id = AccountId::new("cached").unwrap();
+    let mut config = AgentModelConfig {
+        accounts: [(account_id.clone(), account)].into(),
+        routes: Default::default(),
+    };
+    for reconciled in [false, true] {
+        if reconciled {
+            config.reconcile_model_catalog().unwrap();
+        }
+        let model = config.accounts[&account_id]
+            .effective_models(None)
+            .unwrap()
+            .into_iter()
+            .find(|model| model.base.slug == model_id)
+            .unwrap();
+        assert_eq!(
+            model.base.model_messages.instructions_template,
+            "trusted local instructions"
+        );
+        assert_eq!(
+            model.base.model_messages.fields["provider_hint"],
+            json!(["legacy", "preserved"])
+        );
+        let observation = model.observation.unwrap();
+        assert_eq!(observation.fields[&ModelMetadataField::ContextWindow], 7);
+        assert!(
+            !observation
+                .fields
+                .contains_key(&ModelMetadataField::BaseInstructions)
+        );
+    }
 }
 
 #[tokio::test]
