@@ -1250,10 +1250,15 @@ async fn manual_compaction_commits_without_new_input_or_model_turn_and_can_conti
         .set_context_preparation(Some(ContextPreparer::new(CapacityRecovery(forced.clone()))))
         .await
         .unwrap();
-    let reduced = thread
-        .compact_context(before.context.revision, Default::default())
-        .await
-        .unwrap();
+    let hold = thread.hold_turn_admission().await.unwrap();
+    let reduced = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        thread.compact_context(before.context.revision, Default::default()),
+    )
+    .await
+    .expect("manual compaction must complete before the caller releases the hold")
+    .unwrap();
+    drop(hold);
     assert!(reduced.revision > before.context.revision);
     assert_eq!(*forced.lock().unwrap(), [true]);
     assert_eq!(

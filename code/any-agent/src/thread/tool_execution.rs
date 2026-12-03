@@ -281,6 +281,7 @@ impl Owner {
                     interval: admission.wake_interval,
                     timed_out: false,
                     tick_pending: false,
+                    paused_at: None,
                 },
             );
         }
@@ -297,6 +298,22 @@ impl Owner {
                 },
             }
         }))
+    }
+
+    pub(super) fn commit_inline_receipt(
+        &mut self,
+        mut completion: ToolExecutionCompletion,
+    ) -> Result<crate::tool::WakePolicy, ThreadError> {
+        let wake = completion
+            .output
+            .as_mut()
+            .map_or(crate::tool::WakePolicy::Wake, ToolOutput::take_wake_policy);
+        let completion = self.commit_tool_execution(completion)?;
+        Ok(if matches!(completion.outcome(), ToolOutcome::Succeeded) {
+            wake
+        } else {
+            crate::tool::WakePolicy::Wake
+        })
     }
 
     pub(super) fn commit_tool_execution(
@@ -740,7 +757,15 @@ impl Owner {
                 )?;
                 Ok::<_, ThreadError>(())
             })();
-            match admitted {
+            match admitted.and_then(|()| {
+                if output.interaction().is_some() {
+                    self.interaction_generation = self
+                        .interaction_generation
+                        .checked_add(1)
+                        .ok_or(ThreadError::RevisionExhausted)?;
+                }
+                Ok(())
+            }) {
                 Ok(()) => self.state = candidate,
                 Err(error) => {
                     outcome =

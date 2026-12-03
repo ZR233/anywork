@@ -2100,99 +2100,200 @@ async fn retry_metadata_failed_body_and_new_tool_arguments_share_the_reliable_qu
 /// failure receipt, and latch the typed storage fault that holds further model/tool work.
 #[tokio::test]
 async fn fixture_stream_past_the_reliable_output_quota_cancels_with_a_partial_receipt() {
-    let fixture = FixtureServer::start(vec![Step::prompt(
-        Protocol::ResponsesHttp,
-        "budget prompt",
-        0,
-        Reply::Sse(vec![
-            json!({"type":"response.created","response":{"id":"live-stream","model":"live-fixture"}}),
-            json!({"type":"response.output_item.added","output_index":0,
-                "item":{"id":"message-1","type":"message","role":"assistant","phase":"final_answer","content":[]}}),
-            json!({"type":"response.output_text.delta","item_id":"message-1",
-                "output_index":0,"content_index":0,"delta":"answer"}),
-            json!({"type":"response.output_text.delta","item_id":"message-1",
-                "output_index":0,"content_index":0,"delta":"again".repeat(4096)}),
-        ]),
-    )])
-    .await
-    .expect("fixture starts");
-    let runtime = pl_model::runtime::new_with_account_id(
-        "fixture",
-        pl_model::protocol::providers::openai::compatible_endpoint("fixture", fixture.base_url()),
-        model("live-fixture", ModelTransportProfile::responses_http()),
-    )
-    .expect("fixture endpoint is valid");
-    let session = ModelFactory::new(pl_model::runtime::ThreadModel::new(runtime, None))
-        .open_session()
-        .await
-        .expect("model session opens");
-    let thread = crate::support::start("quota-thread".into(), session)
-        .await
-        .expect("thread starts");
-    thread
-        .attach_history(any_agent::thread::history_sink::HistorySinkHandle::new(
-            // Include reliable start metadata, then refuse the oversized second text delta.
-            OutputQuotaStore {
-                limit: 16 * 1024,
-                ..Default::default()
-            },
-        ))
-        .await
-        .expect("storage attaches");
+    use any_agent::thread::{AttemptOutcome, ThreadError};
+    use tokio_util::sync::CancellationToken;
 
+    let prefix = vec![
+        json!({"type":"response.created","response":{"id":"live-stream","model":"live-fixture"}}),
+        json!({"type":"response.output_item.added","output_index":0,
+            "item":{"id":"message-1","type":"message","role":"assistant","phase":"final_answer","content":[]}}),
+        json!({"type":"response.output_text.delta","item_id":"message-1",
+            "output_index":0,"content_index":0,"delta":"answer"}),
+    ];
+    // Measure the real Running, resident member and first-content effect charges. The provider
+    // holds before its next event, so schema growth cannot silently change which stage is refused.
+    let reached = CancellationToken::new();
+    let release = CancellationToken::new();
+    let QuotaRun {
+        fixture,
+        thread,
+        charges,
+        ..
+    } = quota_thread(
+        vec![Step::prompt(
+            Protocol::ResponsesHttp,
+            "budget prompt",
+            0,
+            Reply::GatedSse {
+                before: prefix.clone(),
+                reached: reached.clone(),
+                release: release.clone(),
+                after: vec![],
+            },
+        )],
+        u64::MAX,
+    )
+    .await;
+    let input = user_turn("budget prompt");
+    let cancellation = input.cancellation.clone();
     let runner = tokio::spawn({
         let thread = thread.clone();
-        async move { thread.run_turn(user_turn("budget prompt")).await }
+        async move { thread.run_turn(input).await }
     });
-    let snapshot = {
-        let mut subscription = thread.subscribe();
-        tokio::time::timeout(Duration::from_secs(10), async {
-            loop {
-                let snapshot = subscription.next().await.expect("thread stays open");
-                if snapshot.persistence.resume_required {
-                    return snapshot;
-                }
+    tokio::time::timeout(Duration::from_secs(10), reached.cancelled())
+        .await
+        .unwrap();
+    let mut subscription = thread.subscribe();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if thread
+                .effects()
+                .await
+                .unwrap()
+                .iter()
+                .any(|effect| !effect.model_member_content_available.is_empty())
+            {
+                break;
             }
-        })
-        .await
-        .expect("a stream past the reliable quota must latch the typed fault")
+            subscription.next().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    let (before_content_effect, prefix_cost) = {
+        let charges = charges.lock().unwrap();
+        (charges[charges.len() - 2], *charges.last().unwrap())
     };
-    assert_eq!(
-        snapshot.persistence.fault,
-        Some(any_agent::thread::cold::StorageFaultKind::QueueFull),
-        "the truncation must travel as a typed storage fault, not error text"
-    );
-    let _ = tokio::time::timeout(Duration::from_secs(10), runner)
-        .await
-        .expect("the cancelled call ends the Turn");
-    let _ = fixture.shutdown().await;
+    assert!(before_content_effect < prefix_cost);
+    cancellation.cancel();
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(10), runner)
+            .await
+            .unwrap()
+            .unwrap(),
+        Err(ThreadError::Cancelled)
+    ));
+    release.cancel();
+    assert_eq!(fixture.finish().await.unwrap().len(), 1);
+    thread.close().await.unwrap();
 
-    let effects = thread
-        .effects()
-        .await
-        .expect("failure effects remain reliable");
-    let error = effects
-        .iter()
-        .filter_map(|effect| effect.attempt.as_ref())
-        .find_map(|attempt| match &attempt.outcome {
-            any_agent::thread::AttemptOutcome::Failed(error) => Some(error.clone()),
-            _ => None,
-        })
-        .expect("the truncated call failed instead of committing");
-    let receipt = pl_model::runtime::model_failure_receipt(error.as_ref())
-        .expect("the receipt decodes")
-        .expect("the failure carries a receipt");
-    assert_eq!(
-        receipt
-            .partial_progress
-            .expect("the receipt keeps what was already received")
-            .observed_part("message-1", PresentationPart::OutputText(0))
-            .expect("the accepted text keeps its identity")
-            .text(),
-        "answer",
-        "the bytes the quota accepted before the refusal stay readable"
-    );
-    let _ = tokio::time::timeout(Duration::from_secs(10), thread.close()).await;
+    // Keep the real ContentAvailable rejection as well as the original oversized-text contract.
+    // Both runs reserve their actual prefix; neither depends on a fixed metadata allowance.
+    for (limit, refuse_text) in [(before_content_effect, false), (prefix_cost, true)] {
+        let oversized = "again".repeat(4096);
+        let mut events = prefix.clone();
+        events.push(
+            json!({"type":"response.output_text.delta","item_id":"message-1",
+            "output_index":0,"content_index":0,"delta":oversized}),
+        );
+        let QuotaRun {
+            fixture, thread, ..
+        } = quota_thread(
+            vec![Step::prompt(
+                Protocol::ResponsesHttp,
+                "budget prompt",
+                0,
+                Reply::Sse(events),
+            )],
+            limit,
+        )
+        .await;
+        let input = user_turn("budget prompt");
+        let turn_cancellation = input.cancellation.clone();
+        let result = tokio::time::timeout(Duration::from_secs(10), thread.run_turn(input))
+            .await
+            .expect("the refused call ends the Turn");
+        let Err(ThreadError::Model(returned_error)) = result else {
+            panic!("internal refusal must return the model failure, got {result:?}");
+        };
+        assert!(
+            !turn_cancellation.is_cancelled(),
+            "member rejection must not cancel its Turn"
+        );
+        let snapshot = thread.snapshot();
+        assert!(snapshot.persistence.resume_required);
+        assert_eq!(
+            snapshot.persistence.fault,
+            Some(any_agent::thread::cold::StorageFaultKind::QueueFull)
+        );
+        assert!(snapshot.tasks.is_empty());
+        assert!(
+            snapshot.context.records.iter().all(|record| {
+                !matches!(record.source, any_agent::context::ContextSource::Assistant)
+                    && record.tool_calls.is_empty()
+            }),
+            "refused model output must not enter canonical context"
+        );
+        assert_eq!(fixture.finish().await.unwrap().len(), 1);
+
+        let effects = thread
+            .effects()
+            .await
+            .expect("failure effects remain reliable");
+        assert_eq!(
+            effects
+                .iter()
+                .map(|effect| effect.model_member_content_available.len())
+                .sum::<usize>(),
+            usize::from(refuse_text),
+            "the chosen window must refuse the intended stage"
+        );
+        let outcomes = effects
+            .iter()
+            .filter_map(|effect| effect.attempt.as_ref())
+            .map(|attempt| &attempt.outcome)
+            .collect::<Vec<_>>();
+        assert!(!outcomes.iter().any(|outcome| matches!(
+            outcome,
+            AttemptOutcome::Cancelled { .. } | AttemptOutcome::Committed(_)
+        )));
+        let error = outcomes
+            .iter()
+            .find_map(|outcome| match outcome {
+                AttemptOutcome::Failed(error) => Some(error),
+                _ => None,
+            })
+            .expect("the truncated call failed instead of committing");
+        assert_eq!(
+            error.details, returned_error.details,
+            "returning the failure must not replace its original receipt"
+        );
+        assert!(
+            returned_error.to_string().contains("reliable budget"),
+            "{returned_error}"
+        );
+        let receipt = model_failure_receipt(error.as_ref())
+            .unwrap()
+            .expect("the failure carries a receipt");
+        if refuse_text {
+            assert!(
+                receipt
+                    .message
+                    .contains(&format!("next {} bytes were not retained", oversized.len())),
+                "the refusal must reach the oversized text chunk: {}",
+                receipt.message
+            );
+        } else {
+            assert!(
+                receipt.message.contains("model member was rejected"),
+                "{}",
+                receipt.message
+            );
+        }
+        assert_eq!(
+            receipt
+                .partial_progress
+                .expect("the receipt keeps accepted observations")
+                .observed_part("message-1", PresentationPart::OutputText(0))
+                .expect("accepted text keeps its identity")
+                .text(),
+            "answer"
+        );
+        tokio::time::timeout(Duration::from_secs(10), thread.close())
+            .await
+            .unwrap()
+            .unwrap();
+    }
 }
 
 /// Tool-call arguments over the reliable quota are refused before they are copied in.

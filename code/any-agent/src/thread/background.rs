@@ -8,6 +8,17 @@ pub(super) struct ProgramClock {
     pub(super) interval: Option<std::time::Duration>,
     pub(super) timed_out: bool,
     pub(super) tick_pending: bool,
+    pub(super) paused_at: Option<tokio::time::Instant>,
+}
+
+impl ProgramClock {
+    pub(super) fn resume(&mut self, now: tokio::time::Instant) {
+        if let Some(paused_at) = self.paused_at.take() {
+            let paused_for = now.duration_since(paused_at);
+            self.timeout = self.timeout.and_then(|time| time.checked_add(paused_for));
+            self.next_tick = self.next_tick.and_then(|time| time.checked_add(paused_for));
+        }
+    }
 }
 
 impl Owner {
@@ -89,17 +100,7 @@ impl Owner {
         completion: super::tool_execution::ToolExecutionCompletion,
     ) {
         let id = completion.call.call.call_id.clone();
-        let inline =
-            completion.call.executor.execution_mode() == crate::tool::opaque::ExecutionMode::Inline;
         let result = self.commit_tool_execution(completion);
-        if inline
-            && let Some(run) = self.active.as_mut()
-            && let super::execution::RunPhase::ToolBatch(batch) = &mut run.phase
-            && batch.waiting.as_deref() == Some(id.as_str())
-        {
-            batch.waiting = None;
-            batch.ready |= result.is_ok();
-        }
         if let Some(reply) = self
             .nested_replies
             .remove(&super::tool_execution::tool_output_operation(&id))
@@ -108,11 +109,7 @@ impl Owner {
             return;
         }
         if let Err(error) = result {
-            if inline {
-                self.fail_owner_work(error);
-            } else {
-                tracing::error!(thread = self.id, %error, "background result commit failed");
-            }
+            tracing::error!(thread = self.id, %error, "background result commit failed");
         }
     }
 }
@@ -202,6 +199,7 @@ impl Owner {
     pub(super) fn next_program_deadline(&self) -> Option<tokio::time::Instant> {
         self.program_clocks
             .values()
+            .filter(|clock| clock.paused_at.is_none())
             .flat_map(|clock| [clock.timeout, clock.next_tick])
             .flatten()
             .min()
@@ -211,6 +209,9 @@ impl Owner {
         let now = tokio::time::Instant::now();
         let mut requests = Vec::new();
         for (id, clock) in &mut self.program_clocks {
+            if clock.paused_at.is_some() {
+                continue;
+            }
             if clock.timeout.is_some_and(|timeout| timeout <= now) {
                 clock.timeout = None;
                 requests.push(id.clone());
@@ -239,9 +240,22 @@ impl Owner {
     pub(super) fn materialize_program_ticks(&mut self) -> Result<(), ThreadError> {
         let now = tokio::time::Instant::now();
         let mut staged = self.state.clone();
+        let queued_ticks = self
+            .state
+            .inbox
+            .iter()
+            .filter(|record| {
+                record.sequence > self.state.consumed_messages && record.is_program_tick()
+            })
+            .map(|record| record.message.source_id.as_str())
+            .collect::<std::collections::BTreeSet<_>>();
         let mut consumed = Vec::new();
         for (id, clock) in &self.program_clocks {
             if !clock.tick_pending {
+                continue;
+            }
+            if queued_ticks.contains(id.as_str()) {
+                consumed.push(id.clone());
                 continue;
             }
             let Some(program) = self
@@ -303,7 +317,7 @@ impl Owner {
                 id: format!("task-tick:{seq}"),
                 source_id: id.clone(),
                 kind: crate::context::AgentMessageKind::Report,
-                payload: OpaquePayload::new("pl.core.task-tick", 1, payload.as_str())
+                payload: OpaquePayload::new(inbox::PROGRAM_TICK_FORMAT, 1, payload.as_str())
                     .map_err(|_| ThreadError::InvalidOutput)?,
                 context: vec![ContextContent::Text {
                     text: payload.into(),
@@ -326,10 +340,16 @@ impl Owner {
     }
 
     pub(super) fn ready_for_step(&self) -> bool {
+        self.has_pending_immediate_inputs(false)
+            || self.state.wake_messages_through > self.state.consumed_messages
+            || self.program_clocks.values().any(|clock| clock.tick_pending)
+    }
+
+    pub(super) fn has_pending_deliverable_work(&self) -> bool {
+        // An admission hold routes queued deliveries to the next Turn and lets an otherwise
+        // complete old Turn drain. Other gates delay delivery within the current Turn.
         !self.turn_admission_held()
-            && (self.has_pending_immediate_inputs()
-                || self.state.wake_messages_through > self.state.consumed_messages
-                || self.program_clocks.values().any(|clock| clock.tick_pending))
+            && (self.ready_for_step() || self.has_pending_immediate_inputs(true))
     }
 
     pub(super) fn has_live_program(&self) -> bool {

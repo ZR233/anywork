@@ -427,12 +427,10 @@ impl Owner {
             self.settle_input_installations(pending.generation, Some(&error));
             if let Some(run) = self.active.as_mut()
                 && run.waiting_for_runtime == Some(pending.generation)
-                && matches!(run.phase, super::execution::RunPhase::Starting)
                 && !run.is_turn_cancelled(self.interrupt.is_closing())
             {
-                run.phase = super::execution::RunPhase::Settling(Err(
-                    ThreadError::RuntimeInstallation(error.clone()),
-                ));
+                run.fault
+                    .get_or_insert_with(|| ThreadError::RuntimeInstallation(error.clone()));
             }
             self.publish_snapshot();
             pending
@@ -480,19 +478,6 @@ impl Owner {
             return;
         };
         if pending.opening || self.primary.is_some() {
-            return;
-        }
-        let phase = self.active.as_ref().map(|active| &active.phase);
-        if !matches!(
-            phase,
-            None | Some(
-                super::execution::RunPhase::Starting
-                    | super::execution::RunPhase::NextStep { .. }
-                    | super::execution::RunPhase::Waiting { .. }
-            )
-        ) || (pending.model.is_some()
-            && matches!(phase, Some(super::execution::RunPhase::NextStep { .. })))
-        {
             return;
         }
         if let Err(error) = self.check_runtime_base(&pending.update) {
@@ -591,9 +576,8 @@ impl Owner {
         {
             run.waiting_for_runtime = None;
             if let Err(error) = &result {
-                run.phase = super::execution::RunPhase::Settling(Err(
-                    ThreadError::RuntimeInstallation(error.clone()),
-                ));
+                run.fault
+                    .get_or_insert_with(|| ThreadError::RuntimeInstallation(error.clone()));
             }
         }
         pending.result.send_replace(InstallState::Finished(result));

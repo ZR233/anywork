@@ -272,9 +272,16 @@ where
         tool: T,
         options: AgentSessionPlanOptions,
     ) -> Result<Self, pl_agent_tool::DefinitionError> {
-        let definition =
-            ToolDefinition::json(T::NAME, T::DESCRIPTION, input_schema_for::<T::Args>())?
-                .with_output_schema(output_schema_for::<T::Output>())?;
+        let description = if T::NAME == pl_tool_plan::PLAN_TRANSITION_TOOL {
+            format!(
+                "{} For Native interactive confirmation, submit this call alone through run_code and wait for the user's decision. The program timeout and periodic wakeups pause during confirmation.",
+                T::DESCRIPTION
+            )
+        } else {
+            T::DESCRIPTION.to_owned()
+        };
+        let definition = ToolDefinition::json(T::NAME, description, input_schema_for::<T::Args>())?
+            .with_output_schema(output_schema_for::<T::Output>())?;
         Ok(Self {
             tool,
             definition,

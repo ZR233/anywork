@@ -1,7 +1,9 @@
 //! Execution decisions belong to the owner; futures own only the concrete I/O they perform.
-use super::model_step::StepWork;
+use super::model_step::{StepSeed, StepWork};
+use super::owner::OwnerIo;
 use super::tool_admission::{AdmissionWatch, ToolStartError, reserve_exact};
 use super::*;
+use crate::tool::WakePolicy;
 use futures::future::BoxFuture;
 use std::future::Future;
 
@@ -22,11 +24,7 @@ impl PrimaryWork {
 }
 
 pub(super) enum PrimaryCompletion {
-    Preparation {
-        step: StepWork,
-        completion: context_preparation::PreparationCompletion,
-        forced: bool,
-    },
+    Preparation(context_preparation::PreparationCompletion),
     PreparedModel {
         model: DynModelSession,
         step: StepWork,
@@ -37,6 +35,7 @@ pub(super) enum PrimaryCompletion {
         step: StepWork,
         exit: crate::model::ModelCallExit,
     },
+    InlineTool(super::tool_execution::ToolExecutionCompletion),
     ExecutionsJoined(
         crate::tool::task::ExecutionTasks<super::tool_execution::ToolExecutionCompletion>,
     ),
@@ -78,20 +77,14 @@ impl RunReply {
     }
 }
 
-pub(super) enum RunPhase {
-    Starting,
-    NextStep {
-        content: Vec<ContextContent>,
-        retry_of: Option<String>,
-    },
-    Preparing,
-    RequestReady(Box<StepWork>),
-    ToolBatch(ToolBatch),
-    Waiting {
-        output: ModelStepOutput,
-        control_ready: bool,
-    },
-    Settling(Result<TurnCompletion, ThreadError>),
+#[derive(Default)]
+struct DispatchSummary {
+    immediate_wake: bool,
+}
+
+enum JoinResult {
+    Continue,
+    Finished,
 }
 
 pub(super) struct ActiveRun {
@@ -101,7 +94,8 @@ pub(super) struct ActiveRun {
     pub(super) waiting_for_runtime: Option<u64>,
     pub(super) current_step_inputs: Vec<String>,
     pub(super) reply: RunReply,
-    pub(super) phase: RunPhase,
+    pub(super) fault: Option<ThreadError>,
+    sdk_retry_of: Option<String>,
     pub(super) started: tokio::time::Instant,
     pub(super) steps: u32,
     pub(super) attempt_seq: u32,
@@ -119,28 +113,6 @@ pub(super) struct ActiveRun {
 impl ActiveRun {
     pub(super) fn is_turn_cancelled(&self, closing: bool) -> bool {
         closing || self.turn_cancel.is_cancelled()
-    }
-}
-
-pub(super) struct ToolBatch {
-    pub(super) output: ModelStepOutput,
-    pub(super) next: usize,
-    pub(super) waiting: Option<String>,
-    pub(super) ready: bool,
-    pub(super) receipt_operation: Option<String>,
-    capacity_wait: Option<AdmissionWatch>,
-}
-
-impl ToolBatch {
-    pub(super) fn new(output: ModelStepOutput) -> Self {
-        Self {
-            output,
-            next: 0,
-            waiting: None,
-            ready: false,
-            receipt_operation: None,
-            capacity_wait: None,
-        }
     }
 }
 
@@ -349,8 +321,9 @@ impl Owner {
     }
 
     pub(super) fn fail_owner_work(&mut self, error: ThreadError) {
-        if self.active.is_some() {
-            self.settle_run(Err(error));
+        if let Some(run) = self.active.as_mut() {
+            run.fault.get_or_insert(error);
+            run.turn_cancel.cancel();
         } else if let LifecycleControl::Closing(machine) = &mut self.lifecycle {
             machine.paused_on_error = true;
             let waiters = std::mem::take(&mut machine.waiters);
@@ -493,10 +466,8 @@ impl Owner {
         }
         let run = self.active.as_mut().unwrap();
         run.next_attempt = Some(input.attempt_id);
-        run.phase = RunPhase::NextStep {
-            content: input.content,
-            retry_of,
-        };
+        run.input.content = input.content;
+        run.sdk_retry_of = retry_of;
     }
 
     pub(super) fn schedule_retry(
@@ -573,121 +544,148 @@ impl Owner {
         };
         if let Err((error, reply)) = self.start_run(input, RunReply::Compact(reply), None) {
             reply.reject(error);
-            return;
-        }
-        let run = self.active.as_ref().unwrap();
-        let step = StepInput {
-            turn_id: run.input.turn_id.clone(),
-            attempt_id: self.turn_attempt_identity(&run.input.attempt_prefix, 0),
-            content: Vec::new(),
-            cancellation: run.input.cancellation.clone(),
-        };
-        let result = self
-            .freeze_step(step, self.tools.freeze(), None)
-            .and_then(|step| self.start_preparing_step(step, true));
-        if let Err(error) = result {
-            self.fail_owner_work(error);
         }
     }
 
-    fn dispatch_tool_batch(
+    async fn dispatch_tools(
         &mut self,
-        batch: &mut ToolBatch,
-        turn_id: &str,
-        cancellation: &CancellationToken,
-        pressure_updates: Option<&watch::Receiver<()>>,
-    ) -> Result<bool, ThreadError> {
-        use crate::tool::opaque::{ExecutionMode, ToolError};
-        if batch.waiting.is_some()
-            || batch.next >= batch.output.tool_calls.len()
-            || batch
-                .capacity_wait
-                .as_ref()
-                .is_some_and(AdmissionWatch::waiting)
-            || !self.storage_admission_ready()
-        {
-            return Ok(false);
+        io: &mut OwnerIo,
+        output: &ModelStepOutput,
+    ) -> Result<DispatchSummary, ThreadError> {
+        if output.tool_calls.is_empty() {
+            return Ok(DispatchSummary::default());
         }
-        if batch.receipt_operation.is_none() {
-            let operation = format!("batch-receipts:{}", batch.output.attempt_id);
-            let bytes =
-                batch.output.tool_calls[batch.next..]
-                    .iter()
-                    .try_fold(0_u64, |total, call| {
-                        let bytes = 2_048
-                            + (call.call_id.len() as u64) * 8
-                            + (call.tool_id.len() as u64) * 4;
-                        total
-                            .checked_add(bytes)
-                            .ok_or(ThreadError::RevisionExhausted)
-                    })?;
-            let watch = AdmissionWatch::before_attempt(pressure_updates);
-            let reservation = match reserve_exact(self.cold.clone(), &self.id, &operation, bytes) {
-                Ok(reservation) => reservation,
-                Err(refusal) => {
-                    batch.capacity_wait = Some(watch.after_refusal(self, refusal));
-                    self.pause_for_output_capacity();
-                    return Ok(false);
+
+        let operation = format!("batch-receipts:{}", output.attempt_id);
+        let bytes = output.tool_calls.iter().try_fold(0_u64, |total, call| {
+            let bytes = 2_048 + (call.call_id.len() as u64) * 8 + (call.tool_id.len() as u64) * 4;
+            total
+                .checked_add(bytes)
+                .ok_or(ThreadError::RevisionExhausted)
+        })?;
+        let mut capacity_wait: Option<AdmissionWatch> = None;
+        self.pump_until(io, |owner, io| {
+            if let Err(error) = owner.check_turn_terminal() {
+                return Some(Err(error));
+            }
+            if capacity_wait.as_ref().is_some_and(AdmissionWatch::waiting)
+                || !owner.storage_admission_ready()
+            {
+                return None;
+            }
+            let watch = AdmissionWatch::before_attempt(io.pressure_updates.as_ref());
+            match reserve_exact(owner.cold.clone(), &owner.id, &operation, bytes) {
+                Ok(reservation) => {
+                    owner
+                        .operation_budgets
+                        .insert(operation.clone(), Arc::new(reservation));
+                    owner.output_capacity_admitted();
+                    Some(Ok(()))
                 }
-            };
-            batch.capacity_wait = None;
-            self.operation_budgets
-                .insert(operation.clone(), Arc::new(reservation));
-            batch.receipt_operation = Some(operation);
-            self.output_capacity_admitted();
+                Err(refusal) => {
+                    capacity_wait = Some(watch.after_refusal(owner, refusal));
+                    owner.pause_for_output_capacity();
+                    None
+                }
+            }
+        })
+        .await?;
+
+        let result = self
+            .dispatch_calls(io, &output.tool_calls, &operation)
+            .await;
+        // On failure the Turn must pair outstanding calls before releasing the receipt quota.
+        if result.is_ok() {
+            self.settle_operation_output(&operation);
         }
-        let operation = batch
-            .receipt_operation
-            .as_deref()
-            .ok_or(ThreadError::InvalidIdentity)?;
-        for _ in 0..8 {
-            let Some(call) = batch.output.tool_calls.get(batch.next) else {
-                return Ok(false);
-            };
+        result
+    }
+
+    async fn dispatch_calls(
+        &mut self,
+        io: &mut OwnerIo,
+        calls: &[crate::model::ModelToolCall],
+        receipt_operation: &str,
+    ) -> Result<DispatchSummary, ThreadError> {
+        use crate::tool::opaque::ExecutionMode;
+
+        let run = self.active.as_ref().expect("dispatch owns a run");
+        let turn_id = run.input.turn_id.clone();
+        let cancellation = run.turn_cancel.clone();
+        let mut summary = DispatchSummary::default();
+        for (index, call) in calls.iter().enumerate() {
+            if index % 8 == 0 {
+                tokio::task::yield_now().await;
+            }
+            self.pump_until(io, |owner, _| {
+                if let Err(error) = owner.check_turn_terminal() {
+                    return Some(Err(error));
+                }
+                owner.storage_admission_ready().then_some(Ok(()))
+            })
+            .await?;
             let mode = self
                 .pending
                 .get(&call.call_id)
                 .map(|pending| pending.executor.execution_mode());
-            let rejection = match &call.rejection {
-                Some(crate::model::ModelToolCallRejection::UnknownTool { .. }) => {
-                    Some(ToolError::new(ThreadError::ToolPermissionRevoked))
+            let wake = match self.start_dispatch_call(call, mode, &cancellation) {
+                Ok(execution) if mode == Some(ExecutionMode::Inline) => {
+                    self.primary = Some(PrimaryWork::new(false, async move {
+                        PrimaryCompletion::InlineTool(execution.await)
+                    }));
+                    let PrimaryCompletion::InlineTool(completion) = self.wait_primary(io).await
+                    else {
+                        unreachable!("dispatch owns the inline call");
+                    };
+                    self.commit_inline_receipt(completion)?
                 }
-                Some(rejection) => Some(ToolError::new(ThreadError::ModelOutput(
+                Ok(execution) => {
+                    // Program admission already paired the task receipt in start_task.
+                    self.background.push(execution);
+                    WakePolicy::Passive
+                }
+                Err(error) => {
+                    self.reject_control_call(call, &turn_id, error, receipt_operation)?;
+                    WakePolicy::Wake
+                }
+            };
+            summary.immediate_wake |= wake == WakePolicy::Wake;
+        }
+        Ok(summary)
+    }
+
+    fn start_dispatch_call(
+        &mut self,
+        call: &crate::model::ModelToolCall,
+        mode: Option<crate::tool::opaque::ExecutionMode>,
+        cancellation: &CancellationToken,
+    ) -> Result<super::tool_execution::ToolExecutionFuture, crate::tool::opaque::ToolError> {
+        use crate::model::ModelToolCallRejection;
+        use crate::tool::opaque::ToolError;
+        match &call.rejection {
+            Some(ModelToolCallRejection::UnknownTool { .. }) => {
+                return Err(ToolError::new(ThreadError::ToolPermissionRevoked));
+            }
+            Some(rejection) => {
+                return Err(ToolError::new(ThreadError::ModelOutput(
                     ModelOutputViolation::ToolCallRejected {
                         call_id: call.call_id.clone(),
                         rejection: rejection.clone(),
                     },
-                ))),
-                None if mode.is_none() => Some(ToolError::new(ThreadError::ToolPermissionRevoked)),
-                None => None,
-            };
-            let start = if let Some(error) = rejection {
-                Err(error)
-            } else {
-                self.begin_tool_execution(call.call_id.clone(), cancellation.clone())
-                    .map_err(|error| match error {
-                        ToolStartError::Capacity(refusal) => ToolError::new(
-                            super::tool_execution::ToolCapacityUnavailable(refusal.release()),
-                        ),
-                        ToolStartError::Execution(error) => ToolError::new(error),
-                    })
-            };
-            batch.next += 1;
-            match start {
-                Ok(execution) => {
-                    self.background.push(execution);
-                    if mode == Some(ExecutionMode::Inline) {
-                        batch.waiting = Some(call.call_id.clone());
-                        return Ok(false);
-                    }
-                }
-                Err(error) => {
-                    self.reject_control_call(call, turn_id, error, operation)?;
-                    batch.ready = true;
-                }
+                )));
             }
+            None if mode.is_none() => {
+                return Err(ToolError::new(ThreadError::ToolPermissionRevoked));
+            }
+            None => (),
         }
-        Ok(batch.next < batch.output.tool_calls.len())
+        self.begin_tool_execution(call.call_id.clone(), cancellation.clone())
+            .map_err(|error| match error {
+                ToolStartError::Capacity(refusal) => ToolError::new(
+                    super::tool_execution::ToolCapacityUnavailable(refusal.release()),
+                ),
+                ToolStartError::Execution(error) => ToolError::new(error),
+            })
     }
 
     pub(super) fn begin_closing(
@@ -753,7 +751,7 @@ impl Owner {
         }
     }
 
-    fn advance_close(&mut self) -> Result<bool, ThreadError> {
+    pub(super) fn advance_close(&mut self) -> Result<bool, ThreadError> {
         let LifecycleControl::Closing(machine) = &self.lifecycle else {
             return Ok(false);
         };
@@ -920,7 +918,8 @@ impl Owner {
             waiting_for_runtime,
             current_step_inputs: Vec::new(),
             reply,
-            phase: RunPhase::Starting,
+            fault: None,
+            sdk_retry_of: None,
             started: tokio::time::Instant::now(),
             steps: 0,
             attempt_seq: 1,
@@ -936,426 +935,237 @@ impl Owner {
         Ok(())
     }
 
-    /// Only bounded, local transitions run here. Returning true requests another fair loop tick.
-    pub(super) fn start_ready_work(
-        &mut self,
-        pressure_updates: Option<&watch::Receiver<()>>,
-    ) -> Result<bool, ThreadError> {
-        self.retire_revoked_runtime_tools()?;
-        let pending_runtime = self.pending_input_model_generation();
-        if let Some(run) = self.active.as_mut()
-            && matches!(run.reply, RunReply::Driver)
-            && matches!(run.phase, RunPhase::Starting)
-            && run.waiting_for_runtime.is_none()
-        {
-            run.waiting_for_runtime = pending_runtime;
-        }
-        self.install_ready_bundle();
-        if self.primary.is_some() {
-            return Ok(false);
-        }
-        if self
-            .active
-            .as_ref()
-            .is_some_and(|run| run.is_turn_cancelled(self.interrupt.is_closing()))
-        {
-            if let Some(run) = self
-                .active
-                .as_ref()
-                .filter(|run| self.interrupt.stops() != run.start_stops)
-            {
-                let turn_id = run.input.turn_id.clone();
-                if self.stopping_turn.as_deref() != Some(&turn_id) && !self.interrupt.is_closing() {
-                    self.stopping_turn = Some(turn_id.clone());
-                    self.pause_execution();
-                    self.cancel_turn_tasks(&turn_id)?;
-                }
-            }
-            let settling = matches!(
-                self.active.as_ref().map(|r| &r.phase),
-                Some(RunPhase::Settling(_))
-            );
-            if !settling {
-                self.settle_run(Err(ThreadError::Cancelled));
-            }
-        }
-        let Some(mut run) = self.active.take() else {
-            self.settle_drain_waiters();
-            if self.lifecycle.is_closing() {
-                return self.advance_close();
-            }
-            return self.start_immediate_work();
+    pub(super) fn observe_turn_stop(&mut self) -> Result<(), ThreadError> {
+        let Some(run) = self.active.as_ref() else {
+            return Ok(());
         };
-        let phase = std::mem::replace(&mut run.phase, RunPhase::Preparing);
-        match phase {
-            RunPhase::Starting => {
-                // A model replacement can wait for open or old tool leases while the mailbox
-                // accepts the next input. Keep that input at the turn boundary until installation.
-                if run.waiting_for_runtime.is_some() {
-                    run.phase = RunPhase::Starting;
-                    self.active = Some(run);
-                    return Ok(false);
-                }
-                if !matches!(run.reply, RunReply::Step(_) | RunReply::Compact(_)) {
-                    let mut turns = self.state.turns.to_vec();
-                    turns.push(TurnRecord {
-                        turn_id: run.input.turn_id.clone(),
-                        input_id: run.primary_input_id.clone(),
-                        state: TurnState::Running,
-                        model_steps: 0,
-                        elapsed_ms: None,
-                    });
-                    self.state.turns = turns.into();
-                }
-                self.enter_running_execution(&run.input.turn_id);
-                run.phase = RunPhase::NextStep {
-                    content: std::mem::take(&mut run.input.content),
-                    retry_of: None,
-                };
-                self.active = Some(run);
-                self.publish()?;
-                Ok(true)
-            }
-            RunPhase::NextStep { content, retry_of } => {
-                if !self.storage_admission_ready() {
-                    run.phase = RunPhase::NextStep { content, retry_of };
-                    self.active = Some(run);
-                    return Ok(false);
-                }
-                let attempt_id = if let Some(attempt_id) = run.next_attempt.take() {
-                    attempt_id
-                } else {
-                    let attempt_seq = run.attempt_seq;
-                    let Some(next_seq) = run.attempt_seq.checked_add(1) else {
-                        self.active = Some(run);
-                        return Err(ThreadError::RevisionExhausted);
-                    };
-                    run.attempt_seq = next_seq;
-                    self.turn_attempt_identity(&run.input.attempt_prefix, attempt_seq)
-                };
-                let input = StepInput {
-                    turn_id: run.input.turn_id.clone(),
-                    attempt_id,
-                    content,
-                    cancellation: run.turn_cancel.clone(),
-                };
-                self.active = Some(run);
-                if retry_of.is_none() {
-                    self.materialize_program_ticks()?;
-                }
-                let step = self.freeze_step(input, self.tools.freeze(), retry_of)?;
-                self.start_preparing_step(step, false)?;
-                Ok(self.primary.is_none())
-            }
-            RunPhase::RequestReady(step) => {
-                if !self.storage_admission_ready() {
-                    run.phase = RunPhase::RequestReady(step);
-                    self.active = Some(run);
-                    return Ok(false);
-                }
-                let operation = step.input.attempt_id.clone();
-                if self.try_reserve_operation_output(&operation).is_err() {
-                    run.phase = RunPhase::RequestReady(step);
-                    self.active = Some(run);
-                    self.pause_for_output_capacity();
-                    return Ok(false);
-                }
-                self.output_capacity_admitted();
-                self.active = Some(run);
-                let repair = step.recovery_error.clone();
-                self.build_model_request(*step)
-                    .map_err(|error| super::model_step::with_model_repair(repair, error))?;
-                Ok(false)
-            }
-            RunPhase::ToolBatch(mut batch) => {
-                let dispatch = self.dispatch_tool_batch(
-                    &mut batch,
-                    &run.input.turn_id,
-                    &run.turn_cancel,
-                    pressure_updates,
-                );
-                let more = match dispatch {
-                    Ok(more) => more,
-                    Err(error) => {
-                        run.phase = RunPhase::ToolBatch(batch);
-                        self.active = Some(run);
-                        return Err(error);
-                    }
-                };
-                if batch.waiting.is_none() && batch.next == batch.output.tool_calls.len() {
-                    if let Some(operation) = batch.receipt_operation.take() {
-                        self.settle_operation_output(&operation);
-                    }
-                    run.phase = if matches!(run.reply, RunReply::Step(_))
-                        || run.input.max_model_steps.reached(run.steps)
-                    {
-                        RunPhase::Settling(Ok(TurnCompletion {
-                            model_steps: run.steps,
-                            outcome: if matches!(run.reply, RunReply::Step(_)) {
-                                TurnOutcome::Completed
-                            } else {
-                                TurnOutcome::StepLimit
-                            },
-                            last_output: batch.output,
-                        }))
-                    } else {
-                        RunPhase::Waiting {
-                            output: batch.output,
-                            control_ready: batch.ready,
-                        }
-                    };
-                    self.active = Some(run);
-                    Ok(true)
-                } else {
-                    run.phase = RunPhase::ToolBatch(batch);
-                    self.active = Some(run);
-                    Ok(more)
-                }
-            }
-            RunPhase::Waiting {
-                output,
-                control_ready,
-            } => {
-                let ready = !self.turn_admission_held() && (control_ready || self.ready_for_step());
-                if ready
-                    && !self.has_pending_model_switch()
-                    && !run.input.max_model_steps.reached(run.steps)
-                {
-                    run.phase = RunPhase::NextStep {
-                        content: Vec::new(),
-                        retry_of: None,
-                    };
-                    self.active = Some(run);
-                    return Ok(true);
-                }
-                if !self.has_live_program() {
-                    if self.tools.requires_review_report() && !run.review_report_committed {
-                        if run.review_report_reminded
-                            || run.input.max_model_steps.reached(run.steps)
-                        {
-                            run.phase =
-                                RunPhase::Settling(Err(ThreadError::RequiredReviewReportMissing));
-                        } else {
-                            if let Err(error) =
-                                self.queue_review_report_reminder(&run.input.turn_id)
-                            {
-                                self.active = Some(run);
-                                return Err(error);
-                            }
-                            run.review_report_reminded = true;
-                            run.phase = RunPhase::Waiting {
-                                output,
-                                control_ready: false,
-                            };
-                        }
-                        self.active = Some(run);
-                        return Ok(true);
-                    }
-                    run.phase = RunPhase::Settling(Ok(TurnCompletion {
-                        model_steps: run.steps,
-                        outcome: TurnOutcome::Completed,
-                        last_output: output,
-                    }));
-                    self.active = Some(run);
-                    return Ok(true);
-                }
-                run.phase = RunPhase::Waiting {
-                    output,
-                    control_ready,
-                };
-                self.active = Some(run);
-                self.note_execution_phase(ExecutionPhase::Waiting);
-                Ok(false)
-            }
-            RunPhase::Settling(result) => {
-                if !matches!(run.reply, RunReply::Step(_))
-                    && matches!(
-                        &result,
-                        Ok(completion) if completion.outcome == TurnOutcome::Completed
-                    )
-                    && !self.interrupt.is_closing()
-                    && self.stopping_turn.is_none()
-                    && !matches!(
-                        self.driver,
-                        input::ExecutionDriver::Stopped | input::ExecutionDriver::Failed(_)
-                    )
-                    && !run.input.max_model_steps.reached(run.steps)
-                    && self.has_pending_immediate_inputs()
-                    && !self.has_pending_model_switch()
-                {
-                    run.phase = RunPhase::NextStep {
-                        content: Vec::new(),
-                        retry_of: None,
-                    };
-                    self.active = Some(run);
-                    return Ok(true);
-                }
-                if matches!(result, Err(ThreadError::Cancelled))
-                    && (self.state.tasks.values().any(|task| {
-                        !task.status.is_terminal()
-                            && task.turn_id == run.input.turn_id
-                            && self.executions.token(&task.id).is_some()
-                    }) || self.state.live_calls.iter().any(|(call_id, turn_id)| {
-                        turn_id == &run.input.turn_id
-                            && self
-                                .executions
-                                .token(&super::tool_execution::tool_output_operation(call_id))
-                                .is_some()
-                    }))
-                {
-                    run.phase = RunPhase::Settling(result);
-                    self.active = Some(run);
-                    return Ok(false);
-                }
-                self.finish_run(run, result)?;
-                Ok(true)
-            }
-            RunPhase::Preparing => {
-                self.active = Some(run);
-                Ok(false)
-            }
+        if !self.interrupt.is_closing()
+            && self.interrupt.stops() != run.start_stops
+            && self.stopping_turn.as_deref() != Some(&run.input.turn_id)
+        {
+            let turn_id = run.input.turn_id.clone();
+            self.stopping_turn = Some(turn_id.clone());
+            self.pause_execution();
+            self.cancel_turn_tasks(&turn_id)?;
         }
-    }
-
-    fn stage_model_request(&mut self, step: StepWork) -> Result<(), ThreadError> {
-        self.active
-            .as_mut()
-            .ok_or(ThreadError::InvalidIdentity)?
-            .phase = RunPhase::RequestReady(Box::new(step));
         Ok(())
     }
 
-    pub(super) fn start_preparing_step(
-        &mut self,
-        mut step: StepWork,
-        forced: bool,
-    ) -> Result<(), ThreadError> {
-        self.apply_pending_runtime_facts()
-            .map_err(|error| step.repair_failure(error))?;
-        self.enter_model_execution(ModelExecutionPhase::PreparingContext);
-        match self
-            .start_context_preparation(
-                &step.input,
-                &mut step.plan,
-                &step.frozen_input,
-                forced,
-                step.compaction_applied,
-                if forced {
-                    step.retry_of.as_deref()
-                } else {
-                    None
-                },
-            )
-            .map_err(|error| step.repair_failure(error))?
-        {
-            Some(work) => {
-                self.primary = Some(PrimaryWork::new(false, async move {
-                    PrimaryCompletion::Preparation {
-                        step,
-                        completion: work.await,
-                        forced,
+    pub(super) fn check_turn_terminal(&mut self) -> Result<(), ThreadError> {
+        let run = self.active.as_mut().expect("active execution");
+        if let Some(error) = run.fault.take() {
+            return Err(error);
+        }
+        if run.is_turn_cancelled(self.interrupt.is_closing()) {
+            return Err(ThreadError::Cancelled);
+        }
+        Ok(())
+    }
+
+    pub(super) async fn execute_run(&mut self, io: &mut OwnerIo) {
+        let result = if matches!(self.active.as_ref().unwrap().reply, RunReply::Compact(_)) {
+            match self.run_compact(io).await {
+                Ok(()) => {
+                    let run = self.active.take().unwrap();
+                    self.finish_current_work_if_idle();
+                    self.finish_execution(&run.input.turn_id);
+                    if let RunReply::Compact(reply) = run.reply {
+                        let _ = reply.send(Ok(self.state.context.clone()));
                     }
-                }));
-                Ok(())
+                    return;
+                }
+                Err(error) => Err(error),
             }
-            None if forced => Err(step.repair_failure(ThreadError::InvalidContext)),
-            None => self.stage_model_request(step),
+        } else {
+            self.run_turn(io).await
+        };
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|run| run.turn_cancel.is_cancelled())
+            || matches!(result, Err(ThreadError::Cancelled))
+        {
+            // Independent tasks from older Turns have their own lifetimes.
+            if result.is_err() {
+                let turn_id = self.active.as_ref().unwrap().input.turn_id.clone();
+                if let Err(error) = self.cancel_turn_tasks(&turn_id) {
+                    self.fail_owner_work(error);
+                }
+            }
+            self.pump_until(io, |owner, _| {
+                (!owner.has_running_turn_calls()).then_some(())
+            })
+            .await;
+        }
+        let mut run = self.active.take().expect("run owned until settlement");
+        let result = run.fault.take().map_or(result, Err);
+        if let Err(error) = self.finish_run(run, result) {
+            self.fail_owner_work(error);
         }
     }
 
-    pub(super) fn accept_primary(
+    fn has_running_turn_calls(&self) -> bool {
+        let turn_id = &self.active.as_ref().unwrap().input.turn_id;
+        self.state.tasks.values().any(|task| {
+            !task.status.is_terminal()
+                && &task.turn_id == turn_id
+                && self.executions.token(&task.id).is_some()
+        }) || self.state.live_calls.iter().any(|(call_id, origin)| {
+            origin == turn_id
+                && self
+                    .executions
+                    .token(&super::tool_execution::tool_output_operation(call_id))
+                    .is_some()
+        })
+    }
+
+    async fn run_turn(&mut self, io: &mut OwnerIo) -> Result<TurnCompletion, ThreadError> {
+        self.begin_turn(io).await?;
+        let run = self.active.as_mut().unwrap();
+        let mut next = StepSeed::initial(
+            std::mem::take(&mut run.input.content),
+            run.sdk_retry_of.take(),
+        );
+
+        let mut starting_next_step = false;
+        loop {
+            let output = self.model_step(io, &mut next, starting_next_step).await?;
+            let dispatch = self.dispatch_tools(io, &output).await?;
+            if let Some(outcome) = self.step_boundary_completion(&output)? {
+                return Ok(self.turn_completion(output, outcome));
+            }
+            match self.join_next(io, &output, dispatch).await? {
+                JoinResult::Continue => {
+                    next = StepSeed::next();
+                    starting_next_step = true;
+                }
+                JoinResult::Finished => {
+                    return Ok(self.turn_completion(output, TurnOutcome::Completed));
+                }
+            }
+        }
+    }
+
+    async fn begin_turn(&mut self, io: &mut OwnerIo) -> Result<(), ThreadError> {
+        self.pump_until(io, |owner, _| {
+            let pending = owner.pending_input_model_generation();
+            let run = owner.active.as_mut().unwrap();
+            if matches!(run.reply, RunReply::Driver) && run.waiting_for_runtime.is_none() {
+                run.waiting_for_runtime = pending;
+            }
+            owner.install_ready_bundle();
+            if let Err(error) = owner.check_turn_terminal() {
+                return Some(Err(error));
+            }
+            owner
+                .active
+                .as_ref()
+                .unwrap()
+                .waiting_for_runtime
+                .is_none()
+                .then_some(Ok(()))
+        })
+        .await?;
+        let run = self.active.as_ref().unwrap();
+        if !matches!(run.reply, RunReply::Step(_) | RunReply::Compact(_)) {
+            let mut turns = self.state.turns.to_vec();
+            turns.push(TurnRecord {
+                turn_id: run.input.turn_id.clone(),
+                input_id: run.primary_input_id.clone(),
+                state: TurnState::Running,
+                model_steps: 0,
+                elapsed_ms: None,
+            });
+            self.state.turns = turns.into();
+        }
+        let turn_id = run.input.turn_id.clone();
+        self.enter_running_execution(&turn_id);
+        self.publish()
+    }
+
+    fn step_boundary_completion(
+        &mut self,
+        output: &ModelStepOutput,
+    ) -> Result<Option<TurnOutcome>, ThreadError> {
+        self.check_turn_terminal()?;
+        let run = self.active.as_ref().unwrap();
+        if matches!(run.reply, RunReply::Step(_)) {
+            return Ok(Some(TurnOutcome::Completed));
+        }
+        Ok(
+            (!output.tool_calls.is_empty() && run.input.max_model_steps.reached(run.steps))
+                .then_some(TurnOutcome::StepLimit),
+        )
+    }
+
+    fn turn_completion(
+        &self,
+        last_output: ModelStepOutput,
+        outcome: TurnOutcome,
+    ) -> TurnCompletion {
+        TurnCompletion {
+            model_steps: self.active.as_ref().unwrap().steps,
+            outcome,
+            last_output,
+        }
+    }
+
+    async fn join_next(
+        &mut self,
+        io: &mut OwnerIo,
+        output: &ModelStepOutput,
+        dispatch: DispatchSummary,
+    ) -> Result<JoinResult, ThreadError> {
+        self.pump_until(io, |owner, _| {
+            loop {
+                owner.install_ready_bundle();
+                if let Err(error) = owner.check_turn_terminal() {
+                    return Some(Err(error));
+                }
+                let run = owner.active.as_ref().unwrap();
+                let limit = run.input.max_model_steps.reached(run.steps);
+                if !limit
+                    && owner.model_boundary_open()
+                    && !owner.turn_admission_held()
+                    && (dispatch.immediate_wake || owner.ready_for_step())
+                {
+                    return Some(Ok(JoinResult::Continue));
+                }
+                if output.tool_calls.is_empty()
+                    && !owner.has_live_program()
+                    && !owner.has_pending_interaction()
+                    && (limit || !owner.has_pending_deliverable_work())
+                {
+                    let run = owner.active.as_mut().unwrap();
+                    if !owner.tools.requires_review_report() || run.review_report_committed {
+                        return Some(Ok(JoinResult::Finished));
+                    }
+                    if limit || run.review_report_reminded {
+                        return Some(Err(ThreadError::RequiredReviewReportMissing));
+                    }
+                    run.review_report_reminded = true;
+                    let turn_id = run.input.turn_id.clone();
+                    if let Err(error) = owner.queue_review_report_reminder(&turn_id) {
+                        return Some(Err(error));
+                    }
+                    continue;
+                }
+                if owner.state.model_execution.is_some() {
+                    owner.state.model_execution = None;
+                    owner.publish_snapshot();
+                }
+                owner.note_execution_waiting();
+                return None;
+            }
+        })
+        .await
+    }
+
+    pub(super) fn finish_close_work(
         &mut self,
         completion: PrimaryCompletion,
     ) -> Result<(), ThreadError> {
         match completion {
-            PrimaryCompletion::Preparation {
-                mut step,
-                completion,
-                forced,
-            } => {
-                let has_compaction_candidate = completion.has_compaction_candidate();
-                let result = self.finish_context_preparation(
-                    &step.input,
-                    &mut step.plan,
-                    completion,
-                    forced && step.recovery_error.is_some(),
-                );
-                if !has_compaction_candidate
-                    && step.preparation_refresh == 0
-                    && matches!(
-                        result,
-                        Err(ThreadError::ContextConflict { .. }
-                            | ThreadError::ExtensionConflict { .. })
-                    )
-                {
-                    step.preparation_refresh += 1;
-                    self.start_preparing_step(step, forced)?;
-                } else {
-                    let compacted = result.map_err(|error| step.repair_failure(error))?;
-                    if forced && !compacted {
-                        return Err(step.repair_failure(ThreadError::InvalidContext));
-                    }
-                    if forced && step.retry_of.is_some() {
-                        step.retry_of = None;
-                        step.compaction_applied = true;
-                        self.start_preparing_step(step, false)?;
-                        return Ok(());
-                    }
-                    if matches!(
-                        self.active.as_ref().map(|r| &r.reply),
-                        Some(RunReply::Compact(_))
-                    ) {
-                        let run = self.active.take().unwrap();
-                        self.finish_step(&step.input.attempt_id);
-                        self.finish_execution(&run.input.turn_id);
-                        if let RunReply::Compact(reply) = run.reply {
-                            let _ = reply.send(Ok(self.state.context.clone()));
-                        }
-                    } else {
-                        self.stage_model_request(step)?;
-                    }
-                }
-            }
-            PrimaryCompletion::PreparedModel {
-                model,
-                mut step,
-                result,
-            } => {
-                self.model = Some(model);
-                if step.input.cancellation.is_cancelled() {
-                    return Err(ThreadError::Cancelled);
-                }
-                match result {
-                    Ok(prepared) => {
-                        let primary = step.recovery_error.clone();
-                        self.admit_prepared_model(step, prepared)
-                            .map_err(|repair| {
-                                super::model_step::with_model_repair(primary, repair)
-                            })?;
-                    }
-                    Err(error)
-                        if error.kind == crate::model::ModelFailureKind::ContextLimit
-                            && self.active.as_ref().is_some_and(|r| !r.recovery_used) =>
-                    {
-                        // This preparation never reached dispatch. Release its unused call and
-                        // output reservation before rebuilding the same pending step.
-                        self.finish_step(&step.input.attempt_id);
-                        self.active.as_mut().unwrap().recovery_used = true;
-                        step.recovery_error = Some(Arc::new(error));
-                        self.start_preparing_step(step, true)?;
-                    }
-                    Err(error) => {
-                        self.finish_step(&step.input.attempt_id);
-                        return Err(step.repair_failure(ThreadError::Model(Arc::new(error))));
-                    }
-                }
-            }
-            PrimaryCompletion::Model { model, step, exit } => {
-                self.model = Some(model);
-                let result = self.reduce_model_result(&step, exit);
-                self.finish_step(&step.input.attempt_id);
-                self.accept_step_result(step, result)?;
-            }
             PrimaryCompletion::ExecutionsJoined(executions) => {
                 self.executions = executions;
                 self.advance_close_stage(CloseStage::JoinTasks, CloseStage::CloseModel);
@@ -1372,110 +1182,9 @@ impl Owner {
                 result.map_err(|error| ThreadError::Tool(Arc::new(error)))?;
                 self.advance_close_stage(CloseStage::CloseTools, CloseStage::Flush);
             }
+            _ => unreachable!("close owns the primary operation"),
         }
         Ok(())
-    }
-
-    fn accept_step_result(
-        &mut self,
-        step: StepWork,
-        result: Result<ModelStepOutput, ThreadError>,
-    ) -> Result<(), ThreadError> {
-        let mut run = self.active.take().ok_or(ThreadError::InvalidIdentity)?;
-        run.current_step_inputs.clear();
-        let Some(steps) = run.steps.checked_add(1) else {
-            self.active = Some(run);
-            return Err(ThreadError::RevisionExhausted);
-        };
-        run.steps = steps;
-        match result {
-            Ok(output) => {
-                if !output.tool_calls.is_empty() {
-                    run.phase = RunPhase::ToolBatch(ToolBatch::new(output));
-                } else if matches!(run.reply, RunReply::Step(_)) {
-                    run.phase = RunPhase::Settling(Ok(TurnCompletion {
-                        model_steps: run.steps,
-                        outcome: TurnOutcome::Completed,
-                        last_output: output,
-                    }));
-                } else if self.has_live_program()
-                    || self.ready_for_step()
-                    || self.tools.requires_review_report()
-                {
-                    run.phase = RunPhase::Waiting {
-                        output,
-                        control_ready: false,
-                    };
-                } else {
-                    run.phase = RunPhase::Settling(Ok(TurnCompletion {
-                        model_steps: run.steps,
-                        outcome: TurnOutcome::Completed,
-                        last_output: output,
-                    }));
-                }
-            }
-            Err(ThreadError::ModelOutput(reason))
-                if reason.is_correctable() && !run.input.max_model_steps.reached(run.steps) =>
-            {
-                run.phase = RunPhase::NextStep {
-                    content: vec![ContextContent::Text {
-                        text: Arc::from(reason.correction_feedback()),
-                    }],
-                    retry_of: Some(step.input.attempt_id),
-                };
-            }
-            Err(ThreadError::Model(error))
-                if error.kind == crate::model::ModelFailureKind::ContextLimit
-                    && !run.recovery_used
-                    && error.context_recovery.as_ref().is_some_and(|recovery| {
-                        recovery.belongs_to(&self.id, &step.input.turn_id, &step.input.attempt_id)
-                    })
-                    && !run.input.max_model_steps.reached(run.steps) =>
-            {
-                run.recovery_used = true;
-                let attempt_seq = run.attempt_seq;
-                let Some(next_seq) = run.attempt_seq.checked_add(1) else {
-                    self.active = Some(run);
-                    return Err(ThreadError::RevisionExhausted);
-                };
-                run.attempt_seq = next_seq;
-                let input = StepInput {
-                    turn_id: run.input.turn_id.clone(),
-                    attempt_id: self.turn_attempt_identity(&run.input.attempt_prefix, attempt_seq),
-                    content: Vec::new(),
-                    cancellation: run.turn_cancel.clone(),
-                };
-                self.active = Some(run);
-                let mut recovery = self
-                    .freeze_step(input, self.tools.freeze(), Some(step.input.attempt_id))
-                    .map_err(|repair| {
-                        super::model_step::with_model_repair(Some(error.clone()), repair)
-                    })?;
-                recovery.recovery_error = Some(error);
-                return self.start_preparing_step(recovery, true);
-            }
-            Err(error) => {
-                let error = if step
-                    .recovery_error
-                    .as_ref()
-                    .and_then(|error| error.context_recovery.as_ref())
-                    .is_some_and(|grant| !grant.is_consumed())
-                {
-                    step.repair_failure(error)
-                } else {
-                    error
-                };
-                run.phase = RunPhase::Settling(Err(error));
-            }
-        }
-        self.active = Some(run);
-        Ok(())
-    }
-
-    pub(super) fn settle_run(&mut self, result: Result<TurnCompletion, ThreadError>) {
-        if let Some(run) = self.active.as_mut() {
-            run.phase = RunPhase::Settling(result);
-        }
     }
 
     fn finish_run(
