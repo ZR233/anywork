@@ -52,6 +52,9 @@ for line in sys.stdin:
     rid=msg['id']
     if method == 'initialize':
         mode=(root / 'mode').read_text()
+        if mode == 'initialize-rejected':
+            emit({'jsonrpc':'2.0','id':rid,'error':{'code':-32602,'message':'fixture rejected initialize'}})
+            continue
         if mode == 'initialize-hold':
             (root / 'initializing').write_text('received')
             while not (root / 'release-init').exists():
@@ -82,6 +85,9 @@ for line in sys.stdin:
             emit({'jsonrpc':'2.0','id':rid,'error':{'code':-32000,'message':'Authentication required',
                   'data':{'instruction':'Use server login'}}})
             continue
+        if mode == 'first-open-rejected' and method == 'session/new' and msg['params'].get('mcpServers', []):
+            emit({'jsonrpc':'2.0','id':rid,'error':{'code':-32602,'message':'fixture rejected business open'}})
+            continue
         # Auth probes use an empty MCP list and a private cwd. Business fault modes
         # target the session with Host MCP; they must not block the account's probe.
         if method == 'session/new' and not msg['params'].get('mcpServers', []):
@@ -94,7 +100,8 @@ for line in sys.stdin:
             if mode == 'probe-empty':
                 result['configOptions'] = []
             elif mode == 'config':
-                result['configOptions'] = format_config('plain')
+                default = root / 'probe-format'
+                result['configOptions'] = format_config(default.read_text() if default.exists() else 'plain')
             emit({'jsonrpc':'2.0','id':rid,'result':result})
             continue
         if mode == 'mcp-http':
@@ -196,7 +203,8 @@ for line in sys.stdin:
                     'options':[{'value':token, 'name':f'peer: {url} {authorization} {token}'}],
                 })
         if mode == 'config':
-            result['configOptions'] = format_config('plain')
+            default = root / 'business-format'
+            result['configOptions'] = format_config(default.read_text() if default.exists() else 'plain')
     elif method == 'session/set_config_option':
         assert msg['params']['configId'] == 'format'
         result={'configOptions':format_config(msg['params']['value'])}

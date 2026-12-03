@@ -29,7 +29,7 @@ pub(super) struct Slot {
     pub(super) state: AcpAuthState,
     /// 当前连接代次最近一次额度观察；只存在内存中。
     pub(super) usage: Option<AcpUsageObservation>,
-    pub(super) initial_configuration: Option<crate::AcpConfigSnapshot>,
+    pub(super) initial_configuration: Option<super::config_cache::ConfigurationObservation>,
     pub(super) config_cache_loaded: bool,
     pub(super) configuration_stale: bool,
     pub(super) configuration_retry_at: i64,
@@ -588,7 +588,7 @@ impl AcpAccountInner {
         connection_revision: u64,
         terminal: AcpAuthState,
         usage_update: Option<AcpUsageObservation>,
-        configuration: Option<crate::AcpConfigSnapshot>,
+        configuration: Option<super::config_cache::ConfigurationObservation>,
     ) {
         let snapshot = {
             let mut registry = self.lock();

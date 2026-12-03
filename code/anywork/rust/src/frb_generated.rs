@@ -49,7 +49,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -774671283;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -566296535;
 
 // Section: executor
 
@@ -7649,6 +7649,48 @@ fn wire__crate__api__studio__session_draft__studio_discard_session_draft_impl(
                             crate::api::studio::session_draft::studio_discard_session_draft(
                                 api_thread_id,
                                 api_expected_revision,
+                            )
+                            .await?;
+                        std::result::Result::Ok(output_ok)
+                    })()
+                    .await,
+                )
+            }
+        },
+    )
+}
+fn wire__crate__api__studio__session_draft__studio_discard_session_retry_input_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "studio_discard_session_retry_input",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_thread_id = <String>::sse_decode(&mut deserializer);
+            let api_operation_id = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| async move {
+                transform_result_sse::<_, crate::api::studio::types::error::BridgeError>(
+                    (move || async move {
+                        let output_ok =
+                            crate::api::studio::session_draft::studio_discard_session_retry_input(
+                                api_thread_id,
+                                api_operation_id,
                             )
                             .await?;
                         std::result::Result::Ok(output_ok)
@@ -29811,25 +29853,26 @@ fn pde_ffi_dispatcher_primary_impl(
 199 => wire__crate__api__studio__session_draft__studio_add_session_draft_attachments_impl(port, ptr, rust_vec_len, data_len),
 200 => wire__crate__api__studio__session_draft__studio_cancel_session_draft_start_impl(port, ptr, rust_vec_len, data_len),
 201 => wire__crate__api__studio__session_draft__studio_discard_session_draft_impl(port, ptr, rust_vec_len, data_len),
-202 => wire__crate__api__studio__session_draft__studio_open_session_draft_impl(port, ptr, rust_vec_len, data_len),
-203 => wire__crate__api__studio__handlers__agent_info__studio_read_acp_agent_info_impl(port, ptr, rust_vec_len, data_len),
-204 => wire__crate__api__studio__session_draft__studio_read_acp_draft_configuration_impl(port, ptr, rust_vec_len, data_len),
-205 => wire__crate__api__studio__session_draft__studio_read_session_draft_attachment_impl(port, ptr, rust_vec_len, data_len),
-206 => wire__crate__api__studio__session_draft__studio_read_session_draft_start_impl(port, ptr, rust_vec_len, data_len),
-207 => wire__crate__api__studio__session_draft__studio_read_session_retry_input_impl(port, ptr, rust_vec_len, data_len),
-208 => wire__crate__api__studio__handlers__agent_info__studio_read_thread_agent_info_impl(port, ptr, rust_vec_len, data_len),
-209 => wire__crate__api__studio__session_draft__studio_remove_session_draft_attachment_impl(port, ptr, rust_vec_len, data_len),
-210 => wire__crate__api__studio__session_draft__studio_save_session_draft_impl(port, ptr, rust_vec_len, data_len),
-211 => wire__crate__api__studio__session_draft__studio_submit_session_draft_impl(port, ptr, rust_vec_len, data_len),
-212 => wire__crate__api__studio__handlers__prompt__submit_prompt_impl(port, ptr, rust_vec_len, data_len),
-213 => wire__crate__api__studio__subscription__shutdown__subscribe_shutdown_progress_impl(port, ptr, rust_vec_len, data_len),
-214 => wire__crate__api__studio__subscription__startup__subscribe_startup_progress_impl(port, ptr, rust_vec_len, data_len),
-215 => wire__crate__api__studio__accounts__commands__sync_account_models_impl(port, ptr, rust_vec_len, data_len),
-216 => wire__crate__api__studio__handlers__ssh__test_ssh_connection_impl(port, ptr, rust_vec_len, data_len),
-217 => wire__crate__api__studio__handlers__attachment__thread_attachment_location_impl(port, ptr, rust_vec_len, data_len),
-218 => wire__crate__api__studio__handlers__mode_editor__thread_mode_definition_schema_impl(port, ptr, rust_vec_len, data_len),
-219 => wire__crate__api__studio__handlers__external_state__update_mcp_document_impl(port, ptr, rust_vec_len, data_len),
-220 => wire__crate__api__studio__handlers__mode_editor__validate_thread_mode_definition_impl(port, ptr, rust_vec_len, data_len),
+202 => wire__crate__api__studio__session_draft__studio_discard_session_retry_input_impl(port, ptr, rust_vec_len, data_len),
+203 => wire__crate__api__studio__session_draft__studio_open_session_draft_impl(port, ptr, rust_vec_len, data_len),
+204 => wire__crate__api__studio__handlers__agent_info__studio_read_acp_agent_info_impl(port, ptr, rust_vec_len, data_len),
+205 => wire__crate__api__studio__session_draft__studio_read_acp_draft_configuration_impl(port, ptr, rust_vec_len, data_len),
+206 => wire__crate__api__studio__session_draft__studio_read_session_draft_attachment_impl(port, ptr, rust_vec_len, data_len),
+207 => wire__crate__api__studio__session_draft__studio_read_session_draft_start_impl(port, ptr, rust_vec_len, data_len),
+208 => wire__crate__api__studio__session_draft__studio_read_session_retry_input_impl(port, ptr, rust_vec_len, data_len),
+209 => wire__crate__api__studio__handlers__agent_info__studio_read_thread_agent_info_impl(port, ptr, rust_vec_len, data_len),
+210 => wire__crate__api__studio__session_draft__studio_remove_session_draft_attachment_impl(port, ptr, rust_vec_len, data_len),
+211 => wire__crate__api__studio__session_draft__studio_save_session_draft_impl(port, ptr, rust_vec_len, data_len),
+212 => wire__crate__api__studio__session_draft__studio_submit_session_draft_impl(port, ptr, rust_vec_len, data_len),
+213 => wire__crate__api__studio__handlers__prompt__submit_prompt_impl(port, ptr, rust_vec_len, data_len),
+214 => wire__crate__api__studio__subscription__shutdown__subscribe_shutdown_progress_impl(port, ptr, rust_vec_len, data_len),
+215 => wire__crate__api__studio__subscription__startup__subscribe_startup_progress_impl(port, ptr, rust_vec_len, data_len),
+216 => wire__crate__api__studio__accounts__commands__sync_account_models_impl(port, ptr, rust_vec_len, data_len),
+217 => wire__crate__api__studio__handlers__ssh__test_ssh_connection_impl(port, ptr, rust_vec_len, data_len),
+218 => wire__crate__api__studio__handlers__attachment__thread_attachment_location_impl(port, ptr, rust_vec_len, data_len),
+219 => wire__crate__api__studio__handlers__mode_editor__thread_mode_definition_schema_impl(port, ptr, rust_vec_len, data_len),
+220 => wire__crate__api__studio__handlers__external_state__update_mcp_document_impl(port, ptr, rust_vec_len, data_len),
+221 => wire__crate__api__studio__handlers__mode_editor__validate_thread_mode_definition_impl(port, ptr, rust_vec_len, data_len),
                         _ => unreachable!(),
                     }
 }

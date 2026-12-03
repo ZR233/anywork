@@ -72,6 +72,35 @@ impl AcpAccountRuntime {
         expected_connection_revision: u64,
         force_refresh: bool,
     ) -> Result<crate::AcpConfigCacheState> {
+        self.load_configuration_cache(account_id, expected_connection_revision)
+            .await?;
+        let request = StartAcpAuthRequest {
+            operation_id: format!("configuration-{}", uuid::Uuid::new_v4()),
+            account_id: account_id.into(),
+            expected_connection_revision,
+            action: crate::AcpAuthAction::Check,
+        };
+        let requested = self.inner.clone();
+        self.inner.config.with_acp_snapshot(|revision, config| {
+            AcpAccountInner::admit_operation(
+                requested,
+                revision,
+                config,
+                request,
+                true,
+                Some(force_refresh),
+            )
+        })??;
+        let registry = self.inner.lock();
+        let slot = configuration_slot(&registry, account_id, expected_connection_revision)?;
+        Ok(configuration_state(slot))
+    }
+
+    async fn load_configuration_cache(
+        &self,
+        account_id: &str,
+        expected_connection_revision: u64,
+    ) -> Result<()> {
         let load_disk = {
             let registry = self.inner.lock();
             !configuration_slot(&registry, account_id, expected_connection_revision)?
@@ -121,32 +150,28 @@ impl AcpAccountRuntime {
                 slot.config_cache_loaded = true;
             }
         }
-        let request = StartAcpAuthRequest {
-            operation_id: format!("configuration-{}", uuid::Uuid::new_v4()),
-            account_id: account_id.into(),
-            expected_connection_revision,
-            action: crate::AcpAuthAction::Check,
-        };
-        let requested = self.inner.clone();
-        self.inner.config.with_acp_snapshot(|revision, config| {
-            AcpAccountInner::admit_operation(
-                requested,
-                revision,
-                config,
-                request,
-                true,
-                Some(force_refresh),
-            )
-        })??;
+        Ok(())
+    }
+
+    pub(in crate::studio::runtime) async fn configuration_observation(
+        &self,
+        account_id: &str,
+        revision: u64,
+    ) -> Result<Option<(uuid::Uuid, crate::AcpConfigSnapshot)>> {
+        self.load_configuration_cache(account_id, revision).await?;
         let registry = self.inner.lock();
-        let slot = configuration_slot(&registry, account_id, expected_connection_revision)?;
-        Ok(configuration_state(slot))
+        let slot = configuration_slot(&registry, account_id, revision)?;
+        Ok(slot
+            .initial_configuration
+            .as_ref()
+            .map(|entry| (entry.observation_id, entry.snapshot.clone())))
     }
 
     pub(in crate::studio::runtime) async fn expire_initial_configuration(
         &self,
         account_id: &str,
         revision: u64,
+        observation_id: uuid::Uuid,
     ) {
         let result = {
             let mut registry = self.inner.lock();
@@ -157,15 +182,19 @@ impl AcpAccountRuntime {
             else {
                 return;
             };
-            let Some(configuration) = &slot.initial_configuration else {
+            if slot.configuration_stale
+                || slot
+                    .initial_configuration
+                    .as_ref()
+                    .is_none_or(|entry| entry.observation_id != observation_id)
+            {
                 return;
-            };
-            let fetched_at = configuration.fetched_at;
+            }
             slot.configuration_stale = true;
             registry.bump();
-            (fetched_at, registry.snapshot())
+            registry.snapshot()
         };
-        self.inner.emit(result.1);
+        self.inner.emit(result);
         let Ok(definition) = self
             .inner
             .config
@@ -173,10 +202,11 @@ impl AcpAccountRuntime {
         else {
             return;
         };
-        let paths = self.inner.store.paths().clone();
-        let fetched_at = result.0;
+        let inner = self.inner.clone();
         let result = tokio::task::spawn_blocking(move || {
-            super::config_cache::expire(&paths, &definition, fetched_at)
+            inner.config.with_acp_snapshot(|_, _| {
+                super::config_cache::expire(inner.store.paths(), &definition, observation_id)
+            })?
         })
         .await;
         if !matches!(result, Ok(Ok(()))) {
@@ -440,7 +470,7 @@ fn configuration_slot<'a>(
 fn configuration_fresh(slot: &super::registry::Slot) -> bool {
     !slot.configuration_stale
         && slot.initial_configuration.as_ref().is_some_and(|snapshot| {
-            let age = crate::studio::unix_seconds().saturating_sub(snapshot.fetched_at);
+            let age = crate::studio::unix_seconds().saturating_sub(snapshot.snapshot.fetched_at);
             (0..super::config_cache::FRESH_SECONDS).contains(&age)
         })
 }
@@ -464,7 +494,11 @@ fn configuration_state(slot: &super::registry::Slot) -> crate::AcpConfigCacheSta
         return State::AuthenticationRequired;
     }
     let refreshing = slot.operation.is_some();
-    match slot.initial_configuration.clone() {
+    match slot
+        .initial_configuration
+        .as_ref()
+        .map(|entry| entry.snapshot.clone())
+    {
         Some(snapshot) if configuration_fresh(slot) && !refreshing && failure.is_none() => {
             State::Ready {
                 snapshot: Box::new(snapshot),

@@ -201,6 +201,11 @@ pub(super) async fn run(
         usage = None;
         configuration = None;
     }
+    let configuration =
+        configuration.map(|snapshot| super::config_cache::ConfigurationObservation {
+            observation_id: uuid::Uuid::new_v4(),
+            snapshot,
+        });
     if let Some(probe_id) = probe_id {
         let definition = plan.definition.clone();
         let snapshot = configuration.clone();

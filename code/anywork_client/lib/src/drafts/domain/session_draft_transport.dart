@@ -7,6 +7,8 @@ import '../../../models.dart';
 abstract interface class SessionDraftTransport {
   Future<SavedSessionDraft?> readSessionRetryInput(String threadId);
 
+  Future<void> discardSessionRetryInput(String threadId, String operationId);
+
   Future<SavedSessionDraft> openSessionDraft();
 
   Future<SavedSessionDraft> saveSessionDraft(

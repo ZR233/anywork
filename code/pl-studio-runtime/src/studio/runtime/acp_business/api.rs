@@ -129,6 +129,10 @@ impl StudioRuntime {
         let definition = self
             .config_runtime
             .resolve_acp_definition(&account_id, expected_connection_revision)?;
+        let cached_configuration = self
+            .acp_accounts
+            .configuration_observation(&account_id, expected_connection_revision)
+            .await?;
         self.thread_modes
             .snapshot()
             .mode(&content.mode)
@@ -137,9 +141,9 @@ impl StudioRuntime {
             .verify_project_workspace(&project)
             .await?;
         let journal = draft.clone();
-        let identity = tokio::task::spawn_blocking(move || journal.begin())
-            .await??
-            .identity;
+        let defaults = self.config_runtime.read()?.config.delegation;
+        let root = tokio::task::spawn_blocking(move || journal.begin(defaults)).await??;
+        let identity = root.identity;
         let input_id = input.input_id.clone();
         let report = |stage, path: Option<&str>, branch: Option<&str>| {
             if let Some(observer) = &observer {
@@ -166,8 +170,6 @@ impl StudioRuntime {
             let journal = draft.clone();
             let workspace_path = business_root.clone();
             tokio::task::spawn_blocking(move || journal.promote(workspace_path)).await??;
-            let delegation = self.config_runtime.read()?.config.delegation;
-            let now = crate::studio::ids::unix_seconds();
             let session_record = SessionDirectoryRecord {
                 session_id: identity.session_id.to_string(),
                 root_agent_id: identity.agent_id.to_string(),
@@ -179,13 +181,11 @@ impl StudioRuntime {
                 }),
                 native_mode: None,
                 workspace_mode: content.workspace_mode,
-                delegation_mode: content.delegation_mode.unwrap_or(delegation.mode),
-                delegation_preference: content
-                    .delegation_preference
-                    .unwrap_or(delegation.preference),
+                delegation_mode: root.delegation.mode,
+                delegation_preference: root.delegation.preference,
                 workspace_path: business_root.clone(),
-                created_at: now,
-                updated_at: now,
+                created_at: root.created_at,
+                updated_at: root.created_at,
                 last_user_message_at: None,
                 archived: false,
             };
@@ -227,6 +227,7 @@ impl StudioRuntime {
                     legacy_mode,
                     lease: lease.clone(),
                     configuration,
+                    cached_configuration,
                 }),
             )?;
             Ok::<_, anyhow::Error>((pending, configured))
@@ -269,13 +270,17 @@ impl StudioRuntime {
         let target = open.target;
         let resources = self.business_resources(&target)?;
         let result = async {
+            let (_, agent) = self
+                .agent_facility
+                .product_events
+                .directory_facts(&target.thread_id)
+                .context("published ACP draft is missing its association")?;
+            let AgentBackend::Acp { reference } = agent.backend else {
+                anyhow::bail!("published ACP draft has a different backend");
+            };
             let journal = draft.clone();
-            tokio::task::spawn_blocking(move || journal.advance(DraftStartState::Published))
-                .await??;
+            tokio::task::spawn_blocking(move || journal.publish_acp(reference)).await??;
             if let Err(error) = configured {
-                self.acp_accounts
-                    .expire_initial_configuration(&account_id, expected_connection_revision)
-                    .await;
                 return Ok(DraftStartState::AcpNeedsInput {
                     thread_id: target.thread_id,
                     error,

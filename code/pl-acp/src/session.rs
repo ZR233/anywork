@@ -179,6 +179,26 @@ pub enum Error {
     Rpc(agent_client_protocol::Error),
 }
 
+/// What is known about the peer's session-open side effect.
+#[derive(Debug, Clone)]
+pub enum OpenOutcome {
+    NotDispatched(Error),
+    ExplicitlyRejected(Error),
+    Unknown(Error),
+    Opened(Arc<NewSessionResponse>),
+}
+
+impl OpenOutcome {
+    fn error(&self) -> Option<&Error> {
+        match self {
+            Self::NotDispatched(error) | Self::ExplicitlyRejected(error) | Self::Unknown(error) => {
+                Some(error)
+            }
+            Self::Opened(_) => None,
+        }
+    }
+}
+
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -640,7 +660,7 @@ impl UserPromptAdmission {
 pub struct Session {
     state: Shared,
     commands: mpsc::Sender<Command>,
-    opened: watch::Receiver<Option<Result<SessionId, Error>>>,
+    opened: watch::Receiver<Option<OpenOutcome>>,
     completion_changes: watch::Receiver<u64>,
     title_changes: watch::Receiver<Option<SessionTitleUpdate>>,
     activity_changes: watch::Receiver<Option<PromptActivity>>,
@@ -724,12 +744,25 @@ impl Session {
     /// 等待本次 open 的真实 ID 或失败，可重复调用；取消等待不撤销 open。
     /// 观察缺口不影响结算；成功不证明产品发布或宿主资源已回收。
     pub async fn opened(&self) -> Result<SessionId, Error> {
+        match self.open_outcome().await {
+            OpenOutcome::Opened(response) => Ok(response.session_id.clone()),
+            OpenOutcome::NotDispatched(error)
+            | OpenOutcome::ExplicitlyRejected(error)
+            | OpenOutcome::Unknown(error) => Err(error),
+        }
+    }
+
+    /// Waits for the open settlement, preserving the distinction between an
+    /// actual wire rejection and a local error after publication.
+    pub async fn open_outcome(&self) -> OpenOutcome {
         let mut opened = self.opened.clone();
         loop {
             if let Some(result) = opened.borrow_and_update().clone() {
                 return result;
             }
-            opened.changed().await.map_err(|_| Error::Closed)?;
+            if opened.changed().await.is_err() {
+                return OpenOutcome::Unknown(Error::Closed);
+            }
         }
     }
 
@@ -1100,6 +1133,8 @@ fn make_channel(
         resumed_without_history: false,
         finished: false,
         opened,
+        open_request: None,
+        open_rejection: None,
         initialized: None,
         capabilities: AgentCapabilities::default(),
         config_options: None,
@@ -1266,7 +1301,9 @@ pub(crate) struct State {
     pub(crate) finished: bool,
     // DriverLifetime settles pending open and closes completion/title/events even when
     // Session retains this original State after the driver exits or is cancelled.
-    opened: watch::Sender<Option<Result<SessionId, Error>>>,
+    opened: watch::Sender<Option<OpenOutcome>>,
+    open_request: Option<agent_client_protocol::RawJsonRpcId>,
+    open_rejection: Option<agent_client_protocol::Error>,
     initialized: Option<Result<InitializeResponse, agent_client_protocol::Error>>,
     capabilities: AgentCapabilities,
     config_options: Option<Vec<SessionConfigOption>>,
@@ -1363,10 +1400,12 @@ impl State {
             return None;
         }
         self.settle_open(Err(Error::Closed));
-        let failure = match self.opened.borrow().as_ref() {
-            Some(Err(error)) => Some(error.clone()),
-            _ => None,
-        };
+        let failure = self
+            .opened
+            .borrow()
+            .as_ref()
+            .and_then(OpenOutcome::error)
+            .cloned();
         if let Some(error) = failure {
             self.emit(Event::Failed(error));
         }
@@ -1421,14 +1460,41 @@ impl State {
         }
     }
 
-    fn settle_open(&self, result: Result<SessionId, Error>) {
+    fn settle_open(&self, result: Result<Arc<NewSessionResponse>, Error>) {
+        let result = match (result, &self.open_rejection) {
+            (Ok(response), _) => OpenOutcome::Opened(response),
+            (Err(_), Some(error)) => OpenOutcome::ExplicitlyRejected(error.clone().into()),
+            (Err(error), None) if self.open_request.is_some() => OpenOutcome::Unknown(error),
+            (Err(error), None) => OpenOutcome::NotDispatched(error),
+        };
         self.opened.send_if_modified(|current| {
-            if current.is_some() {
-                return false;
-            }
+            match (&*current, &result) {
+                (None, _)
+                | (
+                    Some(OpenOutcome::Unknown(_)),
+                    OpenOutcome::Opened(_) | OpenOutcome::ExplicitlyRejected(_),
+                ) => {}
+                _ => return false,
+            };
             *current = Some(result);
             true
         });
+    }
+
+    pub(crate) fn observe_open_rejection(
+        &mut self,
+        id: &agent_client_protocol::RawJsonRpcId,
+        error: &agent_client_protocol::Error,
+    ) {
+        if self.open_request.as_ref() == Some(id) {
+            self.open_rejection = Some(error.clone());
+        }
+    }
+
+    pub(crate) fn observe_late_open(&self, response: &NewSessionResponse) {
+        if self.open_request.is_some() {
+            self.settle_open(Ok(Arc::new(response.clone())));
+        }
     }
 
     /// Builds the hook invocation for a fact observed under the lock and
@@ -1665,12 +1731,11 @@ impl State {
                     instructions.sent = true;
                 }
                 self.updated_at = Some(unix_seconds());
+                self.settle_open(Ok(Arc::new(response.clone())));
                 if self.closing {
-                    self.settle_open(Err(Error::Closed));
                     self.wake.notify_one();
                     return;
                 }
-                self.settle_open(Ok(response.session_id.clone()));
                 self.emit(Event::Ready(response));
             }
             Err(error) => self.fail_open(error.into()),
@@ -2108,6 +2173,9 @@ impl Driver {
     }
 
     fn open(&self, connection: &ConnectionTo<Agent>, owner: &mut State, setup: OpenSetup) {
+        if owner.closing {
+            return;
+        }
         if !owner.capabilities.mcp_capabilities.http
             && setup
                 .mcp_servers
@@ -2151,16 +2219,23 @@ impl Driver {
         let account = self.connection.clone().expect("registered connection");
         let cwd = &self.request.cwd;
         let result = match &self.request.intent {
-            Open::New => connection
-                .prepare_request(
+            Open::New => {
+                let request = connection.prepare_request(
                     NewSessionRequest::new(cwd)
                         .mcp_servers(setup.mcp_servers)
                         .system_prompt(system_prompt),
-                )
-                .on_receiving_result(async move |result| {
+                );
+                owner.open_request = Some(request.raw_id().clone());
+                let result = request.on_receiving_result(async move |result| {
                     account.setup(&state, result);
                     Ok(())
-                }),
+                });
+                if result.is_err() {
+                    // The SDK guarantees failure to register the callback does not publish.
+                    owner.open_request = None;
+                }
+                result
+            }
             Open::Load(id) | Open::Recover(id) if owner.capabilities.load_session => {
                 let id = id.clone();
                 connection

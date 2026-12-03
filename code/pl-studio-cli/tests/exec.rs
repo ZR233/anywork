@@ -1373,8 +1373,10 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
             exited = &mut process => {
                 let output = exited?;
                 anyhow::bail!(
-                    "CLI exited before the {name} export reply reached its gate ({}): {}",
+                    "CLI exited before the {name} export reply reached its gate ({}). Root fixture: {:?}. Child fixture: {:?}. stderr: {}",
                     output.status,
+                    root.live_status(),
+                    child.live_status(),
                     String::from_utf8_lossy(&output.stderr),
                 );
             }

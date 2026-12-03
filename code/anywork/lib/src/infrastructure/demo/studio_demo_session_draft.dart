@@ -11,6 +11,12 @@ mixin _DemoSessionDraft on StudioTransport implements SessionDraftTransport {
       null;
 
   @override
+  Future<void> discardSessionRetryInput(
+    String threadId,
+    String operationId,
+  ) async {}
+
+  @override
   Future<SavedSessionDraft> openSessionDraft() async =>
       _demoDraft ??= SavedSessionDraft(
         sessionId: newPromptInputId(),

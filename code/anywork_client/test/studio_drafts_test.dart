@@ -638,6 +638,46 @@ StudioTurnView _inputTurn(
 );
 
 void main() {
+  test('leaving a composer retains the rejected first input until explicit discard', () async {
+    final transport = _DraftTransport();
+    transport.retryInputs['thread'] = SavedSessionDraft(
+      sessionId: 'session',
+      agentId: 'agent',
+      threadId: 'thread',
+      revision: 1,
+      edit: SessionDraftEdit(
+        workspaceId: _project.id,
+        project: const StartSessionProjectDraft(text: 'rejected input'),
+        backend: const NativeSessionDraftBackend(),
+      ),
+      attachments: const [],
+      activeStart: SessionDraftStartRequest(
+        threadId: 'thread',
+        workspaceId: _project.id,
+        expectedRevision: 1,
+        operationId: 'original-first-input',
+      ),
+    );
+    final client = await _client(transport);
+    final owner = client.drafts.composer('thread');
+    try {
+      await owner.source.waitFor((state) => state.draft == 'rejected input');
+    } finally {
+      await _close(client, transport);
+    }
+    expect(transport.retryInputs, contains('thread'));
+
+    final restarted = _DraftTransport()
+      ..retryInputs.addAll(transport.retryInputs);
+    final reopened = await _client(restarted);
+    addTearDown(() => _close(reopened, restarted));
+    final composer = reopened.drafts.composer('thread');
+    await composer.source.waitFor((state) => state.draft == 'rejected input');
+    await composer.discard();
+    expect(composer.state.draft, isEmpty);
+    expect(restarted.retryInputs, isEmpty);
+  });
+
   test('exit flushes the newest draft before the save timer fires', () async {
     final transport = _DraftTransport();
     final client = await _client(transport);

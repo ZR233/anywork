@@ -45,6 +45,15 @@ Future<BridgeSessionDraft?> studioReadSessionRetryInput({
 }) => RustLib.instance.api
     .crateApiStudioSessionDraftStudioReadSessionRetryInput(threadId: threadId);
 
+Future<void> studioDiscardSessionRetryInput({
+  required String threadId,
+  required String operationId,
+}) => RustLib.instance.api
+    .crateApiStudioSessionDraftStudioDiscardSessionRetryInput(
+      threadId: threadId,
+      operationId: operationId,
+    );
+
 Future<BridgeSessionDraft> studioSaveSessionDraft({
   required String threadId,
   required BigInt expectedRevision,

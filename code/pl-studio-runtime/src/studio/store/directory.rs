@@ -71,12 +71,13 @@ impl DirectoryDelta {
         upsert: SessionDirectoryUpsert<'_>,
     ) -> (Self, SessionDirectoryRecord, AgentDirectoryRecord) {
         let id = upsert.session_id.clone();
-        Self::register_root(upsert, id.clone(), id)
+        Self::register_root(upsert, id.clone(), id, unix_seconds())
     }
 
     pub(in crate::studio) fn register_session_with_identity(
         upsert: SessionDirectoryUpsert<'_>,
         identity: crate::AgentThreadIdentity,
+        created_at: i64,
     ) -> Result<(Self, SessionDirectoryRecord, AgentDirectoryRecord)> {
         anyhow::ensure!(
             identity.parent_agent_id.is_none() && identity.session_id.as_str() == upsert.session_id,
@@ -86,6 +87,7 @@ impl DirectoryDelta {
             upsert,
             identity.agent_id.into_string(),
             identity.thread_id.into_string(),
+            created_at,
         ))
     }
 
@@ -93,6 +95,7 @@ impl DirectoryDelta {
         upsert: SessionDirectoryUpsert<'_>,
         agent_id: String,
         thread_id: String,
+        now: i64,
     ) -> (Self, SessionDirectoryRecord, AgentDirectoryRecord) {
         let SessionDirectoryUpsert {
             session_id,
@@ -103,7 +106,6 @@ impl DirectoryDelta {
             workspace_path,
             role,
         } = upsert;
-        let now = unix_seconds();
         let session = SessionDirectoryRecord {
             session_id: session_id.clone(),
             root_agent_id: agent_id.clone(),

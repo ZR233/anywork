@@ -21,6 +21,15 @@ mixin _FrbSessionDraftTransport implements SessionDraftTransport {
   }
 
   @override
+  Future<void> discardSessionRetryInput(String threadId, String operationId) =>
+      _draftCall(
+        () => frb_draft.studioDiscardSessionRetryInput(
+          threadId: threadId,
+          operationId: operationId,
+        ),
+      );
+
+  @override
   Future<SavedSessionDraft> saveSessionDraft(
     String threadId,
     int expectedRevision,

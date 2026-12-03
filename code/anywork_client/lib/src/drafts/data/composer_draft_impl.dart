@@ -21,11 +21,14 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
   ComposerDraftImpl(this._dependencies, this.threadId)
     : super(const ComposerThreadState.idle()) {
     _observeAcpMetadata();
-    unawaited(_restoreRetryInput());
+    _retryInputRestore = _restoreRetryInput();
   }
 
   final DraftsDependencies _dependencies;
   final String threadId;
+  late final Future<void> _retryInputRestore;
+  Future<void>? _retryInputDiscard;
+  String? _retryInputOperationId;
   final LatestValue<List<ComposerSubmission>> _submissions =
       LatestValue<List<ComposerSubmission>>(const <ComposerSubmission>[]);
   final Map<String, ComposerSubmission> _submissionById = {};
@@ -134,6 +137,7 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
     final original = stamp;
     try {
       final saved = await drafts.readSessionRetryInput(threadId);
+      _retryInputOperationId = saved?.activeStart?.operationId;
       if (saved != null &&
           !_closed &&
           stamp == original &&
@@ -250,7 +254,14 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
     state = next;
   }
 
-  void updateDraft(String value) => apply(state.updateDraft(value));
+  void updateDraft(String value) {
+    final cleared = value.isEmpty && state.draft.isNotEmpty;
+    apply(state.updateDraft(value));
+    if (cleared && state.attachments.isEmpty) {
+      unawaited(_discardRetryInput().catchError(reportFailure));
+    }
+  }
+
   void reportFailure(Object error) => apply(state.reportFailure(error));
 
   Future<void> addLocalAttachments(List<String> paths) =>
@@ -286,13 +297,17 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
         pngBytes: pngBytes,
       );
 
-  Future<void> removeAttachment(String draftId) =>
-      _dependencies.attachments.removeThreadDraft(
-        threadId: threadId,
-        binding: binding,
-        workspaceId: _workspaceId,
-        draftId: draftId,
-      );
+  Future<void> removeAttachment(String draftId) async {
+    await _dependencies.attachments.removeThreadDraft(
+      threadId: threadId,
+      binding: binding,
+      workspaceId: _workspaceId,
+      draftId: draftId,
+    );
+    if (state.draft.isEmpty && state.attachments.isEmpty) {
+      await _discardRetryInput();
+    }
+  }
 
   /// Capture every payload field and stable identity before the first await.
   FrozenComposerSubmission _freezeForSubmit() {
@@ -924,11 +939,29 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
     if (_closed) return;
     _generation += 1;
     _revision += 1;
+    await _discardRetryInput();
     await _dependencies.attachments.discard(
       binding: binding,
       workspaceId: _workspaceId,
       threadId: threadId,
     );
+  }
+
+  Future<void> _discardRetryInput() =>
+      _retryInputDiscard ??= _consumeRetryInput().whenComplete(() {
+        _retryInputDiscard = null;
+      });
+
+  Future<void> _consumeRetryInput() async {
+    await _retryInputRestore;
+    final operation = _retryInputOperationId;
+    final transport = _dependencies.transport;
+    if (operation == null || transport is! SessionDraftTransport) return;
+    await (transport as SessionDraftTransport).discardSessionRetryInput(
+      threadId,
+      operation,
+    );
+    if (_retryInputOperationId == operation) _retryInputOperationId = null;
   }
 
   @override
@@ -1095,6 +1128,9 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
     await waitFor(_retryByInput.values);
     await waitFor(_removeTasks.values);
     await waitFor(_presentationTasks.values);
+    if (_retryInputDiscard case final discard?) {
+      await waitFor([discard]);
+    }
     for (final frozen in _frozenByInput.values.toList()) {
       try {
         await _releaseFrozen(frozen);

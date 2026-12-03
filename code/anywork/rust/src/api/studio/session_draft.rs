@@ -268,6 +268,17 @@ pub async fn studio_read_session_retry_input(
         .transpose()
 }
 
+pub async fn studio_discard_session_retry_input(
+    thread_id: String,
+    operation_id: String,
+) -> Result<(), BridgeError> {
+    Ok(active_bridge()
+        .await?
+        .studio
+        .discard_session_retry_input(studio::ThreadId::new(thread_id)?, operation_id)
+        .await?)
+}
+
 pub async fn studio_save_session_draft(
     thread_id: String,
     expected_revision: u64,

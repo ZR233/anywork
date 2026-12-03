@@ -12,6 +12,7 @@ mixin MemorySessionDraftFixture on StudioTransport
   final startRequests = <SessionDraftStartRequest>[];
   final statuses = <String, SessionDraftStartResult>{};
   final cancellationRequests = <SessionDraftStartRequest>[];
+  final retryInputs = <String, SavedSessionDraft>{};
 
   SavedSessionDraft? get storedDraft => _stored;
 
@@ -63,7 +64,18 @@ mixin MemorySessionDraftFixture on StudioTransport
 
   @override
   Future<SavedSessionDraft?> readSessionRetryInput(String threadId) async =>
-      null;
+      retryInputs[threadId];
+
+  @override
+  Future<void> discardSessionRetryInput(
+    String threadId,
+    String operationId,
+  ) async {
+    if (retryInputs[threadId]?.activeStart?.operationId != operationId) {
+      throw StateError('Stale retry input');
+    }
+    retryInputs.remove(threadId);
+  }
 
   @override
   Future<SavedSessionDraft> saveSessionDraft(

@@ -8,6 +8,10 @@ use crate::studio::{
     ThreadPreparationObserver,
 };
 
+mod direct;
+#[cfg(test)]
+mod tests;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DraftStartRequest {
@@ -57,7 +61,7 @@ pub enum DraftStartState {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Journal {
     request: DraftStartRequest,
-    identity: AgentThreadIdentity,
+    root: FrozenRoot,
     #[serde(default)]
     acp_reference: Option<crate::AcpSessionReference>,
     #[serde(default)]
@@ -67,6 +71,14 @@ struct Journal {
     #[serde(default)]
     retry_input_consumed: bool,
     state: DraftStartState,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(in crate::studio::runtime) struct FrozenRoot {
+    pub identity: AgentThreadIdentity,
+    pub created_at: i64,
+    pub delegation: crate::DelegationSettings,
 }
 
 pub(in crate::studio::runtime) struct DraftStart {
@@ -116,7 +128,8 @@ impl DraftStart {
         let journal = read_json::<Journal>(&self.paths, &path)?;
         if let Some(journal) = &journal {
             ensure!(
-                journal.request == self.request && journal.identity == self.read_draft()?.identity,
+                journal.request == self.request
+                    && journal.root.identity == self.read_draft()?.identity,
                 StudioError::new(
                     StudioErrorCode::Conflict,
                     "first input identity differs",
@@ -165,7 +178,31 @@ impl DraftStart {
         )
     }
 
-    pub(in crate::studio::runtime) fn begin(&self) -> Result<SessionDraft> {
+    fn direct_request(&self) -> Result<Option<String>> {
+        read_json(&self.paths, &self.root()?.join("direct-input.json"))
+    }
+
+    fn retained_input(&self, draft: SessionDraft) -> crate::StudioPromptInput {
+        let store = FileResourceStore::new(self.target.join("resources"));
+        crate::StudioPromptInput {
+            input_id: self.request.operation_id.clone(),
+            text: draft.content.text,
+            attachments: draft
+                .attachments
+                .into_iter()
+                .map(|attachment| ComposerAttachmentSource::Retained {
+                    store: store.clone(),
+                    reference: attachment.resource,
+                    filename: attachment.filename,
+                })
+                .collect(),
+        }
+    }
+
+    pub(in crate::studio::runtime) fn begin(
+        &self,
+        defaults: crate::DelegationSettings,
+    ) -> Result<FrozenRoot> {
         self.check_cancelled()?;
         let draft = self.read_draft()?;
         ensure!(
@@ -177,25 +214,40 @@ impl DraftStart {
                 false
             )
         );
-        let mut scope = active_scope(&self.paths, &self.request.thread_id)?;
-        ensure!(
-            !scope.discarding
-                && scope
-                    .start
-                    .as_ref()
-                    .is_none_or(|request| request == &self.request),
-            StudioError::new(
-                StudioErrorCode::Busy,
-                "another first input operation owns the draft",
-                true
-            )
-        );
-        if self.journal()?.is_some_and(|journal| journal.can_prepare()) {
-            return Ok(draft);
+        let scope = if self.direct_request()?.is_none() {
+            let scope = active_scope(&self.paths, &self.request.thread_id)?;
+            ensure!(
+                !scope.discarding
+                    && scope
+                        .start
+                        .as_ref()
+                        .is_none_or(|request| request == &self.request),
+                StudioError::new(
+                    StudioErrorCode::Busy,
+                    "another first input operation owns the draft",
+                    true
+                )
+            );
+            Some(scope)
+        } else {
+            None
+        };
+        if let Some(journal) = self.journal()?.filter(|journal| journal.can_prepare()) {
+            return Ok(journal.root);
         }
         let first = Journal {
             request: self.request.clone(),
-            identity: draft.identity.clone(),
+            root: FrozenRoot {
+                identity: draft.identity,
+                created_at: crate::studio::ids::unix_seconds(),
+                delegation: crate::DelegationSettings {
+                    mode: draft.content.delegation_mode.unwrap_or(defaults.mode),
+                    preference: draft
+                        .content
+                        .delegation_preference
+                        .unwrap_or(defaults.preference),
+                },
+            },
             acp_reference: None,
             acp_session: None,
             workspace_path: None,
@@ -206,10 +258,12 @@ impl DraftStart {
             self.root()? == self.source,
             "cannot freeze a promoted draft"
         );
-        scope.start = Some(self.request.clone());
-        write_json(&self.paths, &self.paths.draft_scope_file()?, &scope)?;
+        if let Some(mut scope) = scope {
+            scope.start = Some(self.request.clone());
+            write_json(&self.paths, &self.paths.draft_scope_file()?, &scope)?;
+        }
         write_json(&self.paths, &self.source.join("first-input.json"), &first)?;
-        Ok(draft)
+        Ok(first.root)
     }
 
     pub(in crate::studio::runtime) fn check_cancelled(&self) -> Result<()> {
@@ -250,6 +304,9 @@ impl DraftStart {
     }
 
     pub(in crate::studio::runtime) fn release_unprepared(&self) -> Result<()> {
+        if self.direct_request()?.is_some() {
+            return Ok(());
+        }
         let mut scope = active_scope(&self.paths, &self.request.thread_id)?;
         ensure!(
             scope.start.as_ref() == Some(&self.request)
@@ -262,6 +319,16 @@ impl DraftStart {
         std::fs::remove_file(self.source.join("first-input.json"))?;
         scope.start = None;
         write_json(&self.paths, &self.paths.draft_scope_file()?, &scope)
+    }
+
+    pub(in crate::studio::runtime) fn release_unprepared_if_frozen(&self) -> Result<()> {
+        if self
+            .journal()?
+            .is_some_and(|journal| matches!(journal.state, DraftStartState::Frozen))
+        {
+            self.release_unprepared()?;
+        }
+        Ok(())
     }
 
     pub(in crate::studio::runtime) fn advance(&self, state: DraftStartState) -> Result<()> {
@@ -307,6 +374,28 @@ impl DraftStart {
         }
         Ok(())
     }
+
+    pub(in crate::studio::runtime) fn publish_acp(
+        &self,
+        reference: crate::AcpSessionReference,
+    ) -> Result<()> {
+        let mut journal = self.journal()?.context("first input journal is missing")?;
+        ensure!(
+            journal.acp_session.is_some()
+                && journal
+                    .acp_reference
+                    .as_ref()
+                    .is_none_or(|existing| existing == &reference),
+            "published ACP association differs from the first input journal",
+        );
+        journal.acp_reference = Some(reference);
+        journal.state = DraftStartState::Published;
+        write_json(
+            &self.paths,
+            &self.root()?.join("first-input.json"),
+            &journal,
+        )
+    }
 }
 
 impl Journal {
@@ -343,7 +432,9 @@ impl StudioRuntime {
             {
                 return Ok(None);
             }
-            start.read_draft().map(Some)
+            let mut draft = start.read_draft()?;
+            draft.active_start = Some(journal.request);
+            Ok(Some(draft))
         })
         .await?
     }
@@ -373,31 +464,62 @@ impl StudioRuntime {
         DraftStart::bind(paths.clone(), journal.request).map(Some)
     }
 
+    pub async fn discard_session_retry_input(
+        &self,
+        thread_id: ThreadId,
+        operation_id: String,
+    ) -> Result<()> {
+        Self::validate_operation_id(&operation_id)?;
+        let studio = self.clone();
+        self.run_draft_command(async move {
+            tokio::task::spawn_blocking(move || {
+                studio.consume_session_retry_input(&thread_id, Some(&operation_id))
+            })
+            .await?
+        })
+        .await
+    }
+
+    fn consume_session_retry_input(
+        &self,
+        thread_id: &ThreadId,
+        expected_operation: Option<&str>,
+    ) -> Result<()> {
+        let Some(start) = self.published_draft_start(thread_id)? else {
+            return Ok(());
+        };
+        let Some(mut journal) = start.journal()? else {
+            return Ok(());
+        };
+        ensure!(
+            expected_operation.is_none_or(|operation| journal.request.operation_id == operation),
+            StudioError::new(
+                StudioErrorCode::StaleRevision,
+                "the original input operation changed",
+                false
+            )
+        );
+        if !journal.retry_input_consumed
+            && matches!(
+                journal.state,
+                DraftStartState::NativeNeedsInput { .. } | DraftStartState::AcpNeedsInput { .. }
+            )
+        {
+            journal.retry_input_consumed = true;
+            write_json(
+                &start.paths,
+                &start.root()?.join("first-input.json"),
+                &journal,
+            )?;
+        }
+        Ok(())
+    }
+
     pub(in crate::studio::runtime) async fn finish_session_retry_input(&self, thread_id: &str) {
         let studio = self.clone();
         let thread_id = thread_id.to_owned();
         let result = tokio::task::spawn_blocking(move || -> Result<()> {
-            let Some(start) = studio.published_draft_start(&ThreadId::new(thread_id)?)? else {
-                return Ok(());
-            };
-            let Some(mut journal) = start.journal()? else {
-                return Ok(());
-            };
-            if !journal.retry_input_consumed
-                && matches!(
-                    journal.state,
-                    DraftStartState::NativeNeedsInput { .. }
-                        | DraftStartState::AcpNeedsInput { .. }
-                )
-            {
-                journal.retry_input_consumed = true;
-                write_json(
-                    &start.paths,
-                    &start.root()?.join("first-input.json"),
-                    &journal,
-                )?;
-            }
-            Ok(())
+            studio.consume_session_retry_input(&ThreadId::new(thread_id)?, None)
         })
         .await;
         if !matches!(result, Ok(Ok(()))) {
@@ -448,19 +570,41 @@ impl StudioRuntime {
         start: &DraftStart,
         journal: Journal,
     ) -> Result<DraftStartState> {
+        let known_reference = journal.acp_reference.clone().or_else(|| {
+            if !matches!(
+                journal.state,
+                DraftStartState::BackendOpening | DraftStartState::Published
+            ) {
+                return None;
+            }
+            let (session, agent) = self
+                .agent_facility
+                .product_events
+                .directory_facts(journal.root.identity.thread_id.as_str())?;
+            if session.session_id != journal.root.identity.session_id.as_str()
+                || agent.agent_id != journal.root.identity.agent_id.as_str()
+            {
+                return None;
+            }
+            match agent.backend {
+                crate::AgentBackend::Acp { reference } => Some(reference),
+                _ => None,
+            }
+        });
         if matches!(
             journal.state,
-            DraftStartState::BackendReady { .. } | DraftStartState::Published
-        ) && let (Some(session), Some(reference)) =
-            (&journal.acp_session, &journal.acp_reference)
+            DraftStartState::BackendOpening
+                | DraftStartState::BackendReady { .. }
+                | DraftStartState::Published
+        ) && let (Some(session), Some(reference)) = (&journal.acp_session, &known_reference)
         {
-            let thread_id = journal.identity.thread_id.to_string();
+            let thread_id = journal.root.identity.thread_id.to_string();
             let _admission = self.thread_lifecycle_admission().await?;
             let events = &self.agent_facility.product_events;
             if let Some((current, agent)) = events.directory_facts(&thread_id) {
                 ensure!(
                     current.session_id == session.session_id
-                        && agent.agent_id == journal.identity.agent_id.as_str()
+                        && agent.agent_id == journal.root.identity.agent_id.as_str()
                         && matches!(&agent.backend, crate::AgentBackend::Acp { reference: active } if active == reference),
                     "published ACP association differs from the first input journal"
                 );
@@ -470,8 +614,8 @@ impl StudioRuntime {
                     .commit_directory(crate::studio::store::directory::DirectoryDelta {
                         session_upserts: vec![session.clone()],
                         agent_upserts: vec![crate::studio::records::AgentDirectoryRecord {
-                            agent_id: journal.identity.agent_id.to_string(),
-                            session_id: journal.identity.session_id.to_string(),
+                            agent_id: journal.root.identity.agent_id.to_string(),
+                            session_id: journal.root.identity.session_id.to_string(),
                             parent_agent_id: None,
                             thread_id: thread_id.clone(),
                             role: crate::config::ROOT_AGENT_ROUTE_KEY.into(),
@@ -497,18 +641,19 @@ impl StudioRuntime {
                     auth_methods: Vec::new(),
                 },
             };
+            start.publish_acp(reference.clone())?;
             start.advance(state.clone())?;
             return Ok(state);
         }
         if matches!(journal.state, DraftStartState::Published) {
             return self
-                .recover_native_before_input(start, &journal.identity)?
+                .recover_native_before_input(start, &journal.root.identity)?
                 .context("published first input is missing its native session");
         }
         if !matches!(journal.state, DraftStartState::InputDispatching) {
             return Ok(journal.state);
         }
-        let thread_id = journal.identity.thread_id.as_str();
+        let thread_id = journal.root.identity.thread_id.as_str();
         let Some((session, agent)) = self
             .agent_facility
             .product_events
@@ -517,8 +662,8 @@ impl StudioRuntime {
             return Ok(journal.state);
         };
         ensure!(
-            session.session_id == journal.identity.session_id.as_str()
-                && agent.agent_id == journal.identity.agent_id.as_str()
+            session.session_id == journal.root.identity.session_id.as_str()
+                && agent.agent_id == journal.root.identity.agent_id.as_str()
                 && session.workspace_id == journal.request.workspace_id,
             "published first input identity differs from the journal"
         );
@@ -527,9 +672,10 @@ impl StudioRuntime {
                 matches!(&agent.backend, crate::AgentBackend::Acp { reference: active } if active == reference),
                 "published ACP association differs from the first input journal"
             );
-            if let Some((target, receipt)) =
-                self.read_acp_first_input_receipt(&journal.identity, &journal.request.operation_id)?
-            {
+            if let Some((target, receipt)) = self.read_acp_first_input_receipt(
+                &journal.root.identity,
+                &journal.request.operation_id,
+            )? {
                 let state = DraftStartState::AcpSettled { target, receipt };
                 start.advance(state.clone())?;
                 return Ok(state);
@@ -711,24 +857,12 @@ impl StudioRuntime {
             if let Some(state) = studio.recover_native_before_input(&start, &draft.identity)? {
                 return Ok(state);
             }
-            let resource_store = FileResourceStore::new(start.target.join("resources"));
-            let input = crate::StudioPromptInput {
-                input_id: start.request.operation_id.clone(),
-                text: draft.content.text.clone(),
-                attachments: draft
-                    .attachments
-                    .into_iter()
-                    .map(|attachment| ComposerAttachmentSource::Retained {
-                        store: resource_store.clone(),
-                        reference: attachment.resource,
-                        filename: attachment.filename,
-                    })
-                    .collect(),
-            };
-            let state = match draft.content.backend.clone() {
+            let content = draft.content.clone();
+            let input = start.retained_input(draft);
+            let state = match content.backend.clone() {
                 DraftBackend::Acp { .. } => {
                     studio
-                        .start_acp_draft(start.clone(), draft.content, input, observer)
+                        .start_acp_draft(start.clone(), content, input, observer)
                         .await?
                 }
                 DraftBackend::Native {
@@ -741,22 +875,24 @@ impl StudioRuntime {
                                 workspace_id: start.request.workspace_id.clone(),
                                 title: None,
                                 input,
-                                mode: draft.content.mode,
+                                mode: content.mode,
                                 route,
                                 service_tier,
-                                delegation_mode: draft.content.delegation_mode,
-                                delegation_preference: draft.content.delegation_preference,
-                                workspace_mode: draft.content.workspace_mode,
+                                delegation_mode: content.delegation_mode,
+                                delegation_preference: content.delegation_preference,
+                                workspace_mode: content.workspace_mode,
                                 options: StudioSubmitPromptOptions::default(),
                                 preparation_observer: observer,
                             },
-                            Some(start.clone()),
+                            start.clone(),
                         )
                         .await;
                     match response {
-                        Ok(response) => DraftStartState::Settled {
-                            receipt: Box::new(response),
-                        },
+                        Ok(response) => {
+                            return Ok(DraftStartState::Settled {
+                                receipt: Box::new(response),
+                            });
+                        }
                         Err(error) => {
                             let journal = start.clone();
                             let state = tokio::task::spawn_blocking(move || journal.journal())

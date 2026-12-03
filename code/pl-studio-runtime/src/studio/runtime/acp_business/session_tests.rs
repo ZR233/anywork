@@ -713,7 +713,10 @@ async fn invalid_explicit_first_configuration_preserves_input_and_never_sends_pr
         matches!(&state, crate::DraftStartState::AcpNeedsInput { thread_id, error }
         if thread_id == draft.identity.thread_id.as_str() && error.kind == AcpBusinessFailureKind::InvalidOption)
     );
-    assert_eq!(runtime.submit_session_draft(request, None).await?, state);
+    assert_eq!(
+        runtime.submit_session_draft(request.clone(), None).await?,
+        state
+    );
     assert_eq!(fixture.business_sessions()?.len(), 1);
     let calls = std::fs::read_to_string(fixture.home.path().join("business-calls"))?;
     assert_eq!(
@@ -728,9 +731,265 @@ async fn invalid_explicit_first_configuration_preserves_input_and_never_sends_pr
         .await?
         .context("saved retry input")?;
     assert_eq!(recovered.content.text, draft.content.text);
+    assert_eq!(recovered.active_start.as_ref(), Some(&request));
     assert_ne!(
         runtime.get_or_create_session_draft().await?.identity,
         draft.identity
+    );
+    runtime.shutdown_runtime().await?;
+    let restarted = restart_fixture(&fixture).await?;
+    assert!(
+        restarted
+            .read_session_retry_input(draft.identity.thread_id.clone())
+            .await?
+            .is_some()
+    );
+    assert!(
+        restarted
+            .discard_session_retry_input(draft.identity.thread_id.clone(), "wrong-operation".into())
+            .await
+            .is_err()
+    );
+    restarted
+        .discard_session_retry_input(draft.identity.thread_id.clone(), request.operation_id)
+        .await?;
+    restarted.shutdown_runtime().await?;
+    let restarted = restart_fixture(&fixture).await?;
+    assert!(
+        restarted
+            .read_session_retry_input(draft.identity.thread_id)
+            .await?
+            .is_none()
+    );
+    restarted.shutdown_runtime().await?;
+    Ok(())
+}
+
+async fn restart_fixture(fixture: &Fixture) -> Result<crate::StudioRuntime> {
+    Ok(
+        crate::StudioRuntime::initialize(crate::StudioRuntimeOptions {
+            studio_home: Some(fixture.home.path().join("studio")),
+            host: crate::StudioHostKind::Test,
+            host_mcp_source: crate::HostMcpSource::External,
+            ..crate::StudioRuntimeOptions::desktop()
+        })
+        .await?,
+    )
+}
+
+#[tokio::test]
+async fn known_open_failures_retry_the_promoted_manifest_after_restart() -> Result<()> {
+    for (mode, rejected_rpc) in [
+        ("initialize-rejected", false),
+        ("first-open-rejected", true),
+        ("auth", true),
+    ] {
+        let fixture = Fixture::new(mode).await?;
+        let worktree = mode == "first-open-rejected";
+        let workspace_mode = if worktree {
+            init_local_git(&fixture)?;
+            crate::ThreadWorkspaceMode::Worktree
+        } else {
+            crate::ThreadWorkspaceMode::Local
+        };
+        let draft = save_start_draft(&fixture, workspace_mode).await?;
+        let request = draft_request(&fixture, &draft, "retry-known-open");
+        let manifest = fixture
+            .runtime
+            .store
+            .paths()
+            .session_paths(&fixture.workspace.id, draft.identity.thread_id.as_str())?
+            .session_manifest();
+        assert!(
+            fixture
+                .runtime
+                .submit_session_draft(request.clone(), None)
+                .await
+                .is_err(),
+            "{mode}"
+        );
+        assert_eq!(
+            fixture.runtime.read_draft_start(request.clone()).await?,
+            Some(crate::DraftStartState::Promoted),
+            "{mode}"
+        );
+        assert!(
+            fixture
+                .runtime
+                .agent_facility
+                .product_events
+                .directory_facts(draft.identity.thread_id.as_str())
+                .is_none()
+        );
+        let first_manifest = std::fs::read(&manifest)?;
+        let created = serde_json::from_slice::<serde_json::Value>(&first_manifest)?["createdAt"]
+            .as_i64()
+            .context("manifest createdAt")?;
+        let worktree_file = if worktree {
+            let workspace =
+                serde_json::from_slice::<serde_json::Value>(&first_manifest)?["workspacePath"]
+                    .as_str()
+                    .context("manifest workspacePath")?
+                    .to_owned();
+            let sentinel = PathBuf::from(workspace).join("edited-after-rejection.txt");
+            std::fs::write(&sentinel, b"preserve user work")?;
+            Some(sentinel)
+        } else {
+            None
+        };
+        fixture.runtime.shutdown_runtime().await?;
+        timeout(Duration::from_secs(5), async {
+            while crate::studio::ids::unix_seconds() <= created {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await?;
+        let restarted = restart_fixture(&fixture).await?;
+        if mode == "auth" {
+            restarted.start_acp_auth(StartAcpAuthRequest {
+                operation_id: "check-before-retry".into(),
+                account_id: "business-peer".into(),
+                expected_connection_revision: fixture.revision,
+                action: AcpAuthAction::Check,
+            })?;
+            let wait = |verified| {
+                let runtime = restarted.clone();
+                async move {
+                    timeout(Duration::from_secs(15), async {
+                        loop {
+                            let account = runtime
+                                .read_acp_auth_state()
+                                .accounts
+                                .into_iter()
+                                .find(|account| account.account_id == "business-peer")
+                                .context("ACP fixture account")?;
+                            if if verified {
+                                matches!(account.state, AcpAuthState::Verified { .. })
+                            } else {
+                                matches!(account.state, AcpAuthState::Required { .. })
+                            } {
+                                return Ok::<_, anyhow::Error>(account);
+                            }
+                            tokio::time::sleep(Duration::from_millis(10)).await;
+                        }
+                    })
+                    .await?
+                }
+            };
+            let required = wait(false).await?;
+            restarted.continue_acp_auth(ContinueAcpAuthRequest {
+                operation_id: "login-before-retry".into(),
+                account_id: "business-peer".into(),
+                expected_connection_revision: required.connection_revision,
+                target_operation_id: required
+                    .active_operation
+                    .context("active login")?
+                    .operation_id,
+                method_id: "login".into(),
+            })?;
+            wait(true).await?;
+        }
+        std::fs::write(fixture.home.path().join("mode"), "config")?;
+        let result = restarted
+            .submit_session_draft(request.clone(), None)
+            .await?;
+        assert!(
+            matches!(&result, crate::DraftStartState::AcpSettled { target, .. }
+            if target.thread_id == draft.identity.thread_id.as_str()
+                && target.agent_id == draft.identity.agent_id.as_str()
+                && target.session_id == draft.identity.session_id.as_str()),
+            "{mode}: {result:?}"
+        );
+        assert_eq!(std::fs::read(&manifest)?, first_manifest, "{mode}");
+        if let Some(sentinel) = worktree_file {
+            assert_eq!(std::fs::read(sentinel)?, b"preserve user work");
+        }
+        assert_eq!(restarted.submit_session_draft(request, None).await?, result);
+        assert_eq!(fixture.business_sessions()?.len(), 1, "{mode}");
+        let calls = std::fs::read_to_string(fixture.home.path().join("business-calls"))?;
+        assert_eq!(
+            calls.lines().filter(|line| *line == "session/new").count(),
+            1 + usize::from(rejected_rpc),
+            "{mode}"
+        );
+        assert_eq!(
+            calls
+                .lines()
+                .filter(|line| *line == "session/prompt")
+                .count(),
+            1,
+            "{mode}"
+        );
+        restarted.shutdown_runtime().await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn changed_formal_defaults_expire_only_the_observed_account_snapshot() -> Result<()> {
+    let fixture = Fixture::new("config").await?;
+    let runtime = &fixture.runtime;
+    let log = fixture.home.path().join("probe-calls");
+    let read = || runtime.read_acp_initial_configuration("business-peer", fixture.revision, false);
+    let ready = || async {
+        timeout(Duration::from_secs(15), async {
+            loop {
+                if let AcpConfigCacheState::Ready { snapshot } = read().await? {
+                    return Ok::<_, anyhow::Error>(snapshot);
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await?
+    };
+    assert_eq!(ready().await?.config_options, ready().await?.config_options);
+    let draft = save_start_draft(&fixture, crate::ThreadWorkspaceMode::Local).await?;
+    let request = draft_request(&fixture, &draft, "same-formal-options");
+    assert!(matches!(
+        runtime.submit_session_draft(request, None).await?,
+        crate::DraftStartState::AcpSettled { .. }
+    ));
+    assert!(matches!(read().await?, AcpConfigCacheState::Ready { .. }));
+    let before = std::fs::read_to_string(&log)?;
+    assert_eq!(
+        before.lines().filter(|line| *line == "session/new").count(),
+        1
+    );
+
+    std::fs::write(fixture.home.path().join("business-format"), "json")?;
+    let draft = save_start_draft(&fixture, crate::ThreadWorkspaceMode::Local).await?;
+    let request = draft_request(&fixture, &draft, "changed-formal-options");
+    assert!(matches!(
+        runtime.submit_session_draft(request, None).await?,
+        crate::DraftStartState::AcpSettled { .. }
+    ));
+    std::fs::write(fixture.home.path().join("probe-format"), "json")?;
+    let (a, b) = tokio::join!(ready(), ready());
+    let snapshot = a?;
+    assert_eq!(snapshot, b?);
+    assert_eq!(
+        serde_json::to_value(snapshot.config_options)?[0]["currentValue"],
+        "json"
+    );
+    let calls = std::fs::read_to_string(log)?;
+    assert_eq!(
+        calls.lines().filter(|line| *line == "session/new").count(),
+        2
+    );
+    let business = std::fs::read_to_string(fixture.home.path().join("business-calls"))?;
+    assert_eq!(
+        business
+            .lines()
+            .filter(|line| *line == "session/set_config_option")
+            .count(),
+        0
+    );
+    assert_eq!(
+        business
+            .lines()
+            .filter(|line| *line == "session/prompt")
+            .count(),
+        2
     );
     runtime.shutdown_runtime().await?;
     Ok(())
@@ -842,9 +1101,7 @@ async fn draft_attachments_survive_restart_and_explicit_discard_only_unlinks_own
     Ok(())
 }
 
-#[tokio::test]
-async fn draft_worktree_is_prepared_at_first_input_and_recovered_after_restart() -> Result<()> {
-    let fixture = Fixture::new("config").await?;
+fn init_local_git(fixture: &Fixture) -> Result<()> {
     for args in [
         vec!["init", "--quiet"],
         vec![
@@ -870,6 +1127,13 @@ async fn draft_worktree_is_prepared_at_first_input_and_recovered_after_restart()
             String::from_utf8_lossy(&output.stderr)
         );
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn draft_worktree_is_prepared_at_first_input_and_recovered_after_restart() -> Result<()> {
+    let fixture = Fixture::new("config").await?;
+    init_local_git(&fixture)?;
     let draft = save_start_draft(&fixture, crate::ThreadWorkspaceMode::Worktree).await?;
     let draft = fixture
         .runtime

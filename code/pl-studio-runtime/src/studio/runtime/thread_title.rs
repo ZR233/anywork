@@ -54,7 +54,6 @@ struct ThreadTitleTask {
 pub(super) enum ThreadTitleCancellationCause {
     ManualRename,
     ThreadArchive,
-    NewThreadCompensation,
     ProjectArchive,
 }
 

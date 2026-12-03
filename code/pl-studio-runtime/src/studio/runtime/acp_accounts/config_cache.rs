@@ -84,7 +84,14 @@ struct CachedConfiguration {
     installation_id: Option<String>,
     #[serde(default)]
     stale: bool,
-    snapshot: AcpConfigSnapshot,
+    observation: ConfigurationObservation,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct ConfigurationObservation {
+    pub(super) observation_id: uuid::Uuid,
+    pub(super) snapshot: AcpConfigSnapshot,
 }
 
 impl Default for CacheDocument {
@@ -133,23 +140,18 @@ pub(super) fn restore(
     definition: &AcpServiceDefinition,
     revision: u64,
     installation_id: Option<String>,
-) -> Result<Option<(AcpConfigSnapshot, bool)>> {
+) -> Result<Option<(ConfigurationObservation, bool)>> {
     let stamp = launch_stamp(paths, definition)?;
     Ok(load(paths, &definition.id)?
         .configuration
         .filter(|cached| {
             cached.launch_fingerprint == stamp
                 && cached.installation_id == installation_id
-                && cached.snapshot.account_id == definition.id
+                && cached.observation.snapshot.account_id == definition.id
         })
-        .map(|cached| {
-            (
-                AcpConfigSnapshot {
-                    connection_revision: revision,
-                    ..cached.snapshot
-                },
-                cached.stale,
-            )
+        .map(|mut cached| {
+            cached.observation.snapshot.connection_revision = revision;
+            (cached.observation, cached.stale)
         }))
 }
 
@@ -159,11 +161,11 @@ pub(super) fn record(
     stamp: Option<LaunchStamp>,
     installation_id: Option<String>,
     probe_id: String,
-    snapshot: Option<AcpConfigSnapshot>,
+    observation: Option<ConfigurationObservation>,
 ) -> Result<()> {
     let mut document = load(paths, &definition.id).unwrap_or_default();
     document.probe_ids.insert(probe_id);
-    if let Some(snapshot) = snapshot
+    if let Some(observation) = observation
         && let Some(stamp) = stamp
         && launch_stamp(paths, definition).is_ok_and(|current| current == stamp)
     {
@@ -171,7 +173,7 @@ pub(super) fn record(
             launch_fingerprint: stamp,
             installation_id,
             stale: false,
-            snapshot,
+            observation,
         });
     }
     save(paths, &definition.id, &document)
@@ -180,13 +182,13 @@ pub(super) fn record(
 pub(super) fn expire(
     paths: &StudioPaths,
     definition: &AcpServiceDefinition,
-    fetched_at: i64,
+    observation_id: uuid::Uuid,
 ) -> Result<()> {
     let stamp = launch_stamp(paths, definition)?;
     let mut document = load(paths, &definition.id)?;
     if let Some(cached) = &mut document.configuration
         && cached.launch_fingerprint == stamp
-        && cached.snapshot.fetched_at == fetched_at
+        && cached.observation.observation_id == observation_id
     {
         cached.stale = true;
         save(paths, &definition.id, &document)?;

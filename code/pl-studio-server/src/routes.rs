@@ -356,6 +356,7 @@ pub(crate) fn api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(create_thread))
         .routes(routes!(get_or_create_session_draft))
         .routes(routes!(read_session_retry_input))
+        .routes(routes!(discard_session_retry_input))
         .routes(routes!(submit_session_draft))
         .routes(routes!(read_session_draft_start))
         .routes(routes!(cancel_session_draft_start))
@@ -667,6 +668,22 @@ async fn read_session_retry_input(
             )
             .await?,
     ))
+}
+
+#[utoipa::path(delete, path = "/api/v1/threads/{thread_id}/retry-input/{operation_id}", operation_id = "sessionDraft.discardRetryInput", params(("thread_id" = String, Path), ("operation_id" = String, Path)), responses(StudioApiErrors, (status = 204)))]
+async fn discard_session_retry_input(
+    State(state): State<AppState>,
+    Path((thread_id, operation_id)): Path<(String, String)>,
+) -> Result<StatusCode, ApiError> {
+    state
+        .runtime
+        .discard_session_retry_input(
+            pl_studio_runtime::ThreadId::new(thread_id)
+                .map_err(|error| StudioError::invalid_argument(error.to_string()))?,
+            operation_id,
+        )
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[utoipa::path(post, path = "/api/v1/session-drafts/start", operation_id = "sessionDraft.start", request_body = pl_studio_runtime::DraftStartRequest, responses(StudioApiErrors, (status = 200, body = Object)))]

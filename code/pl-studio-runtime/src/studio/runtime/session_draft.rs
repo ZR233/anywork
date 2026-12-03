@@ -254,18 +254,9 @@ impl StudioRuntime {
             let root = paths
                 .draft_session_dir(&draft.identity.thread_id)?
                 .join("resources");
-            crate::studio::store::session_layout::safe_path(&paths, &root).await?;
-            let resources = FileResourceStore::new(root);
-            for source in sources {
-                let resource = source
-                    .retain_draft_original(&resources, operation.cancellation.clone())
-                    .await?;
-                draft.attachments.push(DraftAttachment {
-                    id: source.id,
-                    filename: source.filename,
-                    resource,
-                });
-            }
+            draft.attachments.extend(
+                retain_draft_attachments(&paths, root, sources, &operation.cancellation).await?,
+            );
             ensure!(
                 !operation.cancellation.is_cancelled(),
                 "draft attachment upload cancelled"
@@ -392,6 +383,28 @@ impl StudioRuntime {
         })
         .await
     }
+}
+
+async fn retain_draft_attachments(
+    paths: &StudioPaths,
+    root: std::path::PathBuf,
+    sources: Vec<super::composer::source::PreparedSource>,
+    cancellation: &tokio_util::sync::CancellationToken,
+) -> Result<Vec<DraftAttachment>> {
+    crate::studio::store::session_layout::safe_path(paths, &root).await?;
+    let resources = FileResourceStore::new(root);
+    let mut attachments = Vec::with_capacity(sources.len());
+    for source in sources {
+        let resource = source
+            .retain_draft_original(&resources, cancellation.clone())
+            .await?;
+        attachments.push(DraftAttachment {
+            id: source.id,
+            filename: source.filename,
+            resource,
+        });
+    }
+    Ok(attachments)
 }
 
 fn load_editable_draft(
