@@ -729,7 +729,9 @@ class _FileListRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = context.colors;
-    final statusColors = context.statusColors;
+    final statusColors = Theme.of(context).extension<StudioSemanticColors>();
+    final activeColor = statusColors?.activeIndicator ?? colors.primary;
+    final successColor = statusColors?.success ?? colors.primary;
     final l10n = context.l10n;
     final attachment = file.attachment;
     final downloadState = download;
@@ -787,7 +789,7 @@ class _FileListRow extends StatelessWidget {
       inlineMeta = downloadState!.paused
           ? '${l10n.timelineFileDownloadPaused} · $pct'
           : pct;
-      metaColor = statusColors.activeIndicator;
+      metaColor = activeColor;
     } else if (downloadState?.selecting == true) {
       inlineMeta = l10n.timelineFileDownloadSelecting;
       metaColor = colors.onSurfaceVariant;
@@ -839,7 +841,7 @@ class _FileListRow extends StatelessWidget {
                               width: 15,
                               height: 15,
                               decoration: BoxDecoration(
-                                color: statusColors.success,
+                                color: successColor,
                                 shape: BoxShape.circle,
                                 border: Border.all(
                                   color: colors.surfaceContainerLowest,
@@ -932,7 +934,7 @@ class _FileListRow extends StatelessWidget {
             child: LinearProgressIndicator(
               value: progress,
               minHeight: 2.5,
-              color: statusColors.activeIndicator,
+              color: activeColor,
               backgroundColor: colors.surfaceContainer,
               semanticsLabel: l10n.timelineFileDownload,
               semanticsValue: '${(progress * 100).floor()}%',
@@ -1014,7 +1016,12 @@ class _FileListRow extends StatelessWidget {
             l10n.timelineFileOpenFolder,
             Icons.folder_open_outlined,
             revealAction,
-            color: isFreshlySaved ? context.statusColors.success : null,
+            color: isFreshlySaved
+                ? (Theme.of(context)
+                          .extension<StudioSemanticColors>()
+                          ?.success ??
+                      colors.primary)
+                : null,
           ),
         if (openExternalAction != null)
           action(
