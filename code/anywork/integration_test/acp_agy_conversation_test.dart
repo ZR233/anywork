@@ -544,6 +544,11 @@ void main() {
           .widget<AcpComposerConnector>(find.byType(AcpComposerConnector))
           .threadId;
       expect(threadId, savedDraft.threadId);
+      await scene.until(
+        () => graph.client.acpSessions.conversationForThread(threadId) != null,
+        'the selected conversation attaches to the existing ACP session',
+        timeout: const Duration(seconds: 90),
+      );
       final owner = graph.client.acpSessions.conversationForThread(threadId)!;
       if (verifySpeed) {
         final samples = owner.source.watch((state) {
