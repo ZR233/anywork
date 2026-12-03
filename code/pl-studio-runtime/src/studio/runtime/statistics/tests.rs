@@ -727,9 +727,32 @@ async fn same_second_acp_terminals_follow_numeric_run_order() -> Result<()> {
         Some("7:10")
     );
 
-    submit_terminal(10)?;
-    settle(&fixture.store).await?;
-    let snapshot = fixture.service.query_agent(agent.clone()).await?;
+    // A 已经读到 9，停在发布前。写入器提交 10 后启动订阅 B；B 只能在 A 发布后读库。
+    let snapshot = {
+        let mut subscribing = Box::pin(fixture.service.subscribe_agent(agent.clone()));
+        let read_nine = async {
+            let material = projection.read_material(agent).await?;
+            assert_eq!(
+                material.completed.as_ref().unwrap().observation.record_id,
+                "acp:acp-instance:9"
+            );
+            submit_terminal(10)?;
+            settle(&fixture.store).await?;
+            let reads = projection.reads();
+            assert!(futures::poll!(&mut subscribing).is_pending());
+            assert_eq!(
+                projection.reads(),
+                reads,
+                "subscription started a second read before publication"
+            );
+            Ok(material)
+        };
+        projection.refresh_with(agent, read_nine).await?;
+        let mut subscription = subscribing.await?;
+        next_snapshot(&mut subscription).await?
+    };
+    assert_eq!(snapshot.totals.acp_prompts.succeeded, 2);
+    assert_eq!(snapshot.totals.estimated.output_tokens.known, 19);
     assert_eq!(
         snapshot.last_completed.as_ref().unwrap().record_id,
         "acp:acp-instance:10"
@@ -739,7 +762,11 @@ async fn same_second_acp_terminals_follow_numeric_run_order() -> Result<()> {
         observe(2, 9),
         LiveSampleOutcome::Ignored(LiveIgnoredReason::ExecutionEnded)
     );
-    assert_eq!(observe(3, 11), LiveSampleOutcome::Accepted);
+    assert_eq!(
+        observe(3, 10),
+        LiveSampleOutcome::Ignored(LiveIgnoredReason::ExecutionEnded)
+    );
+    assert_eq!(observe(4, 11), LiveSampleOutcome::Accepted);
 
     let mut older_measurement = measurement(agent, "acp:acp-instance:9", 120);
     older_measurement.run_id = "7:9".into();

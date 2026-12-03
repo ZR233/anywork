@@ -757,23 +757,6 @@ impl StatisticsService {
         }
     }
 
-    async fn read_material(
-        &self,
-        agent: &AgentKey,
-    ) -> Result<crate::studio::storage::calls::AgentMaterial, StatisticsQueryError> {
-        let key = storage_key(agent)?;
-        self.inner.projection.count_read();
-        Ok(self.inner.calls.read_agent_material(&key).await?)
-    }
-
-    async fn refresh(&self, agent: &AgentKey) -> Result<(), StatisticsQueryError> {
-        if let Err(error) = self.inner.projection.refresh(agent).await {
-            self.inner.projection.read_failed(agent);
-            return Err(StatisticsQueryError::Storage(error));
-        }
-        Ok(())
-    }
-
     fn ensure_open(&self) -> Result<(), StatisticsQueryError> {
         if self.inner.closed() {
             return Err(StatisticsQueryError::Closed);
@@ -788,11 +771,10 @@ impl StatisticsService {
     ) -> Result<AgentStatisticsSubscription, StatisticsQueryError> {
         self.ensure_open()?;
         let mut receiver = self.inner.projection.subscribe(&agent);
-        let material = self.read_material(&agent).await?;
-        if !self.known(&agent, material.exists) {
+        let exists = self.inner.projection.refresh(&agent).await?;
+        if !self.known(&agent, exists) {
             return Err(Self::not_found(&agent));
         }
-        self.inner.projection.apply(&agent, &material);
         let baseline = match &*receiver.borrow_and_update() {
             Publication::Snapshot(snapshot) => Arc::clone(snapshot),
             Publication::Deleted(_) => return Err(Self::not_found(&agent)),
@@ -841,7 +823,7 @@ impl StatisticsService {
             if !dirty {
                 return Ok(snapshot);
             }
-            self.refresh(&agent).await?;
+            self.inner.projection.refresh(&agent).await?;
             return self
                 .inner
                 .projection
@@ -849,7 +831,7 @@ impl StatisticsService {
                 .map(|(snapshot, _)| snapshot)
                 .ok_or(StatisticsQueryError::Closed);
         }
-        let material = self.read_material(&agent).await?;
+        let material = self.inner.projection.read_material(&agent).await?;
         if !self.known(&agent, material.exists) {
             return Err(Self::not_found(&agent));
         }
@@ -866,7 +848,7 @@ impl StatisticsService {
         agent: AgentKey,
     ) -> Result<AgentCostSummary, StatisticsQueryError> {
         self.ensure_open()?;
-        let material = self.read_material(&agent).await?;
+        let material = self.inner.projection.read_material(&agent).await?;
         if !self.known(&agent, material.exists) {
             return Err(Self::not_found(&agent));
         }
@@ -883,7 +865,7 @@ impl StatisticsService {
     ) -> Result<AgentStatisticsPage, StatisticsQueryError> {
         self.ensure_open()?;
         query.validate()?;
-        let material = self.read_material(&agent).await?;
+        let material = self.inner.projection.read_material(&agent).await?;
         if !self.known(&agent, material.exists) {
             return Err(Self::not_found(&agent));
         }
@@ -988,7 +970,6 @@ impl StatisticsService {
         for agent in self.inner.projection.settle() {
             if let Err(error) = self.inner.projection.refresh(&agent).await {
                 tracing::warn!(%error, agent = %agent.agent_id, "final agent snapshot read failed");
-                self.inner.projection.read_failed(&agent);
             }
         }
         self.inner.projection.close();
@@ -1049,7 +1030,6 @@ async fn run_projection(weak: Weak<ServiceInner>, cancellation: CancellationToke
         for agent in inner.projection.take_dirty() {
             if let Err(error) = inner.projection.refresh(&agent).await {
                 tracing::warn!(%error, agent = %agent.agent_id, "agent statistics refresh failed");
-                inner.projection.read_failed(&agent);
             }
         }
         if cancellation.is_cancelled() {

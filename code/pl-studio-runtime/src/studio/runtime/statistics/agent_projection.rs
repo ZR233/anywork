@@ -81,6 +81,8 @@ struct PendingTicket {
 }
 
 struct AgentSlot {
+    /// 同一槽的读事务到发布共用此锁；Live、删除及其他 Agent 不等待该槽的 I/O。
+    refresh_lock: Arc<tokio::sync::Mutex<()>>,
     live: LiveRateReducer,
     /// 当前绑定到 reducer 的执行实例；只有它的 `ExecutionEnded` 才能结束 live 状态。
     instance: Option<String>,
@@ -105,6 +107,7 @@ impl AgentSlot {
         let mut live = LiveRateReducer::default();
         live.start_execution(instance_id);
         Self {
+            refresh_lock: Arc::default(),
             live,
             instance: Some(instance_id.to_owned()),
             committed: Committed::default(),
@@ -183,9 +186,11 @@ impl AgentProjection {
         &self.owner_epoch
     }
 
-    /// 记录一次按 Agent 的读事务；服务层的冷读取与槽刷新共用同一计数。
-    pub(super) fn count_read(&self) {
+    /// 冷查询和槽刷新都从一次按 Agent 的读事务取得完整材料。
+    pub(super) async fn read_material(&self, agent: &AgentKey) -> anyhow::Result<AgentMaterial> {
+        let key = storage_key(agent)?;
         self.reads.fetch_add(1, AtomicOrdering::AcqRel);
+        self.calls.read_agent_material(&key).await
     }
 
     /// 测试观测：reducer 当前的前台状态，不经过节流发布。
@@ -341,15 +346,14 @@ impl AgentProjection {
         slot.watch.subscribe()
     }
 
-    /// 把读事务得到的已提交材料并入槽内缓存并立即发布；读失败标记 `ReadFailed`。
-    pub(super) fn apply(&self, agent: &AgentKey, material: &AgentMaterial) {
-        let mut slots = self.lock();
-        let Some(slot) = slots.get_mut(agent) else {
-            return;
-        };
+    fn apply(&self, slot: &mut AgentSlot, agent: &AgentKey, material: &AgentMaterial) {
         if !material.exists {
-            // 材料在读取期间被永久删除：保留最后已知材料，等待删除通知关闭订阅。
+            // 已知但尚无账本行，或删除通知尚未到达。读成功可恢复健康标记，保留最后已知材料。
             slot.dirty = false;
+            if slot.health.read_failed {
+                slot.health.read_failed = false;
+                self.publish(slot, agent, true);
+            }
             return;
         }
         let mut overflow = false;
@@ -394,16 +398,6 @@ impl AgentProjection {
                 .finish_attempt(active.instance_id.as_str(), active.run_id.as_str());
         }
         slot.committed.completed_run = completed_run;
-        self.publish(slot, agent, true);
-    }
-
-    pub(super) fn read_failed(&self, agent: &AgentKey) {
-        let mut slots = self.lock();
-        let Some(slot) = slots.get_mut(agent) else {
-            return;
-        };
-        slot.health.mark(StatisticsGapKind::ReadFailed);
-        slot.dirty = false;
         self.publish(slot, agent, true);
     }
 
@@ -572,13 +566,38 @@ impl AgentProjection {
         slot.watch.send_replace(Publication::Snapshot(snapshot));
     }
 
-    /// 读一次已提交材料；读取本身在锁外进行。
-    pub(super) async fn refresh(&self, agent: &AgentKey) -> Result<(), anyhow::Error> {
-        let key = CallAgentKey::new(agent.session_id.as_str(), agent.agent_id.as_str())?;
-        self.count_read();
-        let material = self.calls.read_agent_material(&key).await?;
-        self.apply(agent, &material);
-        Ok(())
+    /// 返回事务内的身份存在性，供订阅基线与冷查询使用同一套身份判断。
+    pub(super) async fn refresh(&self, agent: &AgentKey) -> anyhow::Result<bool> {
+        self.refresh_with(agent, self.read_material(agent)).await
+    }
+
+    pub(super) async fn refresh_with(
+        &self,
+        agent: &AgentKey,
+        read: impl Future<Output = anyhow::Result<AgentMaterial>>,
+    ) -> anyhow::Result<bool> {
+        let Some(refresh_lock) = self.lock().get(agent).map(|slot| slot.refresh_lock.clone())
+        else {
+            return Ok(false);
+        };
+        // 先取得本槽的发布权，再启动读事务。同一终态的补证或费用变化也按快照顺序生效。
+        let _guard = refresh_lock.lock().await;
+        let result = read.await;
+        let mut slots = self.lock();
+        // 删除或释放后即使同键已重新建槽，旧读取的成功和失败都只属于原槽。
+        if let Some(slot) = slots.get_mut(agent)
+            && Arc::ptr_eq(&slot.refresh_lock, &refresh_lock)
+        {
+            match &result {
+                Ok(material) => self.apply(slot, agent, material),
+                Err(_) => {
+                    slot.health.mark(StatisticsGapKind::ReadFailed);
+                    slot.dirty = false;
+                    self.publish(slot, agent, true);
+                }
+            }
+        }
+        result.map(|material| material.exists)
     }
 }
 
