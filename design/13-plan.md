@@ -43,6 +43,7 @@ ACP 根会话在发布确认卡之前保存待决交互及其对应的计划版�
 所有计划状态写操作均以当前计划修订号执行 CAS 校验：
 - **工具调用幂等**：模型工具的操作身份由 `(sessionId, turnId, callId)` 与规范参数散列值共同构成；交互决议操作身份由 `(interactionId, planRevision, resolutionHash)` 构成。完全相同的重放直接返回 `alreadyApplied`，同一操作身份携带不同参数则返回 `operationIdentityConflict`。
 - **提交与决议原子性**：主代理调用 `plan_transition`（或兼容历史回放 `plan_submit`）在非强制路径下切入 `awaitingConfirmation` 时，在单次工具提交事务中同时写入 `awaitingConfirmation` 状态、工具执行结果以及绑定调用关联的待决确认交互。当用户在界面点击“批准”或“提交修改”时，Studio 核对交互 ID、计划修订号与文档内容散列值，由 `PlanStateMachine` 解释 `Approve` 或 `Revise` 决议，并将「交互回答、更新后的 `studio.plan` 扩展、模型上下文快照以及续接输入（continuation input）」在一次事务中原子提交。
+- Native 活跃会话需要用户决定时，模型通过 `run_code` 单独发起需要用户确认的 `plan_transition`，设置 `wakeIntervalMs: -1` 并省略 `timeoutMs`。确认卡待决时，宿主暂停发起交互的脚本计时，暂存可唤醒模型的后台结果。用户决定后恢复等待的脚本。[会话唤醒契约](./14-runtime-host.md#145-首事件等待与周期唤醒)
 - **隐藏续接消息（Hidden Continuation）**：计划确认交互在工具注册时预设批准/修订后的续接输入使用 `MessagePresentation = hidden`（模型参数无法覆盖该预设）。因此，确认决议后完整的 Markdown 计划问题与用户决定会作为规范的用户消息写入线程上下文并发送给模型供应商，同时结合固定注入的 `pl.plan` 上下文片段让模型精确读取已批准正文或修改意见，但不会在 GUI 时间线中重复渲染第二张用户可见的计划大卡片。
 - **冷恢复保真**：关闭桌面界面或释放线程内存资源不视为拒绝计划或取消交互。处于 `awaitingConfirmation` 的计划扩展与对应的待决交互随保存屏障一同落盘；重新打开会话时，系统直接从规范快照恢复原计划正文、修订号与待决交互入口（冷恢复过程不调用模型、不重跑 `plan_transition`、也不自动批准）。
 

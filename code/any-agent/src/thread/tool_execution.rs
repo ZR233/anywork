@@ -281,6 +281,7 @@ impl Owner {
                     interval: admission.wake_interval,
                     timed_out: false,
                     tick_pending: false,
+                    paused_at: None,
                 },
             );
         }

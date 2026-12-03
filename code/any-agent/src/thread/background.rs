@@ -8,6 +8,17 @@ pub(super) struct ProgramClock {
     pub(super) interval: Option<std::time::Duration>,
     pub(super) timed_out: bool,
     pub(super) tick_pending: bool,
+    pub(super) paused_at: Option<tokio::time::Instant>,
+}
+
+impl ProgramClock {
+    pub(super) fn resume(&mut self, now: tokio::time::Instant) {
+        if let Some(paused_at) = self.paused_at.take() {
+            let paused_for = now.duration_since(paused_at);
+            self.timeout = self.timeout.and_then(|time| time.checked_add(paused_for));
+            self.next_tick = self.next_tick.and_then(|time| time.checked_add(paused_for));
+        }
+    }
 }
 
 impl Owner {
@@ -91,6 +102,8 @@ impl Owner {
         let id = completion.call.call.call_id.clone();
         let inline =
             completion.call.executor.execution_mode() == crate::tool::opaque::ExecutionMode::Inline;
+        let waits_for_event =
+            inline && crate::control::task_control::waits_for_event(&completion.call.call);
         let result = self.commit_tool_execution(completion);
         if inline
             && let Some(run) = self.active.as_mut()
@@ -98,7 +111,13 @@ impl Owner {
             && batch.waiting.as_deref() == Some(id.as_str())
         {
             batch.waiting = None;
-            batch.ready |= result.is_ok();
+            if let Ok(completion) = &result {
+                if waits_for_event && matches!(completion.outcome(), ToolOutcome::Succeeded) {
+                    batch.wait_for_event = true;
+                } else {
+                    batch.ready = true;
+                }
+            }
         }
         if let Some(reply) = self
             .nested_replies
@@ -202,6 +221,7 @@ impl Owner {
     pub(super) fn next_program_deadline(&self) -> Option<tokio::time::Instant> {
         self.program_clocks
             .values()
+            .filter(|clock| clock.paused_at.is_none())
             .flat_map(|clock| [clock.timeout, clock.next_tick])
             .flatten()
             .min()
@@ -211,6 +231,9 @@ impl Owner {
         let now = tokio::time::Instant::now();
         let mut requests = Vec::new();
         for (id, clock) in &mut self.program_clocks {
+            if clock.paused_at.is_some() {
+                continue;
+            }
             if clock.timeout.is_some_and(|timeout| timeout <= now) {
                 clock.timeout = None;
                 requests.push(id.clone());
@@ -239,9 +262,22 @@ impl Owner {
     pub(super) fn materialize_program_ticks(&mut self) -> Result<(), ThreadError> {
         let now = tokio::time::Instant::now();
         let mut staged = self.state.clone();
+        let queued_ticks = self
+            .state
+            .inbox
+            .iter()
+            .filter(|record| {
+                record.sequence > self.state.consumed_messages && record.is_program_tick()
+            })
+            .map(|record| record.message.source_id.as_str())
+            .collect::<std::collections::BTreeSet<_>>();
         let mut consumed = Vec::new();
         for (id, clock) in &self.program_clocks {
             if !clock.tick_pending {
+                continue;
+            }
+            if queued_ticks.contains(id.as_str()) {
+                consumed.push(id.clone());
                 continue;
             }
             let Some(program) = self
@@ -303,7 +339,7 @@ impl Owner {
                 id: format!("task-tick:{seq}"),
                 source_id: id.clone(),
                 kind: crate::context::AgentMessageKind::Report,
-                payload: OpaquePayload::new("pl.core.task-tick", 1, payload.as_str())
+                payload: OpaquePayload::new(inbox::PROGRAM_TICK_FORMAT, 1, payload.as_str())
                     .map_err(|_| ThreadError::InvalidOutput)?,
                 context: vec![ContextContent::Text {
                     text: payload.into(),

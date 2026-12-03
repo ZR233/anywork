@@ -24,6 +24,15 @@ pub struct InboxRecord {
     pub message: ThreadMessage,
 }
 
+pub(super) const PROGRAM_TICK_FORMAT: &str = "pl.core.task-tick";
+
+impl InboxRecord {
+    pub(super) fn is_program_tick(&self) -> bool {
+        self.message.payload.format() == PROGRAM_TICK_FORMAT
+            && self.message.id == format!("task-tick:{}", self.sequence)
+    }
+}
+
 impl ThreadMessage {
     /// Content digest used by the bounded consumed-message ledger for duplicate delivery checks.
     ///
@@ -311,16 +320,37 @@ impl Owner {
         let held_through = self
             .turn_admission_held()
             .then_some(self.turn_admission_inbox_through);
-        let mut watermark = self.state.consumed_messages;
-        let records = self
+        let batch = || {
+            self.state
+                .inbox
+                .iter()
+                .filter(|record| record.sequence > self.state.consumed_messages)
+                .take_while(|record| held_through.is_none_or(|through| record.sequence <= through))
+        };
+        let terminal_messages = self
             .state
-            .inbox
+            .deliveries
             .iter()
-            .filter(|record| record.sequence > self.state.consumed_messages)
-            .take_while(|record| held_through.is_none_or(|through| record.sequence <= through))
-            .map(|record| {
+            .filter_map(|delivery| match &delivery.target {
+                ToolDeliveryTarget::Inbox { message_id } => Some(message_id.as_str()),
+                _ => None,
+            })
+            .collect::<std::collections::BTreeSet<_>>();
+        let terminal_sources = batch()
+            .filter(|record| terminal_messages.contains(record.message.id.as_str()))
+            .map(|record| record.message.source_id.as_str())
+            .collect::<std::collections::BTreeSet<_>>();
+        let mut watermark = self.state.consumed_messages;
+        let records = batch()
+            .filter_map(|record| {
                 watermark = record.sequence;
-                ContextRecord {
+                // A terminal result supersedes a tick still in this unconsumed batch.
+                if record.is_program_tick()
+                    && terminal_sources.contains(record.message.source_id.as_str())
+                {
+                    return None;
+                }
+                Some(ContextRecord {
                     id: format!("inbox:{}", record.sequence),
                     turn_id: Some(turn_id.to_owned()),
                     source: ContextSource::AgentMessage {
@@ -330,7 +360,7 @@ impl Owner {
                     content: record.message.context.clone(),
                     tool_data: Default::default(),
                     tool_calls: Vec::new(),
-                }
+                })
             })
             .collect();
         (records, watermark)

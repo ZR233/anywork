@@ -83,6 +83,7 @@ pub(super) enum RunPhase {
     NextStep {
         content: Vec<ContextContent>,
         retry_of: Option<String>,
+        recovery_error: Option<Arc<ModelError>>,
     },
     Preparing,
     RequestReady(Box<StepWork>),
@@ -90,6 +91,7 @@ pub(super) enum RunPhase {
     Waiting {
         output: ModelStepOutput,
         control_ready: bool,
+        wait_for_event: bool,
     },
     Settling(Result<TurnCompletion, ThreadError>),
 }
@@ -100,6 +102,7 @@ pub(super) struct ActiveRun {
     pub(super) turn_cancel: CancellationToken,
     pub(super) waiting_for_runtime: Option<u64>,
     pub(super) current_step_inputs: Vec<String>,
+    pub(super) step_interrupted_by_interaction: bool,
     pub(super) reply: RunReply,
     pub(super) phase: RunPhase,
     pub(super) started: tokio::time::Instant,
@@ -127,6 +130,7 @@ pub(super) struct ToolBatch {
     pub(super) next: usize,
     pub(super) waiting: Option<String>,
     pub(super) ready: bool,
+    pub(super) wait_for_event: bool,
     pub(super) receipt_operation: Option<String>,
     capacity_wait: Option<AdmissionWatch>,
 }
@@ -138,6 +142,7 @@ impl ToolBatch {
             next: 0,
             waiting: None,
             ready: false,
+            wait_for_event: false,
             receipt_operation: None,
             capacity_wait: None,
         }
@@ -496,6 +501,7 @@ impl Owner {
         run.phase = RunPhase::NextStep {
             content: input.content,
             retry_of,
+            recovery_error: None,
         };
     }
 
@@ -919,6 +925,7 @@ impl Owner {
             turn_cancel,
             waiting_for_runtime,
             current_step_inputs: Vec::new(),
+            step_interrupted_by_interaction: false,
             reply,
             phase: RunPhase::Starting,
             started: tokio::time::Instant::now(),
@@ -1011,14 +1018,34 @@ impl Owner {
                 run.phase = RunPhase::NextStep {
                     content: std::mem::take(&mut run.input.content),
                     retry_of: None,
+                    recovery_error: None,
                 };
                 self.active = Some(run);
                 self.publish()?;
                 Ok(true)
             }
-            RunPhase::NextStep { content, retry_of } => {
+            phase @ (RunPhase::NextStep { .. } | RunPhase::RequestReady(_))
+                if self.has_pending_nested_interaction() =>
+            {
+                run.phase = phase;
+                self.active = Some(run);
+                if self.state.model_execution.take().is_some() {
+                    self.publish_snapshot();
+                }
+                self.note_execution_phase(ExecutionPhase::Waiting);
+                Ok(false)
+            }
+            RunPhase::NextStep {
+                content,
+                retry_of,
+                recovery_error,
+            } => {
                 if !self.storage_admission_ready() {
-                    run.phase = RunPhase::NextStep { content, retry_of };
+                    run.phase = RunPhase::NextStep {
+                        content,
+                        retry_of,
+                        recovery_error,
+                    };
                     self.active = Some(run);
                     return Ok(false);
                 }
@@ -1039,19 +1066,34 @@ impl Owner {
                     content,
                     cancellation: run.turn_cancel.clone(),
                 };
+                run.step_interrupted_by_interaction = false;
                 self.active = Some(run);
                 if retry_of.is_none() {
                     self.materialize_program_ticks()?;
                 }
-                let step = self.freeze_step(input, self.tools.freeze(), retry_of)?;
-                self.start_preparing_step(step, false)?;
+                let mut step = self
+                    .freeze_step(input, self.tools.freeze(), retry_of)
+                    .map_err(|error| {
+                        super::model_step::with_model_repair(recovery_error.clone(), error)
+                    })?;
+                let forced = recovery_error.is_some();
+                step.recovery_error = recovery_error;
+                self.start_preparing_step(step, forced)?;
                 Ok(self.primary.is_none())
             }
-            RunPhase::RequestReady(step) => {
+            RunPhase::RequestReady(mut step) => {
                 if !self.storage_admission_ready() {
                     run.phase = RunPhase::RequestReady(step);
                     self.active = Some(run);
                     return Ok(false);
+                }
+                if std::mem::take(&mut run.step_interrupted_by_interaction) {
+                    self.active = Some(run);
+                    self.materialize_program_ticks()?;
+                    self.refresh_step_inputs(&mut step);
+                    // The answer may have committed new facts for the host hook to project.
+                    self.start_preparing_step(*step, false)?;
+                    return Ok(self.primary.is_none());
                 }
                 let operation = step.input.attempt_id.clone();
                 if self.try_reserve_operation_output(&operation).is_err() {
@@ -1102,6 +1144,7 @@ impl Owner {
                         RunPhase::Waiting {
                             output: batch.output,
                             control_ready: batch.ready,
+                            wait_for_event: batch.wait_for_event,
                         }
                     };
                     self.active = Some(run);
@@ -1115,8 +1158,12 @@ impl Owner {
             RunPhase::Waiting {
                 output,
                 control_ready,
+                wait_for_event,
             } => {
-                let ready = !self.turn_admission_held() && (control_ready || self.ready_for_step());
+                let pending_interaction = self.has_pending_nested_interaction();
+                let ready = !pending_interaction
+                    && !self.turn_admission_held()
+                    && (control_ready || self.ready_for_step());
                 if ready
                     && !self.has_pending_model_switch()
                     && !run.input.max_model_steps.reached(run.steps)
@@ -1124,11 +1171,12 @@ impl Owner {
                     run.phase = RunPhase::NextStep {
                         content: Vec::new(),
                         retry_of: None,
+                        recovery_error: None,
                     };
                     self.active = Some(run);
                     return Ok(true);
                 }
-                if !self.has_live_program() {
+                if !pending_interaction && !wait_for_event && !self.has_live_program() {
                     if self.tools.requires_review_report() && !run.review_report_committed {
                         if run.review_report_reminded
                             || run.input.max_model_steps.reached(run.steps)
@@ -1146,6 +1194,7 @@ impl Owner {
                             run.phase = RunPhase::Waiting {
                                 output,
                                 control_ready: false,
+                                wait_for_event: false,
                             };
                         }
                         self.active = Some(run);
@@ -1162,6 +1211,7 @@ impl Owner {
                 run.phase = RunPhase::Waiting {
                     output,
                     control_ready,
+                    wait_for_event,
                 };
                 self.active = Some(run);
                 self.note_execution_phase(ExecutionPhase::Waiting);
@@ -1186,6 +1236,7 @@ impl Owner {
                     run.phase = RunPhase::NextStep {
                         content: Vec::new(),
                         retry_of: None,
+                        recovery_error: None,
                     };
                     self.active = Some(run);
                     return Ok(true);
@@ -1239,7 +1290,7 @@ impl Owner {
                 &mut step.plan,
                 &step.frozen_input,
                 forced,
-                step.compaction_applied,
+                step.compaction_applied && !forced,
                 if forced {
                     step.retry_of.as_deref()
                 } else {
@@ -1295,9 +1346,9 @@ impl Owner {
                     if forced && !compacted {
                         return Err(step.repair_failure(ThreadError::InvalidContext));
                     }
+                    step.compaction_applied |= compacted;
                     if forced && step.retry_of.is_some() {
                         step.retry_of = None;
-                        step.compaction_applied = true;
                         self.start_preparing_step(step, false)?;
                         return Ok(());
                     }
@@ -1324,6 +1375,16 @@ impl Owner {
                 self.model = Some(model);
                 if step.input.cancellation.is_cancelled() {
                     return Err(ThreadError::Cancelled);
+                }
+                if self
+                    .active
+                    .as_ref()
+                    .is_some_and(|run| run.step_interrupted_by_interaction)
+                {
+                    // The request was prepared across a newly committed user interaction.
+                    // Drop its unexecuted provider call and keep the same undispatched Step.
+                    self.finish_step(&step.input.attempt_id);
+                    return self.stage_model_request(step);
                 }
                 match result {
                     Ok(prepared) => {
@@ -1405,6 +1466,7 @@ impl Owner {
                     run.phase = RunPhase::Waiting {
                         output,
                         control_ready: false,
+                        wait_for_event: false,
                     };
                 } else {
                     run.phase = RunPhase::Settling(Ok(TurnCompletion {
@@ -1422,6 +1484,7 @@ impl Owner {
                         text: Arc::from(reason.correction_feedback()),
                     }],
                     retry_of: Some(step.input.attempt_id),
+                    recovery_error: None,
                 };
             }
             Err(ThreadError::Model(error))
@@ -1433,26 +1496,11 @@ impl Owner {
                     && !run.input.max_model_steps.reached(run.steps) =>
             {
                 run.recovery_used = true;
-                let attempt_seq = run.attempt_seq;
-                let Some(next_seq) = run.attempt_seq.checked_add(1) else {
-                    self.active = Some(run);
-                    return Err(ThreadError::RevisionExhausted);
-                };
-                run.attempt_seq = next_seq;
-                let input = StepInput {
-                    turn_id: run.input.turn_id.clone(),
-                    attempt_id: self.turn_attempt_identity(&run.input.attempt_prefix, attempt_seq),
+                run.phase = RunPhase::NextStep {
                     content: Vec::new(),
-                    cancellation: run.turn_cancel.clone(),
+                    retry_of: Some(step.input.attempt_id),
+                    recovery_error: Some(error),
                 };
-                self.active = Some(run);
-                let mut recovery = self
-                    .freeze_step(input, self.tools.freeze(), Some(step.input.attempt_id))
-                    .map_err(|repair| {
-                        super::model_step::with_model_repair(Some(error.clone()), repair)
-                    })?;
-                recovery.recovery_error = Some(error);
-                return self.start_preparing_step(recovery, true);
             }
             Err(error) => {
                 let error = if step

@@ -27,7 +27,7 @@ where
     fn definition(&self) -> &ToolDefinition {
         static DEFINITION: LazyLock<ToolDefinition> = LazyLock::new(|| {
             ToolDefinition::json("run_code", "Controlled program author for Owner tests", json!({
-                "type": "object", "properties": {"code": {"type": "string"}, "wakeIntervalMs": {"type": "integer"}},
+                "type": "object", "properties": {"code": {"type": "string"}, "wakeIntervalMs": {"type": "integer"}, "timeoutMs": {"type": "integer"}},
                 "required": ["code"], "additionalProperties": false
             })).unwrap()
         });
@@ -65,7 +65,7 @@ where
         };
         Ok(ProgramTiming {
             wake_interval,
-            timeout: None,
+            timeout: input["timeoutMs"].as_u64().map(Duration::from_millis),
         })
     })
     .unwrap();
@@ -102,8 +102,9 @@ impl ModelSession for ScriptedModel {
         let attempt_id = request.attempt_id.clone();
         let base_context_revision = request.context.revision;
         let cancellation = request.cancellation.clone();
-        self.0.send(ModelStep { request, respond }).unwrap();
+        let steps = self.0.clone();
         Ok(PreparedModelCall::new(async move {
+            steps.send(ModelStep { request, respond }).unwrap();
             let tool_calls = tokio::select! {
                 calls = response => calls.expect("scripted response"),
                 () = cancellation.cancelled() => return Err(ModelError {
@@ -790,28 +791,141 @@ async fn process_completed_before_registration_of_wait_is_observed_without_extra
 }
 
 #[tokio::test(start_paused = true)]
-async fn interaction_answer_resumes_the_original_program_without_a_model_request() {
+async fn task_wait_delivers_its_receipt_with_the_next_inbox_event() {
+    for event_already_ready in [false, true] {
+        let (thread, mut steps) = model_thread();
+        install_idle_controls(&thread).await;
+        let running = run(&thread);
+        let first = next_step(&mut steps).await;
+        let send_event = || async {
+            thread
+                .send_message_and_resume(
+                    inbox::ThreadMessage {
+                        id: "wake".into(),
+                        source_id: "peer".into(),
+                        kind: crate::context::AgentMessageKind::Report,
+                        payload: OpaquePayload::text("external event"),
+                        context: vec![ContextContent::Text {
+                            text: r#"{"event":"external"}"#.into(),
+                        }],
+                    },
+                    input::InputDriverOptions {
+                        max_model_steps: ModelStepLimit::Unlimited,
+                    },
+                )
+                .await
+                .unwrap()
+        };
+        let ready_sequence = if event_already_ready {
+            Some(send_event().await)
+        } else {
+            None
+        };
+        first
+            .respond
+            .send(vec![call("wait", "task", json!({"op": "wait"}))])
+            .unwrap();
+        let sequence = match ready_sequence {
+            Some(sequence) => sequence,
+            None => {
+                let parked = waiting(&thread).await;
+                assert_no_step(&mut steps);
+                assert!(!running.is_finished());
+                assert_eq!(parked.consumed_messages, 0);
+                send_event().await
+            }
+        };
+        let second = next_step(&mut steps).await;
+        assert_eq!(
+            reports(&second.request.context),
+            [json!({"event": "external"})]
+        );
+        let receipt = second
+            .request
+            .context
+            .records
+            .iter()
+            .find(|record| {
+                matches!(&record.source, ContextSource::ToolResult { call_id, tool_id }
+                if call_id == "wait" && tool_id == "task")
+            })
+            .expect("paired wait receipt");
+        assert_eq!(
+            receipt.content,
+            [ContextContent::Text {
+                text: r#"{"status":"waiting"}"#.into()
+            }]
+        );
+        second.respond.send(vec![]).unwrap();
+        assert_eq!(complete(running).await.model_steps, 2);
+        assert_eq!(thread.snapshot().consumed_messages, sequence);
+        assert_no_step(&mut steps);
+        thread.close().await.unwrap();
+    }
+}
+
+async fn ask_colour(context: CallContext) -> Result<ToolCompletion, ThreadError> {
+    context
+        .tasks
+        .unwrap()
+        .call_nested(
+            "request_user_input".into(),
+            OpaquePayload::new(
+                "application/json",
+                1,
+                r#"{"questions":[{"id":"colour","header":"Colour","question":"Which colour?"}]}"#,
+            )
+            .unwrap(),
+            context.cancellation,
+        )
+        .await
+}
+
+async fn pending_question(thread: &AgentHost) -> interactions::InteractionRecord {
+    observe(thread, |snapshot| {
+        snapshot
+            .interactions
+            .values()
+            .any(|record| record.state == interactions::InteractionState::Pending)
+    })
+    .await
+    .interactions
+    .values()
+    .next()
+    .unwrap()
+    .clone()
+}
+
+#[tokio::test(start_paused = true)]
+async fn interaction_pauses_program_clocks_until_the_original_program_resumes() {
     use interactions::{InteractionResolution, InteractionResponse, InteractionState};
     let (thread, mut steps) = model_thread();
+    let ask = CancellationToken::new();
     let finish = CancellationToken::new();
     let (answered, mut answers) = mpsc::unbounded_channel();
-    install(&thread, {
-        let finish = finish.clone();
-        move |_, context| {
+    install(
+        &thread,
+        {
+            let ask = ask.clone();
             let finish = finish.clone();
-            let answered = answered.clone();
-            async move {
-                let tasks = context.tasks.unwrap();
-                let arguments = OpaquePayload::new("application/json", 1, r#"{"questions":[{"id":"colour","header":"Colour","question":"Which colour?"}]}"#).unwrap();
-                let completion = tasks.call_nested("request_user_input".into(), arguments, context.cancellation).await.map_err(ToolError::new)?;
-                assert!(matches!(completion.outcome(), ToolOutcome::Succeeded));
-                let data = completion.output().unwrap().data().unwrap().clone();
-                answered.send(data.clone()).unwrap();
-                finish.cancelled().await;
-                Ok(ToolOutput::json(json!({"output": data, "error": null})))
+            move |_, context| {
+                let ask = ask.clone();
+                let finish = finish.clone();
+                let answered = answered.clone();
+                async move {
+                    ask.cancelled().await;
+                    let completion = ask_colour(context).await.map_err(ToolError::new)?;
+                    assert!(matches!(completion.outcome(), ToolOutcome::Succeeded));
+                    let data = completion.output().unwrap().data().unwrap().clone();
+                    answered.send(data.clone()).unwrap();
+                    finish.cancelled().await;
+                    Ok(ToolOutput::json(json!({"output": data, "error": null})))
+                }
             }
-        }
-    }, vec![crate::control::request_user_input::register().unwrap()]).await;
+        },
+        vec![crate::control::request_user_input::register().unwrap()],
+    )
+    .await;
     let running = run(&thread);
     next_step(&mut steps)
         .await
@@ -819,17 +933,20 @@ async fn interaction_answer_resumes_the_original_program_without_a_model_request
         .send(vec![call(
             "questions",
             "run_code",
-            json!({"code":"ask", "wakeIntervalMs": -1}),
+            json!({"code":"ask", "wakeIntervalMs": 1_000, "timeoutMs": 2_000}),
         )])
         .unwrap();
-    let pending = observe(&thread, |snapshot| {
-        snapshot
-            .interactions
-            .values()
-            .any(|interaction| interaction.state == InteractionState::Pending)
-    })
-    .await;
-    let pending = pending.interactions.values().next().unwrap();
+    waiting(&thread).await;
+    tokio::time::advance(Duration::from_millis(250)).await;
+    ask.cancel();
+    let pending = pending_question(&thread).await;
+    tokio::time::advance(Duration::from_secs(10)).await;
+    tokio::task::yield_now().await;
+    assert_no_step(&mut steps);
+    assert_eq!(
+        thread.snapshot().tasks["task:questions"].status,
+        task::TaskStatus::Running
+    );
     let answer = json!({"answers": {"colour": "green"}});
     let resolved = thread
         .resolve_interaction(InteractionResolution {
@@ -860,14 +977,301 @@ async fn interaction_answer_resumes_the_original_program_without_a_model_request
     assert_no_step(&mut steps);
     assert!(thread.snapshot().inputs.is_empty());
 
-    finish.cancel();
-    let second = next_step(&mut steps).await;
-    let delivered = reports(&second.request.context);
+    let resumed_at = tokio::time::Instant::now();
+    tokio::time::advance(Duration::from_millis(749)).await;
+    assert_no_step(&mut steps);
+    let (tick, ()) = tokio::join!(
+        next_step(&mut steps),
+        tokio::time::advance(Duration::from_millis(1))
+    );
+    assert_eq!(resumed_at.elapsed(), Duration::from_millis(750));
+    let delivered = reports(&tick.request.context);
     assert_eq!(delivered.len(), 1);
+    assert_eq!(delivered[0]["event"], "task_tick");
     assert_eq!(delivered[0]["id"], "task:questions");
-    assert!(delivered[0]["preview"].as_str().unwrap().contains("green"));
-    second.respond.send(vec![]).unwrap();
-    assert_eq!(complete(running).await.model_steps, 2);
+    tick.respond.send(vec![]).unwrap();
+
+    finish.cancel();
+    let terminal = next_step(&mut steps).await;
+    let delivered = reports(&terminal.request.context);
+    assert_eq!(delivered.len(), 2);
+    assert_eq!(delivered[1]["event"], "task_completed");
+    assert_eq!(delivered[1]["id"], "task:questions");
+    assert!(delivered[1]["preview"].as_str().unwrap().contains("green"));
+    terminal.respond.send(vec![]).unwrap();
+    assert_eq!(complete(running).await.model_steps, 3);
+    thread.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn interaction_during_model_preparation_preserves_inbox_until_answer() {
+    use context_preparation::{
+        ContextPreparation, ContextPreparationHook, ContextPreparationRequest, ContextPreparer,
+    };
+    use extensions::{ExtensionInputs, ExtensionMutation};
+    use interactions::{InteractionResolution, InteractionResponse};
+
+    const CONFIRMATION: &str = "confirmation";
+    #[derive(Debug)]
+    struct ProjectConfirmation;
+
+    impl ContextPreparationHook for ProjectConfirmation {
+        async fn before_step(&self, request: ContextPreparationRequest) -> ContextPreparation {
+            ContextPreparation::Prepared {
+                inputs: ExtensionInputs::capture(&request.extensions, &[CONFIRMATION]),
+                instruction_binding: None,
+                rejected_mutations: vec![],
+                replacement: None,
+                facts: vec![RuntimeFact {
+                    source_id: CONFIRMATION.into(),
+                    content: vec![ContextContent::Text {
+                        text: request.extensions[CONFIRMATION].payload.content().into(),
+                    }],
+                }],
+                mutations: vec![],
+                excluded_tool_ids: vec![],
+            }
+        }
+    }
+
+    struct HeldPreparation {
+        model: ScriptedModel,
+        calls: usize,
+        gate: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
+    }
+    impl ModelSession for HeldPreparation {
+        async fn prepare(
+            &mut self,
+            request: ModelRequest,
+        ) -> Result<PreparedModelCall, ModelError> {
+            self.calls += 1;
+            let prepared = self.model.prepare(request).await?;
+            if self.calls == 2 {
+                let (entered, release) = self.gate.take().unwrap();
+                entered.send(()).unwrap();
+                release.await.unwrap();
+            }
+            Ok(prepared)
+        }
+
+        async fn close(&mut self) -> Result<(), ModelError> {
+            Ok(())
+        }
+    }
+
+    let (model_steps, mut steps) = mpsc::unbounded_channel();
+    let (entered, preparing) = oneshot::channel();
+    let (release, released) = oneshot::channel();
+    let thread = AgentHost::start(
+        "preparation-race".into(),
+        DynModelSession::new(HeldPreparation {
+            model: ScriptedModel(model_steps),
+            calls: 0,
+            gate: Some((entered, released)),
+        }),
+    )
+    .unwrap();
+    let extensions = thread
+        .mutate_extensions(vec![ExtensionMutation::Put {
+            id: CONFIRMATION.into(),
+            expected_revision: None,
+            payload: OpaquePayload::text("awaiting confirmation"),
+        }])
+        .await
+        .unwrap();
+    thread
+        .set_context_preparation(Some(ContextPreparer::new(ProjectConfirmation)))
+        .await
+        .unwrap();
+    let ask = CancellationToken::new();
+    let finish_first = CancellationToken::new();
+    let finish_sibling = CancellationToken::new();
+    let finish_asking = CancellationToken::new();
+    let (answered, mut answers) = mpsc::unbounded_channel();
+    install(
+        &thread,
+        {
+            let ask = ask.clone();
+            let finish_first = finish_first.clone();
+            let finish_sibling = finish_sibling.clone();
+            let finish_asking = finish_asking.clone();
+            move |input, context| {
+                let ask = ask.clone();
+                let finish_first = finish_first.clone();
+                let finish_sibling = finish_sibling.clone();
+                let finish_asking = finish_asking.clone();
+                let answered = answered.clone();
+                async move {
+                    let input: Value = serde_json::from_str(input.content()).unwrap();
+                    match input["code"].as_str().unwrap() {
+                        "first" => finish_first.cancelled().await,
+                        "sibling" => finish_sibling.cancelled().await,
+                        "ask" => {
+                            ask.cancelled().await;
+                            let completion = ask_colour(context).await.map_err(ToolError::new)?;
+                            assert!(matches!(completion.outcome(), ToolOutcome::Succeeded));
+                            let data = completion.output().unwrap().data().unwrap().clone();
+                            answered.send(data).unwrap();
+                            finish_asking.cancelled().await;
+                        }
+                        code => panic!("unexpected Program {code}"),
+                    }
+                    Ok(ToolOutput::json(json!({"output": "done", "error": null})))
+                }
+            }
+        },
+        vec![crate::control::request_user_input::register().unwrap()],
+    )
+    .await;
+    let running = run(&thread);
+    next_step(&mut steps)
+        .await
+        .respond
+        .send(
+            ["ask", "sibling", "first"]
+                .into_iter()
+                .map(|code| {
+                    call(
+                        code,
+                        "run_code",
+                        json!({"code": code, "wakeIntervalMs": if code == "first" { 1_000 } else { -1 }}),
+                    )
+                })
+                .collect(),
+        )
+        .unwrap();
+    waiting(&thread).await;
+    tokio::time::advance(Duration::from_secs(1)).await;
+    tokio::time::timeout(Duration::from_secs(1), preparing)
+        .await
+        .unwrap()
+        .unwrap();
+    ask.cancel();
+    let pending = pending_question(&thread).await;
+    finish_first.cancel();
+    observe(&thread, |snapshot| {
+        snapshot.tasks["task:first"].status == task::TaskStatus::Succeeded
+    })
+    .await;
+    finish_sibling.cancel();
+    let buffered = observe(&thread, |snapshot| {
+        snapshot.tasks["task:sibling"].status == task::TaskStatus::Succeeded
+    })
+    .await;
+    assert_eq!(buffered.consumed_messages, 0);
+    assert_eq!(buffered.wake_messages_through, 3);
+    assert_eq!(
+        buffered.model_execution,
+        Some(ModelExecutionPhase::PreparingRequest)
+    );
+    release.send(()).unwrap();
+    let deferred = observe(&thread, |snapshot| snapshot.model_execution.is_none()).await;
+    assert_no_step(&mut steps);
+    assert_eq!(deferred.consumed_messages, 0);
+
+    let answer = json!({"answers": {"colour": "green"}});
+    thread
+        .resolve_interaction(InteractionResolution {
+            continuation: None,
+            id: pending.request.id.clone(),
+            expected_revision: pending.revision,
+            response: InteractionResponse {
+                payload: OpaquePayload::new("application/json", 1, answer.to_string()).unwrap(),
+                context: vec![],
+            },
+            mutations: vec![ExtensionMutation::Put {
+                id: CONFIRMATION.into(),
+                expected_revision: Some(extensions[CONFIRMATION].revision),
+                payload: OpaquePayload::text("confirmed"),
+            }],
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(1), answers.recv())
+            .await
+            .unwrap()
+            .unwrap(),
+        answer
+    );
+    let resumed = next_step(&mut steps).await;
+    let confirmation = resumed.request.context.records.iter().rfind(|record| {
+        matches!(&record.source, ContextSource::RuntimeFact { source_id } if source_id == CONFIRMATION)
+    }).expect("confirmation fact projected by before_step");
+    assert_eq!(
+        confirmation.content,
+        vec![ContextContent::Text {
+            text: "confirmed".into()
+        }]
+    );
+    let reports = reports(&resumed.request.context);
+    assert_eq!(
+        reports
+            .iter()
+            .map(|event| event["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["task:first", "task:sibling"]
+    );
+    assert_eq!(
+        thread.snapshot().consumed_messages,
+        buffered.wake_messages_through
+    );
+    resumed.respond.send(vec![]).unwrap();
+    finish_asking.cancel();
+    next_step(&mut steps).await.respond.send(vec![]).unwrap();
+    assert_eq!(complete(running).await.model_steps, 3);
+    assert_no_step(&mut steps);
+    thread.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn stop_cancels_a_program_and_its_pending_interaction() {
+    let (thread, mut steps) = model_thread();
+    install(
+        &thread,
+        |_, context| async move {
+            ask_colour(context).await.map_err(ToolError::new)?;
+            Ok(ToolOutput::json(json!({"output": "done", "error": null})))
+        },
+        vec![crate::control::request_user_input::register().unwrap()],
+    )
+    .await;
+    let running = run(&thread);
+    next_step(&mut steps)
+        .await
+        .respond
+        .send(vec![call(
+            "questions",
+            "run_code",
+            json!({"code": "ask", "timeoutMs": 1_000}),
+        )])
+        .unwrap();
+    let pending = pending_question(&thread).await;
+    assert!(thread.cancel_running_turn("turn".into()).await.unwrap());
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(1), running)
+            .await
+            .unwrap()
+            .unwrap(),
+        Err(ThreadError::Cancelled)
+    ));
+    assert_eq!(
+        thread.snapshot().tasks["task:questions"].status,
+        task::TaskStatus::Cancelled
+    );
+    assert!(
+        thread
+            .effects()
+            .await
+            .unwrap()
+            .iter()
+            .flat_map(|effect| effect.interactions.iter())
+            .any(|record| {
+                record.request.id == pending.request.id
+                    && record.state == interactions::InteractionState::Cancelled
+            })
+    );
+    assert_no_step(&mut steps);
     thread.close().await.unwrap();
 }
 

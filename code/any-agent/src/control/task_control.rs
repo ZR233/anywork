@@ -38,6 +38,7 @@ pub enum TaskInput {
     Cancel {
         id: String,
     },
+    Wait {},
 }
 
 impl TaskControl {
@@ -48,7 +49,7 @@ impl TaskControl {
 
 impl pl_agent_tool::typed::TypedTool for TaskControl {
     const NAME: &'static str = "task";
-    const DESCRIPTION: &'static str = "List, inspect, read a result page for, or request cancellation of an admitted Lua program.";
+    const DESCRIPTION: &'static str = "List, inspect, read a result page for, or request cancellation of an admitted Lua program, or wait for the next deliverable Thread event with op: wait.";
     type Args = TaskInput;
     type Context = CallContext;
     type Output = ToolOutput;
@@ -160,6 +161,7 @@ impl pl_agent_tool::typed::TypedTool for TaskControl {
                     json!({"id": id, "cursor": start, "nextCursor": null, "content": "", "terminal": false})
                 }
             }
+            TaskInput::Wait {} => json!({"status": "waiting"}),
             TaskInput::Cancel { id } => {
                 let receipt = access.cancel(id.clone()).await.map_err(ToolError::new)?;
                 json!({"id": id, "cancellation": receipt})
@@ -167,6 +169,15 @@ impl pl_agent_tool::typed::TypedTool for TaskControl {
         };
         Ok(ToolOutput::json(result))
     }
+}
+
+pub(crate) fn waits_for_event(call: &crate::model::ModelToolCall) -> bool {
+    use pl_agent_tool::typed::TypedTool;
+    call.tool_id == TaskControl::NAME
+        && matches!(
+            serde_json::from_str::<TaskInput>(call.arguments.content()),
+            Ok(TaskInput::Wait {})
+        )
 }
 
 fn task_order(task: &TaskRecord) -> (u64, &str) {

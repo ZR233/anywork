@@ -147,7 +147,28 @@ impl Owner {
         self.validate_step_identity(&input)?;
         self.check_model_admission()?;
         self.begin_current_step(&input, &plan);
-        let correcting = retry_of.as_ref().is_some_and(|source| {
+        let mut step = StepWork {
+            input,
+            plan,
+            retry_of,
+            frozen_input: Vec::new(),
+            consumed_messages: self.state.consumed_messages,
+            pending_input_ids: Vec::new(),
+            context: self.state.context.clone(),
+            base_context_revision: self.state.context.revision,
+            tool_projection: None,
+            preparation_refresh: 0,
+            admitted_attempt: None,
+            recovery_error: None,
+            compaction_applied: false,
+        };
+        self.refresh_step_inputs(&mut step);
+        Ok(step)
+    }
+
+    pub(super) fn refresh_step_inputs(&mut self, step: &mut StepWork) {
+        let input = &step.input;
+        let correcting = step.retry_of.as_ref().is_some_and(|source| {
             self.state.attempts.last().is_some_and(|previous| {
                 previous.attempt_id == *source
                     && matches!(
@@ -158,12 +179,12 @@ impl Owner {
         });
         // Freeze consumption before any awaited preparation. Input arriving while the
         // hook runs belongs to the next step and must not change this preview or its watermark.
-        let (messages, consumed_messages) = if retry_of.is_none() || correcting {
+        let (messages, consumed_messages) = if step.retry_of.is_none() || correcting {
             self.message_context(&input.turn_id)
         } else {
             (Vec::new(), self.state.consumed_messages)
         };
-        let collect_pending = (retry_of.is_none() || correcting)
+        let collect_pending = (step.retry_of.is_none() || correcting)
             && !matches!(
                 self.active.as_ref().map(|r| &r.reply),
                 Some(super::execution::RunReply::Step(_) | super::execution::RunReply::Compact(_))
@@ -195,21 +216,9 @@ impl Owner {
         }
         frozen_input.extend(pending_records);
 
-        Ok(StepWork {
-            input,
-            plan,
-            retry_of,
-            frozen_input,
-            consumed_messages,
-            pending_input_ids,
-            context: self.state.context.clone(),
-            base_context_revision: self.state.context.revision,
-            tool_projection: None,
-            preparation_refresh: 0,
-            admitted_attempt: None,
-            recovery_error: None,
-            compaction_applied: false,
-        })
+        step.frozen_input = frozen_input;
+        step.consumed_messages = consumed_messages;
+        step.pending_input_ids = pending_input_ids;
     }
 
     pub(super) fn freeze_request_context(

@@ -216,6 +216,10 @@ impl Owner {
         Ok(record)
     }
 
+    pub(super) fn has_pending_nested_interaction(&self) -> bool {
+        !self.nested_interactions.is_empty()
+    }
+
     pub(super) fn park_nested_interaction(
         &mut self,
         mut completion: super::tool_execution::ToolExecutionCompletion,
@@ -226,7 +230,10 @@ impl Owner {
         let Some(payload) = output.interaction() else {
             return Some(completion);
         };
-        if completion.call.parent_call_id.is_none() || completion.cancellation.is_cancelled() {
+        let Some(parent_call_id) = &completion.call.parent_call_id else {
+            return Some(completion);
+        };
+        if completion.cancellation.is_cancelled() {
             return Some(completion);
         }
         let executor = &completion.call.executor;
@@ -283,6 +290,15 @@ impl Owner {
                 self.interaction_wakes.push(Box::pin(async move {
                     tokio::select! { () = owner_settled.cancelled() => {}, () = cancelled.cancelled() => {} }
                 }));
+                let program_id = super::tool_execution::tool_output_operation(parent_call_id);
+                if let Some(clock) = self.program_clocks.get_mut(&program_id) {
+                    clock
+                        .paused_at
+                        .get_or_insert_with(tokio::time::Instant::now);
+                }
+                if let Some(run) = self.active.as_mut() {
+                    run.step_interrupted_by_interaction = true;
+                }
                 self.nested_interactions.insert(id, (completion, settled));
                 None
             }
@@ -318,6 +334,19 @@ impl Owner {
                 .remove(&id)
                 .ok_or(ThreadError::InvalidIdentity)?;
             settled.cancel();
+            if let Some(parent_call_id) = &completion.call.parent_call_id
+                && !self
+                    .nested_interactions
+                    .values()
+                    .any(|(other, _)| other.call.parent_call_id.as_ref() == Some(parent_call_id))
+                && let Some(clock) =
+                    self.program_clocks
+                        .get_mut(&super::tool_execution::tool_output_operation(
+                            parent_call_id,
+                        ))
+            {
+                clock.resume(tokio::time::Instant::now());
+            }
             completion.output = match record.state {
                 InteractionState::Resolved(response) if !forced => {
                     let data =

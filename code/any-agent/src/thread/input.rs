@@ -336,6 +336,7 @@ impl Owner {
     pub(super) fn start_immediate_work(&mut self) -> Result<bool, ThreadError> {
         if self.state.lifecycle != ThreadLifecycle::Open
             || self.interrupt.is_closing()
+            || self.has_pending_nested_interaction()
             || !self.continuation_ready()
             || self.turn_admission_held()
         {
