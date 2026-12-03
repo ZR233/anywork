@@ -52,8 +52,11 @@ pub(super) async fn negotiate(
 
     loop {
         let outcome = match &action {
-            AuthAction::Check => session.probe_session(None).await?,
-            AuthAction::Probe(request) => session.probe_session(Some(request)).await?,
+            AuthAction::Check => session.probe_session(None, None).await?,
+            AuthAction::ReadConfiguration { open_timeout } => {
+                session.probe_session(None, Some(*open_timeout)).await?
+            }
+            AuthAction::Probe(request) => session.probe_session(Some(request), None).await?,
         };
         if let Some(outcome) = outcome {
             return Ok(outcome);
@@ -187,6 +190,7 @@ impl Session<'_> {
     async fn probe_session(
         &self,
         probe: Option<&super::ProbeRequest>,
+        open_timeout: Option<std::time::Duration>,
     ) -> Result<Option<AuthOutcome>, AuthError> {
         use crate::session::{self, Open, OpenRequest};
         publish(self.progress, AuthProgress::Verifying);
@@ -201,10 +205,17 @@ impl Session<'_> {
         });
         let mut known_probe_id = None;
         let foreground = async {
+            let deadline = async {
+                if let Some(timeout) = open_timeout {
+                    tokio::time::sleep(timeout).await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            };
             let opened = tokio::select! {
                 biased;
                 () = self.wire.cancellation.cancelled() => Err(AuthError::cancelled(AuthStage::Probe)),
-                () = tokio::time::sleep(std::time::Duration::from_secs(30)) => Err(AuthError::timeout(AuthStage::Probe)),
+                () = deadline => Err(AuthError::timeout(AuthStage::Probe)),
                 result = session.opened() => result.map_err(|error| AuthError::from_session(error, AuthStage::Probe)),
             };
             let outcome = match opened {

@@ -36,6 +36,8 @@ pub use tokio_util::sync::CancellationToken;
 pub enum AuthAction {
     /// 只协商并探测，不触发任何登录流程。
     Check,
+    /// 读取初始配置，仅限制临时会话的打开等待时间。
+    ReadConfiguration { open_timeout: Duration },
     /// 宿主策略提供的受限文本探测；协议层不解释供应商命令。
     Probe(ProbeRequest),
 }

@@ -16,6 +16,7 @@ pub(super) struct OperationPlan {
     /// 受理时冻结的用户定义；模板与通用 command 共用后续监督及认证通路。
     pub definition: crate::config::AcpServiceDefinition,
     pub action: AcpAuthAction,
+    pub read_configuration: bool,
     pub commands: pl_acp::auth::mpsc::Receiver<pl_acp::auth::AuthCommand>,
 }
 
@@ -115,9 +116,15 @@ pub(super) async fn run(
         probe_cwd: dunce::simplified(&prepared.probe_dir)
             .to_string_lossy()
             .into_owned(),
-        action: strategy
-            .action(&plan.action)
-            .expect("admitted ACP strategy action"),
+        action: if plan.read_configuration {
+            pl_acp::auth::AuthAction::ReadConfiguration {
+                open_timeout: std::time::Duration::from_secs(30),
+            }
+        } else {
+            strategy
+                .action(&plan.action)
+                .expect("admitted ACP strategy action")
+        },
         commands: plan.commands,
         cleanup: pl_acp::auth::CleanupBudget::new(PROCESS_CLEANUP_LIMIT),
         cancellation: operation.cancel.clone(),

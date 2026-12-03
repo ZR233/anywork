@@ -544,6 +544,7 @@ impl AcpAccountInner {
         let plan = OperationPlan {
             definition: account.definition.clone(),
             action: request.action.clone(),
+            read_configuration: configuration_refresh.is_some(),
             commands,
         };
 
