@@ -1247,17 +1247,9 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
             "spawn",
             "agentId",
             3,
-            native_tool(
-                "discover_tools",
-                "find-child-report",
-                json!({"ids": ["wait_agent"]}),
-            ),
-        ),
-        Step::tool_output(
-            Protocol::ResponsesHttp,
-            "find-child-report",
-            r#""id":"wait_agent""#,
-            4,
+            // The export needs concurrent root and child responses. Gate
+            // directly on the spawn result so it does not depend on when the
+            // asynchronous catalog refresh first makes wait_agent visible.
             root_stage.gated(
                 vec![serde_json::json!({"type":"response.created","response":{"id":"root-done","model":MODEL}})],
                 pl_provider_fixture::responses_text(&huge_answer, "root-done", MODEL)
@@ -1267,7 +1259,7 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
         Step::agent_report(
             Protocol::ResponsesHttp,
             "child finished",
-            5,
+            4,
             Reply::Sse(pl_provider_fixture::responses_text(
                 "noted",
                 "root-after-child",
@@ -1367,8 +1359,12 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
             }
             exited = &mut process => {
                 let output = exited?;
+                let rejection = fixture
+                    .recorded()
+                    .into_iter()
+                    .find_map(|request| request.diagnostic);
                 anyhow::bail!(
-                    "CLI exited before the {name} export reply reached its gate ({}): {}",
+                    "CLI exited before the {name} export reply reached its gate ({}): {rejection:?}: {}",
                     output.status,
                     String::from_utf8_lossy(&output.stderr),
                 );

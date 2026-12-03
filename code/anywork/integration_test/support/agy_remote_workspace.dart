@@ -120,6 +120,7 @@ final class AgyRemoteWorkspace {
       'Wait for its task_tick, then cancel that Program id with anywork_task '
       'op=cancel. Continue waiting for its terminal event and read its '
       'original result. Use anywork_task op=get and confirm status=cancelled. '
+      'Leave its independent process running for the session-close check. '
       'Do not replay either Program. Reply with $marker.';
 
   String promptB(String marker, String childProfile) {
@@ -181,13 +182,16 @@ final class AgyRemoteWorkspace {
         await _read('cat stdin-eof.txt') != 'eof\n') {
       throw StateError('Independent STDIN/EOF readback did not match');
     }
-    final exited = <Map<String, Object?>>[];
-    for (final name in ['stdin', 'cancel', 'cancel-child']) {
-      final identity = LinuxProcessIdentity.parse(
-        await _read('cat $name.proc'),
-      );
-      await _verifyProcess(identity, running: false);
-      exited.add(identity.evidence);
+    await observeProcesses();
+    final stdin = _knownProcesses['stdin'];
+    if (stdin == null) throw StateError('Missing remote stdin identity');
+    await _verifyProcess(stdin, running: false);
+    final retained = <String, Object?>{};
+    for (final name in ['cancel', 'cancel-child']) {
+      final identity = _knownProcesses[name];
+      if (identity == null) throw StateError('Missing remote $name identity');
+      await _verifyProcess(identity, running: true);
+      retained[name] = identity.evidence;
     }
     return {
       'remotePath': path,
@@ -196,7 +200,8 @@ final class AgyRemoteWorkspace {
       'commandSystem': 'Linux',
       'stdinValueMatched': true,
       'stdinEofObserved': true,
-      'independentExitedProcesses': exited,
+      'stdinProcessExited': stdin.evidence,
+      'independentProcessesRetainedAfterProgramCancellation': retained,
       'observer': 'independent BatchMode/StrictHostKeyChecking SSH readback',
     };
   }
