@@ -18,6 +18,7 @@ void main() {
     final projectPath = environment['ANYWORK_DRAFT_NATIVE_PROJECT']!;
     final account = environment['ANYWORK_DRAFT_NATIVE_ACCOUNT']!;
     const model = 'gpt-6-luna';
+    const effort = 'medium';
     final harness = await ProductionStudioHarness.start(
       binding: binding,
       artifactsEnvironmentVariable: 'ANYWORK_DRAFT_NATIVE_ARTIFACTS',
@@ -45,13 +46,17 @@ void main() {
         (entry) =>
             entry.id == account &&
             entry.models.any(
-              (entry) => entry.modelId == model && entry.enabled,
+              (entry) =>
+                  entry.modelId == model &&
+                  entry.enabled &&
+                  entry.reasoningEfforts.contains(effort),
             ),
       ),
-      'configured GPT-6 Luna route is available',
+      'the account declares the selected GPT-6 Luna reasoning effort',
       timeout: const Duration(seconds: 60),
     );
     owner.setModelIntent(ThreadModeId.auto, account, model);
+    owner.setEffortIntent(ThreadModeId.auto, effort);
     owner.setWorkspaceMode(project.id, ThreadWorkspaceMode.worktree);
     await tester.enterText(
       find.byKey(StudioDriverKeys.composerInput),
@@ -78,12 +83,33 @@ void main() {
     expect(row.workspacePath, isNot(projectPath));
     expect(await Directory(row.workspacePath).exists(), isTrue);
     await scene.capture('native-luna-lightsaber');
+    final session = client.conversations.session(draft.threadId);
+    bool completedNormally() => switch (session.state.lastTurn?.state) {
+      CompletedStudioTurnState(completion: StudioTurnCompletion.normal) => true,
+      _ => false,
+    };
     await scene.until(
-      () => find.byKey(StudioDriverKeys.composerStop).evaluate().isEmpty,
-      'the model finishes the first input',
+      () => completedNormally() && session.state.modelRoute?.available == true,
+      'the first input finishes and the saved route remains available',
       timeout: const Duration(seconds: 120),
     );
     await scene.capture('native-luna-complete');
+    final firstTurnId = session.state.lastTurn!.turnId;
+    await tester.enterText(
+      find.byKey(StudioDriverKeys.composerInput),
+      '请用一句话描述光剑的颜色。',
+    );
+    await scene.until(
+      () => find.byKey(StudioDriverKeys.composerSubmit).evaluate().isNotEmpty,
+      'the composer enables sending after the second input is entered',
+    );
+    await tester.tap(find.byKey(StudioDriverKeys.composerSubmit));
+    await scene.until(
+      () =>
+          session.state.lastTurn?.turnId != firstTurnId && completedNormally(),
+      'the same conversation finishes a subsequent input',
+      timeout: const Duration(seconds: 120),
+    );
     await metadata.release();
     await scene.dispose();
     await close();

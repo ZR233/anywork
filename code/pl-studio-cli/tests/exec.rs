@@ -1247,22 +1247,13 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
                 }),
             ),
         ),
+        // Gate on the spawn receipt. Discovering wait_agent would make this export
+        // scenario also depend on when the parent sees the child in its tool catalog.
         Step::tool_output(
             Protocol::ResponsesHttp,
             "spawn",
             "agentId",
             3,
-            native_tool(
-                "discover_tools",
-                "find-child-report",
-                json!({"ids": ["wait_agent"]}),
-            ),
-        ),
-        Step::tool_output(
-            Protocol::ResponsesHttp,
-            "find-child-report",
-            r#""id":"wait_agent""#,
-            4,
             root_stage.gated(
                 vec![serde_json::json!({"type":"response.created","response":{"id":"root-done","model":MODEL}})],
                 pl_provider_fixture::responses_text(&huge_answer, "root-done", MODEL)
@@ -1272,7 +1263,7 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
         Step::agent_report(
             Protocol::ResponsesHttp,
             "child finished",
-            5,
+            4,
             Reply::Sse(pl_provider_fixture::responses_text(
                 "noted",
                 "root-after-child",
@@ -1373,10 +1364,12 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
             exited = &mut process => {
                 let output = exited?;
                 anyhow::bail!(
-                    "CLI exited before the {name} export reply reached its gate ({}). Root fixture: {:?}. Child fixture: {:?}. stderr: {}",
+                    "CLI exited before the {name} export reply reached its gate ({}). Root fixture: {:?}, rejection: {:?}. Child fixture: {:?}, rejection: {:?}. stderr: {}",
                     output.status,
                     root.live_status(),
+                    root.recorded().into_iter().find_map(|request| request.diagnostic),
                     child.live_status(),
+                    child.recorded().into_iter().find_map(|request| request.diagnostic),
                     String::from_utf8_lossy(&output.stderr),
                 );
             }
