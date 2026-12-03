@@ -19,8 +19,9 @@ impl AgentModelConfig {
     /// No IO, timestamps or credentials are consulted by the merge, and no value crosses an
     /// account boundary. Ordinary field precedence inside one account is: explicit online
     /// declaration, then that account's explicit local model, then the bundled definition it
-    /// binds. Display names are the exception: an existing manual model name wins over online
-    /// names; without one, a nonblank online name wins over the bundled name and model ID.
+    /// binds. An existing manual model name wins over online names; without one, a nonblank
+    /// online name wins over the bundled name and model ID. Base instruction templates come
+    /// only from local declarations.
     ///
     /// # Errors
     /// Invalid local declarations or account transport profiles.
@@ -54,8 +55,12 @@ fn reconcile_account(account: &mut AccountConfig) -> Result<()> {
         };
         if let Some(target) = merged.get_mut(&model.base.slug) {
             target.base.fields.extend(model.base.fields.clone());
-            if model.base.model_messages != Default::default() {
-                target.base.model_messages = model.base.model_messages.clone();
+            if !model.base.model_messages.fields.is_empty() {
+                target
+                    .base
+                    .model_messages
+                    .fields
+                    .clone_from(&model.base.model_messages.fields);
             }
             if model.base.truncation_policy != Default::default() {
                 target.base.truncation_policy = model.base.truncation_policy.clone();

@@ -8,7 +8,7 @@ use super::{
     AccountAuthenticationMethod, AccountId, AccountTemplateId, ModelCatalogId,
     builtin_model_catalog,
 };
-use crate::model::ModelDefinition;
+use crate::model::{ModelDefinition, ModelMetadataField, observation};
 use crate::protocol::{
     ApplyPatchToolType, ConnectionMode, ImageGenerationCapabilities, ProtocolEndpoint,
     ProtocolServiceCapabilities, ToolWirePolicy, WireApi,
@@ -636,10 +636,15 @@ impl AccountConfig {
             let is_manual =
                 declared.is_some_and(|entry| entry.origin == AccountModelOrigin::Manual);
             let mut model = observed.clone();
-            model.base.display_name = crate::model::observation::resolve_display_name(
-                observed,
-                declared.map(|entry| &entry.model),
-            );
+            if let Some(declared) = declared {
+                observation::apply_field(
+                    &mut model,
+                    &declared.model,
+                    ModelMetadataField::BaseInstructions,
+                );
+            }
+            model.base.display_name =
+                observation::resolve_display_name(observed, declared.map(|entry| &entry.model));
             if !matches!(observed.extra.pricing, crate::model::ModelPricing::Unknown) {
                 model.extra.pricing = observed.extra.pricing.clone();
             }
@@ -700,7 +705,7 @@ impl AccountConfig {
     /// The host owns query identity/generation checks and durable publication ordering.
     /// # Errors
     /// Explicit/unsupported catalogs or any invalid declaration reject the whole observation.
-    pub fn set_model_catalog_overlay(&mut self, models: Vec<ModelDefinition>) -> Result<()> {
+    pub fn set_model_catalog_overlay(&mut self, mut models: Vec<ModelDefinition>) -> Result<()> {
         let Some(discovery) = self.discovery_profile()? else {
             return Err(PureError::Protocol(
                 "model catalog observation is unsupported".into(),
@@ -717,6 +722,19 @@ impl AccountConfig {
             return Err(PureError::Protocol(
                 "invalid model catalog observation profile".into(),
             ));
+        }
+        // System prompt templates come from local declarations. Old caches can still decode
+        // their observation marker, which must be discarded along with the template.
+        for model in &mut models {
+            model.base.model_messages.instructions_template.clear();
+            if let Some(observation) = &mut model.observation {
+                observation
+                    .fields
+                    .remove(&ModelMetadataField::BaseInstructions);
+                observation
+                    .budgets
+                    .remove(&ModelMetadataField::BaseInstructions);
+            }
         }
         self.resolved_catalog = None;
         self.model_catalog_overlay = Some(models);
