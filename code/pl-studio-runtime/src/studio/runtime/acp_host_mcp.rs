@@ -1995,6 +1995,8 @@ mod tests {
                     executor: Arc::new(tokio::sync::RwLock::new(
                         self.binding.execution.executor().clone(),
                     )),
+                    drop_checkpoint_ack: None,
+                    cancel_after_bind: None,
                     host_root: self
                         .fixture
                         .runtime

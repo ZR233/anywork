@@ -917,7 +917,17 @@ return proc.wait(pid)""";
           ),
           input,
         );
-        await tester.tap(find.byKey(StudioDriverKeys.composerSubmit));
+        final send = find.byKey(
+          ValueKey(AcpViewKeyValues.composerPrimaryAction(threadId)),
+        );
+        await scene.until(
+          () =>
+              send.evaluate().length == 1 &&
+              tester.widget<IconButton>(send).onPressed != null,
+          'ACP composer accepts the second prompt',
+        );
+        await tester.tap(send);
+        evidence['promptCount'] = 2;
         Iterable<AcpConversationToolItem> programs() =>
             owner.state.content.whereType<AcpConversationToolItem>().where(
               (item) =>
