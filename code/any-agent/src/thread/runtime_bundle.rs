@@ -488,6 +488,7 @@ impl Owner {
             None | Some(
                 super::execution::RunPhase::Starting
                     | super::execution::RunPhase::NextStep { .. }
+                    | super::execution::RunPhase::RefreezeStep { .. }
                     | super::execution::RunPhase::Waiting { .. }
             )
         ) || (pending.model.is_some()

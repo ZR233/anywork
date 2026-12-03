@@ -298,6 +298,11 @@ impl Owner {
         if tools.len() != 3 {
             return Err(ThreadError::MissingNativeControls);
         }
+        let mut member_call =
+            super::model_members::MemberCall::new(member_receiver, input, member_registry);
+        // Member rejection stops this provider call, while Turn cancellation still propagates down.
+        // Cancelling the call must never turn an internal failure into a user cancellation.
+        member_call.cancellation = input.cancellation.child_token();
         let request = ModelRequest {
             tool_call_mode: plan.call_mode(),
             solo_tool_ids: plan.solo_tool_ids(),
@@ -310,18 +315,14 @@ impl Owner {
             tools: tools.clone(),
             committed_private_context: self.state.private_context.clone(),
             resources: self.resources.clone(),
-            cancellation: input.cancellation.clone(),
+            cancellation: member_call.cancellation.clone(),
         };
         if let Some(call) = &mut self.current_call {
             call.tools = request.tools.clone();
             call.tool_call_mode = request.tool_call_mode;
             call.solo_tool_ids = request.solo_tool_ids.clone();
         }
-        self.model_members = Some(super::model_members::MemberCall::new(
-            member_receiver,
-            input,
-            member_registry,
-        ));
+        self.model_members = Some(member_call);
         step.base_context_revision = self.state.context.revision;
         step.context = context;
         let mut model = self.model.take().ok_or(ThreadError::ModelUnavailable)?;
@@ -507,9 +508,35 @@ impl Owner {
                 attempts.push(admitted.clone());
             }
         }
-        let result = exit.result.map_err(Arc::new);
         let member_error = self.finish_model_members();
-        if input.cancellation.is_cancelled()
+        let call_cancelled = self
+            .model_members
+            .as_ref()
+            .is_some_and(|call| call.cancellation.is_cancelled());
+        let cancelled =
+            input.cancellation.is_cancelled() || (call_cancelled && member_error.is_none());
+        // A failed member cannot authorize body/tool submission, even if a producer ignores its
+        // rejection and returns success. Preserve an existing provider error's receipt and usage.
+        let result = match (exit.result, member_error) {
+            (Err(mut error), Some(_)) => {
+                if !cancelled {
+                    if error.kind == crate::model::ModelFailureKind::Cancelled {
+                        error.kind = crate::model::ModelFailureKind::InvalidResponse;
+                    }
+                    error.context_recovery = None;
+                }
+                Err(Arc::new(error))
+            }
+            (Ok(output), Some(error)) => Err(Arc::new(crate::model::ModelError {
+                context_recovery: None,
+                kind: crate::model::ModelFailureKind::InvalidResponse,
+                source: Some(Box::new(error)),
+                details: None,
+                usage: Box::new(output.usage),
+            })),
+            (result, None) => result.map_err(Arc::new),
+        };
+        if cancelled
             && self.stopping_turn.as_deref() == Some(&input.turn_id)
             && let Err(error) = &result
             && error.kind != crate::model::ModelFailureKind::Cancelled
@@ -518,7 +545,7 @@ impl Owner {
                 .fail(Arc::new(ThreadError::Model(error.clone())));
             self.pause_execution();
         }
-        let (outcome, result) = if input.cancellation.is_cancelled() {
+        let (outcome, result) = if cancelled {
             (
                 AttemptOutcome::Cancelled { result },
                 Err(ThreadError::Cancelled),
@@ -639,16 +666,7 @@ impl Owner {
         // Keep bounded member validation through the final output checks and terminal handoff.
         // Closing ingress above is not permission to release its identity/metadata obligation early.
         self.model_members = None;
-        match member_error {
-            Some(error) => Err(ThreadError::Model(Arc::new(crate::model::ModelError {
-                context_recovery: None,
-                kind: crate::model::ModelFailureKind::InvalidResponse,
-                source: Some(Box::new(error)),
-                details: None,
-                usage: Box::default(),
-            }))),
-            None => result,
-        }
+        result
     }
 
     pub(super) fn finish_step(&mut self, attempt_id: &str) {

@@ -85,6 +85,14 @@ pub(super) enum RunPhase {
         retry_of: Option<String>,
         recovery_error: Option<Arc<ModelError>>,
     },
+    RefreezeStep {
+        input: StepInput,
+        retry_of: Option<String>,
+        recovery_error: Option<Arc<ModelError>>,
+        compaction_applied: bool,
+        preparation_refresh: u8,
+        forced: bool,
+    },
     Preparing,
     RequestReady(Box<StepWork>),
     ToolBatch(ToolBatch),
@@ -1024,7 +1032,7 @@ impl Owner {
                 self.publish()?;
                 Ok(true)
             }
-            phase @ (RunPhase::NextStep { .. } | RunPhase::RequestReady(_))
+            phase @ (RunPhase::NextStep { .. } | RunPhase::RefreezeStep { .. })
                 if self.has_pending_nested_interaction() =>
             {
                 run.phase = phase;
@@ -1068,32 +1076,45 @@ impl Owner {
                 };
                 run.step_interrupted_by_interaction = false;
                 self.active = Some(run);
-                if retry_of.is_none() {
-                    self.materialize_program_ticks()?;
-                }
-                let mut step = self
-                    .freeze_step(input, self.tools.freeze(), retry_of)
-                    .map_err(|error| {
-                        super::model_step::with_model_repair(recovery_error.clone(), error)
-                    })?;
                 let forced = recovery_error.is_some();
-                step.recovery_error = recovery_error;
-                self.start_preparing_step(step, forced)?;
-                Ok(self.primary.is_none())
+                self.freeze_and_prepare_step(input, retry_of, recovery_error, false, 0, forced)
             }
-            RunPhase::RequestReady(mut step) => {
+            phase @ RunPhase::RefreezeStep { .. }
+                if self.has_pending_model_switch() || !self.storage_admission_ready() =>
+            {
+                run.phase = phase;
+                self.active = Some(run);
+                Ok(false)
+            }
+            RunPhase::RefreezeStep {
+                input,
+                retry_of,
+                recovery_error,
+                compaction_applied,
+                preparation_refresh,
+                forced,
+            } => {
+                run.step_interrupted_by_interaction = false;
+                self.active = Some(run);
+                self.freeze_and_prepare_step(
+                    input,
+                    retry_of,
+                    recovery_error,
+                    compaction_applied,
+                    preparation_refresh,
+                    forced,
+                )
+            }
+            RunPhase::RequestReady(step) => {
+                if run.step_interrupted_by_interaction || self.has_pending_nested_interaction() {
+                    self.active = Some(run);
+                    self.defer_step(*step, false)?;
+                    return Ok(true);
+                }
                 if !self.storage_admission_ready() {
                     run.phase = RunPhase::RequestReady(step);
                     self.active = Some(run);
                     return Ok(false);
-                }
-                if std::mem::take(&mut run.step_interrupted_by_interaction) {
-                    self.active = Some(run);
-                    self.materialize_program_ticks()?;
-                    self.refresh_step_inputs(&mut step);
-                    // The answer may have committed new facts for the host hook to project.
-                    self.start_preparing_step(*step, false)?;
-                    return Ok(self.primary.is_none());
                 }
                 let operation = step.input.attempt_id.clone();
                 if self.try_reserve_operation_output(&operation).is_err() {
@@ -1268,6 +1289,55 @@ impl Owner {
         }
     }
 
+    pub(super) fn step_interrupted_by_interaction(&self) -> bool {
+        self.has_pending_nested_interaction()
+            || self
+                .active
+                .as_ref()
+                .is_some_and(|run| run.step_interrupted_by_interaction)
+    }
+
+    fn freeze_and_prepare_step(
+        &mut self,
+        input: StepInput,
+        retry_of: Option<String>,
+        recovery_error: Option<Arc<ModelError>>,
+        compaction_applied: bool,
+        preparation_refresh: u8,
+        forced: bool,
+    ) -> Result<bool, ThreadError> {
+        if retry_of.is_none() {
+            self.materialize_program_ticks()?;
+        }
+        let mut step = self
+            .freeze_step(input, self.tools.freeze(), retry_of)
+            .map_err(|error| super::model_step::with_model_repair(recovery_error.clone(), error))?;
+        step.recovery_error = recovery_error;
+        step.compaction_applied = compaction_applied;
+        step.preparation_refresh = preparation_refresh;
+        self.start_preparing_step(step, forced)?;
+        Ok(self.primary.is_none())
+    }
+
+    fn defer_step(&mut self, step: StepWork, forced: bool) -> Result<(), ThreadError> {
+        let attempt_id = step.input.attempt_id.clone();
+        let run = self.active.as_mut().ok_or(ThreadError::InvalidIdentity)?;
+        // Retain the attempt and any recovery obligation. Rebuild its preview after the answer
+        // from the then-current binding, context and Inbox without advancing either watermark.
+        run.current_step_inputs.clear();
+        run.phase = RunPhase::RefreezeStep {
+            retry_of: step.retry_of,
+            recovery_error: step.recovery_error,
+            compaction_applied: step.compaction_applied,
+            preparation_refresh: step.preparation_refresh,
+            forced,
+            input: step.input,
+        };
+        self.finish_step(&attempt_id);
+        self.note_execution_phase(ExecutionPhase::Waiting);
+        Ok(())
+    }
+
     fn stage_model_request(&mut self, step: StepWork) -> Result<(), ThreadError> {
         self.active
             .as_mut()
@@ -1331,6 +1401,9 @@ impl Owner {
                     completion,
                     forced && step.recovery_error.is_some(),
                 );
+                if matches!(result, Err(ThreadError::PendingInteraction)) {
+                    return self.defer_step(step, forced);
+                }
                 if !has_compaction_candidate
                     && step.preparation_refresh == 0
                     && matches!(
@@ -1340,7 +1413,11 @@ impl Owner {
                     )
                 {
                     step.preparation_refresh += 1;
-                    self.start_preparing_step(step, forced)?;
+                    if self.step_interrupted_by_interaction() {
+                        self.defer_step(step, forced)?;
+                    } else {
+                        self.start_preparing_step(step, forced)?;
+                    }
                 } else {
                     let compacted = result.map_err(|error| step.repair_failure(error))?;
                     if forced && !compacted {
@@ -1349,7 +1426,11 @@ impl Owner {
                     step.compaction_applied |= compacted;
                     if forced && step.retry_of.is_some() {
                         step.retry_of = None;
-                        self.start_preparing_step(step, false)?;
+                        if self.step_interrupted_by_interaction() {
+                            self.defer_step(step, false)?;
+                        } else {
+                            self.start_preparing_step(step, false)?;
+                        }
                         return Ok(());
                     }
                     if matches!(
@@ -1376,17 +1457,10 @@ impl Owner {
                 if step.input.cancellation.is_cancelled() {
                     return Err(ThreadError::Cancelled);
                 }
-                if self
-                    .active
-                    .as_ref()
-                    .is_some_and(|run| run.step_interrupted_by_interaction)
-                {
-                    // The request was prepared across a newly committed user interaction.
-                    // Drop its unexecuted provider call and keep the same undispatched Step.
-                    self.finish_step(&step.input.attempt_id);
-                    return self.stage_model_request(step);
-                }
                 match result {
+                    Ok(_) if self.step_interrupted_by_interaction() => {
+                        self.defer_step(step, false)?;
+                    }
                     Ok(prepared) => {
                         let primary = step.recovery_error.clone();
                         self.admit_prepared_model(step, prepared)
@@ -1400,10 +1474,14 @@ impl Owner {
                     {
                         // This preparation never reached dispatch. Release its unused call and
                         // output reservation before rebuilding the same pending step.
-                        self.finish_step(&step.input.attempt_id);
                         self.active.as_mut().unwrap().recovery_used = true;
                         step.recovery_error = Some(Arc::new(error));
-                        self.start_preparing_step(step, true)?;
+                        if self.step_interrupted_by_interaction() {
+                            self.defer_step(step, true)?;
+                        } else {
+                            self.finish_step(&step.input.attempt_id);
+                            self.start_preparing_step(step, true)?;
+                        }
                     }
                     Err(error) => {
                         self.finish_step(&step.input.attempt_id);

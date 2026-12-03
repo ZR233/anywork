@@ -91,6 +91,12 @@ pub(super) async fn install_idle_controls(thread: &AgentHost) {
 
 struct ScriptedModel(mpsc::UnboundedSender<ModelStep>);
 
+impl crate::model::Model for ScriptedModel {
+    async fn open_session(&self) -> Result<DynModelSession, ModelError> {
+        Ok(DynModelSession::new(Self(self.0.clone())))
+    }
+}
+
 struct ModelStep {
     request: ModelRequest,
     respond: oneshot::Sender<Vec<ModelToolCall>>,
@@ -139,16 +145,29 @@ fn model_thread() -> (AgentHost, mpsc::UnboundedReceiver<ModelStep>) {
 }
 
 fn run(thread: &AgentHost) -> tokio::task::JoinHandle<Result<TurnCompletion, ThreadError>> {
+    run_with_limit(thread, "turn", ModelStepLimit::Unlimited)
+}
+
+fn run_with_limit(
+    thread: &AgentHost,
+    turn_id: &'static str,
+    max_model_steps: ModelStepLimit,
+) -> tokio::task::JoinHandle<Result<TurnCompletion, ThreadError>> {
     let thread = thread.clone();
     tokio::spawn(async move {
         thread
             .run_turn(TurnInput {
-                turn_id: "turn".into(),
-                attempt_prefix: "request".into(),
+                turn_id: turn_id.into(),
+                attempt_prefix: if turn_id == "turn" {
+                    "request"
+                } else {
+                    turn_id
+                }
+                .into(),
                 content: vec![ContextContent::Text {
                     text: "run the program".into(),
                 }],
-                max_model_steps: ModelStepLimit::Unlimited,
+                max_model_steps,
                 cancellation: CancellationToken::new(),
             })
             .await
@@ -1005,6 +1024,30 @@ async fn interaction_pauses_program_clocks_until_the_original_program_resumes() 
 
 #[tokio::test(start_paused = true)]
 async fn interaction_during_model_preparation_preserves_inbox_until_answer() {
+    interaction_during_model_preparation(None, false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn interaction_during_model_preparation_preserves_provider_error() {
+    interaction_during_model_preparation(Some(crate::model::ModelFailureKind::Unavailable), false)
+        .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn interaction_during_model_preparation_defers_context_limit_recovery() {
+    for hold_admitted_compaction in [false, true] {
+        interaction_during_model_preparation(
+            Some(crate::model::ModelFailureKind::ContextLimit),
+            hold_admitted_compaction,
+        )
+        .await;
+    }
+}
+
+async fn interaction_during_model_preparation(
+    failure_kind: Option<crate::model::ModelFailureKind>,
+    hold_admitted_compaction: bool,
+) {
     use context_preparation::{
         ContextPreparation, ContextPreparationHook, ContextPreparationRequest, ContextPreparer,
     };
@@ -1013,15 +1056,39 @@ async fn interaction_during_model_preparation_preserves_inbox_until_answer() {
 
     const CONFIRMATION: &str = "confirmation";
     #[derive(Debug)]
-    struct ProjectConfirmation;
+    struct CompactionGate {
+        dispatched: mpsc::UnboundedSender<String>,
+        finish: CancellationToken,
+    }
+
+    #[derive(Debug)]
+    struct ProjectConfirmation(Option<CompactionGate>);
 
     impl ContextPreparationHook for ProjectConfirmation {
         async fn before_step(&self, request: ContextPreparationRequest) -> ContextPreparation {
+            if request.force_compaction
+                && let Some(gate) = &self.0
+            {
+                let (attempt_id, _) = request.enter_model_compacting().await.unwrap();
+                gate.dispatched.send(attempt_id).unwrap();
+                gate.finish.cancelled().await;
+            }
+            let replacement = request.force_compaction.then(|| ReplaceContext {
+                expected_revision: request.committed_context.revision,
+                reason: ContextReplacementReason::Compaction,
+                records: request
+                    .committed_context
+                    .records
+                    .iter()
+                    .filter(|record| record.source == ContextSource::User)
+                    .cloned()
+                    .collect(),
+            });
             ContextPreparation::Prepared {
                 inputs: ExtensionInputs::capture(&request.extensions, &[CONFIRMATION]),
                 instruction_binding: None,
                 rejected_mutations: vec![],
-                replacement: None,
+                replacement,
                 facts: vec![RuntimeFact {
                     source_id: CONFIRMATION.into(),
                     content: vec![ContextContent::Text {
@@ -1037,7 +1104,10 @@ async fn interaction_during_model_preparation_preserves_inbox_until_answer() {
     struct HeldPreparation {
         model: ScriptedModel,
         calls: usize,
-        gate: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
+        gate: Option<(
+            oneshot::Sender<()>,
+            oneshot::Receiver<Result<(), ModelError>>,
+        )>,
     }
     impl ModelSession for HeldPreparation {
         async fn prepare(
@@ -1049,7 +1119,7 @@ async fn interaction_during_model_preparation_preserves_inbox_until_answer() {
             if self.calls == 2 {
                 let (entered, release) = self.gate.take().unwrap();
                 entered.send(()).unwrap();
-                release.await.unwrap();
+                release.await.unwrap()?;
             }
             Ok(prepared)
         }
@@ -1079,8 +1149,15 @@ async fn interaction_during_model_preparation_preserves_inbox_until_answer() {
         }])
         .await
         .unwrap();
+    let (dispatched, mut compactions) = mpsc::unbounded_channel();
+    let finish_compaction = CancellationToken::new();
     thread
-        .set_context_preparation(Some(ContextPreparer::new(ProjectConfirmation)))
+        .set_context_preparation(Some(ContextPreparer::new(ProjectConfirmation(
+            hold_admitted_compaction.then_some(CompactionGate {
+                dispatched,
+                finish: finish_compaction.clone(),
+            }),
+        ))))
         .await
         .unwrap();
     let ask = CancellationToken::new();
@@ -1109,7 +1186,9 @@ async fn interaction_during_model_preparation_preserves_inbox_until_answer() {
                         "ask" => {
                             ask.cancelled().await;
                             let completion = ask_colour(context).await.map_err(ToolError::new)?;
-                            assert!(matches!(completion.outcome(), ToolOutcome::Succeeded));
+                            if !matches!(completion.outcome(), ToolOutcome::Succeeded) {
+                                return Err(ToolError::new(ThreadError::Cancelled));
+                            }
                             let data = completion.output().unwrap().data().unwrap().clone();
                             answered.send(data).unwrap();
                             finish_asking.cancelled().await;
@@ -1146,6 +1225,26 @@ async fn interaction_during_model_preparation_preserves_inbox_until_answer() {
         .await
         .unwrap()
         .unwrap();
+    let failure = failure_kind.map(|kind| ModelError {
+        kind,
+        context_recovery: None,
+        details: None,
+        usage: Default::default(),
+        source: Some(Box::new(std::io::Error::other(
+            "provider preparation refused",
+        ))),
+    });
+    let release_preparation = if hold_admitted_compaction {
+        release.send(Err(failure.unwrap())).unwrap();
+        let admitted = tokio::time::timeout(Duration::from_secs(1), compactions.recv())
+            .await
+            .expect("capacity recovery reaches compaction admission")
+            .unwrap();
+        assert!(!admitted.is_empty());
+        None
+    } else {
+        Some((release, failure.map_or(Ok(()), Err)))
+    };
     ask.cancel();
     let pending = pending_question(&thread).await;
     finish_first.cancel();
@@ -1162,12 +1261,69 @@ async fn interaction_during_model_preparation_preserves_inbox_until_answer() {
     assert_eq!(buffered.wake_messages_through, 3);
     assert_eq!(
         buffered.model_execution,
-        Some(ModelExecutionPhase::PreparingRequest)
+        Some(if hold_admitted_compaction {
+            ModelExecutionPhase::CompactingContext
+        } else {
+            ModelExecutionPhase::PreparingRequest
+        })
     );
-    release.send(()).unwrap();
+    let switched = if failure_kind.is_none() {
+        let (steps, received) = mpsc::unbounded_channel();
+        let mut update = RuntimeBundle::model_only(
+            &thread,
+            &thread.snapshot(),
+            RuntimeModel::new(
+                "confirmed-route".into(),
+                crate::model::ModelFactory::new(ScriptedModel(steps)),
+                Some(ContextPreparer::new(ProjectConfirmation(None))),
+            ),
+        );
+        update.wait_for_model_before_input = true;
+        Some((thread.apply_runtime_update(update).await.unwrap(), received))
+    } else {
+        None
+    };
+    if let Some((release, result)) = release_preparation {
+        release.send(result).unwrap();
+    } else {
+        finish_compaction.cancel();
+    }
+    if failure_kind == Some(crate::model::ModelFailureKind::Unavailable) {
+        let result = tokio::time::timeout(Duration::from_secs(1), running)
+            .await
+            .expect("provider preparation failure must settle without an answer")
+            .unwrap();
+        let Err(ThreadError::Model(error)) = result else {
+            panic!("expected the original provider failure, got {result:?}");
+        };
+        assert_eq!(error.kind, crate::model::ModelFailureKind::Unavailable);
+        assert_eq!(
+            error.source.as_ref().unwrap().to_string(),
+            "provider preparation refused"
+        );
+        assert_eq!(thread.snapshot().consumed_messages, 0);
+        assert_no_step(&mut steps);
+        thread.close().await.unwrap();
+        return;
+    }
     let deferred = observe(&thread, |snapshot| snapshot.model_execution.is_none()).await;
-    assert_no_step(&mut steps);
+    assert!(deferred.active_context_compaction.is_none());
     assert_eq!(deferred.consumed_messages, 0);
+    if hold_admitted_compaction {
+        assert!(deferred.context.revision > buffered.context.revision);
+    }
+    if let Some((installed, routed_steps)) = switched {
+        tokio::time::timeout(Duration::from_secs(1), installed.installed())
+            .await
+            .expect("deferred provider call released the previous route")
+            .unwrap();
+        assert!(matches!(
+            steps.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty | mpsc::error::TryRecvError::Disconnected)
+        ));
+        steps = routed_steps;
+    }
+    assert_no_step(&mut steps);
 
     let answer = json!({"answers": {"colour": "green"}});
     thread
@@ -1204,6 +1360,33 @@ async fn interaction_during_model_preparation_preserves_inbox_until_answer() {
             text: "confirmed".into()
         }]
     );
+    if failure_kind == Some(crate::model::ModelFailureKind::ContextLimit) {
+        assert!(
+            !resumed
+                .request
+                .context
+                .records
+                .iter()
+                .any(|record| record.source == ContextSource::Assistant)
+        );
+        assert!(
+            thread
+                .effects()
+                .await
+                .unwrap()
+                .iter()
+                .flat_map(|effect| effect.context_compactions.iter())
+                .any(|event| matches!(
+                    event,
+                    ContextCompactionEvent::Finished {
+                        outcome: ContextCompactionOutcome::Changed { .. },
+                        ..
+                    }
+                ))
+        );
+    } else {
+        assert_eq!(receipts(&resumed.request.context).len(), 3);
+    }
     let reports = reports(&resumed.request.context);
     assert_eq!(
         reports
@@ -1220,6 +1403,299 @@ async fn interaction_during_model_preparation_preserves_inbox_until_answer() {
     finish_asking.cancel();
     next_step(&mut steps).await.respond.send(vec![]).unwrap();
     assert_eq!(complete(running).await.model_steps, 3);
+    assert_no_step(&mut steps);
+    if hold_admitted_compaction {
+        assert!(matches!(
+            compactions.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+        let effects = thread.effects().await.unwrap();
+        let events = effects
+            .iter()
+            .flat_map(|effect| effect.context_compactions.iter())
+            .collect::<Vec<_>>();
+        assert!(matches!(events.as_slice(), [
+            ContextCompactionEvent::Started { operation_id: started, .. },
+            ContextCompactionEvent::Finished { operation_id: finished, outcome: ContextCompactionOutcome::Changed { .. } },
+        ] if started == finished));
+    }
+    thread.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn interaction_deferral_keeps_the_preparation_conflict_budget() {
+    use context_preparation::{
+        ContextPreparation, ContextPreparationHook, ContextPreparationRequest, ContextPreparer,
+    };
+    use extensions::{ExtensionInputs, ExtensionMutation};
+    use interactions::{InteractionResolution, InteractionResponse};
+
+    const INPUT: &str = "projection-input";
+
+    #[derive(Debug)]
+    struct HeldProjection(mpsc::UnboundedSender<(String, oneshot::Sender<()>)>);
+
+    impl ContextPreparationHook for HeldProjection {
+        async fn before_step(&self, request: ContextPreparationRequest) -> ContextPreparation {
+            if request.committed_context.records.is_empty() {
+                return ContextPreparation::Unchanged;
+            }
+            let (release, released) = oneshot::channel();
+            self.0.send((request.model.attempt_id, release)).unwrap();
+            released.await.unwrap();
+            ContextPreparation::Prepared {
+                inputs: ExtensionInputs::capture(&request.extensions, &[INPUT]),
+                instruction_binding: None,
+                rejected_mutations: vec![],
+                replacement: None,
+                facts: vec![RuntimeFact {
+                    source_id: INPUT.into(),
+                    content: vec![ContextContent::Text {
+                        text: request.extensions[INPUT].payload.content().into(),
+                    }],
+                }],
+                mutations: vec![],
+                excluded_tool_ids: vec![],
+            }
+        }
+    }
+
+    for defer_first_refresh in [false, true] {
+        let (thread, mut steps) = model_thread();
+        let update = |revision, value| {
+            vec![ExtensionMutation::Put {
+                id: INPUT.into(),
+                expected_revision: revision,
+                payload: OpaquePayload::text(value),
+            }]
+        };
+        let initial = thread
+            .mutate_extensions(update(None, "first"))
+            .await
+            .unwrap();
+        let (entered, mut preparations) = mpsc::unbounded_channel();
+        thread
+            .set_context_preparation(Some(ContextPreparer::new(HeldProjection(entered))))
+            .await
+            .unwrap();
+        let ask = CancellationToken::new();
+        install(
+            &thread,
+            {
+                let ask = ask.clone();
+                move |_, context| {
+                    let ask = ask.clone();
+                    async move {
+                        let cancellation = context.cancellation.clone();
+                        ask.cancelled().await;
+                        ask_colour(context).await.map_err(ToolError::new)?;
+                        cancellation.cancelled().await;
+                        Err(ToolError::new(ThreadError::Cancelled))
+                    }
+                }
+            },
+            vec![crate::control::request_user_input::register().unwrap()],
+        )
+        .await;
+
+        let mut running = run(&thread);
+        next_step(&mut steps)
+            .await
+            .respond
+            .send(vec![call(
+                "questions",
+                "run_code",
+                json!({"code": "ask", "wakeIntervalMs": 1_000}),
+            )])
+            .unwrap();
+        waiting(&thread).await;
+        tokio::time::advance(Duration::from_secs(1)).await;
+        let (attempt_id, release) =
+            tokio::time::timeout(Duration::from_secs(1), preparations.recv())
+                .await
+                .unwrap()
+                .unwrap();
+        let revised = thread
+            .mutate_extensions(update(Some(initial[INPUT].revision), "second"))
+            .await
+            .unwrap();
+        let pending = if defer_first_refresh {
+            ask.cancel();
+            let pending = pending_question(&thread).await;
+            release.send(()).unwrap();
+            pending
+        } else {
+            release.send(()).unwrap();
+            let (refreshed, release) =
+                tokio::time::timeout(Duration::from_secs(1), preparations.recv())
+                    .await
+                    .unwrap()
+                    .unwrap();
+            assert_eq!(refreshed, attempt_id);
+            ask.cancel();
+            let pending = pending_question(&thread).await;
+            release.send(()).unwrap();
+            pending
+        };
+        let deferred = observe(&thread, |snapshot| snapshot.model_execution.is_none()).await;
+        assert_eq!(deferred.consumed_messages, 0);
+        assert_eq!(deferred.wake_messages_through, 1);
+        assert_no_step(&mut steps);
+        thread
+            .resolve_interaction(InteractionResolution {
+                continuation: None,
+                id: pending.request.id,
+                expected_revision: pending.revision,
+                response: InteractionResponse {
+                    payload: OpaquePayload::new(
+                        "application/json",
+                        1,
+                        r#"{"answers":{"colour":"green"}}"#.to_owned(),
+                    )
+                    .unwrap(),
+                    context: vec![],
+                },
+                mutations: vec![],
+            })
+            .await
+            .unwrap();
+        let (resumed, release) = tokio::time::timeout(Duration::from_secs(1), preparations.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(resumed, attempt_id);
+        let actual = thread
+            .mutate_extensions(update(Some(revised[INPUT].revision), "third"))
+            .await
+            .unwrap();
+        release.send(()).unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(1), async {
+            tokio::select! {
+                next = preparations.recv() => panic!("the same attempt received an extra refresh after its second conflict: {next:?}"),
+                result = &mut running => result.unwrap(),
+            }
+        }).await.unwrap();
+        assert!(
+            matches!(result, Err(ThreadError::ExtensionConflict { id, expected, actual: revision })
+            if id == INPUT && expected == Some(revised[INPUT].revision) && revision == Some(actual[INPUT].revision))
+        );
+        assert_eq!(thread.snapshot().consumed_messages, 0);
+        let effects = thread.effects().await.unwrap();
+        let dispatched = effects
+            .iter()
+            .filter_map(|effect| effect.attempt.as_ref())
+            .filter(|attempt| matches!(attempt.outcome, AttemptOutcome::Running))
+            .count();
+        assert_eq!(dispatched, 1);
+        assert_no_step(&mut steps);
+        thread.close().await.unwrap();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn stop_settles_compaction_admission_while_an_older_turn_waits_for_an_answer() {
+    use context_preparation::{
+        ContextPreparation, ContextPreparationHook, ContextPreparationRequest, ContextPreparer,
+    };
+
+    #[derive(Debug)]
+    struct GatedCompaction {
+        entered: CancellationToken,
+        enter_compaction: CancellationToken,
+        queued: CancellationToken,
+    }
+
+    impl ContextPreparationHook for GatedCompaction {
+        async fn before_step(&self, request: ContextPreparationRequest) -> ContextPreparation {
+            self.entered.cancel();
+            self.enter_compaction.cancelled().await;
+            let mut admission = std::pin::pin!(request.enter_model_compacting());
+            assert!(futures::poll!(&mut admission).is_pending());
+            self.queued.cancel();
+            if let Err(source) = admission.await {
+                return ContextPreparation::Failed {
+                    error: ModelError {
+                        kind: crate::model::ModelFailureKind::Unavailable,
+                        context_recovery: None,
+                        details: None,
+                        usage: Default::default(),
+                        source: Some(Box::new(source)),
+                    },
+                    mutations: vec![],
+                };
+            }
+            panic!("compaction must not be admitted while the older interaction is pending");
+        }
+    }
+
+    let (thread, mut steps) = model_thread();
+    let ask = CancellationToken::new();
+    install(
+        &thread,
+        {
+            let ask = ask.clone();
+            move |_, context| {
+                let ask = ask.clone();
+                async move {
+                    ask.cancelled().await;
+                    ask_colour(context).await.map_err(ToolError::new)?;
+                    Ok(ToolOutput::json(json!({"output": "done", "error": null})))
+                }
+            }
+        },
+        vec![crate::control::request_user_input::register().unwrap()],
+    )
+    .await;
+    let older = run_with_limit(
+        &thread,
+        "older",
+        ModelStepLimit::Limited(1.try_into().unwrap()),
+    );
+    next_step(&mut steps)
+        .await
+        .respond
+        .send(vec![call("questions", "run_code", json!({"code": "ask"}))])
+        .unwrap();
+    assert_eq!(complete(older).await.outcome, TurnOutcome::StepLimit);
+
+    let entered = CancellationToken::new();
+    let enter_compaction = CancellationToken::new();
+    let queued = CancellationToken::new();
+    thread
+        .set_context_preparation(Some(ContextPreparer::new(GatedCompaction {
+            entered: entered.clone(),
+            enter_compaction: enter_compaction.clone(),
+            queued: queued.clone(),
+        })))
+        .await
+        .unwrap();
+    let newer = run_with_limit(&thread, "newer", ModelStepLimit::Unlimited);
+    tokio::time::timeout(Duration::from_secs(1), entered.cancelled())
+        .await
+        .unwrap();
+    ask.cancel();
+    let pending = pending_question(&thread).await;
+    enter_compaction.cancel();
+    tokio::time::timeout(Duration::from_secs(1), queued.cancelled())
+        .await
+        .unwrap();
+    let execution_id = thread.snapshot().execution.as_ref().unwrap().id.clone();
+    assert!(thread.interrupt_execution(execution_id).await.unwrap());
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(1), newer)
+            .await
+            .expect("Stop must settle the newer Turn without answering the older interaction")
+            .unwrap(),
+        Err(ThreadError::Cancelled)
+    ));
+    assert_eq!(
+        thread.snapshot().interactions[&pending.request.id].state,
+        interactions::InteractionState::Pending
+    );
+    assert_eq!(
+        thread.snapshot().tasks["task:questions"].status,
+        task::TaskStatus::Running
+    );
     assert_no_step(&mut steps);
     thread.close().await.unwrap();
 }

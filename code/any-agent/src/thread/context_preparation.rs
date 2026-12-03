@@ -32,13 +32,16 @@ impl ContextPreparationRequest {
     /// within this invocation are idempotent. Once sent, await the reply even during cancellation.
     ///
     /// # Errors
-    /// Returns closed ownership or the original storage admission failure.
+    /// Returns cancellation, closed ownership, the original storage admission failure, or
+    /// [`ThreadError::PendingInteraction`] when the Owner defers this admission. A hook that
+    /// wraps this error in a model failure must preserve it as the source.
     pub async fn enter_compacting(&self) -> Result<(), ThreadError> {
         self.admit_compacting(None).await.map(|_| ())
     }
 
     /// Starts this preparation's model settlement stream with an owner-assigned attempt ID.
     /// Reentering the same preparation returns the original ID and sender.
+    /// Has the same deferral and cancellation contract as [`Self::enter_compacting`].
     pub async fn enter_model_compacting(&self) -> Result<(String, ModelMemberSender), ThreadError> {
         self.admit_compacting(Some(self.model.cancellation.clone()))
             .await?
@@ -72,10 +75,12 @@ pub(super) struct CompactionAdmission {
 
 pub(super) struct CompactionCall {
     pub(super) receiver: tokio::sync::mpsc::Receiver<CompactionAdmission>,
+    cancellation: CancellationToken,
     operation_id: Option<String>,
     turn_id: Option<String>,
     attempt_id: Option<String>,
     model: Option<AdmittedCompactionModel>,
+    admission_deferred: bool,
 }
 
 /// Candidate observation; validate the final input with [`Self::matches_input`] and its route.
@@ -256,10 +261,12 @@ impl Owner {
         };
         self.compaction_call = Some(CompactionCall {
             receiver,
+            cancellation: input.cancellation.clone(),
             operation_id: None,
             turn_id,
             attempt_id,
             model: None,
+            admission_deferred: false,
         });
         Ok(Some(Box::pin(async move {
             let result = crate::error_record::catch_boundary("context preparation", async move {
@@ -295,6 +302,7 @@ impl Owner {
         completion: PreparationCompletion,
         require_shorter: bool,
     ) -> Result<bool, ThreadError> {
+        let has_compaction_candidate = completion.has_compaction_candidate();
         let PreparationCompletion {
             expected_context_revision,
             previous_phase,
@@ -322,26 +330,40 @@ impl Owner {
             self.model_members = None;
             self.settle_operation_output(&inference_id);
         }
+        let discard_candidate = call.admission_deferred
+            || (self.step_interrupted_by_interaction()
+                && !(call.operation_id.is_some() && has_compaction_candidate));
         let mut replacement_accepted = false;
         let mut preparation_storage_error = None;
         let result = (|| {
-            let result = result?;
             if input.cancellation.is_cancelled() || self.interrupt.is_closing() {
                 let mutations = match result {
-                    ContextPreparation::Prepared {
+                    Ok(ContextPreparation::Prepared {
                         rejected_mutations, ..
-                    } => rejected_mutations,
-                    ContextPreparation::Failed { mutations, .. } => mutations,
-                    ContextPreparation::Unchanged => Vec::new(),
+                    }) => rejected_mutations,
+                    Ok(ContextPreparation::Failed { mutations, .. }) => mutations,
+                    Ok(ContextPreparation::Unchanged) | Err(_) => Vec::new(),
                 };
                 self.commit_preparation_accounting(mutations, &mut preparation_storage_error)?;
                 return Err(ThreadError::Cancelled);
             }
-            match result {
+            match result? {
+                ContextPreparation::Unchanged if discard_candidate => {
+                    Err(ThreadError::PendingInteraction)
+                }
                 ContextPreparation::Unchanged => Ok(false),
                 ContextPreparation::Failed { error, mutations } => {
                     self.commit_preparation_accounting(mutations, &mut preparation_storage_error)?;
-                    Err(ThreadError::Model(Arc::new(error)))
+                    match error
+                        .source
+                        .as_ref()
+                        .and_then(|source| source.downcast_ref())
+                    {
+                        Some(ThreadError::PendingInteraction) if call.admission_deferred => {
+                            Err(ThreadError::PendingInteraction)
+                        }
+                        _ => Err(ThreadError::Model(Arc::new(error))),
+                    }
                 }
                 ContextPreparation::Prepared {
                     inputs,
@@ -402,6 +424,11 @@ impl Owner {
                         if replaces_context || changed {
                             inputs.validate(&self.state.extensions)?;
                         }
+                        // A real conflict consumes the existing refresh even if the refresh must
+                        // wait for the interaction. Only a valid preview is deferred on this path.
+                        if discard_candidate {
+                            return Err(ThreadError::PendingInteraction);
+                        }
                         Ok::<_, ThreadError>(changed)
                     })();
                     let changed = match staged {
@@ -430,7 +457,7 @@ impl Owner {
                 Ok(_) if replacement_accepted => ContextCompactionOutcome::Changed {
                     context_revision: self.state.context.revision,
                 },
-                Ok(_) => ContextCompactionOutcome::Unchanged,
+                Ok(_) | Err(ThreadError::PendingInteraction) => ContextCompactionOutcome::Unchanged,
                 Err(ThreadError::Cancelled) => ContextCompactionOutcome::Cancelled,
                 Err(error) => ContextCompactionOutcome::Failed {
                     message: error.to_string(),
@@ -449,7 +476,7 @@ impl Owner {
         // A publish retains its immutable pending obligation on refusal. Do not report a successful
         // operation to the caller while its reliable handoff has faulted or admit new execution.
         self.retain_preparation_storage_error(&mut preparation_storage_error);
-        if result.is_ok()
+        if (result.is_ok() || matches!(result, Err(ThreadError::PendingInteraction)))
             && let Some(error) = preparation_storage_error
         {
             return Err(ThreadError::Storage(error));
@@ -473,10 +500,21 @@ impl Owner {
 
     pub(super) fn admit_context_compaction(&mut self, admission: CompactionAdmission) {
         let CompactionAdmission { model, reply } = admission;
+        let interrupted = self.step_interrupted_by_interaction();
         let Some(call) = self.compaction_call.as_mut() else {
             let _ = reply.send(Err(ThreadError::Closed));
             return;
         };
+        if call.cancellation.is_cancelled() || self.interrupt.is_closing() {
+            let _ = reply.send(Err(ThreadError::Cancelled));
+            return;
+        }
+        if interrupted && (call.operation_id.is_none() || (model.is_some() && call.model.is_none()))
+        {
+            call.admission_deferred = true;
+            let _ = reply.send(Err(ThreadError::PendingInteraction));
+            return;
+        }
         if call.operation_id.is_none() {
             let operation_id = format!(
                 "context-compaction:{}:{}",
