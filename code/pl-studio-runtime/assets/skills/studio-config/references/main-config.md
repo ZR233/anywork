@@ -28,19 +28,47 @@ configuration key, a business result store, a recovery mechanism or a peer ACK.
 
 ## Noninteractive CLI execution
 
-`anywk exec` requires explicit `--studio-home`, `--cwd`, `--account`, `--model`
-and `--prompt-file`. Prepare an existing valid native `config.toml`; CLI startup
-never creates defaults, resets invalid configuration or resumes startup recovery.
-It uses only the nonempty environment value named by the native account's
-`bearer_token_env`, without accessing the system credential store. ChatGPT/OAuth,
-interactive login and protected credential migration are unsupported. Compatible
-accounts may omit authentication according to the native protocol rule.
+`anywk exec "task text"` uses the current directory and the selected Mode's configured
+account, model and reasoning effort. `--studio-home` is optional: explicit home,
+`ANYWORK_HOME`, then the platform user's `.anywork` directory. `--cwd` overrides
+the task directory. All hosts share one runtime lock per home; an occupied home
+fails immediately. CLI startup does not automatically connect configured bots or start ACP package update checks.
+
+User configuration must exist and be valid. Startup preserves invalid configuration
+and pending startup recovery without resetting it. Saved API keys, environment
+references and existing ChatGPT login sessions use the desktop credential loader
+and refresh owner. The CLI does not initiate interactive login.
+On headless Linux without a system credential service, API accounts can still use
+their configured environment references. Accounts that require protected stored
+credentials, including ChatGPT sessions, fail explicitly when that service is unavailable.
+
+Use `--account <id> --model <id>` to select a saved account, or `--model` to change
+the model within the default account. `--reasoning-effort` explicitly overrides
+the chosen model's reasoning level. Task text and `--prompt-file` are mutually
+exclusive; `--prompt-file -` reads stdin to EOF.
 
 ```sh
-anywk exec --studio-home /runs/profile --cwd /workspace/task \
-  --account benchmark --model vendor/model --prompt-file /runs/prompt.txt \
-  --no-default-user-skills --skill-dir /opt/evaluation/skills
+anywk exec "Analyze this project"
+anywk exec --account benchmark --model vendor/model --prompt-file ./prompt.txt
+anywk exec --no-user-config --base-url https://example.com/v1 \
+  --api-key-env MY_API_KEY --model vendor/model --api responses "Analyze this project"
 ```
+
+`--no-user-config` uses built-in settings and a one-run account, without reading
+Studio user configuration, saved account credentials, user MCP/Agent/Mode files
+or host LSP defaults. It works without `config.toml` and preserves invalid existing
+files. The same home still owns runtime data and the exclusive lock. Standard
+project/user skill sources remain controlled by the skill options.
+
+Direct parameters require `--no-user-config` and cannot combine with `--account`.
+`--provider` is a built-in account template ID. Without it, use `openai-compatible`
+and supply `--base-url`. Other templates inherit their official endpoint and
+protocol. `--model` is required. Compatible services accept
+`--api chat-completions|responses`. `--api-key` and `--api-key-env` are mutually
+exclusive; otherwise use the template's credential environment reference.
+Compatible services may omit authentication under the native protocol rule.
+Temporary accounts and keys are never saved to user configuration or credential
+storage, or included in logs and exports.
 
 All relative paths resolve once against the process startup cwd; the task cwd is
 passed separately. The CLI does not change HOME/USERPROFILE or initialize Git.
@@ -77,7 +105,7 @@ validated data snapshot, not an alternative configuration file.
 
 ### ACP command-line sessions
 
-Use `anywk acp-options --studio-home <path> --cwd <path> --account <acp-id>`
+Use `anywk acp-options --account <acp-id>` (with optional home/cwd overrides)
 to open a real ACP draft, print its declared capabilities/configuration, then
 close cleanly without sending a prompt. The existing valid `config.toml` is still
 required. ACP accounts come from that home's `acp/<id>.toml`; they are not Native
@@ -85,20 +113,21 @@ model accounts. The external agent uses its own existing login, not imported tok
 
 ACP startup validates the existing configuration's structure, model catalogs and
 account references, but does not require credentials for unused Native routes or
-start Native online model discovery. Unused API and ChatGPT/OAuth account
-declarations may remain in the copied configuration; ACP does not load or migrate
-their protected credentials. Missing or invalid references still fail startup.
+start Native online model discovery. User configuration and protected credentials
+use the same loader as the desktop, including migrations and existing ChatGPT
+bindings. A broken or missing protected binding fails through that loader.
+Missing or invalid account references still fail startup.
 For an account with online model discovery, a declared model being temporarily
 unavailable (including an authentication-scoped cache no longer matching) does
 not block ACP startup. Missing accounts, unknown models in static catalogs and
 invalid route parameters still fail. Native Profile declarations follow the same
 rule on initial scan and reload; listing a candidate does not certify its credentials.
-Native `anywk exec` retains its credential preflight, and any later Native Thread
+Native `anywk exec` validates the selected route and credentials, and any later Native Thread
 or child selection still resolves the model and validates the selected account
 and required capabilities. ACP authentication errors
 come from the chosen external agent and are not replaced by a Native fallback.
 
-Use `anywk exec-acp` with the same three arguments, `--prompt-file <path>` (or `-`
+Use `anywk exec-acp --account <acp-id>` with task text or `--prompt-file <path>` (or `-`
 for UTF-8 stdin), and repeated `--config <id=value>` from the actual declarations.
 For example, when the server declares those exact IDs:
 
@@ -111,7 +140,7 @@ anywk exec-acp --studio-home /runs/profile --cwd /workspace/task \
 Settings are applied in argument order and checked again before submission; invalid
 or changed selections fail without a model fallback. `--no-default-user-skills` and
 `--skill-dir` use the same runtime-only source policy as Native execution. The ACP
-commands do not accept Native `--model`, `--mode`, effort/step budgets or v2 exports.
+commands do not accept Native `--model`, `--mode`, effort/step budgets, temporary provider parameters or Native run exports.
 The business session resolves eligible Host MCP permission requests automatically.
 If a permission request, structured question or Plan confirmation needs a user
 decision, the CLI cancels the interaction and exits with code 3. Output is written

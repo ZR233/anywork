@@ -26,7 +26,8 @@ impl StudioThreadFactory {
             pl_lsp::host::ExecutorLspHost::new(execution.executor().clone(), execution.root())?;
         Ok(LspHostBinding {
             host: Some(Arc::new(host)),
-            defaults: (!remote).then(|| self.services.store.paths().home().join("lsp/host")),
+            defaults: (!remote && self.services.config_runtime.uses_user_configuration())
+                .then(|| self.services.store.paths().home().join("lsp/host")),
         })
     }
 }

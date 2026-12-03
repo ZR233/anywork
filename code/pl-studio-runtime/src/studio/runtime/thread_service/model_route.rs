@@ -5,6 +5,23 @@ use anyhow::{Context, Result};
 use super::super::StudioRuntime;
 
 impl StudioRuntime {
+    /// Returns the configured default for a Mode from the runtime's configuration owner.
+    pub fn default_model_route(
+        &self,
+        mode: &crate::mode::ThreadModeId,
+    ) -> anyhow::Result<crate::NewThreadModelRoute> {
+        let snapshot = self.config_runtime.read()?;
+        let route = snapshot.config.mode_model_route(mode)?;
+        Ok(crate::NewThreadModelRoute {
+            account_id: route.account_id.to_string(),
+            model_id: route.model_id.clone(),
+            effort: route
+                .effort
+                .as_ref()
+                .map(|effort| effort.as_str().to_owned()),
+        })
+    }
+
     pub async fn save_thread_model_route(
         &self,
         thread_id: &str,

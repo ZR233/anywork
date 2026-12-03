@@ -23,12 +23,8 @@ use crate::{CancellationSignal, SHUTDOWN_BUDGET_MS, latch_during};
 
 #[derive(Args)]
 pub struct AcpOptionsArgs {
-    /// 显式 Studio 数据根，必须已有有效 config.toml。
-    #[arg(long, value_name = "PATH")]
-    pub studio_home: PathBuf,
-    /// 已存在的本地任务目录，允许非 Git 目录。
-    #[arg(long, value_name = "PATH")]
-    pub cwd: PathBuf,
+    #[command(flatten)]
+    pub host: crate::HostArgs,
     /// 已配置的 ACP 账号 ID，不是显示名。
     #[arg(long, value_name = "ACP_ID")]
     pub account: String,
@@ -38,9 +34,8 @@ pub struct AcpOptionsArgs {
 pub struct ExecAcpArgs {
     #[command(flatten)]
     pub session: AcpOptionsArgs,
-    /// UTF-8 任务文件；- 从标准输入读取至结束。
-    #[arg(long, value_name = "PATH")]
-    pub prompt_file: PathBuf,
+    #[command(flatten)]
+    pub input: crate::PromptArgs,
     /// 对端声明的配置 ID=值 ID；可重复，按出现顺序设置并回读。
     #[arg(long, value_name = "ID=VALUE", value_parser = parse_config)]
     pub config: Vec<(String, String)>,
@@ -70,24 +65,12 @@ pub struct PreparedAcp {
 
 impl AcpOptionsArgs {
     pub fn prepare(self, startup_cwd: &Path) -> Result<PreparedAcp> {
-        let resolve = |path: &Path| pl_tool::workspace::resolve_absolute_path(startup_cwd, path);
-        let studio_home = resolve(&self.studio_home)?;
-        let cwd = resolve(&self.cwd)?;
-        ensure!(
-            std::fs::metadata(&cwd)
-                .context("无法访问任务目录")?
-                .is_dir(),
-            "任务路径不是目录"
-        );
-        std::fs::read_dir(&cwd)
-            .context("无法读取任务目录")?
-            .next()
-            .transpose()?;
-        std::fs::File::open(studio_home.join("config.toml"))
+        let (runtime, cwd) = self.host.prepare(startup_cwd)?;
+        std::fs::File::open(runtime.resolved_home()?.join("config.toml"))
             .context("必须提供已有的 config.toml")?;
         ensure!(!self.account.trim().is_empty(), "ACP 账号 ID 不能为空");
         Ok(PreparedAcp {
-            runtime: StudioRuntimeOptions::cli(studio_home),
+            runtime,
             cwd,
             account: self.account,
             prompt: None,
@@ -99,17 +82,7 @@ impl AcpOptionsArgs {
 impl ExecAcpArgs {
     pub fn prepare(self, startup_cwd: &Path, stdin: impl Read) -> Result<PreparedAcp> {
         let mut prepared = self.session.prepare(startup_cwd)?;
-        let mut input: Box<dyn Read + '_> = if self.prompt_file == Path::new("-") {
-            Box::new(stdin)
-        } else {
-            let path = pl_tool::workspace::resolve_absolute_path(startup_cwd, &self.prompt_file)?;
-            Box::new(std::fs::File::open(path).context("无法打开任务文件")?)
-        };
-        let mut prompt = String::new();
-        input
-            .read_to_string(&mut prompt)
-            .context("任务必须为有效 UTF-8 文本")?;
-        ensure!(!prompt.trim().is_empty(), "任务正文不能为空白");
+        let prompt = self.input.read(startup_cwd, stdin)?;
         prepared.runtime.skill_search =
             SkillSearchOptions::resolve(!self.no_default_user_skills, self.skill_dir, startup_cwd)?;
         prepared.prompt = Some(prompt);

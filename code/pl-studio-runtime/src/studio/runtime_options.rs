@@ -35,11 +35,29 @@ pub enum StudioStartupPolicy {
     Strict,
 }
 
+/// Configuration belongs either to the user or to this single runtime invocation.
+#[derive(Clone, Default)]
+pub enum StudioConfigurationSource {
+    #[default]
+    User,
+    Transient(Box<crate::StudioConfig>),
+}
+
+impl std::fmt::Debug for StudioConfigurationSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::User => "User",
+            Self::Transient(_) => "Transient",
+        })
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct StudioRuntimeOptions {
     pub studio_home: Option<PathBuf>,
     pub host: StudioHostKind,
     pub startup_policy: StudioStartupPolicy,
+    pub configuration: StudioConfigurationSource,
     pub skill_search: pl_tool::skill::SkillSearchOptions,
     pub helper_source: RemoteHelperSource,
     pub host_mcp_source: HostMcpSource,
@@ -55,6 +73,7 @@ impl StudioRuntimeOptions {
             studio_home: None,
             host: StudioHostKind::Desktop,
             startup_policy: StudioStartupPolicy::InteractiveRecovery,
+            configuration: StudioConfigurationSource::User,
             skill_search: Default::default(),
             helper_source: RemoteHelperSource::External,
             host_mcp_source: HostMcpSource::External,
@@ -68,6 +87,7 @@ impl StudioRuntimeOptions {
             studio_home,
             host: StudioHostKind::HttpServer,
             startup_policy: StudioStartupPolicy::InteractiveRecovery,
+            configuration: StudioConfigurationSource::User,
             skill_search: Default::default(),
             helper_source: RemoteHelperSource::External,
             host_mcp_source: HostMcpSource::External,
@@ -76,14 +96,21 @@ impl StudioRuntimeOptions {
         }
     }
 
-    /// Production noninteractive host: explicit home, strict startup and environment-only credentials.
-    pub fn cli(studio_home: impl Into<PathBuf>) -> Self {
+    /// Noninteractive host sharing user configuration and credentials, with strict startup.
+    pub fn cli(studio_home: Option<PathBuf>) -> Self {
         Self {
-            studio_home: Some(studio_home.into()),
+            studio_home,
             host: StudioHostKind::Cli,
             startup_policy: StudioStartupPolicy::Strict,
             ..Self::desktop()
         }
+    }
+
+    /// Resolves the canonical HOME rules without creating directories or acquiring resources.
+    pub fn resolved_home(&self) -> StudioResult<PathBuf> {
+        StudioPaths::resolve(self.studio_home.clone())
+            .map(|paths| paths.home().to_owned())
+            .map_err(|error| StudioError::invalid_argument(error.to_string()))
     }
 
     /// Sets the explicit origin of `pl-remote-helper` bytes.
@@ -112,6 +139,7 @@ pub(super) struct ResolvedRuntimeOptions {
     pub paths: StudioPaths,
     pub host: StudioHostKind,
     pub startup_policy: StudioStartupPolicy,
+    pub configuration: StudioConfigurationSource,
     pub skill_search: pl_tool::skill::SkillSearchOptions,
     pub helper_source: RemoteHelperSource,
     pub host_mcp_source: HostMcpSource,
@@ -121,21 +149,19 @@ pub(super) struct ResolvedRuntimeOptions {
 
 impl StudioRuntimeOptions {
     pub(super) fn resolve(self) -> StudioResult<ResolvedRuntimeOptions> {
-        if self.host == StudioHostKind::Cli && self.studio_home.is_none() {
-            return Err(StudioError::invalid_argument(
-                "CLI requires an explicit Studio home",
-            ));
-        }
         let paths = StudioPaths::resolve(self.studio_home)
             .map_err(|error| StudioError::invalid_argument(error.to_string()))?;
         Ok(ResolvedRuntimeOptions {
             paths,
             host: self.host,
-            startup_policy: if self.host == StudioHostKind::Cli {
+            startup_policy: if self.host == StudioHostKind::Cli
+                || matches!(self.configuration, StudioConfigurationSource::Transient(_))
+            {
                 StudioStartupPolicy::Strict
             } else {
                 self.startup_policy
             },
+            configuration: self.configuration,
             skill_search: self.skill_search,
             helper_source: self.helper_source,
             host_mcp_source: self.host_mcp_source,

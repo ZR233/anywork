@@ -15,6 +15,7 @@ use crate::mode::ThreadModeId;
 pub struct ConfigPaths {
     config_dir: PathBuf,
     config_file: PathBuf,
+    user_configuration: bool,
 }
 
 #[derive(Clone)]
@@ -22,15 +23,8 @@ pub struct ConfigStore {
     paths: ConfigPaths,
     pub(super) credentials: Arc<dyn CredentialStore>,
     observed: Arc<std::sync::Mutex<Option<super::credential_commit::Baseline>>>,
-    pub(super) credential_policy: CredentialPolicy,
+    transient: Option<Arc<StudioConfig>>,
     require_existing: bool,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum CredentialPolicy {
-    Stored,
-    NativeEnvironment,
-    AcpEnvironment,
 }
 
 impl std::fmt::Debug for ConfigStore {
@@ -60,7 +54,21 @@ impl ConfigPaths {
         Self {
             config_dir,
             config_file,
+            user_configuration: true,
         }
+    }
+
+    pub(crate) fn reads_user_configuration(&self) -> bool {
+        self.user_configuration
+    }
+
+    pub(crate) fn ensure_user_configuration(&self) -> Result<()> {
+        if !self.user_configuration {
+            return Err(PureError::ConfigError(
+                "transient run configuration cannot be persisted".into(),
+            ));
+        }
+        Ok(())
     }
 
     pub fn config_dir(&self) -> &Path {
@@ -122,27 +130,11 @@ impl ConfigStore {
         )
     }
 
-    /// Production CLI credentials are resolved only through each native account's environment reference.
-    pub fn for_cli(studio_home: impl Into<PathBuf>) -> Self {
-        Self::for_environment_cli(studio_home, CredentialPolicy::NativeEnvironment)
-    }
-
-    pub(crate) fn for_acp_cli(studio_home: impl Into<PathBuf>) -> Self {
-        Self::for_environment_cli(studio_home, CredentialPolicy::AcpEnvironment)
-    }
-
-    fn for_environment_cli(studio_home: impl Into<PathBuf>, policy: CredentialPolicy) -> Self {
-        let mut store = Self::with_credential_store(
-            ConfigPaths::from_config_dir(studio_home),
-            Arc::new(MemoryCredentialStore::environment_only()),
-        );
-        store.credential_policy = policy;
-        store.require_existing = true;
+    pub(crate) fn transient(mut paths: ConfigPaths, config: StudioConfig) -> Self {
+        paths.user_configuration = false;
+        let mut store = Self::new(paths);
+        store.transient = Some(Arc::new(config));
         store
-    }
-
-    pub(super) fn uses_environment_credentials(&self) -> bool {
-        self.credential_policy != CredentialPolicy::Stored
     }
 
     pub(crate) fn require_existing(mut self) -> Self {
@@ -165,7 +157,7 @@ impl ConfigStore {
             paths,
             credentials,
             observed: Arc::new(std::sync::Mutex::new(None)),
-            credential_policy: CredentialPolicy::Stored,
+            transient: None,
             require_existing: false,
         }
     }
@@ -218,6 +210,9 @@ impl ConfigStore {
     }
 
     pub fn load_or_default(&self) -> Result<StudioConfig> {
+        if let Some(config) = &self.transient {
+            return Ok((**config).clone());
+        }
         self.recover_credentials()?;
         if !self.require_existing && self.config_absent()? {
             let mut config = StudioConfig::default_config()?;
@@ -240,6 +235,9 @@ impl ConfigStore {
     pub(crate) fn load_for_startup(
         &self,
     ) -> std::result::Result<StudioConfig, super::ConfigRuntimeError> {
+        if let Some(config) = &self.transient {
+            return Ok((**config).clone());
+        }
         if self.require_existing {
             // A profile-only interrupted migration must not substitute defaults for a missing main.
             fs::read(self.paths.config_file())
@@ -321,6 +319,9 @@ impl ConfigStore {
     }
 
     pub fn load(&self) -> Result<StudioConfig> {
+        if let Some(config) = &self.transient {
+            return Ok((**config).clone());
+        }
         self.recover_credentials()?;
         let content = fs::read_to_string(self.paths.config_file())
             .map_err(|error| self.config_path_error(error.into()))?;
@@ -333,6 +334,7 @@ impl ConfigStore {
     /// Saves against the binding last observed by this store. Existing unobserved files
     /// require a load first; the current system value is never adopted as an expected binding.
     pub fn save(&self, config: &StudioConfig) -> Result<()> {
+        self.paths.ensure_user_configuration()?;
         self.save_with(config, |path, bytes| {
             pl_tool::workspace::write_file_atomically(path, bytes).map_err(Into::into)
         })
@@ -399,24 +401,6 @@ impl ConfigStore {
     }
 
     fn hydrate_credentials(&self, config: &mut StudioConfig) -> Result<()> {
-        if self.uses_environment_credentials() {
-            for account in config.models.accounts.values_mut() {
-                if self.credential_policy == CredentialPolicy::NativeEnvironment
-                    && account.authentication == crate::AccountAuthenticationMethod::ChatGpt
-                {
-                    return Err(PureError::ConfigError("CLI requires API accounts with environment credentials; ChatGPT/OAuth is unsupported".into()));
-                }
-                account.bearer_token = None;
-                account.chatgpt_session = None;
-                account.chatgpt_credentials = None;
-            }
-            // ACP startup can read OAuth declarations without observing their protected bindings.
-            return if self.credential_policy == CredentialPolicy::AcpEnvironment {
-                Ok(())
-            } else {
-                self.remember_bindings(config)
-            };
-        }
         let _locks = self.lock_accounts(config.models.accounts.keys().map(ToString::to_string))?;
         for (account_id, account) in &mut config.models.accounts {
             self.ensure_credential_available(account_id.as_str())?;
@@ -555,111 +539,35 @@ mod tests {
     use pl_model::config::{AccountCapabilitySelection, AccountId};
 
     #[test]
-    fn cli_loader_requires_existing_main_and_preserves_pending_credentials() {
-        let (directory, seed) = isolated_store();
-        let config = StudioConfig::default_config().unwrap();
-        seed.save(&config).unwrap();
-        let stores = [
-            ConfigStore::for_cli(directory.path()),
-            ConfigStore::for_acp_cli(directory.path()),
-        ];
-        std::fs::remove_file(seed.paths.config_file()).unwrap();
-        for cli in &stores {
-            assert!(matches!(
-                cli.load_for_startup(),
-                Err(super::super::ConfigRuntimeError::RequiredConfiguration { .. })
-            ));
-        }
-        assert!(!seed.paths.config_file().exists());
-        assert!(!seed.paths.mcp_dir().exists());
-        std::fs::write(
-            seed.paths.config_file(),
-            serialize_persisted_config(&config).unwrap(),
-        )
-        .unwrap();
-        let original = std::fs::read(seed.paths.config_file()).unwrap();
-        let pending = directory
-            .path()
-            .join("data/credential-transactions/pending");
-        std::fs::create_dir_all(&pending).unwrap();
-        std::fs::write(pending.join("journal.json"), b"preserve recovery material").unwrap();
-        for cli in &stores {
-            assert!(cli.load_for_startup().is_err());
-        }
-        assert_eq!(std::fs::read(seed.paths.config_file()).unwrap(), original);
-        assert_eq!(
-            std::fs::read(pending.join("journal.json")).unwrap(),
-            b"preserve recovery material"
-        );
-    }
-
-    #[test]
-    fn cli_credentials_never_hydrate_protected_values_or_acknowledge_durable_migration() {
+    fn strict_user_loader_requires_existing_main() {
         let directory = tempfile::tempdir().unwrap();
-        let cli = ConfigStore::for_cli(directory.path());
-        let mut config = StudioConfig::default_config().unwrap();
-        let (id, account) = config.models.accounts.iter_mut().next().unwrap();
-        let id = id.clone();
-        account.bearer_token_env = Some("ANYWK_CREDENTIAL_TEST_ENV_REFERENCE".into());
-        cli.credentials
-            .save(id.as_str(), "protected-value-must-not-be-read")
-            .unwrap();
-        cli.hydrate_credentials(&mut config).unwrap();
-        let account = &config.models.accounts[&id];
-        assert!(account.bearer_token.is_none());
-        assert_eq!(
-            account.bearer_token_env.as_deref(),
-            Some("ANYWK_CREDENTIAL_TEST_ENV_REFERENCE")
-        );
-        assert!(
-            cli.credentials
-                .import_inline_secret(id.as_str(), "inline")
-                .is_err()
-        );
-        assert!(cli.credentials.copy_legacy_account(id.as_str()).is_err());
-        config.models.accounts.get_mut(&id).unwrap().authentication =
-            crate::AccountAuthenticationMethod::ChatGpt;
-        assert!(cli.hydrate_credentials(&mut config).is_err());
+        let store =
+            ConfigStore::new(ConfigPaths::from_config_dir(directory.path())).require_existing();
+        assert!(matches!(
+            store.load_for_startup(),
+            Err(super::super::ConfigRuntimeError::RequiredConfiguration { .. })
+        ));
+        assert!(!store.paths.config_file().exists());
     }
 
     #[test]
-    fn acp_cli_loads_oauth_declarations_without_protected_credentials() -> anyhow::Result<()> {
-        use crate::{AccountAuthenticationMethod, ChatGptAccountInfo};
-
+    fn transient_configuration_ignores_disk_and_preserves_secrets_only_in_memory()
+    -> anyhow::Result<()> {
         let directory = tempfile::tempdir()?;
+        let paths = ConfigPaths::from_config_dir(directory.path());
+        std::fs::write(paths.config_file(), "invalid user config")?;
         let mut config = StudioConfig::default_config()?;
-        let mut oauth = pl_model::config::builtin_account_catalog()?
-            .templates
-            .into_iter()
-            .find(|template| template.id.as_str() == "openai")
-            .expect("built-in OpenAI template")
-            .account;
-        oauth.authentication = AccountAuthenticationMethod::ChatGpt;
-        oauth.bearer_token_env = None;
-        let identity = ChatGptAccountInfo {
-            issuer: "https://auth.openai.com".into(),
-            subject: "fixture-subject".into(),
-            client_id: "fixture-client".into(),
-            email: None,
-            plan_usage_enabled: false,
-            codex: None,
-        };
-        oauth.chatgpt_account = Some(identity.clone());
-        let id = AccountId::new("unused-oauth")?;
-        config.models.accounts.insert(id.clone(), oauth);
-        let store = ConfigStore::for_acp_cli(directory.path());
-        let canonical = serialize_persisted_config(&config)?;
-        std::fs::write(store.paths.config_file(), &canonical)?;
-
-        let loaded = store.load_for_startup()?;
-        let declared = &loaded.models.accounts[&id];
-        assert_eq!(declared.chatgpt_account.as_ref(), Some(&identity));
-        assert!(declared.chatgpt_credentials.is_none());
-        assert!(declared.chatgpt_session.is_none());
+        let (_, account) = config.models.accounts.iter_mut().next().unwrap();
+        account.bearer_token = Some("one-run-secret".into());
+        let store = ConfigStore::transient(paths.clone(), config.clone()).require_existing();
+        assert_eq!(store.load_for_startup()?, config);
+        assert_eq!(store.load()?, config);
+        assert!(store.save(&config).is_err());
         assert_eq!(
-            std::fs::read_to_string(store.paths.config_file())?,
-            canonical
+            std::fs::read_to_string(paths.config_file())?,
+            "invalid user config"
         );
+        assert!(!directory.path().join("data").exists());
         Ok(())
     }
 
@@ -1708,7 +1616,7 @@ mod tests {
     }
 
     #[test]
-    fn cli_loader_accepts_gemini_protocol_account_in_current_schema() {
+    fn user_loader_accepts_gemini_protocol_account_in_current_schema() {
         let directory = tempfile::tempdir().unwrap();
         let toml = r#"schema_version = 35
 
@@ -1732,7 +1640,8 @@ account_id = "vertex"
 model_id = "gemini-4-hydrogen"
 effort = "high"
 "#;
-        let cli = ConfigStore::for_cli(directory.path());
+        let cli =
+            ConfigStore::new(ConfigPaths::from_config_dir(directory.path())).require_existing();
         fs::write(cli.paths.config_file(), toml).unwrap();
         let loaded = cli
             .load_for_startup()

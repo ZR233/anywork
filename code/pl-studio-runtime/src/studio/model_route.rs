@@ -164,15 +164,14 @@ pub(crate) fn unavailable_placeholder(
     role: pl_model::config::AgentRoleId,
     selector: &ModelRouteConfig,
 ) -> Result<pl_model::config::ResolvedModelRoute> {
-    let account = config
-        .models
-        .accounts
-        .get(&selector.account_id)
-        .context("saved route account is missing")?;
-    let entry = account
-        .effective_catalog(None)?
-        .into_iter()
-        .find(|entry| entry.model.base.slug == selector.model_id);
+    let account = config.models.accounts.get(&selector.account_id);
+    let entry = match account {
+        Some(account) => account
+            .effective_catalog(None)?
+            .into_iter()
+            .find(|entry| entry.model.base.slug == selector.model_id),
+        None => None,
+    };
     let (model, context) = match entry {
         Some(entry) => (entry.model, entry.context),
         None => {
@@ -182,12 +181,25 @@ pub(crate) fn unavailable_placeholder(
             (model, context)
         }
     };
+    // One-run accounts deliberately disappear. The restored actor stays LeaveUnbound:
+    // this endpoint has no address or credentials and cannot create a model client.
+    let endpoint = match account {
+        Some(account) => account.to_endpoint()?,
+        None => pl_model::protocol::providers::openai::compatible_endpoint(
+            selector.account_id.as_str(),
+            "",
+        ),
+    };
+    let billing = account
+        .map(|account| account.billing_kind())
+        .transpose()?
+        .unwrap_or_default();
     let effort = model.default_effort().map(ReasoningEffort::new);
     Ok(pl_model::config::ResolvedModelRoute {
-        pricing_mode: account.billing_kind()?.into(),
+        pricing_mode: billing.into(),
         role,
         account_id: selector.account_id.clone(),
-        endpoint: account.to_endpoint()?,
+        endpoint,
         model,
         context,
         effort,

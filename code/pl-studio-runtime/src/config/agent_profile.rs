@@ -54,6 +54,9 @@ impl AgentProfileCatalog {
     pub(crate) fn validate_for_startup(
         paths: &ConfigPaths,
     ) -> std::result::Result<(), super::ConfigRuntimeError> {
+        if !paths.reads_user_configuration() {
+            return Ok(());
+        }
         let entries = match fs::read_dir(paths.agents_dir()) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -238,6 +241,9 @@ impl AgentProfileCatalog {
         native_check: NativeProfileCheck,
     ) -> Self {
         let mut catalog = system_profiles(config, include_disabled, native_check);
+        if !paths.reads_user_configuration() {
+            return catalog;
+        }
         let agents_dir = paths.agents_dir();
         let entries = match fs::read_dir(&agents_dir) {
             Ok(entries) => entries,
@@ -335,6 +341,7 @@ pub fn save_user_agent_profile(
     config: &StudioConfig,
     acp: &super::AcpDefinitionsSnapshot,
 ) -> Result<bool> {
+    paths.ensure_user_configuration()?;
     validate_user_agent_profile_id(profile_id)?;
     validate_user_profile(profile_id, profile, config, acp)?;
     let content = super::document_migration::ProfileV3::from_current(profile)
@@ -497,6 +504,9 @@ pub(crate) fn current_profile_revision(
     paths: &ConfigPaths,
     profile_id: &str,
 ) -> Result<Option<String>> {
+    if !paths.reads_user_configuration() {
+        return Ok(None);
+    }
     validate_user_agent_profile_id(profile_id)?;
     let path = paths.agents_dir().join(format!("{profile_id}.toml"));
     if !path.try_exists()? {
