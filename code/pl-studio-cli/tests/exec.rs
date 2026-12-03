@@ -15,10 +15,306 @@ use tokio::io::AsyncWriteExt;
 const MODEL: &str = "vendor/cli-fixture";
 const PROMPT: &str = "CLI synthetic task";
 
+fn direct_command(
+    home: &std::path::Path,
+    cwd: &std::path::Path,
+    endpoint: &str,
+) -> tokio::process::Command {
+    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_anywk"));
+    command
+        .current_dir(cwd)
+        .args([
+            "exec",
+            "--no-user-config",
+            "--no-default-user-skills",
+            "--api",
+            "responses",
+            "--model",
+            MODEL,
+            "--base-url",
+            endpoint,
+            "--studio-home",
+        ])
+        .arg(home)
+        .arg(PROMPT)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    command
+}
+
+#[tokio::test]
+async fn direct_connection_ignores_missing_and_broken_user_configuration_and_exports_no_secret()
+-> Result<()> {
+    for broken in [false, true] {
+        let server = FixtureServer::start(vec![Step::prompt(
+            Protocol::ResponsesHttp,
+            PROMPT,
+            0,
+            Reply::Sse(pl_provider_fixture::responses_text(
+                "direct success",
+                "direct",
+                MODEL,
+            )),
+        )])
+        .await?;
+        let temporary = tempfile::tempdir()?;
+        let home = temporary.path().join("profile");
+        std::fs::create_dir(&home)?;
+        if broken {
+            std::fs::write(home.join("config.toml"), "broken user configuration")?;
+            for (directory, file) in [
+                ("agents", "bad.toml"),
+                ("modes", "bad.json"),
+                ("mcp/host", "bad.toml"),
+                ("acp", "bad.toml"),
+                ("lsp/host", "bad.toml"),
+            ] {
+                std::fs::create_dir_all(home.join(directory))?;
+                std::fs::write(home.join(directory).join(file), "not a configuration")?;
+            }
+        }
+        let export = temporary.path().join("export");
+        let result = output(
+            direct_command(&home, temporary.path(), &server.base_url())
+                .args(["--api-key-env", "ANYWK_DIRECT_TEST_KEY", "--output-dir"])
+                .arg(&export)
+                .env("ANYWK_DIRECT_TEST_KEY", "one-run-synthetic-secret"),
+        )
+        .await?;
+        assert_eq!(
+            result.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(String::from_utf8(result.stdout)?, "direct success\n");
+        assert!(!String::from_utf8(result.stderr)?.contains("one-run-synthetic-secret"));
+        for file in ["run.json", "events.jsonl", "result.json"] {
+            assert!(
+                !std::fs::read_to_string(export.join(file))?.contains("one-run-synthetic-secret")
+            );
+        }
+        for entry in std::fs::read_dir(export.join("contents"))? {
+            let bytes = std::fs::read(entry?.path())?;
+            assert!(
+                !bytes
+                    .windows(b"one-run-synthetic-secret".len())
+                    .any(|part| part == b"one-run-synthetic-secret")
+            );
+        }
+        let manifest: Value = serde_json::from_slice(&std::fs::read(export.join("run.json"))?)?;
+        assert_eq!(manifest["configInputs"], json!([]));
+        if broken {
+            assert_eq!(
+                std::fs::read_to_string(home.join("config.toml"))?,
+                "broken user configuration"
+            );
+        } else {
+            assert!(!home.join("config.toml").exists());
+            // A later desktop/runtime must be able to read this history and select a saved
+            // account even though the direct account itself was deliberately never saved.
+            let replacement = Environment::new(&server.base_url())?;
+            let config =
+                ConfigStore::new(ConfigPaths::from_config_dir(&replacement.home)).load()?;
+            ConfigStore::new(ConfigPaths::from_config_dir(&home)).save(&config)?;
+            let result: pl_studio_runtime::ResultV3 =
+                serde_json::from_slice(&std::fs::read(export.join("result.json"))?)?;
+            let id = result.root_thread_id.context("exported root Thread")?;
+            let runtime = pl_studio_runtime::StudioRuntime::initialize(
+                pl_studio_runtime::StudioRuntimeOptions {
+                    studio_home: Some(home.clone()),
+                    host: pl_studio_runtime::StudioHostKind::Test,
+                    skill_search: pl_studio_runtime::SkillSearchOptions {
+                        include_default_user_dir: false,
+                        additional_dirs: Vec::new(),
+                    },
+                    ..pl_studio_runtime::StudioRuntimeOptions::desktop()
+                },
+            )
+            .await?;
+            let reopened = async {
+                let old = runtime
+                    .read_thread_agent_info(&id)
+                    .await?
+                    .model_route
+                    .context("saved model route")?;
+                assert!(!old.available);
+                let feed = runtime.open_conversation_feed(&id, 8).await?;
+                feed.close().await;
+                runtime
+                    .save_thread_model_route(
+                        &id,
+                        pl_studio_runtime::SetThreadModelRouteRequest {
+                            operation_id: uuid::Uuid::new_v4().to_string(),
+                            expected_model_route_revision: old.revision,
+                            account_id: replacement.account.to_string(),
+                            model_id: MODEL.into(),
+                            effort: None,
+                            service_tier: None,
+                        },
+                    )
+                    .await?;
+                let new = runtime
+                    .read_thread_agent_info(&id)
+                    .await?
+                    .model_route
+                    .context("replacement model route")?;
+                assert!(new.available);
+                assert_eq!(new.account_id, replacement.account.as_str());
+                Ok::<_, anyhow::Error>(())
+            }
+            .await;
+            let closed = runtime.shutdown_runtime().await;
+            reopened?;
+            closed?;
+        }
+        server.finish().await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn desktop_and_cli_share_the_runtime_lock_until_clean_shutdown() -> Result<()> {
+    use pl_studio_runtime::{StudioErrorCode, StudioInstance, StudioRuntimeOptions};
+    let stage = ReplyStage::new();
+    let response = pl_provider_fixture::responses_text("lock released", "lock", MODEL);
+    let server = FixtureServer::start(vec![Step::prompt(
+        Protocol::ResponsesHttp,
+        PROMPT,
+        0,
+        stage.gated(response[..1].to_vec(), response[1..].to_vec()),
+    )])
+    .await?;
+    let environment = Environment::new(&server.base_url())?;
+    let desktop = StudioInstance::prepare(StudioRuntimeOptions {
+        studio_home: Some(environment.home.clone()),
+        ..StudioRuntimeOptions::desktop()
+    })?;
+    let lease = desktop.try_acquire()?;
+    let busy = output(&mut environment.command()).await?;
+    assert_eq!(
+        busy.status.code(),
+        Some(11),
+        "{}",
+        String::from_utf8_lossy(&busy.stderr)
+    );
+    assert!(busy.stdout.is_empty());
+    assert!(server.recorded().is_empty());
+    drop(lease);
+    let child = RunningCommand::spawn(&mut direct_command(
+        &environment.home,
+        &environment.task,
+        &server.base_url(),
+    ))?;
+    tokio::time::timeout(Duration::from_secs(60), stage.wait_reached()).await?;
+    assert_eq!(
+        desktop.try_acquire().unwrap_err().code,
+        StudioErrorCode::InstanceBusy
+    );
+    let busy = output(&mut environment.command()).await?;
+    assert_eq!(busy.status.code(), Some(11));
+    #[cfg(unix)]
+    {
+        let alias = environment.temporary.path().join("home-alias");
+        std::os::unix::fs::symlink(&environment.home, &alias)?;
+        let busy = output(&mut direct_command(
+            &alias,
+            &environment.task,
+            &server.base_url(),
+        ))
+        .await?;
+        assert_eq!(busy.status.code(), Some(11));
+    }
+    let other_home = environment.temporary.path().join("other-home");
+    let other = StudioInstance::prepare(StudioRuntimeOptions {
+        studio_home: Some(other_home),
+        ..StudioRuntimeOptions::desktop()
+    })?;
+    let _other_lease = other.try_acquire()?;
+    stage.release();
+    let result = tokio::time::timeout(Duration::from_secs(60), child.finish()).await??;
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(String::from_utf8(result.stdout)?, "lock released\n");
+    let _lease = desktop.try_acquire()?;
+    server.finish().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn default_home_and_model_route_are_reused() -> Result<()> {
+    let cases = [
+        "environment",
+        "explicit",
+        #[cfg(unix)]
+        "default-user-home",
+    ];
+    for case in cases {
+        let server = FixtureServer::start(vec![Step::prompt(
+            Protocol::ResponsesHttp,
+            PROMPT,
+            0,
+            Reply::Sse(pl_provider_fixture::responses_text(
+                "defaults reused",
+                "defaults",
+                MODEL,
+            )),
+        )])
+        .await?;
+        let environment = Environment::new(&server.base_url())?;
+        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_anywk"));
+        command
+            .current_dir(&environment.task)
+            .env_remove("ANYWORK_HOME")
+            .args([
+                "exec",
+                "--prompt-file",
+                "../prompt.txt",
+                "--no-default-user-skills",
+            ])
+            .kill_on_drop(true);
+        match case {
+            "environment" => {
+                command.env("ANYWORK_HOME", &environment.home);
+            }
+            "explicit" => {
+                command
+                    .env("ANYWORK_HOME", "invalid-relative-environment")
+                    .arg("--studio-home")
+                    .arg(&environment.home);
+            }
+            _ => {
+                std::fs::rename(
+                    &environment.home,
+                    environment.temporary.path().join(".anywork"),
+                )?;
+                command.env("HOME", environment.temporary.path());
+            }
+        }
+        let result = output(&mut command).await?;
+        assert_eq!(
+            result.status.code(),
+            Some(0),
+            "{case}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(String::from_utf8(result.stdout)?, "defaults reused\n");
+        server.finish().await?;
+    }
+    Ok(())
+}
+
 struct Environment {
     temporary: tempfile::TempDir,
     home: PathBuf,
     task: PathBuf,
+    account: AccountId,
 }
 
 impl Environment {
@@ -34,15 +330,16 @@ impl Environment {
             .extra
             .binding
             .set_transport(ModelTransportProfile::responses_http());
+        let account_id = AccountId::new(format!("cli-fixture-{}", uuid::Uuid::new_v4()))?;
         config.models.accounts.insert(
-            AccountId::new("fixture")?,
+            account_id.clone(),
             AccountConfig::from_explicit_models(
                 pl_model::protocol::providers::openai::compatible_endpoint("fixture", endpoint),
                 vec![model],
             ),
         );
         let route = ModelRouteConfig {
-            account_id: AccountId::new("fixture")?,
+            account_id: account_id.clone(),
             model_id: MODEL.into(),
             effort: None,
         };
@@ -63,11 +360,12 @@ impl Environment {
             temporary,
             home,
             task,
+            account: account_id,
         })
     }
 
     fn command(&self) -> tokio::process::Command {
-        self.command_for("fixture", MODEL)
+        self.command_for(self.account.as_str(), MODEL)
     }
 
     fn command_for(&self, account: &str, model: &str) -> tokio::process::Command {
@@ -189,6 +487,37 @@ fn assert_native_model_tools(requests: &[RecordedRequest]) {
     }
 }
 
+/// Drain both pipes while a scenario waits for a provider gate or sends a signal.
+/// JoinSet aborts the wait on failure; the owned child's kill_on_drop remains effective.
+struct RunningCommand {
+    #[cfg(unix)]
+    pid: u32,
+    output: tokio::task::JoinSet<std::io::Result<std::process::Output>>,
+}
+
+impl RunningCommand {
+    fn spawn(command: &mut tokio::process::Command) -> Result<Self> {
+        let child = command.spawn()?;
+        #[cfg(unix)]
+        let pid = child.id().context("child pid")?;
+        let mut output = tokio::task::JoinSet::new();
+        output.spawn(child.wait_with_output());
+        Ok(Self {
+            #[cfg(unix)]
+            pid,
+            output,
+        })
+    }
+
+    async fn finish(mut self) -> Result<std::process::Output> {
+        Ok(self
+            .output
+            .join_next()
+            .await
+            .context("child output owner")???)
+    }
+}
+
 async fn output(command: &mut tokio::process::Command) -> Result<std::process::Output> {
     tokio::time::timeout(Duration::from_secs(90), command.output())
         .await
@@ -241,7 +570,7 @@ async fn production_cli_runs_non_git_task_from_stdin_and_emits_only_final_text()
             "--cwd",
             "task",
             "--account",
-            "fixture",
+            environment.account.as_str(),
             "--model",
             MODEL,
             "--prompt-file",
@@ -391,7 +720,7 @@ async fn invalid_native_routes_and_prompt_inputs_fail_before_inference() -> Resu
     let environment = Environment::new(&server.base_url())?;
     for mut command in [
         environment.command_for("missing-account", MODEL),
-        environment.command_for("fixture", "missing/model"),
+        environment.command_for(environment.account.as_str(), "missing/model"),
     ] {
         let result = output(&mut command).await?;
         assert_eq!(
@@ -427,8 +756,8 @@ async fn invalid_native_routes_and_prompt_inputs_fail_before_inference() -> Resu
 }
 
 #[tokio::test]
-async fn environment_credentials_follow_native_protocol_requirements_without_keyring() -> Result<()>
-{
+async fn selected_route_uses_environment_credentials_and_rejects_missing_authentication()
+-> Result<()> {
     let server = FixtureServer::start(vec![Step::prompt(
         Protocol::ResponsesHttp,
         PROMPT,
@@ -456,7 +785,7 @@ async fn environment_credentials_follow_native_protocol_requirements_without_key
     config
         .models
         .accounts
-        .insert(AccountId::new("fixture")?, account);
+        .insert(environment.account.clone(), account);
     store.save(&config)?;
     let before = std::fs::read(environment.home.join("config.toml"))?;
     let result = output(
@@ -473,7 +802,7 @@ async fn environment_credentials_follow_native_protocol_requirements_without_key
     );
     let diagnostic = String::from_utf8_lossy(&result.stderr);
     assert!(
-        diagnostic.contains("Studio startup step prepare_configuration failed"),
+        diagnostic.contains("model account credential is unavailable"),
         "{diagnostic}"
     );
     assert!(result.stdout.is_empty());
@@ -523,7 +852,7 @@ async fn acp_cli_uses_the_peer_with_missing_native_credentials() -> Result<()> {
     );
     const MISSING_TOKEN: &str = "ANYWK_REQUIRED_ACP_TEST_TOKEN";
     native.bearer_token_env = Some(MISSING_TOKEN.into());
-    let native_id = AccountId::new("required-native")?;
+    let native_id = AccountId::new(format!("cli-native-{}", uuid::Uuid::new_v4()))?;
     config.models.accounts.insert(native_id.clone(), native);
     for route in config.mode_model_routes.values_mut() {
         route.account_id = native_id.clone();
@@ -588,7 +917,7 @@ async fn acp_cli_uses_the_peer_with_missing_native_credentials() -> Result<()> {
         canonical
     );
     let invalid = canonical.replace(
-        "account_id = \"required-native\"",
+        &format!("account_id = \"{}\"", native_id),
         "account_id = \"missing-native\"",
     );
     assert_ne!(invalid, canonical);
@@ -646,7 +975,7 @@ async fn acp_cli_opens_when_native_discovery_cache_requires_removed_authenticati
     let environment = Environment::new(&format!("{}/openai-second", server.base_url()))?;
     let store = ConfigStore::new(ConfigPaths::from_config_dir(&environment.home));
     let mut config = store.load()?;
-    let discovery_id = AccountId::new("discovery")?;
+    let discovery_id = AccountId::new(format!("cli-discovery-{}", uuid::Uuid::new_v4()))?;
     let mut discovery = AccountConfig::from_explicit_models(
         pl_model::protocol::providers::openai::compatible_endpoint(
             "Discovery fixture",
@@ -682,7 +1011,7 @@ async fn acp_cli_opens_when_native_discovery_cache_requires_removed_authenticati
                 .catalog
                 .accounts
                 .iter()
-                .find(|item| item.account_id == "discovery")
+                .find(|item| item.account_id == discovery_id.as_str())
                 .context("discovery fixture account missing")?;
             for catalog in &snapshot.catalog.accounts {
                 if let Some(error) = &catalog.model_catalog.error {
@@ -751,16 +1080,12 @@ async fn native_signals_cancel_the_same_runtime_and_release_its_lock() -> Result
         let stage = ReplyStage::new();
         let server = FixtureServer::start(vec![Step::prompt(Protocol::ResponsesHttp, PROMPT, 0, stage.gated(vec![serde_json::json!({"type":"response.created","response":{"id":"signal","model":MODEL}})], Vec::new()))]).await?;
         let environment = Environment::new(&server.base_url())?;
-        let child = environment.command().spawn()?;
+        let child = RunningCommand::spawn(&mut environment.command())?;
         tokio::time::timeout(Duration::from_secs(60), stage.wait_reached()).await?;
         // SAFETY: kill takes only integer values, with no borrowed memory. This positive PID
         // belongs to the live child retained here; the signal is one of the two native constants.
-        assert_eq!(
-            unsafe { libc::kill(child.id().context("child pid")? as i32, signal) },
-            0
-        );
-        let result =
-            tokio::time::timeout(Duration::from_secs(45), child.wait_with_output()).await??;
+        assert_eq!(unsafe { libc::kill(child.pid as i32, signal) }, 0);
+        let result = tokio::time::timeout(Duration::from_secs(45), child.finish()).await??;
         assert_eq!(
             result.status.code(),
             Some(expected),
@@ -769,7 +1094,7 @@ async fn native_signals_cancel_the_same_runtime_and_release_its_lock() -> Result
         );
         assert!(result.stdout.is_empty());
         let runtime = pl_studio_runtime::StudioRuntime::initialize(
-            pl_studio_runtime::StudioRuntimeOptions::cli(&environment.home),
+            pl_studio_runtime::StudioRuntimeOptions::cli(Some(environment.home.clone())),
         )
         .await?;
         runtime.shutdown_runtime().await?;
@@ -918,7 +1243,7 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
         let fixture_account = config
             .models
             .accounts
-            .get_mut(&AccountId::new("fixture")?)
+            .get_mut(&environment.account)
             .context("fixture account")?;
         let pl_model::config::AccountModelCatalogConfig::Explicit { models, .. } =
             &mut fixture_account.catalog
@@ -938,13 +1263,11 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
             .fields
             .insert("max_context_window".into(), 512_000.into());
     }
-    let mut account = config.models.accounts[&AccountId::new("fixture")?].clone();
+    let child_id = AccountId::new(format!("cli-child-{}", uuid::Uuid::new_v4()))?;
+    let mut account = config.models.accounts[&environment.account].clone();
     account.base_url = child.base_url();
     account.bearer_token_env = Some("ANYWK_TEST_ENV_TOKEN".into());
-    config
-        .models
-        .accounts
-        .insert(AccountId::new("child")?, account);
+    config.models.accounts.insert(child_id.clone(), account);
     store.save(&config)?;
     pl_studio_runtime::config::save_user_agent_profile(
         &paths,
@@ -957,7 +1280,7 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
             binding: pl_studio_runtime::AgentBinding::Native(
                 pl_studio_runtime::NativeAgentConfig {
                     route: Some(pl_studio_runtime::NewThreadModelRoute {
-                        account_id: "child".into(),
+                        account_id: child_id.to_string(),
                         model_id: MODEL.into(),
                         effort: None,
                     }),
@@ -987,13 +1310,12 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
             "export-run",
         ])
         .env("ANYWK_TEST_ENV_TOKEN", "synthetic-secret-should-not-leak");
-    let process = command.spawn()?;
+    let process = RunningCommand::spawn(&mut command)?;
     tokio::time::timeout(Duration::from_secs(60), child_stage.wait_reached()).await?;
     child_stage.release();
     tokio::time::timeout(Duration::from_secs(60), root_stage.wait_reached()).await?;
     root_stage.release();
-    let result =
-        tokio::time::timeout(Duration::from_secs(90), process.wait_with_output()).await??;
+    let result = tokio::time::timeout(Duration::from_secs(90), process.finish()).await??;
     assert_eq!(
         result.status.code(),
         Some(0),
@@ -1445,16 +1767,14 @@ async fn export_records_startup_failure_and_sigterm_partial_run() -> Result<()> 
     .await?;
     let env_sig = Environment::new(&server2.base_url())?;
     let out_sig = env_sig.temporary.path().join("export-sigterm");
-    let child = env_sig
-        .command()
-        .args(["--output-dir", out_sig.to_str().unwrap()])
-        .spawn()?;
+    let child = RunningCommand::spawn(
+        env_sig
+            .command()
+            .args(["--output-dir", out_sig.to_str().unwrap()]),
+    )?;
     tokio::time::timeout(Duration::from_secs(60), stage.wait_reached()).await?;
-    assert_eq!(
-        unsafe { libc::kill(child.id().context("child pid")? as i32, libc::SIGTERM) },
-        0
-    );
-    let r_sig = tokio::time::timeout(Duration::from_secs(45), child.wait_with_output()).await??;
+    assert_eq!(unsafe { libc::kill(child.pid as i32, libc::SIGTERM) }, 0);
+    let r_sig = tokio::time::timeout(Duration::from_secs(45), child.finish()).await??;
     assert_eq!(
         r_sig.status.code(),
         Some(143),

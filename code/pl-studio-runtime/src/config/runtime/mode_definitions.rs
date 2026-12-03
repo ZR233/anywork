@@ -267,6 +267,7 @@ impl ConfigRuntime {
     }
 
     fn ensure_mode_command_open(&self) -> Result<()> {
+        self.store.paths().ensure_user_configuration()?;
         let state = self
             .state
             .read()
@@ -309,6 +310,9 @@ fn publish_documents(
 }
 
 fn load_documents(paths: &ConfigPaths) -> Result<BTreeMap<ThreadModeId, ThreadModeDocument>> {
+    if !paths.reads_user_configuration() {
+        return Ok(BTreeMap::new());
+    }
     let directory = paths.modes_dir();
     let entries = match fs::read_dir(&directory) {
         Ok(entries) => entries,

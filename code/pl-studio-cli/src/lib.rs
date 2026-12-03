@@ -2,11 +2,15 @@
 #![recursion_limit = "256"]
 mod acp;
 mod args;
+mod direct;
 mod signals;
 mod text;
 
 pub use acp::{AcpExecutionReport, AcpOptionsArgs, ExecAcpArgs, PreparedAcp, execute_acp};
-pub use args::{Cli, Command, ExecArgs, PreparedExec, PreparedExport};
+pub use args::{
+    Cli, Command, ExecArgs, HostArgs, ModelSelection, PreparedExec, PreparedExport, PromptArgs,
+};
+pub use direct::{Api, DirectArgs};
 pub use signals::SignalListener;
 
 use anyhow::{Context, Result, ensure};
@@ -309,7 +313,16 @@ async fn execute_observed(
                 max_model_steps: export_cfg.max_model_steps,
                 prompt_sha256: export_cfg.prompt_sha256,
                 skill_search: export_cfg.skill_search,
-                config: None,
+                read_user_configuration: matches!(
+                    request.runtime.configuration,
+                    pl_studio_runtime::StudioConfigurationSource::User
+                ),
+                config: match &request.runtime.configuration {
+                    pl_studio_runtime::StudioConfigurationSource::User => None,
+                    pl_studio_runtime::StudioConfigurationSource::Transient(config) => {
+                        Some((**config).clone())
+                    }
+                },
             };
             match RunExporter::start(options).await {
                 Ok(exp) => {
@@ -378,6 +391,10 @@ async fn execute_observed(
         {
             agent_start = Some(Instant::now());
             let operation = async {
+                let route = request
+                    .route
+                    .resolve(&runtime, &request.mode)
+                    .map_err(ExecutionError::Input)?;
                 let response = runtime
                     .start_new_thread(StudioStartNewThreadRequest {
                         workspace_id: project.id,
@@ -388,7 +405,7 @@ async fn execute_observed(
                             attachments: Vec::new(),
                         },
                         mode: request.mode,
-                        route: request.route,
+                        route,
                         service_tier: None,
                         delegation_mode: None,
                         delegation_preference: None,
@@ -748,8 +765,9 @@ mod tests {
                 .extra
                 .binding
                 .set_transport(ModelTransportProfile::responses_http());
+            let account_id = AccountId::new(format!("cli-startup-{}", uuid::Uuid::new_v4()))?;
             config.models.accounts.insert(
-                AccountId::new("fixture")?,
+                account_id.clone(),
                 AccountConfig::from_explicit_models(
                     pl_model::protocol::providers::openai::compatible_endpoint(
                         "fixture",
@@ -759,7 +777,7 @@ mod tests {
                 ),
             );
             let route = ModelRouteConfig {
-                account_id: AccountId::new("fixture")?,
+                account_id: account_id.clone(),
                 model_id: "startup-test".into(),
                 effort: None,
             };
@@ -786,14 +804,14 @@ mod tests {
                     let _ = sender.send(());
                 }
             });
-            let mut options = pl_studio_runtime::StudioRuntimeOptions::cli(&home);
+            let mut options = pl_studio_runtime::StudioRuntimeOptions::cli(Some(home.clone()));
             options.skill_search.include_default_user_dir = false;
             let request = PreparedExec {
                 runtime: options,
                 cwd: task,
-                route: pl_studio_runtime::NewThreadModelRoute {
-                    account_id: "fixture".into(),
-                    model_id: "startup-test".into(),
+                route: ModelSelection {
+                    account: Some(account_id.to_string()),
+                    model: Some("startup-test".into()),
                     effort: None,
                 },
                 mode: pl_studio_runtime::mode::ThreadModeId::auto(),
@@ -822,9 +840,10 @@ mod tests {
             assert!(report.submission.is_none());
             assert!(report.error.is_none());
             assert!(server.recorded().is_empty());
-            let reopened =
-                StudioRuntime::initialize(pl_studio_runtime::StudioRuntimeOptions::cli(&home))
-                    .await?;
+            let reopened = StudioRuntime::initialize(pl_studio_runtime::StudioRuntimeOptions::cli(
+                Some(home.clone()),
+            ))
+            .await?;
             reopened.shutdown_runtime().await?;
             server.finish().await?;
         }

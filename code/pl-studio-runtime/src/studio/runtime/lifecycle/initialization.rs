@@ -242,15 +242,14 @@ impl StudioRuntime {
         recovering: bool,
     ) -> Result<Self, StudioStartupError> {
         observer(StudioStartupStage::Preparing);
-        let config_store = match resolved.host {
-            crate::StudioHostKind::Test => ConfigStore::new(resolved.paths.config_paths()),
-            crate::StudioHostKind::Cli if purpose == StartupPurpose::AcpCli => {
-                ConfigStore::for_acp_cli(resolved.paths.home().to_owned())
+        let config_store = match &resolved.configuration {
+            crate::StudioConfigurationSource::Transient(config) => {
+                ConfigStore::transient(resolved.paths.config_paths(), (**config).clone())
             }
-            crate::StudioHostKind::Cli => ConfigStore::for_cli(resolved.paths.home().to_owned()),
-            crate::StudioHostKind::Desktop | crate::StudioHostKind::HttpServer => {
-                ConfigStore::for_studio_home(resolved.paths.home().to_owned())
-            }
+            crate::StudioConfigurationSource::User => match resolved.host {
+                crate::StudioHostKind::Test => ConfigStore::new(resolved.paths.config_paths()),
+                _ => ConfigStore::for_studio_home(resolved.paths.home().to_owned()),
+            },
         };
         let config_store = if resolved.startup_policy == crate::StudioStartupPolicy::Strict {
             config_store.require_existing()
@@ -269,7 +268,12 @@ impl StudioRuntime {
             async {
                 let _timing = crate::startup_timing::Stage::new("prepare_configuration");
                 tokio::task::spawn_blocking(move || {
-                    let runtime = ConfigRuntime::initialize(config_store.clone())?;
+                    let runtime = match purpose {
+                        StartupPurpose::AcpCli => {
+                            ConfigRuntime::initialize_for_acp(config_store.clone())
+                        }
+                        StartupPurpose::Standard => ConfigRuntime::initialize(config_store.clone()),
+                    }?;
                     if recovering {
                         config_store.save(runtime.read()?.canonical_config())?;
                     }
@@ -317,9 +321,8 @@ impl StudioRuntime {
                 return Err(StudioStartupError::input("assemble", error));
             }
         };
-        let allow_remote_acp_check = !matches!(resolved.host, crate::StudioHostKind::Test);
         let prepared = runtime
-            .prepare_global(observer, cancellation, allow_remote_acp_check, purpose)
+            .prepare_global(observer, cancellation, resolved.host, purpose)
             .await;
         if let Err(error) = prepared {
             observer(StudioStartupStage::ClosingResources);
@@ -333,7 +336,7 @@ impl StudioRuntime {
         &self,
         observer: &Observer,
         cancellation: &CancellationToken,
-        allow_remote_acp_check: bool,
+        host: crate::StudioHostKind,
         purpose: StartupPurpose,
     ) -> Result<(), StudioStartupError> {
         self.runtime_state
@@ -444,14 +447,16 @@ impl StudioRuntime {
         self.start_model_refresh()
             .await
             .map_err(|error| observer_start_error("start_model_refresh", error))?;
-        if purpose == StartupPurpose::Standard {
+        if purpose == StartupPurpose::Standard && self.config_runtime.uses_user_configuration() {
             self.start_model_catalog_probes()
                 .await
                 .map_err(|error| internal("start_model_catalogs", error))?;
         }
         self.start_tool_refresh().await;
-        self.acp_install
-            .start_background_check(allow_remote_acp_check);
+        if host != crate::StudioHostKind::Cli {
+            self.acp_install
+                .start_background_check(host != crate::StudioHostKind::Test);
+        }
         self.start_lsp_state_watcher()
             .await
             .map_err(|error| observer_start_error("start_lsp_state", error))?;
@@ -462,11 +467,14 @@ impl StudioRuntime {
                 at: crate::studio::unix_seconds(),
             })
             .map_err(|error| internal("finish_initialize", error))?;
-        self.bots
-            .load()
-            .await
-            .map_err(|error| internal("prepare_bots", anyhow::Error::from(error.studio_error())))?;
-        self.start_recovery_scan().await;
+        if host != crate::StudioHostKind::Cli {
+            self.bots.load().await.map_err(|error| {
+                internal("prepare_bots", anyhow::Error::from(error.studio_error()))
+            })?;
+        }
+        if host != crate::StudioHostKind::Cli {
+            self.start_recovery_scan().await;
+        }
         Ok(())
     }
 

@@ -219,4 +219,4 @@ AI 也能使用统一的文件展示工具，把明确选择的图片或文件�
 
 ## 命令行与本地评测
 
-原生桌面发布包包含生产命令 `bin/anywk`（Windows 为 `bin/anywk.exe`，macOS 位于应用的 `Contents/Resources/bin/`）。Linux 安装包直接提供终端命令，Windows 安装器可添加用户 PATH。`anywk exec` 使用显式原生配置执行任务，可导出版本 2 的完整运行轨迹；Harbor 仅支持本地手动评测，不进入项目构建镜像或持续集成。安装、无付费验收、开发与完整基准命令见[本地 Harbor 指南](integrations/harbor/README.md)，所有权与结果契约见[命令行宿主与 Harbor 接入](design/29-cli-harbor.md)。
+原生桌面发布包包含生产命令 `bin/anywk`（Windows 为 `bin/anywk.exe`，macOS 位于应用的 `Contents/Resources/bin/`）。Linux 安装包直接提供终端命令，Windows 安装器可添加用户 PATH。`anywk exec` 默认复用用户配置和已保存账号，也可用 `--no-user-config` 临时直连供应商；相同 HOME 下与桌面端共用单实例限制，并可导出版本 3 的完整运行轨迹；Harbor 仅支持本地手动评测，不进入项目构建镜像或持续集成。安装、无付费验收、开发与完整基准命令见[本地 Harbor 指南](integrations/harbor/README.md)，所有权与结果契约见[命令行宿主与 Harbor 接入](design/29-cli-harbor.md)。

@@ -274,6 +274,9 @@ fn check_revision(path: &Path, id: &str, expected: Option<u64>) -> Result<(), Ac
 /// Startup/reload scanner. No recursion, workspace search or implicit command preparation.
 pub(crate) fn scan(paths: &ConfigPaths) -> AcpDefinitionsSnapshot {
     let mut snapshot = AcpDefinitionsSnapshot::default();
+    if !paths.reads_user_configuration() {
+        return snapshot;
+    }
     let directory = paths.acp_dir();
     let mut diagnose = |path, id, message| {
         snapshot
