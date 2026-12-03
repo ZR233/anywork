@@ -415,6 +415,11 @@ impl StudioRuntime {
         self.start_agent_profiles_forwarder()
             .await
             .map_err(|error| observer_start_error("start_agent_profiles", error))?;
+        // 结构升级已完成、权威目录已载入、writer 尚未接纳任何生产者：此时按目录的明确映射
+        // 回填旧记录的 Agent 身份。失败只记录（旧记录保持 NULL，下次启动重试），不阻塞启动。
+        if let Err(error) = self.statistics.backfill_agent_identity().await {
+            tracing::warn!(%error, "agent statistics identity backfill incomplete");
+        }
         self.store.calls().start().await;
         let writer = self
             .agent_facility

@@ -4439,6 +4439,16 @@
       }
     }
   },
+  "statisticsSource": "Source",
+  "statisticsEvidence": "Evidence",
+  "statisticsUnit": "Unit",
+  "statisticsSourceNativeApi": "Native API",
+  "statisticsSourceAcpProtocol": "ACP protocol",
+  "statisticsSourceAgyLog": "AGY log",
+  "statisticsEvidenceMeasured": "Measured",
+  "statisticsEvidenceEstimated": "Estimated",
+  "statisticsUnitApiAttempt": "API attempt",
+  "statisticsUnitAcpPrompt": "ACP prompt",
   "composerCancelPreparation": "Cancel preparation",
   "attachmentSnapshot": "Snapshot",
   "attachmentLocation": "Location",

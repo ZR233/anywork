@@ -9,6 +9,8 @@ import '../types/thread_stream.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
+
+import 'types/agent.dart';
 part 'types.freezed.dart';
 
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
@@ -270,6 +272,10 @@ class BridgeStatisticsSample {
   final String threadId;
   final String callId;
   final String? purpose;
+  final BridgeStatisticsSource source;
+  final BridgeStatisticsEvidence evidence;
+  final BridgeStatisticsUnit? unit;
+  final BigInt? callCount;
   final BridgeFirstOutputSource firstOutputSource;
   final BridgeUsageReportStatus usageStatus;
   final BridgeMetricAvailability ttftAvailability;
@@ -293,6 +299,10 @@ class BridgeStatisticsSample {
     required this.threadId,
     required this.callId,
     this.purpose,
+    required this.source,
+    required this.evidence,
+    this.unit,
+    this.callCount,
     required this.firstOutputSource,
     required this.usageStatus,
     required this.ttftAvailability,
@@ -318,6 +328,10 @@ class BridgeStatisticsSample {
       threadId.hashCode ^
       callId.hashCode ^
       purpose.hashCode ^
+      source.hashCode ^
+      evidence.hashCode ^
+      unit.hashCode ^
+      callCount.hashCode ^
       firstOutputSource.hashCode ^
       usageStatus.hashCode ^
       ttftAvailability.hashCode ^
@@ -345,6 +359,10 @@ class BridgeStatisticsSample {
           threadId == other.threadId &&
           callId == other.callId &&
           purpose == other.purpose &&
+          source == other.source &&
+          evidence == other.evidence &&
+          unit == other.unit &&
+          callCount == other.callCount &&
           firstOutputSource == other.firstOutputSource &&
           usageStatus == other.usageStatus &&
           ttftAvailability == other.ttftAvailability &&

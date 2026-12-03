@@ -14,6 +14,7 @@ import 'package:anywork/src/features/conversation/composer/views/prompt_composer
 import 'package:anywork/src/features/conversation/timeline/widgets/chat_item_view.dart';
 import 'package:anywork/src/features/settings/statistics/view_models/statistics_repository_provider.dart';
 import 'package:anywork/src/infrastructure/frb/statistics/frb_statistics_feed.dart';
+import 'package:anywork/src/infrastructure/frb/statistics/frb_agent_statistics_port.dart';
 import 'package:anywork/src/infrastructure/frb/studio_api.dart';
 import 'package:anywork/src/infrastructure/frb/studio_update_api.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
@@ -86,6 +87,7 @@ void main() {
     transport: transport,
     acpBusinessPort: FrbAcpBusinessPort(ensureReady: runtime.ensureReady),
     statisticsFeed: const FrbStatisticsFeedPort(),
+    agentStatistics: const FrbAgentStatisticsPort(),
     updateApi: FrbStudioUpdateApi(ensureReady: runtime.ensureReady),
     startupHost: FrbStudioStartupHost(runtime),
   );

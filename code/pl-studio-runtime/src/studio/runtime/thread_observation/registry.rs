@@ -88,6 +88,8 @@ pub(in crate::studio::runtime) struct ObservationServices {
     pub(in crate::studio::runtime) settings_updates:
         watch::Receiver<crate::config::ConfigRuntimeSnapshot>,
     pub(in crate::studio::runtime) recovery: crate::studio::StudioRecoveryRegistry,
+    /// 唯一统计服务：线程实时用量只从它的 Agent 快照映射，GUI 侧不再有第二个 reducer。
+    pub(in crate::studio::runtime) statistics: crate::studio::runtime::StatisticsService,
     pub(in crate::studio::runtime) store: StudioStore,
     pub(in crate::studio::runtime) events: ProductEventBus,
     pub(in crate::studio::runtime) sessions: crate::session::WeakSessionTable,

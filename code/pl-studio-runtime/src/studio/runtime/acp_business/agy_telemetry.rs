@@ -13,6 +13,8 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 #[cfg(test)]
+pub(in crate::studio::runtime::acp_business) mod fixture;
+#[cfg(test)]
 mod tests;
 
 const ACQUIRE_TIMEOUT: Duration = Duration::from_millis(150);
@@ -28,11 +30,20 @@ const USER_INPUT: i64 = 14;
 const PLANNER_RESPONSE: i64 = 15;
 const DONE: i64 = 3;
 
+/// One verified turn of the source conversation.
+///
+/// `conversation_uuid` and `prompt_index` identify the external evidence together with the
+/// account: the same log fact must never be attributed to two ACP prompts across rescans or
+/// recoveries. Both are proven by the reader (the database name must equal the trajectory
+/// identity, and the prompt index is the located user-input step) or no turn is returned.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct TurnUsage {
     pub(super) output_tokens: u64,
     pub(super) response_millis: u64,
     pub(super) calls: u64,
+    /// Index of the user-input step that opened the measured turn.
+    pub(super) prompt_index: u64,
+    pub(super) conversation_uuid: Uuid,
 }
 
 #[derive(Clone, Copy)]
@@ -409,10 +420,15 @@ async fn pair_generations(
         calls += 1;
     }
     let response_millis = u64::try_from(elapsed.as_millis()).ok()?;
-    (response_millis > 0).then_some(TurnUsage {
+    if response_millis == 0 {
+        return None;
+    }
+    Some(TurnUsage {
         output_tokens,
         response_millis,
         calls,
+        prompt_index: u64::try_from(turn.prompt_index).ok()?,
+        conversation_uuid: conversation,
     })
 }
 

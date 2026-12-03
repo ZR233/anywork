@@ -4,11 +4,44 @@ use super::directory;
 use super::live_owner::{HandoffMode, LiveOwner, PendingHandoff};
 use super::registry::ObservationServices;
 use super::slot::ObservationSlot;
+use crate::studio::runtime::statistics::{AgentStatisticsEvent, AgentStatisticsSubscription};
 use crate::studio::storage::thread_writer::HistoryChannel;
-use any_agent::thread::{AgentHost, HistoryExport, ThreadLifecycle, ThreadSnapshot};
+use crate::{ThreadRuntimeLiveUsage, ThreadRuntimeUsageState};
+use any_agent::thread::{
+    AgentHost, AttemptStatus, ExecutionPhase, HistoryExport, ThreadLifecycle, ThreadSnapshot,
+};
 use anyhow::{Context, Result};
+use pl_studio_statistics::AgentStatisticsSnapshot;
 use std::sync::Arc;
 use tokio::sync::{Notify, broadcast, watch};
+
+/// Agent 快照的前台状态 → 线程实时用量。差分只在唯一统计服务里做一次；这里只确认前台
+/// attempt 仍是 Core 当前运行的 attempt，再原样映射区间速率、上下文与观测序号。
+fn live_usage(
+    snapshot: &ThreadSnapshot,
+    statistics: &AgentStatisticsSnapshot,
+) -> Option<ThreadRuntimeLiveUsage> {
+    let active = statistics.active.as_ref()?;
+    let attempt = snapshot.attempts.last()?;
+    if attempt.attempt_id != active.run_id
+        || attempt.status != AttemptStatus::Running
+        || snapshot
+            .execution
+            .as_ref()
+            .is_some_and(|execution| execution.phase == ExecutionPhase::Stopping)
+    {
+        return None;
+    }
+    Some(ThreadRuntimeLiveUsage {
+        turn_id: attempt.turn_id.clone(),
+        attempt_id: active.run_id.clone(),
+        completion_tokens: active.live_rate.as_ref().map(|rate| rate.interval_tokens),
+        response_millis: active.live_rate.as_ref().map(|rate| rate.interval_millis),
+        latest_context_tokens: active.context_used_tokens,
+        state: ThreadRuntimeUsageState::Live,
+        observation_sequence: active.source_sequence,
+    })
+}
 
 #[derive(Clone, Default)]
 pub(in crate::studio::runtime) struct Progress {
@@ -72,8 +105,11 @@ pub(super) async fn run(
 ) {
     use futures::FutureExt;
     let mut updates = thread.subscribe();
-    let mut api_stats = thread.subscribe_api_stats();
-    let mut live_telemetry = super::telemetry::LiveTelemetry::default();
+    // 实时用量只来自唯一统计服务的 Agent 快照（它拥有每个 Native 执行的低层转发任务）；
+    // 目录暂不认识该 thread 或服务已关闭时没有实时用量，不阻塞投影。
+    let mut agent_statistics: Option<AgentStatisticsSubscription> = None;
+    let mut statistics: Option<Arc<AgentStatisticsSnapshot>> = None;
+    let mut statistics_closed = false;
     let mut handoff = state.channel.subscribe();
     let mut persistence = projector.store.thread_persistence().subscribe();
     let mut usage = projector.store.calls().subscribe_materials();
@@ -171,7 +207,30 @@ pub(super) async fn run(
         } else {
             None
         };
-        let live_usage = live_telemetry.project(&current);
+        if agent_statistics.is_none() && !statistics_closed {
+            match worker
+                .services
+                .statistics
+                .subscribe_thread(&worker.id)
+                .await
+            {
+                Ok(Some(subscription)) => agent_statistics = Some(subscription),
+                Ok(None) => {}
+                Err(crate::studio::runtime::statistics::StatisticsQueryError::Closed) => {
+                    statistics_closed = true;
+                }
+                Err(error) => {
+                    tracing::debug!(
+                        %error,
+                        thread = %worker.id,
+                        "agent statistics subscription unavailable"
+                    );
+                }
+            }
+        }
+        let live_usage = statistics
+            .as_ref()
+            .and_then(|statistics| live_usage(&current, statistics));
         let mut result = std::panic::AssertUnwindSafe(worker.project(
             &current,
             products,
@@ -359,14 +418,30 @@ pub(super) async fn run(
                     Err(broadcast::error::RecvError::Closed) => {}
                 }
             }
-            change = api_stats.receiver.recv(), if !api_stats.receiver.is_closed() => {
-                match change {
-                    Ok(batch) => live_telemetry.observe(&batch),
-                    Err(broadcast::error::RecvError::Lagged(_)) => {
-                        live_telemetry = super::telemetry::LiveTelemetry::default();
-                        api_stats = worker.thread.subscribe_api_stats();
+            event = async {
+                let subscription = agent_statistics.as_mut()?;
+                Some(subscription.next().await)
+            }, if agent_statistics.is_some() => {
+                match event {
+                    Some(Ok(Some(AgentStatisticsEvent::Snapshot(snapshot)))) => {
+                        statistics = Some(snapshot);
                     }
-                    Err(broadcast::error::RecvError::Closed) => {}
+                    Some(Ok(Some(AgentStatisticsEvent::Deleted { .. })))
+                    | Some(Ok(None))
+                    | None => {
+                        // Agent 已永久删除或流结束：释放订阅，目录会继续给出 NotFound。
+                        agent_statistics = None;
+                        statistics = None;
+                    }
+                    Some(Err(error)) => {
+                        tracing::debug!(
+                            %error,
+                            thread = %worker.id,
+                            "agent statistics subscription failed"
+                        );
+                        agent_statistics = None;
+                        statistics = None;
+                    }
                 }
                 current = worker.thread.snapshot();
             }

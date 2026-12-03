@@ -17,6 +17,7 @@ import 'package:anywork/src/shared/studio_driver_keys.dart';
 import 'package:anywork_client/studio_client.dart';
 import 'package:anywork_client/accounts_ports.dart';
 import 'package:anywork_client/model_directory.dart';
+import 'package:anywork_client/statistics.dart';
 import 'package:anywork_previews/src/features/status/previews/thread_status_bar_previews.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/services.dart';
@@ -25,6 +26,8 @@ import 'package:material_ui/material_ui.dart';
 
 import '../support/pump_client_future.dart';
 import '../support/recording_demo_transport.dart';
+
+import '../../../anywork_client/test/support/agent_statistics_fake_port.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -457,8 +460,10 @@ void main() {
 
   test('status projections isolate throughput from context, chrome, and unrelated facts', () async {
     final transport = _StatusTransport();
+    final agentStatistics = FakeAgentStatisticsPort();
     final graph = testAppGraph(
       statisticsFeed: const TestStatisticsFeedPort(),
+      agentStatistics: agentStatistics,
       transport: transport,
       clientId: 'status-throughput',
     );
@@ -474,6 +479,13 @@ void main() {
     await timelineReady(graph.timeline, session.threadId);
     await _awaitFeed(graph, transport, session.threadId);
     await session.source.waitFor((value) => value.hasSnapshot);
+    // The status bar resolves the member's statistics identity from the
+    // directory row the shell shows for the thread.
+    final directory = graph.client.threadDirectory.observeThread('thread-main');
+    addTearDown(directory.release);
+    await directory.state.waitFor((value) => value.frame != null);
+    final row = directory.state.value.frame!.row!;
+    final agent = AgentKey(sessionId: row.sessionId, agentId: row.agentId);
     final composer = graph.client.drafts.existingComposer('thread-main')!;
     composer.updateDraft('keep this draft');
     await _publishUpdate(
@@ -531,7 +543,35 @@ void main() {
     );
     await container.pump();
     await Future<void>.delayed(Duration.zero);
+    // The Turn pair of the runtime is not a speed source: the readout waits
+    // for the member's statistics snapshot.
+    expect(throughput.read()?.tokensPerSecond, isNull);
+    expect(agentStatistics.openCalls[agent], 1);
+    final feed = await agentStatistics.waitForFeed(agent);
+    void publishSpeed({
+      int revision = 1,
+      double? completed = 25,
+      bool active = false,
+      double? live,
+    }) => feed.emitSnapshot(
+      _agentSnapshot(
+        agent,
+        revision: revision,
+        tokensPerSecond: completed,
+        active: active,
+        liveTokensPerSecond: live,
+      ),
+    );
+
+    Future<void> settle() async {
+      await container.pump();
+      await Future<void>.delayed(Duration.zero);
+    }
+
+    publishSpeed();
+    await settle();
     expect(throughput.read()?.tokensPerSecond, 25);
+    expect(throughput.read()?.evidence, StatisticsEvidence.measured);
     expect(context.read()?.contextTokens, 100);
     expect(chrome.read()?.row.threadId, 'thread-main');
     expect(startedItems.read().requireValue.skills, ['skill-a']);
@@ -563,8 +603,17 @@ void main() {
     expect(
       throughput.read()?.tokensPerSecond,
       25,
-      reason: 'a partial live sample must keep the confirmed Turn pair',
+      reason: 'runtime live usage is not a speed source',
     );
+    expect(throughputNotifications, 0);
+    publishSpeed(revision: 2, active: true);
+    await settle();
+    expect(
+      throughput.read()?.tokensPerSecond,
+      25,
+      reason: 'an attempt without a live rate keeps the last completed one',
+    );
+    expect(throughputNotifications, 0);
     expect(contextNotifications, 0);
     expect(startedItemsNotifications, 0);
     expect(
@@ -573,25 +622,8 @@ void main() {
       reason: 'FRB-style equal capability lists must not rebuild chrome',
     );
 
-    await _publishUpdate(
-      transport,
-      session,
-      _runtimeUpdate(
-        session.state.runtime!.copyWith(
-          liveUsage: const ThreadRuntimeLiveUsageView(
-            turnId: 'turn-2',
-            attemptId: 'attempt-2',
-            completionTokens: 20,
-            responseMillis: 500,
-            state: ThreadRuntimeUsageState.live,
-            observationSequence: 2,
-          ),
-          activeSkills: List<String>.of(['skill-a']),
-          activeMcpServers: List<String>.of(['mcp-a']),
-          activeLspServers: List<String>.of(['lsp-a']),
-        ),
-      ),
-    );
+    publishSpeed(revision: 3, active: true, live: 40);
+    await settle();
     expect(throughput.read()?.tokensPerSecond, 40);
     expect(throughputNotifications, 1);
     expect(contextNotifications, 0);
@@ -654,16 +686,20 @@ void main() {
     expect(contextNotifications, 0);
 
     expect(transport.feeds, hasLength(timelineConnections));
+    expect(agentStatistics.openCalls[agent], 1);
     expect(
       graph.client.conversations.existingSession('thread-main'),
       same(session),
     );
 
+    // Another member subscribes its own feed; without a snapshot it has no
+    // speed and the main feed stays open.
     final alt = container.listen(
       statusThroughputProjectionProvider('thread-alt'),
       (_, _) {},
     );
     expect(alt.read()?.tokensPerSecond, isNull);
+    expect(feed.requestCloseCalls, 0);
     alt.close();
 
     throughput.close();
@@ -671,6 +707,11 @@ void main() {
     chrome.close();
     startedItems.close();
     await container.pump();
+    expect(
+      feed.requestCloseCalls,
+      1,
+      reason: 'the last reader closes the feed',
+    );
     expect(
       graph.client.lsp.state.loaded,
       isTrue,
@@ -905,6 +946,58 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 }
+
+/// The runtime's answer for one Native agent: [tokensPerSecond] is the last
+/// completed API attempt and, with [active], the running attempt carries
+/// [liveTokensPerSecond] once it has a live rate.
+AgentStatisticsSnapshot _agentSnapshot(
+  AgentKey agent, {
+  int revision = 1,
+  double? tokensPerSecond,
+  bool active = false,
+  double? liveTokensPerSecond,
+}) => AgentStatisticsSnapshot(
+  agent: agent,
+  ownerEpoch: 'owner-1',
+  revision: revision,
+  updatedAt: 1700000000,
+  active: !active
+      ? null
+      : ActiveStatistics(
+          instanceId: 'instance',
+          runId: 'run',
+          transportAttempt: 1,
+          phase: StatisticsPhase.running,
+          evidence: StatisticsEvidence.measured,
+          sourceSequence: 1,
+          elapsedMs: 600,
+          liveRate: liveTokensPerSecond == null
+              ? null
+              : LiveRate(
+                  tokensPerSecond: liveTokensPerSecond,
+                  intervalTokens: (liveTokensPerSecond * 0.6).round(),
+                  intervalMillis: 600,
+                  evidence: StatisticsEvidence.measured,
+                ),
+        ),
+  lastCompleted: tokensPerSecond == null
+      ? null
+      : CompletedStatistics(
+          recordId: 'record-$revision',
+          source: StatisticsSource.nativeApi,
+          unit: ObservationUnit.apiAttempt,
+          outcome: ObservationOutcome.succeeded,
+          completedAt: 1700000000,
+          tokensPerSecond: tokensPerSecond,
+          responseMillis: 1000,
+          usage: const UsageCounters(),
+          usageStatus: UsageReportStatus.reported,
+          evidence: StatisticsEvidence.measured,
+        ),
+  totals: const AgentUsageTotals(),
+  cost: AgentCostSummary.empty,
+  health: const StatisticsHealth(),
+);
 
 Finder _tooltipWithMessage(String message) => find.byWidgetPredicate(
   (widget) => widget is Tooltip && widget.message == message,

@@ -4,5 +4,7 @@ library;
 export 'src/statistics/domain/statistics_models.dart';
 export 'src/statistics/domain/statistics_failure.dart';
 export 'src/statistics/domain/statistics_repository.dart';
+export 'src/statistics/agent/domain/agent_statistics_models.dart';
+export 'src/statistics/agent/domain/agent_statistics_repository.dart';
 export 'src/models/failure_models.dart' show StudioFailure, StudioFailureCode;
 export 'src/lifecycle/close_report.dart' show CloseReport;

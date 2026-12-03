@@ -12,6 +12,8 @@ import 'package:anywork_client/studio_client.dart';
 
 import 'package:flutter_test/flutter_test.dart';
 
+import '../../../anywork_client/test/support/agent_statistics_fake_port.dart'
+    show FakeAgentStatisticsPort;
 import '../../../anywork_client/test/support/timeline_transport.dart'
     show TestConversationTransport;
 import 'test_resource_owners.dart';
@@ -136,6 +138,7 @@ AppGraph testAppGraph({
   AccountUsagePort? accountUsage,
   AcpPort? acpPort,
   AcpBusinessPort? acpBusinessPort,
+  AgentStatisticsPort? agentStatistics,
   StudioStartupHost? startupHost,
 }) {
   final root = _transportRoot(transport);
@@ -144,6 +147,8 @@ AppGraph testAppGraph({
     closeLifecycleRoot: (budget) => root.close(budget: budget),
     transport: transport,
     statisticsFeed: statisticsFeed,
+    // A graph without scripted agent facts still answers every identity.
+    agentStatistics: agentStatistics ?? FakeAgentStatisticsPort(),
     clientId: clientId,
     updateApi: updateApi,
     updatesEnabled: updatesEnabled,

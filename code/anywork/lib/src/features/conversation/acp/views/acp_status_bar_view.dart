@@ -429,15 +429,22 @@ class AcpThroughputReadoutView extends StatelessWidget {
   const AcpThroughputReadoutView({
     super.key,
     required this.tokensPerSecond,
+    this.estimated = false,
     this.triggerKey,
   });
 
   final double? tokensPerSecond;
+
+  /// The runtime estimated the rate; it reads as `≈`.
+  final bool estimated;
   final Key? triggerKey;
 
   @override
   Widget build(BuildContext context) {
-    final text = context.tokenThroughputLabel(tokensPerSecond);
+    final text = context.tokenThroughputLabel(
+      tokensPerSecond,
+      estimated: estimated,
+    );
     return StatusBarItem(
       icon: Icons.speed_outlined,
       label: context.l10n.acpTokenSpeedSemantics(text),

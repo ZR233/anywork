@@ -17,6 +17,9 @@
 //! （`calls_meta.throughput_epoch`）的记录建立，旧口径样本在口径切换时一次性丢弃，且不会从仍保留的
 //! 旧日志回填。未来版本显式失败并保留原字节，不触碰用户 home 下的旧数据根。
 //! schema 9 将全 effect 水位保全为仅供显式旧 checkpoint 迁移使用的 fence，生产写入只处理实际记录。
+//! schema 13 把 `api_call_ledger` 重建为 Native/ACP 共用的广义终态账本，为账本、累计摘要、线程用量与
+//! 性能样本增加 Agent 身份列，新增对端累计费用状态 `acp_cost_state`。旧记录的身份只能由目录 owner 的
+//! 明确映射回填；无法判定来源的旧样本标记为 `legacyUnknown`，不升级为实测。
 
 use super::sqlite_util::is_retryable_write;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -32,6 +35,7 @@ use any_agent::thread::journal::AttemptUpdate;
 #[cfg(test)]
 use any_agent::thread::{AttemptOutcome, ThreadEffectBatch};
 use anyhow::{Context, Result, bail, ensure};
+use pl_studio_statistics::{Evidence, ObservationUnit, Source};
 use sea_orm::sqlx::sqlite::{SqliteJournalMode, SqliteSynchronous};
 use sea_orm::{
     ConnectionTrait, Database, DatabaseBackend, DatabaseConnection, DatabaseTransaction,
@@ -42,7 +46,10 @@ use tracing::Instrument;
 
 use crate::studio::thread_projection::merge_runtime_costs as merge_costs;
 
+mod acp;
+mod agent_read;
 mod event;
+mod identity;
 mod log;
 mod native;
 pub(crate) use native::{NativeCallSink, fold_receipt};
@@ -53,13 +60,21 @@ pub(crate) use performance::ACP_TEXT_ESTIMATE;
 mod schema;
 mod summary;
 
+// 这些合同由运行时统计服务在受理时构造；存储层测试同样直接构造它们。
+pub(crate) use acp::{
+    AcpCostFact, AcpCostSessionOrigin, AcpEstimateSample, AcpMeasuredIdentity, AcpMeasurementFact,
+    AcpTerminalFact,
+};
+pub(crate) use agent_read::{AgentCostMaterial, AgentHistoryRow, AgentMaterial, AgentTotalsRow};
+use identity::ensure_thread_owner;
+pub(crate) use identity::{CallAgentKey, CallIdentity, ThreadAgentMapping};
 pub(crate) use performance::PERFORMANCE_SAMPLE_LIMIT;
 pub(crate) use summary::{PurposeUsageProjection, SessionUsageProjection};
 
 use event::CallLogRecord;
 use log::{CallLog, LOG_CLEANUP_INTERVAL};
 
-pub(crate) const CALLS_SCHEMA_VERSION: i64 = 12;
+pub(crate) const CALLS_SCHEMA_VERSION: i64 = 13;
 /// `calls` 目录下日志段所在子目录名。
 const CALL_LOG_DIR_NAME: &str = "logs";
 /// 一天对应的秒数；日志轮转/保留期以 UTC 自然日为准。
@@ -149,6 +164,13 @@ pub(crate) struct PurposeCostRollup {
 }
 
 /// 一条成功调用；未测得的时延不能伪装成零时延。
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "agent projection reads the new identity columns in the next stage"
+    )
+)]
 #[derive(Debug, Clone)]
 pub(crate) struct PerformanceSampleRow {
     pub(crate) thread_id: String,
@@ -169,6 +191,14 @@ pub(crate) struct PerformanceSampleRow {
     pub(crate) decode_millis: Option<u64>,
     pub(crate) response_millis: Option<u64>,
     pub(crate) has_throughput_sample: bool,
+    /// 归属 Agent；无法归属的旧记录为 `None`。
+    pub(crate) session_id: Option<String>,
+    pub(crate) agent_id: Option<String>,
+    pub(crate) source: Source,
+    pub(crate) evidence: Evidence,
+    pub(crate) unit: Option<ObservationUnit>,
+    /// 一个 ACP prompt 内已验证的内部模型调用数。
+    pub(crate) call_count: Option<u64>,
 }
 
 /// 按（账号、冻结的目录配置模型、推理强度、请求档位）的数据库聚合分组。
@@ -223,16 +253,6 @@ pub(crate) struct CallsStatisticsRead {
     pub(crate) summary: Option<Vec<PerformanceSummaryRow>>,
 }
 
-pub(crate) struct AcpPerformanceObservation {
-    pub(crate) thread_id: String,
-    pub(crate) call_id: String,
-    pub(crate) account_id: String,
-    pub(crate) account_name: String,
-    pub(crate) model: Option<String>,
-    pub(crate) effort: Option<String>,
-    pub(crate) performance: crate::AcpTextPerformance,
-}
-
 mod batch;
 mod queue;
 mod worker;
@@ -258,6 +278,8 @@ struct CallsWriter {
     in_flight_bytes: AtomicU64,
     stopping: AtomicBool,
     deleted_threads: Mutex<BTreeSet<String>>,
+    /// 已永久删除的 `(session_id, agent_id)`；迟到的 ACP 统计不得复活它。
+    deleted_agents: Mutex<BTreeSet<(String, String)>>,
     last_error: Mutex<Option<String>>,
     statistics_gap: AtomicBool,
 }
@@ -364,6 +386,7 @@ impl CallsStore {
             in_flight_bytes: AtomicU64::new(0),
             stopping: AtomicBool::new(false),
             deleted_threads: Mutex::new(BTreeSet::new()),
+            deleted_agents: Mutex::new(BTreeSet::new()),
             statistics_gap: AtomicBool::new(false),
             last_error: Mutex::new(None),
         });
@@ -419,15 +442,41 @@ impl CallsStore {
         Ok(())
     }
 
-    /// Permanently removes only these stopped Thread identities from the shared writer.
+    /// 测试夹具：只按 thread 删除、不带 Agent 墓碑的入口；生产的永久删除先解析 Agent 并
+    /// 撤销租约，再经 [`Self::delete_threads_and_agents`]。
+    #[cfg(test)]
     pub(crate) async fn delete_threads(&self, thread_ids: &[String]) -> Result<()> {
+        self.delete_threads_and_agents(thread_ids, &[]).await
+    }
+
+    /// 在同一事务内永久删除受控 thread 集合与指定 Agent 的全部统计，并封锁其迟到写入。
+    ///
+    /// 调用方先从 AgentKey 解析出受控 thread 集合、撤销 producer 租约，再调用本入口；同一
+    /// Session 的其他 Agent 不受影响。会话归档与成员普通关闭不走这里。
+    pub(crate) async fn delete_threads_and_agents(
+        &self,
+        thread_ids: &[String],
+        agents: &[CallAgentKey],
+    ) -> Result<()> {
         {
             let _log = self.writer.log.lock().await;
+            {
+                let mut deleted = self
+                    .writer
+                    .deleted_threads
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                deleted.extend(thread_ids.iter().cloned());
+            }
             self.writer
-                .deleted_threads
+                .deleted_agents
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .extend(thread_ids.iter().cloned());
+                .extend(
+                    agents
+                        .iter()
+                        .map(|agent| (agent.session_id.clone(), agent.agent_id.clone())),
+                );
         }
         let target = self.admitted_ticket();
         let mut processed = self.writer.processed_ticket.subscribe();
@@ -446,6 +495,7 @@ impl CallsStore {
                 .context("calls writer stopped before deletion drain")?;
         }
         let ids = thread_ids.iter().cloned().collect::<BTreeSet<_>>();
+        let agents = agents.to_vec();
         // Once mutation starts it must retain the lock across atomic replacement, even if
         // the caller is cancelled. close() also waits for this same log lock.
         let writer = self.writer.clone();
@@ -454,6 +504,7 @@ impl CallsStore {
             "calls_delete_threads",
             operation = "permanent_delete_calls",
             thread_count = thread_ids.len(),
+            agent_count = agents.len(),
         );
         tokio::spawn(
             async move {
@@ -477,6 +528,7 @@ impl CallsStore {
                         .await?;
                     }
                 }
+                acp::delete_cost_state(&tx, &agents).await?;
                 tx.commit().await?;
                 Ok::<_, anyhow::Error>(())
             }
@@ -627,30 +679,130 @@ impl CallsStore {
         self.enqueue_best_effort(CallMutation::Records(records));
     }
 
-    pub(crate) fn record_acp_performance(&self, sample: AcpPerformanceObservation) {
-        let sample = performance::PerformanceSample {
-            thread_id: sample.thread_id,
-            call_id: sample.call_id,
-            purpose: Some(performance::ACP_TEXT_ESTIMATE.into()),
-            usage_status: any_agent::usage::UsageStatus::Partial,
-            first_output_source: crate::FirstOutputSource::Unobserved,
-            throughput_valid: true,
-            completed_at: crate::studio::unix_seconds(),
-            account_id: Some(sample.account_id),
-            account_display_name: Some(sample.account_name),
-            model_id: sample.model,
-            sent_model: None,
-            reported_model: None,
-            effort: sample.effort,
-            requested_service_tier: Some("notApplicable".into()),
-            output_tokens: opt_i64(sample.performance.estimated_output_tokens),
-            ttft_millis: None,
-            decode_millis: None,
-            response_millis: opt_i64(sample.performance.response_millis),
-        };
-        self.enqueue_best_effort(CallMutation::AcpPerformance(Box::new(sample)));
+    /// 受理一个 ACP prompt 终态；受理只入队，durability 由 writer 提交后推进。
+    pub(crate) fn admit_acp_terminal(&self, fact: AcpTerminalFact) -> Result<u64> {
+        fact.validate()?;
+        self.admit_mutation(CallMutation::AcpTerminal(Box::new(fact)))
     }
 
+    /// 受理同一 ACP 终态的 AGY 实测补全；终态必须已先入队。
+    pub(crate) fn admit_acp_measurement(&self, fact: AcpMeasurementFact) -> Result<u64> {
+        fact.validate()?;
+        self.admit_mutation(CallMutation::AcpMeasurement(Box::new(fact)))
+    }
+
+    /// 受理对端累计费用快照；金额非法时在受理前拒绝，不进入队列。
+    pub(crate) fn admit_acp_cost(&self, fact: AcpCostFact) -> Result<u64> {
+        fact.validate()?;
+        self.admit_mutation(CallMutation::AcpCost(Box::new(fact)))
+    }
+
+    /// 同步受理一条统计事实并交回 ticket；队列满或写入器停机时标记统计缺口并返回错误。
+    fn admit_mutation(&self, mutation: CallMutation) -> Result<u64> {
+        let bytes = mutation.estimated_bytes();
+        let ticket = {
+            let mut queue = self
+                .writer
+                .queue
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if self.writer.stopping.load(Ordering::Acquire) {
+                drop(queue);
+                record_statistics_gap(&self.writer, "call writer is stopping".to_owned());
+                bail!("call writer is stopping");
+            }
+            if queue.len() >= MAX_QUEUE_MUTATIONS
+                || queue_bytes(&queue).saturating_add(bytes) > MAX_QUEUE_BYTES
+            {
+                self.writer.statistics_gap.store(true, Ordering::Release);
+                publish_status(&self.writer);
+                bail!("call writer queue is full");
+            }
+            let ticket = self.next_ticket();
+            queue.push_back(QueuedCallMutation {
+                ticket,
+                accepted_at: tokio::time::Instant::now(),
+                bytes,
+                mutation,
+            });
+            #[cfg(feature = "benchmarks")]
+            self.writer
+                .observation
+                .queue(queue.len(), queue_bytes(&queue));
+            ticket
+        };
+        self.writer.work_notify.notify_one();
+        Ok(ticket)
+    }
+
+    /// 按目录 owner 给出的明确映射回填旧记录的 Agent 身份；幂等、单事务。
+    ///
+    /// 应在结构升级完成、权威目录载入之后且 `start`/任何生产者接入之前调用。无法确定的
+    /// 旧记录不在映射里，保持 `NULL`；已归属给其他 Agent 的 thread 使整批回滚并显式报错。
+    pub(crate) async fn backfill_agent_identity(
+        &self,
+        mappings: &[ThreadAgentMapping],
+    ) -> Result<usize> {
+        identity::backfill(&self.writer.db, mappings).await
+    }
+
+    /// 写入器是否已封闭准入；受理失败后据此区分"关闭"与"队列满"。
+    pub(crate) fn is_stopping(&self) -> bool {
+        self.writer.stopping.load(Ordering::Acquire)
+    }
+
+    /// 该 Agent 是否已被永久删除；删除屏障与受理在同一队列锁语义下线性化，迟到的
+    /// 统计不得复活它。
+    pub(crate) fn is_agent_deleted(&self, agent: &CallAgentKey) -> bool {
+        deleted_agent(&self.writer, agent)
+    }
+
+    /// 一个 Agent 的完整已提交材料：身份存在性、累计用量、费用与最近终态。
+    ///
+    /// 四项在同一个读事务内得到，快照的金额与 revision 因此来自同一次提交切面；
+    /// 身份不存在的 Agent 返回 `exists == false`，由服务层区分 NotFound 与空快照。
+    pub(crate) async fn read_agent_material(&self, agent: &CallAgentKey) -> Result<AgentMaterial> {
+        let tx = self.writer.db.begin().await?;
+        let exists = agent_read::exists(&tx, agent).await?;
+        let (totals, cost, completed) = if exists {
+            (
+                agent_read::read_agent_totals(&tx, agent).await?,
+                agent_read::read_agent_cost_rollups(&tx, agent).await?,
+                agent_read::read_agent_completed_sample(&tx, agent).await?,
+            )
+        } else {
+            Default::default()
+        };
+        tx.commit().await?;
+        Ok(AgentMaterial {
+            exists,
+            totals,
+            cost,
+            completed,
+        })
+    }
+
+    /// Keyset 历史页；同一读事务内归并账本与遗留估算。
+    pub(crate) async fn read_agent_history(
+        &self,
+        agent: &CallAgentKey,
+        cursor: Option<&pl_studio_statistics::HistoryCursor>,
+        limit: u32,
+    ) -> Result<Vec<AgentHistoryRow>> {
+        let tx = self.writer.db.begin().await?;
+        let rows = agent_read::read_agent_history(&tx, agent, cursor, limit).await?;
+        tx.commit().await?;
+        Ok(rows)
+    }
+
+    /// 四张身份表中仍无归属的 thread，供启动期按目录映射回填。
+    pub(crate) async fn read_unattributed_threads(&self) -> Result<Vec<String>> {
+        agent_read::read_unattributed_threads(&self.writer.db).await
+    }
+
+    /// 尽力入队；生产写端只经带结果的 `admit_mutation`，这里只服务测试夹具的
+    /// [`Self::record_effect`]。
+    #[cfg(test)]
     fn enqueue_best_effort(&self, mutation: CallMutation) {
         let bytes = mutation.estimated_bytes();
         let admitted = {
@@ -709,8 +861,7 @@ impl CallsStore {
     #[cfg(any(test, feature = "benchmarks"))]
     fn admit_billing_record(&self, record: CallLogRecord) -> Result<u64> {
         if self.writer.stopping.load(Ordering::Acquire) {
-            self.writer.statistics_gap.store(true, Ordering::Release);
-            publish_status(&self.writer);
+            record_statistics_gap(&self.writer, "call writer is stopping".to_owned());
             bail!("call writer is stopping");
         }
         let record = PreparedRecord::new(record)?;
@@ -723,41 +874,7 @@ impl CallsStore {
                 .observation
                 .increment(observation::Metric::LogRecordEncode);
         }
-        let mutation = CallMutation::Billing(Box::new(record));
-        let bytes = mutation.estimated_bytes();
-        let ticket = {
-            let mut queue = self
-                .writer
-                .queue
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            if self.writer.stopping.load(Ordering::Acquire) {
-                drop(queue);
-                record_statistics_gap(&self.writer, "call writer is stopping".to_owned());
-                bail!("call writer is stopping");
-            }
-            if queue.len() >= MAX_QUEUE_MUTATIONS
-                || queue_bytes(&queue).saturating_add(bytes) > MAX_QUEUE_BYTES
-            {
-                self.writer.statistics_gap.store(true, Ordering::Release);
-                publish_status(&self.writer);
-                bail!("call writer queue is full");
-            }
-            let ticket = self.next_ticket();
-            queue.push_back(QueuedCallMutation {
-                ticket,
-                accepted_at: tokio::time::Instant::now(),
-                bytes,
-                mutation,
-            });
-            #[cfg(feature = "benchmarks")]
-            self.writer
-                .observation
-                .queue(queue.len(), queue_bytes(&queue));
-            ticket
-        };
-        self.writer.work_notify.notify_one();
-        Ok(ticket)
+        self.admit_mutation(CallMutation::Billing(Box::new(record)))
     }
 
     /// Stop accepting statistics without waiting for the optional projection to drain.
@@ -977,5 +1094,7 @@ fn integer(value: u64) -> Result<i64> {
         .map_err(|_| anyhow::anyhow!("call write sequence exceeds SQLite range"))
 }
 
+#[cfg(test)]
+mod agent_tests;
 #[cfg(test)]
 mod storage_fault_tests;

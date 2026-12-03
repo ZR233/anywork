@@ -2,12 +2,14 @@ import 'package:anywork/src/app/app_graph.dart';
 import 'package:anywork/src/app/theme/material3_theme.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork_client/acp_sessions.dart';
+import 'package:anywork_client/statistics.dart' show AgentKey;
 import 'package:anywork_client/studio_client.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../anywork_client/test/support/acp_business_port.dart';
+import '../../../anywork_client/test/support/agent_statistics_fake_port.dart';
 import '../../../anywork_client/test/support/timeline_transport.dart'
     show TestConversationTransport;
 import '../support/pump_client_future.dart';
@@ -74,6 +76,7 @@ final class AcpComponentHarness {
     this.port,
     this.source,
     this.owner,
+    this.agentStatistics,
     this._transport,
   );
   final AppGraph graph;
@@ -81,6 +84,7 @@ final class AcpComponentHarness {
   final ControlledAcpBusinessPort port;
   final ControlledAcpObservation source;
   final AcpConversationSession owner;
+  final FakeAgentStatisticsPort agentStatistics;
   final TestConversationTransport _transport;
 
   static Future<AcpComponentHarness> create({
@@ -123,6 +127,7 @@ final class AcpComponentHarness {
       const AcpSettledFrameView(AcpSuccessView<void>(null)),
     ]);
     final port = ControlledAcpBusinessPort()..sources.add(source);
+    final agentStatistics = FakeAgentStatisticsPort();
     transport ??= TestConversationTransport();
     transport.seedThread(
       SessionDirectoryRow(
@@ -158,6 +163,7 @@ final class AcpComponentHarness {
       accountUsage: accounts,
       acpPort: accounts,
       acpBusinessPort: port,
+      agentStatistics: agentStatistics,
     );
     final client = graph.client;
     client.project.applyProjectDirectory(
@@ -179,7 +185,21 @@ final class AcpComponentHarness {
             : const AcpLoadIntentView(acpRemoteFixture),
       ),
     );
-    return AcpComponentHarness(graph, port, source, owner, transport);
+    return AcpComponentHarness(
+      graph,
+      port,
+      source,
+      owner,
+      agentStatistics,
+      transport,
+    );
+  }
+
+  /// Directory identity of [threadId]: the same session/agent pair the status
+  /// bar resolves before it subscribes to the agent's statistics feed.
+  AgentKey agentKeyOf(String threadId) {
+    final row = _transport.directoryThreads[threadId]!;
+    return AgentKey(sessionId: row.sessionId, agentId: row.agentId);
   }
 
   Future<({ControlledAcpObservation source, AcpConversationSession owner})>

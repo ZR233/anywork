@@ -27,13 +27,50 @@ String formatStatisticsSampleMillis(BuildContext context, int? millis) {
       : formatStatisticsMillis(millis.toDouble());
 }
 
+/// Speed with its evidence marker; an estimated rate reads as `≈`.
 String formatStatisticsSampleSpeed(
   BuildContext context,
-  double? tokensPerSecond,
-) {
+  double? tokensPerSecond, {
+  StatisticsEvidence evidence = StatisticsEvidence.unknown,
+}) {
   return tokensPerSecond == null
       ? context.l10n.statisticsMetricNotCollected
-      : context.tokenThroughputLabel(tokensPerSecond);
+      : context.tokenThroughputLabel(
+          tokensPerSecond,
+          estimated: evidence == StatisticsEvidence.estimated,
+        );
+}
+
+/// Producer that observed the sample; the runtime classifies legacy rows.
+String formatStatisticsSource(BuildContext context, StatisticsSource source) {
+  return switch (source) {
+    StatisticsSource.nativeApi => context.l10n.statisticsSourceNativeApi,
+    StatisticsSource.acpProtocol => context.l10n.statisticsSourceAcpProtocol,
+    StatisticsSource.acpTextEstimate => context.l10n.statisticsAcpTextEstimate,
+    StatisticsSource.agYLog => context.l10n.statisticsSourceAgyLog,
+    StatisticsSource.legacyUnknown => context.l10n.usageUnknown,
+  };
+}
+
+/// Whether the sample was measured, estimated or its quality is unknown.
+String formatStatisticsEvidence(
+  BuildContext context,
+  StatisticsEvidence evidence,
+) {
+  return switch (evidence) {
+    StatisticsEvidence.measured => context.l10n.statisticsEvidenceMeasured,
+    StatisticsEvidence.estimated => context.l10n.statisticsEvidenceEstimated,
+    StatisticsEvidence.unknown => context.l10n.usageUnknown,
+  };
+}
+
+/// What one terminal of the sample counts as.
+String formatStatisticsUnit(BuildContext context, ObservationUnit? unit) {
+  return switch (unit) {
+    null => context.l10n.usageUnknown,
+    ObservationUnit.apiAttempt => context.l10n.statisticsUnitApiAttempt,
+    ObservationUnit.acpPrompt => context.l10n.statisticsUnitAcpPrompt,
+  };
 }
 
 String statisticsIdentityLabel(BuildContext context, String value) {

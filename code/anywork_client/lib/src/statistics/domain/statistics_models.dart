@@ -3,6 +3,8 @@ import 'dart:collection';
 
 import '../../models/collection_equality.dart';
 import '../../models/usage_diagnostics.dart';
+import '../agent/domain/agent_statistics_models.dart'
+    show ObservationUnit, StatisticsEvidence, StatisticsSource;
 
 export '../../models/usage_diagnostics.dart'
     show FirstOutputSource, UsageReportStatus, MetricAvailability;
@@ -181,6 +183,10 @@ final class StatisticsSample {
     required this.threadId,
     required this.callId,
     required this.purpose,
+    this.source = StatisticsSource.legacyUnknown,
+    this.evidence = StatisticsEvidence.unknown,
+    this.unit,
+    this.callCount,
     required this.firstOutputSource,
     required this.usageStatus,
     required this.ttftAvailability,
@@ -201,10 +207,93 @@ final class StatisticsSample {
     required this.tokensPerSecond,
   });
 
+  /// Decodes one row of the HTTP model-performance history.
+  factory StatisticsSample.fromJson(Map<String, Object?> json) =>
+      StatisticsSample(
+        threadId: json['threadId'] as String,
+        callId: json['callId'] as String,
+        purpose: json['purpose'] as String?,
+        source: StatisticsSource.values.byName(
+          json['source'] as String? ?? 'legacyUnknown',
+        ),
+        evidence: StatisticsEvidence.values.byName(
+          json['evidence'] as String? ?? 'unknown',
+        ),
+        unit: switch (json['unit']) {
+          null => null,
+          final label => ObservationUnit.values.byName(label as String),
+        },
+        callCount: json['callCount'] as int?,
+        firstOutputSource: FirstOutputSource.values.byName(
+          json['firstOutputSource'] as String,
+        ),
+        usageStatus: UsageReportStatus.values.byName(
+          json['usageStatus'] as String,
+        ),
+        ttftAvailability: MetricAvailability.values.byName(
+          json['ttftAvailability'] as String,
+        ),
+        throughputAvailability: MetricAvailability.values.byName(
+          json['throughputAvailability'] as String,
+        ),
+        completedAt: DateTime.fromMillisecondsSinceEpoch(
+          (json['completedAt'] as int) * 1000,
+        ),
+        accountId: json['accountId'] as String,
+        accountDisplayName: json['accountDisplayName'] as String,
+        modelId: json['modelId'] as String?,
+        sentModel: json['sentModel'] as String?,
+        reportedModel: json['reportedModel'] as String?,
+        modelMatchState: StatisticsModelMatchState.values.byName(
+          json['modelMatchState'] as String? ?? 'legacyUnknown',
+        ),
+        effort: json['effort'] as String?,
+        requestedServiceTier: json['requestedServiceTier'] as String?,
+        completionTokens: json['completionTokens'] as int?,
+        ttftMillis: json['ttftMillis'] as int?,
+        decodeMillis: json['decodeMillis'] as int?,
+        totalResponseMillis: json['totalResponseMillis'] as int?,
+        tokensPerSecond: (json['tokensPerSecond'] as num?)?.toDouble(),
+      );
+
+  Map<String, Object?> toJson() => {
+    'threadId': threadId,
+    'callId': callId,
+    'purpose': purpose,
+    'source': source.name,
+    'evidence': evidence.name,
+    'unit': unit?.name,
+    'callCount': callCount,
+    'firstOutputSource': firstOutputSource.name,
+    'usageStatus': usageStatus.name,
+    'ttftAvailability': ttftAvailability.name,
+    'throughputAvailability': throughputAvailability.name,
+    'completedAt': completedAt.millisecondsSinceEpoch ~/ 1000,
+    'accountId': accountId,
+    'accountDisplayName': accountDisplayName,
+    if (modelId != null) 'modelId': modelId,
+    if (sentModel != null) 'sentModel': sentModel,
+    if (reportedModel != null) 'reportedModel': reportedModel,
+    'modelMatchState': modelMatchState.name,
+    if (effort != null) 'effort': effort,
+    if (requestedServiceTier != null)
+      'requestedServiceTier': requestedServiceTier,
+    'completionTokens': completionTokens,
+    'ttftMillis': ttftMillis,
+    'decodeMillis': decodeMillis,
+    'totalResponseMillis': totalResponseMillis,
+    'tokensPerSecond': tokensPerSecond,
+  };
+
   final String threadId;
   final String callId;
   final String? purpose;
-  bool get isAcpTextEstimate => purpose == 'acpTextEstimate';
+  final StatisticsSource source;
+  final StatisticsEvidence evidence;
+  final ObservationUnit? unit;
+  final int? callCount;
+  bool get isAcpTextEstimate => source == StatisticsSource.acpTextEstimate;
+
   final FirstOutputSource firstOutputSource;
   final UsageReportStatus usageStatus;
   final MetricAvailability ttftAvailability;
@@ -245,6 +334,10 @@ final class StatisticsSample {
           threadId == other.threadId &&
           callId == other.callId &&
           purpose == other.purpose &&
+          source == other.source &&
+          evidence == other.evidence &&
+          unit == other.unit &&
+          callCount == other.callCount &&
           firstOutputSource == other.firstOutputSource &&
           usageStatus == other.usageStatus &&
           ttftAvailability == other.ttftAvailability &&
@@ -269,6 +362,10 @@ final class StatisticsSample {
     threadId,
     callId,
     purpose,
+    source,
+    evidence,
+    unit,
+    callCount,
     firstOutputSource,
     usageStatus,
     ttftAvailability,

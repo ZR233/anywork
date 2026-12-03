@@ -1,3 +1,4 @@
+import 'package:anywork_client/statistics.dart' show StatisticsEvidence;
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/theme/studio_tokens.dart';
@@ -150,13 +151,23 @@ class StatusBarItem extends StatelessWidget {
 }
 
 class TokenThroughputReadout extends StatelessWidget {
-  const TokenThroughputReadout({required this.tokensPerSecond, super.key});
+  const TokenThroughputReadout({
+    required this.tokensPerSecond,
+    this.evidence = StatisticsEvidence.unknown,
+    super.key,
+  });
 
   final double? tokensPerSecond;
 
+  /// How the runtime obtained the rate; an estimate reads as `≈`.
+  final StatisticsEvidence evidence;
+
   @override
   Widget build(BuildContext context) {
-    final text = context.tokenThroughputLabel(tokensPerSecond);
+    final text = context.tokenThroughputLabel(
+      tokensPerSecond,
+      estimated: evidence == StatisticsEvidence.estimated,
+    );
     return StatusBarItem(
       icon: Icons.speed_outlined,
       text: text,

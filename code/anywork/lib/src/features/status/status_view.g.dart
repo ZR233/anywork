@@ -286,8 +286,12 @@ final class StatusContextProjectionFamily extends $Family
   String toString() => r'statusContextProjectionProvider';
 }
 
+/// The runtime's rate of the current member; see [agentTokenSpeedProvider].
+
 @ProviderFor(statusThroughputProjection)
 final statusThroughputProjectionProvider = StatusThroughputProjectionFamily._();
+
+/// The runtime's rate of the current member; see [agentTokenSpeedProvider].
 
 final class StatusThroughputProjectionProvider
     extends
@@ -297,6 +301,7 @@ final class StatusThroughputProjectionProvider
           StudioThroughputProjection?
         >
     with $Provider<StudioThroughputProjection?> {
+  /// The runtime's rate of the current member; see [agentTokenSpeedProvider].
   StatusThroughputProjectionProvider._({
     required StatusThroughputProjectionFamily super.from,
     required String super.argument,
@@ -351,7 +356,9 @@ final class StatusThroughputProjectionProvider
 }
 
 String _$statusThroughputProjectionHash() =>
-    r'38a779c462f23a2478b5976f08cfbee9f9b3d967';
+    r'e90083d7a59a4a1ce8ffa8a3c2b65a15aaf35a36';
+
+/// The runtime's rate of the current member; see [agentTokenSpeedProvider].
 
 final class StatusThroughputProjectionFamily extends $Family
     with $FunctionalFamilyOverride<StudioThroughputProjection?, String> {
@@ -363,6 +370,8 @@ final class StatusThroughputProjectionFamily extends $Family
         $allTransitiveDependencies: null,
         isAutoDispose: true,
       );
+
+  /// The runtime's rate of the current member; see [agentTokenSpeedProvider].
 
   StatusThroughputProjectionProvider call(String threadId) =>
       StatusThroughputProjectionProvider._(argument: threadId, from: this);

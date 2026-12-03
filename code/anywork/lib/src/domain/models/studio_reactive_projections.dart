@@ -1,5 +1,6 @@
 import 'package:anywork_client/models.dart';
 import 'package:anywork_client/model_directory.dart';
+import 'package:anywork_client/statistics.dart' show StatisticsEvidence;
 import 'package:anywork_client/studio_client.dart' show ModelRouteQueries;
 import 'package:flutter/foundation.dart' show listEquals;
 
@@ -152,30 +153,38 @@ class StudioContextProjection {
   );
 }
 
+/// Backend-authoritative output speed of one session member.
+///
+/// The runtime owns the rate: the live rate of the running attempt or the
+/// last completed observation of the member's Agent statistics snapshot. The
+/// interface formats it and marks estimates; it never derives a rate from
+/// token or timing wire fields.
 class StudioThroughputProjection {
   const StudioThroughputProjection({
     required this.threadId,
-    required this.completionTokens,
-    required this.responseMillis,
+    required this.tokensPerSecond,
+    required this.evidence,
   });
 
   final String? threadId;
-  final int completionTokens;
-  final int responseMillis;
 
-  double? get tokensPerSecond => completionTokens > 0 && responseMillis > 0
-      ? completionTokens * 1000 / responseMillis
-      : null;
+  /// Tokens per second answered by the runtime; `null` until this member has
+  /// a rate.
+  final double? tokensPerSecond;
+
+  /// Whether the runtime measured the rate, estimated it from text, or does
+  /// not know how it was obtained.
+  final StatisticsEvidence evidence;
 
   @override
   bool operator ==(Object other) {
     return identical(this, other) ||
         other is StudioThroughputProjection &&
             threadId == other.threadId &&
-            completionTokens == other.completionTokens &&
-            responseMillis == other.responseMillis;
+            tokensPerSecond == other.tokensPerSecond &&
+            evidence == other.evidence;
   }
 
   @override
-  int get hashCode => Object.hash(threadId, completionTokens, responseMillis);
+  int get hashCode => Object.hash(threadId, tokensPerSecond, evidence);
 }

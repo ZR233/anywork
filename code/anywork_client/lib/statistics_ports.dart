@@ -2,3 +2,4 @@
 library;
 
 export 'src/statistics/statistics_ports.dart';
+export 'src/statistics/agent/agent_statistics_ports.dart';
