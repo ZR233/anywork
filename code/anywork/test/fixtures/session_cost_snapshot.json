@@ -8,6 +8,7 @@
     }
   ],
   "estimatedCosts": [{"currency": "USD", "amount": 0.25}],
+  "knownAttributedCosts": [{"currency": "USD", "amount": 0.4}],
   "hasUnpricedUsage": false,
   "hasIncompleteUsage": true
 }

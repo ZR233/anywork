@@ -715,8 +715,13 @@ Widget unifiedSidebar08AcpUnifiedSidebar() => _host(
                 throughput: const AcpThroughputReadoutView(
                   tokensPerSecond: 64.0,
                 ),
-                cost: const AcpCostReadoutView(
-                  state: (amount: 0.18, currency: 'USD'),
+                cost: AcpCostReadoutView(
+                  state: (
+                    currencies: [
+                      (currency: 'USD', attributed: 0.18, reported: 0.18),
+                    ],
+                    incomplete: false,
+                  ),
                 ),
                 externalHistory: const SizedBox.shrink(),
                 sidebarToggle: ConversationSidebarToggleButton(

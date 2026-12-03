@@ -198,6 +198,8 @@ pub struct StudioSessionCostSnapshot {
     pub root_thread_id: String,
     pub purpose_costs: Vec<StudioPurposeCostSnapshot>,
     pub estimated_costs: Vec<crate::RuntimeCostAmount>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub known_attributed_costs: Vec<crate::RuntimeCostAmount>,
     pub has_unpriced_usage: bool,
     pub has_incomplete_usage: bool,
 }

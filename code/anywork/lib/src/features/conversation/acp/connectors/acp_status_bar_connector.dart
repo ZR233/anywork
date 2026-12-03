@@ -335,21 +335,7 @@ class AcpCostConnector extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) => AcpCostReadoutView(
     state: ref.watch(acpCostViewModelProvider(threadId)),
     threadId: threadId,
-    detailBuilder: (_) => _AcpCostDetailConnector(threadId: threadId),
   );
-}
-
-class _AcpCostDetailConnector extends ConsumerWidget {
-  const _AcpCostDetailConnector({required this.threadId});
-
-  final String threadId;
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final detail = ref.watch(acpCostDetailViewModelProvider(threadId));
-    if (detail == null) return const SizedBox.shrink();
-    return AcpCostDetailView(state: detail);
-  }
 }
 
 class AcpExternalHistoryButtonConnector extends ConsumerWidget {

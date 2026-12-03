@@ -98,6 +98,7 @@ struct AgentSlot {
     context: Option<ContextState>,
     /// 当前绑定到 reducer 的执行实例；只有它的 `ExecutionEnded` 才能结束 live 状态。
     instance: Option<String>,
+    last_ended_instance: Option<String>,
     committed: Committed,
     health: StatisticsHealth,
     storage_key: CallAgentKey,
@@ -122,6 +123,7 @@ impl AgentSlot {
             live,
             context: None,
             instance: Some(instance_id.to_owned()),
+            last_ended_instance: None,
             committed: Committed::default(),
             health: StatisticsHealth::default(),
             storage_key: CallAgentKey {
@@ -229,6 +231,7 @@ impl AgentProjection {
                 slot.live.start_execution(instance_id);
                 slot.context = None;
                 slot.instance = Some(instance_id.to_owned());
+                slot.last_ended_instance = None;
                 slot.leases += 1;
                 self.publish(slot, agent, true);
             }
@@ -262,7 +265,7 @@ impl AgentProjection {
         };
         slot.leases = slot.leases.saturating_sub(1);
         if slot.instance.as_deref() == Some(instance_id) {
-            slot.instance = None;
+            slot.last_ended_instance = slot.instance.take();
             slot.live.end_execution();
             self.publish(slot, agent, true);
         }
@@ -278,7 +281,7 @@ impl AgentProjection {
             return;
         };
         if slot.instance.as_deref() == Some(instance_id) {
-            slot.instance = None;
+            slot.last_ended_instance = slot.instance.take();
             slot.live.end_execution();
             self.publish(slot, agent, true);
         }
@@ -350,11 +353,21 @@ impl AgentProjection {
     }
 
     /// 本实例的 Live 样本被丢弃（订阅 Lagged）：差分基线作废，最近有效速率保留。
-    pub(super) fn mark_lag(&self, agent: &AgentKey) {
+    pub(super) fn mark_lag(&self, agent: &AgentKey, instance_id: &str) {
         let mut slots = self.lock();
         let Some(slot) = slots.get_mut(agent) else {
             return;
         };
+        // An ended execution may still report a late sample as a gap until
+        // another execution takes over, even if that replacement later ends.
+        if slot
+            .instance
+            .as_deref()
+            .or(slot.last_ended_instance.as_deref())
+            != Some(instance_id)
+        {
+            return;
+        }
         slot.live.mark_lag();
         slot.health.mark(StatisticsGapKind::LiveGap);
         self.publish(slot, agent, true);

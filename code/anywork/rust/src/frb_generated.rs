@@ -19299,12 +19299,16 @@ impl SseDecode for crate::api::studio::types::response::BridgeSessionCostSnapsho
         let mut var_estimatedCosts = <Vec<
             crate::api::studio::types::thread_stream::BridgeRuntimeCostAmount,
         >>::sse_decode(deserializer);
+        let mut var_knownAttributedCosts = <Vec<
+            crate::api::studio::types::thread_stream::BridgeRuntimeCostAmount,
+        >>::sse_decode(deserializer);
         let mut var_hasUnpricedUsage = <bool>::sse_decode(deserializer);
         let mut var_hasIncompleteUsage = <bool>::sse_decode(deserializer);
         return crate::api::studio::types::response::BridgeSessionCostSnapshot {
             root_thread_id: var_rootThreadId,
             purpose_costs: var_purposeCosts,
             estimated_costs: var_estimatedCosts,
+            known_attributed_costs: var_knownAttributedCosts,
             has_unpriced_usage: var_hasUnpricedUsage,
             has_incomplete_usage: var_hasIncompleteUsage,
         };
@@ -42301,6 +42305,7 @@ impl flutter_rust_bridge::IntoDart
             self.root_thread_id.into_into_dart().into_dart(),
             self.purpose_costs.into_into_dart().into_dart(),
             self.estimated_costs.into_into_dart().into_dart(),
+            self.known_attributed_costs.into_into_dart().into_dart(),
             self.has_unpriced_usage.into_into_dart().into_dart(),
             self.has_incomplete_usage.into_into_dart().into_dart(),
         ]
@@ -57688,6 +57693,10 @@ impl SseEncode for crate::api::studio::types::response::BridgeSessionCostSnapsho
         );
         <Vec<crate::api::studio::types::thread_stream::BridgeRuntimeCostAmount>>::sse_encode(
             self.estimated_costs,
+            serializer,
+        );
+        <Vec<crate::api::studio::types::thread_stream::BridgeRuntimeCostAmount>>::sse_encode(
+            self.known_attributed_costs,
             serializer,
         );
         <bool>::sse_encode(self.has_unpriced_usage, serializer);

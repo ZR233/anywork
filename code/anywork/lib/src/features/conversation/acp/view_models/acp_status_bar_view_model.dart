@@ -1,10 +1,13 @@
 import 'package:anywork_client/accounts.dart';
 import 'package:anywork_client/acp_sessions.dart';
 import 'package:anywork_client/models.dart' show AcpAgentBackendView;
+import 'package:anywork_client/statistics.dart'
+    show AgentCostSummary, StatisticsCompleteness;
 import 'package:riverpod/riverpod.dart' show ProviderListenableSelect;
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import '../../../../presentation/providers/account_domains.dart';
+import '../../../../presentation/providers/agent_statistics_providers.dart';
 import '../../../../presentation/providers/client_provider.dart';
 import '../../../../presentation/providers/agent_statistics_providers.dart';
 import '../../../../presentation/providers/observe_client.dart';
@@ -172,11 +175,29 @@ AcpContextUsageViewState? acpContextUsageViewModel(Ref ref, String threadId) {
 
 @riverpod
 AcpCostViewState? acpCostViewModel(Ref ref, String threadId) {
-  return ref.watch(
-    acpConversationStateProvider(threadId).select((asyncState) {
-      final state = asyncState.value;
-      return state?.latestCost ?? state?.latestUsage?.cost;
-    }),
+  final cost = ref.watch(
+    agentStatisticsStateProvider(threadId)
+        .select((state) => state?.snapshot?.cost),
+  );
+  return cost == null ? null : acpCostViewData(cost);
+}
+
+AcpCostViewState? acpCostViewData(AgentCostSummary cost) {
+  if (cost.currencies.isEmpty && cost.observationsWithoutCost == 0) return null;
+  return (
+    currencies: [
+      for (final entry in cost.currencies)
+        (
+          currency: entry.currency,
+          attributed: entry.knownAttributedTotal,
+          reported: entry.reportedAcpLifetime,
+        ),
+    ],
+    incomplete:
+        cost.observationsWithoutCost > 0 ||
+        cost.currencies.any(
+          (entry) => entry.completeness != StatisticsCompleteness.complete,
+        ),
   );
 }
 
@@ -198,29 +219,6 @@ AcpContextDetailViewState acpContextDetailViewModel(Ref ref, String threadId) {
             context.observedAt * 1000,
             isUtc: true,
           ),
-  );
-}
-
-@riverpod
-AcpCostDetailViewState? acpCostDetailViewModel(Ref ref, String threadId) {
-  final selected = ref.watch(
-    acpConversationStateProvider(threadId).select((asyncState) {
-      final state = asyncState.value;
-      final cost = state?.latestCost ?? state?.latestUsage?.cost;
-      return (
-        cost: cost,
-        isLive: state?.metricsLive ?? false,
-        updatedAt: state?.costUpdatedAt,
-      );
-    }),
-  );
-  final cost = selected.cost;
-  if (cost == null) return null;
-  return AcpCostDetailViewState(
-    amount: cost.amount,
-    currency: cost.currency,
-    isLive: selected.isLive,
-    updatedAt: selected.updatedAt,
   );
 }
 

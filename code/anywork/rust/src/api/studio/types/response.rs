@@ -53,6 +53,8 @@ pub struct BridgeSessionCostSnapshot {
     pub root_thread_id: String,
     pub purpose_costs: Vec<BridgePurposeCostSnapshot>,
     pub estimated_costs: Vec<BridgeRuntimeCostAmount>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub known_attributed_costs: Vec<BridgeRuntimeCostAmount>,
     pub has_unpriced_usage: bool,
     pub has_incomplete_usage: bool,
 }
