@@ -116,7 +116,7 @@ marker 的 CAS 更新与删除由同一个 Core owner 的邮箱顺序归并，�
 
 Native 父下的 ACP 子结果使用同一 marker 类型，以运行实例和完成序号形成稳定消息身份。ACP 父直接读取 Native 子 History 的 ParentReport 或 ACP 子唯一 `last_completed`，不创建 Native receiver。Native 子自身的报告保存责任保留，ACP 父没有 Native 收件箱确认义务。
 
-MCP 独有的 `anywork_wait_agent({target, after?, timeoutMs})` 返回 `target`、`cursor`、`reports`、`current`、`timedOut` 与 `gap`。无 `after` 从固定 History cut 返回最新实际终态，尚无则等待；有 `after` 读取该 cut 之后的有界 canonical reports。Native cursor 绑定目标、History event/message/terminal 身份；ACP cursor 绑定目标、实例代次和完成序号。跨目标、未来位置和旧实例明确拒绝；ACP 仅保留最近结果，落后超过范围时返回最新结果并置 `gap=true`。
+挂有子智能体的 Native 主会话可在 `run_code` 内调用 `tools.wait_agent({target, after?, timeoutMs})`，在本轮继续等待所需报告；Host MCP 使用 `anywork_wait_agent` 调用同一个只读端口。端口只接受调用者的直接子智能体，返回 `target`、`cursor`、`reports`、`current`、`timedOut` 与 `gap`。无 `after` 从固定 History cut 返回最新实际终态，尚无则等待；有 `after` 读取该 cut 之后的有界 canonical reports。Native cursor 绑定目标、History event/message/terminal 身份；ACP cursor 绑定目标、实例代次和完成序号。跨目标、未来位置和旧实例明确拒绝；ACP 仅保留最近结果，落后超过范围时返回最新结果并置 `gap=true`。原有 Inbox 可靠投递和唤醒独立结算。
 
 等待先读取固定 History cut，并在该 cut 上等待 change；不轮询数据库、不持有成员操作或协议接收锁。超时只计算一次截止时间，取消只结束观察，多观察者可读相同 canonical report。真实 cancelled/failed 报告可能属于被 send 中断的旧轮，不能推断最新消息成功；idle 不生成报告。
 

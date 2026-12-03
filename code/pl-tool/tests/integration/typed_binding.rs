@@ -260,6 +260,8 @@ async fn native_errors_keep_source_output_and_close_identity() {
                 format!(
                     "--! wake_ms=-1\n{}",
                     r#"
+                    local used_mcp, wrong_api = pcall(mcp.call, "observed_failure", "{}")
+                    assert(not used_mcp and wrong_api:find('Call tools["observed_failure"]', 1, true))
                     local ok, err = pcall(function() return tools.observed_failure({}) end)
                     assert(not ok and err.output == 'observed before failure')
                     return 'caught native failure'

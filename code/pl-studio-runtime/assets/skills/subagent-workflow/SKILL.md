@@ -53,7 +53,7 @@ category: agents
 
 先识别 Profile 的 Native/ACP 后端。自动选模与 `modelSelection` 只服务 Native child；ACP child 引用实际用户级服务定义，省略 `acpConfig` 时使用其新会话默认配置，不继承父会话模型。需要指定模型等选项时，使用对端实际声明的有序 `acpConfig: [{id, value}]`，由宿主在首消息前设置并回读；失败回执可能保留已创建但未接受消息的成员，应按真实身份检查或关闭，不自动回退默认模型。不填假的 Native 模型、effort 或持久输入序号。ACP 不承接 Native structured review、workflow 或 `writablePaths` 限制；声明与宿主校验均按实际支持范围裁剪。
 
-ACP 调用宿主协作时使用实际暴露的 `anywork_` MCP 工具。其 `wait_agent` 读取源报告，续跑保留返回 cursor；最新报告可能早于刚发送的消息，取消或失败也可能属于被替换的旧轮，须核对真实身份。Native 继续使用原通用等待、收件箱与报告机制。前缀和提示词不能禁用外部 agent 自有工具，也不能替代宿主权限检查。
+ACP 调用宿主协作时使用实际暴露的 `anywork_` MCP 工具。Native 使用收件箱接收报告；需要主动等待时，按当前工具目录调用 `wait_agent` 读取同一源报告。最新报告可能早于刚发送的消息，取消或失败也可能属于被替换的旧轮，须核对真实身份。前缀和提示词不能禁用外部 agent 自有工具，也不能替代宿主权限检查。
 
 ACP v1 未公告 HTTP MCP 不等于没有 MCP；宿主可提供标准 stdio 接入。HTTP 与 stdio 使用同一 MCP 服务逻辑，stdio 经本地 IPC 调用原运行时，不经 HTTP MCP 桥接。临时连接和凭据由宿主配置，不要求模型修改服务自己的 MCP 设置。协议能力、收到配置、实际连接与真实工具调用分别核对，不能仅凭模型自述或注入成功宣称协作可用。
 

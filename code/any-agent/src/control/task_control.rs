@@ -48,7 +48,7 @@ impl TaskControl {
 
 impl pl_agent_tool::typed::TypedTool for TaskControl {
     const NAME: &'static str = "task";
-    const DESCRIPTION: &'static str = "List, inspect, read a result page for, or request cancellation of an admitted Lua program.";
+    const DESCRIPTION: &'static str = "Manage admitted Lua programs through this top-level tool. List, get, read, or request cancellation. For get/read/cancel, use the complete id from the Program receipt; the receipt alone does not establish success.";
     type Args = TaskInput;
     type Context = CallContext;
     type Output = ToolOutput;

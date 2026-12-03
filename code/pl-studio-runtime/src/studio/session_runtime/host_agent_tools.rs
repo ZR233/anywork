@@ -140,7 +140,7 @@ pub(crate) fn register<S: AgentToolSink>(
         QueryKind::Report,
     ] {
         let available = match kind {
-            QueryKind::Report => frozen_mcp,
+            QueryKind::Report => frozen_mcp || (is_root && has_children),
             QueryKind::Profiles => allow_spawn,
             QueryKind::Models | QueryKind::Model => {
                 allow_spawn
@@ -208,7 +208,7 @@ impl QueryKind {
             ),
             Self::Report => (
                 "wait_agent",
-                "Read original terminal reports. Without after, latest may predate a recent send. Reuse the returned cursor for subsequent reports. Cancelling only ends observation.",
+                "Wait for a direct child's original terminal report. Use spawn_agent's agentId as target and timeoutMs from 1 to 300000. Reuse the returned cursor as after to wait for a newer report, especially after another send. Timeout or cancellation only ends observation. Check the report's identity and outcome before continuing.",
                 pl_agent_tool::typed::input_schema_for::<WaitAgentRequest>(),
             ),
         };

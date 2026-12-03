@@ -111,7 +111,7 @@ pub(crate) fn invocation(body: &Value, name: &str, input: &Value) -> (String, St
 
 /// Generates a complete model-facing Lua source for scripted business calls.
 /// JSON serialization here belongs to the fixture, not the model or the host.
-pub(crate) fn program_source(name: &str, input: &Value) -> String {
+pub fn program_source(name: &str, input: &Value) -> String {
     let binding = lua_string(name);
     let call = if name.starts_with("mcp__") {
         assert!(input.is_object(), "MCP arguments must be a JSON object");

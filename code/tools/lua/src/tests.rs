@@ -84,6 +84,41 @@ fn raw_source_admission_rejects_bad_directives_before_execution() {
 }
 
 #[test]
+fn source_directive_errors_identify_the_field_and_line() {
+    for (source, message) in [
+        (
+            "--! wake_ms=-1\n--! wake_ms=2\nreturn 1",
+            "duplicate run_code directive wake_ms on line 2",
+        ),
+        (
+            "--! timeout_ms=null\nreturn 1",
+            "directive timeout_ms on line 1: expected a positive decimal integer",
+        ),
+        (
+            "--! other=1\nreturn 1",
+            "unknown run_code directive other on line 1",
+        ),
+        (
+            "--!wake_ms=1\nreturn 1",
+            "directive on line 1: expected --! key=value",
+        ),
+    ] {
+        let error = ValidatedRunCodeInput::parse_source(source).unwrap_err();
+        assert!(error.to_string().contains(message), "{error}");
+    }
+}
+
+#[tokio::test]
+async fn program_controls_in_lua_report_the_top_level_call_form() {
+    let source = ValidatedRunCodeInput::parse_source(r#"return task{op="list"}"#).unwrap();
+    let output = super::execute_admitted(source, ProcessHost::default(), CancellationToken::new())
+        .await
+        .unwrap();
+    let error = output.error.unwrap();
+    assert!(error.contains("Call task as a top-level tool"), "{error}");
+}
+
+#[test]
 fn admission_resolves_defaults_and_keeps_wakeup_and_timeout_independent() {
     let defaults = ValidatedRunCodeInput::parse(r#"{"code":"return 1"}"#).unwrap();
     assert_eq!(defaults.wake_interval(), Some(Duration::from_secs(300)));

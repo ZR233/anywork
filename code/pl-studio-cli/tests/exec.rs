@@ -890,6 +890,17 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
             "spawn",
             "agentId",
             3,
+            native_tool(
+                "discover_tools",
+                "find-child-report",
+                json!({"ids": ["wait_agent"]}),
+            ),
+        ),
+        Step::tool_output(
+            Protocol::ResponsesHttp,
+            "find-child-report",
+            r#""id":"wait_agent""#,
+            4,
             root_stage.gated(
                 vec![serde_json::json!({"type":"response.created","response":{"id":"root-done","model":MODEL}})],
                 pl_provider_fixture::responses_text(&huge_answer, "root-done", MODEL)
@@ -899,7 +910,7 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
         Step::agent_report(
             Protocol::ResponsesHttp,
             "child finished",
-            4,
+            5,
             Reply::Sse(pl_provider_fixture::responses_text(
                 "noted",
                 "root-after-child",
@@ -989,8 +1000,8 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
         .env("ANYWK_TEST_ENV_TOKEN", "synthetic-secret-should-not-leak");
     let process = command.spawn()?;
     tokio::time::timeout(Duration::from_secs(60), child_stage.wait_reached()).await?;
-    child_stage.release();
     tokio::time::timeout(Duration::from_secs(60), root_stage.wait_reached()).await?;
+    child_stage.release();
     root_stage.release();
     let result =
         tokio::time::timeout(Duration::from_secs(90), process.wait_with_output()).await??;

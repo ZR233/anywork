@@ -1,4 +1,4 @@
-//! Read-only source reports for ACP callers; no submission or completion ledger.
+//! Read-only source reports for parent agents; no submission or completion ledger.
 use base64::Engine;
 use pl_tool::collaboration::{
     control::{AgentCallContext, ControlError},

@@ -34,7 +34,7 @@ mod context_replay_recovery;
 pub mod delegation;
 mod lua;
 pub use lua::catalogue as callable_tool_names;
-pub use lua::{lua_string, source_with_args};
+pub use lua::{lua_string, program_source as lua_program_source, source_with_args};
 mod model_catalog;
 mod provider_usage;
 mod question_history;

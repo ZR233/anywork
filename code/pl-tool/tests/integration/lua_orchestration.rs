@@ -368,10 +368,7 @@ async fn run_code_validates_submission_before_admission_and_reports_compile_fail
     let invalid_count = calls.len();
     calls.push_back((
         "run_code".into(),
-        format!(
-            "--! wake_ms=-1\n--! timeout_ms=5000\n--! max_output_bytes=2048\n{}",
-            "local ="
-        ),
+        "--! wake_ms=-1\n--! timeout_ms=5000\n--! max_output_bytes=2048\nreturn tools.example({options = {enabled = true})".into(),
     ));
     let requests = Arc::new(Mutex::new(Vec::new()));
     let thread = AgentHost::start(
@@ -433,6 +430,7 @@ async fn run_code_validates_submission_before_admission_and_reports_compile_fail
     );
     assert!(diagnostic.contains("Resubmit the corrected Lua source."));
     assert!(diagnostic.contains("json.decode"));
+    assert!(diagnostic.contains("for a missing }"));
     assert!(!diagnostic.contains("JSON args object"));
 
     let requests = requests.lock().unwrap();

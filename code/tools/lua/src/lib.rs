@@ -175,9 +175,11 @@ fn input_schema() -> serde_json::Value {
 
 /// Native submission declaration. The Thread Owner returns its receipt before running the worker.
 pub fn run_code_definition() -> pl_agent_tool::ToolDefinition {
-    pl_agent_tool::ToolDefinition::text(TOOL_RUN_CODE, r#"Submit raw Lua 5.4 source (no Markdown fences) to start an asynchronous program and return its task ID. The runtime delivers the terminal result automatically. Optional leading comment directives: --! wake_ms=300000 (default; -1 disables intermediate wakeups), --! timeout_ms=600000 (omit for no wall-clock deadline), --! max_output_bytes=32768 (default). A wakeup leaves the program running. Use task to inspect or cancel programs.
-Use discover_tools for authorized call forms and schemas. Ordinary business calls await their results. `tools.exec{command=...}` returns a managed process PID. For one command, use `return proc.wait(tools.exec{command="pwd"})`. Process controls are `proc.ps({pid?,domain?}?)`, `proc.wait(pid,{domain?,timeoutMs?}?)`, `proc.kill(pid,{domain?}?)`, `proc.read(pid,fd,{domain?,cursor?,limit?,encoding?}?)`, `proc.write(pid,0,data,{domain?}?)` and `proc.close(pid,0,{domain?}?)`. Read fd 1 for stdout or 2 for stderr. A PID retains its original domain. `sleep(ms)` suspends the Lua coroutine for a positive integer number of milliseconds.
-Use local Lua values and long strings for multi-line text. Choose a closing delimiter absent from the text, such as ]==] when the text contains ]=]. `mcp.call(name, json_text)` takes raw JSON such as a long string or `json.encode(value)` and returns JSON text from structuredContent, or nil when absent and allowed by the tool. Use `json.decode`, `json.encode`, `json.null` and `json.array`. `pcall` catches tool errors and may expose observed output. `parallel({function() return tools.a(first) end, function() return tools.b(second) end})` returns one results table in input order and runs up to four eligible calls at a time. Use print or return for selected output. The host delivers permitted media separately and retains the full result for task.read."#).expect("static Lua declaration")
+    pl_agent_tool::ToolDefinition::text(TOOL_RUN_CODE, r#"Submit one Lua 5.4 script as the tool input, without Markdown fences. Use self-contained local values; JSON business inputs use Lua tables with key=value. For complex nested data use json.decode with a Lua long string. Choose a closing delimiter absent from shell, patch or JSON text (for text containing ]=], use [==[...]==]).
+Use the exact call form returned by discover_tools. Native business calls use tools, for example: return proc.wait(tools.exec{command="pwd"}). External MCP bindings use mcp.call(name, json_text); use json.encode(value) for dynamic JSON and json.decode(result) to read a non-nil result.
+For independent calls, use one array of functions: local results = parallel({function() return tools.a(first) end, function() return tools.b(second) end}). Read results[1], results[2], etc. Ordinary business calls await their results. Use print or return for selected output; pcall catches errors and can expose observed output.
+Manage process PIDs inside Lua with proc.ps, proc.wait, proc.kill, proc.read, proc.write and proc.close. Wait for the result before using its code and stdout. Read fd 1 for stdout or 2 for stderr. Process PIDs retain their original domain. sleep(ms) takes a positive integer.
+The host accepts the Program asynchronously and delivers its terminal result automatically. Call task and discover_tools as top-level tools. Only when changing defaults, add leading comment directives: --! wake_ms=300000 (-1 disables intermediate wakeups), --! timeout_ms=600000 (optional deadline), --! max_output_bytes=32768."#).expect("static Lua declaration")
         .with_output_schema(serde_json::json!({"type":"object","properties":{
             "id":{"type":"string"},"status":{"enum":["queued","running"]}
         },"required":["id","status"],"additionalProperties":false}))
@@ -422,7 +424,7 @@ async fn run<H: ToolHost>(
             Err(mlua::Error::RuntimeError(format!("tools[{name:?}] is absent from this program's frozen bindings. Use discover_tools to inspect available calls.")))
         })?)?;
         tools.set_metatable(Some(tools_meta))?;
-        globals.set("tools", tools)?;
+        globals.set("tools", tools.clone())?;
         let handoffs = Arc::new(tokio::sync::RwLock::new(()));
         let running = Arc::new(tokio::sync::RwLock::new(true));
         process::install(&lua, host.clone(), handoffs.clone(), running.clone(), cancellation.clone())?;
@@ -436,13 +438,16 @@ async fn run<H: ToolHost>(
             Ok(())
         })?)?;
         let mcp_wrap: Function = lua.load(
-            r#"return function(handlers)
+            r#"return function(handlers, native)
                 return function(name, payload)
                     if type(name) ~= "string" then
                         error("mcp.call requires a string tool name", 0)
                     end
                     local fn = rawget(handlers, name)
                     if fn == nil then
+                        if type(rawget(native, name)) == "function" then
+                            error(string.format("%q is a Native tool. Call tools[%q] with the argument described by discover_tools.", name, name), 0)
+                        end
                         error(string.format("mcp.call(%q, ...) is absent from this program's frozen bindings. Use discover_tools to inspect available calls.", name), 0)
                     end
                     if type(payload) ~= "string" then
@@ -455,7 +460,7 @@ async fn run<H: ToolHost>(
             end"#,
         ).eval()?;
         let mcp = lua.create_table()?;
-        mcp.set("call", mcp_wrap.call::<Function>(mcp_handlers)?)?;
+        mcp.set("call", mcp_wrap.call::<Function>((mcp_handlers, tools))?)?;
         let mcp_meta = lua.create_table()?;
         mcp_meta.set("__index", lua.create_function(|_, (_, key): (mlua::Table, String)| -> mlua::Result<Value> {
             Err(mlua::Error::RuntimeError(format!(
@@ -607,6 +612,18 @@ async fn run<H: ToolHost>(
 
 fn diagnostic(code: &str, error: mlua::Error, structured_worker_input: bool) -> String {
     let mlua::Error::SyntaxError { message, .. } = &error else {
+        if let mlua::Error::RuntimeError(message) = &error
+            && let Some(control) = ["task", "discover_tools"].into_iter().find(|name| {
+                message.lines().next().is_some_and(|line| {
+                    line.starts_with("[string \"run_code\"]:")
+                        && line.ends_with(&format!("attempt to call a nil value (global '{name}')"))
+                })
+            })
+        {
+            return format!(
+                "{error}\nCall {control} as a top-level tool. Inspect earlier results before resubmitting the Program."
+            );
+        }
         return error.to_string();
     };
     let mut text = format!(
@@ -631,6 +648,12 @@ fn diagnostic(code: &str, error: mlua::Error, structured_worker_input: bool) -> 
                 "\nIf this is a result table, Lua fields use key=value: write stderr=r.stderr, not stderr:r.stderr. Keep valid obj:method(...) calls and colons inside strings unchanged."
             );
         }
+        if detail.starts_with("'}' expected near") {
+            text.push_str("\nCheck the innermost Lua table before the reported token for a missing }. For example: tools.example({options = {enabled = true}}).");
+        }
+        if detail.starts_with("unfinished long string") {
+            text.push_str("\nCheck that the Lua long string ends with the same number of = signs as it opens.");
+        }
         text.push_str("\nSource excerpt (quoted data, numbered; long lines keep head/tail):");
         let start = line.saturating_sub(1).max(1);
         for (index, source) in code.split('\n').enumerate().skip(start - 1).take(3) {
@@ -644,7 +667,7 @@ fn diagnostic(code: &str, error: mlua::Error, structured_worker_input: bool) -> 
     }
     if structured_worker_input {
         text.push_str(&format!(
-            "\nFor the structured worker, pass complex data in the JSON args object. Example: {COMMAND_EXAMPLE}"
+            "\nTo avoid Lua table syntax errors, pass structured tool arguments in the JSON args object instead of hand-building nested Lua tables in code:\n- Any single tool: {{\"code\":\"return tools.<name>(args)\",\"args\":{{...}}}}\n- Shell command: {COMMAND_EXAMPLE}"
         ));
     } else {
         text.push_str(

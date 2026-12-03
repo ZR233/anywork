@@ -78,36 +78,62 @@ impl ValidatedRunCodeInput {
             max_output_bytes: None,
         };
         let mut body = source;
-        for line in source.split_inclusive('\n') {
+        for (index, line) in source.split_inclusive('\n').enumerate() {
             let Some(directive) = line.trim_end_matches(['\r', '\n']).strip_prefix("--!") else {
                 break;
             };
-            let invalid =
-                || ExecError::InvalidInput(format!("invalid run_code directive: {directive}"));
+            let line_number = index + 1;
+            let syntax_error = || {
+                ExecError::InvalidInput(format!(
+                    "run_code directive on line {line_number}: expected --! key=value"
+                ))
+            };
             if !directive.starts_with([' ', '\t']) {
-                return Err(invalid());
+                return Err(syntax_error());
             }
-            let (key, value) = directive.split_once('=').ok_or_else(invalid)?;
-            let key = key.trim_matches([' ', '\t']);
-            let value = value.trim_matches([' ', '\t']);
-            if value.is_empty()
-                || (value != "-1" && !value.bytes().all(|byte| byte.is_ascii_digit()))
-            {
-                return Err(invalid());
-            }
+            let (key, value) = directive.split_once('=').ok_or_else(syntax_error)?;
+            let key = key.trim_ascii();
+            let value = value.trim_ascii();
+            let invalid_value = || {
+                let expected = if key == "wake_ms" {
+                    "a positive decimal integer or -1"
+                } else {
+                    "a positive decimal integer"
+                };
+                ExecError::InvalidInput(format!(
+                    "run_code directive {key} on line {line_number}: expected {expected} within the supported range"
+                ))
+            };
+            let valid_number = || {
+                if !value.is_empty()
+                    && ((key == "wake_ms" && value == "-1")
+                        || value.bytes().all(|byte| byte.is_ascii_digit()))
+                {
+                    Ok(value)
+                } else {
+                    Err(invalid_value())
+                }
+            };
             match key {
                 "wake_ms" if input.wake_interval_ms.is_none() => {
-                    input.wake_interval_ms = Some(value.parse().map_err(|_| invalid())?);
+                    input.wake_interval_ms =
+                        Some(valid_number()?.parse().map_err(|_| invalid_value())?);
                 }
                 "timeout_ms" if input.timeout_ms.is_none() => {
-                    input.timeout_ms = Some(value.parse().map_err(|_| invalid())?);
+                    input.timeout_ms = Some(valid_number()?.parse().map_err(|_| invalid_value())?);
                 }
                 "max_output_bytes" if input.max_output_bytes.is_none() => {
-                    input.max_output_bytes = Some(value.parse().map_err(|_| invalid())?);
+                    input.max_output_bytes =
+                        Some(valid_number()?.parse().map_err(|_| invalid_value())?);
+                }
+                "wake_ms" | "timeout_ms" | "max_output_bytes" => {
+                    return Err(ExecError::InvalidInput(format!(
+                        "duplicate run_code directive {key} on line {line_number}"
+                    )));
                 }
                 _ => {
                     return Err(ExecError::InvalidInput(format!(
-                        "unknown or duplicate run_code directive: {key}"
+                        "unknown run_code directive {key} on line {line_number}; use wake_ms, timeout_ms, or max_output_bytes"
                     )));
                 }
             }
