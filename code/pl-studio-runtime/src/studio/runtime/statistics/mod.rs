@@ -430,7 +430,13 @@ impl ServiceInner {
                         reason: "live observation belongs to another execution instance",
                     });
                 }
-                state.live = Some(observation.clone());
+                if state
+                    .live
+                    .as_ref()
+                    .is_none_or(|pending| observation.source_sequence > pending.source_sequence)
+                {
+                    state.live = Some(observation.clone());
+                }
             }
         }
         // 删除屏障：墓碑与受理在同一写入器状态下线性化，迟到写入不能复活已删除 Agent。
@@ -556,7 +562,7 @@ impl StatisticsService {
     }
 
     /// 以给定的目录切面装配；生产固定使用产品目录，测试注入确定性身份。
-    fn with_directory(
+    pub(super) fn with_directory(
         store: StudioStore,
         product_events: ProductEventBus,
         owner_epoch: String,

@@ -7,7 +7,7 @@
 //!
 //! | SDK 事实                          | 统计输入                                                                |
 //! |-----------------------------------|-------------------------------------------------------------------------|
-//! | `PromptStarted`                   | 登记 run 的 Live 基线；迟到时沿用已有 elapsed 并报告暂存的占用               |
+//! | `PromptStarted`                   | 登记 run 的 Live 基线，报告缺 start 时到达的占用；迟到的 start 不产生样本        |
 //! | `TextProgress`                    | `Live`：估算输出 token 与 elapsed，`Evidence::Estimated`                  |
 //! | `UsageUpdate { run, usage }`      | `Live`：只带上下文 used/size，不带 token——它是当前占用，不是累计用量        |
 //! | `UsageUpdate { cost }`            | `AcpCost`：对端累计快照；接管会话的首个报告是 baseline 候选                 |
@@ -18,10 +18,12 @@
 //! `AcpCost` 进入归属计算，从不写进单条终态。
 //!
 //! 协议驱动任务与 SDK 回调任务之间不保证 `PromptStarted`、`TextProgress`、
-//! `UsageUpdate` 的到达顺序。基线按 run 登记：尚未见到 start 的 run 把最新一份占用
-//! 暂存，随它的 start 或进度一起报告；迟到的 start 不重置已有 elapsed。已出终态的 run
-//! 是 `sequence` 水位：不比它新的 start/进度/占用，以及比当前 run 更旧的同类事实，都是
-//! 迟到旧事实，不报告也不改基线。
+//! `UsageUpdate` 的到达顺序。基线按 run 登记在一个有界单 run 槽里：占用保留为该 run 的
+//! 最新占用，尚未见到 start 时随它的 start 或首条进度一起报告，之后的每条进度也带上，
+//! 首个样本被合并也不丢；迟到的 start 不重置已有 elapsed。Live 样本的序号在基线锁内
+//! 预留，锁外受理乱序到达时读端按序号丢弃旧样本。已出终态的 run 是 `sequence` 水位：
+//! 不比它新的 start/进度/占用，以及比当前 run 更旧的同类事实，都是迟到旧事实，不报告
+//! 也不改基线。
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -149,12 +151,12 @@ impl AcpStatistics {
         }
     }
 
-    /// SDK 回调可能跑在另一任务上：start 晚于同一 run 的进度/占用到达时沿用现有
-    /// elapsed，不重置基线；此前暂存的上下文占用随 start 一起报告。已结束或比当前
-    /// run 更旧的 start 是迟到旧事实，不能重置前台。
+    /// SDK 回调可能跑在另一任务上：start 晚于同一 run 的进度/占用到达时基线已有更准
+    /// 的 elapsed，占用也已随进度报告过，迟到的 start 不再产生样本、不重置基线。已结束
+    /// 或比当前 run 更旧的 start 是迟到旧事实，不能重置前台。
     fn started(&self, started: &PromptStarted) {
-        // 锁内只读写基线；受理在锁外，hook 永不阻塞。
-        let (elapsed_ms, context) = {
+        // 锁内只读写基线并预留序号；受理在锁外，hook 永不阻塞。
+        let sample = {
             let mut live = self
                 .live
                 .lock()
@@ -162,24 +164,23 @@ impl AcpStatistics {
             if live.is_stale(started.run) {
                 return;
             }
-            let elapsed_ms = match live.run {
-                Some((current, elapsed_ms)) if current == started.run => elapsed_ms,
-                _ => {
-                    live.run = Some((started.run, 0));
-                    0
-                }
-            };
-            (elapsed_ms, take_context(&mut live, started.run))
+            if matches!(live.run, Some((current, _)) if current == started.run) {
+                return;
+            }
+            live.run = Some((started.run, 0));
+            // 缺 start 时到达的占用随 start 一起报告；它仍留在槽里，之后的进度继续带上。
+            live.context_of(started.run)
+                .map(|context| (self.next_sequence(), context))
         };
-        if let Some((used, size)) = context {
-            self.submit_live(started.run, elapsed_ms, None, Some(used), Some(size));
+        if let Some((sequence, (used, size))) = sample {
+            self.submit_live(sequence, started.run, 0, None, Some(used), Some(size));
         }
     }
 
     fn text_progress(&self, progress: &TimedTextPerformance) {
         let elapsed_ms = progress.performance.response_millis;
-        // 锁内只读写基线；受理在锁外，hook 永不阻塞。
-        let context = {
+        // 锁内只读写基线并预留序号；受理在锁外，hook 永不阻塞。
+        let (sequence, context) = {
             let mut live = self
                 .live
                 .lock()
@@ -188,11 +189,12 @@ impl AcpStatistics {
                 return;
             }
             live.run = Some((progress.run, elapsed_ms));
-            take_context(&mut live, progress.run)
+            (self.next_sequence(), live.context_of(progress.run))
         };
         let (context_used_tokens, context_size_tokens) =
             context.map_or((None, None), |(used, size)| (Some(used), Some(size)));
         self.submit_live(
+            sequence,
             progress.run,
             elapsed_ms,
             Some(pl_model::completion::estimate_text_tokens(
@@ -204,10 +206,11 @@ impl AcpStatistics {
     }
 
     fn usage_update(&self, update: &UsageObservation) {
-        // 已登记的 run 立即沿用它的 elapsed 报告占用；尚未见到 start 的更新 run 只暂存
-        // 最新一份占用（它是当前占用，不是累计用量），等 start 或进度到达再报告。
-        // 已结束或比当前 run 更旧的占用是迟到旧事实，不报告也不占暂存槽。
-        let started = update.run.and_then(|run| {
+        // 占用是当前占用而非累计用量：留作该 run 的最新占用，已登记的 run 还立即沿用
+        // 它的 elapsed 报告一份；尚未见到 start 的更新 run 只留存，随它的 start 或进度
+        // 一起报告。已结束或比当前 run 更旧的占用是迟到旧事实，不报告也不占槽。
+        // 锁内只读写基线并预留序号；受理在锁外，hook 永不阻塞。
+        let sample = update.run.and_then(|run| {
             let mut live = self
                 .live
                 .lock()
@@ -215,16 +218,17 @@ impl AcpStatistics {
             if live.is_stale(run) {
                 return None;
             }
+            live.context = Some((run, update.usage));
             match live.run {
-                Some((current, elapsed_ms)) if current == run => Some((run, elapsed_ms)),
-                _ => {
-                    live.context = Some((run, update.usage));
-                    None
+                Some((current, elapsed_ms)) if current == run => {
+                    Some((run, self.next_sequence(), elapsed_ms))
                 }
+                _ => None,
             }
         });
-        if let Some((run, elapsed_ms)) = started {
+        if let Some((run, sequence, elapsed_ms)) = sample {
             self.submit_live(
+                sequence,
                 run,
                 elapsed_ms,
                 None,
@@ -414,8 +418,11 @@ impl AcpStatistics {
         }
     }
 
+    /// 受理一条 Live 样本；`sequence` 必须已在基线锁内预留，样本的先后因此与基线的
+    /// 先后一致，锁外受理即使乱序到达，读端也按序号丢弃旧样本。
     fn submit_live(
         &self,
+        sequence: u64,
         run: RunId,
         elapsed_ms: u64,
         output_tokens: Option<u64>,
@@ -428,7 +435,7 @@ impl AcpStatistics {
             turn_id: None,
             purpose: None,
             transport_attempt: 0,
-            source_sequence: self.next_sequence(),
+            source_sequence: sequence,
             elapsed_ms,
             output_tokens,
             context_used_tokens,
@@ -472,13 +479,15 @@ impl AcpStatistics {
         }
     }
 
+    /// 预留下一个来源序号；Live 样本只在基线锁内调用。
     fn next_sequence(&self) -> u64 {
         self.sequence.fetch_add(1, Ordering::Relaxed) + 1
     }
 }
 
 /// 当前 run 的 Live 基线：run 与最近一次报告的 elapsed（上下文 Live 样本沿用它，不把 0
-/// 当成观测值）；缺 start 时暂存的最新一份上下文占用；最近一个已出终态的 run 水位。
+/// 当成观测值）；该 run 最近一份上下文占用，随它的每条进度样本一起报告，首个样本被
+/// 合并也不丢；最近一个已出终态的 run 水位。单 run、单槽，有界。
 #[derive(Default)]
 struct LiveBaseline {
     run: Option<(RunId, u64)>,
@@ -487,8 +496,16 @@ struct LiveBaseline {
 }
 
 impl LiveBaseline {
+    /// `run` 的最新上下文占用；别的 run 的占用不会附到它身上。
+    fn context_of(&self, run: RunId) -> Option<(u64, u64)> {
+        self.context
+            .as_ref()
+            .filter(|(current, _)| *current == run)
+            .map(|(_, usage)| (usage.used, usage.size))
+    }
+
     /// 迟到的旧事实：run 已结束（含同一 run 再来的 start/进度/占用），或比当前登记的
-    /// run 更旧。跨任务的到达顺序不保证，这类样本不能重置前台，也不占暂存槽。instance
+    /// run 更旧。跨任务的到达顺序不保证，这类样本不能重置前台，也不改占用槽。instance
     /// 在一个执行代次内固定，来自别的 instance 的 run 无从比较，同样拒绝。
     fn is_stale(&self, run: RunId) -> bool {
         let ended = |last: RunId| last.instance != run.instance || run.sequence <= last.sequence;
@@ -497,12 +514,6 @@ impl LiveBaseline {
         matches!(self.settled, Some(last) if ended(last))
             || matches!(self.run, Some((current, _)) if older(current))
     }
-}
-
-/// 取出暂存的 `run` 上下文占用；别的 run 的占用继续等待它自己的事实。
-fn take_context(live: &mut LiveBaseline, run: RunId) -> Option<(u64, u64)> {
-    let (_, usage) = live.context.take_if(|(current, _)| *current == run)?;
-    Some((usage.used, usage.size))
 }
 
 fn run_id(run: RunId) -> String {
@@ -545,7 +556,8 @@ fn gap_kind(error: StatisticsAdmissionError) -> StatisticsGapKind {
 #[cfg(test)]
 pub(in crate::studio::runtime::acp_business::resources) mod test_support {
     //! `resources` 内测试共用的统计夹具：真实 store、唯一 writer 与统计服务。产品目录不
-    //! 认识测试 thread，统计把它当作独立宿主的单成员会话（thread 即 root）。
+    //! 认识测试 thread，统计经目录替身把它当作独立宿主的单成员会话（thread 即 root）。
+    //! 成员在创建时就已登记：首条终态落库之前，冷读与订阅也能解析身份。
 
     use std::time::Duration;
 
@@ -561,7 +573,8 @@ pub(in crate::studio::runtime::acp_business::resources) mod test_support {
     use crate::StudioStore;
     use crate::studio::ProductEventBus;
     use crate::studio::runtime::statistics::{
-        AgentStatisticsEvent, AgentStatisticsSubscription, StatisticsService,
+        AgentDirectory, AgentStatisticsEvent, AgentStatisticsSubscription, ResolvedAgent,
+        StatisticsService,
     };
     use crate::studio::storage::write_behind::ThreadWriteBehindWriter;
 
@@ -570,6 +583,23 @@ pub(in crate::studio::runtime::acp_business::resources) mod test_support {
     pub(in crate::studio::runtime::acp_business::resources) const MODEL: &str = "gemini-3-pro";
     const INSTANCE: u64 = 7;
     const EPOCH: u64 = 1_700_000_000;
+
+    /// 目录 owner 的确定性替身：只认识 Harness 的唯一成员，thread 即会话 root；不激活
+    /// 任何资源。
+    struct HarnessDirectory {
+        thread_id: String,
+        member: ResolvedAgent,
+    }
+
+    impl AgentDirectory for HarnessDirectory {
+        fn resolve(&self, thread_id: &str) -> Result<Option<ResolvedAgent>> {
+            Ok((thread_id == self.thread_id).then(|| self.member.clone()))
+        }
+
+        fn knows(&self, agent: &AgentKey) -> bool {
+            &self.member.agent == agent
+        }
+    }
 
     pub(in crate::studio::runtime::acp_business::resources) struct Harness {
         pub(in crate::studio::runtime::acp_business::resources) service: StatisticsService,
@@ -587,11 +617,6 @@ pub(in crate::studio::runtime::acp_business::resources) mod test_support {
         let store = StudioStore::open(temp.path().join("data/studio.sqlite"))
             .await
             .expect("store");
-        let service = StatisticsService::new(
-            store.clone(),
-            ProductEventBus::new(store.clone(), ThreadWriteBehindWriter::new(store.clone())),
-            "acp-statistics-test".into(),
-        );
         let identity = AgentThreadIdentity {
             session_id: SessionId::new("session-a").expect("session id"),
             agent_id: AgentId::new("agent-1").expect("agent id"),
@@ -602,6 +627,20 @@ pub(in crate::studio::runtime::acp_business::resources) mod test_support {
             session_id: identity.session_id.clone(),
             agent_id: identity.agent_id.clone(),
         };
+        // 空产品目录不认识测试成员；目录替身让身份在首条事实之前就可解析。
+        let directory = Arc::new(HarnessDirectory {
+            thread_id: identity.thread_id.as_str().to_owned(),
+            member: ResolvedAgent {
+                agent: agent.clone(),
+                root_thread_id: identity.thread_id.clone(),
+            },
+        });
+        let service = StatisticsService::with_directory(
+            store.clone(),
+            ProductEventBus::new(store.clone(), ThreadWriteBehindWriter::new(store.clone())),
+            "acp-statistics-test".into(),
+            directory,
+        );
         let cancellation = CancellationToken::new();
         let statistics = AcpStatistics::bind(
             &service,
@@ -1125,6 +1164,35 @@ mod tests {
         assert_eq!(active.context_size_tokens, Some(200_000));
         assert_eq!(active.elapsed_ms, 0);
         assert!(active.live_rate.is_none());
+        // 不等读端排空、连续输入进度与新占用：之后的进度样本也带上 run 的最新占用。
+        let delayed_sequence = harness.statistics.next_sequence();
+        for observation in [
+            progress(1, 160, 1_000),
+            usage_update(Some(1), 51_000, 200_000, None),
+            progress(1, 320, 2_000),
+        ] {
+            harness.statistics.observe(observation);
+        }
+        // 在后续样本之前取得序号的旧观测最后才交付。
+        harness.statistics.submit_live(
+            delayed_sequence,
+            run(1),
+            0,
+            None,
+            Some(50_000),
+            Some(200_000),
+        );
+        let live = wait_for(&mut subscription, |snapshot| {
+            snapshot
+                .active
+                .as_ref()
+                .is_some_and(|active| active.elapsed_ms == 2_000)
+        })
+        .await?;
+        let active = live.active.as_ref().expect("active run");
+        assert_eq!(active.elapsed_ms, 2_000);
+        assert_eq!(active.context_used_tokens, Some(51_000));
+        assert_eq!(active.context_size_tokens, Some(200_000));
         harness.statistics.observe(completed(
             1,
             PromptOutcome::Succeeded,
@@ -1146,20 +1214,26 @@ mod tests {
             .service
             .subscribe_agent(harness.agent.clone())
             .await?;
-        // 占用先于 start 和进度到达：随首条进度一起报告，沿用进度的 elapsed，不是 0。
-        harness
-            .statistics
-            .observe(usage_update(Some(1), 40_000, 200_000, None));
-        harness.statistics.observe(progress(1, 160, 1_000));
+        // 占用 → start → 进度连续到达、不等读端排空：start 的样本即使被合并，首条进度
+        // 也带着这份占用，并沿用进度的 elapsed，不是 0。
+        for observation in [
+            usage_update(Some(1), 40_000, 200_000, None),
+            started(1),
+            progress(1, 160, 1_000),
+        ] {
+            harness.statistics.observe(observation);
+        }
         let live = wait_for(&mut subscription, |snapshot| {
-            snapshot.active.as_ref().is_some_and(|active| {
-                active.context_used_tokens == Some(40_000) && active.live_rate.is_none()
-            })
+            snapshot
+                .active
+                .as_ref()
+                .is_some_and(|active| active.elapsed_ms == 1_000)
         })
         .await?;
         let active = live.active.as_ref().expect("active run");
         assert_eq!(active.run_id, "7:1");
-        assert_eq!(active.elapsed_ms, 1_000);
+        assert_eq!(active.context_used_tokens, Some(40_000));
+        assert!(active.live_rate.is_none());
         // 迟到的 start 不重置基线：之后的占用仍沿用最近一次进度的 elapsed。
         harness.statistics.observe(started(1));
         harness
@@ -1189,6 +1263,11 @@ mod tests {
                 .as_ref()
                 .map(|rate| (rate.interval_tokens, rate.interval_millis)),
             Some((40, 1_000))
+        );
+        assert_eq!(
+            active.context_used_tokens,
+            Some(41_000),
+            "the progress sample carries the run's latest occupancy"
         );
         harness.statistics.observe(completed(
             1,
