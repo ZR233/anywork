@@ -1660,6 +1660,13 @@ async fn native_live_forwarder_collects_without_observers_and_ends_with_the_exec
         member.thread_id.as_str().into(),
         Some(DynModelSession::new(script)),
     )?;
+    // 真实 Native 目录要求每次模型请求都带三件内置控制工具：复用测试夹具的主线装配。
+    thread
+        .register_tools(crate::test_fixture_binding_host::native_tools(
+            pl_tool::lua::LuaTool::new(),
+            [],
+        ))
+        .await?;
     let native =
         fixture
             .service
@@ -1806,48 +1813,24 @@ async fn native_live_forwarder_collects_without_observers_and_ends_with_the_exec
 /// 结束动作的撤销段不跨等待：`end_native_execution` 在首次 poll 内就停止转发、结束租约并移除
 /// 登记，只有等待转发真实退出会 Pending。关闭流程在该等待期间被取消时，租约已经结束：
 /// 迟到 Live 输入被拒绝且不复活前台状态，重试是幂等 no-op，不需要任何一方补做 join。
+/// 夹具只做正常绑定（真实 Core 总线上的转发任务随之安装），不发送模型请求。
 #[tokio::test]
 async fn native_execution_end_revokes_the_lease_before_the_cancellable_join() -> Result<()> {
     use std::future::Future as _;
 
-    use any_agent::context::ContextContent;
-    use any_agent::model::DynModelSession;
-    use any_agent::thread::{AgentHost, ModelStepLimit, TurnInput};
-    use tokio_util::sync::CancellationToken;
+    use any_agent::thread::AgentHost;
 
     let member = member("session-a", "agent-1", "thread-1", "root-1");
     let fixture = fixture(std::slice::from_ref(&member)).await?;
     let execution = member.execution("instance-1");
-    let script = TelemetryScript {
-        release: None,
-        attempt_id: Arc::new(Mutex::new(String::new())),
-        samples: vec![(0, 1_000, 12)],
-    };
-    let thread = AgentHost::start_current(
-        member.thread_id.as_str().into(),
-        Some(DynModelSession::new(script)),
-    )?;
-    let native =
-        fixture
-            .service
-            .bind_native_execution(execution.clone(), &thread, Some("run-1".into()))?;
+    // 正常绑定即在真实 Core 的遥测总线上安装 Live 转发任务；本例不发送模型请求，
+    // 前台状态经官方 Live 输入直接建立，只为让"结束"有可观察的撤销对象。
+    let thread = AgentHost::start_current(member.thread_id.as_str().into(), None)?;
+    let native = fixture
+        .service
+        .bind_native_execution(execution.clone(), &thread, None)?;
     thread.install_api_call_sink(Arc::new(native));
-    tokio::time::timeout(Duration::from_secs(10), async {
-        thread
-            .run_turn(TurnInput {
-                turn_id: "turn-1".into(),
-                attempt_prefix: "turn-1".into(),
-                content: vec![ContextContent::Text {
-                    text: "hello".into(),
-                }],
-                max_model_steps: ModelStepLimit::Limited(1_u32.try_into().unwrap()),
-                cancellation: CancellationToken::new(),
-            })
-            .await
-    })
-    .await??;
     let agent = &member.agent;
-    wait_live(&fixture, agent, |active| active.elapsed_ms == 1_000).await?;
     let sink = StatisticsSink::new(
         fixture
             .service
@@ -1859,6 +1842,14 @@ async fn native_execution_end_revokes_the_lease_before_the_cancellable_join() ->
             .cloned()
             .expect("registered lease"),
     );
+    sink.try_submit(StatisticsInput::Live(live_at(
+        "instance-1",
+        1,
+        1_000,
+        12,
+        0,
+    )))?;
+    wait_live(&fixture, agent, |active| active.source_sequence == 1).await?;
     {
         let registered = || {
             fixture
