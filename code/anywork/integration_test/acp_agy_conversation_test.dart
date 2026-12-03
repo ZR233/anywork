@@ -8,7 +8,12 @@ import 'package:anywork/src/features/conversation/composer/views/start_model_sel
 import 'package:anywork/src/shared/studio_driver_keys.dart';
 import 'package:anywork_client/acp.dart';
 import 'package:anywork_client/acp_sessions.dart';
-import 'package:anywork_client/statistics.dart' show StatisticsSample;
+import 'package:anywork_client/statistics.dart'
+    show
+        ObservationUnit,
+        StatisticsEvidence,
+        StatisticsSample,
+        StatisticsSource;
 import 'package:anywork_client/studio_client.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
@@ -729,46 +734,51 @@ void main() {
             performance!.estimatedOutputTokens *
             1000 /
             performance.responseMillis;
-        if (commandArgs case ['acp']) {
-          await scene.until(
-            () => owner.state.measuredTokensPerSecond != null,
-            'Real agy measurements reach the ACP session',
-          );
-        }
-        final measuredSpeed = owner.state.measuredTokensPerSecond;
         await tester.pump();
         final readout = tester.widget<AcpThroughputReadoutView>(
           find.byType(AcpThroughputReadoutView),
         );
-        expect(
-          readout.tokensPerSecond,
-          closeTo(measuredSpeed ?? estimatedSpeed, 0.0001),
-        );
+        // 速度读数统一来自 Agent 统计快照：尚未被 AGY 实测升级时必须是正文估算值
+        // （界面标注 ≈），被实测升级后与估算分离，不再用估算冒充实测。
+        expect(readout.tokensPerSecond, isNotNull);
+        if (readout.estimated) {
+          expect(readout.tokensPerSecond, closeTo(estimatedSpeed, 0.0001));
+        } else {
+          expect(readout.tokensPerSecond, greaterThan(0));
+        }
         expect(observedSpeeds, isNotEmpty, reason: 'No pre-completion speed');
         final statistics = graph.statisticsRepository;
         final demand = statistics.acquireVisibleDemand();
         addTearDown(demand.release);
         List<StatisticsSample>? samples() => statistics.state.snapshot?.history
-            .where(
-              (sample) =>
-                  sample.threadId == threadId && sample.isAcpTextEstimate,
-            )
+            .where((sample) => sample.threadId == threadId)
             .toList();
         await scene.until(
           () => samples()?.isNotEmpty == true,
           'ACP speed reaches production statistics',
         );
         final sample = samples()!.single;
-        expect(sample.completionTokens, performance.estimatedOutputTokens);
-        expect(sample.totalResponseMillis, performance.responseMillis);
-        expect(sample.tokensPerSecond, closeTo(estimatedSpeed, 0.0001));
+        expect(sample.unit, ObservationUnit.acpPrompt);
+        if (sample.isAcpTextEstimate) {
+          expect(sample.evidence, StatisticsEvidence.estimated);
+          expect(sample.completionTokens, performance.estimatedOutputTokens);
+          expect(sample.totalResponseMillis, performance.responseMillis);
+          expect(sample.tokensPerSecond, closeTo(estimatedSpeed, 0.0001));
+        } else {
+          expect(sample.source, StatisticsSource.agYLog);
+          expect(sample.evidence, StatisticsEvidence.measured);
+          expect(sample.reportedModel, isNull);
+          expect(sample.tokensPerSecond, greaterThan(0));
+        }
         evidence['textPerformance'] = {
           'liveSamples': observedSpeeds.length,
           'estimatedOutputTokens': performance.estimatedOutputTokens,
           'responseMillis': performance.responseMillis,
           'tokensPerSecond': estimatedSpeed,
         };
-        evidence['measuredTokensPerSecond'] = measuredSpeed;
+        evidence['globalHistorySource'] = sample.source.name;
+        evidence['globalHistoryCallCount'] = sample.callCount;
+        evidence['measuredThroughputChannel'] = 'agent-statistics';
         demand.release();
         await record('real-agy-speed-visible-and-recorded');
       }

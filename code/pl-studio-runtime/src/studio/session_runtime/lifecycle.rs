@@ -103,6 +103,9 @@ impl SessionRuntime {
         incarnation: &Arc<()>,
         purpose: ClosePurpose,
     ) -> Result<(), ThreadAssemblyError> {
+        // The core is closed and can no longer produce receipts or telemetry: end this
+        // execution's statistics binding before its storage and resources are released.
+        self.finish_execution_statistics(id).await;
         if purpose == ClosePurpose::Preserve {
             // A failed History save retains the original binding and physical captures for retry.
             self.drain_observation_for_purpose(id, purpose).await?;

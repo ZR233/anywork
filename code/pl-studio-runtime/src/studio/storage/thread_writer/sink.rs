@@ -30,6 +30,15 @@ pub(super) enum Step {
 
 pub(super) struct DesktopHistory {
     pub(super) store: StudioStore,
+    /// 生产路径不再从这里取统计身份（原生 sink 由唯一统计服务按目录身份绑定）；测试与基准
+    /// 仍通过它拿到 Thread 身份来重放投影。
+    #[cfg_attr(
+        not(any(test, feature = "benchmarks")),
+        expect(
+            dead_code,
+            reason = "only test and benchmark projections address the Thread identity here"
+        )
+    )]
     pub(super) thread: crate::Thread,
     pub(super) conversation: Arc<crate::studio::conversation_store::ConversationStore>,
     owner: usize,
@@ -494,13 +503,10 @@ impl ThreadStorageSink {
         self
     }
 
-    pub(crate) fn native_call_sink(&self) -> crate::studio::storage::calls::NativeCallSink {
-        let desktop = self.0.desktop();
-        desktop.store.calls().native_call_sink(
-            &desktop.thread.root_thread_id,
-            &self.0.thread_id,
-            self.1.clone(),
-        )
+    /// 该 writer 登记的 run export run id；统计绑定把它作为账本 `run_id` 交给原生回执入口。
+    /// 统计 sink 本身由唯一统计服务按 Agent 身份构造，History 与统计生命周期在此解耦。
+    pub(crate) fn export_run_id(&self) -> Option<Arc<str>> {
+        self.1.clone()
     }
 
     pub(crate) fn binding(&self) -> ThreadStorageBinding {

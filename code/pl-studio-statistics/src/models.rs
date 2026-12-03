@@ -2,6 +2,8 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use crate::{Evidence, ObservationUnit, Source};
+
 /// Global performance projection retained for the existing HTTP product API.
 ///
 /// GUI readers use the independently versioned feed and immutable read scopes in this module.
@@ -76,6 +78,14 @@ pub struct StudioModelPerformanceSample {
     pub thread_id: String,
     pub call_id: String,
     pub purpose: Option<String>,
+    #[serde(default)]
+    pub source: Source,
+    #[serde(default)]
+    pub evidence: Evidence,
+    /// Unclassified historical samples have no known observation unit.
+    pub unit: Option<ObservationUnit>,
+    /// Verified internal model calls within this prompt, when measured.
+    pub call_count: Option<u64>,
     pub first_output_source: pl_protocol::FirstOutputSource,
     pub usage_status: UsageReportStatus,
     pub ttft_availability: MetricAvailability,

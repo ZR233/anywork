@@ -1970,6 +1970,7 @@ pub(crate) mod archive_tests {
                     preparation_storage: None,
                     observation_installed: false,
                     joined: false,
+                    statistics: None,
                 }
             } else {
                 CloseStorage::Attaching {

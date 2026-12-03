@@ -40,6 +40,7 @@ flowchart LR
 | --- | --- | --- | --- |
 | 项目、目录、配置、模型目录、服务状态 | Rust 对应领域所有者 | 各领域只读模型归约器（reducer） | 各自 `ResourceStamp`；领域关闭或应用退出 |
 | 模型统计汇总、推理强度和请求速度档位细分与调用历史 | Rust 统计所有者 | 独立 `StatisticsRepository` 归约器 | 所有者／统计材料来源；绑定页面可见需求与应用关闭（见 [§25.13](#2513-独立统计领域与呈现模块)） |
+| 按 Agent 的用量、实时速度、费用与调用历史 | Rust 唯一统计服务 | Client `AgentStatisticsRepository`（每个 `AgentKey` 一条按需共享的读 feed） | `AgentKey` 与快照 `ownerEpoch`/`revision`；最后一个观察者离开即关闭 feed，不取消采集（见 [§25.13](#2513-独立统计领域与呈现模块)） |
 | 轮次、活动、用量、交互与运行时元数据 | Rust 会话（`Thread`）所有者与 `SessionMetaLayer` | Client 单一 `ConversationSession` 归约器 | 会话 ID 与 `owner epoch`；选择切换结束观察，不终止轮次 |
 | 不可变历史与未入库内存拼接、封组 `WorkRange` 与 Flyer 增量补丁 | Rust `HistoryStore` + `TimelineDataLayer` | SDK 机械转发；Flutter `TimelineSessionOwner` 串行驱动 `InMemoryChatController` | `database_id`、稳定 `msg:<seq>`/`work:<first_seq>` 行身份、阅读代次 |
 | 实时状态栏状态机（思考工作组/流式正文/压缩/重连） | Rust `LiveStatusDataLayer` | Client 发布不可变 `LiveStatusSnapshot` | 会话 ID 与状态机修订号；仅驱动 `LiveStatusBar`，不触发主时间线重建 |
@@ -76,7 +77,7 @@ ACP 的待决提问与 Plan 确认由同一业务会话资源观察，使用真�
 
 每个 Client 按产品成员持有唯一 `AcpConversationSession`，持续消费同次 open 的原观察入口，将消息、思考、工具、Plan、权限及配置归约成不可变临时呈现值，工具按原 `toolCallId` 更新。打开相同成员复用可用的 owner，组件重建、隐藏和页面切换不重新打开或关闭成员。重启后按原成员关联与对端实际能力恢复，历史可能不完整。若打开失败、连接断开或观察失效，输入区保留草稿，用户通过原发送动作尝试恢复。Client 对每个成员只准入一次发送，等待恢复和业务发布后才提交本次冻结输入。恢复失败则保留草稿并呈现失败原因，下一次发送可重试。迟到结果仅结算原实例，恢复期间的编辑留在草稿，旧消息和交互不自动重发。协议运行资格、控制和有序配置规则见 [28.11](./28-acp.md#2811-acp-业务会话与原生内容通路)。
 
-ACP 状态栏外层装配稳定成员身份与布局。连接和运行状态、上下文、词元速度、累计费用及外部历史入口由所属组件独立订阅。上下文、费用与会话详情在浮层打开时订阅各自投影。词元速度项只订阅当前展示值。`AcpConversationSession` 从 `Accepted.infoSnapshot` 恢复驻留会话的读数，并将实测速度与原会话及轮次身份核对后用于呈现。生成中的正文估算、工具和权限等待，以及观察断开的读数保留遵循 [ACP 会话契约](./28-acp.md#2811-acp-业务会话与原生内容通路)。上下文、费用与会话状态在断开或出现观察缺口后标记为上次快照。圆环、悬停弹层和单行呈现见 [19](./19-studio-ui.md#markdown-排版与上下文状态栏)。
+ACP 状态栏外层装配稳定成员身份与布局。连接和运行状态、上下文、词元速度、累计费用及外部历史入口由所属组件独立订阅。上下文、费用与会话详情在浮层打开时订阅各自投影。词元速度项只订阅当前展示值。Native 与 ACP 的速度、用量、上下文与费用都只消费所属 Agent 的统计快照：界面不做 token 差分、不累加费用、不特判 AGY 实测，也不保存另一份历史；协议会话快照只用于协议自身的上下文与对端费用读数，不作为速度来源。重新附着驻留会话时读数来自冷查询或新订阅的基线，而不是 `Accepted.infoSnapshot` 中的速度。生成中的正文估算、工具和权限等待，以及观察断开的读数保留遵循 [ACP 会话契约](./28-acp.md#2811-acp-业务会话与原生内容通路)。上下文、费用与会话状态在断开或出现观察缺口后标记为上次快照。圆环、悬停弹层和单行呈现见 [19](./19-studio-ui.md#markdown-排版与上下文状态栏)。
 
 ACP 右侧栏「智能体信息」面板仅在面板可见时按需调用 `AcpBusinessPort.readAgentInfo(target)` 读取当前实例只读快照，不额外建立协议订阅，也不触发进程启动、Host MCP 挂载或外部 RPC。面板保持可见期间，其 ViewModel 监听现有 `AcpConversationState` 的轻量变化信号（实例代次、连接状态、配置选项／模式引用、已完成轮次与宿主工作流修订）触发增量重读，并按请求代次丢弃迟到结果；面板关闭后立即释放读取需求，不影响原 `AcpConversationSession` 生命周期。
 
@@ -410,6 +411,10 @@ SSH 产品状态只表达当前显式连接：disconnected、connecting、ready�
 统计材料只在实际变化时冻结为不可变集合；状态头部更新共享原材料，不重新复制全量历史。呈现层在历史材料与筛选条件均未变化时复用筛选结果，调用行以真实 Thread/调用复合身份保持稳定，不按模型与列表索引猜身份。原因、用途和观测来源消费类型化领域值，不解析原始日志或调用 ID 字符串。
 
 会话总费用的已知金额和完整性分别呈现。Client 与桥接保留后端明确交付的 `hasIncompleteUsage`，总览在显示金额的同时提示用量不完整，不把可估价视作计数已终结；无价格、统计待写入和读取故障沿各自状态展示。前端不重新计算完整性、不增加计费定时器，也不在当前格式读取时把缺失标志默认成完整。已保存摘要与旧格式维护的边界见 [17](./17-studio-storage.md)。
+
+按 Agent 的统计读模型与全局模型统计并列于同一统计领域：`anywork_client` 的 `AgentStatisticsPort` 由 FRB 或 HTTP 适配器实现，提供 `openFeed`、`readSnapshot`、`readCost` 与 `readHistory`；每个 `AppGraph` 装配一个 `AgentStatisticsRepository`。同一个 `AgentKey` 在至少一个观察者持有期间只有一条共享读 feed：首个观察者打开、最后一个离开时关闭，所有观察者收到同一 latest-value 状态；取消观察只释放自身需求，绝不取消 Agent、采集或其他订阅。每次 feed 尝试在首个 `await` 前绑定资源，迟到的打开、事件或关闭只能结算该尝试。查询返回「已知」或「未找到」两种值：未找到是预期业务结果而非异常；已知的 Agent 没有数据时得到空快照与未知用量、未知费用，从不显示零消耗。冷 Agent 直接从已保存事实回答而不被激活；一次性读取与 `refresh` 只读已提交材料，不触发网络、保存或执行。事实来源与快照字段见 [18.2.2](./18-studio-state.md#1822-统计观察与不可变读取)。
+
+feed 的首帧是注册时同一 revision 的完整基线，之后只接纳更新的快照。基线固定本 feed 的 `ownerEpoch`；此后另一 epoch 的事件是上一 owner 的迟到事件，重复或更低的 revision 是当前域内的陈旧事件，另一 Agent 的快照是误投递，三者都不发布。`Deleted` 只在 agent key 匹配时结束 feed 并发布无快照的 `deleted` 状态，其他 Agent 的删除是误投递。`notFound` 与 `deleted` 不携带快照；`reconnecting`、`failed` 与 `closed` 保留上一份完整快照并说明它为何不是就绪值。Widget、Riverpod 与连接器只做格式化、本地筛选与呈现：不做 token 差分、不累加费用、不特判 AGY 实测、不保存第二份历史；Native 与 ACP 的状态栏都从这里读取速度、累计用量、费用与上下文。切换 Agent 先解除旧订阅，迟到事件由 `ownerEpoch` 与 agent key 双重核对；冷 Agent 同样可展示已保存统计。
 
 ## 25.14 账号分域与可预览呈现
 

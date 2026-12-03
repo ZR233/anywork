@@ -410,7 +410,8 @@ impl ConnectorManager {
                 },
             )?,
         );
-        let calls = host.connector_calls();
+        // 独立宿主经唯一统计服务绑定身份；不再把裸 CallsStore 当统计入口。
+        let statistics = host.statistics().clone();
         drop(host);
         if lane.resident.is_none() {
             let (file_tx, files) = tokio::sync::mpsc::unbounded_channel();
@@ -418,7 +419,7 @@ impl ConnectorManager {
                 id,
                 directory,
                 self.inner.lanes.history_budget.clone(),
-                &calls,
+                &statistics,
                 resources.clone(),
                 file_tx,
                 commands,

@@ -18,7 +18,7 @@ import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 import 'thread_stream.dart';
 part 'acp_business.freezed.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`
 
 class BridgeAcpAgentCapabilities {
   final bool image;
@@ -711,37 +711,6 @@ class BridgeAcpListResponse {
           meta == other.meta;
 }
 
-class BridgeAcpMeasuredThroughput {
-  final BridgeAcpRunId run;
-  final BigInt outputTokens;
-  final BigInt responseMillis;
-  final BigInt calls;
-
-  const BridgeAcpMeasuredThroughput({
-    required this.run,
-    required this.outputTokens,
-    required this.responseMillis,
-    required this.calls,
-  });
-
-  @override
-  int get hashCode =>
-      run.hashCode ^
-      outputTokens.hashCode ^
-      responseMillis.hashCode ^
-      calls.hashCode;
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is BridgeAcpMeasuredThroughput &&
-          runtimeType == other.runtimeType &&
-          run == other.run &&
-          outputTokens == other.outputTokens &&
-          responseMillis == other.responseMillis &&
-          calls == other.calls;
-}
-
 class BridgeAcpMemberCloseFailure {
   final String threadId;
   final String message;
@@ -1197,9 +1166,6 @@ sealed class BridgeAcpSessionEvent with _$BridgeAcpSessionEvent {
   const factory BridgeAcpSessionEvent.completed({
     required BridgeAcpCompletedRun completed,
   }) = BridgeAcpSessionEvent_Completed;
-  const factory BridgeAcpSessionEvent.measuredThroughputUpdated({
-    required BridgeAcpMeasuredThroughput throughput,
-  }) = BridgeAcpSessionEvent_MeasuredThroughputUpdated;
   const factory BridgeAcpSessionEvent.workflowStateUpdated({
     required BridgeAcpWorkflowStateSnapshot state,
   }) = BridgeAcpSessionEvent_WorkflowStateUpdated;
@@ -1279,7 +1245,6 @@ class BridgeAcpSessionInfoSnapshot {
   final BridgeAcpCostSnapshot? cost;
   final BridgeAcpTextPerformanceSnapshot? textPerformance;
   final BridgeAcpRunId? textPerformanceRun;
-  final BridgeAcpMeasuredThroughput? measuredThroughput;
   final String? lastStopReason;
   final BridgeAcpServerInfoSnapshot? serverInfo;
   final List<BridgeAcpConfigItemSnapshot> activeConfig;
@@ -1291,7 +1256,6 @@ class BridgeAcpSessionInfoSnapshot {
     this.cost,
     this.textPerformance,
     this.textPerformanceRun,
-    this.measuredThroughput,
     this.lastStopReason,
     this.serverInfo,
     required this.activeConfig,
@@ -1305,7 +1269,6 @@ class BridgeAcpSessionInfoSnapshot {
       cost.hashCode ^
       textPerformance.hashCode ^
       textPerformanceRun.hashCode ^
-      measuredThroughput.hashCode ^
       lastStopReason.hashCode ^
       serverInfo.hashCode ^
       activeConfig.hashCode ^
@@ -1321,7 +1284,6 @@ class BridgeAcpSessionInfoSnapshot {
           cost == other.cost &&
           textPerformance == other.textPerformance &&
           textPerformanceRun == other.textPerformanceRun &&
-          measuredThroughput == other.measuredThroughput &&
           lastStopReason == other.lastStopReason &&
           serverInfo == other.serverInfo &&
           activeConfig == other.activeConfig &&

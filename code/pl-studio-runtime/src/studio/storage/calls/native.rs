@@ -7,6 +7,7 @@ pub(super) struct NativeCall {
     root_thread_id: Arc<str>,
     thread_id: Arc<str>,
     run_id: Option<Arc<str>>,
+    identity: Option<CallIdentity>,
     receipt: ApiCallEvent,
 }
 
@@ -15,6 +16,7 @@ pub(crate) struct NativeCallSink {
     root_thread_id: Arc<str>,
     thread_id: Arc<str>,
     run_id: Option<Arc<str>>,
+    identity: Option<CallIdentity>,
     writer: Arc<CallsWriter>,
 }
 
@@ -33,6 +35,7 @@ impl ApiCallEventSink for NativeCallSink {
             root_thread_id: self.root_thread_id.clone(),
             thread_id: self.thread_id.clone(),
             run_id: self.run_id.clone(),
+            identity: self.identity.clone(),
             receipt,
         };
         if self.writer.native_tx.try_send(event).is_err() {
@@ -48,16 +51,36 @@ pub(crate) struct RunLedgerEntry {
 }
 
 impl CallsStore {
+    /// 未绑定 Agent 身份的 Native 入口；账本仍写 `kind='native'`，身份列留待回填。
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "测试夹具用的无身份入口；生产只经 native_call_sink_for_agent"
+        )
+    )]
     pub(crate) fn native_call_sink(
         &self,
         root: &str,
         thread: &str,
         run_id: Option<Arc<str>>,
     ) -> NativeCallSink {
+        self.native_call_sink_for_agent(root, thread, run_id, None)
+    }
+
+    /// 绑定执行实例身份的 Native 入口；身份随终态一起进入账本、累计摘要与样本。
+    pub(crate) fn native_call_sink_for_agent(
+        &self,
+        root: &str,
+        thread: &str,
+        run_id: Option<Arc<str>>,
+        identity: Option<CallIdentity>,
+    ) -> NativeCallSink {
         NativeCallSink {
             root_thread_id: Arc::from(root),
             thread_id: Arc::from(thread),
             run_id,
+            identity,
             writer: self.writer.clone(),
         }
     }
@@ -76,7 +99,7 @@ impl CallsStore {
         after: Option<&(i64, String)>,
     ) -> Result<Vec<RunLedgerEntry>> {
         const SELECT: &str = "SELECT recorded_at,inference_id,billing_json FROM api_call_ledger
-            WHERE thread_id=? AND run_id=?";
+            WHERE kind='native' AND thread_id=? AND run_id=?";
         const ORDER: &str = "ORDER BY recorded_at,inference_id LIMIT 64";
         let mut params = vec![thread_id.into(), run_id.into()];
         let sql = if let Some((recorded_at, inference_id)) = after {
@@ -130,14 +153,26 @@ pub(super) async fn add_thread_usage(
     tx: &DatabaseTransaction,
     thread_id: &str,
     billing: &any_agent::context::OpaquePayload,
+    identity: Option<&CallIdentity>,
 ) -> Result<()> {
     let receipt = pl_model::runtime::model_saved_sub_attempt_receipt(billing)?;
     let mut summary = read_thread_usage(tx, thread_id).await?;
     fold_receipt(&mut summary, thread_id, &receipt);
     tx.execute_raw(statement(
-        "INSERT INTO call_usage_totals(thread_id,summary_json) VALUES(?,?)
-         ON CONFLICT(thread_id) DO UPDATE SET summary_json=excluded.summary_json",
-        vec![thread_id.into(), serde_json::to_string(&summary)?.into()],
+        "INSERT INTO call_usage_totals(thread_id,summary_json,session_id,agent_id) VALUES(?,?,?,?)
+         ON CONFLICT(thread_id) DO UPDATE SET summary_json=excluded.summary_json,
+            session_id=COALESCE(call_usage_totals.session_id,excluded.session_id),
+            agent_id=COALESCE(call_usage_totals.agent_id,excluded.agent_id)",
+        vec![
+            thread_id.into(),
+            serde_json::to_string(&summary)?.into(),
+            identity
+                .map(|identity| identity.agent.session_id.clone())
+                .into(),
+            identity
+                .map(|identity| identity.agent.agent_id.clone())
+                .into(),
+        ],
     ))
     .await?;
     Ok(())
@@ -227,6 +262,7 @@ impl NativeCall {
             record,
             self.receipt.payload,
             self.run_id,
+            self.identity,
         ))
     }
 }

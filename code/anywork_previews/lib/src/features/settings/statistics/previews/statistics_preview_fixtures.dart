@@ -51,6 +51,9 @@ StatisticsSnapshot statisticsServiceTierSnapshot() {
           threadId: 'preview-thread',
           callId: 'preview-call-$index',
           purpose: 'primary',
+          source: StatisticsSource.nativeApi,
+          evidence: StatisticsEvidence.measured,
+          unit: ObservationUnit.apiAttempt,
           firstOutputSource: FirstOutputSource.incremental,
           usageStatus: UsageReportStatus.reported,
           ttftAvailability: MetricAvailability.available,
@@ -142,6 +145,7 @@ StatisticsSnapshot _statisticsPaginationSnapshot({
     final tierIndex = (index ~/ 2) % tiers.length;
     final accountIndex = accountForModel[modelIndex];
     final mismatch = mismatchIndexes.contains(index);
+    final estimate = index % 17 == 5;
     final completionTokens = 480 + (index * 37) % 1400 + drift * 90;
     final ttftMillis =
         baseTtftMillis[tierIndex] + (index * 53) % 240 + drift * 30;
@@ -153,7 +157,14 @@ StatisticsSnapshot _statisticsPaginationSnapshot({
       StatisticsSample(
         threadId: 'preview-thread-${index ~/ 4}',
         callId: 'preview-call-${index.toString().padLeft(4, '0')}',
-        purpose: index % 17 == 5 ? 'acpTextEstimate' : 'primary',
+        purpose: estimate ? 'acpTextEstimate' : 'primary',
+        source: estimate
+            ? StatisticsSource.acpTextEstimate
+            : StatisticsSource.nativeApi,
+        evidence: estimate
+            ? StatisticsEvidence.estimated
+            : StatisticsEvidence.measured,
+        unit: estimate ? ObservationUnit.acpPrompt : ObservationUnit.apiAttempt,
         firstOutputSource: FirstOutputSource.incremental,
         usageStatus: UsageReportStatus.reported,
         ttftAvailability: MetricAvailability.available,

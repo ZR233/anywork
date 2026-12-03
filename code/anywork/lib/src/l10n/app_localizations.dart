@@ -15645,6 +15645,66 @@ abstract class AppLocalizations {
   /// **'Activated skill · {name}'**
   String workGroupSkillActivated(String name);
 
+  /// No description provided for @statisticsSource.
+  ///
+  /// In en, this message translates to:
+  /// **'Source'**
+  String get statisticsSource;
+
+  /// No description provided for @statisticsEvidence.
+  ///
+  /// In en, this message translates to:
+  /// **'Evidence'**
+  String get statisticsEvidence;
+
+  /// No description provided for @statisticsUnit.
+  ///
+  /// In en, this message translates to:
+  /// **'Unit'**
+  String get statisticsUnit;
+
+  /// No description provided for @statisticsSourceNativeApi.
+  ///
+  /// In en, this message translates to:
+  /// **'Native API'**
+  String get statisticsSourceNativeApi;
+
+  /// No description provided for @statisticsSourceAcpProtocol.
+  ///
+  /// In en, this message translates to:
+  /// **'ACP protocol'**
+  String get statisticsSourceAcpProtocol;
+
+  /// No description provided for @statisticsSourceAgyLog.
+  ///
+  /// In en, this message translates to:
+  /// **'AGY log'**
+  String get statisticsSourceAgyLog;
+
+  /// No description provided for @statisticsEvidenceMeasured.
+  ///
+  /// In en, this message translates to:
+  /// **'Measured'**
+  String get statisticsEvidenceMeasured;
+
+  /// No description provided for @statisticsEvidenceEstimated.
+  ///
+  /// In en, this message translates to:
+  /// **'Estimated'**
+  String get statisticsEvidenceEstimated;
+
+  /// No description provided for @statisticsUnitApiAttempt.
+  ///
+  /// In en, this message translates to:
+  /// **'API attempt'**
+  String get statisticsUnitApiAttempt;
+
+  /// No description provided for @statisticsUnitAcpPrompt.
+  ///
+  /// In en, this message translates to:
+  /// **'ACP prompt'**
+  String get statisticsUnitAcpPrompt;
+
   /// No description provided for @composerCancelPreparation.
   ///
   /// In en, this message translates to:

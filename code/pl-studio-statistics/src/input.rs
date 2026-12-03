@@ -1,0 +1,497 @@
+//! Source-independent facts admitted into the statistics service.
+//!
+//! Producers hand over explicit enum values, never JSON with string event names. Every optional
+//! field is unknown (`None`) rather than zero-filled, so a reported zero and a missing value stay
+//! distinguishable through persistence and into the published snapshot.
+
+use pl_protocol::FirstOutputSource;
+use serde::{Deserialize, Serialize};
+
+use crate::agent::AgentKey;
+use crate::models::UsageReportStatus;
+
+/// One fact admitted through a bound statistics sink.
+///
+/// The bound `AgentKey` is known to the sink and never travels inside the fact.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StatisticsInput {
+    /// Progress of the foreground attempt; latest-value, never billed and never accumulated.
+    Live(LiveObservation),
+    /// Final state of one API attempt or ACP prompt; the durable billing fact. Boxed so the
+    /// high-frequency live samples do not pay for the terminal's size.
+    Terminal(Box<TerminalObservation>),
+    /// Verified measurement completing an already admitted ACP terminal with the same record id.
+    AcpMeasurement(AcpMeasurement),
+    /// Cumulative cost an ACP peer reported for a remote session.
+    AcpCost(AcpCostObservation),
+    /// The bound execution finished: its live baseline ends and its admission closes.
+    ExecutionEnded,
+}
+
+/// Nature of the evidence behind a fact.
+///
+/// This is the sample's quality and never substitutes [`UsageReportStatus`], which only says how
+/// complete the original usage report was.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Evidence {
+    Measured,
+    Estimated,
+    #[default]
+    Unknown,
+}
+
+/// Producer that observed a fact.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Source {
+    NativeApi,
+    AcpProtocol,
+    /// ACP prompt text progress converted to tokens; never a measured model call.
+    AcpTextEstimate,
+    /// Verified generation log of an ACP agent.
+    AgYLog,
+    #[default]
+    LegacyUnknown,
+}
+
+/// What one terminal counts as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ObservationUnit {
+    /// One physical Native API transport attempt; a domain request retry has its own record.
+    ApiAttempt,
+    /// One ACP prompt whatever happened internally; never an API request count.
+    AcpPrompt,
+}
+
+/// Final result of one terminal.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Outcome {
+    Succeeded,
+    Failed,
+    Cancelled,
+    #[default]
+    Unknown,
+}
+
+/// Execution phase carried by a live observation.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StatisticsPhase {
+    Preparing,
+    AwaitingStorage,
+    #[default]
+    Running,
+    Stopping,
+}
+
+/// Raw usage counters of one report; every counter is independently unknown.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageCounters {
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    pub cache_read_tokens: Option<u64>,
+    pub cache_write_tokens: Option<u64>,
+    pub reasoning_tokens: Option<u64>,
+    pub total_tokens: Option<u64>,
+}
+
+/// Latencies of one terminal in milliseconds; a missing value was never measured.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimingObservation {
+    pub ttft_millis: Option<u64>,
+    /// Post-first-token generation time; a diagnostic, never a throughput denominator.
+    pub decode_millis: Option<u64>,
+    /// Total response time including the wait for the first token.
+    pub response_millis: Option<u64>,
+    pub first_output_source: FirstOutputSource,
+}
+
+impl TimingObservation {
+    /// The first-token boundary is either fully known inside the total response or fully unknown.
+    pub fn first_output_boundary_consistent(&self) -> bool {
+        match (self.ttft_millis, self.decode_millis) {
+            (None, None) => true,
+            (Some(ttft_millis), Some(decode_millis)) => match self.response_millis {
+                Some(response_millis) => {
+                    ttft_millis <= response_millis && decode_millis == response_millis - ttft_millis
+                }
+                None => false,
+            },
+            (Some(_), None) | (None, Some(_)) => false,
+        }
+    }
+
+    /// A known positive total response time with a consistent optional first-token boundary.
+    /// Only such timing pairs with output tokens for throughput.
+    pub fn has_throughput_sample(&self) -> bool {
+        matches!(self.response_millis, Some(response_millis) if response_millis > 0)
+            && self.first_output_boundary_consistent()
+    }
+
+    /// The measured first-token latency, only when the boundary is consistent.
+    pub fn ttft_sample(&self) -> Option<u64> {
+        if self.first_output_boundary_consistent() {
+            self.ttft_millis
+        } else {
+            None
+        }
+    }
+}
+
+/// Turn and run a terminal belongs to; either part may be unknown.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunCorrelation {
+    pub turn_id: Option<String>,
+    pub run_id: Option<String>,
+}
+
+/// Where a Native cost amount comes from, carried from the pricing outcome without re-pricing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CostSource {
+    /// Estimated from a frozen price list and the reported usage.
+    PriceEstimate,
+    /// The account is declared free of charge; the amount is a real zero.
+    NoCharge,
+    /// Pricing was attempted but no price applied; the amount is unknown, not zero.
+    Unpriced,
+    /// Monetary estimation was disabled for this request; the amount is unknown, not zero.
+    Disabled,
+    #[default]
+    LegacyUnknown,
+}
+
+/// One terminal's monetary contribution; `amount` is `None` when only the currency is known.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CostObservation {
+    pub amount: Option<f64>,
+    pub currency: String,
+    pub source: CostSource,
+}
+
+impl CostObservation {
+    /// # Errors
+    ///
+    /// Returns [`StatisticsAdmissionError::Invalid`] for a blank currency, an amount that is
+    /// negative or not finite, or an amount carried by a source that cannot price.
+    pub fn validate(&self) -> Result<(), StatisticsAdmissionError> {
+        if self.currency.trim().is_empty() {
+            return Err(StatisticsAdmissionError::Invalid {
+                reason: "cost currency is empty",
+            });
+        }
+        match self.amount {
+            Some(amount) if !amount.is_finite() || amount < 0.0 => {
+                Err(StatisticsAdmissionError::Invalid {
+                    reason: "cost amount must be finite and non-negative",
+                })
+            }
+            Some(_) if matches!(self.source, CostSource::Unpriced | CostSource::Disabled) => {
+                Err(StatisticsAdmissionError::Invalid {
+                    reason: "an unpriced cost cannot carry an amount",
+                })
+            }
+            None if matches!(
+                self.source,
+                CostSource::PriceEstimate | CostSource::NoCharge
+            ) =>
+            {
+                Err(StatisticsAdmissionError::Invalid {
+                    reason: "a priced cost source requires an amount",
+                })
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Final state of one API attempt or ACP prompt, normalized from any source.
+///
+/// `record_id` is the physical record identity (Native `inference_id`, ACP
+/// `acp:{generation}:{sequence}`): the same id with the same content is a no-op, the same id
+/// with different facts is a conflict. `completed_at` is the original observation time in UTC
+/// seconds, not the storage time. Every optional field is unknown rather than defaulted, so a
+/// reported zero stays `Some(0)`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalObservation {
+    pub record_id: String,
+    pub unit: ObservationUnit,
+    pub source: Source,
+    pub outcome: Outcome,
+    /// Original observation time in UTC seconds.
+    pub completed_at: i64,
+    pub purpose: Option<String>,
+    pub account_id: Option<String>,
+    pub account_name: Option<String>,
+    pub configured_model: Option<String>,
+    pub sent_model: Option<String>,
+    pub reported_model: Option<String>,
+    pub effort: Option<String>,
+    pub requested_service_tier: Option<String>,
+    pub correlation: RunCorrelation,
+    /// Verified internal API calls behind an ACP prompt; unknown without a measurement.
+    pub call_count: Option<u64>,
+    pub usage: UsageCounters,
+    pub timing: TimingObservation,
+    pub usage_status: UsageReportStatus,
+    pub evidence: Evidence,
+    /// Native pricing result; ACP prompt cost is reported per remote session instead.
+    pub cost: Option<CostObservation>,
+}
+
+impl TerminalObservation {
+    /// # Errors
+    ///
+    /// Returns [`StatisticsAdmissionError::Invalid`] for a blank record id or an invalid cost.
+    pub fn validate(&self) -> Result<(), StatisticsAdmissionError> {
+        if self.record_id.trim().is_empty() {
+            return Err(StatisticsAdmissionError::Invalid {
+                reason: "terminal record id is empty",
+            });
+        }
+        if let Some(cost) = &self.cost {
+            cost.validate()?;
+        }
+        Ok(())
+    }
+}
+
+/// Progress of the foreground attempt of one execution instance.
+///
+/// Live data is never billed, never enters the ledger and never accumulates into totals. The
+/// `(instance_id, run_id, transport_attempt)` key separates retries and auxiliary calls; a
+/// model change is a new run, so samples are never differenced across models.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveObservation {
+    pub instance_id: String,
+    /// Request or prompt the sample belongs to.
+    pub run_id: String,
+    pub turn_id: Option<String>,
+    /// Opaque purpose of an auxiliary call (title, review, compaction); such samples never
+    /// become the foreground display.
+    pub purpose: Option<String>,
+    pub transport_attempt: u32,
+    /// Monotonic sequence of the producing source; stale samples are ignored.
+    pub source_sequence: u64,
+    /// Time since the attempt started, as reported by the source.
+    pub elapsed_ms: u64,
+    /// Cumulative output tokens reported so far; `None` when this sample carried none.
+    pub output_tokens: Option<u64>,
+    /// Current context occupancy; this is not a cumulative token count.
+    pub context_used_tokens: Option<u64>,
+    pub context_size_tokens: Option<u64>,
+    pub phase: StatisticsPhase,
+    pub usage_status: UsageReportStatus,
+    pub evidence: Evidence,
+}
+
+impl LiveObservation {
+    /// # Errors
+    ///
+    /// Returns [`StatisticsAdmissionError::Invalid`] for blank identities or a context usage
+    /// larger than its size.
+    pub fn validate(&self) -> Result<(), StatisticsAdmissionError> {
+        if self.instance_id.trim().is_empty() || self.run_id.trim().is_empty() {
+            return Err(StatisticsAdmissionError::Invalid {
+                reason: "live observation identity is empty",
+            });
+        }
+        if let (Some(used), Some(size)) = (self.context_used_tokens, self.context_size_tokens)
+            && used > size
+        {
+            return Err(StatisticsAdmissionError::Invalid {
+                reason: "live context usage exceeds its size",
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Fixed time window of one measurement read, in UTC milliseconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MeasurementWindow {
+    pub started_at_millis: i64,
+    pub finished_at_millis: i64,
+}
+
+/// Verified measurement that completes an ACP terminal with the same record id.
+///
+/// Only the fields the source log proves are carried. First-token latency, model identity,
+/// cache counters and input tokens are never guessed, so they stay unknown after the upgrade.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpMeasurement {
+    /// Frozen `record_id` of the ACP terminal this measurement completes.
+    pub record_id: String,
+    /// Run the measured prompt window belongs to.
+    pub run_id: String,
+    pub window: MeasurementWindow,
+    /// Agent the measured prompt belonged to; must equal the key of the admitting sink.
+    pub agent: AgentKey,
+    pub account_id: String,
+    /// UUID of the source conversation; with the account and prompt index it identifies the
+    /// measured fact uniquely across rescans and recoveries.
+    pub conversation_id: String,
+    pub prompt_index: u64,
+    /// Output tokens including reasoning tokens, counted once.
+    pub output_tokens: u64,
+    /// Sum of the verified model generation times, not the prompt wall time.
+    pub response_millis: u64,
+    /// Number of verified model steps.
+    pub calls: u64,
+}
+
+impl AcpMeasurement {
+    /// # Errors
+    ///
+    /// Returns [`StatisticsAdmissionError::Invalid`] for blank identities or a zero duration.
+    pub fn validate(&self) -> Result<(), StatisticsAdmissionError> {
+        if self.record_id.trim().is_empty()
+            || self.run_id.trim().is_empty()
+            || self.account_id.trim().is_empty()
+            || self.conversation_id.trim().is_empty()
+        {
+            return Err(StatisticsAdmissionError::Invalid {
+                reason: "measurement identity is empty",
+            });
+        }
+        if self.response_millis == 0 {
+            return Err(StatisticsAdmissionError::Invalid {
+                reason: "measurement response time must be positive",
+            });
+        }
+        Ok(())
+    }
+
+    /// Completes `terminal` with this measurement, replacing the estimate as one group.
+    ///
+    /// Output tokens, response time, call count, evidence and source change together because
+    /// the estimate and the measurement use different time bases; the first-token latency, the
+    /// other usage counters, the model identity and the cost stay as unknown as before. A usage
+    /// report that was merely missing becomes partial once its output is verified.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StatisticsAdmissionError::Conflict`] when the record id or the account differs:
+    /// the measurement then belongs to another prompt and must not be attached here.
+    pub fn upgrade(
+        &self,
+        terminal: &TerminalObservation,
+    ) -> Result<TerminalObservation, StatisticsAdmissionError> {
+        if terminal.record_id != self.record_id {
+            return Err(StatisticsAdmissionError::Conflict {
+                reason: "measurement record id differs from the terminal",
+            });
+        }
+        if let Some(account_id) = &terminal.account_id
+            && account_id != &self.account_id
+        {
+            return Err(StatisticsAdmissionError::Conflict {
+                reason: "measurement account differs from the terminal",
+            });
+        }
+        let mut upgraded = terminal.clone();
+        upgraded.source = Source::AgYLog;
+        upgraded.evidence = Evidence::Measured;
+        upgraded.call_count = Some(self.calls);
+        upgraded.usage.output_tokens = Some(self.output_tokens);
+        upgraded.timing.ttft_millis = None;
+        upgraded.timing.decode_millis = None;
+        upgraded.timing.response_millis = Some(self.response_millis);
+        if upgraded.usage_status == UsageReportStatus::Missing {
+            upgraded.usage_status = UsageReportStatus::Partial;
+        }
+        Ok(upgraded)
+    }
+}
+
+/// Cumulative cost an ACP peer reported for one remote session and currency.
+///
+/// The amount covers the whole remote session, so it is never a per-call price and repeated
+/// notifications are never added up. `first_report` becomes the baseline when no local state
+/// exists for a loaded session; earlier cost then stays with the peer and is not attributed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpCostObservation {
+    pub account_id: String,
+    pub external_session_id: String,
+    pub currency: String,
+    /// Peer-reported cumulative amount for the remote session.
+    pub reported_amount: f64,
+    /// First report seen for this remote session stream.
+    pub first_report: bool,
+    /// Execution instance that observed the report; late reports of finished instances are rejected.
+    pub instance_id: String,
+    /// Monotonic within the reporting source; stale or regressing reports are rejected.
+    pub source_sequence: u64,
+    /// Observation time in UTC seconds.
+    pub observed_at: i64,
+}
+
+impl AcpCostObservation {
+    /// # Errors
+    ///
+    /// Returns [`StatisticsAdmissionError::Invalid`] for blank identities or an amount that is
+    /// negative or not finite.
+    pub fn validate(&self) -> Result<(), StatisticsAdmissionError> {
+        if self.account_id.trim().is_empty()
+            || self.external_session_id.trim().is_empty()
+            || self.currency.trim().is_empty()
+            || self.instance_id.trim().is_empty()
+        {
+            return Err(StatisticsAdmissionError::Invalid {
+                reason: "ACP cost identity is empty",
+            });
+        }
+        if !self.reported_amount.is_finite() || self.reported_amount < 0.0 {
+            return Err(StatisticsAdmissionError::Invalid {
+                reason: "reported cost amount must be finite and non-negative",
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Why a producer-side fact was not admitted.
+///
+/// Admission failures never interrupt the model or ACP business; the producer marks the
+/// matching gap on the agent's health instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum StatisticsAdmissionError {
+    #[error("statistics admission queue is full")]
+    QueueFull,
+    #[error("statistics admission is closed")]
+    Closed,
+    #[error("invalid statistics input: {reason}")]
+    Invalid { reason: &'static str },
+    #[error("conflicting statistics fact: {reason}")]
+    Conflict { reason: &'static str },
+}
+
+impl StatisticsInput {
+    /// Checks the invariants every fact must hold before it is admitted to a queue.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`StatisticsAdmissionError`] of the carried fact; `ExecutionEnded` is always valid.
+    pub fn validate(&self) -> Result<(), StatisticsAdmissionError> {
+        match self {
+            Self::Live(observation) => observation.validate(),
+            Self::Terminal(observation) => observation.validate(),
+            Self::AcpMeasurement(measurement) => measurement.validate(),
+            Self::AcpCost(observation) => observation.validate(),
+            Self::ExecutionEnded => Ok(()),
+        }
+    }
+}

@@ -62,10 +62,14 @@ pub(super) async fn migrate_from_legacy(db: &impl ConnectionTrait) -> Result<()>
 }
 
 /// Applies the monetary contribution of a newly inserted ledger row in the same transaction.
+///
+/// 身份只补 `NULL`：该 thread 的归属已由 [`super::identity::ensure_thread_owner`] 校验，
+/// 因此不会在这里把一个 Agent 的累计写给另一个 Agent。
 pub(super) async fn add_billing(
     db: &DatabaseTransaction,
     root: &str,
     record: &CallLogRecord,
+    identity: Option<&CallIdentity>,
 ) -> Result<()> {
     let (currency, amount) = match &record.cost {
         Some(cost) => {
@@ -83,12 +87,14 @@ pub(super) async fn add_billing(
     db.execute_raw(statement(
         "INSERT INTO call_usage_summary(
             root_thread_id,thread_id,purpose,cost_currency,amount,has_unpriced_usage,
-            has_incomplete_usage,revision,legacy_import_eligible)
-         VALUES(?,?,?,?,?,?,?,0,0)
+            has_incomplete_usage,revision,legacy_import_eligible,session_id,agent_id)
+         VALUES(?,?,?,?,?,?,?,0,0,?,?)
          ON CONFLICT(root_thread_id,thread_id,purpose,cost_currency) DO UPDATE SET
             amount=call_usage_summary.amount+excluded.amount,
             has_unpriced_usage=MAX(call_usage_summary.has_unpriced_usage,excluded.has_unpriced_usage),
-            has_incomplete_usage=MAX(call_usage_summary.has_incomplete_usage,excluded.has_incomplete_usage)",
+            has_incomplete_usage=MAX(call_usage_summary.has_incomplete_usage,excluded.has_incomplete_usage),
+            session_id=COALESCE(call_usage_summary.session_id,excluded.session_id),
+            agent_id=COALESCE(call_usage_summary.agent_id,excluded.agent_id)",
         vec![
             root.into(),
             record.thread_id.clone().into(),
@@ -97,6 +103,8 @@ pub(super) async fn add_billing(
             amount.into(),
             (record.has_unpriced_usage as i32).into(),
             (incomplete as i32).into(),
+            identity.map(|identity| identity.agent.session_id.clone()).into(),
+            identity.map(|identity| identity.agent.agent_id.clone()).into(),
         ],
     )).await?;
     Ok(())

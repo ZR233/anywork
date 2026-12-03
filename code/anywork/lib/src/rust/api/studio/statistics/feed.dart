@@ -10,6 +10,7 @@ import '../types/thread_stream.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 import 'types.dart';
+import 'types/agent.dart';
 
 // These functions are ignored because they are not marked as `pub`: `ensure_event_admission`, `open_statistics`, `reserve_event_slots`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `BridgeStatisticsFeedInner`, `StatisticsEventSlots`

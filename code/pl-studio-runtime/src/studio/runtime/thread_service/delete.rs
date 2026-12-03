@@ -301,7 +301,7 @@ impl StudioRuntime {
                 deletion_step(
                     &root_id,
                     "删除调用记录",
-                    self.store.calls().delete_threads(&ids),
+                    self.delete_thread_statistics(&ids),
                 )
                 .await,
             );
@@ -417,6 +417,17 @@ impl StudioRuntime {
                 false,
             ),
         }))
+    }
+
+    /// 永久删除的统计屏障：先撤销这些 thread 所属 Agent 的全部 producer 租约，再由唯一
+    /// writer 登记墓碑、排空在途 ticket 并删除账本/摘要/样本/费用行，迟到写入不能复活数据。
+    /// 会话归档与成员普通关闭不走这里。
+    async fn delete_thread_statistics(&self, thread_ids: &[String]) -> Result<()> {
+        let agents = self.statistics.revoke_threads(thread_ids);
+        self.store
+            .calls()
+            .delete_threads_and_agents(thread_ids, &agents)
+            .await
     }
 
     async fn retire_private_deleted_members(&self, archive: &ThreadArchiveOperation) -> Result<()> {

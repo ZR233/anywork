@@ -15,7 +15,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::runtime::ModelPerformanceOwner;
+use super::runtime::GlobalStatisticsProjection;
 use super::storage::calls::{
     CallRetention, CallStatus, CallsStore, PerformanceSampleRow, PurposeUsageProjection,
     SessionCostRollup, SessionUsageProjection,
@@ -206,7 +206,7 @@ enum Fixture {
 
 struct PublicationFixture {
     store: StudioStore,
-    owner: ModelPerformanceOwner,
+    owner: GlobalStatisticsProjection,
 }
 
 impl PublicationFixture {
@@ -215,7 +215,7 @@ impl PublicationFixture {
         let events =
             ProductEventBus::new(store.clone(), ThreadWriteBehindWriter::new(store.clone()));
         let owner =
-            ModelPerformanceOwner::new(store.clone(), events, "statistics-benchmark".into());
+            GlobalStatisticsProjection::new(store.clone(), events, "statistics-benchmark".into());
         Ok(Self { store, owner })
     }
 

@@ -8,6 +8,19 @@ pub(crate) const ACP_TEXT_ESTIMATE: &str = "acpTextEstimate";
 
 pub(crate) const PERFORMANCE_SAMPLE_LIMIT: usize = 3_000;
 
+/// 样本来源、证据与单位在 schema 13 起持久化为稳定文本，与统计合同的同名枚举一一对应。
+/// `UNIT_UNKNOWN` 只用于迁移时无法判定来源的旧行，新写入必须给出明确单位。
+pub(super) const SOURCE_NATIVE_API: &str = "nativeApi";
+pub(super) const SOURCE_ACP_TEXT_ESTIMATE: &str = "acpTextEstimate";
+pub(super) const SOURCE_AGY_LOG: &str = "agyLog";
+pub(super) const SOURCE_LEGACY_UNKNOWN: &str = "legacyUnknown";
+pub(super) const EVIDENCE_MEASURED: &str = "measured";
+pub(super) const EVIDENCE_ESTIMATED: &str = "estimated";
+pub(super) const EVIDENCE_UNKNOWN: &str = "unknown";
+pub(super) const UNIT_API_ATTEMPT: &str = "apiAttempt";
+pub(super) const UNIT_ACP_PROMPT: &str = "acpPrompt";
+pub(super) const UNIT_UNKNOWN: &str = "unknown";
+
 /// 一条成功调用样本；未测得的时延保持 `None`，绝不折叠成零时延。
 #[derive(Debug, Clone)]
 pub(super) struct PerformanceSample {
@@ -29,28 +42,31 @@ pub(super) struct PerformanceSample {
     pub(super) ttft_millis: Option<i64>,
     pub(super) decode_millis: Option<i64>,
     pub(super) response_millis: Option<i64>,
+    /// 归属 Agent；无法归属的旧记录保持 `None`。
+    pub(super) session_id: Option<String>,
+    pub(super) agent_id: Option<String>,
+    pub(super) source: &'static str,
+    pub(super) evidence: &'static str,
+    pub(super) unit: &'static str,
+    /// 一个 ACP prompt 内已验证的内部模型调用数；Native 单次 API 调用与估算样本为 `None`。
+    pub(super) call_count: Option<i64>,
 }
 
-impl PerformanceSample {
-    pub(super) fn retained_bytes(&self) -> usize {
-        std::mem::size_of::<Self>()
-            + self.thread_id.len()
-            + self.call_id.len()
-            + [
-                &self.purpose,
-                &self.account_id,
-                &self.account_display_name,
-                &self.model_id,
-                &self.sent_model,
-                &self.reported_model,
-                &self.effort,
-                &self.requested_service_tier,
-            ]
-            .into_iter()
-            .flatten()
-            .map(String::len)
-            .sum::<usize>()
-    }
+/// 已验证的 AGY 实测：替换同一 `(thread_id,call_id)` 的估算样本，或在估算缺失时补建样本。
+#[derive(Debug, Clone)]
+pub(super) struct MeasuredAcpSample {
+    pub(super) thread_id: String,
+    pub(super) call_id: String,
+    /// 原终态的观测时间，不是补全入库时间；保持与被替换估算相同的裁剪位置。
+    pub(super) completed_at: i64,
+    pub(super) session_id: String,
+    pub(super) agent_id: String,
+    pub(super) account_id: String,
+    pub(super) account_display_name: String,
+    pub(super) effort: Option<String>,
+    pub(super) output_tokens: i64,
+    pub(super) response_millis: i64,
+    pub(super) call_count: Option<i64>,
 }
 
 /// 从轻量日志记录构造性能样本；旧统计口径的记录只保留为原始调用日志。
@@ -61,7 +77,16 @@ pub(super) fn sample_from_record(record: &CallLogRecord) -> Option<PerformanceSa
 
 /// Live writes consume a bound preparation fact, not a deserialized UsageStatus as proof.
 pub(super) fn sample_from_prepared(record: &PreparedRecord) -> Option<PerformanceSample> {
-    sample_with_validity(record, record.throughput_valid)
+    let mut sample = sample_with_validity(record, record.throughput_valid)?;
+    sample.session_id = record
+        .identity
+        .as_ref()
+        .map(|identity| identity.agent.session_id.clone());
+    sample.agent_id = record
+        .identity
+        .as_ref()
+        .map(|identity| identity.agent.agent_id.clone());
+    Some(sample)
 }
 
 fn sample_with_validity(
@@ -105,17 +130,24 @@ fn sample_with_validity(
         response_millis: timing
             .and_then(|timing| timing.response_millis)
             .and_then(opt_i64),
+        session_id: None,
+        agent_id: None,
+        source: SOURCE_NATIVE_API,
+        evidence: EVIDENCE_MEASURED,
+        unit: UNIT_API_ATTEMPT,
+        call_count: None,
     })
 }
 
-/// 幂等写入一条性能样本；同身份以最新事实覆盖。
+/// 幂等写入一条性能样本；同身份以最新事实覆盖，已归属的 Agent 不会被 `None` 清空。
 pub(super) async fn record(db: &impl ConnectionTrait, sample: &PerformanceSample) -> Result<()> {
     db.execute_raw(statement(
         "INSERT INTO performance_samples(
             thread_id,call_id,completed_at,account_id,account_display_name,
             model_id,sent_model,reported_model,effort,output_tokens,
-            ttft_millis,decode_millis,response_millis,purpose,usage_status,first_output_source,throughput_valid,requested_service_tier)
-         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            ttft_millis,decode_millis,response_millis,purpose,usage_status,first_output_source,throughput_valid,requested_service_tier,
+            session_id,agent_id,source,evidence,unit,call_count)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
          ON CONFLICT(thread_id,call_id) DO UPDATE SET
             completed_at=excluded.completed_at,
             account_id=excluded.account_id,
@@ -130,7 +162,11 @@ pub(super) async fn record(db: &impl ConnectionTrait, sample: &PerformanceSample
             decode_millis=excluded.decode_millis,
             response_millis=excluded.response_millis,
             purpose=excluded.purpose,usage_status=excluded.usage_status,
-            first_output_source=excluded.first_output_source,throughput_valid=excluded.throughput_valid",
+            first_output_source=excluded.first_output_source,throughput_valid=excluded.throughput_valid,
+            session_id=COALESCE(performance_samples.session_id,excluded.session_id),
+            agent_id=COALESCE(performance_samples.agent_id,excluded.agent_id),
+            source=excluded.source,evidence=excluded.evidence,unit=excluded.unit,
+            call_count=excluded.call_count",
         vec![
             sample.thread_id.clone().into(),
             sample.call_id.clone().into(),
@@ -150,10 +186,87 @@ pub(super) async fn record(db: &impl ConnectionTrait, sample: &PerformanceSample
             enum_text(sample.first_output_source)?.into(),
             (sample.throughput_valid as i32).into(),
             sample.requested_service_tier.clone().into(),
+            sample.session_id.clone().into(),
+            sample.agent_id.clone().into(),
+            sample.source.into(),
+            sample.evidence.into(),
+            sample.unit.into(),
+            sample.call_count.into(),
         ],
     ))
     .await?;
     Ok(())
+}
+
+/// 同一 `(thread_id,call_id)` 成组替换为实测：tokens/耗时/质量/来源一起换，绝不产生第二行。
+///
+/// 估算与实测的时间基准不同，因此不保留估算的任何数值或模型身份；`model_id` 保持未知，
+/// AGY 日志不证明每次实际调用的模型。估算缺失时按同一终态时间补建样本。
+pub(super) async fn replace_with_measurement(
+    db: &impl ConnectionTrait,
+    sample: &MeasuredAcpSample,
+) -> Result<()> {
+    let updated = db
+        .execute_raw(statement(
+            "UPDATE performance_samples SET
+                account_id=?,account_display_name=?,model_id=NULL,sent_model=NULL,reported_model=NULL,
+                effort=?,output_tokens=?,ttft_millis=NULL,decode_millis=NULL,response_millis=?,
+                purpose=NULL,usage_status=?,first_output_source=?,throughput_valid=1,
+                requested_service_tier='notApplicable',session_id=?,agent_id=?,
+                source=?,evidence=?,unit=?,call_count=?
+             WHERE thread_id=? AND call_id=?",
+            vec![
+                sample.account_id.clone().into(),
+                sample.account_display_name.clone().into(),
+                sample.effort.clone().into(),
+                sample.output_tokens.into(),
+                sample.response_millis.into(),
+                enum_text(any_agent::usage::UsageStatus::Partial)?.into(),
+                enum_text(crate::FirstOutputSource::Unobserved)?.into(),
+                sample.session_id.clone().into(),
+                sample.agent_id.clone().into(),
+                SOURCE_AGY_LOG.into(),
+                EVIDENCE_MEASURED.into(),
+                UNIT_ACP_PROMPT.into(),
+                sample.call_count.into(),
+                sample.thread_id.clone().into(),
+                sample.call_id.clone().into(),
+            ],
+        ))
+        .await?;
+    if updated.rows_affected() > 0 {
+        return Ok(());
+    }
+    record(
+        db,
+        &PerformanceSample {
+            thread_id: sample.thread_id.clone(),
+            call_id: sample.call_id.clone(),
+            purpose: None,
+            usage_status: any_agent::usage::UsageStatus::Partial,
+            first_output_source: crate::FirstOutputSource::Unobserved,
+            throughput_valid: true,
+            completed_at: sample.completed_at,
+            account_id: Some(sample.account_id.clone()),
+            account_display_name: Some(sample.account_display_name.clone()),
+            model_id: None,
+            sent_model: None,
+            reported_model: None,
+            effort: sample.effort.clone(),
+            requested_service_tier: Some("notApplicable".into()),
+            output_tokens: Some(sample.output_tokens),
+            ttft_millis: None,
+            decode_millis: None,
+            response_millis: Some(sample.response_millis),
+            session_id: Some(sample.session_id.clone()),
+            agent_id: Some(sample.agent_id.clone()),
+            source: SOURCE_AGY_LOG,
+            evidence: EVIDENCE_MEASURED,
+            unit: UNIT_ACP_PROMPT,
+            call_count: sample.call_count,
+        },
+    )
+    .await
 }
 
 fn enum_text(value: impl serde::Serialize) -> Result<String> {
@@ -211,6 +324,19 @@ pub(super) async fn read_history(
                 decode_millis: optional("decode_millis")?,
                 response_millis: optional("response_millis")?,
                 has_throughput_sample: row.try_get::<i64>("", "throughput_valid")? != 0,
+                session_id: row.try_get("", "session_id")?,
+                agent_id: row.try_get("", "agent_id")?,
+                // Schema 13 stores `agyLog`; the shared wire enum spells it `agYLog`.
+                source: match row.try_get::<String>("", "source")? {
+                    label if label == SOURCE_AGY_LOG => Source::AgYLog,
+                    label => serde_json::from_value(label.into())?,
+                },
+                evidence: serde_json::from_value(row.try_get::<String>("", "evidence")?.into())?,
+                unit: match row.try_get::<String>("", "unit")? {
+                    label if label == UNIT_UNKNOWN => None,
+                    label => Some(serde_json::from_value(label.into())?),
+                },
+                call_count: optional("call_count")?,
             })
         })
         .collect()
@@ -229,11 +355,12 @@ pub(super) async fn read_summary(db: &impl ConnectionTrait) -> Result<Vec<Perfor
          WHERE account_id IS NOT NULL AND account_id<>'' AND model_id IS NOT NULL AND model_id<>''
            AND throughput_valid=1 AND output_tokens>0 AND response_millis>0
            AND usage_status NOT IN ('invalid','legacyUnknown')
-           AND (purpose IS NULL OR purpose<>?)
+           AND evidence<>?
          GROUP BY account_id,model_id,effort,requested_service_tier
          ORDER BY account_id,model_id,effort IS NOT NULL,effort,
                   requested_service_tier IS NOT NULL,requested_service_tier",
-            vec![ACP_TEXT_ESTIMATE.into()],
+            // 估算不是测量；来源无法判定的旧样本保持升级前的统计口径。
+            vec![EVIDENCE_ESTIMATED.into()],
         ))
         .await?;
     rows.iter().map(performance_summary_row).collect()
@@ -715,6 +842,12 @@ INSERT INTO performance_samples VALUES
                 ttft_millis: None,
                 decode_millis: None,
                 response_millis: Some(1_000),
+                session_id: None,
+                agent_id: None,
+                source: SOURCE_NATIVE_API,
+                evidence: EVIDENCE_MEASURED,
+                unit: UNIT_API_ATTEMPT,
+                call_count: None,
             },
         )
         .await?;

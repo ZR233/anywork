@@ -49,7 +49,7 @@ struct MemberProtocol<'a> {
     intent: AcpOpenIntent,
     requested_mode: Option<crate::mode::ThreadModeId>,
     expected_server_version: Option<String>,
-    on_text_performance: sdk::OnTextPerformance,
+    on_statistics_observation: Option<sdk::OnStatisticsObservation>,
 }
 
 impl PendingOpen {
@@ -68,7 +68,6 @@ impl PendingOpen {
                 self.resources.completion.clone(),
                 workflow_updates,
                 skill_updates,
-                self.resources.subscribe_throughput(),
             )),
             completion: self.resources.completion.clone(),
             history_incomplete: false,
@@ -220,7 +219,35 @@ impl AcpBusinessOwner {
             events,
             connections,
             thread_modes,
+            statistics: None,
         }
+    }
+
+    /// 交给组合根注入唯一统计服务；根成员由 `StudioRuntime` 在打开时注入。
+    pub(crate) fn with_statistics(
+        mut self,
+        statistics: crate::studio::runtime::statistics::StatisticsService,
+    ) -> Self {
+        self.statistics = Some(statistics);
+        self
+    }
+
+    /// 把统计服务绑定到这次执行并交付协议 hook；没有服务时记录一次警告，ACP 照常执行。
+    pub(super) fn statistics_hook(
+        &self,
+        resources: &AcpResources,
+        identity: &crate::AgentThreadIdentity,
+        definition: &crate::config::AcpServiceDefinition,
+        session_origin: crate::studio::storage::calls::AcpCostSessionOrigin,
+    ) -> Option<sdk::OnStatisticsObservation> {
+        let Some(service) = &self.statistics else {
+            tracing::warn!(
+                account = %definition.id,
+                "ACP member opens without the statistics service; its prompts are not recorded"
+            );
+            return None;
+        };
+        resources.bind_statistics(service, identity, definition, session_origin)
     }
 
     pub(super) fn begin_open(&self, request: MemberOpen) -> Result<PendingOpen> {
@@ -247,6 +274,17 @@ impl AcpBusinessOwner {
             publication: published,
         };
         let draft = matches!(&intent, AcpOpenIntent::Draft { .. });
+        // 远端会话是否为本次新建：只有加载/接管的会话，首个费用报告才可能成为 baseline。
+        let session_origin = match &intent {
+            AcpOpenIntent::New | AcpOpenIntent::Draft { .. } => {
+                crate::studio::storage::calls::AcpCostSessionOrigin::Fresh
+            }
+            AcpOpenIntent::Load { .. }
+            | AcpOpenIntent::Resume { .. }
+            | AcpOpenIntent::Recover { .. } => {
+                crate::studio::storage::calls::AcpCostSessionOrigin::Adopted
+            }
+        };
         let requested_mode = match &intent {
             AcpOpenIntent::Draft { mode, .. } => mode.clone(),
             _ => None,
@@ -269,11 +307,6 @@ impl AcpBusinessOwner {
             instance: resources.instance,
         };
         let business = self.clone();
-        let calls = self.store.calls().clone();
-        let sample_thread_id = thread_id.clone();
-        let sample_generation = resources.generation.clone();
-        let sample_account_id = definition.id.clone();
-        let sample_account_name = definition.display_name.clone();
         let resources_for_result = resources.clone();
         let baseline = previous
             .as_ref()
@@ -329,22 +362,12 @@ impl AcpBusinessOwner {
                             intent,
                             requested_mode,
                             expected_server_version: prepared.expected_version,
-                            on_text_performance: Arc::new(move |run, evidence, model, effort| {
-                                calls.record_acp_performance(
-                                    crate::studio::storage::calls::AcpPerformanceObservation {
-                                        thread_id: sample_thread_id.clone(),
-                                        call_id: format!(
-                                            "acp:{sample_generation}:{}",
-                                            run.sequence
-                                        ),
-                                        account_id: sample_account_id.clone(),
-                                        account_name: sample_account_name.clone(),
-                                        model,
-                                        effort,
-                                        performance: projection::text_performance(evidence),
-                                    },
-                                );
-                            }),
+                            on_statistics_observation: business.statistics_hook(
+                                &resources,
+                                &identity,
+                                &definition,
+                                session_origin,
+                            ),
                         })
                         .await?;
                     // The original SDK window is handed out before any protocol IO starts.
@@ -367,9 +390,10 @@ impl AcpBusinessOwner {
                             session.opened().await.map_err(projection::failure)?
                         },
                     };
+                    resources.retain_remote_session(&remote_id.0);
                     if let Some(source) = prepared.throughput_source {
                         resources
-                            .start_throughput_projection(source, session, &remote_id.0)
+                            .start_measurement_worker(source, session, &remote_id.0)
                             .await;
                     }
                     let reference = AcpSessionReference {
@@ -492,7 +516,7 @@ impl AcpBusinessOwner {
             intent,
             requested_mode,
             expected_server_version,
-            on_text_performance,
+            on_statistics_observation,
         } = member;
         let res_dir = self
             .store
@@ -533,7 +557,8 @@ impl AcpBusinessOwner {
                     .map_err(|error| projection::preparation(&error.to_string()))?,
                 ),
                 expected_server_version,
-                on_text_performance: Some(on_text_performance),
+                on_text_performance: None,
+                on_statistics_observation,
                 cleanup: pl_acp::auth::CleanupBudget::new(std::time::Duration::from_secs(5)),
             })
             .await

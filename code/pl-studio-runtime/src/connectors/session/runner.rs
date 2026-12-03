@@ -98,7 +98,7 @@ mod tests {
             ChannelDeliveryResult, ChannelOutputBinding, ChannelOutputPort, ChannelTarget,
             FileDelivery,
         },
-        studio::storage::calls::CallsStore,
+        studio::{StudioStore, runtime::StatisticsService},
     };
     use pl_model::{
         config::{AccountConfig, AccountId, ModelRouteConfig},
@@ -232,7 +232,8 @@ mod tests {
                 effort: None,
             },
         )?;
-        let calls = CallsStore::open(&dir.path().join("calls.sqlite")).await?;
+        let studio = StudioStore::open(dir.path().join("data/studio.sqlite")).await?;
+        let statistics = StatisticsService::open(studio.clone(), "connector-runner-test".into());
         let session_dir = dir.path().join("session");
         tokio::fs::create_dir_all(&session_dir).await?;
         let store = FileResourceStore::new(session_dir.join("resources"));
@@ -246,7 +247,7 @@ mod tests {
                 "memory-session".into(),
                 session_dir.clone(),
                 Arc::new(AtomicU64::new(0)),
-                &calls,
+                &statistics,
                 store.clone(),
                 file_tx,
                 Arc::new(pl_tool::command::CommandProcessManager::unbound()),
@@ -281,7 +282,8 @@ mod tests {
             }
             resident.agent.close().await?;
         }
-        calls.close().await?;
+        statistics.close().await?;
+        studio.close().await?;
         assert_eq!(*platform.0.lock().unwrap(), ["first reply", "next reply"]);
         let requests = provider.finish().await?;
         assert_eq!(

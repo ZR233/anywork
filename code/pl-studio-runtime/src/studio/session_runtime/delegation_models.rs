@@ -16,7 +16,7 @@ use pl_model::{
 pub(crate) struct DelegationModels {
     pub(crate) config: crate::config::ConfigRuntime,
     pub(crate) store: crate::studio::StudioStore,
-    pub(crate) performance: crate::studio::ModelPerformanceOwner,
+    pub(crate) performance: crate::studio::GlobalStatisticsProjection,
 }
 
 impl DelegationModels {
@@ -233,7 +233,7 @@ fn supports(model: &ModelCapabilitiesDto, capability: Capability) -> bool {
 }
 
 async fn performance_summary(
-    owner: &crate::studio::ModelPerformanceOwner,
+    owner: &crate::studio::GlobalStatisticsProjection,
     key: &AccountModelKey,
 ) -> LocalModelPerformanceSummary {
     let Some((updated_at, summary)) = owner.model_summary(&key.account_id, &key.model_id).await

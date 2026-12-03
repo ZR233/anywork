@@ -105,17 +105,21 @@ impl CloseFactoryFixture {
     }
 
     pub(crate) fn install(&self, owner: &crate::thread_assembler::SessionRuntime) -> Result<()> {
-        let performance = crate::studio::ModelPerformanceOwner::new(
+        let statistics = crate::studio::runtime::StatisticsService::new(
             self.store.clone(),
             self.events.clone(),
             "close-fault-fixture".into(),
         );
+        let performance = statistics.global().clone();
         owner.set_agent_services(
             self.config.clone(),
             self.store.clone(),
             self.events.clone(),
             self.factory.clone(),
-            performance,
+            crate::studio::session_runtime::owner::CallStatistics {
+                performance,
+                statistics,
+            },
             crate::studio::StudioRecoveryRegistry::new(),
         )?;
         Ok(())

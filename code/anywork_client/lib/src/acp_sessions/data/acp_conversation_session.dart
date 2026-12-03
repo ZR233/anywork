@@ -139,7 +139,6 @@ final class AcpConversationState {
     this.previousContextUsed,
     this.latestCost,
     this.textPerformance,
-    this.measuredTokensPerSecond,
     this.metricsLive = false,
     this.serverInfo,
     this.snapshotConfig = const [],
@@ -184,9 +183,6 @@ final class AcpConversationState {
   final BigInt? previousContextUsed;
   final ({double amount, String currency})? latestCost;
   final AcpTextPerformanceView? textPerformance;
-
-  /// The qualified measured rate when no newer text estimate takes precedence.
-  final double? measuredTokensPerSecond;
 
   final bool metricsLive;
   final AcpServerInfoView? serverInfo;
@@ -302,8 +298,6 @@ final class AcpConversationSession {
   ({double amount, String currency})? _latestCost;
   AcpTextPerformanceView? _textPerformance;
   AcpRunIdView? _textPerformanceRun;
-  AcpMeasuredThroughputView? _measuredThroughput;
-  AcpRunIdView? _retainedSpeedThroughRun;
   bool _metricsLive = false;
   AcpServerInfoView? _serverInfo;
   List<AcpConfigItemSnapshotView> _snapshotConfig = const [];
@@ -354,11 +348,6 @@ final class AcpConversationSession {
     previousContextUsed: _previousContextUsed,
     latestCost: _latestCost,
     textPerformance: _textPerformance,
-    measuredTokensPerSecond: switch (_measuredThroughput) {
-      (:final outputTokens, :final responseMillis, run: _, calls: _) =>
-        outputTokens.toDouble() * 1000 / responseMillis.toDouble(),
-      null => null,
-    },
     metricsLive: _metricsLive,
     serverInfo: _serverInfo,
     snapshotConfig: _snapshotConfig,
@@ -500,14 +489,6 @@ final class AcpConversationSession {
         );
       }
     }
-    // The resident snapshot is already qualified by the original owner.
-    if (snapshot.measuredThroughput case final throughput?
-        when _hasValidThroughput(throughput)) {
-      _measuredThroughput = throughput;
-      if (_hasObservation == true) {
-        _retainedSpeedThroughRun = throughput.run;
-      }
-    }
     if (snapshot.serverInfo case final info?) {
       _serverInfo = info;
     }
@@ -585,7 +566,6 @@ final class AcpConversationSession {
         final run = completed.run;
         final isHostPrompt = _observedHostRun == run;
         if (isHostPrompt) _observedHostRun = null;
-        if (_retainedSpeedThroughRun == run) _retainedSpeedThroughRun = null;
         if (!_ready) {
           // Reobserve supplies the real completion at the replay cut. The
           // Accepted snapshot already accounts for it and may have a newer run.
@@ -600,9 +580,9 @@ final class AcpConversationSession {
         }
         // A completion already observed at the cut must not count twice.
         if (run == _lastCompleted?.run) break;
-        final previous = _lastCompleted?.run ?? _measuredThroughput?.run;
+        final previous = _lastCompleted?.run;
         // An older completion cannot clear a newer pending send or roll back
-        // the completed run that qualifies a measurement.
+        // the completed run that qualifies the text estimate.
         if ((_activeRun != null && _activeRun != run) ||
             run == previous ||
             _isStaleRun(run, previous) ||
@@ -624,25 +604,6 @@ final class AcpConversationSession {
         if (!isHostPrompt) _sendPending = false;
         _activeRun = null;
         _permissions = const [];
-      case AcpMeasuredThroughputUpdatedEventView(:final throughput):
-        if (_lastCompleted
-            case AcpCompletedRunView(
-              :final run,
-              result: AcpSuccessView<AcpPromptResponseView>(
-                value: AcpPromptResponseView(
-                  stopReason: AcpStopReasonView.endTurn,
-                ),
-              ),
-            )
-            when run == throughput.run &&
-                _hasObservation == true &&
-                !_disconnected &&
-                !_sendPending &&
-                _activeRun == null &&
-                !_isStaleRun(run, _textPerformanceRun) &&
-                _hasValidThroughput(throughput)) {
-          _measuredThroughput = throughput;
-        }
       case AcpWorkflowStateUpdatedEventView(:final state):
         _acceptWorkflowState(state);
       case AcpActiveSkillsUpdatedEventView(:final activeSkills):
@@ -676,11 +637,6 @@ final class AcpConversationSession {
     }
   }
 
-  static bool _hasValidThroughput(AcpMeasuredThroughputView throughput) =>
-      throughput.outputTokens > BigInt.zero &&
-      throughput.responseMillis > BigInt.zero &&
-      throughput.calls > BigInt.zero;
-
   void _acceptRecoveryHistory() {
     final capabilities = _capabilities;
     if (_hasObservation != true ||
@@ -706,13 +662,10 @@ final class AcpConversationSession {
     AcpTextPerformanceView performance,
     AcpRunIdView? run,
   ) {
-    if (run == null) {
-      if (_retainedSpeedThroughRun != null) return false;
-    } else {
+    if (run != null) {
       if (_isStaleRun(run, _textPerformanceRun) ||
           _isStaleRun(run, _lastCompleted?.run) ||
-          _isStaleRun(run, _activeRun) ||
-          _isStaleRun(run, _measuredThroughput?.run)) {
+          _isStaleRun(run, _activeRun)) {
         return false;
       }
       // A snapshot can already contain a later sample from this same run.
@@ -732,12 +685,6 @@ final class AcpConversationSession {
     _textPerformance = performance;
     _textPerformanceUpdatedAt = now;
     _snapshotUpdatedAt = now;
-    if (!_disconnected &&
-        performance.estimatedOutputTokens > 0 &&
-        performance.responseMillis > 0 &&
-        _measuredThroughput?.run != run) {
-      _measuredThroughput = null;
-    }
     return true;
   }
 

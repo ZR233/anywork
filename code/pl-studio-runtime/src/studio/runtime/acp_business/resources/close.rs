@@ -18,6 +18,9 @@ impl AcpResources {
         let mut host_mcp = self.host_mcp.lock().await;
         self.close_host_transport(&mut owned, &mut host_mcp).await;
         self.join_driver_and_reports(&mut owned).await;
+        // Closes admission only after every producer settled; a pending producer keeps
+        // the execution lease and its facts for the next close.
+        let statistics_complete = self.end_statistics(&mut owned).await;
         self.join_interaction_wakeup(&mut owned).await;
         let host_calls_complete = self.join_host_calls(&mut owned, &host_mcp).await;
         let persistence_complete =
@@ -32,7 +35,8 @@ impl AcpResources {
             && owned.activity_join.is_none()
             && owned.title_join.is_none()
             && owned.report_join.is_none()
-            && owned.throughput_join.is_none()
+            && owned.measurement_join.is_none()
+            && statistics_complete
             && persistence_complete
             && host_mcp.is_none()
             && workspace_complete;
@@ -58,6 +62,35 @@ impl AcpResources {
             account.notify_member_closed();
         }
         outcome
+    }
+
+    /// Ends this execution's statistics admission only once every producer
+    /// settled: the driver and the measurement worker joined, and the SDK handed
+    /// over the observations it had already claimed outside its lock. Until then
+    /// the lease and the facts stay open for the next close instead of rejecting
+    /// a late terminal; the wait only depends on SDK tasks, never on this closer.
+    async fn end_statistics(&self, owned: &mut Owned) -> bool {
+        if owned.statistics_ended || self.statistics().is_none() {
+            return true;
+        }
+        if owned.join.is_some() || owned.measurement_join.is_some() {
+            return false;
+        }
+        if let Some(session) = self.session.get()
+            && tokio::time::timeout_at(self.cleanup.deadline(), session.statistics_settled())
+                .await
+                .is_err()
+        {
+            owned
+                .driver_error
+                .get_or_insert_with(|| "ACP statistics delivery is pending".into());
+            return false;
+        }
+        owned.statistics_ended = true;
+        if let Some(statistics) = self.statistics() {
+            statistics.end_execution();
+        }
+        true
     }
 
     async fn join_host_calls(&self, owned: &mut Owned, host_mcp: &Option<HostMcp>) -> bool {
@@ -141,12 +174,14 @@ impl AcpResources {
     }
 
     async fn close_unpublished_and_projections(&self, owned: &mut Owned) {
-        if let Some(join) = owned.throughput_join.as_mut()
+        // Measurement admission already stopped with the cancellation above; the in-flight
+        // read settles within the shared budget, otherwise the estimate simply remains.
+        if let Some(join) = owned.measurement_join.as_mut()
             && let Ok(result) = tokio::time::timeout_at(self.cleanup.deadline(), join).await
         {
-            owned.throughput_join = None;
+            owned.measurement_join = None;
             if let Err(error) = result {
-                owned.driver_error = Some(format!("ACP throughput projection failed: {error}"));
+                owned.driver_error = Some(format!("ACP measurement worker failed: {error}"));
             }
         }
         if let Some(join) = owned.activity_join.as_mut()
