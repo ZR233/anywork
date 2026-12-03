@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
 import 'agy_host_trace.dart';
+import 'agy_host_evidence.dart';
 import 'agy_remote_workspace.dart';
 import 'agy_submission_evidence.dart';
 import 'production_studio_harness.dart';
@@ -71,6 +72,7 @@ final class _Phases {
   AcpRunIdView? admittedRun;
   final Set<AcpRunIdView> observedRuns = {};
   AgySubmissionEvidence? submission;
+  AgyHostEvidenceLog? hostLog;
   Object? watchError;
   StackTrace? watchStack;
 
@@ -220,6 +222,14 @@ final class _Phases {
     Object? primary;
     StackTrace? primaryStack;
     try {
+      if (remote != null) {
+        hostLog = AgyHostEvidenceLog(
+          home: Directory(Platform.environment['ANYWORK_HOME']!),
+          guiPid: pid,
+          rootCaller: target.agentId,
+        );
+        await hostLog!.read();
+      }
       await sample(requireAgy: remote != null);
       await snapshot('before-first-prompt');
       final stages = remote == null
@@ -518,60 +528,53 @@ final class _Phases {
           for (final item in programs)
             {'id': item.toolCallId.value, 'status': item.fields.status?.name},
         ];
-        final trace = AgyHostTrace(
-          calls.where((item) => !item.isHostExecution),
+        final ids = programs.map((item) => item.toolCallId.value).toSet();
+        final taskId = programs.last.toolCallId.value;
+        final observed = await hostLog!.observePrograms(
+          owner.state.target!.agentId,
+          (records) {
+            final waits = records.where(
+              (call) => call.toolId == 'anywork_wait',
+            );
+            if (spec.id != 'B' &&
+                !waits.any(
+                  (wait) =>
+                      (wait.data?['programEvents'] as List?)?.any(
+                        (event) =>
+                            event['type'] == 'task_tick' &&
+                            event['id'] == taskId,
+                      ) ??
+                      false,
+                )) {
+              return false;
+            }
+            final controls = records.where(
+              (call) => call.toolId == 'anywork_task',
+            );
+            if (spec.id != 'C') {
+              final terminalReads = controls
+                  .where(
+                    (call) =>
+                        call.arguments['operation'] == 'read' &&
+                        call.data?['terminal'] == true,
+                  )
+                  .map((call) => call.data['id'])
+                  .toSet();
+              if (!terminalReads.containsAll(ids)) return false;
+            }
+            return spec.id != 'A' ||
+                controls.any(
+                  (call) =>
+                      call.arguments['operation'] == 'get' &&
+                      call.data?['id'] == taskId &&
+                      call.data?['status'] == 'cancelled',
+                );
+          },
         );
-        final waits = trace.named('anywork_wait').map(trace.output).toList();
-        expect(waits, isNotEmpty);
-        if (spec.id != 'B') {
-          final taskId = programs.last.toolCallId.value;
-          expect(
-            waits
-                .whereType<Map<String, dynamic>>()
-                .expand(
-                  (wait) => (wait['events'] as List)
-                      .whereType<Map<String, dynamic>>(),
-                )
-                .any(
-                  (event) =>
-                      event['type'] == 'task_tick' && event['id'] == taskId,
-                ),
-            isTrue,
-          );
-        }
-        if (spec.id != 'C') {
-          final controls = trace.named('anywork_task');
-          for (final program in programs) {
-            final id = program.toolCallId.value;
-            expect(
-              controls
-                  .where((call) {
-                    final args = trace.mcpArguments(call);
-                    return args['op'] == 'read' && args['id'] == id;
-                  })
-                  .map(trace.output)
-                  .whereType<Map<String, dynamic>>()
-                  .any((page) => page['id'] == id && page['terminal'] == true),
-              isTrue,
-            );
-          }
-          if (spec.id == 'A') {
-            final id = programs.last.toolCallId.value;
-            expect(
-              controls
-                  .where((call) {
-                    final args = trace.mcpArguments(call);
-                    return args['op'] == 'get' && args['id'] == id;
-                  })
-                  .map(trace.output)
-                  .whereType<Map<String, dynamic>>()
-                  .any(
-                    (task) => task['id'] == id && task['status'] == 'cancelled',
-                  ),
-              isTrue,
-            );
-          }
-        }
+        result['hostProgramCalls'] = observed
+            .where((call) => ids.contains(call.data?['id']))
+            .map((call) => call.diagnostic())
+            .toList();
         result['readback'] = switch (spec.id) {
           'A' => await remote!.verifyPhaseA(spec.marker),
           'B' => await remote!.verifyPhaseB(spec.marker),

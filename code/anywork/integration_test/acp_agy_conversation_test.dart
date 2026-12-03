@@ -4,9 +4,7 @@ import 'dart:io';
 import 'package:anywork/src/app/routing/app_route.dart';
 import 'package:anywork/src/features/conversation/acp/acp_views.dart';
 import 'package:anywork/src/features/conversation/acp/connectors/acp_composer_connector.dart';
-import 'package:anywork/src/features/conversation/acp/state/acp_view_state.dart';
 import 'package:anywork/src/features/conversation/acp/view_models/acp_content_view_model.dart';
-import 'package:anywork/src/features/conversation/acp/widgets/acp_timeline_process_group_view.dart';
 import 'package:anywork/src/features/conversation/composer/views/start_model_selector_view.dart';
 import 'package:anywork/src/features/settings/settings_section.dart'
     as settings;
@@ -29,7 +27,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
 import 'support/agy_remote_workspace.dart';
-import 'support/agy_host_trace.dart';
+import 'support/agy_host_evidence.dart';
 import 'support/agy_phase_runner.dart';
 import 'support/agy_load_only.dart';
 import 'support/agy_restart.dart';
@@ -964,30 +962,24 @@ return proc.wait(pid)""";
           (program.fields.rawOutput as AcpJsonString).value,
           contains('host-program-682'),
         );
-        final transport = AgyHostTrace(
-          owner.state.content.whereType<AcpConversationToolItem>().where(
-            (item) => !item.isHostExecution,
-          ),
+        final caller = owner.state.target!.agentId;
+        final hostLog = AgyHostEvidenceLog(
+          home: Directory(home),
+          guiPid: pid,
+          rootCaller: caller,
         );
-        final originalReads = transport
-            .named('anywork_task')
-            .where((call) {
-              if (call.fields.status != AcpToolCallStatusView.completed) {
-                return false;
-              }
-              final arguments = transport.mcpArguments(call);
-              return arguments['op'] == 'read' &&
-                  arguments['id'] == program.toolCallId.value;
-            })
-            .map(transport.output);
+        final calls = await hostLog.observePrograms(caller, (calls) {
+          return calls.any(
+            (call) =>
+                call.toolId == 'anywork_task' &&
+                call.arguments['operation'] == 'read' &&
+                call.data?['id'] == program.toolCallId.value &&
+                call.data?['terminal'] == true,
+          );
+        });
         expect(
-          originalReads.whereType<Map<String, dynamic>>().any(
-            (page) =>
-                page['terminal'] == true &&
-                (page['content'] as String).contains('host-program-682'),
-          ),
+          calls.any((call) => call.toolId == 'anywork_discover_tools'),
           isTrue,
-          reason: 'Hydrogen must read the original Program through Host MCP',
         );
         evidence['programTaskId'] = program.toolCallId.value;
         evidence['readOriginalProgram'] = true;

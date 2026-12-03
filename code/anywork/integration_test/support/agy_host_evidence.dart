@@ -18,6 +18,7 @@ const _message = 'host_mcp_call_result';
 // Host trace data and content summaries stay separate from ACP fields.
 final class AgyHostRecord {
   AgyHostRecord._(
+    this.version,
     this.pid,
     this.caller,
     this.hostCallId,
@@ -29,6 +30,7 @@ final class AgyHostRecord {
     this.file,
     this.line,
   );
+  final int version;
   final int pid;
   final String caller;
   final String hostCallId;
@@ -62,8 +64,8 @@ final class AgyHostRecord {
         data.length != keys.length ||
         !data.keys.every(keys.contains) ||
         data['kind'] != 'acp_host_call_result' ||
+        !const {2, 3}.contains(data['version']) ||
         data['version'] is! int ||
-        data['version'] != 2 ||
         data['pid'] is! int ||
         data['pid'] != expectedPid ||
         expectedPid <= 0 ||
@@ -90,11 +92,22 @@ final class AgyHostRecord {
     }
     final tool = data['toolId'] as String;
     final arguments = data['arguments'] as Map<String, dynamic>;
-    if (!agyIsHostArguments(tool, arguments)) {
+    final payload = data['data'];
+    final version = data['version'] as int;
+    if (version == 3) {
+      if (!_validProgramEvidence(
+        tool,
+        arguments,
+        payload,
+        data['isError'] as bool,
+      )) {
+        throw StateError('Invalid shared Program evidence');
+      }
+    } else if (!agyIsHostArguments(tool, arguments)) {
       throw StateError('Invalid projected Host arguments');
     }
-    final payload = data['data'];
-    if (payload != null &&
+    if (version == 2 &&
+        payload != null &&
         (data['isError'] == true ||
             !_isDataProjection(
               tool,
@@ -105,6 +118,7 @@ final class AgyHostRecord {
       throw StateError('Invalid projected Host result');
     }
     return AgyHostRecord._(
+      version,
       expectedPid,
       data['callerAgentId'],
       data['hostCallId'],
@@ -130,6 +144,64 @@ final class AgyHostRecord {
     'arguments': arguments,
     'data': data,
     'content': content,
+  };
+}
+
+final _programId = RegExp(r'^task:external:(?:[0-9a-f-]{36}:)[0-9a-f-]{36}$');
+bool _isProgramId(Object? value) =>
+    value is String && _programId.hasMatch(value);
+
+bool _validProgramEvidence(
+  String tool,
+  Map<String, dynamic> args,
+  dynamic data,
+  bool isError,
+) {
+  final validArgs = switch (tool) {
+    'anywork_run_code' =>
+      _exactFields(args, {'sourceBytes', 'hasClientRequestId'}) &&
+          (args['sourceBytes'] == null || agyIsUnsigned(args['sourceBytes'])) &&
+          args['hasClientRequestId'] is bool,
+    'anywork_wait' =>
+      _exactFields(args, {'timeoutMs', 'hasCursor'}) &&
+          (args['timeoutMs'] == null || agyIsUnsigned(args['timeoutMs'])) &&
+          args['hasCursor'] is bool,
+    'anywork_task' =>
+      _exactFields(args, {'operation'}) &&
+          const {
+            null,
+            'list',
+            'get',
+            'read',
+            'cancel',
+          }.contains(args['operation']),
+    _ => args.isEmpty,
+  };
+  if (!validArgs || (isError && data != null)) return false;
+  if (data == null) return true;
+  return switch (tool) {
+    'anywork_run_code' =>
+      _exactFields(data, {'id', 'status'}) &&
+          _isProgramId(data['id']) &&
+          _taskStatuses.contains(data['status']),
+    'anywork_wait' =>
+      _exactFields(data, {'timedOut', 'eventCount', 'programEvents'}) &&
+          data['timedOut'] is bool &&
+          agyIsUnsigned(data['eventCount']) &&
+          data['programEvents'] is List &&
+          (data['programEvents'] as List).every(
+            (event) =>
+                _exactFields(event, {'type', 'id', 'status'}) &&
+                const {'task_tick', 'task_completed'}.contains(event['type']) &&
+                _isProgramId(event['id']) &&
+                _taskStatuses.contains(event['status']),
+          ),
+    'anywork_task' =>
+      _exactFields(data, {'id', 'status', 'terminal'}) &&
+          (data['id'] == null || _isProgramId(data['id'])) &&
+          (data['status'] == null || _taskStatuses.contains(data['status'])) &&
+          (data['terminal'] == null || data['terminal'] is bool),
+    _ => false,
   };
 }
 
@@ -553,6 +625,28 @@ final class AgyHostEvidenceLog {
   List<AgyHostRecord> _records = [];
   bool pendingTail = false;
   String fingerprint = '';
+  List<AgyHostRecord> programCalls(String caller) => _records
+      .where(
+        (record) =>
+            record.version == 3 && record.caller == caller && !record.isError,
+      )
+      .toList();
+  Future<List<AgyHostRecord>> observePrograms(
+    String caller,
+    bool Function(List<AgyHostRecord>) ready,
+  ) async {
+    final deadline = DateTime.now().add(const Duration(seconds: 5));
+    do {
+      await read();
+      final calls = programCalls(caller);
+      if (ready(calls)) return calls;
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    } while (DateTime.now().isBefore(deadline));
+    throw StateError(
+      'Missing directed evidence for the original Host Programs',
+    );
+  }
+
   List<Map<String, Object?>> diagnostics() => [
     for (final r in _records)
       {

@@ -34,10 +34,24 @@ pub(super) fn data(tool: &str, _: &str, _: &Value, result: &HostResult, _: bool)
             "id": task_id(&data["id"])?,
             "status": status(&data["status"])?,
         })),
-        "anywork_wait" => Some(json!({
-            "timedOut": data["timedOut"].as_bool()?,
-            "eventCount": data["events"].as_array()?.len(),
-        })),
+        "anywork_wait" => {
+            let events = data["events"].as_array()?;
+            Some(json!({
+                "timedOut": data["timedOut"].as_bool()?,
+                "eventCount": events.len(),
+                "programEvents": events.iter().filter_map(|event| {
+                    let kind = event["type"].as_str()?;
+                    if !matches!(kind, "task_tick" | "task_completed") {
+                        return None;
+                    }
+                    Some(json!({
+                        "type": kind,
+                        "id": task_id(&event["id"])?,
+                        "status": status(&event["status"])?,
+                    }))
+                }).collect::<Vec<_>>(),
+            }))
+        }
         "anywork_task" => Some(json!({
             "id": task_id(&data["id"]),
             "status": status(&data["status"]),
