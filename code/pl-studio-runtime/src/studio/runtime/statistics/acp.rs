@@ -116,6 +116,7 @@ pub(super) fn measurement_fact(
                 .clone()
                 .or_else(|| terminal.account_id.clone())
                 .unwrap_or_default(),
+            reported_model: upgraded.reported_model.clone(),
             effort: terminal.effort.clone(),
         }),
     })

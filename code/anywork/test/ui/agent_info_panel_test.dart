@@ -7,11 +7,11 @@ import 'package:anywork/src/features/agent_info/models/agent_info_view_data.dart
 import 'package:anywork/src/features/agent_info/view_models/agent_info_view_model.dart';
 import 'package:anywork/src/features/agent_info/views/agent_info_panel_view.dart';
 import 'package:anywork/src/features/conversation/acp/connectors/acp_workspace_connector.dart';
-import 'package:anywork/src/features/conversation/timeline/widgets/timeline_markdown.dart';
 import 'package:anywork/src/features/shell/studio_shell.dart';
 import 'package:anywork/src/features/status/status_bar_item.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
+import 'package:anywork/src/shared/studio_markdown.dart';
 import 'package:anywork_client/acp_sessions.dart';
 import 'package:anywork_client/studio_client.dart';
 import 'package:anywork_previews/src/features/agent_info/previews/agent_info_previews.dart';
@@ -559,7 +559,7 @@ void main() {
     expect(_searchToggle, findsNothing);
     expect(_rawToggle, findsNothing);
     expect(_copyPrompt, findsNothing);
-    expect(find.byType(TimelineMarkdown), findsNothing);
+    expect(find.byType(StudioMarkdown), findsNothing);
     expect(graph.client.hasAcpConversation('cold-thread'), isFalse);
     expect(port.calls, [
       (
@@ -964,7 +964,7 @@ AppLocalizations _l10n(WidgetTester tester) =>
     AppLocalizations.of(tester.element(_panel));
 
 Finder _markdown(String text) => find.byWidgetPredicate(
-  (widget) => widget is TimelineMarkdown && widget.text == text,
+  (widget) => widget is StudioMarkdown && widget.text == text,
 );
 
 Finder _selectable(String text) => find.byWidgetPredicate(

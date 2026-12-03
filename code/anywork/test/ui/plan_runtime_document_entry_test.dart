@@ -6,9 +6,9 @@ import 'package:anywork/src/app/theme/material3_theme.dart';
 import 'package:anywork/src/features/shell/studio_shell.dart';
 import 'package:anywork/src/features/conversation/timeline/connectors/timeline_connector.dart';
 import 'package:anywork/src/features/conversation/timeline/views/plan_detail_view.dart';
-import 'package:anywork/src/features/conversation/timeline/widgets/timeline_markdown.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
+import 'package:anywork/src/shared/studio_markdown.dart';
 import 'package:anywork_client/studio_client.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -130,7 +130,7 @@ void main() {
     ]);
     expect(
       tester
-          .widget<TimelineMarkdown>(
+          .widget<StudioMarkdown>(
             find.byKey(StudioDriverKeys.planDetailsMarkdown),
           )
           .text,

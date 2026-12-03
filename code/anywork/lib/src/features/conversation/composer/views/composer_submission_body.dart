@@ -1,7 +1,7 @@
 import 'package:anywork_client/studio_client.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../timeline/widgets/timeline_markdown.dart';
+import '../../../../shared/studio_markdown.dart';
 
 /// Selection belongs only to the frozen body, not submission status or controls.
 /// Markdown rendering stays shared with Timeline; no content permit or image
@@ -20,7 +20,7 @@ class ComposerSubmissionBody extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => SelectionArea(
-    child: TimelineMarkdown(
+    child: StudioMarkdown(
       id: 'composer-submission-${submission.inputId}',
       text: submission.text,
       isSafeLink: isSafeLink,

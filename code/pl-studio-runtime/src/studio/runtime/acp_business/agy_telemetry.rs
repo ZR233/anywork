@@ -41,6 +41,7 @@ pub(super) struct TurnUsage {
     pub(super) output_tokens: u64,
     pub(super) response_millis: u64,
     pub(super) calls: u64,
+    pub(super) reported_model: Option<String>,
     /// Index of the user-input step that opened the measured turn.
     pub(super) prompt_index: u64,
     pub(super) conversation_uuid: Uuid,
@@ -349,6 +350,7 @@ async fn pair_generations(
     .fetch(snapshot);
     let mut scanned = 0;
     let mut bytes = 0;
+    let mut reported_models = BTreeSet::new();
     // Generation indices follow append order. Reaching the row budget is safe only
     // when references have already reached an earlier turn.
     let mut older_boundary = false;
@@ -397,16 +399,17 @@ async fn pair_generations(
         let chat = generation.chat?;
         if step.paired
             || !chat.matches_conversation(conversation)
-            || chat.usage?.total_output()? != step.output_tokens
-            || chat.time_to_first_token?.duration()? > step.elapsed
+            || chat.usage.as_ref()?.total_output()? != step.output_tokens
+            || chat.time_to_first_token.as_ref()?.duration()? > step.elapsed
         {
             return None;
         }
-        if let Some(streaming) = chat.streaming_duration
+        if let Some(streaming) = &chat.streaming_duration
             && streaming.duration()? > step.elapsed
         {
             return None;
         }
+        reported_models.insert(chat.concrete_reported_model());
         step.paired = true;
     }
 
@@ -427,6 +430,11 @@ async fn pair_generations(
         output_tokens,
         response_millis,
         calls,
+        reported_model: if reported_models.len() == 1 {
+            reported_models.pop_first().flatten()
+        } else {
+            None
+        },
         prompt_index: u64::try_from(turn.prompt_index).ok()?,
         conversation_uuid: conversation,
     })
@@ -533,11 +541,32 @@ struct ChatModel {
     time_to_first_token: Option<ProtoTime>,
     #[prost(message, optional, tag = "12")]
     streaming_duration: Option<ProtoTime>,
+    // Bytes keep invalid UTF-8 in this optional field from discarding verified timing and usage.
+    #[prost(bytes = "vec", optional, tag = "19")]
+    reported_model: Option<Vec<u8>>,
     #[prost(message, repeated, tag = "20")]
     extra: Vec<ChatExtra>,
 }
 
 impl ChatModel {
+    fn concrete_reported_model(&self) -> Option<String> {
+        let model = std::str::from_utf8(self.reported_model.as_deref()?).ok()?;
+        // Field 21 is a display label. A routing value in field 19 still does not name a model.
+        if model.len() > 128
+            || !model.starts_with(|ch: char| ch.is_ascii_alphanumeric())
+            || !model.bytes().all(|byte| {
+                byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':' | b'/')
+            })
+            || ["gemini-default", "default", "unknown", "auto"]
+                .iter()
+                .any(|value| model.eq_ignore_ascii_case(value))
+            || model.starts_with("MODEL_PLACEHOLDER_")
+        {
+            return None;
+        }
+        Some(model.to_owned())
+    }
+
     fn matches_conversation(&self, conversation: Uuid) -> bool {
         self.extra
             .iter()

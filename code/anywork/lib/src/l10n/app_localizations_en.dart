@@ -9188,4 +9188,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String agentInfoObservedCalls(int count) {
     return '$count calls observed';
   }
+
+  @override
+  String get markdownCopyCode => 'Copy code';
+
+  @override
+  String get markdownCodeCopied => 'Copied!';
 }

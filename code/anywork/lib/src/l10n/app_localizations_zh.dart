@@ -8695,4 +8695,10 @@ class AppLocalizationsZh extends AppLocalizations {
   String agentInfoObservedCalls(int count) {
     return '已观察 $count 次调用';
   }
+
+  @override
+  String get markdownCopyCode => '复制代码';
+
+  @override
+  String get markdownCodeCopied => '已复制';
 }

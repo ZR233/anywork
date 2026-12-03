@@ -131,9 +131,17 @@ impl Fixture {
     }
 
     pub async fn generation(&mut self, idx: i64, steps: &[u8], output: u8) {
-        let mut data = vec![
-            0x0a,
-            16, // chatModel
+        self.generation_with_model(idx, steps, output, None).await;
+    }
+
+    pub async fn generation_with_model(
+        &mut self,
+        idx: i64,
+        steps: &[u8],
+        output: u8,
+        reported_model: Option<&[u8]>,
+    ) {
+        let mut chat = vec![
             0x22,
             6,
             0x18,
@@ -150,9 +158,15 @@ impl Fixture {
             2,
             0x08,
             1, // streaming duration (one second)
-            0x12,
-            u8::try_from(steps.len()).unwrap(), // packed stepIndices
         ];
+        if let Some(model) = reported_model {
+            chat.extend([0x9a, 0x01, u8::try_from(model.len()).unwrap()]); // field 19
+            chat.extend_from_slice(model);
+        }
+        chat.extend([0xaa, 0x01, 4, b'A', b'u', b't', b'o']); // field 21, display label
+        let mut data = vec![0x0a, u8::try_from(chat.len()).unwrap()];
+        data.extend(chat);
+        data.extend([0x12, u8::try_from(steps.len()).unwrap()]);
         data.extend_from_slice(steps);
         query("INSERT INTO gen_metadata VALUES (?, ?)")
             .bind(idx)
@@ -180,6 +194,7 @@ pub fn usage(output_tokens: u64, response_millis: u64, calls: u64, prompt_index:
         output_tokens,
         response_millis,
         calls,
+        reported_model: None,
         prompt_index,
         conversation_uuid: uuid::Uuid::parse_str(CONVERSATION_ID).unwrap(),
     }

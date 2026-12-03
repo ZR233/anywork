@@ -16,6 +16,7 @@ import 'package:anywork/src/shared/studio_driver_keys.dart';
 import 'package:anywork_client/acp_sessions.dart';
 import 'package:anywork_previews/src/features/conversation/acp/previews/acp_process_group_previews.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:gpt_markdown/custom_widgets/code_field.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'acp_components_support.dart';
@@ -394,18 +395,42 @@ void main() {
       expect(
         find.descendant(
           of: find.byType(AcpTimelineProcessGroupView),
-          matching: find.byType(SingleChildScrollView),
+          matching: find.byWidgetPredicate(
+            (widget) =>
+                widget is SingleChildScrollView &&
+                widget.scrollDirection == Axis.vertical,
+          ),
         ),
         findsNothing,
       );
       expect(
         find.descendant(
           of: find.byType(AcpTimelineProcessGroupView),
-          matching: find.byType(Scrollable),
+          matching: find.byWidgetPredicate(
+            (widget) =>
+                widget is Scrollable &&
+                axisDirectionToAxis(widget.axisDirection) == Axis.vertical,
+          ),
         ),
         findsNothing,
-        reason: '独立过程组不能引入嵌套 Scrollable 或 SelectableText 的隐式滚动位置',
+        reason: '独立过程组不能引入嵌套纵向 Scrollable 或 SelectableText 的隐式滚动位置',
       );
+      for (final scrollElement
+          in find
+              .descendant(
+                of: find.byType(AcpTimelineProcessGroupView),
+                matching: find.byType(SingleChildScrollView),
+              )
+              .evaluate()) {
+        expect(
+          find.ancestor(
+            of: find.byWidget(scrollElement.widget),
+            matching: find.byType(CodeField),
+          ),
+          findsOneWidget,
+          reason: '过程组内仅允许 Markdown 原生 CodeField 横向滚动',
+        );
+      }
       for (final code in tester.widgetList<StudioCodeBlock>(
         find.byType(StudioCodeBlock),
       )) {
@@ -769,10 +794,25 @@ void main() {
       expect(_reading, findsOneWidget);
       expect(_readingPosition(tester).extentBefore, greaterThan(0));
       expect(
-        find.byType(SingleChildScrollView),
+        find.byWidgetPredicate(
+          (widget) =>
+              widget is SingleChildScrollView &&
+              widget.scrollDirection == Axis.vertical,
+        ),
         findsNothing,
-        reason: '长代码、嵌入文本和补丁只使用会话主滚动',
+        reason: '长代码、嵌入文本和补丁只使用会话主纵向滚动',
       );
+      for (final scrollElement
+          in find.byType(SingleChildScrollView).evaluate()) {
+        expect(
+          find.ancestor(
+            of: find.byWidget(scrollElement.widget),
+            matching: find.byType(CodeField),
+          ),
+          findsOneWidget,
+          reason: '仅允许 Markdown 原生 CodeField 内的横向滚动',
+        );
+      }
     });
   }
 

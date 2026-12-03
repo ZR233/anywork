@@ -9,7 +9,7 @@ import 'package:anywork/src/features/conversation/timeline/views/plan_detail_vie
 import 'package:anywork/src/features/conversation/timeline/views/plan_receipt_view.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/plan_summary_card.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_interaction_card.dart';
-import 'package:anywork/src/features/conversation/timeline/widgets/timeline_markdown.dart';
+import 'package:anywork/src/shared/studio_markdown.dart';
 import 'package:anywork/src/features/conversation/workspace/conversation_workspace.dart';
 
 // The frozen sample is shared with design/prototypes/plan-workspace/plan.js.
@@ -37,11 +37,9 @@ const _document = '''
 const _feedback = '请先保留当前选中的会话，再补充空结果提示。';
 const _error = '提交失败，请重试。';
 
-Widget _markdown(String id, {String text = _document}) => TimelineMarkdown(
+Widget _markdown(String id, {String text = _document}) => StudioMarkdown(
   id: 'preview:plan:$id',
   text: text,
-  onLink: (_) {},
-  isSafeLink: (_) => false,
   imageBuilder: (_, _) => const SizedBox.shrink(),
 );
 

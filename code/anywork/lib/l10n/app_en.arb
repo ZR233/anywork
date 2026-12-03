@@ -4586,5 +4586,7 @@
     "placeholders": {
       "count": { "type": "int" }
     }
-  }
+  },
+  "markdownCopyCode": "Copy code",
+  "markdownCodeCopied": "Copied!"
 }

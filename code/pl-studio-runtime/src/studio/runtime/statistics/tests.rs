@@ -306,6 +306,7 @@ fn measurement(agent: &AgentKey, record: &str, output_tokens: u64) -> AcpMeasure
         output_tokens,
         response_millis: 1_000,
         calls: 3,
+        reported_model: Some("gemini-4-neon".into()),
     }
 }
 
@@ -950,6 +951,22 @@ async fn agy_measurement_upgrades_the_estimated_terminal_in_place() -> Result<()
         .await?;
     assert_eq!(page.items.len(), 1);
     assert_eq!(page.items[0].observation.call_count, Some(3));
+    assert_eq!(
+        page.items[0].observation.reported_model.as_deref(),
+        Some("gemini-4-neon")
+    );
+    assert_eq!(page.items[0].observation.sent_model, None);
+    fixture.service.global().initialize_projection().await;
+    let global = fixture.service.global().snapshot().await;
+    let [sample] = global.history.as_slice() else {
+        panic!(
+            "expected one global history record, got {:?}",
+            global.history
+        );
+    };
+    assert_eq!(sample.reported_model.as_deref(), Some("gemini-4-neon"));
+    assert_eq!(sample.model_id, None);
+    assert_eq!(sample.sent_model, None);
     assert_eq!(
         page.items[0].observation.usage_status,
         UsageReportStatus::Partial

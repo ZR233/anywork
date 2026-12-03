@@ -1,8 +1,9 @@
 import 'package:material_ui/material_ui.dart';
 
-/// 已完成正文的标准 Flutter 排版；原文由 SelectionArea 统一选择和复制。
-class TimelinePlainText extends StatelessWidget {
-  const TimelinePlainText({
+/// Standard Flutter Text renderer for syntax-free bodies; parent [SelectionArea]
+/// preserves verbatim selection and copying.
+class StudioPlainText extends StatelessWidget {
+  const StudioPlainText({
     required this.id,
     required this.text,
     this.style,

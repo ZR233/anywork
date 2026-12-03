@@ -100,6 +100,7 @@ pub(crate) struct AcpMeasurementFact {
 #[derive(Debug, Clone)]
 pub(crate) struct AcpMeasuredIdentity {
     pub(crate) account_display_name: String,
+    pub(crate) reported_model: Option<String>,
     pub(crate) effort: Option<String>,
 }
 
@@ -137,7 +138,9 @@ impl AcpMeasurementFact {
             + self.conversation_id.len()
             + self.observation_json.len()
             + self.sample.as_ref().map_or(0, |sample| {
-                sample.account_display_name.len() + sample.effort.as_ref().map_or(0, String::len)
+                sample.account_display_name.len()
+                    + sample.reported_model.as_ref().map_or(0, String::len)
+                    + sample.effort.as_ref().map_or(0, String::len)
             })
     }
 }
@@ -423,6 +426,7 @@ pub(super) async fn apply_measurement(
             agent_id: fact.agent.agent_id.clone(),
             account_id: fact.account_id.clone(),
             account_display_name: sample.account_display_name.clone(),
+            reported_model: sample.reported_model.clone(),
             effort: sample.effort.clone(),
             output_tokens: i64::try_from(fact.output_tokens)?,
             response_millis: i64::try_from(fact.response_millis)?,

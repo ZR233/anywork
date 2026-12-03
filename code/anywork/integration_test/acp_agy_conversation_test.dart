@@ -749,7 +749,9 @@ void main() {
         final agent = AgentKey(sessionId: row.sessionId, agentId: row.agentId);
         final requireMeasurement =
             Platform.environment['ANYWORK_AGY_REQUIRE_MEASUREMENT'] == '1';
-        if (requireMeasurement) {
+        final expectedReportedModel =
+            Platform.environment['ANYWORK_AGY_EXPECT_REPORTED_MODEL'];
+        if (requireMeasurement || expectedReportedModel != null) {
           await scene.until(
             () =>
                 graph.agentStatisticsRepository
@@ -831,8 +833,19 @@ void main() {
         } else {
           expect(sample.source, StatisticsSource.agYLog);
           expect(sample.evidence, StatisticsEvidence.measured);
-          expect(sample.reportedModel, isNull);
           expect(sample.tokensPerSecond, greaterThan(0));
+        }
+        if (expectedReportedModel != null) {
+          expect(sample.source, StatisticsSource.agYLog);
+          expect(sample.reportedModel, expectedReportedModel);
+          expect(sample.sentModel, isNull);
+          expect(
+            find.descendant(
+              of: historyRow,
+              matching: find.text(expectedReportedModel),
+            ),
+            findsOneWidget,
+          );
         }
         final rowContext = tester.element(historyRow);
         for (final label in [
@@ -863,6 +876,7 @@ void main() {
         };
         evidence['globalHistorySource'] = sample.source.name;
         evidence['globalHistoryCallCount'] = sample.callCount;
+        evidence['globalHistoryReportedModel'] = sample.reportedModel;
         evidence['globalHistoryOutputTokens'] = sample.completionTokens;
         evidence['globalHistoryResponseMillis'] = sample.totalResponseMillis;
         evidence['globalHistoryTokensPerSecond'] = sample.tokensPerSecond;
