@@ -50,9 +50,28 @@ pub(crate) fn prepare(reply: &mut Reply, body: &Value, scope: &str) -> Result<Op
             _ => selection,
         }));
     }
+    let declaration = lua::declarations(body)
+        .find(|tool| tool["name"] == "run_code")
+        .context("missing run_code declaration")?;
+    let custom = declaration["type"] == "custom";
+    let source_input =
+        custom || declaration["parameters"]["properties"]["input"]["type"] == "string";
     let arguments = calls
         .into_iter()
-        .map(|(id, (name, input))| (id, lua::arguments(&name, &input).to_string()))
+        .map(|(id, (name, input))| {
+            let payload = if source_input {
+                let source = lua::program_source(&name, &input);
+                if custom {
+                    source
+                } else {
+                    json!({"input": source}).to_string()
+                }
+            } else {
+                // Old protocol-only fixture declarations are migrated separately.
+                lua::arguments(&name, &input).to_string()
+            };
+            (id, (payload, custom))
+        })
         .collect::<BTreeMap<_, _>>();
     for frame in frames(reply) {
         rewrite(frame, &arguments);
@@ -110,20 +129,37 @@ fn frames(reply: &mut Reply) -> Vec<&mut Value> {
     }
 }
 
-fn rewrite(frame: &mut Value, calls: &BTreeMap<String, String>) {
+fn rewrite(frame: &mut Value, calls: &BTreeMap<String, (String, bool)>) {
     if let Some(item) = frame.get_mut("item")
-        && let Some(input) = item["id"].as_str().and_then(|id| calls.get(id))
+        && let Some((input, custom)) = item["id"].as_str().and_then(|id| calls.get(id))
     {
         item["name"] = "run_code".into();
-        if item.get("arguments").is_some() {
+        if *custom {
+            item["type"] = "custom_tool_call".into();
+            if item.get("arguments").is_some() {
+                item.as_object_mut().expect("tool item").remove("arguments");
+                item["input"] = input.clone().into();
+            }
+        } else if item.get("arguments").is_some() {
             item["arguments"] = input.clone().into();
         }
     }
-    if let Some(input) = frame["item_id"].as_str().and_then(|id| calls.get(id)) {
+    if let Some((input, custom)) = frame["item_id"].as_str().and_then(|id| calls.get(id)) {
         match frame["type"].as_str() {
-            Some("response.function_call_arguments.delta") => frame["delta"] = input.clone().into(),
+            Some("response.function_call_arguments.delta") => {
+                if *custom {
+                    frame["type"] = "response.custom_tool_call_input.delta".into();
+                }
+                frame["delta"] = input.clone().into();
+            }
             Some("response.function_call_arguments.done") => {
-                frame["arguments"] = input.clone().into()
+                if *custom {
+                    frame["type"] = "response.custom_tool_call_input.done".into();
+                    frame.as_object_mut().expect("tool frame").remove("arguments");
+                    frame["input"] = input.clone().into();
+                } else {
+                    frame["arguments"] = input.clone().into();
+                }
             }
             _ => {}
         }
@@ -145,6 +181,45 @@ mod tests {
                 arguments: input.to_string(),
             }],
         ))
+    }
+
+    #[test]
+    fn selected_business_call_uses_the_declared_program_wire_shape() -> Result<()> {
+        let input = json!({"operation":"hover"});
+        let source = lua::program_source("lsp_query", &input);
+        for custom in [false, true] {
+            let declaration = if custom {
+                json!({"type":"custom","name":"run_code","format":{"type":"text"}})
+            } else {
+                json!({"type":"function","name":"run_code","parameters":{"type":"object","properties":{"input":{"type":"string"}}}})
+            };
+            let body = json!({"tools":[declaration,{"name":"discover_tools"},{"name":"task"}],"input":[
+                {"type":"function_call","name":"discover_tools","call_id":"select","arguments":"{\"ids\":[\"lsp_query\"]}"},
+                {"type":"function_call_output","call_id":"select","output":"{\"tools\":[{\"id\":\"lsp_query\",\"name\":\"lsp_query\",\"call\":\"tools.lsp_query(args)\"}],\"unavailableIds\":[]}"}
+            ]});
+            let mut business = reply("lsp_query", input.clone());
+            assert!(prepare(&mut business, &body, "0")?.is_none());
+            let events = frames(&mut business);
+            let item = &events
+                .iter()
+                .find(|frame| frame["type"] == "response.output_item.done")
+                .unwrap()["item"];
+            assert_eq!(item["name"], "run_code");
+            assert_eq!(item["call_id"], "call");
+            if custom {
+                assert_eq!(item["type"], "custom_tool_call");
+                assert_eq!(item["input"], source);
+                assert!(item.get("arguments").is_none());
+                assert!(events.iter().any(|event| event["type"] == "response.custom_tool_call_input.delta" && event["delta"] == source));
+            } else {
+                assert_eq!(item["type"], "function_call");
+                assert_eq!(
+                    serde_json::from_str::<Value>(item["arguments"].as_str().unwrap())?,
+                    json!({"input":source})
+                );
+            }
+        }
+        Ok(())
     }
 
     #[test]

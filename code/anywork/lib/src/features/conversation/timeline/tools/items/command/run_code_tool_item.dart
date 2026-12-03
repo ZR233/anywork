@@ -29,17 +29,20 @@ class RunCodeToolItem extends StructuredTimelineToolAdapter {
   TimelineToolMatcher get matcher => rawSource
       ? const TimelineToolMatcher.contract(sourceContractId)
       : TimelineToolMatcher.anyOf([
-    const TimelineToolMatcher.contract(contractId),
-    const TimelineToolMatcher.contract('builtin.run_code@1'),
-    const TimelineToolMatcher.toolName('run_code', requireEmptyContract: true),
-    TimelineToolMatcher.custom(
-      (context) =>
-          context.toolName == 'exec' &&
-          (context.presentationContract == null ||
-              context.presentationContract!.isEmpty) &&
-          context.hasCodeArgument,
-    ),
-  ]);
+          const TimelineToolMatcher.contract(contractId),
+          const TimelineToolMatcher.contract('builtin.run_code@1'),
+          const TimelineToolMatcher.toolName(
+            'run_code',
+            requireEmptyContract: true,
+          ),
+          TimelineToolMatcher.custom(
+            (context) =>
+                context.toolName == 'exec' &&
+                (context.presentationContract == null ||
+                    context.presentationContract!.isEmpty) &&
+                context.hasCodeArgument,
+          ),
+        ]);
 
   @override
   bool get showsElapsedDuration => true;

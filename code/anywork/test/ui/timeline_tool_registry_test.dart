@@ -1195,6 +1195,33 @@ void main() {
     },
   );
 
+  test('raw run_code input and legacy JSON use distinct contracts', () {
+    const source = r'''--! wake_ms=-1
+return [=[雪\n"quoted"]=]''';
+    final current = timelineToolItemRegistry.lookupExact('builtin.run_code@3')!;
+    final legacy = timelineToolItemRegistry.lookupExact('builtin.run_code@2')!;
+    expect(
+      current.decodeInput(_zh, source).whereType<ToolDetailText>().single.text,
+      source,
+    );
+    expect(
+      legacy
+          .decodeInput(_zh, jsonEncode({'code': source}))
+          .whereType<ToolDetailText>()
+          .single
+          .text,
+      source,
+    );
+    final receipt = _decodeOutputData('builtin.run_code@3', {
+      'id': 'task:program',
+      'status': 'queued',
+    });
+    expect(jsonDecode(receipt.whereType<ToolDetailText>().single.text), {
+      'id': 'task:program',
+      'status': 'queued',
+    });
+  });
+
   test('a run_code receipt and program output keep separate meanings', () {
     final receipt = _decodeOutputData('builtin.run_code@2', {
       'taskId': 'task:program',

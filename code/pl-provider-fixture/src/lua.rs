@@ -106,6 +106,31 @@ pub(crate) fn invocation(body: &Value, name: &str, input: &Value) -> (String, St
     }
 }
 
+/// Generates a complete model-facing Lua source for scripted business calls.
+/// JSON serialization here belongs to the fixture, not the model or the host.
+pub(crate) fn program_source(name: &str, input: &Value) -> String {
+    let binding = value(&Value::String(name.to_owned()));
+    let call = if name.starts_with("mcp__") {
+        assert!(input.is_object(), "MCP arguments must be a JSON object");
+        let payload = value(&Value::String(input.to_string()));
+        format!("return mcp.call({binding}, {payload})")
+    } else {
+        let argument = if input.is_string() {
+            value(input)
+        } else {
+            let payload = value(&Value::String(input.to_string()));
+            format!("json.decode({payload})")
+        };
+        if name == "exec" {
+            format!("return proc.wait(tools.exec({argument}))")
+        } else {
+            format!("return tools[{binding}]({argument})")
+        }
+    };
+    format!("--! wake_ms=-1\n--! max_output_bytes=65536\n{call}")
+}
+
+// Legacy scripted fixtures are migrated individually to program_source.
 pub(crate) fn arguments(name: &str, input: &Value) -> Value {
     let (code, args) = if name.starts_with("mcp__") {
         assert!(input.is_object(), "MCP arguments must be a JSON object");
