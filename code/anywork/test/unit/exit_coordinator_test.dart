@@ -396,7 +396,8 @@ void main() {
           expect(
             DateTime.now().difference(failedAt!),
             greaterThanOrEqualTo(const Duration(milliseconds: 40)),
-            reason: 'The error needs a visible interval before the process exits',
+            reason:
+                'The error needs a visible interval before the process exits',
           );
         }
         expect(exitCode, 1);
