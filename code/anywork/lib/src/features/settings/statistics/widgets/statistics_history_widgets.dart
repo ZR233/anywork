@@ -357,7 +357,7 @@ class _WideCells extends StatelessWidget {
 
   // Shared by the header and rows: give the time, model name and TPS label
   // more room; the measurement columns from the output tokens on end-align.
-  static const _columnFlex = [4, 4, 2, 2, 2, 2, 3, 2, 2, 3, 3, 4];
+  static const _columnFlex = [5, 4, 3, 2, 5, 2, 3, 2, 2, 3, 3, 4];
   static const _firstMeasurementColumn = 7;
 
   final List<Widget> children;
@@ -584,7 +584,7 @@ class _ModelIdentity extends StatelessWidget {
                   label: context.l10n.statisticsModelMismatchBadge,
                 ),
               ),
-            if (neutralStatus != null)
+            if (neutralStatus != null && sample.displayModel.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.only(left: 12, top: 2),
                 child: Text(

@@ -89,7 +89,7 @@ class _StatisticsViewState extends State<StatisticsView> {
     final pageHistory = state.pageHistory;
     return LayoutBuilder(
       builder: (context, constraints) {
-        final compact = constraints.maxWidth < 900;
+        final compact = constraints.maxWidth < (isHistory ? 1120 : 900);
         return SettingsPageLayout(
           maxWidth: 1320,
           header: Column(

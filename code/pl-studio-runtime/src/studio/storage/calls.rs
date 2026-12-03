@@ -164,13 +164,6 @@ pub(crate) struct PurposeCostRollup {
 }
 
 /// 一条成功调用；未测得的时延不能伪装成零时延。
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "agent projection reads the new identity columns in the next stage"
-    )
-)]
 #[derive(Debug, Clone)]
 pub(crate) struct PerformanceSampleRow {
     pub(crate) thread_id: String,
