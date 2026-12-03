@@ -59,6 +59,7 @@ pub(super) struct OwnerIo {
 }
 
 pub(super) struct Owner {
+    pub(super) driver_mode: external::DriverMode,
     pub(super) active: Option<super::execution::ActiveRun>,
     pub(super) primary: Option<super::execution::PrimaryWork>,
     pub(super) lifecycle: super::execution::LifecycleControl,
@@ -377,6 +378,9 @@ impl Owner {
     /// of the same checkpoint boundary as the close, so the final saved state says what was still
     /// owed; it is never a reason to start anything by itself.
     pub(super) fn form_host_shutdown(&mut self) {
+        if self.driver_mode.is_external() {
+            return;
+        }
         let source_turn = self
             .state
             .turns
@@ -440,7 +444,11 @@ impl Owner {
                 self.advance_close()
             } else {
                 self.install_ready_bundle();
-                self.start_immediate_work()
+                if self.driver_mode.is_external() {
+                    Ok(false)
+                } else {
+                    self.start_immediate_work()
+                }
             };
             match ready {
                 Ok(true) => {
@@ -484,6 +492,11 @@ impl Owner {
             self.fail_owner_work(error);
         }
         if let Err(error) = self.poll_program_clocks() {
+            self.fail_owner_work(error);
+        }
+        if self.driver_mode.is_external()
+            && let Err(error) = self.prepare_external_events()
+        {
             self.fail_owner_work(error);
         }
         if let Err(error) = self.settle_nested_interactions() {
@@ -624,6 +637,20 @@ impl Owner {
     }
 
     fn handle_user_command(&mut self, command: UserCommand) {
+        if self.driver_mode.is_external()
+            && matches!(
+                command,
+                UserCommand::CurrentResume { .. }
+                    | UserCommand::Turn(_, _)
+                    | UserCommand::Resume(_, _, _)
+                    | UserCommand::ContinueMessage(_, _, _, _)
+                    | UserCommand::SubmitInput(_, _, _)
+                    | UserCommand::DrivePending(_, _)
+            )
+        {
+            command.reject_with(ThreadError::InvalidDriver);
+            return;
+        }
         if self.interrupt.is_closing()
             && matches!(
                 command,
@@ -637,6 +664,25 @@ impl Owner {
             return;
         }
         match command {
+            UserCommand::SubmitExternal(call, observer, reply) => {
+                if !reply.is_closed() {
+                    let _ = reply.send(self.admit_external(call, observer));
+                }
+            }
+            UserCommand::DiscoverExternal(input, reply) => {
+                let _ = reply.send(self.discover_external(input));
+            }
+            UserCommand::ReadExternalEvents(cursor, reply) => {
+                if !reply.is_closed() {
+                    let _ = reply.send(self.read_external_events(cursor));
+                }
+            }
+            UserCommand::StopExternalScope(scope, reply) => {
+                let _ = reply.send(self.stop_external_scope(scope));
+            }
+            UserCommand::ExternalTaskReader(key, reply) => {
+                let _ = reply.send(self.external_task_reader(key.as_deref()));
+            }
             UserCommand::CurrentResume {
                 epoch,
                 expected_stop_generation,
@@ -828,6 +874,18 @@ impl Owner {
     }
 
     fn handle_loop_event(&mut self, event: LoopEvent) {
+        if self.driver_mode.is_external()
+            && matches!(
+                event,
+                LoopEvent::Step(_, _)
+                    | LoopEvent::Retry { .. }
+                    | LoopEvent::CompactContext(_, _, _)
+                    | LoopEvent::InstallRuntimeBundle(_, _, _)
+            )
+        {
+            event.reject();
+            return;
+        }
         if self.interrupt.is_closing()
             && matches!(
                 event,

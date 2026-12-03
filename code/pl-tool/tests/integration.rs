@@ -12,6 +12,8 @@ mod command_lifecycle;
 #[cfg(target_os = "linux")]
 #[path = "integration/executor_binding.rs"]
 mod executor_binding;
+#[path = "integration/external_program.rs"]
+mod external_program;
 #[path = "integration/file_display.rs"]
 mod file_display;
 #[path = "integration/filesystem_tools.rs"]

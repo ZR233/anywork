@@ -689,6 +689,7 @@ mod tests {
                 revision: 2,
                 status,
                 cancel_requested: false,
+                external_epoch: None,
                 acknowledgement: None,
                 started_sequence: Some(3),
             };

@@ -27,6 +27,11 @@ pub struct InboxRecord {
 pub(super) const PROGRAM_TICK_FORMAT: &str = "pl.core.task-tick";
 
 impl InboxRecord {
+    pub(super) fn is_task_completion(&self) -> bool {
+        self.message.payload.format() == "pl.core.tool-result-reference"
+            && self.message.id.strip_prefix("task-result:") == Some(&self.message.source_id)
+    }
+
     pub(super) fn is_program_tick(&self) -> bool {
         self.message.payload.format() == PROGRAM_TICK_FORMAT
             && self.message.id == format!("task-tick:{}", self.sequence)
@@ -148,6 +153,36 @@ pub(super) fn admit_message(
     Ok(sequence)
 }
 
+/// Select the unconsumed sequence prefix and suppress ticks superseded by a terminal
+/// result already in that prefix. The caller decides when to commit the watermark.
+pub(super) fn pending_delivery(
+    state: &ThreadSnapshot,
+    through: Option<u64>,
+) -> impl Iterator<Item = (&InboxRecord, bool)> {
+    let pending = || {
+        state
+            .inbox
+            .iter()
+            .filter(move |record| record.sequence > state.consumed_messages)
+            .take_while(move |record| through.is_none_or(|through| record.sequence <= through))
+    };
+    let terminal_sources: std::collections::BTreeSet<_> = pending()
+        .filter(|record| record.is_task_completion())
+        .map(|record| record.message.source_id.as_str())
+        .collect();
+    pending().map(move |record| {
+        (
+            record,
+            !(record.is_program_tick()
+                && terminal_sources.contains(record.message.source_id.as_str())),
+        )
+    })
+}
+
+pub(super) fn has_pending_wake(state: &ThreadSnapshot) -> bool {
+    state.wake_messages_through > state.consumed_messages
+}
+
 impl Owner {
     pub(super) fn receive_message_with_extensions(
         &mut self,
@@ -157,7 +192,11 @@ impl Owner {
         if self.state.lifecycle != ThreadLifecycle::Open {
             return Err(ThreadError::Closed);
         }
-        if message.id.is_empty() || message.source_id.is_empty() {
+        if message.id.is_empty()
+            || message.source_id.is_empty()
+            || (self.driver_mode.is_external()
+                && (message.id.len() > 512 || message.source_id.len() > 512))
+        {
             return Err(ThreadError::InvalidIdentity);
         }
         if message.payload.format() == input::CONTINUATION_PAYLOAD_FORMAT {
@@ -232,7 +271,11 @@ impl Owner {
         if self.state.lifecycle != ThreadLifecycle::Open {
             return Err(ThreadError::Closed);
         }
-        if message.id.is_empty() || message.source_id.is_empty() {
+        if message.id.is_empty()
+            || message.source_id.is_empty()
+            || (self.driver_mode.is_external()
+                && (message.id.len() > 512 || message.source_id.len() > 512))
+        {
             return Err(ThreadError::InvalidIdentity);
         }
         // The control format belongs to typed framework control only. A parent message is opaque
@@ -320,34 +363,11 @@ impl Owner {
         let held_through = self
             .turn_admission_held()
             .then_some(self.turn_admission_inbox_through);
-        let batch = || {
-            self.state
-                .inbox
-                .iter()
-                .filter(|record| record.sequence > self.state.consumed_messages)
-                .take_while(|record| held_through.is_none_or(|through| record.sequence <= through))
-        };
-        let terminal_messages = self
-            .state
-            .deliveries
-            .iter()
-            .filter_map(|delivery| match &delivery.target {
-                ToolDeliveryTarget::Inbox { message_id } => Some(message_id.as_str()),
-                _ => None,
-            })
-            .collect::<std::collections::BTreeSet<_>>();
-        let terminal_sources = batch()
-            .filter(|record| terminal_messages.contains(record.message.id.as_str()))
-            .map(|record| record.message.source_id.as_str())
-            .collect::<std::collections::BTreeSet<_>>();
         let mut watermark = self.state.consumed_messages;
-        let records = batch()
-            .filter_map(|record| {
+        let records = pending_delivery(&self.state, held_through)
+            .filter_map(|(record, deliver)| {
                 watermark = record.sequence;
-                // A terminal result supersedes a tick still in this unconsumed batch.
-                if record.is_program_tick()
-                    && terminal_sources.contains(record.message.source_id.as_str())
-                {
+                if !deliver {
                     return None;
                 }
                 Some(ContextRecord {

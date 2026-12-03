@@ -221,6 +221,7 @@ fn conflicting_sources() -> ThreadSnapshot {
             revision: 1,
             status: TaskStatus::Running,
             cancel_requested: true,
+            external_epoch: None,
             acknowledgement: None,
             started_sequence: Some(5),
         },

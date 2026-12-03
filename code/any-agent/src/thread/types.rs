@@ -1517,6 +1517,16 @@ impl ContextCapacity {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ThreadError {
+    #[error("operation is incompatible with the owner driver")]
+    InvalidDriver,
+    #[error("invalid or unissued event cursor")]
+    InvalidEventCursor,
+    #[error("stale event cursor. Current confirmed cursor is {confirmed}")]
+    StaleEventCursor { confirmed: String },
+    #[error("clientRequestId is invalid or was already used with different input")]
+    InvalidExternalRequestId,
+    #[error("external request retention capacity reached")]
+    ExternalRequestCapacity,
     #[error("current owner is paused; user-authorized continuation is required")]
     CurrentPaused,
     #[error("user-authorized Current resume failed: {0}")]
@@ -1662,6 +1672,11 @@ impl ThreadError {
             | Self::TaskSelfWait
             | Self::InvalidWaitTimeout
             | Self::ModelOutput(_) => "invalid_argument",
+            Self::InvalidDriver => "invalid_driver",
+            Self::InvalidEventCursor => "invalid_cursor",
+            Self::StaleEventCursor { .. } => "stale_cursor",
+            Self::InvalidExternalRequestId => "invalid_client_request_id",
+            Self::ExternalRequestCapacity => "capacity_unavailable",
             Self::Cancelled => "cancelled",
             Self::TaskTimedOut => "timed_out",
             Self::TaskInterrupted => "interrupted",

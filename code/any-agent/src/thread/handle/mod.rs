@@ -20,7 +20,7 @@ pub struct AgentHost {
     api_stats: Arc<super::api_stats::ApiTelemetryBus>,
     domain_events: Arc<super::loop_events::LoopEventBus>,
     interrupt: cancellation::InterruptHandle,
-    snapshots: watch::Receiver<super::subscription::OwnerPublication>,
+    pub(in crate::thread) snapshots: watch::Receiver<super::subscription::OwnerPublication>,
     authorization_dirty: Arc<std::sync::atomic::AtomicBool>,
     effect_window: Arc<EffectWindow>,
 }

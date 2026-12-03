@@ -1,7 +1,9 @@
 //! Model controls for admitted Program tasks.
 use crate::{
     binding::{BindingError, PreparedNativeTool, prepare_native_tool},
-    thread::{TaskAccess, ThreadError, ToolOutcome, task::TaskKind},
+    thread::{
+        AgentHost, TaskAccess, ThreadError, ToolOutcome, task::TaskKind, task_access::TaskReader,
+    },
     tool::{
         ToolOutput,
         opaque::{CallContext, Registration, ToolError},
@@ -64,113 +66,243 @@ impl pl_agent_tool::typed::TypedTool for TaskControl {
             .tasks
             .as_ref()
             .ok_or_else(|| ToolError::new(ThreadError::TaskAccessDenied))?;
-        let result = match request {
-            TaskInput::List {
-                status,
-                cursor,
-                limit,
-            } => {
-                let limit = super::page_limit(limit, 20, 50)?;
-                let mut tasks = access
-                    .list()
-                    .into_iter()
-                    .filter(|task| {
-                        task.kind == TaskKind::Program
-                            && status.is_none_or(|status| task.status == status)
-                    })
-                    .collect::<Vec<_>>();
-                tasks.sort_unstable_by(|a, b| task_order(a).cmp(&task_order(b)));
-                let filter = serde_json::to_string(&status).map_err(ToolError::new)?;
-                let start = match cursor.as_deref() {
-                    None => 0,
-                    Some(cursor) => {
-                        let (thread, bound, ordinal, id): (String, String, u64, String) =
-                            hex::decode(cursor)
-                                .ok()
-                                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-                                .ok_or_else(|| {
-                                    ToolError::new(super::ControlInputError::StaleCursor)
-                                })?;
-                        if thread != context.thread_id || bound != filter {
-                            return Err(ToolError::new(super::ControlInputError::StaleCursor));
-                        }
-                        tasks.partition_point(|task| task_order(task) <= (ordinal, id.as_str()))
-                    }
-                };
-                let end = (start + limit).min(tasks.len());
-                let next = if end < tasks.len() {
-                    let (ordinal, id) = task_order(&tasks[end - 1]);
-                    Some(hex::encode(
-                        serde_json::to_vec(&(&context.thread_id, filter, ordinal, id))
-                            .map_err(ToolError::new)?,
-                    ))
-                } else {
-                    None
-                };
-                json!({"tasks": tasks[start..end].iter().map(summary).collect::<Vec<_>>(), "nextCursor": next})
-            }
-            TaskInput::Get { id } => {
-                let (task, delivery) = program(access, &id).await.map_err(ToolError::new)?;
-                let mut result = summary(&task);
-                let preview = delivery.as_ref().map_or_else(
-                    || access.preview(&id),
-                    |delivery| crate::thread::background::output_preview(delivery.output.content()),
-                );
-                result["preview"] = json!(preview);
-                result["resultAvailable"] = json!(delivery.is_some());
-                let error = match delivery.as_ref().map(|delivery| &delivery.outcome) {
-                    Some(ToolOutcome::Failed(error)) => Some(
-                        json!({"code": error.control_error_code(), "message": error.to_string()}),
-                    ),
-                    _ => task_status_error(task.status),
-                };
-                if let Some(error) = error {
-                    result["error"] = error;
-                }
-                result
-            }
-            TaskInput::Read { id, cursor, limit } => {
-                let start = cursor.unwrap_or_default();
-                let limit = super::page_limit(limit, 32 * 1024, 64 * 1024)?;
-                let (task, delivery) = program(access, &id).await.map_err(ToolError::new)?;
-                if task.status.is_terminal() {
-                    let delivery =
-                        delivery.ok_or_else(|| ToolError::new(ThreadError::TaskNotAvailable))?;
-                    let text =
-                        serde_json::to_string(delivery.output.result()).map_err(ToolError::new)?;
-                    if start > text.len() || !text.is_char_boundary(start) {
-                        return Err(ToolError::new(super::ControlInputError::InvalidArgument));
-                    }
-                    let end = if start < text.len() {
-                        // A page must make progress even when the next scalar exceeds the limit.
-                        let width = text[start..]
-                            .chars()
-                            .next()
-                            .expect("nonempty suffix")
-                            .len_utf8();
-                        let mut end = start.saturating_add(limit.max(width)).min(text.len());
-                        while !text.is_char_boundary(end) {
-                            end -= 1;
-                        }
-                        end
-                    } else {
-                        start
-                    };
-                    json!({"id": id, "cursor": start, "nextCursor": (end < text.len()).then_some(end), "content": &text[start..end], "terminal": true})
-                } else {
-                    json!({"id": id, "cursor": start, "nextCursor": null, "content": "", "terminal": false})
-                }
-            }
-            TaskInput::Wait {} => {
-                return Ok(ToolOutput::json(json!({"status": "waiting"})).passive());
-            }
-            TaskInput::Cancel { id } => {
-                let receipt = access.cancel(id.clone()).await.map_err(ToolError::new)?;
-                json!({"id": id, "cancellation": receipt})
-            }
-        };
-        Ok(ToolOutput::json(result))
+        execute(request, &context.thread_id, Access::Native(access), None).await
     }
+}
+
+enum Access<'a> {
+    Native(&'a TaskAccess),
+    External {
+        host: &'a AgentHost,
+        reader: TaskReader,
+        cancellation: tokio_util::sync::CancellationToken,
+        request_task: Option<String>,
+    },
+}
+
+impl Access<'_> {
+    fn reader(&self) -> &TaskReader {
+        match self {
+            Self::Native(access) => &access.reader,
+            Self::External { reader, .. } => reader,
+        }
+    }
+
+    async fn cancel(
+        &self,
+        id: &str,
+    ) -> Result<crate::thread::task::TaskCancellationReceipt, ThreadError> {
+        match self {
+            Self::Native(access) => access.cancel(id.to_owned()).await,
+            Self::External { host, .. } => {
+                let (task, _) = program(self, id).await?;
+                if task.status.is_terminal() {
+                    return Ok(crate::thread::task::TaskCancellationReceipt::AlreadyFinished);
+                }
+                host.cancel_task(id.to_owned()).await
+            }
+        }
+    }
+}
+
+/// Project an authorized external Program query through the same control as Native.
+pub async fn execute_external(
+    host: &AgentHost,
+    request: TaskInput,
+    key: Option<String>,
+    cancellation: tokio_util::sync::CancellationToken,
+) -> Result<ToolOutput, ToolError> {
+    if matches!(request, TaskInput::Wait {})
+        || (key.is_some() && !matches!(request, TaskInput::List { .. }))
+    {
+        return Err(ToolError::new(super::ControlInputError::InvalidArgument));
+    }
+    let (reader, request_task) = host
+        .external_task_reader(key.clone())
+        .await
+        .map_err(ToolError::new)?;
+    execute(
+        request,
+        &host.runtime_epoch().to_string(),
+        Access::External {
+            host,
+            reader,
+            cancellation,
+            request_task,
+        },
+        key,
+    )
+    .await
+}
+
+/// Reads the same Program fact used by the ordinary task control, for modern MCP Tasks.
+pub async fn query_external_program(
+    host: &AgentHost,
+    id: &str,
+    cancellation: tokio_util::sync::CancellationToken,
+) -> Result<(TaskRecord, Option<crate::thread::ToolDelivery>), ThreadError> {
+    let (reader, _) = host.external_task_reader(None).await?;
+    program(
+        &Access::External {
+            host,
+            reader,
+            cancellation,
+            request_task: None,
+        },
+        id,
+    )
+    .await
+}
+
+async fn execute(
+    request: TaskInput,
+    scope: &str,
+    access: Access<'_>,
+    client_request_id: Option<String>,
+) -> Result<ToolOutput, ToolError> {
+    let mut media = Vec::new();
+    let result = match request {
+        TaskInput::List {
+            status,
+            cursor,
+            limit,
+        } => {
+            let limit = super::page_limit(limit, 20, 50)?;
+            let candidates = match (&access, &client_request_id) {
+                (Access::External { request_task, .. }, Some(_)) => match request_task {
+                    Some(id) => vec![program(&access, id).await.map_err(ToolError::new)?.0],
+                    None => Vec::new(),
+                },
+                (Access::External { .. }, None) => access.reader().list_including_terminal(),
+                (Access::Native(_), None) => access.reader().list(),
+                (Access::Native(_), Some(_)) => {
+                    return Err(ToolError::new(super::ControlInputError::InvalidArgument));
+                }
+            };
+            let mut tasks = candidates
+                .into_iter()
+                .filter(|task| {
+                    task.kind == TaskKind::Program
+                        && status.is_none_or(|status| task.status == status)
+                })
+                .collect::<Vec<_>>();
+            tasks.sort_unstable_by(|a, b| task_order(a).cmp(&task_order(b)));
+            let filter = match &access {
+                Access::Native(_) => serde_json::to_string(&status),
+                Access::External { .. } => serde_json::to_string(&(status, client_request_id)),
+            }
+            .map_err(ToolError::new)?;
+            let start = match cursor.as_deref() {
+                None => 0,
+                Some(cursor) => {
+                    let (thread, bound, ordinal, id): (String, String, u64, String) =
+                        hex::decode(cursor)
+                            .ok()
+                            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                            .ok_or_else(|| ToolError::new(super::ControlInputError::StaleCursor))?;
+                    if thread != scope || bound != filter {
+                        return Err(ToolError::new(super::ControlInputError::StaleCursor));
+                    }
+                    tasks.partition_point(|task| task_order(task) <= (ordinal, id.as_str()))
+                }
+            };
+            let end = (start + limit).min(tasks.len());
+            let next = if end < tasks.len() {
+                let (ordinal, id) = task_order(&tasks[end - 1]);
+                Some(hex::encode(
+                    serde_json::to_vec(&(scope, filter, ordinal, id)).map_err(ToolError::new)?,
+                ))
+            } else {
+                None
+            };
+            json!({"tasks": tasks[start..end].iter().map(summary).collect::<Vec<_>>(), "nextCursor": next})
+        }
+        TaskInput::Get { id } => {
+            let (task, delivery) = program(&access, &id).await.map_err(ToolError::new)?;
+            let mut result = summary(&task);
+            let preview = delivery.as_ref().map_or_else(
+                || access.reader().preview(&id),
+                |delivery| crate::thread::background::output_preview(delivery.output.content()),
+            );
+            result["preview"] = json!(preview);
+            result["resultAvailable"] = json!(delivery.is_some());
+            let error = match delivery.as_ref().map(|delivery| &delivery.outcome) {
+                Some(ToolOutcome::Failed(error)) => {
+                    Some(json!({"code": error.control_error_code(), "message": error.to_string()}))
+                }
+                _ => task_status_error(task.status),
+            };
+            if let Some(error) = error {
+                result["error"] = error;
+            }
+            result
+        }
+        TaskInput::Read { id, cursor, limit } => {
+            let start = cursor.unwrap_or_default();
+            let limit = super::page_limit(limit, 32 * 1024, 64 * 1024)?;
+            let (task, delivery) = program(&access, &id).await.map_err(ToolError::new)?;
+            if task.status.is_terminal() {
+                let delivery =
+                    delivery.ok_or_else(|| ToolError::new(ThreadError::TaskNotAvailable))?;
+                if start == 0 && matches!(access, Access::External { .. }) {
+                    media.extend(
+                        delivery
+                            .output
+                            .content()
+                            .iter()
+                            .filter(|part| {
+                                matches!(
+                                    part,
+                                    crate::context::ContextContent::Resource { .. }
+                                        | crate::context::ContextContent::Media { .. }
+                                )
+                            })
+                            .cloned(),
+                    );
+                }
+                let text =
+                    serde_json::to_string(delivery.output.result()).map_err(ToolError::new)?;
+                if start > text.len() || !text.is_char_boundary(start) {
+                    return Err(ToolError::new(super::ControlInputError::InvalidArgument));
+                }
+                let end = if start < text.len() {
+                    // A page must make progress even when the next scalar exceeds the limit.
+                    let width = text[start..]
+                        .chars()
+                        .next()
+                        .expect("nonempty suffix")
+                        .len_utf8();
+                    let mut end = start.saturating_add(limit.max(width)).min(text.len());
+                    while !text.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    end
+                } else {
+                    start
+                };
+                json!({"id": id, "cursor": start, "nextCursor": (end < text.len()).then_some(end), "content": &text[start..end], "terminal": true})
+            } else {
+                json!({"id": id, "cursor": start, "nextCursor": null, "content": "", "terminal": false})
+            }
+        }
+        TaskInput::Wait {} => {
+            return Ok(ToolOutput::json(json!({"status": "waiting"})).passive());
+        }
+        TaskInput::Cancel { id } => {
+            let receipt = access.cancel(&id).await.map_err(ToolError::new)?;
+            json!({"id": id, "cancellation": receipt})
+        }
+    };
+    if media.is_empty() {
+        return Ok(ToolOutput::json(result));
+    }
+    media.insert(
+        0,
+        crate::context::ContextContent::Text {
+            text: result.to_string().into(),
+        },
+    );
+    Ok(ToolOutput::from_data(result, media))
 }
 
 fn task_order(task: &TaskRecord) -> (u64, &str) {
@@ -195,11 +327,21 @@ fn task_status_error(status: TaskStatus) -> Option<Value> {
 }
 
 async fn program(
-    access: &TaskAccess,
+    access: &Access<'_>,
     id: &str,
 ) -> Result<(TaskRecord, Option<crate::thread::ToolDelivery>), ThreadError> {
-    match access.get(id) {
-        Ok(task) if task.kind != TaskKind::Program => {
+    if let Access::External { host, .. } = access
+        && !host.owns_external_program(id)
+    {
+        return Err(ThreadError::TaskNotFound {
+            task_id: id.to_owned(),
+        });
+    }
+    match access.reader().get(id) {
+        Ok(task)
+            if task.kind != TaskKind::Program
+                || matches!(access, Access::External { host, .. } if task.external_epoch != Some(host.runtime_epoch())) =>
+        {
             return Err(ThreadError::TaskNotFound {
                 task_id: id.to_owned(),
             });
@@ -208,14 +350,24 @@ async fn program(
         Ok(_) | Err(ThreadError::TaskNotFound { .. }) => (),
         Err(error) => return Err(error),
     }
-    access
-        .durable(id)
-        .await?
-        .filter(|fact| fact.task.id == id && fact.task.kind == TaskKind::Program)
-        .map(|fact| (fact.task, fact.delivery))
-        .ok_or_else(|| ThreadError::TaskNotFound {
-            task_id: id.to_owned(),
-        })
+    match access {
+        Access::Native(access) => access.durable(id).await,
+        Access::External {
+            reader,
+            cancellation,
+            ..
+        } => {
+            reader
+                .durable(id, cancellation, || std::future::ready(Ok(())))
+                .await
+        }
+    }?
+    .filter(|fact| fact.task.id == id && fact.task.kind == TaskKind::Program &&
+        !matches!(access, Access::External { host, .. } if fact.task.external_epoch != Some(host.runtime_epoch())))
+    .map(|fact| (fact.task, fact.delivery))
+    .ok_or_else(|| ThreadError::TaskNotFound {
+        task_id: id.to_owned(),
+    })
 }
 
 pub fn declaration() -> ToolDefinition {

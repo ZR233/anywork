@@ -341,7 +341,7 @@ impl Owner {
 
     pub(super) fn ready_for_step(&self) -> bool {
         self.has_pending_immediate_inputs(false)
-            || self.state.wake_messages_through > self.state.consumed_messages
+            || inbox::has_pending_wake(&self.state)
             || self.program_clocks.values().any(|clock| clock.tick_pending)
     }
 

@@ -681,6 +681,7 @@ async fn real_thread_selects_a_legacy_card_whose_context_contains_no_media() {
         revision: 2,
         status: TaskStatus::Succeeded,
         cancel_requested: false,
+        external_epoch: None,
         acknowledgement: None,
         started_sequence: Some(1),
     };

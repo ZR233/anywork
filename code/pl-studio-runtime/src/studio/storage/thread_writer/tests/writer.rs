@@ -278,6 +278,7 @@ async fn assert_saved_tool_payload_is_queryable(
         revision: 2,
         status,
         cancel_requested: cancelled,
+        external_epoch: None,
         acknowledgement: matches!(target, ToolDeliveryTarget::Inbox { .. }).then(|| {
             TaskAcknowledgement {
                 record_id: "task-receipt:0".into(),

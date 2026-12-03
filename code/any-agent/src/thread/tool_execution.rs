@@ -796,7 +796,9 @@ impl Owner {
         };
         let (target, delivered_context) = if let Some(parent_call_id) = call.parent_call_id {
             (ToolDeliveryTarget::Nested { parent_call_id }, Vec::new())
-        } else if let Some(task) = task.filter(|task| task.acknowledgement.is_some()) {
+        } else if let Some(task) =
+            task.filter(|task| task.acknowledgement.is_some() || self.driver_mode.is_external())
+        {
             let context = super::background::result_context(
                 &task,
                 task::TaskStatus::from_outcome(&outcome),
