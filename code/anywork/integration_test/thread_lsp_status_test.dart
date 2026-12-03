@@ -252,7 +252,8 @@ Future<File> _writeLspConfig({
   final directory = Directory(p.join(project.path, '.anywork', 'lsp'));
   await directory.create(recursive: true);
   final config = File(p.join(directory.path, 'thread-lsp-status-probe.toml'));
-  await config.writeAsString(
+  final pending = File('${config.path}.pending');
+  await pending.writeAsString(
     [
       'schema_version = 1',
       'id = "thread-lsp-status-probe"',
@@ -266,7 +267,7 @@ Future<File> _writeLspConfig({
     ].join('\n'),
     flush: true,
   );
-  return config;
+  return pending.rename(config.path);
 }
 
 Future<StudioThread> _submitRoot(
@@ -290,6 +291,25 @@ Future<StudioThread> _submitRoot(
   );
   if (result == null) {
     throw StateError('The local fixture did not create a Native Thread');
+  }
+  // First-input admission can precede its turn finishing and the deferred tool
+  // bundle becoming current. Observe completion before capturing LSP bindings.
+  final session = graph.client.conversations.session(result.thread.id);
+  final feed = await graph.client.conversations.openConversationFeed(
+    result.thread.id,
+  );
+  try {
+    await session.source
+        .waitFor(
+          (state) => switch (state.lastTurn?.state) {
+            CompletedStudioTurnState(completion: StudioTurnCompletion.normal) =>
+              true,
+            _ => false,
+          },
+        )
+        .timeout(const Duration(seconds: 30));
+  } finally {
+    await feed.close();
   }
   return result.thread;
 }

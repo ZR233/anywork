@@ -1,17 +1,53 @@
 use sha2::{Digest, Sha256};
 
 use super::*;
+use crate::studio::runtime::composer::source::PreparedSource;
 
 struct DirectStartInput {
     draft: SessionDraft,
     fingerprint: String,
 }
 
+impl DraftStart {
+    pub(in crate::studio::runtime) async fn retain_direct_native_input(
+        self: &Arc<Self>,
+        sources: &[PreparedSource],
+        cancellation: &tokio_util::sync::CancellationToken,
+    ) -> Result<()> {
+        if sources.is_empty() {
+            return Ok(());
+        }
+        let start = self.clone();
+        let Some(mut draft) = tokio::task::spawn_blocking(move || {
+            if start.direct_request()?.is_none() {
+                return Ok::<_, anyhow::Error>(None);
+            }
+            Ok(Some(start.read_draft()?))
+        })
+        .await??
+        else {
+            return Ok(());
+        };
+        draft.attachments = retain_draft_attachments(
+            &self.paths,
+            self.target.join("resources"),
+            sources,
+            cancellation,
+        )
+        .await?;
+        let start = self.clone();
+        tokio::task::spawn_blocking(move || {
+            write_draft_at(&start.paths, &start.target.join("draft.json"), &draft)
+        })
+        .await?
+    }
+}
+
 impl StudioRuntime {
     /// Starts a root Thread with its first input without owning the desktop composer scope.
     pub async fn start_new_thread(
         &self,
-        mut request: StudioStartNewThreadRequest,
+        request: StudioStartNewThreadRequest,
     ) -> Result<StudioStartNewThreadResponse> {
         let content = SessionDraftContent {
             workspace_id: Some(request.workspace_id.clone()),
@@ -31,10 +67,7 @@ impl StudioRuntime {
         let studio = self.clone();
         self.run_draft_command(async move {
             let _running = studio.claim_first_input(start.clone());
-            let draft = match studio
-                .load_direct_start(&start, seed, &request.input)
-                .await?
-            {
+            let draft = match studio.load_direct_start(&start, seed, None).await? {
                 Ok(draft) => draft,
                 Err(journal) => {
                     return direct_result(studio.reconcile_draft_start(&start, journal).await?);
@@ -43,7 +76,6 @@ impl StudioRuntime {
             if let Some(state) = studio.recover_native_before_input(&start, &draft.identity)? {
                 return direct_result(state);
             }
-            request.input = start.retained_input(draft);
             studio.start_native_thread(request, start).await
         })
         .await
@@ -78,7 +110,7 @@ impl StudioRuntime {
         self.run_draft_command(async move {
             let _running = studio.claim_first_input(start.clone());
             let draft = match studio
-                .load_direct_start(&start, seed, &request.input)
+                .load_direct_start(&start, seed, Some(&request.input))
                 .await?
             {
                 Ok(draft) => draft,
@@ -144,7 +176,7 @@ impl StudioRuntime {
         &self,
         start: &Arc<DraftStart>,
         seed: DirectStartInput,
-        input: &crate::StudioPromptInput,
+        retain_before_open: Option<&crate::StudioPromptInput>,
     ) -> Result<std::result::Result<SessionDraft, Journal>> {
         start.check_cancelled()?;
         let worker = start.clone();
@@ -189,7 +221,7 @@ impl StudioRuntime {
             Err(journal) => return Ok(Err(journal)),
         };
         if new {
-            if !input.attachments.is_empty() {
+            if let Some(input) = retain_before_open.filter(|input| !input.attachments.is_empty()) {
                 let operation = self
                     .composer_staging
                     .begin(&input.input_id, &input.attachments)?;
@@ -198,7 +230,7 @@ impl StudioRuntime {
                 draft.attachments = retain_draft_attachments(
                     &start.paths,
                     start.source.join("resources"),
-                    sources,
+                    &sources,
                     &operation.cancellation,
                 )
                 .await?;

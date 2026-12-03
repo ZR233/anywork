@@ -255,7 +255,7 @@ impl StudioRuntime {
                 .draft_session_dir(&draft.identity.thread_id)?
                 .join("resources");
             draft.attachments.extend(
-                retain_draft_attachments(&paths, root, sources, &operation.cancellation).await?,
+                retain_draft_attachments(&paths, root, &sources, &operation.cancellation).await?,
             );
             ensure!(
                 !operation.cancellation.is_cancelled(),
@@ -388,7 +388,7 @@ impl StudioRuntime {
 async fn retain_draft_attachments(
     paths: &StudioPaths,
     root: std::path::PathBuf,
-    sources: Vec<super::composer::source::PreparedSource>,
+    sources: &[super::composer::source::PreparedSource],
     cancellation: &tokio_util::sync::CancellationToken,
 ) -> Result<Vec<DraftAttachment>> {
     crate::studio::store::session_layout::safe_path(paths, &root).await?;
@@ -399,8 +399,8 @@ async fn retain_draft_attachments(
             .retain_draft_original(&resources, cancellation.clone())
             .await?;
         attachments.push(DraftAttachment {
-            id: source.id,
-            filename: source.filename,
+            id: source.id.clone(),
+            filename: source.filename.clone(),
             resource,
         });
     }
@@ -522,15 +522,19 @@ fn read_draft_at(paths: &StudioPaths, path: &Path, thread_id: &ThreadId) -> Resu
 }
 
 fn write_draft(paths: &StudioPaths, draft: &SessionDraft) -> Result<()> {
-    let document = DraftDocument {
-        schema_version: DRAFT_SCHEMA_VERSION,
-        draft: draft.clone(),
-    };
-    write_json(
+    write_draft_at(
         paths,
         &paths
             .draft_session_dir(&draft.identity.thread_id)?
             .join("draft.json"),
-        &document,
+        draft,
     )
+}
+
+fn write_draft_at(paths: &StudioPaths, file: &Path, draft: &SessionDraft) -> Result<()> {
+    let document = DraftDocument {
+        schema_version: DRAFT_SCHEMA_VERSION,
+        draft: draft.clone(),
+    };
+    write_json(paths, file, &document)
 }

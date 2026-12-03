@@ -162,13 +162,20 @@ impl StudioRuntime {
                 (operation, fence, destination)
             };
             let prepared = async {
+                let sources = sources(&operation, &input.attachments).await?;
+                if let Some(start) = first {
+                    // The retry copy belongs to the session, while admission keeps the
+                    // original host locations and upload sources supplied by the caller.
+                    start
+                        .retain_direct_native_input(&sources, &operation.cancellation)
+                        .await?;
+                }
                 let route = tokio::select! {
                     biased;
                     () = operation.cancellation.cancelled() => return Err(any_agent::thread::ThreadError::Cancelled.into()),
                     route = fence.session.prepare_native_input(&fence.thread_id, &fence.thread) => route?,
                 };
                 self.validate_native_fence(&fence).await?;
-                let sources = sources(&operation, &input.attachments).await?;
                 let facts: Vec<_> = sources.iter().map(|source| source.facts.clone()).collect();
                 let io = NativeIo {
                     fence,
