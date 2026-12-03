@@ -147,7 +147,7 @@ impl ModelSession for StreamingToolAndTextModel {
 }
 
 #[tokio::test]
-async fn user_rx_preempts_saturated_event_rx_in_priority_window() {
+async fn user_rx_preempts_event_backlog_in_priority_window() {
     let thread = crate::support::start_current("priority".into(), None)
         .await
         .unwrap();
@@ -161,59 +161,50 @@ async fn user_rx_preempts_saturated_event_rx_in_priority_window() {
         .unwrap();
     let mut subscription = thread.subscribe_events();
 
-    let mut handles = Vec::new();
-    for index in 0..40 {
-        let thread = thread.clone();
-        handles.push(tokio::spawn(async move {
-            thread
-                .send_message(ThreadMessage {
-                    id: format!("msg-{index}"),
-                    source_id: "test".into(),
-                    kind: Default::default(),
-                    payload: OpaquePayload::text(format!("msg-{index}")),
-                    context: vec![],
-                })
-                .await
-                .unwrap();
-        }));
-    }
-    let resolver = {
-        let thread = thread.clone();
-        tokio::spawn(async move {
-            thread
-                .resolve_interaction(InteractionResolution {
-                    continuation: None,
-                    id: "prio-interaction".into(),
-                    expected_revision: 1,
-                    response: InteractionResponse {
-                        payload: OpaquePayload::text("approve"),
-                        context: vec![],
-                    },
-                    mutations: vec![],
-                })
-                .await
-                .unwrap();
+    // Queue both kinds of work before yielding to the Owner on the current-thread runtime.
+    // One event may win the unbiased receive that wakes it; the ready drain then has priority.
+    let messages = futures::future::join_all((0..40).map(|index| {
+        thread.send_message(ThreadMessage {
+            id: format!("msg-{index}"),
+            source_id: "test".into(),
+            kind: Default::default(),
+            payload: OpaquePayload::text(format!("msg-{index}")),
+            context: vec![],
         })
-    };
-    resolver.await.unwrap();
-    for handle in handles {
-        handle.await.unwrap();
+    }));
+    let mut messages = std::pin::pin!(messages);
+    assert!(futures::poll!(&mut messages).is_pending());
+    let resolution = thread.resolve_interaction(InteractionResolution {
+        continuation: None,
+        id: "prio-interaction".into(),
+        expected_revision: 1,
+        response: InteractionResponse {
+            payload: OpaquePayload::text("approve"),
+            context: vec![],
+        },
+        mutations: vec![],
+    });
+    let mut resolution = std::pin::pin!(resolution);
+    assert!(futures::poll!(&mut resolution).is_pending());
+    resolution.await.unwrap();
+    for result in messages.await {
+        result.unwrap();
     }
 
-    let first_after = support::drain_loop_events(&mut subscription)
-        .into_iter()
-        .find_map(|event| match event {
-            CoreEvent::Durable(commit) => Some(commit),
-            CoreEvent::Live(_) => None,
-        })
-        .expect("at least one durable commit emitted");
     assert!(
-        first_after
-            .export
-            .effect
-            .interactions
-            .iter()
-            .any(|interaction| interaction.request.id == "prio-interaction"),
+        support::drain_loop_events(&mut subscription)
+            .into_iter()
+            .filter_map(|event| match event {
+                CoreEvent::Durable(commit) => Some(commit),
+                CoreEvent::Live(_) => None,
+            })
+            .take(2)
+            .any(|commit| commit
+                .export
+                .effect
+                .interactions
+                .iter()
+                .any(|row| { row.request.id == "prio-interaction" })),
         "Tier 1 user_rx ResolveInteraction must preempt Tier 2 event_rx SendMessage backlog"
     );
     thread.close().await.unwrap();
