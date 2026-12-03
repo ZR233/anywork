@@ -2768,9 +2768,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   dco_decode_bridge_list_bot_conversations_request(dynamic raw);
 
   @protected
-  BridgeLiveAttention dco_decode_bridge_live_attention(dynamic raw);
-
-  @protected
   BridgeLiveStatusPhase dco_decode_bridge_live_status_phase(dynamic raw);
 
   @protected
@@ -4162,9 +4159,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<BridgeInteractionRequest> dco_decode_list_bridge_interaction_request(
     dynamic raw,
   );
-
-  @protected
-  List<BridgeLiveAttention> dco_decode_list_bridge_live_attention(dynamic raw);
 
   @protected
   List<BridgeLspServerDto> dco_decode_list_bridge_lsp_server_dto(dynamic raw);
@@ -8464,11 +8458,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  BridgeLiveAttention sse_decode_bridge_live_attention(
-    SseDeserializer deserializer,
-  );
-
-  @protected
   BridgeLiveStatusPhase sse_decode_bridge_live_status_phase(
     SseDeserializer deserializer,
   );
@@ -10170,11 +10159,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<BridgeInteractionRequest> sse_decode_list_bridge_interaction_request(
-    SseDeserializer deserializer,
-  );
-
-  @protected
-  List<BridgeLiveAttention> sse_decode_list_bridge_live_attention(
     SseDeserializer deserializer,
   );
 
@@ -15278,12 +15262,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  void sse_encode_bridge_live_attention(
-    BridgeLiveAttention self,
-    SseSerializer serializer,
-  );
-
-  @protected
   void sse_encode_bridge_live_status_phase(
     BridgeLiveStatusPhase self,
     SseSerializer serializer,
@@ -17341,12 +17319,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_bridge_interaction_request(
     List<BridgeInteractionRequest> self,
-    SseSerializer serializer,
-  );
-
-  @protected
-  void sse_encode_list_bridge_live_attention(
-    List<BridgeLiveAttention> self,
     SseSerializer serializer,
   );
 

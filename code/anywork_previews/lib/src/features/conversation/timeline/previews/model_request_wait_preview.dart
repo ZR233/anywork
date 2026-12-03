@@ -12,8 +12,6 @@ class ModelRequestWaitPreview extends StatelessWidget {
       LiveStatusSnapshot(
         revision: 7,
         phase: LiveStatusWorking(items: const [], startedAtMs: 100_000),
-        attentions: const [],
-        suppressedByInteraction: false,
       ),
       receivedAt: DateTime.fromMillisecondsSinceEpoch(117_000),
     );

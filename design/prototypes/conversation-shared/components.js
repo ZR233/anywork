@@ -468,11 +468,10 @@
         return;
       }
       const running = group.members.filter(member => member.status === 'running');
-      const runningExec = running.some(member => member.kind === 'command');
       const latestThought = group.members
         .filter(member => member.kind === 'thinking' && member.summary?.trim())
         .at(-1)?.summary?.trim();
-      const indicatorStyle = (!latestThought && runningExec) ? 'circularProgress' : 'restingCat';
+      const indicatorStyle = 'restingCat';
       if (this.indicator && this.indicator.dataset.style !== indicatorStyle) {
         const nextIndicator = node(activityIndicator(indicatorStyle));
         this.indicator.replaceWith(nextIndicator);
@@ -488,9 +487,7 @@
         this.title.title = this.title.textContent;
       } else {
         this.titleHtml = null;
-        const fallbackTitle = running.length
-          ? (runningExec ? describe(running.find(member => member.kind === 'command')) : describe(running[0]))
-          : '思考中';
+        const fallbackTitle = '思考中';
         if (this.title.textContent !== fallbackTitle) this.title.textContent = fallbackTitle;
         this.title.title = fallbackTitle;
       }

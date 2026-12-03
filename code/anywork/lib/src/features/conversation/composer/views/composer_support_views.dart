@@ -7,6 +7,7 @@ import '../../../../shared/studio_child_readonly_panel.dart';
 import '../../../../shared/studio_driver_keys.dart';
 import '../../../../shared/composer_action_button.dart';
 import '../../interactions/widgets/interaction_widgets.dart';
+import '../../timeline/connectors/interaction_details_connector.dart';
 import '../state/composer_view_state.dart';
 
 /// The interaction dock owns one visible outlet for its SDK stop command.
@@ -119,12 +120,19 @@ class AgentReadOnlyDockView extends StatelessWidget {
             key: const ValueKey('agent-readonly-waiting'),
             style: secondaryStyle,
           ),
-        if (pending != null)
+        if (pending != null) ...[
           Text(
             context.l10n.composerAgentReadOnlyPending,
             key: const ValueKey('agent-readonly-pending'),
             style: secondaryStyle,
           ),
+          const SizedBox(height: 6),
+          ReadOnlyInteractionDetails(
+            key: ValueKey(pending.id),
+            id: pending.id,
+            payload: pending.payload,
+          ),
+        ],
         const SizedBox(height: 6),
         Wrap(
           spacing: 8,

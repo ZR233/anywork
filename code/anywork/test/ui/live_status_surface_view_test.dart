@@ -1,18 +1,17 @@
 import 'package:anywork/src/app/theme/material3_theme.dart';
-import 'package:anywork/src/app/theme/studio_tokens.dart';
 import 'package:anywork/src/features/conversation/timeline/timeline_views.dart';
+import 'package:anywork/src/features/conversation/timeline/widgets/timeline_resting_cat.dart';
 import 'package:anywork/src/features/conversation/timeline/work_group/work_group_member_view.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
-import 'package:anywork/src/shared/studio_code_block.dart';
 import 'package:anywork_client/models.dart' as feed;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 Widget _host(
   LiveStatusState state, {
-  feed.ConversationActivityView? activity,
   bool reducedMotion = false,
   bool expanded = true,
+  Widget Function(String, String)? bodyBuilder,
 }) => MaterialApp(
   theme: pureStudioTheme(),
   locale: const Locale('zh'),
@@ -31,8 +30,8 @@ Widget _host(
         width: 760,
         child: LiveStatusSurfaceView(
           state: state,
-          activity: activity,
           liveWorkInitiallyExpanded: expanded,
+          bodyBuilder: bodyBuilder,
         ),
       ),
     ),
@@ -41,122 +40,147 @@ Widget _host(
 
 LiveStatusState _project(
   feed.LiveStatusPhase phase, {
-  List<feed.LiveAttention> attentions = const [],
   feed.ThreadStorageStateView? storageState,
+  feed.ThreadActivityView? activity,
+  feed.PendingInteraction? interaction,
 }) => LiveStatusMachine.project(
   'thread-1',
-  feed.LiveStatusSnapshot(
-    revision: 1,
-    phase: phase,
-    attentions: attentions,
-    suppressedByInteraction: false,
-  ),
+  feed.LiveStatusSnapshot(revision: 1, phase: phase),
   receivedAt: DateTime.utc(2026),
   storageState: storageState,
+  activity: activity,
+  interaction: interaction,
 ).state;
 
 void main() {
-  testWidgets('bottom bar keeps an independent process across Turn phases', (
-    tester,
-  ) async {
-    const program = feed.ThreadActivityToolEntry(
-      callId: 'run-code-call',
-      taskId: 'program-a',
-      name: 'run_code',
-      summary: 'run_code',
-      arguments: feed.ThreadActivityArgumentsKind.opaque,
-      state: feed.ThreadActivityToolState.running,
-      kind: feed.ThreadActivityTaskKind.program,
-      originTurnId: 'turn-a',
-      wakeIntervalMs: -1,
-    );
-    const process = feed.ThreadActivityToolEntry(
-      callId: 'exec-call',
-      taskId: 'pid-a',
-      name: 'exec',
-      summary: 'exec',
-      arguments: feed.ThreadActivityArgumentsKind.commandLine,
-      state: feed.ThreadActivityToolState.running,
-      kind: feed.ThreadActivityTaskKind.process,
-      originProgramId: 'program-a',
-      originTurnId: 'turn-a',
-      domain: 'workspace',
-      outputPreview: 'ready for EOF',
-    );
-    Future<void> show(
-      feed.ConversationActivityKind kind,
-      List<feed.ThreadActivityToolEntry> active,
-      String? turnId, {
-      feed.LiveStatusPhase phase = const feed.LiveStatusIdle(),
-    }) => tester.pumpWidget(
-      _host(
-        _project(phase),
-        activity: feed.ConversationActivityView(
-          identity: 'thread-1',
-          kind: kind,
-          turnId: turnId,
-          activeTools: active,
+  testWidgets(
+    'running Program and Process fold into Working card and hide outside Working',
+    (tester) async {
+      const program = feed.ThreadActivityToolEntry(
+        callId: 'run-code-call',
+        taskId: 'program-a',
+        name: 'run_code',
+        summary: 'chromium --version',
+        arguments: feed.ThreadActivityArgumentsKind.opaque,
+        state: feed.ThreadActivityToolState.running,
+        kind: feed.ThreadActivityTaskKind.program,
+        originTurnId: 'turn-a',
+        wakeIntervalMs: -1,
+      );
+      const process = feed.ThreadActivityToolEntry(
+        callId: 'exec-call',
+        taskId: 'pid-a',
+        name: 'exec',
+        summary: 'chromium --version',
+        arguments: feed.ThreadActivityArgumentsKind.commandLine,
+        state: feed.ThreadActivityToolState.running,
+        kind: feed.ThreadActivityTaskKind.process,
+        originProgramId: 'program-a',
+        originTurnId: 'turn-a',
+        domain: 'workspace',
+        outputPreview: 'Chromium 135',
+      );
+      final activeActivity = feed.ThreadActivityView(
+        threadId: 'thread-1',
+        identity: 'thread-1',
+        revision: 1,
+        turnId: 'turn-a',
+        kind: feed.ThreadActivityKind.thinking,
+        summary: '',
+        tools: feed.ThreadActivityTools(
+          count: 2,
+          active: const [program, process],
         ),
-      ),
-    );
-    final programRow = find.byKey(const ValueKey('task-activity:program-a'));
-    final processRow = find.byKey(const ValueKey('task-activity:pid-a'));
-    await show(feed.ConversationActivityKind.waiting, [
-      program,
-      process,
-    ], 'turn-a');
-    expect(find.text('等待中'), findsOneWidget);
-    expect(programRow, findsOneWidget);
-    expect(processRow, findsOneWidget);
-    await tester.tap(programRow);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 300));
-    expect(find.text('已关闭周期唤醒'), findsOneWidget);
-    await tester.tap(processRow);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 300));
-    expect(
-      tester
-          .widgetList<StudioCodeBlock>(find.byType(StudioCodeBlock))
-          .map((block) => block.text),
-      contains('ready for EOF'),
-    );
+      );
 
-    await show(feed.ConversationActivityKind.idle, [process], null);
-    expect(find.text('空闲'), findsOneWidget);
-    expect(find.text('等待中'), findsNothing);
-    expect(programRow, findsNothing);
-    expect(processRow, findsOneWidget);
-    expect(
-      tester
-          .widgetList<StudioCodeBlock>(find.byType(StudioCodeBlock))
-          .map((block) => block.text),
-      contains('ready for EOF'),
-    );
-    expect(find.textContaining('workspace'), findsWidgets);
+      // In Working: folded into a single LiveStatusWorking card (zero second stacked card).
+      await tester.pumpWidget(
+        _host(
+          _project(
+            feed.LiveStatusWorking(items: const [], startedAtMs: 100000),
+            activity: activeActivity,
+          ),
+          reducedMotion: true,
+          expanded: true,
+        ),
+      );
+      expect(
+        find.byKey(const ValueKey('conversation-activity')),
+        findsOneWidget,
+      );
+      expect(find.text('等待中'), findsNothing);
+      expect(find.text('空闲'), findsNothing);
+      expect(find.text('思考中'), findsOneWidget);
+      expect(find.byType(WorkGroupMemberView), findsNWidgets(2));
+      expect(find.textContaining('chromium --version'), findsWidgets);
 
-    await show(
-      feed.ConversationActivityKind.responding,
-      [process],
-      'turn-b',
-      phase: const feed.LiveStatusStreamingText(
-        attemptId: 'attempt-b',
-        itemId: 'reply-b',
-        text: 'Second response',
-      ),
-    );
-    expect(find.text('正在输出'), findsOneWidget);
-    expect(processRow, findsOneWidget);
-    expect(
-      tester
-          .widgetList<StudioCodeBlock>(find.byType(StudioCodeBlock))
-          .map((block) => block.text),
-      contains('ready for EOF'),
-    );
+      // In Streaming: detached processes are hidden (not rendered below).
+      await tester.pumpWidget(
+        _host(
+          _project(
+            const feed.LiveStatusStreamingText(
+              attemptId: 'att-1',
+              itemId: 'reply-1',
+              text: 'Streaming output',
+            ),
+            activity: activeActivity,
+          ),
+        ),
+      );
+      expect(find.byType(WorkGroupMemberView), findsNothing);
+      expect(find.textContaining('chromium --version'), findsNothing);
+      expect(find.text('正在输出'), findsOneWidget);
 
-    await tester.pumpWidget(_host(_project(const feed.LiveStatusIdle())));
-    expect(processRow, findsNothing);
-  });
+      // In Idle with detached process still active: status bar stays hidden.
+      await tester.pumpWidget(
+        _host(
+          _project(
+            const feed.LiveStatusIdle(),
+            activity: feed.ThreadActivityView(
+              threadId: 'thread-1',
+              identity: 'thread-1',
+              revision: 2,
+              turnId: null,
+              kind: feed.ThreadActivityKind.idle,
+              summary: '',
+              tools: feed.ThreadActivityTools(
+                count: 1,
+                active: const [process],
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(find.byKey(const ValueKey('conversation-activity')), findsNothing);
+      expect(find.text('空闲'), findsNothing);
+      expect(find.textContaining('chromium --version'), findsNothing);
+
+      // Next Working turn automatically brings the still-running process back into Working.
+      await tester.pumpWidget(
+        _host(
+          _project(
+            feed.LiveStatusWorking(items: const [], startedAtMs: 200000),
+            activity: feed.ThreadActivityView(
+              threadId: 'thread-1',
+              identity: 'thread-1',
+              revision: 3,
+              turnId: 'turn-b',
+              kind: feed.ThreadActivityKind.thinking,
+              summary: '',
+              tools: feed.ThreadActivityTools(
+                count: 1,
+                active: const [process],
+              ),
+            ),
+          ),
+          reducedMotion: true,
+          expanded: true,
+        ),
+      );
+      expect(find.byType(WorkGroupMemberView), findsOneWidget);
+      expect(find.textContaining('chromium --version'), findsWidgets);
+    },
+  );
 
   testWidgets('streaming owns one header, clock, and growing response body', (
     tester,
@@ -193,7 +217,7 @@ void main() {
   });
 
   testWidgets(
-    'working empty shows thinking without disclosure and items fold cleanly without ListTile',
+    'working empty shows resting cat + 思考中 without disclosure and folds items cleanly',
     (tester) async {
       await tester.pumpWidget(
         _host(
@@ -203,8 +227,16 @@ void main() {
         ),
       );
       expect(find.text('思考中'), findsOneWidget);
+      expect(find.byType(TimelineRestingCat), findsOneWidget);
+      final emptyHeader = tester.widget<TimelineActivityRow>(
+        find.byKey(const ValueKey('live-work-header:thread-1')),
+      );
+      expect(emptyHeader.expandable, isFalse);
       expect(
-        find.byKey(const ValueKey('live-work-disclosure:thread-1')),
+        find.descendant(
+          of: find.byKey(const ValueKey('live-work-header:thread-1')),
+          matching: find.byIcon(Icons.chevron_right_rounded),
+        ),
         findsNothing,
       );
 
@@ -248,7 +280,6 @@ void main() {
         findsOneWidget,
       );
       expect(find.byType(WorkGroupMemberView), findsNWidgets(2));
-      expect(find.text('思考 · 梳理依赖'), findsNothing);
       expect(find.text('梳理依赖', findRichText: true), findsOneWidget);
       expect(find.text('cargo test · 正在运行'), findsOneWidget);
       expect(
@@ -262,6 +293,10 @@ void main() {
       final headerRow = tester.widget<TimelineActivityRow>(
         find.byKey(const ValueKey('live-work-header:thread-1')),
       );
+      expect(
+        headerRow.indicatorStyle,
+        TimelineActivityIndicatorStyle.restingCat,
+      );
       expect(headerRow.label, 'Header Summary');
       expect(headerRow.semanticsLabel, isNot(contains('**')));
       expect(find.byType(Tooltip), findsNothing);
@@ -269,7 +304,7 @@ void main() {
   );
 
   testWidgets(
-    'working header falls back to active tool headline without reasoningPreview',
+    'working header always shows resting cat + 思考中 when items exist without reasoningPreview',
     (tester) async {
       await tester.pumpWidget(
         _host(
@@ -296,8 +331,122 @@ void main() {
           expanded: false,
         ),
       );
-      expect(find.text('flutter analyze · 正在运行'), findsOneWidget);
-      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      final headerRow = tester.widget<TimelineActivityRow>(
+        find.byKey(const ValueKey('live-work-header:thread-1')),
+      );
+      expect(headerRow.label, '思考中');
+      expect(
+        headerRow.indicatorStyle,
+        TimelineActivityIndicatorStyle.restingCat,
+      );
+      expect(find.byType(TimelineRestingCat), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('live-work-header:thread-1')),
+          matching: find.byType(CircularProgressIndicator),
+        ),
+        findsNothing,
+      );
+    },
+  );
+
+  testWidgets(
+    'expanded Working keeps shell Element, expansion, details, and 0 rebuilds on untouched siblings',
+    (tester) async {
+      final bodyBuildCounts = <String, int>{};
+      Widget countingBody(String id, String text) {
+        bodyBuildCounts[id] = (bodyBuildCounts[id] ?? 0) + 1;
+        return Text('$id: $text');
+      }
+
+      const r1 = feed.WorkGroupReasoning(
+        id: 'reasoning:1',
+        seq: 1,
+        text: 'First reasoning body',
+        summary: '**第一步分析**',
+        outcome: 'completed',
+        startedAtMs: 100000,
+        finishedAtMs: 101000,
+      );
+      final tool1 = feed.WorkGroupToolCall(
+        id: 'call:1',
+        seq: 2,
+        callId: '1',
+        toolName: 'exec',
+        presentationContract: 'builtin.exec@2',
+        status: 'running',
+        summary: 'exec',
+        arguments: '{"command":"cargo test"}',
+        payloadJson: '{}',
+        bodies: const [],
+        startedAtMs: 101000,
+      );
+
+      await tester.pumpWidget(
+        _host(
+          _project(
+            feed.LiveStatusWorking(
+              items: [r1],
+              reasoningPreview: '第一步分析',
+              startedAtMs: 100000,
+            ),
+          ),
+          reducedMotion: true,
+          expanded: true,
+          bodyBuilder: countingBody,
+        ),
+      );
+
+      final shellFinder = find.byType(TimelineWorkGroupShell);
+      final shellElement = tester.element(shellFinder);
+      final firstMemberElement = tester.element(
+        find.byKey(const ValueKey('reasoning:1')),
+      );
+
+      // Disclose the inner reasoning body of r1.
+      await tester.tap(
+        find.descendant(
+          of: find.byKey(const ValueKey('reasoning:1')),
+          matching: find.text('第一步分析', findRichText: true),
+        ),
+      );
+      await tester.pump();
+      expect(
+        find.text('reasoning:1:body: First reasoning body'),
+        findsOneWidget,
+      );
+      final countBeforeInsert = bodyBuildCounts['reasoning:1:body'] ?? 0;
+
+      // Append a new tool call AND update header reasoningPreview.
+      await tester.pumpWidget(
+        _host(
+          _project(
+            feed.LiveStatusWorking(
+              items: [r1, tool1],
+              reasoningPreview: '运行测试中',
+              startedAtMs: 100000,
+            ),
+          ),
+          reducedMotion: true,
+          expanded: true,
+          bodyBuilder: countingBody,
+        ),
+      );
+      await tester.pump();
+
+      expect(tester.element(shellFinder), same(shellElement));
+      expect(find.byType(WorkGroupMemberView), findsNWidgets(2));
+      expect(
+        tester.element(find.byKey(const ValueKey('reasoning:1'))),
+        same(firstMemberElement),
+      );
+      // Inner disclosure remains open and untouched sibling body did NOT rebuild.
+      expect(
+        find.text('reasoning:1:body: First reasoning body'),
+        findsOneWidget,
+      );
+      expect(bodyBuildCounts['reasoning:1:body'], countBeforeInsert);
+      expect(find.text('运行测试中', findRichText: true), findsOneWidget);
     },
   );
 
@@ -363,34 +512,6 @@ void main() {
     await tester.pumpWidget(_host(stopping, reducedMotion: true));
     expect(find.byIcon(Icons.stop_circle_outlined), findsOneWidget);
     expect(find.byType(CircularProgressIndicator), findsNothing);
-  });
-
-  testWidgets('approval is a static warning', (tester) async {
-    await tester.pumpWidget(
-      _host(
-        _project(
-          const feed.LiveStatusIdle(),
-          attentions: const [
-            feed.LiveAttention(
-              id: 'approval',
-              kind: 'approval',
-              summary: 'exec',
-            ),
-          ],
-        ),
-      ),
-    );
-    final icon = find.byIcon(Icons.verified_outlined);
-    expect(
-      tester.widget<Icon>(icon).color,
-      StudioTone.warning.indicator(tester.element(icon)),
-    );
-    expect(
-      tester
-          .widget<TimelineActivityRow>(find.byType(TimelineActivityRow))
-          .active,
-      isFalse,
-    );
   });
 
   testWidgets('storage ready and fault show their distinct status', (

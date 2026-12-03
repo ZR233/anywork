@@ -753,6 +753,182 @@ void main() {
       }
     },
   );
+
+  testWidgets(
+    'Native panel shows live background tasks and running sub-threads without extra RPCs',
+    (tester) async {
+      _window(tester);
+      final transport = _NativeTransport();
+      final graph = testAppGraph(
+        transport: transport,
+        statisticsFeed: const TestStatisticsFeedPort(),
+        clientId: 'native-agent-info-background',
+      );
+      addTearDown(() => _close(tester, graph));
+      await pumpClientFuture(tester, graph.client.bootstrap(), 'bootstrap');
+      graph.timeline.updateReadDemand(chatDemand);
+      graph.setConversationPageVisible(true);
+      await pumpClientFuture(
+        tester,
+        graph.client.directoryCommands.selectThread('thread-main'),
+        'select Native thread',
+      );
+      await pumpClientUntil(
+        tester,
+        () =>
+            graph.client.conversations
+                .existingSession('thread-main')
+                ?.state
+                .hasSnapshot ==
+            true,
+        'initial Native metadata',
+      );
+
+      await tester.pumpWidget(
+        _scope(
+          graph,
+          const NativeAgentInfoPanelConnector(threadId: 'thread-main'),
+        ),
+      );
+      await tester.pump();
+      expect(transport.reads, hasLength(1));
+      transport.reads.single.reply.complete(_native(name: 'Root agent'));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('agent-info-background-tasks')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('agent-info-running-child-threads')),
+        findsNothing,
+      );
+
+      final session = graph.client.conversations.existingSession(
+        'thread-main',
+      )!;
+      await pumpClientFuture(
+        tester,
+        transport.publishWorkspace(
+          session.state.workspace!.copyWith(
+            activity: ThreadActivityView(
+              threadId: 'thread-main',
+              identity: 'act-bg',
+              revision: 2,
+              turnId: null,
+              kind: ThreadActivityKind.idle,
+              summary: '',
+              tools: ThreadActivityTools(
+                count: 1,
+                active: const [
+                  ThreadActivityToolEntry(
+                    callId: 'exec-bg',
+                    taskId: 'pid-bg',
+                    name: 'exec',
+                    summary: 'chromium --version',
+                    arguments: ThreadActivityArgumentsKind.commandLine,
+                    state: ThreadActivityToolState.running,
+                    kind: ThreadActivityTaskKind.process,
+                    originProgramId: 'prog-1',
+                    domain: 'host',
+                    outputPreview: 'Chromium 135.0',
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+        'publish detached background process',
+      );
+      await tester.pump();
+
+      // Updating live activity does NOT trigger another readThreadAgentInfo RPC.
+      expect(transport.reads, hasLength(1));
+      expect(
+        find.byKey(const ValueKey('agent-info-background-tasks')),
+        findsOneWidget,
+      );
+      final taskRow = find.byKey(
+        const ValueKey('agent-info-background-task:pid-bg'),
+      );
+      expect(taskRow, findsOneWidget);
+      await tester.tap(taskRow);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.textContaining('Chromium 135.0'), findsOneWidget);
+
+      final childThreads = nativeAgentRunningChildThreads(
+        threadId: 'thread-main',
+        agents: [
+          StudioAgentView(
+            agentId: 'root-agent',
+            sessionId: 'session-1',
+            threadId: 'thread-main',
+            role: 'root',
+            delegationMode: DelegationMode.profile,
+            delegationPreference: DelegationPreference.balanced,
+            task: '',
+            activity: const NativeStudioAgentActivity(state: IdleStudioAgent()),
+            updatedAt: DateTime.utc(2026),
+          ),
+          StudioAgentView(
+            agentId: 'child-1',
+            sessionId: 'session-1',
+            parentAgentId: 'root-agent',
+            threadId: 'thread-child-1',
+            role: 'research',
+            delegationMode: DelegationMode.profile,
+            delegationPreference: DelegationPreference.balanced,
+            task: '检查状态栏边界',
+            summary: '正在阅读 Timeline',
+            frozenModel: const NewThreadModelRoute(
+              accountId: 'acc-1',
+              modelId: 'gpt-6.2-sol',
+            ),
+            activity: const NativeStudioAgentActivity(
+              state: RunningStudioAgent('turn-c1'),
+            ),
+            updatedAt: DateTime.utc(2026),
+          ),
+          StudioAgentView(
+            agentId: 'child-2',
+            sessionId: 'session-1',
+            parentAgentId: 'root-agent',
+            threadId: 'thread-child-2',
+            role: 'executor',
+            delegationMode: DelegationMode.profile,
+            delegationPreference: DelegationPreference.balanced,
+            task: '已完成任务',
+            activity: const NativeStudioAgentActivity(state: IdleStudioAgent()),
+            updatedAt: DateTime.utc(2026),
+          ),
+        ],
+      );
+      expect(childThreads, hasLength(1));
+      expect(childThreads.single.threadId, 'thread-child-1');
+      expect(childThreads.single.status, AgentChildThreadStatus.running);
+
+      String? selectedChild;
+      await tester.pumpWidget(
+        _scope(
+          graph,
+          AgentInfoPanelView(
+            data: nativeAgentInfoViewData(_native(), _l10n(tester)),
+            runningChildThreads: childThreads,
+            onSelectChildThread: (id) => selectedChild = id,
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      final childTile = find.byKey(
+        const ValueKey('agent-info-child-thread:thread-child-1'),
+      );
+      expect(childTile, findsOneWidget);
+      await tester.tap(childTile);
+      expect(selectedChild, 'thread-child-1');
+    },
+  );
 }
 
 void _window(WidgetTester tester) {

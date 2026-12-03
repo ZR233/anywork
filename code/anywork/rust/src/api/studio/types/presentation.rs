@@ -319,14 +319,6 @@ pub enum BridgeTimelinePatch {
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
-pub struct BridgeLiveAttention {
-    pub id: String,
-    pub kind: String,
-    pub summary: String,
-    pub call_id: Option<String>,
-}
-
-#[derive(Debug, Clone, Eq, PartialEq)]
 pub enum BridgeLiveStatusPhase {
     Idle,
     Working {
@@ -360,8 +352,6 @@ pub enum BridgeLiveStatusPhase {
 pub struct BridgeLiveStatusSnapshot {
     pub revision: u64,
     pub phase: BridgeLiveStatusPhase,
-    pub attentions: Vec<BridgeLiveAttention>,
-    pub suppressed_by_interaction: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]

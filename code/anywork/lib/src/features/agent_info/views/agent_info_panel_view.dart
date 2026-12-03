@@ -6,7 +6,11 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../app/theme/studio_tokens.dart';
 import '../../../l10n/app_localizations.dart';
+import '../../../shared/studio_code_block.dart';
 import '../../../shared/studio_driver_keys.dart';
+import '../../conversation/timeline/tools/support/run_code_detail_body.dart';
+import '../../conversation/timeline/widgets/timeline_activity_clock.dart';
+import '../../conversation/timeline/widgets/timeline_activity_row.dart';
 import '../../conversation/timeline/widgets/timeline_markdown.dart';
 import '../models/agent_info_view_data.dart';
 
@@ -25,6 +29,10 @@ class AgentInfoPanelView extends StatefulWidget {
     this.isSafeLink,
     this.onOpenLink,
     this.imageBuilder,
+    this.backgroundTasks = const [],
+    this.runningChildThreads = const [],
+    this.onSelectChildThread,
+    this.now,
     super.key,
   });
 
@@ -36,6 +44,10 @@ class AgentInfoPanelView extends StatefulWidget {
   final bool Function(String url)? isSafeLink;
   final ValueChanged<String>? onOpenLink;
   final Widget Function(BuildContext context, String url)? imageBuilder;
+  final List<AgentBackgroundTaskViewData> backgroundTasks;
+  final List<AgentRunningChildThreadViewData> runningChildThreads;
+  final ValueChanged<String>? onSelectChildThread;
+  final DateTime Function()? now;
 
   @override
   State<AgentInfoPanelView> createState() => _AgentInfoPanelViewState();
@@ -106,6 +118,16 @@ class _AgentInfoPanelViewState extends State<AgentInfoPanelView> {
                     if (data != null) ...[
                       _configurationGrid(context, data),
                       const SizedBox(height: 18),
+                    ],
+                    if (widget.runningChildThreads.isNotEmpty) ...[
+                      _runningChildThreadsSection(context),
+                      const SizedBox(height: 12),
+                    ],
+                    if (widget.backgroundTasks.isNotEmpty) ...[
+                      _backgroundTasksSection(context),
+                      const SizedBox(height: 12),
+                    ],
+                    if (data != null) ...[
                       _promptSection(context, data),
                       const SizedBox(height: 12),
                     ],
@@ -815,6 +837,207 @@ class _AgentInfoPanelViewState extends State<AgentInfoPanelView> {
     icon: Icons.content_copy,
     iconSize: 16,
   );
+
+  Widget _runningChildThreadsSection(BuildContext context) {
+    final l10n = context.l10n;
+    return _section(
+      context,
+      key: const ValueKey('agent-info-running-child-threads'),
+      title: l10n.agentInfoRunningChildThreads,
+      children: [
+        for (final child in widget.runningChildThreads)
+          _runningChildThreadTile(context, child),
+      ],
+    );
+  }
+
+  Widget _runningChildThreadTile(
+    BuildContext context,
+    AgentRunningChildThreadViewData child,
+  ) {
+    final l10n = context.l10n;
+    final statusLabel = switch (child.status) {
+      AgentChildThreadStatus.running => l10n.agentInfoChildStatusRunning,
+      AgentChildThreadStatus.waitingInteraction =>
+        l10n.agentInfoChildStatusWaiting,
+      AgentChildThreadStatus.stopping => l10n.agentInfoChildStatusStopping,
+    };
+    final indicatorColor = switch (child.status) {
+      AgentChildThreadStatus.waitingInteraction => StudioTone.warning.indicator(
+        context,
+      ),
+      AgentChildThreadStatus.running ||
+      AgentChildThreadStatus.stopping => StudioTone.active.indicator(context),
+    };
+    final title = child.task.isNotEmpty ? child.task : child.role;
+    final content = Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: context.colors.surfaceContainerLowest,
+        borderRadius: BorderRadius.circular(StudioRadii.sm),
+        border: Border.all(color: context.colors.outlineVariant),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 6,
+        children: [
+          Row(
+            spacing: 8,
+            children: [
+              SizedBox(
+                width: 14,
+                height: 14,
+                child: CircularProgressIndicator(
+                  strokeWidth: 1.8,
+                  color: indicatorColor,
+                ),
+              ),
+              Expanded(
+                child: Text(
+                  title,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: context.text.bodySmall?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              _chip(context, statusLabel),
+            ],
+          ),
+          if (child.summary case final summary? when summary.isNotEmpty)
+            Text(
+              summary,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: context.text.bodySmall?.copyWith(
+                color: context.colors.onSurfaceVariant,
+              ),
+            ),
+          if (child.role.isNotEmpty || child.modelId != null)
+            Wrap(
+              spacing: 4,
+              runSpacing: 4,
+              children: [
+                if (child.role.isNotEmpty && !_sameLabel(child.role, title))
+                  _chip(context, child.role),
+                if (child.modelId case final modelId? when modelId.isNotEmpty)
+                  _chip(context, modelId),
+              ],
+            ),
+        ],
+      ),
+    );
+    final onSelect = widget.onSelectChildThread;
+    if (onSelect == null) return content;
+    return Material(
+      type: MaterialType.transparency,
+      child: InkWell(
+        key: ValueKey('agent-info-child-thread:${child.threadId}'),
+        onTap: () => onSelect(child.threadId),
+        borderRadius: BorderRadius.circular(StudioRadii.sm),
+        child: content,
+      ),
+    );
+  }
+
+  Widget _backgroundTasksSection(BuildContext context) {
+    final l10n = context.l10n;
+    return _section(
+      context,
+      key: const ValueKey('agent-info-background-tasks'),
+      title: l10n.agentInfoBackgroundTasks,
+      children: [
+        for (final task in widget.backgroundTasks)
+          _backgroundTaskTile(context, task),
+      ],
+    );
+  }
+
+  Widget _backgroundTaskTile(
+    BuildContext context,
+    AgentBackgroundTaskViewData task,
+  ) {
+    final l10n = context.l10n;
+    final (type, icon) = switch (task.kind) {
+      AgentBackgroundTaskKind.program => (
+        l10n.timelineToolDetailProgram,
+        Icons.code,
+      ),
+      AgentBackgroundTaskKind.process => (
+        l10n.conversationTaskProcess,
+        Icons.terminal,
+      ),
+      AgentBackgroundTaskKind.tool => (
+        l10n.timelineToolFallback,
+        Icons.build_outlined,
+      ),
+    };
+    final status = switch (task.state) {
+      AgentBackgroundTaskState.running => l10n.timelineToolStateRunning,
+      AgentBackgroundTaskState.awaitingApproval =>
+        l10n.toolStatusAwaitingApproval,
+      AgentBackgroundTaskState.cancelling => l10n.timelineToolStateCancelling,
+    };
+    final summary = task.summary.trim();
+    final label =
+        '${summary.isEmpty || summary == task.name ? type : summary} · $status';
+    final arguments = task.arguments ?? '';
+    final output = task.outputPreview ?? '';
+    final interval = task.wakeIntervalMs;
+
+    return TimelineActivityClock(
+      startedAtMillis: task.startedAtMs,
+      running: true,
+      now: widget.now,
+      builder: (context, seconds) => TimelineActivityDisclosure(
+        key: ValueKey('agent-info-background-task:${task.identity}'),
+        titleBuilder: (context, expanded) => TimelineActivityRow(
+          label: label,
+          icon: icon,
+          active: task.state == AgentBackgroundTaskState.running,
+          indicatorStyle: TimelineActivityIndicatorStyle.circularProgress,
+          expanded: expanded,
+          essentialMeta: task.domain,
+          meta: seconds == null
+              ? null
+              : activityDurationLabel(context, seconds),
+          semanticsLabel: [label, ?task.domain, task.identity].join(' · '),
+        ),
+        childrenPadding: const EdgeInsetsDirectional.only(
+          start: TimelineActivityRow.contentIndent,
+          bottom: 8,
+        ),
+        children: [
+          SelectableText('$type · ${task.identity}'),
+          if (task.originProgramId case final origin?)
+            SelectableText('${l10n.timelineToolDetailProgram} · $origin'),
+          if (task.kind == AgentBackgroundTaskKind.program && interval != null)
+            Text(
+              interval == -1
+                  ? l10n.conversationTaskWakeDisabled
+                  : l10n.conversationTaskWakeInterval(
+                      interval < 1000
+                          ? l10n.timelineToolSeconds(interval / 1000)
+                          : activityDurationLabel(context, interval ~/ 1000),
+                    ),
+            ),
+          if (task.kind == AgentBackgroundTaskKind.program)
+            RunCodeDetailBody(arguments: arguments, output: output)
+          else ...[
+            if (arguments.isNotEmpty)
+              StudioCodeBlock(
+                text: arguments,
+                language: l10n.timelineToolArguments,
+                showHorizontalScrollbar: true,
+              ),
+            if (output.isNotEmpty)
+              StudioCodeBlock(text: output, showHorizontalScrollbar: true),
+          ],
+        ],
+      ),
+    );
+  }
 
   Widget _nativeDetails(BuildContext context, NativeAgentInfoViewData data) {
     final l10n = context.l10n;

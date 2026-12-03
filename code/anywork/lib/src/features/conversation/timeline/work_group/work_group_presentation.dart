@@ -1,17 +1,29 @@
 import 'dart:convert';
 
 import 'package:anywork_client/models.dart';
+import 'package:flutter/foundation.dart' show immutable, listEquals;
 
 import '../state/chat_payload_reading.dart';
 import '../state/timeline_feed_projection.dart';
 import 'items/tool_member_item.dart';
 
 /// A visible member and the original forwarding calls reachable in its details.
+@immutable
 class WorkGroupMemberPresentation {
   const WorkGroupMemberPresentation(this.member, this.forwardedCalls);
 
   final WorkGroupMember member;
   final List<WorkGroupToolCall> forwardedCalls;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is WorkGroupMemberPresentation &&
+          member == other.member &&
+          listEquals(forwardedCalls, other.forwardedCalls);
+
+  @override
+  int get hashCode => Object.hash(member, Object.hashAll(forwardedCalls));
 }
 
 /// Projects one complete group without changing its members, order or identity.

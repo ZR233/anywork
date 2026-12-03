@@ -1333,6 +1333,30 @@
       hint: '上下文压缩期间单行展示并锁定输入区路由选择器；压缩成功后时间线追加单行「已完成压缩」回执。'
     },
     {
+      id: 'reconnecting',
+      group: 'timeline',
+      stage: 'session',
+      live: 'reconnecting',
+      label: '状态栏 · 连接重连中',
+      hint: '模型或同步通道断开时切换为独立 Reconnecting 单卡，显示尝试次数与倒计时，脱离进程不同时占位。'
+    },
+    {
+      id: 'stopping-status',
+      group: 'timeline',
+      stage: 'session',
+      live: 'stopping',
+      label: '状态栏 · 停止中（最高运行优先级）',
+      hint: '停止中锁定实时状态栏为单行「停止中」，屏蔽迟到增量并清除前序工作组残留。'
+    },
+    {
+      id: 'storage-blocked',
+      group: 'timeline',
+      stage: 'session',
+      live: 'storageBlocked',
+      label: '状态栏 · 存储阻塞告警',
+      hint: '非运行状态下按权威存储标志呈现单行存储恢复/阻塞提示。'
+    },
+    {
       id: 'questions',
       group: 'timeline',
       stage: 'session',

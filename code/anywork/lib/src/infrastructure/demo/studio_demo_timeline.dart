@@ -384,27 +384,12 @@ final class _DemoConversationFeedResource implements ClientResource {
             startedAtMs: startedAt,
           ),
         };
-    final attentions = [
-      for (final interaction in workspace.interactions)
-        LiveAttention(
-          id: interaction.id,
-          kind: interaction.kind.name,
-          summary: interaction.title,
-        ),
-    ];
     final next = LiveStatusSnapshot(
       revision: previous?.revision ?? 0,
       phase: phase,
-      attentions: attentions,
-      suppressedByInteraction: attentions.isNotEmpty,
     );
     if (previous == null || next == previous) return next;
-    return LiveStatusSnapshot(
-      revision: previous.revision + 1,
-      phase: phase,
-      attentions: attentions,
-      suppressedByInteraction: attentions.isNotEmpty,
-    );
+    return LiveStatusSnapshot(revision: previous.revision + 1, phase: phase);
   }
 
   @override

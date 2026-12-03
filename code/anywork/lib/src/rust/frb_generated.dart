@@ -16341,20 +16341,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  BridgeLiveAttention dco_decode_bridge_live_attention(dynamic raw) {
-    // Codec=Dco (DartCObject based), see doc to use other codecs
-    final arr = raw as List<dynamic>;
-    if (arr.length != 4)
-      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
-    return BridgeLiveAttention(
-      id: dco_decode_String(arr[0]),
-      kind: dco_decode_String(arr[1]),
-      summary: dco_decode_String(arr[2]),
-      callId: dco_decode_opt_String(arr[3]),
-    );
-  }
-
-  @protected
   BridgeLiveStatusPhase dco_decode_bridge_live_status_phase(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     switch (raw[0]) {
@@ -16399,13 +16385,11 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   BridgeLiveStatusSnapshot dco_decode_bridge_live_status_snapshot(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 4)
-      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+    if (arr.length != 2)
+      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
     return BridgeLiveStatusSnapshot(
       revision: dco_decode_u_64(arr[0]),
       phase: dco_decode_bridge_live_status_phase(arr[1]),
-      attentions: dco_decode_list_bridge_live_attention(arr[2]),
-      suppressedByInteraction: dco_decode_bool(arr[3]),
     );
   }
 
@@ -21961,14 +21945,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>)
         .map(dco_decode_bridge_interaction_request)
-        .toList();
-  }
-
-  @protected
-  List<BridgeLiveAttention> dco_decode_list_bridge_live_attention(dynamic raw) {
-    // Codec=Dco (DartCObject based), see doc to use other codecs
-    return (raw as List<dynamic>)
-        .map(dco_decode_bridge_live_attention)
         .toList();
   }
 
@@ -33821,23 +33797,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  BridgeLiveAttention sse_decode_bridge_live_attention(
-    SseDeserializer deserializer,
-  ) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    var var_id = sse_decode_String(deserializer);
-    var var_kind = sse_decode_String(deserializer);
-    var var_summary = sse_decode_String(deserializer);
-    var var_callId = sse_decode_opt_String(deserializer);
-    return BridgeLiveAttention(
-      id: var_id,
-      kind: var_kind,
-      summary: var_summary,
-      callId: var_callId,
-    );
-  }
-
-  @protected
   BridgeLiveStatusPhase sse_decode_bridge_live_status_phase(
     SseDeserializer deserializer,
   ) {
@@ -33902,14 +33861,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_revision = sse_decode_u_64(deserializer);
     var var_phase = sse_decode_bridge_live_status_phase(deserializer);
-    var var_attentions = sse_decode_list_bridge_live_attention(deserializer);
-    var var_suppressedByInteraction = sse_decode_bool(deserializer);
-    return BridgeLiveStatusSnapshot(
-      revision: var_revision,
-      phase: var_phase,
-      attentions: var_attentions,
-      suppressedByInteraction: var_suppressedByInteraction,
-    );
+    return BridgeLiveStatusSnapshot(revision: var_revision, phase: var_phase);
   }
 
   @protected
@@ -41315,20 +41267,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var ans_ = <BridgeInteractionRequest>[];
     for (var idx_ = 0; idx_ < len_; ++idx_) {
       ans_.add(sse_decode_bridge_interaction_request(deserializer));
-    }
-    return ans_;
-  }
-
-  @protected
-  List<BridgeLiveAttention> sse_decode_list_bridge_live_attention(
-    SseDeserializer deserializer,
-  ) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-
-    var len_ = sse_decode_i_32(deserializer);
-    var ans_ = <BridgeLiveAttention>[];
-    for (var idx_ = 0; idx_ < len_; ++idx_) {
-      ans_.add(sse_decode_bridge_live_attention(deserializer));
     }
     return ans_;
   }
@@ -53199,18 +53137,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  void sse_encode_bridge_live_attention(
-    BridgeLiveAttention self,
-    SseSerializer serializer,
-  ) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    sse_encode_String(self.id, serializer);
-    sse_encode_String(self.kind, serializer);
-    sse_encode_String(self.summary, serializer);
-    sse_encode_opt_String(self.callId, serializer);
-  }
-
-  @protected
   void sse_encode_bridge_live_status_phase(
     BridgeLiveStatusPhase self,
     SseSerializer serializer,
@@ -53273,8 +53199,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_u_64(self.revision, serializer);
     sse_encode_bridge_live_status_phase(self.phase, serializer);
-    sse_encode_list_bridge_live_attention(self.attentions, serializer);
-    sse_encode_bool(self.suppressedByInteraction, serializer);
   }
 
   @protected
@@ -59053,18 +58977,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_i_32(self.length, serializer);
     for (final item in self) {
       sse_encode_bridge_interaction_request(item, serializer);
-    }
-  }
-
-  @protected
-  void sse_encode_list_bridge_live_attention(
-    List<BridgeLiveAttention> self,
-    SseSerializer serializer,
-  ) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    sse_encode_i_32(self.length, serializer);
-    for (final item in self) {
-      sse_encode_bridge_live_attention(item, serializer);
     }
   }
 

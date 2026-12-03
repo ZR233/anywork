@@ -56,11 +56,11 @@
       };
     }
     return {
-      title: '状态栏是当前工作组，时间线只有已结束',
+      title: '七态实时状态栏与 Timeline 分割对齐',
       items: [
-        ['状态栏 · 当前工作组', '新成员逐个插入，已完成的以对应语义图标留在组内；下一条仍是工具时继续并入本组。'],
-        ['分组边界整组交接', '出现正文开始、提问、轮次结束、停止或失败时，整组一次移入时间线，之后不再变化。'],
-        ['极简查看图片行', '时间线以轻量折叠行展示「查看了 N 张图片」，展开即横向排布圆角缩略图，不展示文件地址。']
+        ['状态机七态互斥（对齐 Work / Boundary）', '底栏统一仲裁 Hidden、Working、Streaming、Compacting、Reconnecting、Stopping、StorageBlocked；收到类型不一致的事件立即切换状态。'],
+        ['思考中工作组 + 趴卧猫', '轮次准备、等待 API、思考、工具、run_code 与运行中命令统收进 Working 工作组；顶栏固定趴卧猫，默认「思考中」，出现思考摘要即原位替换，展开后增量局部刷新。'],
+        ['脱离进程与子线程迁入智能体详情栏', '非 Working 态不展示脱离进程；持续后台任务与当前智能体运行中子线程常驻右侧智能体详情栏，子线程只读交互详情留在底部只读面板。']
       ]
     };
   }
@@ -703,8 +703,8 @@
       const isSubagent = state.activeAgentId !== 'root';
       if (isSubagent) {
         const subAgent = this.controller.currentAgent();
-        if (subAgent.status === 'running') {
-          this.liveHost.innerHTML = `<section class="cv-live" aria-label="子智能体当前状态"><div class="cv-thinking-header">${activityIndicator('restingCat')}<span class="cv-live-title">${escape(subAgent.role)} 正在执行…</span><span class="cv-tabular">执行了 4 秒</span></div></section>`;
+        if (!state.pending && subAgent.status === 'running') {
+          this.liveHost.innerHTML = `<section class="cv-live" data-live-kind="waiting" aria-label="当前状态栏"><div class="cv-thinking-header">${activityIndicator('restingCat')}<span class="cv-live-title" role="status">思考中</span><span class="cv-tabular" aria-hidden="true"></span></div></section>`;
           icons(this.liveHost);
         } else {
           this.liveHost.replaceChildren();
@@ -718,7 +718,7 @@
       if (!live || live.kind !== 'workGroup' || !live.resting) {
         tailHost?.replaceChildren();
       }
-      if (!live) {
+      if (!live || state.pending) {
         this.liveHost.replaceChildren();
         this.liveView = null;
         return;
@@ -753,6 +753,13 @@
             this.followText = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 22;
             this.updateTextFollow();
           }, { passive: true });
+        } else if (kind === 'reconnecting') {
+          const title = live.maxAttempts ? `模型连接断开，正在重连（${live.attempt}/${live.maxAttempts}）` : '实时同步连接已断开，正在重连';
+          surface.append(node(`<div class="cv-thinking-header">${activityIndicator('circularProgress')}<span class="cv-live-title">${escape(title)}</span><span class="cv-tabular"></span></div>`));
+        } else if (kind === 'stopping') {
+          surface.append(node(`<div class="cv-thinking-header">${activityIndicator('circularProgress')}<span class="cv-live-title">停止中</span><span class="cv-tabular"></span></div>`));
+        } else if (kind === 'storageBlocked') {
+          surface.append(node(`<div class="cv-thinking-header"><span class="cv-activity-indicator" aria-hidden="true">${icon(live.resumeReady ? 'circle-check' : 'circle-alert')}</span><span class="cv-live-title">${escape(live.message || '保存暂时失败')}</span><span class="cv-tabular"></span></div>`));
         } else {
           surface.append(node(`<div class="cv-compressing-header">${activityIndicator('compactingZip')}<span class="cv-live-title">正在压缩上下文</span><span class="cv-tabular"></span></div>`));
         }
@@ -767,7 +774,14 @@
         this.liveView.surface.hidden = resting;
         this.liveView.group.update(live);
       } else {
-        this.liveView.surface.querySelector('.cv-tabular').textContent = live.elapsed + 's';
+        const metaEl = this.liveView.surface.querySelector('.cv-tabular');
+        if (metaEl) {
+          metaEl.textContent = kind === 'reconnecting'
+            ? (live.retryAfter ? `${live.retryAfter} 秒后重试` : '')
+            : kind === 'storageBlocked'
+              ? ''
+              : (live.elapsed + 's');
+        }
         if (kind === 'textOutput') {
           if (selectedInside(this.liveView.markdown.node)) this.followText = false;
           this.liveView.markdown.update(live.text);
@@ -1070,7 +1084,7 @@
           ? `${state.history.length} 项 · 问答停靠`
           : grp
             ? `${state.history.length} 项 · 工作组 ${grp.members.length} 步`
-            : `${state.history.length} 项 · ${({ waiting: '思考中', textOutput: '正在输出', compacting: '正在压缩' })[state.live?.kind] || '空闲收起'}`;
+            : `${state.history.length} 项 · ${({ waiting: '思考中', textOutput: '正在输出', compacting: '正在压缩', reconnecting: '连接重试', stopping: '停止中', storageBlocked: '存储阻塞' })[state.live?.kind] || '空闲收起'}`;
       this.root.querySelector('.cv-live-label').textContent = liveText;
       this.root.querySelector('.cv-last-change').textContent = state.change || '—';
     }

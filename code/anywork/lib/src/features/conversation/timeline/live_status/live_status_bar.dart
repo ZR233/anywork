@@ -14,6 +14,9 @@ class LiveStatusBar extends ConsumerWidget {
   final String threadId;
   final Widget Function(String id, String text)? bodyBuilder;
 
+  Widget _buildAttachment(ChatItemPresentation item) =>
+      _LiveStatusAttachments(threadId: threadId, item: item);
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final view = ref.watch(liveStatusViewModelProvider(threadId));
@@ -21,10 +24,8 @@ class LiveStatusBar extends ConsumerWidget {
     return LiveStatusSurfaceView(
       viewportKey: ValueKey(threadId),
       state: view.state,
-      activity: view.primaryActivity,
       bodyBuilder: bodyBuilder,
-      attachmentBuilder: (item) =>
-          _LiveStatusAttachments(threadId: threadId, item: item),
+      attachmentBuilder: _buildAttachment,
     );
   }
 }

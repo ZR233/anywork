@@ -436,6 +436,66 @@ Widget _panel(AgentInfoViewData data, {bool showSources = false}) =>
     );
 
 @Preview(
+  name: 'Native 根智能体 · 运行中子线程与后台任务',
+  group: 'Agent information',
+  size: Size(1440, 960),
+)
+Widget agentInfoNativeBackgroundAndChildren() => _shell(
+  AgentInfoPanelView(
+    data: _nativeRoot,
+    onRefresh: () {},
+    onSelectChildThread: (_) {},
+    now: () => DateTime.fromMillisecondsSinceEpoch(148_000),
+    runningChildThreads: const [
+      AgentRunningChildThreadViewData(
+        threadId: 'child-research',
+        agentId: 'agent-child-1',
+        role: 'research',
+        task: '梳理状态栏组件与时间线边界',
+        summary: '正在核对 WorkGroupMembersView 与 AnimatedList 增量更新路径',
+        modelId: 'gpt-6.2-sol',
+        status: AgentChildThreadStatus.running,
+      ),
+      AgentRunningChildThreadViewData(
+        threadId: 'child-tester',
+        agentId: 'agent-child-2',
+        role: 'executor',
+        task: '验证截图与无头预览渲染',
+        status: AgentChildThreadStatus.waitingInteraction,
+      ),
+    ],
+    backgroundTasks: const [
+      AgentBackgroundTaskViewData(
+        identity: 'program-check',
+        callId: 'call-run-code',
+        kind: AgentBackgroundTaskKind.program,
+        name: 'run_code',
+        summary: 'chromium --version',
+        state: AgentBackgroundTaskState.running,
+        domain: 'host',
+        wakeIntervalMs: -1,
+        startedAtMs: 142_000,
+        arguments: '{"code":"exec({command = \'chromium --version\'})"}',
+      ),
+      AgentBackgroundTaskViewData(
+        identity: 'pid-chromium',
+        callId: 'call-exec',
+        kind: AgentBackgroundTaskKind.process,
+        name: 'exec',
+        summary: 'chromium --version',
+        state: AgentBackgroundTaskState.running,
+        domain: 'host',
+        originProgramId: 'program-check',
+        startedAtMs: 142_000,
+        arguments: '{"command":"chromium --version"}',
+        outputPreview: 'Chromium 135.0.7049.52',
+      ),
+    ],
+  ),
+  acp: false,
+);
+
+@Preview(
   name: 'Native 根智能体 · 合并系统提示词',
   group: 'Agent information',
   size: Size(1440, 900),

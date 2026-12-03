@@ -9092,6 +9092,21 @@ class AppLocalizationsEn extends AppLocalizations {
   String get conversationTaskWakeDisabled => 'Periodic wakeups disabled';
 
   @override
+  String get agentInfoBackgroundTasks => 'Background tasks';
+
+  @override
+  String get agentInfoRunningChildThreads => 'Running sub-threads';
+
+  @override
+  String get agentInfoChildStatusRunning => 'Running';
+
+  @override
+  String get agentInfoChildStatusWaiting => 'Waiting for input';
+
+  @override
+  String get agentInfoChildStatusStopping => 'Stopping';
+
+  @override
   String agentInfoObservedCalls(int count) {
     return '$count calls observed';
   }

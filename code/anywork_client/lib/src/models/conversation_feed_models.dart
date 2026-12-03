@@ -85,57 +85,18 @@ final class BodyWindow {
       Object.hashAll([BodyWindow, offset, text, bytesBase64, totalBytes, eof]);
 }
 
-final class LiveAttention {
-  const LiveAttention({
-    required this.id,
-    required this.kind,
-    required this.summary,
-    this.callId,
-  });
-  final String id;
-  final String kind;
-  final String summary;
-  final String? callId;
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is LiveAttention &&
-          id == other.id &&
-          kind == other.kind &&
-          summary == other.summary &&
-          callId == other.callId;
-  @override
-  int get hashCode =>
-      Object.hashAll([LiveAttention, id, kind, summary, callId]);
-}
-
 final class LiveStatusSnapshot {
-  LiveStatusSnapshot({
-    required this.revision,
-    required this.phase,
-    required Iterable<LiveAttention> attentions,
-    required this.suppressedByInteraction,
-  }) : attentions = List.unmodifiable(attentions);
+  const LiveStatusSnapshot({required this.revision, required this.phase});
   final int revision;
   final LiveStatusPhase phase;
-  final List<LiveAttention> attentions;
-  final bool suppressedByInteraction;
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
       other is LiveStatusSnapshot &&
           revision == other.revision &&
-          phase == other.phase &&
-          listEquals(attentions, other.attentions) &&
-          suppressedByInteraction == other.suppressedByInteraction;
+          phase == other.phase;
   @override
-  int get hashCode => Object.hashAll([
-    LiveStatusSnapshot,
-    revision,
-    phase,
-    Object.hashAll(attentions),
-    suppressedByInteraction,
-  ]);
+  int get hashCode => Object.hashAll([LiveStatusSnapshot, revision, phase]);
 }
 
 final class SessionMetaSnapshot {

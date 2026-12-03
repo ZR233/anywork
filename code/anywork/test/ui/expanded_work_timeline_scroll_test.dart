@@ -231,8 +231,6 @@ void main() {
             snapshot: LiveStatusSnapshot(
               revision: 99,
               phase: const LiveStatusIdle(),
-              attentions: const [],
-              suppressedByInteraction: false,
             ),
           ),
         );

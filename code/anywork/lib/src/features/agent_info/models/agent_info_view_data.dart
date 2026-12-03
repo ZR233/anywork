@@ -229,3 +229,108 @@ final class AcpCapabilityChipViewData {
   final String label;
   final bool enabled;
 }
+
+enum AgentBackgroundTaskKind { program, process, tool }
+
+enum AgentBackgroundTaskState { running, awaitingApproval, cancelling }
+
+final class AgentBackgroundTaskViewData {
+  const AgentBackgroundTaskViewData({
+    required this.identity,
+    required this.callId,
+    required this.kind,
+    required this.name,
+    required this.summary,
+    required this.state,
+    this.domain,
+    this.originProgramId,
+    this.wakeIntervalMs,
+    this.startedAtMs,
+    this.arguments,
+    this.outputPreview,
+  });
+
+  final String identity;
+  final String callId;
+  final AgentBackgroundTaskKind kind;
+  final String name;
+  final String summary;
+  final AgentBackgroundTaskState state;
+  final String? domain;
+  final String? originProgramId;
+  final int? wakeIntervalMs;
+  final int? startedAtMs;
+  final String? arguments;
+  final String? outputPreview;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is AgentBackgroundTaskViewData &&
+          other.identity == identity &&
+          other.callId == callId &&
+          other.kind == kind &&
+          other.name == name &&
+          other.summary == summary &&
+          other.state == state &&
+          other.domain == domain &&
+          other.originProgramId == originProgramId &&
+          other.wakeIntervalMs == wakeIntervalMs &&
+          other.startedAtMs == startedAtMs &&
+          other.arguments == arguments &&
+          other.outputPreview == outputPreview;
+
+  @override
+  int get hashCode => Object.hash(
+    identity,
+    callId,
+    kind,
+    name,
+    summary,
+    state,
+    domain,
+    originProgramId,
+    wakeIntervalMs,
+    startedAtMs,
+    arguments,
+    outputPreview,
+  );
+}
+
+enum AgentChildThreadStatus { running, waitingInteraction, stopping }
+
+final class AgentRunningChildThreadViewData {
+  const AgentRunningChildThreadViewData({
+    required this.threadId,
+    required this.agentId,
+    required this.role,
+    required this.task,
+    required this.status,
+    this.summary,
+    this.modelId,
+  });
+
+  final String threadId;
+  final String agentId;
+  final String role;
+  final String task;
+  final String? summary;
+  final String? modelId;
+  final AgentChildThreadStatus status;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is AgentRunningChildThreadViewData &&
+          other.threadId == threadId &&
+          other.agentId == agentId &&
+          other.role == role &&
+          other.task == task &&
+          other.summary == summary &&
+          other.modelId == modelId &&
+          other.status == status;
+
+  @override
+  int get hashCode =>
+      Object.hash(threadId, agentId, role, task, summary, modelId, status);
+}

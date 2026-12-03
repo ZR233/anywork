@@ -101,9 +101,9 @@ pub use studio::{
     export_sha256_hex, format_export_utc_rfc3339, validate_export_output_dir_preflight,
 };
 pub use timeline::{
-    BodyRef, BodyWindow, ConversationEvent, ConversationFeed, LiveAttention, LiveStatusPhase,
-    LiveStatusSnapshot, SessionDetailKind, SessionDetailWindow, SessionMetaSnapshot, TimelineItem,
-    TimelinePatch, WorkGroupMember, WorkGroupStatus,
+    BodyRef, BodyWindow, ConversationEvent, ConversationFeed, LiveStatusPhase, LiveStatusSnapshot,
+    SessionDetailKind, SessionDetailWindow, SessionMetaSnapshot, TimelineItem, TimelinePatch,
+    WorkGroupMember, WorkGroupStatus,
 };
 pub use worker_assets::RemoteHelperSource;
 

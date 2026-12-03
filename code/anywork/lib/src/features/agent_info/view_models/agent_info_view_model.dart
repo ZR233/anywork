@@ -1,6 +1,7 @@
 import 'package:anywork_client/acp_sessions.dart';
 import 'package:anywork_client/conversation.dart' show ThreadSessionState;
 import 'package:anywork_client/models.dart';
+import 'package:anywork_client/studio_client.dart' show AgentDirectoryQueries;
 
 import '../../../l10n/app_localizations.dart';
 import '../models/agent_info_view_data.dart';
@@ -287,4 +288,99 @@ DateTime? _snapshotTime(int seconds) {
   const maxSeconds = 8640000000000;
   if (seconds < -maxSeconds || seconds > maxSeconds) return null;
   return DateTime.fromMillisecondsSinceEpoch(seconds * 1000);
+}
+
+List<AgentBackgroundTaskViewData> nativeAgentBackgroundTasks(
+  ThreadActivityView? activity,
+) {
+  final active = activity?.tools.active;
+  if (active == null || active.isEmpty) return const [];
+  final result = <AgentBackgroundTaskViewData>[];
+  for (final task in active) {
+    final state = switch (task.state) {
+      ThreadActivityToolState.running => AgentBackgroundTaskState.running,
+      ThreadActivityToolState.awaitingApproval =>
+        AgentBackgroundTaskState.awaitingApproval,
+      ThreadActivityToolState.cancelling => AgentBackgroundTaskState.cancelling,
+      ThreadActivityToolState.finished => null,
+    };
+    if (state == null) continue;
+    result.add(
+      AgentBackgroundTaskViewData(
+        identity: task.taskId ?? task.callId,
+        callId: task.callId,
+        kind: switch (task.kind) {
+          ThreadActivityTaskKind.program => AgentBackgroundTaskKind.program,
+          ThreadActivityTaskKind.process => AgentBackgroundTaskKind.process,
+          ThreadActivityTaskKind.tool => AgentBackgroundTaskKind.tool,
+        },
+        name: task.name,
+        summary: task.singleLineLabel,
+        state: state,
+        domain: task.domain ?? task.backgroundExecution?.domain,
+        originProgramId: task.originProgramId,
+        wakeIntervalMs: task.wakeIntervalMs,
+        startedAtMs: task.startedAtMs,
+        outputPreview: task.outputPreview,
+      ),
+    );
+  }
+  return result.isEmpty ? const [] : List.unmodifiable(result);
+}
+
+List<AgentRunningChildThreadViewData> nativeAgentRunningChildThreads({
+  required String threadId,
+  required Iterable<StudioAgentView> agents,
+}) {
+  final all = agents.toList(growable: false);
+  StudioAgentView? current;
+  for (final agent in all) {
+    if (agent.threadId == threadId) {
+      current = agent;
+      break;
+    }
+  }
+  if (current == null) return const [];
+
+  final sessionAgents = AgentDirectoryQueries.forSession(
+    sessionId: current.sessionId,
+    agents: all,
+  );
+  final descendants = <String>{current.agentId};
+  final runningChildren = <AgentRunningChildThreadViewData>[];
+  for (final agent in sessionAgents) {
+    if (agent.agentId == current.agentId) continue;
+    final parentId = agent.parentAgentId;
+    if (parentId == null || !descendants.contains(parentId)) continue;
+    descendants.add(agent.agentId);
+
+    final status = switch (agent.activity) {
+      NativeStudioAgentActivity(state: RunningStudioAgent()) =>
+        AgentChildThreadStatus.running,
+      NativeStudioAgentActivity(state: WaitingInteractionStudioAgent()) =>
+        AgentChildThreadStatus.waitingInteraction,
+      NativeStudioAgentActivity(state: ClosingStudioAgent()) =>
+        AgentChildThreadStatus.stopping,
+      _ => null,
+    };
+    if (status == null) continue;
+
+    final trimmedSummary = agent.summary?.trim();
+    runningChildren.add(
+      AgentRunningChildThreadViewData(
+        threadId: agent.threadId,
+        agentId: agent.agentId,
+        role: agent.role,
+        task: agent.task.trim(),
+        summary: trimmedSummary == null || trimmedSummary.isEmpty
+            ? null
+            : trimmedSummary,
+        modelId: agent.frozenModel?.modelId,
+        status: status,
+      ),
+    );
+  }
+  return runningChildren.isEmpty
+      ? const []
+      : List.unmodifiable(runningChildren);
 }

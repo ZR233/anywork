@@ -19,7 +19,7 @@ use any_agent::thread::{CoreLiveEvent, ExecutionPhase};
 use crate::history::{HistoryEventKind, HistoryEventRecord, HistoryTimelineRole};
 
 use super::member_decoder::{decode_work_group_member, merge_work_group_member};
-use super::models::{LiveAttention, LiveStatusPhase, LiveStatusSnapshot, WorkGroupMember};
+use super::models::{LiveStatusPhase, LiveStatusSnapshot, WorkGroupMember};
 use super::public_tool_history::{
     ToolBodyVisibility, ToolCompletion, ToolCompletionOrigin, tool_completion,
 };
@@ -62,8 +62,6 @@ struct State {
     stream_dirty: bool,
     turn_active: bool,
     stopping: bool,
-    attentions: Vec<LiveAttention>,
-    suppressed_by_interaction: bool,
     // A question boundary clears the working container before its Program completes.
     sensitive_question_calls: BTreeMap<String, ToolCompletionOrigin>,
 }
@@ -77,8 +75,6 @@ impl State {
         LiveStatusSnapshot {
             revision: self.revision,
             phase: self.current_phase(),
-            attentions: self.attentions.clone(),
-            suppressed_by_interaction: self.suppressed_by_interaction,
         }
     }
 
@@ -133,8 +129,6 @@ impl State {
         self.clear_stream_buffer();
         self.turn_active = false;
         self.stopping = false;
-        self.attentions.clear();
-        self.suppressed_by_interaction = false;
     }
 
     fn upsert_work_member(&mut self, member: WorkGroupMember) {
@@ -771,7 +765,6 @@ impl LiveStatusDataLayer {
                     return None;
                 }
                 state.turn_active = true;
-                state.suppressed_by_interaction = false;
                 if matches!(state.current_phase(), LiveStatusPhase::Idle) {
                     state.enter_fresh_working(now_ms);
                     state.revision += 1;
@@ -784,7 +777,6 @@ impl LiveStatusDataLayer {
                 if matches!(state.current_phase(), LiveStatusPhase::Idle)
                     && !state.turn_active
                     && !state.stopping
-                    && state.attentions.is_empty()
                 {
                     return None;
                 }
@@ -893,16 +885,12 @@ impl LiveStatusDataLayer {
                         let public_record = tool_visibility.public_record(record.clone()).ok()?;
                         let mut member = decode_work_group_member(&public_record)?;
                         if let WorkGroupMember::ToolCall {
-                            call_id,
                             status,
                             started_at_ms,
                             finished_at_ms,
                             ..
                         } = &mut member
                         {
-                            state
-                                .attentions
-                                .retain(|a| a.call_id.as_deref() != Some(call_id.as_str()));
                             if started_at_ms.is_none() {
                                 *started_at_ms = Some(now_ms);
                             }
@@ -966,7 +954,6 @@ impl LiveStatusDataLayer {
                 match &record.kind {
                     HistoryEventKind::InputAccepted | HistoryEventKind::InboxMessageReceived => {
                         state.turn_active = true;
-                        state.suppressed_by_interaction = false;
                         state.clear_stream_buffer();
                         let keep_empty_working = matches!(
                             state.phase,

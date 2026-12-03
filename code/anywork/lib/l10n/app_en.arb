@@ -4550,6 +4550,11 @@
     }
   },
   "conversationTaskWakeDisabled": "Periodic wakeups disabled",
+  "agentInfoBackgroundTasks": "Background tasks",
+  "agentInfoRunningChildThreads": "Running sub-threads",
+  "agentInfoChildStatusRunning": "Running",
+  "agentInfoChildStatusWaiting": "Waiting for input",
+  "agentInfoChildStatusStopping": "Stopping",
   "agentInfoObservedCalls": "{count} calls observed",
   "@agentInfoObservedCalls": {
     "placeholders": {
