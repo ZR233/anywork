@@ -822,16 +822,11 @@ async fn known_open_failures_retry_the_promoted_manifest_after_restart() -> Resu
                 .is_none()
         );
         let first_manifest = std::fs::read(&manifest)?;
-        let created = serde_json::from_slice::<serde_json::Value>(&first_manifest)?["createdAt"]
-            .as_i64()
-            .context("manifest createdAt")?;
+        let frozen: crate::studio::store::session_layout::SessionManifest =
+            toml::from_str(std::str::from_utf8(&first_manifest)?)?;
+        let created = frozen.created_at;
         let worktree_file = if worktree {
-            let workspace =
-                serde_json::from_slice::<serde_json::Value>(&first_manifest)?["workspacePath"]
-                    .as_str()
-                    .context("manifest workspacePath")?
-                    .to_owned();
-            let sentinel = PathBuf::from(workspace).join("edited-after-rejection.txt");
+            let sentinel = PathBuf::from(&frozen.workspace_path).join("edited-after-rejection.txt");
             std::fs::write(&sentinel, b"preserve user work")?;
             Some(sentinel)
         } else {
@@ -1046,6 +1041,43 @@ async fn first_open_with_lost_reply_is_never_replayed_even_after_restart() -> Re
         original.identity
     );
     restarted.shutdown_runtime().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn direct_acp_start_leaves_the_desktop_draft_and_does_not_replay_unknown_open() -> Result<()>
+{
+    let fixture = Fixture::new("first-open-reply-lost").await?;
+    let request = || crate::StudioStartAcpThreadRequest {
+        workspace_id: fixture.workspace.id.clone(),
+        account_id: "business-peer".into(),
+        expected_connection_revision: fixture.revision,
+        input: crate::StudioPromptInput {
+            input_id: "direct-acp-open-without-reply".into(),
+            text: "direct first input".into(),
+            attachments: Vec::new(),
+        },
+        config: vec![("format".into(), "json".into())],
+        cancellation: Default::default(),
+    };
+    let draft = fixture.runtime.get_or_create_session_draft().await?;
+    assert!(fixture.runtime.start_acp_thread(request()).await.is_err());
+    assert_eq!(fixture.runtime.get_or_create_session_draft().await?, draft);
+    fixture.runtime.shutdown_runtime().await?;
+    let runtime = restart_fixture(&fixture).await?;
+    std::fs::write(fixture.home.path().join("mode"), "config")?;
+    assert_eq!(
+        runtime.start_acp_thread(request()).await?,
+        crate::DraftStartState::BackendOpening
+    );
+    assert_eq!(runtime.get_or_create_session_draft().await?, draft);
+    let calls = std::fs::read_to_string(fixture.home.path().join("business-calls"))?;
+    assert_eq!(
+        calls.lines().filter(|line| *line == "session/new").count(),
+        1
+    );
+    assert!(!calls.lines().any(|line| line == "session/prompt"));
+    runtime.shutdown_runtime().await?;
     Ok(())
 }
 

@@ -134,6 +134,17 @@ pub struct StudioStartNewThreadRequest {
     pub preparation_observer: Option<ThreadPreparationObserver>,
 }
 
+/// A noninteractive ACP root start. Textual configuration values are interpreted
+/// against the official options of the newly opened peer session.
+pub struct StudioStartAcpThreadRequest {
+    pub workspace_id: String,
+    pub account_id: String,
+    pub expected_connection_revision: u64,
+    pub input: StudioPromptInput,
+    pub config: Vec<(String, String)>,
+    pub cancellation: tokio_util::sync::CancellationToken,
+}
+
 /// Studio UI 提交 prompt 的附加选项。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StudioSubmitPromptOptions {

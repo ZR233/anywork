@@ -24,6 +24,7 @@ pub(super) struct InitialRoot {
     pub(super) draft: Arc<crate::studio::runtime::session_draft::DraftStart>,
     pub(super) mode: crate::mode::ThreadModeId,
     pub(super) selections: Vec<crate::studio::DraftAcpSelection>,
+    pub(super) textual_config: Vec<(String, String)>,
     pub(super) legacy_mode: Option<crate::SessionModeId>,
     pub(super) lease: Option<crate::studio::worktree::worktree_lease::WorktreeLease>,
     pub(super) configuration: tokio::sync::oneshot::Sender<Result<(), AcpBusinessFailure>>,
@@ -476,6 +477,7 @@ impl AcpBusinessOwner {
                             initial_config::apply(
                                 session,
                                 &root.selections,
+                                &root.textual_config,
                                 root.legacy_mode.clone(),
                             )
                             .await

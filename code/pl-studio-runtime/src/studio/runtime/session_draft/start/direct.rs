@@ -2,14 +2,112 @@ use sha2::{Digest, Sha256};
 
 use super::*;
 
+struct DirectStartInput {
+    draft: SessionDraft,
+    fingerprint: String,
+}
+
 impl StudioRuntime {
     /// Starts a root Thread with its first input without owning the desktop composer scope.
     pub async fn start_new_thread(
         &self,
         mut request: StudioStartNewThreadRequest,
     ) -> Result<StudioStartNewThreadResponse> {
-        crate::studio::runtime::prompt_runner::validate_prompt_content(&request.input)?;
-        let owner = serde_json::to_vec(&(&request.workspace_id, &request.input.input_id))?;
+        let content = SessionDraftContent {
+            workspace_id: Some(request.workspace_id.clone()),
+            workspace_mode: request.workspace_mode,
+            mode: request.mode.clone(),
+            delegation_mode: request.delegation_mode,
+            delegation_preference: request.delegation_preference,
+            backend: DraftBackend::Native {
+                route: Some(request.route.clone()),
+                service_tier: request.service_tier.clone(),
+            },
+            text: request.input.text.clone(),
+        };
+        let (start, seed) =
+            self.bind_direct_start(content, &request.input, request_fingerprint(&request)?)?;
+        let start = Arc::new(start);
+        let studio = self.clone();
+        self.run_draft_command(async move {
+            let _running = studio.claim_first_input(start.clone());
+            let draft = match studio
+                .load_direct_start(&start, seed, &request.input)
+                .await?
+            {
+                Ok(draft) => draft,
+                Err(journal) => {
+                    return direct_result(studio.reconcile_draft_start(&start, journal).await?);
+                }
+            };
+            if let Some(state) = studio.recover_native_before_input(&start, &draft.identity)? {
+                return direct_result(state);
+            }
+            request.input = start.retained_input(draft);
+            studio.start_native_thread(request, start).await
+        })
+        .await
+    }
+
+    /// Starts ACP with text and command-line selections decoded against the real peer response.
+    pub async fn start_acp_thread(
+        &self,
+        request: crate::StudioStartAcpThreadRequest,
+    ) -> Result<DraftStartState> {
+        let content = SessionDraftContent {
+            workspace_id: Some(request.workspace_id),
+            text: request.input.text.clone(),
+            backend: DraftBackend::Acp {
+                account_id: request.account_id,
+                expected_connection_revision: request.expected_connection_revision,
+                selections: Vec::new(),
+                legacy_mode: None,
+            },
+            ..Default::default()
+        };
+        let frozen = serde_json::to_vec(&(
+            &content,
+            attachment_fingerprint(&request.input),
+            &request.config,
+        ))?;
+        let (mut start, seed) =
+            self.bind_direct_start(content, &request.input, hex::encode(Sha256::digest(frozen)))?;
+        start.cancellation = request.cancellation;
+        let start = Arc::new(start);
+        let studio = self.clone();
+        self.run_draft_command(async move {
+            let _running = studio.claim_first_input(start.clone());
+            let draft = match studio
+                .load_direct_start(&start, seed, &request.input)
+                .await?
+            {
+                Ok(draft) => draft,
+                Err(journal) => return studio.reconcile_draft_start(&start, journal).await,
+            };
+            let content = draft.content.clone();
+            let input = start.retained_input(draft);
+            let outcome = studio
+                .start_acp_draft(start.clone(), content, input, None, request.config)
+                .await?;
+            let persisted = outcome.clone();
+            tokio::task::spawn_blocking(move || start.advance(persisted)).await??;
+            Ok(outcome)
+        })
+        .await
+    }
+
+    fn bind_direct_start(
+        &self,
+        content: SessionDraftContent,
+        input: &crate::StudioPromptInput,
+        fingerprint: String,
+    ) -> Result<(DraftStart, DirectStartInput)> {
+        crate::studio::runtime::prompt_runner::validate_prompt_content(input)?;
+        let workspace_id = content
+            .workspace_id
+            .clone()
+            .context("direct first input workspace is missing")?;
+        let owner = serde_json::to_vec(&(&workspace_id, &input.input_id))?;
         let id = format!("thread-direct-{}", hex::encode(Sha256::digest(owner)));
         let identity = AgentThreadIdentity {
             // Direct CLI history and run exports retain their existing root identity contract.
@@ -18,109 +116,101 @@ impl StudioRuntime {
             parent_agent_id: None,
             thread_id: ThreadId::new(id)?,
         };
-        let start = Arc::new(DraftStart::bind(
+        let start = DraftStart::bind(
             self.store.paths().clone(),
             DraftStartRequest {
                 thread_id: identity.thread_id.clone(),
-                workspace_id: request.workspace_id.clone(),
+                workspace_id,
                 expected_revision: 0,
-                operation_id: request.input.input_id.clone(),
+                operation_id: input.input_id.clone(),
             },
-        )?);
-        let fingerprint = request_fingerprint(&request)?;
-        let studio = self.clone();
-        self.run_draft_command(async move {
-            *studio
-                .draft_start
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) = Some(start.clone());
-            let _running = RunningStart(studio.draft_start.clone());
-            let worker = start.clone();
-            let existing = tokio::task::spawn_blocking(move || {
-                if !worker.target.try_exists()? {
-                    validate_path(&worker.paths, &worker.source)?;
-                    std::fs::create_dir_all(&worker.source)?;
-                }
-                let root = worker.root()?;
-                if let Some(saved) = worker.direct_request()? {
-                    ensure!(
-                        saved == fingerprint,
-                        StudioError::new(
-                            StudioErrorCode::Conflict,
-                            "first input request content changed",
-                            false
-                        )
-                    );
-                } else {
-                    ensure!(
-                        root == worker.source,
-                        "direct first input ownership is missing"
-                    );
-                    write_json(&worker.paths, &root.join("direct-input.json"), &fingerprint)?;
-                }
-                if let Some(journal) = worker.journal()?.filter(|journal| !journal.can_prepare()) {
-                    return Ok::<_, anyhow::Error>(Err(journal));
-                }
-                Ok(Ok(read_json::<DraftDocument>(
-                    &worker.paths,
-                    &root.join("draft.json"),
-                )?
-                .is_some()))
-            })
-            .await??;
-            let exists = match existing {
-                Ok(exists) => exists,
-                Err(journal) => {
-                    return direct_result(studio.reconcile_draft_start(&start, journal).await?);
-                }
-            };
-            if let Some(state) = studio.recover_native_before_input(&start, &identity)? {
-                return direct_result(state);
-            }
-            if !exists {
-                let attachments = if request.input.attachments.is_empty() {
-                    Vec::new()
-                } else {
-                    let operation = studio
-                        .composer_staging
-                        .begin(&request.input.input_id, &request.input.attachments)?;
-                    operation.start(&request.input.attachments)?;
-                    let sources = sources(&operation, &request.input.attachments).await?;
-                    retain_draft_attachments(
-                        &start.paths,
-                        start.source.join("resources"),
-                        sources,
-                        &operation.cancellation,
-                    )
-                    .await?
-                };
-                let draft = SessionDraft {
+        )?;
+        Ok((
+            start,
+            DirectStartInput {
+                fingerprint,
+                draft: SessionDraft {
                     identity,
                     revision: 0,
-                    content: SessionDraftContent {
-                        workspace_id: Some(request.workspace_id.clone()),
-                        workspace_mode: request.workspace_mode,
-                        mode: request.mode.clone(),
-                        delegation_mode: request.delegation_mode,
-                        delegation_preference: request.delegation_preference,
-                        backend: DraftBackend::Native {
-                            route: Some(request.route.clone()),
-                            service_tier: request.service_tier.clone(),
-                        },
-                        text: request.input.text.clone(),
-                    },
-                    attachments,
+                    content,
+                    attachments: Vec::new(),
                     active_start: None,
-                };
-                let paths = start.paths.clone();
-                tokio::task::spawn_blocking(move || write_draft(&paths, &draft)).await??;
+                },
+            },
+        ))
+    }
+
+    async fn load_direct_start(
+        &self,
+        start: &Arc<DraftStart>,
+        seed: DirectStartInput,
+        input: &crate::StudioPromptInput,
+    ) -> Result<std::result::Result<SessionDraft, Journal>> {
+        start.check_cancelled()?;
+        let worker = start.clone();
+        let existing = tokio::task::spawn_blocking(move || {
+            if !worker.target.try_exists()? {
+                validate_path(&worker.paths, &worker.source)?;
+                std::fs::create_dir_all(&worker.source)?;
             }
-            let journal = start.clone();
-            let draft = tokio::task::spawn_blocking(move || journal.read_draft()).await??;
-            request.input = start.retained_input(draft);
-            studio.start_native_thread(request, start).await
+            let root = worker.root()?;
+            if let Some(saved) = worker.direct_request()? {
+                ensure!(
+                    saved == seed.fingerprint,
+                    StudioError::new(
+                        StudioErrorCode::Conflict,
+                        "first input request content changed",
+                        false
+                    )
+                );
+            } else {
+                ensure!(
+                    root == worker.source,
+                    "direct first input ownership is missing"
+                );
+                write_json(
+                    &worker.paths,
+                    &root.join("direct-input.json"),
+                    &seed.fingerprint,
+                )?;
+            }
+            if let Some(journal) = worker.journal()?.filter(|journal| !journal.can_prepare()) {
+                return Ok::<_, anyhow::Error>(Err(journal));
+            }
+            if read_json::<DraftDocument>(&worker.paths, &root.join("draft.json"))?.is_some() {
+                Ok(Ok((worker.read_draft()?, false)))
+            } else {
+                Ok(Ok((seed.draft, true)))
+            }
         })
-        .await
+        .await??;
+        let (mut draft, new) = match existing {
+            Ok(existing) => existing,
+            Err(journal) => return Ok(Err(journal)),
+        };
+        if new {
+            if !input.attachments.is_empty() {
+                let operation = self
+                    .composer_staging
+                    .begin(&input.input_id, &input.attachments)?;
+                operation.start(&input.attachments)?;
+                let sources = sources(&operation, &input.attachments).await?;
+                draft.attachments = retain_draft_attachments(
+                    &start.paths,
+                    start.source.join("resources"),
+                    sources,
+                    &operation.cancellation,
+                )
+                .await?;
+            }
+            let paths = start.paths.clone();
+            draft = tokio::task::spawn_blocking(move || {
+                write_draft(&paths, &draft)?;
+                Ok::<_, anyhow::Error>(draft)
+            })
+            .await??;
+        }
+        Ok(Ok(draft))
     }
 }
 
@@ -138,11 +228,29 @@ fn direct_result(state: DraftStartState) -> Result<StudioStartNewThreadResponse>
 }
 
 fn request_fingerprint(request: &StudioStartNewThreadRequest) -> Result<String> {
+    let attachments = attachment_fingerprint(&request.input);
+    let request = serde_json::to_vec(&(
+        &request.title,
+        &request.input.text,
+        attachments,
+        &request.mode,
+        &request.route,
+        &request.service_tier,
+        request.delegation_mode,
+        request.delegation_preference,
+        request.workspace_mode,
+        request.options.presentation,
+        request.options.expected_model_route_revision,
+        request.options.max_model_steps,
+    ))?;
+    Ok(hex::encode(Sha256::digest(request)))
+}
+
+fn attachment_fingerprint(input: &crate::StudioPromptInput) -> Vec<serde_json::Value> {
     use ComposerAttachmentSource::*;
     use serde_json::json;
 
-    let attachments = request
-        .input
+    input
         .attachments
         .iter()
         .map(|source| match source {
@@ -167,20 +275,5 @@ fn request_fingerprint(request: &StudioStartNewThreadRequest) -> Result<String> 
                 ..
             } => json!(["retained", reference, filename]),
         })
-        .collect::<Vec<_>>();
-    let request = serde_json::to_vec(&(
-        &request.title,
-        &request.input.text,
-        attachments,
-        &request.mode,
-        &request.route,
-        &request.service_tier,
-        request.delegation_mode,
-        request.delegation_preference,
-        request.workspace_mode,
-        request.options.presentation,
-        request.options.expected_model_route_revision,
-        request.options.max_model_steps,
-    ))?;
-    Ok(hex::encode(Sha256::digest(request)))
+        .collect()
 }

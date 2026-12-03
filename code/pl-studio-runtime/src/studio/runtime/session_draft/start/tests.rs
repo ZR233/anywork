@@ -126,15 +126,24 @@ async fn direct_start_returns_its_original_receipt_without_using_desktop_scope()
             .await
             .is_err()
     );
+    let paths = runtime.store.paths().clone();
     runtime.shutdown_runtime().await?;
 
+    // Reproduce interruption after the input was accepted but before the journal receipt.
+    let journal_path = paths
+        .session_paths(&project.id, &first.thread.id)?
+        .root()
+        .join("first-input.json");
+    let mut journal =
+        read_json::<Journal>(&paths, &journal_path)?.context("direct operation journal")?;
+    journal.state = DraftStartState::InputDispatching;
+    write_json(&paths, &journal_path, &journal)?;
     let runtime = StudioRuntime::initialize(options(&home)).await?;
-    assert_eq!(
-        runtime
-            .create_thread_command(project.id, request, None)
-            .await?,
-        first
-    );
+    let recovered = runtime
+        .create_thread_command(project.id, request, None)
+        .await?;
+    assert_eq!(recovered.submission, first.submission);
+    assert_eq!(recovered.thread.id, first.thread.id);
     assert_eq!(runtime.get_or_create_session_draft().await?, desktop);
     runtime.shutdown_runtime().await?;
     Ok(())

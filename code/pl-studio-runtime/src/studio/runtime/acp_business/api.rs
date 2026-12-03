@@ -88,6 +88,7 @@ impl StudioRuntime {
         content: crate::studio::SessionDraftContent,
         input: crate::StudioPromptInput,
         observer: Option<crate::studio::ThreadPreparationObserver>,
+        textual_config: Vec<(String, String)>,
     ) -> Result<crate::DraftStartState> {
         use crate::{DraftBackend, DraftStartState};
         let DraftBackend::Acp {
@@ -224,6 +225,7 @@ impl StudioRuntime {
                     draft: draft.clone(),
                     mode: content.mode,
                     selections,
+                    textual_config,
                     legacy_mode,
                     lease: lease.clone(),
                     configuration,
@@ -336,6 +338,25 @@ impl StudioRuntime {
         .await;
         resources.finish_initial_configuration();
         result
+    }
+
+    /// Takes the original observation of an already started ACP Thread.
+    pub async fn take_started_acp_observation(
+        &self,
+        target: AcpSessionTarget,
+    ) -> Result<AcpSessionObservation> {
+        let resources = self.business_resources(&target)?;
+        let observer = resources
+            .take_observation()
+            .await
+            .context("ACP observation is already claimed")?;
+        let (_, skill_updates) = resources.observe_active_skills();
+        Ok(AcpSessionObservation::new(
+            observer,
+            resources.completion.clone(),
+            resources.subscribe_workflow(),
+            skill_updates,
+        ))
     }
 
     pub async fn open_acp_session(&self, request: OpenAcpSessionRequest) -> Result<AcpSessionOpen> {

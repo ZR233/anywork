@@ -410,6 +410,14 @@ impl Journal {
 }
 
 impl StudioRuntime {
+    fn claim_first_input(&self, start: Arc<DraftStart>) -> RunningStart {
+        *self
+            .draft_start
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(start);
+        RunningStart(self.draft_start.clone())
+    }
+
     /// The original frozen input of a published session that still needs user input.
     pub async fn read_session_retry_input(
         &self,
@@ -835,11 +843,7 @@ impl StudioRuntime {
         let start = std::sync::Arc::new(DraftStart::bind(self.store.paths().clone(), request)?);
         let studio = self.clone();
         self.run_draft_command(async move {
-            *studio
-                .draft_start
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) = Some(start.clone());
-            let _running = RunningStart(studio.draft_start.clone());
+            let _running = studio.claim_first_input(start.clone());
             let storage = start.clone();
             let draft = match tokio::task::spawn_blocking(move || {
                 if let Some(journal) = storage.journal()?
@@ -862,7 +866,7 @@ impl StudioRuntime {
             let state = match content.backend.clone() {
                 DraftBackend::Acp { .. } => {
                     studio
-                        .start_acp_draft(start.clone(), content, input, observer)
+                        .start_acp_draft(start.clone(), content, input, observer, Vec::new())
                         .await?
                 }
                 DraftBackend::Native {
