@@ -2671,6 +2671,11 @@
   },
   "acpMetricCostTitle": "累计费用",
   "acpMetricCostSubtitle": "对端累计报告",
+  "acpCostAttributedLabel": "归属此智能体",
+  "acpCostKnownPart": "已知 {amount}",
+  "@acpCostKnownPart": {
+    "placeholders": {"amount": {"type": "String"}}
+  },
   "acpMetricTurnsTitle": "已完成轮次",
   "acpMetricTurnsValue": "{count} 轮",
   "@acpMetricTurnsValue": {
@@ -3269,10 +3274,6 @@
   "acpContextUsedLabel": "已用词元",
   "acpContextCapacityLabel": "窗口容量",
   "acpContextDeltaLabel": "较上次变化",
-  "acpCostDetailSection": "费用明细",
-  "acpCostCurrencyLabel": "币种",
-  "acpCostRawLabel": "原始读数",
-  "acpCostScopeLabel": "统计口径",
   "acpSessionDetailTitle": "会话信息",
   "accountsCategoryAll": "全部",
   "accountsCategoryAcp": "ACP 智能体",

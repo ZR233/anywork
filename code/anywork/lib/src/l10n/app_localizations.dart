@@ -14256,8 +14256,20 @@ abstract class AppLocalizations {
   /// No description provided for @acpMetricCostSubtitle.
   ///
   /// In en, this message translates to:
-  /// **'Reported by agent'**
+  /// **'Peer-reported lifetime total'**
   String get acpMetricCostSubtitle;
+
+  /// No description provided for @acpCostAttributedLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Attributed to this agent'**
+  String get acpCostAttributedLabel;
+
+  /// No description provided for @acpCostKnownPart.
+  ///
+  /// In en, this message translates to:
+  /// **'Known {amount}'**
+  String acpCostKnownPart(String amount);
 
   /// No description provided for @acpMetricTurnsTitle.
   ///
@@ -14324,30 +14336,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Delta vs previous'**
   String get acpContextDeltaLabel;
-
-  /// No description provided for @acpCostDetailSection.
-  ///
-  /// In en, this message translates to:
-  /// **'Cost breakdown'**
-  String get acpCostDetailSection;
-
-  /// No description provided for @acpCostCurrencyLabel.
-  ///
-  /// In en, this message translates to:
-  /// **'Currency'**
-  String get acpCostCurrencyLabel;
-
-  /// No description provided for @acpCostRawLabel.
-  ///
-  /// In en, this message translates to:
-  /// **'Raw reading'**
-  String get acpCostRawLabel;
-
-  /// No description provided for @acpCostScopeLabel.
-  ///
-  /// In en, this message translates to:
-  /// **'Source'**
-  String get acpCostScopeLabel;
 
   /// No description provided for @acpSessionDetailTitle.
   ///

@@ -324,9 +324,8 @@ final class _HistoryHarness {
   }) => ProviderScope(
     overrides: [
       anyworkClientProvider.overrideWithValue(client),
-      // The readout's speed is owned by the AppGraph agent statistics; this
-      // Client-only harness has none and never asserts the speed.
-      agentTokenSpeedProvider('thread-source').overrideWithValue(null),
+      // This Client-only harness exercises external history without statistics.
+      agentStatisticsStateProvider('thread-source').overrideWithValue(null),
       if (ownerFuture != null)
         acpConversationOwnerProvider.overrideWith(
           (ref, threadId) => ownerFuture,

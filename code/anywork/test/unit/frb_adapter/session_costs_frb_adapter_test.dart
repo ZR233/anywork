@@ -14,6 +14,10 @@ void main() {
       currency: 'USD',
       amount: 0.25,
     );
+    const known = thread_dto.BridgeRuntimeCostAmount(
+      currency: 'USD',
+      amount: 0.4,
+    );
     for (final (incomplete, unpriced) in [(true, false), (false, true)]) {
       const rootThreadId = 'root-thread';
       const topic = topic_dto.BridgeProductTopic.sessionCosts(
@@ -42,6 +46,7 @@ void main() {
                   ),
                 ],
                 estimatedCosts: const [amount],
+                knownAttributedCosts: const [known],
                 hasUnpricedUsage: unpriced,
                 hasIncompleteUsage: incomplete,
               ),
@@ -54,6 +59,10 @@ void main() {
       expect(costs.cost!.estimatedCosts, const [
         RuntimeCostView(currency: 'USD', amount: 0.25),
       ]);
+      expect(costs.cost!.knownAttributedCosts, const [
+        RuntimeCostView(currency: 'USD', amount: 0.4),
+      ]);
+      expect(costs.cost!.label, r'$0.40');
       expect(costs.cost!.hasIncompleteUsage, incomplete);
       expect(costs.cost!.hasUnpricedUsage, unpriced);
       expect(costs.cost!.purposeCosts.single.purpose, 'main');

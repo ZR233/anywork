@@ -458,7 +458,7 @@ class AcpThroughputReadoutView extends StatelessWidget {
 class AcpCostDetailView extends StatelessWidget {
   const AcpCostDetailView({super.key, required this.state});
 
-  final AcpCostDetailViewState state;
+  final AcpCostViewState state;
 
   @override
   Widget build(BuildContext context) {
@@ -469,54 +469,27 @@ class AcpCostDetailView extends StatelessWidget {
       children: [
         _DetailHeaderRow(
           title: l10n.acpMetricCostTitle,
-          badgeLabel: state.isLive
-              ? l10n.acpSnapshotLiveBadge
-              : l10n.acpSnapshotRetainedBadge,
-          badgeTone: state.isLive ? StudioTone.success : StudioTone.neutral,
+          badgeLabel: state.incomplete ? l10n.sessionCostIncompleteUsage : null,
         ),
-        const SizedBox(height: 8),
-        FittedBox(
-          fit: BoxFit.scaleDown,
-          alignment: Alignment.centerLeft,
-          child: Text(
-            formatRuntimeCostAmount(state.currency, state.amount),
-            maxLines: 1,
-            style: context.text.titleLarge?.copyWith(
-              fontSize: 22,
-              height: 1.15,
-              fontWeight: FontWeight.w600,
-              color: context.colors.onSurface,
-              fontFeatures: const [FontFeature.tabularFigures()],
-            ),
-          ),
-        ),
-        const StatusDetailDivider(),
-        StatusDetailPanel(
-          title: l10n.acpCostDetailSection,
-          children: [
-            StatusDetailRow(
-              label: l10n.acpCostCurrencyLabel,
-              value: state.currency,
-              valueMaxLines: 1,
-            ),
-            StatusDetailRow(
-              label: l10n.acpCostRawLabel,
-              value: '${state.amount} ${state.currency}',
-              valueMaxLines: 1,
-            ),
-            StatusDetailRow(
-              label: l10n.acpCostScopeLabel,
-              value: l10n.acpMetricCostSubtitle,
-              valueMaxLines: 1,
-            ),
-            if (state.updatedAt != null)
+        for (final cost in state.currencies) ...[
+          const StatusDetailDivider(),
+          StatusDetailPanel(
+            title: cost.currency,
+            children: [
               StatusDetailRow(
-                label: l10n.acpDetailUpdatedAt,
-                value: _formatLocalTime(state.updatedAt!),
-                valueMaxLines: 1,
+                label: l10n.acpCostAttributedLabel,
+                value: cost.attributed == null
+                    ? l10n.statisticsMetricNotCollected
+                    : '${cost.attributed} ${cost.currency}',
               ),
-          ],
-        ),
+              if (cost.reported case final amount?)
+                StatusDetailRow(
+                  label: l10n.acpMetricCostSubtitle,
+                  value: '$amount ${cost.currency}',
+                ),
+            ],
+          ),
+        ],
       ],
     );
   }
@@ -633,11 +606,11 @@ class _DetailHeaderRow extends StatelessWidget {
   const _DetailHeaderRow({
     required this.title,
     required this.badgeLabel,
-    required this.badgeTone,
+    this.badgeTone = StudioTone.neutral,
   });
 
   final String title;
-  final String badgeLabel;
+  final String? badgeLabel;
   final StudioTone badgeTone;
 
   @override
@@ -657,8 +630,10 @@ class _DetailHeaderRow extends StatelessWidget {
             ),
           ),
         ),
-        const SizedBox(width: 8),
-        StudioPill(label: badgeLabel, tone: badgeTone),
+        if (badgeLabel case final label?) ...[
+          const SizedBox(width: 8),
+          StudioPill(label: label, tone: badgeTone),
+        ],
       ],
     );
   }
@@ -945,16 +920,10 @@ String _capabilityLabel(AppLocalizations l10n, AcpCapabilityKind capability) {
 }
 
 class AcpCostReadoutView extends StatelessWidget {
-  const AcpCostReadoutView({
-    super.key,
-    required this.state,
-    this.threadId,
-    this.detailBuilder,
-  });
+  const AcpCostReadoutView({super.key, required this.state, this.threadId});
 
   final AcpCostViewState? state;
   final String? threadId;
-  final WidgetBuilder? detailBuilder;
 
   @override
   Widget build(BuildContext context) {
@@ -962,11 +931,22 @@ class AcpCostReadoutView extends StatelessWidget {
     if (cost == null) {
       return const SizedBox.shrink();
     }
-    final text = '${cost.amount} ${cost.currency}';
+    final l10n = context.l10n;
+    final amounts = [
+      for (final entry in cost.currencies)
+        if (entry.attributed case final amount?)
+          formatRuntimeCostAmount(entry.currency, amount),
+    ];
+    final text = amounts.isEmpty
+        ? l10n.statisticsMetricNotCollected
+        : amounts.join(' + ');
+    final label = cost.incomplete && amounts.isNotEmpty
+        ? l10n.acpCostKnownPart(text)
+        : text;
     return StatusBarItem(
       icon: Icons.payments_outlined,
-      label: '${context.l10n.statusCost}: $text',
-      text: text,
+      label: '${l10n.statusCost}: $label',
+      text: label,
       triggerKey: threadId == null
           ? null
           : ValueKey(AcpViewKeyValues.cost(threadId!)),
@@ -974,7 +954,7 @@ class AcpCostReadoutView extends StatelessWidget {
           ? null
           : ValueKey(AcpViewKeyValues.costDetail(threadId!)),
       detailMaxWidth: 320,
-      detailBuilder: detailBuilder,
+      detailBuilder: (_) => AcpCostDetailView(state: cost),
     );
   }
 }

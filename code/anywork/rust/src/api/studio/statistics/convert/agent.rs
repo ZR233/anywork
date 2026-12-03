@@ -12,12 +12,13 @@ use pl_studio_statistics::{
 use super::super::types::agent::{
     BridgeActiveStatistics, BridgeAgentCostSummary, BridgeAgentKey, BridgeAgentStatisticsPage,
     BridgeAgentStatisticsRecord, BridgeAgentStatisticsSnapshot, BridgeAgentUsageTotals,
-    BridgeCompletedStatistics, BridgeCurrencyCost, BridgeHistoryCursor, BridgeKnownCounter,
-    BridgeLiveRate, BridgeOutcomeCounts, BridgeRunCorrelation, BridgeStatisticsCompleteness,
-    BridgeStatisticsCostObservation, BridgeStatisticsCostSource, BridgeStatisticsEvidence,
-    BridgeStatisticsHealth, BridgeStatisticsOutcome, BridgeStatisticsPhase,
-    BridgeStatisticsRecordKind, BridgeStatisticsSource, BridgeStatisticsUnit,
-    BridgeTerminalObservation, BridgeTimingObservation, BridgeTokenCounters, BridgeUsageCounters,
+    BridgeCompletedStatistics, BridgeContextStatistics, BridgeCurrencyCost, BridgeHistoryCursor,
+    BridgeKnownCounter, BridgeLiveRate, BridgeOutcomeCounts, BridgeRunCorrelation,
+    BridgeStatisticsCompleteness, BridgeStatisticsCostObservation, BridgeStatisticsCostSource,
+    BridgeStatisticsEvidence, BridgeStatisticsHealth, BridgeStatisticsOutcome,
+    BridgeStatisticsPhase, BridgeStatisticsRecordKind, BridgeStatisticsSource,
+    BridgeStatisticsUnit, BridgeTerminalObservation, BridgeTimingObservation, BridgeTokenCounters,
+    BridgeUsageCounters,
 };
 use crate::api::studio::types::BridgeError;
 
@@ -278,6 +279,15 @@ pub(in crate::api::studio::statistics) fn bridge_agent_snapshot(
         revision: value.revision,
         updated_at: value.updated_at,
         active: value.active.as_ref().map(active),
+        context: value
+            .context
+            .as_ref()
+            .map(|context| BridgeContextStatistics {
+                used_tokens: context.used_tokens.clone(),
+                size_tokens: context.size_tokens.clone(),
+                previous_used_tokens: context.previous_used_tokens.clone(),
+                observed_at: context.observed_at,
+            }),
         last_completed: value.last_completed.as_ref().map(completed),
         totals: totals(&value.totals),
         cost: bridge_cost_summary(&value.cost),

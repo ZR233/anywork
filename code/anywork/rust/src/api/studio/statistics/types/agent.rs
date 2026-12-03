@@ -253,6 +253,16 @@ pub struct BridgeAgentCostSummary {
     pub observations_without_cost: u64,
 }
 
+/// Most recent absolute context occupancy, retaining exact decimal counts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BridgeContextStatistics {
+    pub used_tokens: String,
+    pub size_tokens: String,
+    pub previous_used_tokens: Option<String>,
+    pub observed_at: i64,
+}
+
 /// Absolute latest-value snapshot of one agent's statistics.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -263,6 +273,7 @@ pub struct BridgeAgentStatisticsSnapshot {
     pub revision: u64,
     pub updated_at: i64,
     pub active: Option<BridgeActiveStatistics>,
+    pub context: Option<BridgeContextStatistics>,
     pub last_completed: Option<BridgeCompletedStatistics>,
     pub totals: BridgeAgentUsageTotals,
     pub cost: BridgeAgentCostSummary,

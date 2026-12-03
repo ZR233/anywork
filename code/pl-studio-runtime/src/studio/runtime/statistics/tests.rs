@@ -438,6 +438,114 @@ async fn live_samples_publish_the_differential_rate_and_end_with_the_execution()
 }
 
 #[tokio::test]
+async fn context_readings_survive_prompt_completion_and_ignore_old_executions() -> Result<()> {
+    let member = member("session-a", "agent-a", "thread-a", "thread-a");
+    let fixture = fixture(std::slice::from_ref(&member)).await?;
+    let old = fixture.service.bind(member.execution("old"));
+    let reading = |source_sequence, used_tokens| {
+        StatisticsInput::Context(pl_studio_statistics::ContextObservation {
+            source_sequence,
+            used_tokens,
+            size_tokens: 200_000,
+            observed_at: 1_700_000_000,
+        })
+    };
+    old.try_submit(reading(1, 40_000))?;
+    let snapshot = fixture.service.query_agent(member.agent.clone()).await?;
+    assert!(snapshot.active.is_none());
+    assert_eq!(snapshot.context.as_ref().unwrap().used_tokens, "40000");
+    assert_eq!(snapshot.totals, AgentUsageTotals::default());
+    let mut feed = fixture
+        .service
+        .subscribe_agent(member.agent.clone())
+        .await?;
+    assert_eq!(next_snapshot(&mut feed).await?.context, snapshot.context);
+    old.try_submit(reading(3, 50_000))?;
+    old.try_submit(reading(2, 1))?;
+    let snapshot = wait_for(&mut feed, |value| {
+        value
+            .context
+            .as_ref()
+            .is_some_and(|context| context.used_tokens == "50000")
+    })
+    .await?;
+    assert_eq!(
+        snapshot
+            .context
+            .as_ref()
+            .unwrap()
+            .previous_used_tokens
+            .as_deref(),
+        Some("40000")
+    );
+    old.try_submit(StatisticsInput::Terminal(Box::new(terminal(
+        "acp:old:1",
+        1,
+        1,
+    ))))?;
+    let settled = wait_for(&mut feed, |value| value.last_completed.is_some()).await?;
+    assert_eq!(settled.context, snapshot.context);
+    assert!(settled.active.is_none());
+    let current = fixture.service.bind(member.execution("current"));
+    wait_for(&mut feed, |value| value.context.is_none()).await?;
+    current.try_submit(reading(1, u64::MAX))?;
+    old.try_submit(reading(4, 999))?;
+    let snapshot = wait_for(&mut feed, |value| value.context.is_some()).await?;
+    let context = snapshot.context.as_ref().unwrap();
+    assert_eq!(context.used_tokens, u64::MAX.to_string());
+    assert_eq!(context.previous_used_tokens, None);
+    fixture.close().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn lag_from_a_replaced_execution_does_not_clear_the_current_baseline() -> Result<()> {
+    let member = member("session-a", "parent", "thread-parent", "thread-parent");
+    let fixture = fixture(std::slice::from_ref(&member)).await?;
+    let old = fixture.service.bind(member.execution("old"));
+    let current = fixture.service.bind(member.execution("current"));
+    let mut feed = fixture
+        .service
+        .subscribe_agent(member.agent.clone())
+        .await?;
+    current.try_submit(StatisticsInput::Live(live_at("current", 1, 1_000, 15, 1)))?;
+    wait_for(&mut feed, |snapshot| {
+        snapshot
+            .active
+            .as_ref()
+            .is_some_and(|active| active.source_sequence == 1)
+    })
+    .await?;
+    old.mark_gap(StatisticsGapKind::LiveGap);
+    current.try_submit(StatisticsInput::Live(live_at("current", 2, 2_000, 45, 1)))?;
+    let frame = wait_for(&mut feed, |snapshot| {
+        snapshot
+            .active
+            .as_ref()
+            .is_some_and(|active| active.source_sequence == 2)
+    })
+    .await?;
+    assert!(!frame.health.live_gap);
+    assert!(rate_is(frame.active.as_ref().unwrap(), 30, 1_000));
+    current.try_submit(StatisticsInput::ExecutionEnded)?;
+    wait_for(&mut feed, |snapshot| snapshot.active.is_none()).await?;
+    old.mark_gap(StatisticsGapKind::LiveGap);
+    assert!(
+        !fixture
+            .service
+            .query_agent(member.agent.clone())
+            .await?
+            .health
+            .live_gap
+    );
+    current.mark_gap(StatisticsGapKind::LiveGap);
+    wait_for(&mut feed, |snapshot| snapshot.health.live_gap).await?;
+
+    fixture.close().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn live_reducer_drops_its_baseline_on_lag_attempt_change_and_stale_samples() -> Result<()> {
     let member = member("session-a", "parent", "thread-parent", "thread-parent");
     let fixture = fixture(std::slice::from_ref(&member)).await?;

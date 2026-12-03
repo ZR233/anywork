@@ -20,9 +20,10 @@ pub use feed::{
     StatisticsSummaryPage,
 };
 pub use input::{
-    AcpCostObservation, AcpMeasurement, CostObservation, CostSource, Evidence, LiveObservation,
-    MeasurementWindow, ObservationUnit, Outcome, RunCorrelation, Source, StatisticsAdmissionError,
-    StatisticsInput, StatisticsPhase, TerminalObservation, TimingObservation, UsageCounters,
+    AcpCostObservation, AcpMeasurement, ContextObservation, CostObservation, CostSource, Evidence,
+    LiveObservation, MeasurementWindow, ObservationUnit, Outcome, RunCorrelation, Source,
+    StatisticsAdmissionError, StatisticsInput, StatisticsPhase, TerminalObservation,
+    TimingObservation, UsageCounters,
 };
 pub use models::{
     MetricAvailability, ModelMatchState, StudioModelPerformanceEffortSummary,
@@ -37,7 +38,8 @@ pub use reducer::{
 };
 pub use snapshot::{
     ActiveStatistics, AgentCostSummary, AgentStatisticsPage, AgentStatisticsRecord,
-    AgentStatisticsSnapshot, AgentUsageTotals, CompletedStatistics, Completeness, CurrencyCost,
-    DEFAULT_HISTORY_LIMIT, HistoryCursor, HistoryQuery, KnownCounter, MAX_HISTORY_LIMIT,
-    OutcomeCounts, StatisticsGapKind, StatisticsHealth, StatisticsRecordKind, TokenCounters,
+    AgentStatisticsSnapshot, AgentUsageTotals, CompletedStatistics, Completeness,
+    ContextStatistics, CurrencyCost, DEFAULT_HISTORY_LIMIT, HistoryCursor, HistoryQuery,
+    KnownCounter, MAX_HISTORY_LIMIT, OutcomeCounts, StatisticsGapKind, StatisticsHealth,
+    StatisticsRecordKind, TokenCounters,
 };

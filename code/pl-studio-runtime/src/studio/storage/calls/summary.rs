@@ -113,6 +113,7 @@ pub(super) async fn add_billing(
 /// 按 root/purpose 聚合调用库的累计摘要。
 pub(super) async fn read_rollups(
     db: &impl ConnectionTrait,
+    acp_members: &[CallAgentKey],
     #[cfg(feature = "benchmarks")] observation: &observation::Observation,
 ) -> Result<Vec<SessionCostRollup>> {
     let mut rollups: Vec<SessionCostRollup> = Vec::new();
@@ -120,16 +121,16 @@ pub(super) async fn read_rollups(
     observation.increment(observation::Metric::SummaryReadSql);
     let rows = db
         .query_all_raw(statement(
-            "SELECT root_thread_id,purpose,cost_currency,SUM(amount) AS amount,
+            "SELECT COALESCE(session_id,root_thread_id) AS session_key,purpose,cost_currency,SUM(amount) AS amount,
                     MAX(has_unpriced_usage) AS unpriced,MAX(has_incomplete_usage) AS incomplete
              FROM call_usage_summary
-             GROUP BY root_thread_id,purpose,cost_currency
-             ORDER BY root_thread_id,purpose,cost_currency",
+             GROUP BY session_key,purpose,cost_currency
+             ORDER BY session_key,purpose,cost_currency",
             vec![],
         ))
         .await?;
     for row in rows {
-        let root_thread_id: String = row.try_get("", "root_thread_id")?;
+        let root_thread_id: String = row.try_get("", "session_key")?;
         // SQL keeps each root/purpose contiguous. Append instead of constructing
         // another pair of keyed maps or searching all preceding roots.
         if rollups
@@ -189,7 +190,80 @@ pub(super) async fn read_rollups(
             });
         }
     }
+    if !acp_members.is_empty() {
+        merge_acp_costs(db, acp_members, &mut rollups).await?;
+    }
     Ok(rollups)
+}
+
+// Read the exact directory members by the existing composite indexes. A member
+// without a report is incomplete only once it has an admitted, committed prompt.
+async fn merge_acp_costs(
+    db: &impl ConnectionTrait,
+    members: &[CallAgentKey],
+    rollups: &mut Vec<SessionCostRollup>,
+) -> Result<()> {
+    let pairs = members
+        .iter()
+        .map(|member| (&member.session_id, &member.agent_id))
+        .collect::<Vec<_>>();
+    let rows = db
+        .query_all_raw(statement(
+            "WITH members(session_id,agent_id) AS (
+                 SELECT value->>0,value->>1 FROM json_each(?)
+             )
+             SELECT m.session_id,c.currency,SUM(c.attributed_amount) AS amount,
+                    MAX(c.incomplete) AS incomplete
+             FROM members m CROSS JOIN acp_cost_state c
+                  ON c.session_id=m.session_id AND c.agent_id=m.agent_id
+             GROUP BY m.session_id,c.currency
+             UNION ALL
+             SELECT DISTINCT m.session_id,NULL,NULL,1 FROM members m
+             WHERE NOT EXISTS (SELECT 1 FROM acp_cost_state c
+                               WHERE c.session_id=m.session_id AND c.agent_id=m.agent_id)
+               AND EXISTS (SELECT 1 FROM api_call_ledger l WHERE l.kind='acp'
+                           AND l.session_id=m.session_id AND l.agent_id=m.agent_id)
+             ORDER BY 1,2",
+            vec![serde_json::to_string(&pairs)?.into()],
+        ))
+        .await?;
+    let mut by_session = std::mem::take(rollups)
+        .into_iter()
+        .map(|rollup| (rollup.root_thread_id.clone(), rollup))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    for row in rows {
+        let session_id: String = row.try_get("", "session_id")?;
+        let rollup = by_session
+            .entry(session_id.clone())
+            .or_insert_with(|| SessionCostRollup {
+                root_thread_id: session_id,
+                ..Default::default()
+            });
+        rollup.has_incomplete_usage |= row.try_get::<i64>("", "incomplete")? != 0;
+        if let Some(currency) = row.try_get::<Option<String>>("", "currency")? {
+            if rollup.known_attributed_costs.is_empty() {
+                rollup
+                    .known_attributed_costs
+                    .clone_from(&rollup.estimated_costs);
+            }
+            let amount: f64 = row.try_get("", "amount")?;
+            let previous = rollup
+                .known_attributed_costs
+                .iter()
+                .find(|item| item.currency == currency)
+                .map_or(0.0, |item| item.amount);
+            ensure!(
+                (previous + amount).is_finite(),
+                "session attributed cost rollup overflowed"
+            );
+            merge_costs(
+                &mut rollup.known_attributed_costs,
+                &[RuntimeCostAmount { currency, amount }],
+            );
+        }
+    }
+    *rollups = by_session.into_values().collect();
+    Ok(())
 }
 
 #[cfg(test)]
@@ -217,14 +291,72 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rollups_use_member_identity_and_exclude_peer_baselines() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
+        store.writer.db.execute_unprepared(
+            "INSERT INTO call_usage_summary
+                (root_thread_id,thread_id,session_id,agent_id,purpose,cost_currency,amount,has_unpriced_usage,revision)
+             VALUES ('native-root-thread','native-thread','product-session','native-agent','main','USD',0.25,0,0);
+             INSERT INTO acp_cost_state
+                (session_id,agent_id,account_id,external_session_id,currency,baseline_amount,
+                 reported_amount,attributed_amount,incomplete,instance_id,source_sequence,observed_at)
+             VALUES ('product-session','adopted-agent','account','adopted-external','USD',0.2,0.35,0.15,1,'instance',1,100),
+                    ('product-session','fresh-agent','account','fresh-external','EUR',0,0.5,0.5,0,'instance',1,100),
+                    ('product-session','non-member','account','other-external','USD',0,80,80,0,'instance',1,100);
+             INSERT INTO api_call_ledger
+                (kind,inference_id,root_thread_id,thread_id,recorded_at,content_hash,
+                 session_id,agent_id,instance_id,observation_json)
+             VALUES ('acp','prompt-1','no-cost-thread','no-cost-thread',100,'hash',
+                     'no-cost-session','no-cost-agent','instance','{}');",
+        ).await?;
+        let members = [
+            ("product-session", "adopted-agent"),
+            ("product-session", "fresh-agent"),
+            ("no-cost-session", "no-cost-agent"),
+        ]
+        .map(|(session, agent)| CallAgentKey {
+            session_id: session.into(),
+            agent_id: agent.into(),
+        });
+        let material = store
+            .read_statistics(
+                StatisticsReadRequest {
+                    costs: true,
+                    performance: false,
+                },
+                &members,
+            )
+            .await?;
+        let rollups = material.costs.expect("requested cost material");
+        assert_eq!(rollups.len(), 2);
+        let unknown = &rollups[0];
+        assert_eq!(unknown.root_thread_id, "no-cost-session");
+        assert!(unknown.has_incomplete_usage);
+        assert!(unknown.known_attributed_costs.is_empty());
+        let known = &rollups[1];
+        assert_eq!(known.root_thread_id, "product-session");
+        assert!(known.has_incomplete_usage);
+        assert_eq!(cost_rows(&known.estimated_costs), [("USD", 0.25)]);
+        assert_eq!(
+            cost_rows(&known.known_attributed_costs),
+            [("EUR", 0.5), ("USD", 0.4)]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn rollups_preserve_ordered_costs_zeroes_and_unpriced_roots() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
         let empty = store
-            .read_statistics(StatisticsReadRequest {
-                costs: true,
-                performance: false,
-            })
+            .read_statistics(
+                StatisticsReadRequest {
+                    costs: true,
+                    performance: false,
+                },
+                &[],
+            )
             .await?;
         assert!(empty.costs.expect("costs requested").is_empty());
         assert!(empty.history.is_none());
@@ -310,10 +442,13 @@ mod tests {
         assert!(!progress.borrow().statistics_gap);
 
         let read = store
-            .read_statistics(StatisticsReadRequest {
-                costs: true,
-                performance: false,
-            })
+            .read_statistics(
+                StatisticsReadRequest {
+                    costs: true,
+                    performance: false,
+                },
+                &[],
+            )
             .await?;
         let roots = read.costs.expect("costs requested");
         assert_eq!(

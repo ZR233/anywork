@@ -9,6 +9,8 @@ anywork release notes are generated from Conventional Commits by Release Please.
 
 ### Fixes
 
+- 修复 ACP 状态栏费用归属，并在会话费用中合计已知的 Native 和 ACP 金额。
+
 - 原生和 ACP 调用共用有界统计队列，智能体各自收到提交进度和写入缺口。ACP 接管远端会话时按币种建立累计费用基线。设置的调用记录可按来源、证据、账号及智能体筛选，并展示 AGY 核实的内部调用次数。
 
 ### BREAKING CHANGES

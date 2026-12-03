@@ -7566,6 +7566,14 @@ class AppLocalizationsZh extends AppLocalizations {
   String get acpMetricCostSubtitle => '对端累计报告';
 
   @override
+  String get acpCostAttributedLabel => '归属此智能体';
+
+  @override
+  String acpCostKnownPart(String amount) {
+    return '已知 $amount';
+  }
+
+  @override
   String get acpMetricTurnsTitle => '已完成轮次';
 
   @override
@@ -7599,18 +7607,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get acpContextDeltaLabel => '较上次变化';
-
-  @override
-  String get acpCostDetailSection => '费用明细';
-
-  @override
-  String get acpCostCurrencyLabel => '币种';
-
-  @override
-  String get acpCostRawLabel => '原始读数';
-
-  @override
-  String get acpCostScopeLabel => '统计口径';
 
   @override
   String get acpSessionDetailTitle => '会话信息';

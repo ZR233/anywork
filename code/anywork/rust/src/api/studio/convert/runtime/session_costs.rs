@@ -39,6 +39,14 @@ pub(crate) fn bridge_session_costs_state(
                     amount: cost.amount,
                 })
                 .collect(),
+            known_attributed_costs: cost
+                .known_attributed_costs
+                .into_iter()
+                .map(|cost| BridgeRuntimeCostAmount {
+                    currency: cost.currency,
+                    amount: cost.amount,
+                })
+                .collect(),
             has_unpriced_usage: cost.has_unpriced_usage,
             has_incomplete_usage: cost.has_incomplete_usage,
         }),
@@ -72,6 +80,10 @@ mod tests {
                 has_unpriced_usage: false,
             }],
             estimated_costs: vec![amount],
+            known_attributed_costs: vec![RuntimeCostAmount {
+                currency: "USD".into(),
+                amount: 0.4,
+            }],
             has_unpriced_usage: false,
             has_incomplete_usage: true,
         };

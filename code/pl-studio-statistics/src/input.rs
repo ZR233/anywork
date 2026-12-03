@@ -18,6 +18,8 @@ use crate::models::UsageReportStatus;
 pub enum StatisticsInput {
     /// Progress of the foreground attempt; latest-value, never billed and never accumulated.
     Live(LiveObservation),
+    /// Current context capacity and occupancy, including notifications between prompts.
+    Context(ContextObservation),
     /// Final state of one API attempt or ACP prompt; the durable billing fact. Boxed so the
     /// high-frequency live samples do not pay for the terminal's size.
     Terminal(Box<TerminalObservation>),
@@ -27,6 +29,16 @@ pub enum StatisticsInput {
     AcpCost(AcpCostObservation),
     /// The bound execution finished: its live baseline ends and its admission closes.
     ExecutionEnded,
+}
+
+/// Absolute context occupancy of the bound execution, never a usage delta.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextObservation {
+    pub source_sequence: u64,
+    pub used_tokens: u64,
+    pub size_tokens: u64,
+    pub observed_at: i64,
 }
 
 /// Nature of the evidence behind a fact.
@@ -491,7 +503,7 @@ impl StatisticsInput {
             Self::Terminal(observation) => observation.validate(),
             Self::AcpMeasurement(measurement) => measurement.validate(),
             Self::AcpCost(observation) => observation.validate(),
-            Self::ExecutionEnded => Ok(()),
+            Self::Context(_) | Self::ExecutionEnded => Ok(()),
         }
     }
 }

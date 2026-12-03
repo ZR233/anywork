@@ -1,7 +1,8 @@
-//! ACP agent information reads the original SDK and host owners without entering command paths.
+//! ACP agent information reads the SDK, host and statistics owners without entering command paths.
 
 use anyhow::{Result, ensure};
 use pl_acp::{HostInstructionsDelivery, HostInstructionsSnapshot, session as sdk};
+use pl_studio_statistics::{AgentId, AgentKey};
 use sdk::schema::SessionConfigOptionCategory;
 
 use super::{AcpWorkflowPlanOwner, projection, resources::AcpAccountSummary};
@@ -188,7 +189,10 @@ impl StudioRuntime {
             (_, Some(snapshot)) if snapshot.ready => ("ready", true),
             _ => ("connecting", true),
         };
-        let usage = snapshot.as_ref().and_then(|snapshot| snapshot.latest_usage);
+        let usage = self.agent_context_reading(&AgentKey {
+            session_id,
+            agent_id: AgentId::new(target.agent_id.clone()).map_err(|_| stale())?,
+        });
         let last_response = snapshot
             .as_ref()
             .and_then(|snapshot| snapshot.last_completed.as_ref())
@@ -226,8 +230,8 @@ impl StudioRuntime {
             reported_mode,
             config_options,
             host_mode,
-            context_used: usage.map(|usage| usage.used),
-            context_size: usage.map(|usage| usage.size),
+            context_used: usage.map(|usage| usage.used_tokens),
+            context_size: usage.map(|usage| usage.size_tokens),
             completed_turns: snapshot
                 .as_ref()
                 .filter(|snapshot| snapshot.ready || snapshot.completed_turns > 0)

@@ -132,6 +132,7 @@ class SessionCostView {
     this.purposeCosts = const [],
     required this.rootThreadId,
     required this.estimatedCosts,
+    this.knownAttributedCosts = const [],
     required this.hasUnpricedUsage,
     required this.hasIncompleteUsage,
   });
@@ -139,6 +140,7 @@ class SessionCostView {
   final String rootThreadId;
   final List<PurposeCostView> purposeCosts;
   final List<RuntimeCostView> estimatedCosts;
+  final List<RuntimeCostView> knownAttributedCosts;
   final bool hasUnpricedUsage;
 
   /// Whether any thread in the session has incomplete saved usage.
@@ -151,6 +153,7 @@ class SessionCostView {
           rootThreadId == other.rootThreadId &&
           listEquals(purposeCosts, other.purposeCosts) &&
           listEquals(estimatedCosts, other.estimatedCosts) &&
+          listEquals(knownAttributedCosts, other.knownAttributedCosts) &&
           hasUnpricedUsage == other.hasUnpricedUsage &&
           hasIncompleteUsage == other.hasIncompleteUsage;
 
@@ -159,12 +162,15 @@ class SessionCostView {
     rootThreadId,
     Object.hashAll(purposeCosts),
     Object.hashAll(estimatedCosts),
+    Object.hashAll(knownAttributedCosts),
     hasUnpricedUsage,
     hasIncompleteUsage,
   );
 
   String get label {
-    final value = formatRuntimeCosts(estimatedCosts);
+    final value = formatRuntimeCosts(
+      knownAttributedCosts.isEmpty ? estimatedCosts : knownAttributedCosts,
+    );
     return value.isEmpty ? '-' : value;
   }
 }
