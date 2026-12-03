@@ -9,13 +9,13 @@ import 'package:anywork/src/features/conversation/acp/view_models/acp_session_vi
 import 'package:anywork/src/features/conversation/interactions/views/plan_confirmation_view.dart';
 import 'package:anywork/src/features/conversation/timeline/connectors/file_reading_panel.dart';
 import 'package:anywork/src/features/conversation/timeline/views/plan_detail_view.dart';
-import 'package:anywork/src/features/conversation/timeline/widgets/timeline_markdown.dart';
 import 'package:anywork/src/features/conversation/workspace/conversation_workspace.dart';
 import 'package:anywork/src/features/shell/studio_shell.dart';
 import 'package:anywork/src/features/todo/todo_panel.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/l10n/studio_l10n.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
+import 'package:anywork/src/shared/studio_markdown.dart';
 import 'package:anywork_client/acp_sessions.dart';
 import 'package:anywork_client/models.dart' hide PlanConfirmationView;
 import 'package:flutter/services.dart';
@@ -622,7 +622,7 @@ void main() {
           ),
         );
         final body = find.byKey(StudioDriverKeys.planDetailsMarkdown);
-        String displayedPlan() => tester.widget<TimelineMarkdown>(body).text;
+        String displayedPlan() => tester.widget<StudioMarkdown>(body).text;
         final sidebar = find.byKey(StudioDriverKeys.rightSidebar);
         final currentTab = find.byKey(StudioDriverKeys.rightSidebarTab('plan'));
         final historyTab = find.byKey(

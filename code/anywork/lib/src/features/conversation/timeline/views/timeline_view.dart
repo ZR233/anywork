@@ -19,8 +19,8 @@ import '../state/chat_item_presentation.dart';
 import '../state/timeline_display_unit.dart';
 import '../state/timeline_ui_controllers.dart';
 import '../state/timeline_view_state.dart';
+import '../../../../shared/studio_markdown.dart';
 import '../widgets/chat_item_view.dart';
-import '../widgets/timeline_markdown.dart';
 
 typedef CanonicalPresentationBuilder = Widget Function(
   ChatItemPresentation item,
@@ -250,7 +250,7 @@ class _TimelineViewState extends State<TimelineView> {
     }
   }
 
-  Widget _body(String id, String text) => TimelineMarkdown(
+  Widget _body(String id, String text) => StudioMarkdown(
     id: id,
     text: text,
     onLink: widget.onLink,

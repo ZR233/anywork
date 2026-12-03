@@ -1,17 +1,15 @@
-import 'dart:async';
-
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../l10n/studio_l10n.dart';
 import '../../../../platform/external_url_launcher.dart';
 import '../../../../shared/studio_driver_keys.dart';
+import '../../../../shared/studio_markdown.dart';
 import '../../acp/view_models/acp_session_view_model.dart';
 import '../view_models/plan_document_view_model.dart';
 import '../views/plan_detail_view.dart';
 export '../views/plan_detail_view.dart'
     show PlanDetailStatus, PlanDetailStatusBadge, planDetailStatusFromRuntime;
-import '../widgets/timeline_markdown.dart';
 import 'timeline_media_connector.dart';
 
 class PlanDetailConnector extends ConsumerWidget {
@@ -103,25 +101,17 @@ class PlanDocumentMarkdown extends ConsumerWidget {
   final bool Function()? isCurrent;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) => TimelineMarkdown(
+  Widget build(BuildContext context, WidgetRef ref) => StudioMarkdown(
     key: StudioDriverKeys.planDetailsMarkdown,
     id: identity,
     text: text,
     isSafeLink: (url) => safeExternalWebUrl(url) != null,
-    onLink: (raw) {
-      final url = safeExternalWebUrl(raw);
-      if (url == null || !context.mounted || isCurrent?.call() == false) {
-        return;
-      }
-      unawaited(
-        ref.read(externalUrlLauncherProvider)(url).catchError((Object error) {
-          if (context.mounted && isCurrent?.call() != false) {
-            ScaffoldMessenger.of(context)
-                .showSnackBar(SnackBar(content: Text(error.toString())));
-          }
-        }),
-      );
-    },
+    onLink: (raw) => openSafeExternalWebUrl(
+      context,
+      ref.read(externalUrlLauncherProvider),
+      raw,
+      isActive: isCurrent,
+    ),
     imageBuilder: (_, url) => TimelineRemoteImageConnector(url: url),
   );
 }

@@ -38,12 +38,11 @@ import 'package:anywork/src/features/conversation/timeline/widgets/timeline_chil
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_content_range_view.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_display_unit_view.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_image_view.dart';
-import 'package:anywork/src/features/conversation/timeline/widgets/timeline_markdown.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_outcome_card.dart';
-import 'package:anywork/src/features/conversation/timeline/widgets/timeline_plain_text.dart';
 import 'package:anywork/src/features/conversation/timeline/tools/tool_item_view.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_wait_blocks.dart';
 import 'package:anywork/src/shared/latest_scroll.dart';
+import 'package:anywork/src/shared/studio_markdown.dart';
 
 import 'timeline_preview_fixtures.dart';
 import 'model_request_wait_preview.dart';
@@ -96,10 +95,9 @@ Widget _chatItem(
   ),
 );
 
-Widget _previewMarkdown(String id, String text) => TimelineMarkdown(
+Widget _previewMarkdown(String id, String text) => StudioMarkdown(
   id: id,
   text: text,
-  onLink: (_) {},
   isSafeLink: (url) => Uri.tryParse(url)?.scheme == 'https',
   imageBuilder: (_, _) => const Text('外部图片需要显式加载'),
 );
@@ -177,6 +175,99 @@ Widget timelineLongBodyPreview() {
     ),
   );
 }
+
+const _nativeMarkdownCapabilitiesSample = r'''
+# Markdown 原生能力展示
+
+支持 **多语言语法高亮**、语言标签、一键复制、`$...$` / `$$...$$` 公式、GitHub Alerts、任务列表与自动折行表格。
+
+## 1. 代码块语法高亮与横向滚动
+
+```dart
+/// 计算斐波那契数列并验证超长单行在代码块容器内的横向滚动表现
+int fibonacci(int n) {
+  if (n <= 1) return n;
+  final result = fibonacci(n - 1) + fibonacci(n - 2);
+  debugPrint('fibonacci_very_long_diagnostic_identifier_without_wrapping_overflow($n) => $result');
+  return result;
+}
+```
+
+```rust
+pub fn render_summary(items: &[&str]) -> String {
+    items.iter().enumerate().map(|(idx, s)| format!("{idx}: {s}")).collect::<Vec<_>>().join(", ")
+}
+```
+
+```json
+{
+  "renderer": "gpt_markdown",
+  "version": "1.4.1",
+  "features": ["syntax_highlight", "copy_button", "dollar_latex", "alerts"]
+}
+```
+
+```
+plain_text_block_without_language_tag = true
+```
+
+## 2. 数学公式与价格保护
+
+爱因斯坦质能方程：$E = mc^2$；价格文本保留原样：Total between $5 and $10 today.
+
+$$\sum_{i=1}^{n} x_i = \frac{n(n+1)}{2}$$
+
+## 3. GitHub Alerts、任务列表与表格
+
+> [!NOTE]
+> 代码块使用高对比中性浅底色与横向滚动；正文、链接、行内代码与表格随可用宽度自动折行。
+
+> [!WARNING]
+> 非 HTTP(S) 链接保持纯文本不可点击：[unsafe](javascript:alert(1))；安全链接可点击：[Flutter](https://flutter.dev)。
+
+- [x] 释放 55 种语言语法高亮与一键复制
+- [x] 开启 `$...$` / `$$...$$` LaTeX 公式渲染
+- [ ] 在窄列下验证横向滚动不撑破布局
+
+| 能力 | 窄列布局策略 | 复制行为 |
+| --- | --- | --- |
+| 代码块 | 容器内 LTR 横向滚动 | 保留原始缩进与换行 |
+| 正文与表格 | 按父宽自动折行 | 支持跨段连续选择 |
+''';
+
+@Preview(
+  name: '正文 / Markdown 原生能力展示（宽列）',
+  group: 'Timeline · 历史组件',
+  size: Size(820, 960),
+)
+Widget timelineNativeMarkdownCapabilitiesWidePreview() => _timelinePreviewHost(
+  SelectionArea(
+    child: SingleChildScrollView(
+      child: _previewMarkdown(
+        'preview-native-capabilities-wide',
+        _nativeMarkdownCapabilitiesSample,
+      ),
+    ),
+  ),
+);
+
+@Preview(
+  name: '正文 / Markdown 原生能力展示（窄列）',
+  group: 'Timeline · 历史组件',
+  size: Size(360, 760),
+)
+Widget timelineNativeMarkdownCapabilitiesNarrowPreview() =>
+    _timelinePreviewHost(
+      SelectionArea(
+        child: SingleChildScrollView(
+          child: _previewMarkdown(
+            'preview-native-capabilities-narrow',
+            _nativeMarkdownCapabilitiesSample,
+          ),
+        ),
+      ),
+      maxWidth: 320,
+    );
 
 Widget _previewAttachments(
   String itemId,
@@ -778,12 +869,11 @@ Widget timelineAttachmentStoragePreview() => _timelinePreviewHost(
 
 @Preview(name: '正文 / Markdown', group: 'Timeline · 历史组件', size: Size(720, 320))
 Widget timelineMarkdownPreview() => _timelinePreviewHost(
-  TimelineMarkdown(
+  StudioMarkdown(
     id: 'preview-markdown',
     text:
         '## 有界阅读\n\n正文与 **强调**、`代码`、列表共享生产排版。\n\n'
         '- [官方文档](https://api.flutter.dev/)\n- 长行自然换行，不截断正文。',
-    onLink: (_) {},
     isSafeLink: (url) => Uri.tryParse(url)?.scheme == 'https',
     imageBuilder: (_, _) => const Text('外部图片需要显式加载'),
   ),
@@ -791,7 +881,7 @@ Widget timelineMarkdownPreview() => _timelinePreviewHost(
 
 @Preview(name: '正文 / 纯文本', group: 'Timeline · 历史组件', size: Size(340, 180))
 Widget timelinePlainTextPreview() => _timelinePreviewHost(
-  const TimelinePlainText(
+  const StudioPlainText(
     id: 'preview-plain',
     text: '不含 Markdown 的正文使用标准 Flutter 文本排版。窄窗口下这段合成文本仍应自然换行，并保留完整内容。',
   ),
@@ -1321,12 +1411,10 @@ class _FollowLatestPreviewState extends State<_FollowLatestPreview> {
             children: [
               Flexible(
                 child: ConversationResponseView(
-                  child: TimelineMarkdown(
+                  child: StudioMarkdown(
                     id: 'follow-live-output',
                     text:
                         '$_response${[for (var i = 1; i <= _output; i++) '\n\n已接收第 $i 批补充结果。'].join()}',
-                    onLink: (_) {},
-                    isSafeLink: (_) => false,
                     imageBuilder: (_, _) => const SizedBox.shrink(),
                   ),
                 ),

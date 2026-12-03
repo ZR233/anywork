@@ -11,11 +11,11 @@ import 'package:anywork/src/features/conversation/timeline/state/tool_presentati
 import 'package:anywork/src/features/conversation/timeline/state/tool_data_artifact.dart';
 import 'package:anywork/src/features/conversation/timeline/views/timeline_view.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/completion_run_view.dart';
-import 'package:anywork/src/features/conversation/timeline/widgets/timeline_markdown.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_reasoning_view.dart';
 import 'package:anywork/src/features/conversation/timeline/tools/tool_item_view.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/shared/latest_scroll.dart';
+import 'package:anywork/src/shared/studio_markdown.dart';
 import 'package:flutter_chat_core/flutter_chat_core.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -108,11 +108,9 @@ class ExpandedWorkTimelineFixtureState
     super.dispose();
   }
 
-  Widget _markdown(String id, String text) => TimelineMarkdown(
+  Widget _markdown(String id, String text) => StudioMarkdown(
     id: id,
     text: text,
-    onLink: (_) {},
-    isSafeLink: (_) => false,
     imageBuilder: (_, _) => const SizedBox.shrink(),
   );
 

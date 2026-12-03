@@ -3852,5 +3852,7 @@
     "placeholders": {
       "count": { "type": "int" }
     }
-  }
+  },
+  "markdownCopyCode": "复制代码",
+  "markdownCodeCopied": "已复制"
 }

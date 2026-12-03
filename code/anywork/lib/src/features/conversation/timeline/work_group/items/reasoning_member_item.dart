@@ -1,9 +1,9 @@
 import 'package:anywork_client/models.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../../../shared/studio_markdown.dart';
 import '../../connectors/timeline_feed_body_connector.dart';
 import '../../widgets/content_layout_witness.dart';
-import '../../widgets/timeline_plain_text.dart';
 import '../../widgets/timeline_reasoning_view.dart';
 import '../work_group_member_adapter.dart';
 
@@ -53,7 +53,7 @@ class ReasoningMemberItem extends WorkGroupMemberAdapter {
     final bodyId = '${member.id}:body';
     Widget renderText(String text) =>
         context.bodyBuilder?.call(bodyId, text) ??
-        TimelinePlainText(id: bodyId, text: text);
+        StudioPlainText(id: bodyId, text: text);
 
     Widget witness(String text, Widget child) {
       final clock = context.monotonicMicros;

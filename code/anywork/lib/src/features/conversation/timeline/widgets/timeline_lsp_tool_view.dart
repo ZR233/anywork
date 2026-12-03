@@ -3,9 +3,9 @@ import 'package:material_ui/material_ui.dart';
 import '../../../../app/theme/studio_tokens.dart';
 import '../../../../l10n/app_localizations.dart';
 import '../../../../l10n/studio_l10n.dart';
+import '../../../../shared/studio_markdown.dart';
 import '../state/lsp_presentation.dart';
 import '../tools/support/tool_detail_values.dart' show timelineFormatBytes;
-import 'timeline_markdown.dart';
 
 part 'timeline_lsp_query_view.dart';
 part 'timeline_lsp_servers_view.dart';
@@ -58,14 +58,11 @@ class TimelineLspToolView extends StatelessWidget {
         : content;
   }
 
-  static Widget _defaultSafeMarkdown(String id, String text) =>
-      TimelineMarkdown(
-        id: id,
-        text: text,
-        onLink: (_) {},
-        isSafeLink: (_) => false,
-        imageBuilder: (_, _) => const SizedBox.shrink(),
-      );
+  static Widget _defaultSafeMarkdown(String id, String text) => StudioMarkdown(
+    id: id,
+    text: text,
+    variant: StudioMarkdownVariant.compact,
+  );
 }
 
 class _LspSurfaceCard extends StatelessWidget {
