@@ -576,3 +576,142 @@ async fn capacity_backpressure_holds_model_admission_then_resumes_on_actual_prog
     ));
     within(thread.close()).await.unwrap();
 }
+
+struct WaitThenReply(Arc<AtomicU64>);
+
+impl ModelSession for WaitThenReply {
+    async fn prepare(&mut self, request: ModelRequest) -> Result<PreparedModelCall, ModelError> {
+        let requests = self.0.clone();
+        Ok(PreparedModelCall::new(async move {
+            let first = requests.fetch_add(1, Ordering::SeqCst) == 0;
+            let calls = first.then(|| any_agent::model::ModelToolCall {
+                call_id: "wait".into(),
+                tool_id: "task".into(),
+                arguments: OpaquePayload::new("application/json", 1, r#"{"op":"wait"}"#).unwrap(),
+                presentation_contract: None,
+                rejection: None,
+            });
+            Ok(crate::support::response(
+                &request,
+                calls.into_iter().collect(),
+            ))
+        }))
+    }
+
+    async fn close(&mut self) -> Result<(), ModelError> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn join_keeps_storage_wait_visible_until_recovery_or_stop() {
+    use any_agent::thread::{CoreEvent, CoreLiveEvent, ExecutionPhase, input::InputDriverOptions};
+
+    for stop in [false, true] {
+        let store = Store::new();
+        store.automatic.store(true, Ordering::SeqCst);
+        let requests = Arc::new(AtomicU64::new(0));
+        let thread = crate::support::start(
+            "join-storage-wait".into(),
+            DynModelSession::new(WaitThenReply(requests.clone())),
+        )
+        .await
+        .unwrap();
+        within(thread.attach_history(HistorySinkHandle::new(Storage(store.clone()))))
+            .await
+            .unwrap();
+        thread
+            .register_tools(crate::native_program::controls(Vec::new()))
+            .await
+            .unwrap();
+        let mut events = thread.subscribe_events().receiver;
+        let run = {
+            let thread = thread.clone();
+            tokio::spawn(async move {
+                thread
+                    .run_turn(TurnInput {
+                        max_model_steps: ModelStepLimit::Unlimited,
+                        ..turn()
+                    })
+                    .await
+            })
+        };
+        let next_phase = |event: &CoreEvent| match event {
+            CoreEvent::Live(CoreLiveEvent::RunActivity { execution }) => {
+                execution.as_ref().map(|execution| execution.phase)
+            }
+            _ => None,
+        };
+        within(async {
+            loop {
+                let batch = events.recv().await.unwrap();
+                if batch
+                    .events
+                    .iter()
+                    .filter_map(&next_phase)
+                    .any(|phase| phase == ExecutionPhase::Waiting)
+                {
+                    break;
+                }
+            }
+        })
+        .await;
+        store.backpressure.store(true, Ordering::SeqCst);
+        let sequence = within(thread.send_message_and_resume(
+            message("pending-join-event"),
+            InputDriverOptions {
+                max_model_steps: ModelStepLimit::Unlimited,
+            },
+        ))
+        .await
+        .unwrap();
+        // Cross an Owner command boundary so that Join has checked the blocked delivery.
+        within(thread.set_capacity(Default::default()))
+            .await
+            .unwrap();
+        let snapshot = thread.snapshot();
+        assert_eq!(
+            snapshot.execution.as_ref().unwrap().phase,
+            ExecutionPhase::AwaitingStorage
+        );
+        assert!(snapshot.consumed_messages < sequence);
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+
+        if stop {
+            let execution = snapshot.execution.as_ref().unwrap();
+            assert!(
+                within(thread.interrupt_execution(execution.id.clone()))
+                    .await
+                    .unwrap()
+            );
+            assert!(matches!(
+                within(run).await.unwrap(),
+                Err(ThreadError::Cancelled)
+            ));
+            assert_eq!(requests.load(Ordering::SeqCst), 1);
+            assert!(thread.snapshot().execution.is_none());
+        } else {
+            store.backpressure.store(false, Ordering::SeqCst);
+            store.updates.send_replace(());
+            assert_eq!(within(run).await.unwrap().unwrap().model_steps, 2);
+            assert_eq!(requests.load(Ordering::SeqCst), 2);
+            assert_eq!(thread.snapshot().consumed_messages, sequence);
+        }
+
+        let mut seen = Vec::new();
+        while let Ok(batch) = events.try_recv() {
+            seen.extend(batch.events.iter().filter_map(&next_phase));
+        }
+        assert!(seen.contains(&ExecutionPhase::AwaitingStorage), "{seen:?}");
+        assert!(!seen.contains(&ExecutionPhase::Waiting), "{seen:?}");
+        if stop {
+            assert_eq!(seen.last(), Some(&ExecutionPhase::Stopping), "{seen:?}");
+            // This case intentionally leaves an unconsumed event. Stop the input driver before
+            // releasing the fake store so cleanup cannot start a separate Turn.
+            within(thread.pause_execution()).await.unwrap();
+        }
+        store.backpressure.store(false, Ordering::SeqCst);
+        store.updates.send_replace(());
+        within(thread.close()).await.unwrap();
+    }
+}

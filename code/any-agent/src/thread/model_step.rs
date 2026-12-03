@@ -136,36 +136,34 @@ impl Owner {
     }
 
     pub(super) fn model_boundary_open(&mut self) -> bool {
-        self.model_gate_open() && self.storage_admission_ready()
+        self.storage_admission_ready() && self.model_gate_open()
     }
 
     fn model_gate_open(&self) -> bool {
-        !self.turn_admission_held()
-            && !self.has_pending_model_switch()
-            && !self.has_pending_interaction()
+        !self.has_pending_model_switch() && !self.has_pending_interaction()
     }
 
     pub(super) fn candidate_gate_open(&self, interaction_generation: u64) -> bool {
         self.interaction_generation == interaction_generation && self.model_gate_open()
     }
 
-    async fn wait_model_boundary(&mut self, io: &mut OwnerIo) -> Result<(), ThreadError> {
+    async fn wait_model_boundary(
+        &mut self,
+        io: &mut OwnerIo,
+        starting_next_step: bool,
+    ) -> Result<(), ThreadError> {
         self.pump_until(io, |owner, _| {
             owner.install_ready_bundle();
             if let Err(error) = owner.check_turn_terminal() {
                 return Some(Err(error));
             }
-            if owner.model_boundary_open() {
+            if owner.model_boundary_open() && !(starting_next_step && owner.turn_admission_held()) {
                 return Some(Ok(()));
             }
             if owner.state.model_execution.take().is_some() {
                 owner.publish_snapshot();
             }
-            if owner.state.persistence.execution_phase
-                != cold::StorageExecutionPhase::PausedForStorage
-            {
-                owner.note_execution_phase(ExecutionPhase::Waiting);
-            }
+            owner.note_execution_waiting();
             None
         })
         .await
@@ -194,9 +192,13 @@ impl Owner {
         &mut self,
         io: &mut OwnerIo,
         seed: &mut StepSeed,
+        mut starting_next_step: bool,
     ) -> Result<ModelStepOutput, ThreadError> {
         loop {
-            self.wait_model_boundary(io).await?;
+            // Join may have yielded before this boundary. Check the hold once more before
+            // allocating a new Step, but keep admission across preparation and repair.
+            self.wait_model_boundary(io, std::mem::take(&mut starting_next_step))
+                .await?;
             let input = self.allocate_step(std::mem::take(&mut seed.content))?;
             self.prepare_model_step(io, input, seed).await?;
             let PrimaryCompletion::Model { model, step, exit } = self.wait_primary(io).await else {
@@ -269,7 +271,7 @@ impl Owner {
         let mut compacted = false;
         let mut refreshed = false;
         loop {
-            self.wait_model_boundary(io).await?;
+            self.wait_model_boundary(io, false).await?;
             if seed.retry_of.is_none() {
                 self.materialize_program_ticks()?;
             }
@@ -344,6 +346,10 @@ impl Owner {
                 unreachable!("model owns the prepared request");
             };
             self.model = Some(model);
+            if result.is_ok() {
+                // Preparation has returned ownership, but the request has not been sent.
+                self.service_ready(io);
+            }
             self.check_turn_terminal()?;
             match result {
                 Ok(prepared)
@@ -427,7 +433,7 @@ impl Owner {
     }
 
     pub(super) async fn run_compact(&mut self, io: &mut OwnerIo) -> Result<(), ThreadError> {
-        self.wait_model_boundary(io).await?;
+        self.wait_model_boundary(io, false).await?;
         let input = self.allocate_step(Vec::new())?;
         self.apply_pending_runtime_facts()?;
         loop {
@@ -436,7 +442,7 @@ impl Owner {
             self.finish_step(&input.attempt_id);
             self.check_turn_terminal()?;
             match result {
-                Err(ThreadError::PendingInteraction) => self.wait_model_boundary(io).await?,
+                Err(ThreadError::PendingInteraction) => self.wait_model_boundary(io, false).await?,
                 result => return result.map(|_| ()),
             }
         }

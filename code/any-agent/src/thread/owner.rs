@@ -334,6 +334,18 @@ impl Owner {
         }
     }
 
+    pub(super) fn note_execution_waiting(&mut self) {
+        let phase = if self.storage_pressure_paused()
+            || self.state.persistence.execution_phase
+                == cold::StorageExecutionPhase::PausedForStorage
+        {
+            ExecutionPhase::AwaitingStorage
+        } else {
+            ExecutionPhase::Waiting
+        };
+        self.note_execution_phase(phase);
+    }
+
     /// Releases the live execution identity on every exit path of its Turn.
     ///
     /// The owner is serial and owns at most one execution, so the execution this Turn ran is the one
@@ -510,9 +522,14 @@ impl Owner {
         &mut self,
         io: &mut OwnerIo,
     ) -> super::execution::PrimaryCompletion {
-        // An admitted operation returns its ownership and actual result even after cancellation.
-        self.pump_until(io, |_, io| io.primary_completion.take())
-            .await
+        // Settle observed completion before servicing later commands or background events.
+        loop {
+            if let Some(completion) = io.primary_completion.take() {
+                return completion;
+            }
+            self.service_ready(io);
+            self.pump_one(io).await;
+        }
     }
 
     async fn pump_one(&mut self, io: &mut OwnerIo) {

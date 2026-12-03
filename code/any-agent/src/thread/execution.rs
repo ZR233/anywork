@@ -1027,14 +1027,18 @@ impl Owner {
             run.sdk_retry_of.take(),
         );
 
+        let mut starting_next_step = false;
         loop {
-            let output = self.model_step(io, &mut next).await?;
+            let output = self.model_step(io, &mut next, starting_next_step).await?;
             let dispatch = self.dispatch_tools(io, &output).await?;
             if let Some(outcome) = self.step_boundary_completion(&output)? {
                 return Ok(self.turn_completion(output, outcome));
             }
             match self.join_next(io, &output, dispatch).await? {
-                JoinResult::Continue => next = StepSeed::next(),
+                JoinResult::Continue => {
+                    next = StepSeed::next();
+                    starting_next_step = true;
+                }
                 JoinResult::Finished => {
                     return Ok(self.turn_completion(output, TurnOutcome::Completed));
                 }
@@ -1122,6 +1126,7 @@ impl Owner {
                 let limit = run.input.max_model_steps.reached(run.steps);
                 if !limit
                     && owner.model_boundary_open()
+                    && !owner.turn_admission_held()
                     && (dispatch.immediate_wake || owner.ready_for_step())
                 {
                     return Some(Ok(JoinResult::Continue));
@@ -1149,7 +1154,7 @@ impl Owner {
                     owner.state.model_execution = None;
                     owner.publish_snapshot();
                 }
-                owner.note_execution_phase(ExecutionPhase::Waiting);
+                owner.note_execution_waiting();
                 return None;
             }
         })

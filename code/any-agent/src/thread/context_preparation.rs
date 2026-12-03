@@ -1,6 +1,6 @@
 //! Optional host-owned context transformation before an ordinary model request is admitted.
 use super::*;
-use crate::model::ModelMemberSender;
+use crate::model::{ModelFailureKind, ModelMemberSender};
 use extensions::{ExtensionMutation, ExtensionRecord};
 use std::{collections::BTreeMap, fmt, future::Future};
 
@@ -327,11 +327,14 @@ impl Owner {
             .compaction_call
             .take()
             .expect("preparation owns its admission");
-        if let Some((inference_id, _)) = call.model {
-            self.finish_model_members();
+        let member_error = if let Some((inference_id, _)) = call.model {
+            let error = self.finish_model_members();
             self.model_members = None;
             self.settle_operation_output(&inference_id);
-        }
+            error
+        } else {
+            None
+        };
         let discard_candidate = call.admission_deferred
             || (!self.candidate_gate_open(call.interaction_generation)
                 && !(call.operation_id.is_some() && has_compaction_candidate));
@@ -349,7 +352,39 @@ impl Owner {
                 self.commit_preparation_accounting(mutations, &mut preparation_storage_error)?;
                 return Err(ThreadError::Cancelled);
             }
-            match result? {
+            let preparation = match (result?, &member_error) {
+                (
+                    ContextPreparation::Failed {
+                        mut error,
+                        mutations,
+                    },
+                    Some(_),
+                ) => {
+                    // Internal member refusal may cancel the auxiliary network call.
+                    if error.kind == ModelFailureKind::Cancelled {
+                        error.kind = ModelFailureKind::InvalidResponse;
+                    }
+                    error.context_recovery = None;
+                    ContextPreparation::Failed { error, mutations }
+                }
+                (preparation, Some(error)) => ContextPreparation::Failed {
+                    error: ModelError {
+                        kind: ModelFailureKind::InvalidResponse,
+                        context_recovery: None,
+                        details: None,
+                        usage: Default::default(),
+                        source: Some(Box::new(Arc::clone(error))),
+                    },
+                    mutations: match preparation {
+                        ContextPreparation::Prepared {
+                            rejected_mutations, ..
+                        } => rejected_mutations,
+                        _ => Vec::new(),
+                    },
+                },
+                (preparation, None) => preparation,
+            };
+            match preparation {
                 ContextPreparation::Unchanged if discard_candidate => {
                     Err(ThreadError::PendingInteraction)
                 }
@@ -361,7 +396,9 @@ impl Owner {
                         .as_ref()
                         .and_then(|source| source.downcast_ref())
                     {
-                        Some(ThreadError::PendingInteraction) if call.admission_deferred => {
+                        Some(ThreadError::PendingInteraction)
+                            if call.admission_deferred && member_error.is_none() =>
+                        {
                             Err(ThreadError::PendingInteraction)
                         }
                         _ => Err(ThreadError::Model(Arc::new(error))),
