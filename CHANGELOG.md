@@ -18,6 +18,24 @@ anywork release notes are generated from Conventional Commits by Release Please.
 - 用户输入与公开外部收件在首次可靠接纳时即成为不可变完成记录，后续消费/恢复不重复发布；旧会话中仅保存在执行历史的材料不猜测回填完成顺序。Plan/交互资源引用改随原 State 的必填 `businessRefs` 与专用变化通知交付，Thread State schema 升至17；删除 `ChatBatch.current` 及旧展示投影 DTO，调用方使用原内容范围/集合查询，不从历史回放重建可操作业务状态。
 - 工具作者接口迁至独立 `pl-agent-tool`；移除 `pl_core::tool::opaque::Tool`、旧工具声明构造器及重复参数 helper。普通 JSON 作者改用可选 typed/宏与 `pl_tool::binding`，raw/dynamic 工具直接实现新消费契约。注册先准备身份和声明，再附着 `RuntimeTool`；控制权限仍显式配置在注册值上。现有模型 wire、会话历史与用户数据格式保持。升级示例见 [工具接口说明](code/pl-agent-tool/README.md)。
 
+## [6.72.0](https://github.com/ZR233/anywork/compare/v6.71.0...v6.72.0) (2026-12-03)
+
+
+### Features
+
+* **studio:** 优化系统基础提示词以增强工作过程可见播报 ([#708](https://github.com/ZR233/anywork/issues/708)) ([0cf790c](https://github.com/ZR233/anywork/commit/0cf790c071a1618eb98e96502149537874b6f00d))
+* **studio:** 重构文件与图片交付卡片布局并支持 ACP 文件展示与主动交付 ([#713](https://github.com/ZR233/anywork/issues/713)) ([bdee6d8](https://github.com/ZR233/anywork/commit/bdee6d894953120f33185295571305829e9b1e5b))
+
+
+### Bug Fixes
+
+* **statistics:** 补齐智能体统计写入和 ACP 调用记录筛选 ([#711](https://github.com/ZR233/anywork/issues/711)) ([914ffe1](https://github.com/ZR233/anywork/commit/914ffe13991811a66b841f3cfd4cafa42d473419))
+
+
+### Performance
+
+* **test:** 优化 CI 常规测试时序并清理冗余数据结构单测 ([#712](https://github.com/ZR233/anywork/issues/712)) ([c634a0e](https://github.com/ZR233/anywork/commit/c634a0ebc23c2ed5415932e68768910c3d26303d))
+
 ## [6.71.0](https://github.com/ZR233/anywork/compare/v6.70.0...v6.71.0) (2026-12-03)
 
 
