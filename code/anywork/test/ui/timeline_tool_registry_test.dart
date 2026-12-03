@@ -1227,6 +1227,28 @@ return [=[雪\n"quoted"]=]''';
     });
   });
 
+  testWidgets('saved run_code shows Lua and the terminal result', (
+    tester,
+  ) async {
+    final saved = _historyToolCard(
+      id: 'history-lua',
+      name: 'run_code',
+      contract: 'builtin.run_code@3',
+      status: 'succeeded',
+      arguments: 'return "雪"',
+      result: 'saved Lua output',
+      toolData: null,
+      includeArtifact: false,
+    );
+    expect(readToolCard(saved), isA<DecodedToolCard>());
+    await tester.pumpWidget(
+      _host(ChatItemView(item: saved, initiallyExpanded: true)),
+    );
+    await tester.pumpAndSettle();
+    expect(_visible(tester), contains('return "雪"'));
+    expect(_visible(tester), contains('saved Lua output'));
+  });
+
   test('a run_code receipt and program output keep separate meanings', () {
     final receipt = _decodeOutputData('builtin.run_code@3', {
       'taskId': 'task:program',

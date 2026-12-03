@@ -25,6 +25,12 @@ class RunCodeToolItem extends StructuredTimelineToolAdapter {
       const TimelineToolMatcher.contract(contractId);
 
   @override
+  TimelineToolBodyPolicy get bodyPolicy => const TimelineToolBodyPolicy(
+    requiresJsonObjectArguments: false,
+    readsArgumentsWindow: true,
+  );
+
+  @override
   bool get showsElapsedDuration => true;
 
   @override
