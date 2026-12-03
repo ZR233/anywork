@@ -4,12 +4,12 @@ import 'package:anywork_client/models.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../../shared/studio_code_block.dart';
+import '../../../../../shared/studio_markdown.dart';
 import '../../connectors/timeline_feed_body_connector.dart';
 import '../../tools/support/tool_detail_panel.dart';
 import '../../tools/support/tool_detail_values.dart';
 import '../../widgets/content_layout_witness.dart';
 import '../../widgets/timeline_activity_row.dart';
-import '../../widgets/timeline_plain_text.dart';
 import '../work_group_member_adapter.dart';
 
 /// 渲染工作组内的文件变更条目。
@@ -103,7 +103,7 @@ class FileChangeMemberItem extends WorkGroupMemberAdapter {
     final id = '${member.id}:${ref.bodyKey}';
     Widget render(String text) =>
         context.bodyBuilder?.call(id, text) ??
-        TimelinePlainText(id: id, text: text);
+        StudioPlainText(id: id, text: text);
     Widget witness(String text, Widget child) {
       final clock = context.monotonicMicros;
       final onLayout = context.onContentLayout;

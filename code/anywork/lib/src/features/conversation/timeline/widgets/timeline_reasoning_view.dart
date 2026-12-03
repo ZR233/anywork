@@ -1,12 +1,11 @@
-import 'package:gpt_markdown/gpt_markdown.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../app/theme/studio_tokens.dart';
 import '../../../../l10n/studio_l10n.dart';
+import '../../../../shared/studio_markdown.dart';
 import 'timeline_activity_clock.dart';
 import 'timeline_activity_row.dart';
 import 'timeline_content_range_view.dart';
-import 'timeline_markdown.dart';
 
 /// 将思考摘要中的换行与常见 Markdown 标记剥离为适合 Tooltip 与无障碍朗读的单行纯文本。
 String timelineMarkdownPlainText(String text) {
@@ -173,7 +172,7 @@ class TimelineReasoningSummary extends StatelessWidget {
     final singleLine = text
         .replaceAll(RegExp(r'[\r\n]+'), ' ')
         .replaceAll('****', '** **');
-    if (!timelineNeedsSafeMarkdown(singleLine)) {
+    if (!studioMarkdownNeedsRichRenderer(singleLine)) {
       return Text(
         singleLine,
         maxLines: 1,
@@ -183,36 +182,20 @@ class TimelineReasoningSummary extends StatelessWidget {
         style: effectiveStyle,
       );
     }
-    final base = GptMarkdownTheme.of(context);
-    final headingStyle = effectiveStyle?.copyWith(fontWeight: FontWeight.w600);
-    return GptMarkdownTheme(
-      gptThemeData: base.copyWith(
-        h1: headingStyle,
-        h2: headingStyle,
-        h3: headingStyle,
-        h4: headingStyle,
-        h5: headingStyle,
-        h6: headingStyle,
-        autoAddDividerLineAfterH1: false,
-      ),
-      child: TimelineMarkdown(
-        id: id,
-        text: singleLine,
+    return StudioMarkdown(
+      id: id,
+      text: singleLine,
+      variant: StudioMarkdownVariant.singleLineSummary,
+      style: effectiveStyle,
+      inlineCodeBackgroundColor:
+          inlineCodeBackgroundColor ??
+          context.colors.surfaceContainerHigh.withValues(alpha: .75),
+      imageBuilder: (_, url) => Text(
+        url,
         maxLines: 1,
+        softWrap: false,
         overflow: TextOverflow.ellipsis,
         style: effectiveStyle,
-        inlineCodeBackgroundColor:
-            inlineCodeBackgroundColor ??
-            context.colors.surfaceContainerHigh.withValues(alpha: .75),
-        onLink: (_) {},
-        isSafeLink: (_) => false,
-        imageBuilder: (_, url) => Text(
-          url,
-          maxLines: 1,
-          softWrap: false,
-          overflow: TextOverflow.ellipsis,
-          style: effectiveStyle,
-        ),
       ),
     );
   }

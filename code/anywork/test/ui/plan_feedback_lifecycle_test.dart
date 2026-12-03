@@ -12,10 +12,10 @@ import 'package:anywork/src/features/conversation/interactions/connectors/plan_c
 import 'package:anywork/src/features/conversation/interactions/views/plan_confirmation_view.dart';
 import 'package:anywork/src/features/conversation/interactions/view_models/plan_confirmation_view_model.dart';
 import 'package:anywork/src/features/conversation/timeline/connectors/plan_detail_connector.dart';
-import 'package:anywork/src/features/conversation/timeline/widgets/timeline_markdown.dart';
 import 'package:anywork/src/features/conversation/workspace/conversation_workspace.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
+import 'package:anywork/src/shared/studio_markdown.dart';
 import 'package:anywork_client/studio_client.dart' hide PlanConfirmationView;
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
@@ -143,7 +143,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(
       tester
-          .widget<TimelineMarkdown>(
+          .widget<StudioMarkdown>(
             find.byKey(StudioDriverKeys.planDetailsMarkdown),
           )
           .text,

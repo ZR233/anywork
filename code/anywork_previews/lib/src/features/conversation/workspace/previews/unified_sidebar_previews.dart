@@ -11,7 +11,6 @@ import 'package:anywork/src/features/conversation/interactions/views/plan_confir
 import 'package:anywork/src/features/conversation/timeline/connectors/file_reading_panel.dart';
 import 'package:anywork/src/features/conversation/timeline/views/plan_detail_view.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/plan_summary_card.dart';
-import 'package:anywork/src/features/conversation/timeline/widgets/timeline_markdown.dart';
 import 'package:anywork/src/features/conversation/workspace/conversation_workspace.dart';
 import 'package:anywork/src/features/status/context_usage_readout.dart';
 import 'package:anywork/src/features/status/status_bar_item.dart';
@@ -22,6 +21,7 @@ import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/shared/composer_action_button.dart';
 import 'package:anywork/src/shared/conversation_composer.dart';
 import 'package:anywork/src/shared/studio_chrome.dart';
+import 'package:anywork/src/shared/studio_markdown.dart';
 
 const _planMarkdown = '''
 # 统一会话工作区与右侧可收缩边栏方案
@@ -422,11 +422,9 @@ Widget _buildNativeScenario({
         defaultWidthBuilder: (w) => (w * 0.48).clamp(360.0, 620.0),
         builder: (_) => PlanDetailView(
           identity: 'preview-plan',
-          body: TimelineMarkdown(
+          body: StudioMarkdown(
             id: 'preview-plan-md',
             text: _planMarkdown,
-            onLink: (_) {},
-            isSafeLink: (_) => false,
             imageBuilder: (_, _) => const SizedBox.shrink(),
           ),
         ),
@@ -440,11 +438,9 @@ Widget _buildNativeScenario({
           defaultWidthBuilder: (w) => (w * 0.48).clamp(360.0, 620.0),
           builder: (_) => FileDocumentView(
             identity: 'preview-doc',
-            body: TimelineMarkdown(
+            body: StudioMarkdown(
               id: 'preview-doc-md',
               text: _docMarkdown,
-              onLink: (_) {},
-              isSafeLink: (_) => false,
               imageBuilder: (_, _) => const SizedBox.shrink(),
             ),
           ),
@@ -633,11 +629,9 @@ Widget unifiedSidebar08AcpUnifiedSidebar() => _host(
                 ),
                 builder: (_) => PlanDetailView(
                   identity: 'acp-preview-plan',
-                  body: TimelineMarkdown(
+                  body: StudioMarkdown(
                     id: 'acp-preview-plan-md',
                     text: _planMarkdown,
-                    onLink: (_) {},
-                    isSafeLink: (_) => false,
                     imageBuilder: (_, _) => const SizedBox.shrink(),
                   ),
                 ),

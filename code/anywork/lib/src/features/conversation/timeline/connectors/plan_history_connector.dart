@@ -1,10 +1,10 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../l10n/studio_l10n.dart';
+import '../../../../shared/studio_markdown.dart';
 import '../state/chat_item_presentation.dart';
 import '../views/plan_detail_view.dart';
 import '../views/plan_receipt_view.dart';
-import '../widgets/timeline_plain_text.dart';
 import 'plan_detail_connector.dart';
 import 'timeline_feed_body_connector.dart';
 
@@ -67,7 +67,7 @@ class PlanHistoryConnector extends StatelessWidget {
               text: value,
               isCurrent: reader?.isActive,
             )
-          : TimelinePlainText(id: id, text: value);
+          : StudioPlainText(id: id, text: value);
       if (body.hasInline) return text(body.text!);
       return TimelineFeedBodyConnector(
         itemId: request.itemId,

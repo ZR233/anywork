@@ -23,8 +23,8 @@ import '../views/question_receipt_view.dart';
 import 'timeline_content_range_view.dart';
 import 'content_layout_witness.dart';
 import 'timeline_activity_row.dart';
+import '../../../../shared/studio_markdown.dart';
 import 'timeline_outcome_card.dart';
-import 'timeline_plain_text.dart';
 import 'timeline_reasoning_view.dart';
 import 'timeline_display_unit_view.dart';
 
@@ -859,7 +859,7 @@ class _ChatItemViewState extends State<ChatItemView> {
     Widget render(String text) => code
         ? StudioCodeBlock(text: text, horizontalScroll: false)
         : widget.bodyBuilder?.call(id, text) ??
-              TimelinePlainText(id: id, text: text);
+              StudioPlainText(id: id, text: text);
     if (!body.hasInline && body.feedReference != null) {
       return TimelineFeedBodyConnector(
         itemId: item.id,

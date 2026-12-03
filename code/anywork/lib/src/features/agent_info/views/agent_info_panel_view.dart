@@ -1,17 +1,16 @@
 import 'dart:async';
 
 import 'package:flutter/services.dart';
-import 'package:gpt_markdown/gpt_markdown.dart' show GptMarkdownTheme;
 import 'package:material_ui/material_ui.dart';
 
 import '../../../app/theme/studio_tokens.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../../shared/studio_code_block.dart';
 import '../../../shared/studio_driver_keys.dart';
+import '../../../shared/studio_markdown.dart';
 import '../../conversation/timeline/tools/support/run_code_detail_body.dart';
 import '../../conversation/timeline/widgets/timeline_activity_clock.dart';
 import '../../conversation/timeline/widgets/timeline_activity_row.dart';
-import '../../conversation/timeline/widgets/timeline_markdown.dart';
 import '../models/agent_info_view_data.dart';
 
 extension _AgentInfoLocalizationsX on BuildContext {
@@ -684,66 +683,15 @@ class _AgentInfoPanelViewState extends State<AgentInfoPanelView> {
     );
   }
 
-  Widget _markdown(BuildContext context, String id, String text) {
-    final theme = Theme.of(context);
-    final baseText = theme.textTheme;
-    final readerText = baseText.copyWith(
-      headlineLarge: baseText.titleMedium?.copyWith(
-        fontSize: 16,
-        fontWeight: FontWeight.w700,
-        height: 1.35,
-      ),
-      headlineMedium: baseText.titleSmall?.copyWith(
-        fontSize: 15,
-        fontWeight: FontWeight.w700,
-        height: 1.35,
-      ),
-      headlineSmall: baseText.titleSmall?.copyWith(
-        fontSize: 14,
-        fontWeight: FontWeight.w600,
-        height: 1.35,
-      ),
-      titleLarge: baseText.titleSmall?.copyWith(
-        fontSize: 15,
-        fontWeight: FontWeight.w700,
-        height: 1.35,
-      ),
-      titleMedium: baseText.bodyMedium?.copyWith(
-        fontSize: 14,
-        fontWeight: FontWeight.w600,
-        height: 1.35,
-      ),
-      titleSmall: baseText.bodySmall?.copyWith(
-        fontSize: 13,
-        fontWeight: FontWeight.w600,
-        height: 1.35,
-      ),
-      bodyLarge: baseText.bodySmall?.copyWith(fontSize: 13, height: 1.5),
-      bodyMedium: baseText.bodySmall?.copyWith(fontSize: 13, height: 1.5),
-    );
-    return Theme(
-      data: theme.copyWith(textTheme: readerText),
-      child: GptMarkdownTheme(
-        // The Markdown theme takes precedence over Material's heading styles.
-        gptThemeData: GptMarkdownTheme.of(context).copyWith(
-          h1: readerText.headlineLarge,
-          h2: readerText.headlineMedium,
-          h3: readerText.headlineSmall,
-          h4: readerText.titleLarge,
-          h5: readerText.titleMedium,
-          h6: readerText.titleSmall,
-        ),
-        child: TimelineMarkdown(
-          id: 'agent-info-$id',
-          text: text,
-          style: readerText.bodyMedium,
-          isSafeLink: widget.isSafeLink ?? (_) => false,
-          onLink: widget.onOpenLink ?? (_) {},
-          imageBuilder: widget.imageBuilder ?? (_, url) => Text(url),
-        ),
-      ),
-    );
-  }
+  Widget _markdown(BuildContext context, String id, String text) =>
+      StudioMarkdown(
+        id: 'agent-info-$id',
+        text: text,
+        variant: StudioMarkdownVariant.compact,
+        isSafeLink: widget.isSafeLink,
+        onLink: widget.onOpenLink,
+        imageBuilder: widget.imageBuilder,
+      );
 
   Widget _rawText(BuildContext context, String content, String query) =>
       SelectableText.rich(

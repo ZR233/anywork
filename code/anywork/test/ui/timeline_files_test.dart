@@ -19,8 +19,8 @@ import 'package:anywork/src/features/conversation/timeline/views/plan_detail_vie
 import 'package:anywork/src/features/conversation/timeline/widgets/chat_item_view.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_attachments_view.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_image_view.dart';
-import 'package:anywork/src/features/conversation/timeline/widgets/timeline_markdown.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
+import 'package:anywork/src/shared/studio_markdown.dart';
 import 'package:anywork_client/models.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
@@ -1073,11 +1073,9 @@ void main() {
           () =>
               messenger.setMockMethodCallHandler(SystemChannels.platform, null),
         );
-        Widget body() => TimelineMarkdown(
+        Widget body() => StudioMarkdown(
           id: 'width-test',
           text: text,
-          onLink: (_) {},
-          isSafeLink: (_) => false,
           imageBuilder: (_, _) => const SizedBox(),
         );
         Widget view(double width) => app(
@@ -1095,13 +1093,13 @@ void main() {
         await tester.pumpWidget(view(1100));
         await tester.pumpAndSettle();
         expect(
-          tester.getSize(find.byType(TimelineMarkdown)).width,
+          tester.getSize(find.byType(StudioMarkdown)).width,
           closeTo(1052, 1),
         );
         await tester.pumpWidget(view(300));
         await tester.pumpAndSettle();
         expect(
-          tester.getSize(find.byType(TimelineMarkdown)).width,
+          tester.getSize(find.byType(StudioMarkdown)).width,
           closeTo(260, 1),
         );
         expect(find.byType(MarkdownDocumentBody), findsOneWidget);

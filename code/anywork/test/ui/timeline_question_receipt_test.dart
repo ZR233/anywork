@@ -6,9 +6,9 @@ import 'package:anywork/src/features/conversation/timeline/state/chat_item_prese
 import 'package:anywork/src/features/conversation/timeline/connectors/timeline_feed_body_connector.dart';
 import 'package:anywork/src/features/conversation/timeline/state/timeline_feed_projection.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/chat_item_view.dart';
-import 'package:anywork/src/features/conversation/timeline/widgets/timeline_markdown.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
+import 'package:anywork/src/shared/studio_markdown.dart';
 import 'package:anywork_client/studio_client.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
@@ -390,10 +390,10 @@ void main() {
         final panel = find.byType(PlanHistoryConnector);
         final body = find.descendant(
           of: panel,
-          matching: find.byType(TimelineMarkdown),
+          matching: find.byType(StudioMarkdown),
         );
         expect(
-          tester.widget<TimelineMarkdown>(body).text,
+          tester.widget<StudioMarkdown>(body).text,
           contains('Keep the current draft readable.'),
         );
         expect(find.text('请补充回滚步骤'), findsOneWidget);
@@ -509,7 +509,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(reads, ['plan.document']);
       expect(
-        tester.widget<TimelineMarkdown>(find.byType(TimelineMarkdown)).text,
+        tester.widget<StudioMarkdown>(find.byType(StudioMarkdown)).text,
         doc,
       );
       expect(find.text('公开原始记录'), findsNothing);

@@ -8,11 +8,14 @@ import 'package:go_router/go_router.dart';
 import 'package:anywork_client/studio_client.dart';
 
 import '../platform/desktop_tray_host.dart';
+import '../platform/external_url_launcher.dart';
 import '../presentation/providers/settings_store.dart';
+import '../features/conversation/timeline/connectors/timeline_media_connector.dart';
 import '../features/update/view_models/studio_update_view_model.dart';
 import '../l10n/app_localizations.dart';
 import '../l10n/studio_l10n.dart';
 import '../platform/error_log.dart';
+import '../shared/studio_markdown.dart';
 import 'routing/application_router.dart';
 import 'studio_host_lifecycle.dart';
 import 'app_graph.dart';
@@ -84,6 +87,15 @@ class _AnyworkAppState extends ConsumerState<AnyworkApp> {
       router: _router,
       language: language,
       enableContentCapture: widget.enableContentCapture,
+      markdownPolicy: StudioMarkdownPolicy(
+        isSafeLink: (url) => safeExternalWebUrl(url) != null,
+        onLink: (ctx, raw) => openSafeExternalWebUrl(
+          ctx,
+          ref.read(externalUrlLauncherProvider),
+          raw,
+        ),
+        imageBuilder: (_, url) => TimelineRemoteImageConnector(url: url),
+      ),
       wrapOverlay: (child) => DesktopTrayHost(
         enabled: widget.enableDesktopTray,
         child: StudioShutdownOverlay(child: child),
@@ -103,6 +115,7 @@ class AnyworkAppBody extends StatelessWidget {
     required this.language,
     required this.wrapOverlay,
     this.enableContentCapture = false,
+    this.markdownPolicy,
     super.key,
   });
 
@@ -110,6 +123,7 @@ class AnyworkAppBody extends StatelessWidget {
   final UiLanguage language;
   final Widget Function(Widget child) wrapOverlay;
   final bool enableContentCapture;
+  final StudioMarkdownPolicy? markdownPolicy;
 
   @override
   Widget build(BuildContext context) {
@@ -133,7 +147,10 @@ class AnyworkAppBody extends StatelessWidget {
       builder: (context, child) {
         final themed = Theme(
           data: pureStudioTheme(locale: Localizations.localeOf(context)),
-          child: wrapOverlay(child ?? const SizedBox()),
+          child: StudioMarkdownScope(
+            policy: markdownPolicy ?? const StudioMarkdownPolicy.readOnly(),
+            child: wrapOverlay(child ?? const SizedBox()),
+          ),
         );
         if (!enableContentCapture) return themed;
         return RepaintBoundary(key: flutterContentCaptureKey, child: themed);

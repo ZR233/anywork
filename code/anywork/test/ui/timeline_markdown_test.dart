@@ -2,10 +2,9 @@
 import 'dart:ui' as ui;
 
 import 'package:anywork/src/app/theme/material3_theme.dart';
-import 'package:anywork/src/features/conversation/timeline/widgets/timeline_markdown.dart';
-import 'package:anywork/src/features/conversation/timeline/widgets/timeline_plain_text.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/shared/studio_code_block.dart';
+import 'package:anywork/src/shared/studio_markdown.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -35,7 +34,7 @@ void main() {
       }
       await tester.pumpWidget(
         host(
-          TimelineMarkdown(
+          StudioMarkdown(
             id: 'hot-update-literal-markers',
             text: source,
             onLink: (_) => fail('字面标记不是链接'),
@@ -46,7 +45,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       final paragraphs = find.descendant(
-        of: find.byType(TimelineMarkdown),
+        of: find.byType(StudioMarkdown),
         matching: find.byWidgetPredicate((widget) => widget is RichText),
       );
       final texts = tester
@@ -71,7 +70,7 @@ void main() {
     await tester.pumpWidget(
       host(
         SingleChildScrollView(
-          child: TimelineMarkdown(
+          child: StudioMarkdown(
             id: 'unsafe-links',
             text: source,
             onLink: (_) => launched = true,
@@ -85,7 +84,7 @@ void main() {
 
     expect(find.byType(GptMarkdown), findsOneWidget);
     expect(
-      tester.widget<TimelineMarkdown>(find.byType(TimelineMarkdown)).text,
+      tester.widget<StudioMarkdown>(find.byType(StudioMarkdown)).text,
       source,
     );
     bool interactive(InlineSpan span) =>
@@ -93,7 +92,7 @@ void main() {
         (span.recognizer != null || (span.children?.any(interactive) ?? false));
     for (final rich in tester.widgetList<RichText>(
       find.descendant(
-        of: find.byType(TimelineMarkdown),
+        of: find.byType(StudioMarkdown),
         matching: find.byType(RichText),
       ),
     )) {
@@ -118,7 +117,7 @@ void main() {
     await tester.pumpWidget(
       host(
         SingleChildScrollView(
-          child: TimelineMarkdown(
+          child: StudioMarkdown(
             id: 'html-safety',
             text: source,
             onLink: (_) => fail('危险 HTML 链接不应触发动作'),
@@ -141,7 +140,7 @@ void main() {
         (span.recognizer != null || (span.children?.any(interactive) ?? false));
     for (final rich in tester.widgetList<RichText>(
       find.descendant(
-        of: find.byType(TimelineMarkdown),
+        of: find.byType(StudioMarkdown),
         matching: find.byType(RichText),
       ),
     )) {
@@ -166,7 +165,7 @@ void main() {
     final launched = <String>[];
     await tester.pumpWidget(
       host(
-        TimelineMarkdown(
+        StudioMarkdown(
           id: 'source-tag-safety',
           text: source,
           onLink: launched.add,
@@ -206,7 +205,7 @@ void main() {
           builder: (context) {
             textTheme = Theme.of(context).textTheme;
             return SingleChildScrollView(
-              child: TimelineMarkdown(
+              child: StudioMarkdown(
                 id: 'headings',
                 text: '# 一级标题\n\n## 二级标题\n\n### 三级标题\n\n普通正文',
                 onLink: (_) => fail('没有链接'),
@@ -245,7 +244,7 @@ void main() {
       await tester.pumpWidget(
         host(
           SingleChildScrollView(
-            child: TimelineMarkdown(
+            child: StudioMarkdown(
               id: 'rule',
               text: markdown,
               onLink: (_) => fail('没有链接'),
@@ -259,19 +258,19 @@ void main() {
 
       expect(find.byType(GptMarkdown), findsOneWidget);
       expect(
-        tester.getSize(find.byType(TimelineMarkdown)).height,
+        tester.getSize(find.byType(StudioMarkdown)).height,
         greaterThan(0),
       );
       expect(find.text('---', findRichText: true), findsNothing);
       expect(
-        tester.widget<TimelineMarkdown>(find.byType(TimelineMarkdown)).text,
+        tester.widget<StudioMarkdown>(find.byType(StudioMarkdown)).text,
         markdown,
       );
       expect(tester.takeException(), isNull);
     });
   }
 
-  testWidgets('共享 TimelineMarkdown 正文增长解析列表并随窄宽窗口重排', (tester) async {
+  testWidgets('共享 StudioMarkdown 正文增长解析列表并随窄宽窗口重排', (tester) async {
     final plain = List.filled(6, '流式文本需要按阅读列宽度自动换行').join(' ');
     const markdown = '**追加后的强调正文**\n\n- 新增的列表项\n';
     late StateSetter updateBody;
@@ -287,7 +286,7 @@ void main() {
               child: StatefulBuilder(
                 builder: (context, setState) {
                   updateBody = setState;
-                  return TimelineMarkdown(
+                  return StudioMarkdown(
                     id: 'shared-body',
                     text: body,
                     onLink: (_) => fail('没有链接'),
@@ -367,7 +366,7 @@ void main() {
         .length;
     expect(wideLines, lessThan(narrowLines), reason: '同一最终正文段落加宽后实际减少折行');
     expect(
-      tester.widget<TimelineMarkdown>(find.byType(TimelineMarkdown)).text,
+      tester.widget<StudioMarkdown>(find.byType(StudioMarkdown)).text,
       body,
       reason: '软换行不改写正文源文',
     );
@@ -396,7 +395,7 @@ void main() {
           child: SingleChildScrollView(
             child: DefaultTextStyle.merge(
               softWrap: false,
-              child: TimelineMarkdown(
+              child: StudioMarkdown(
                 id: 'rich-body',
                 text: text,
                 onLink: (_) => fail('未点击链接不应启动外部动作'),
@@ -419,9 +418,9 @@ void main() {
     expect(codeField.codes, code, reason: '代码块保留原始字符、缩进和换行');
     expect(tester.widget<GptMarkdown>(find.byType(GptMarkdown)).data, markdown);
 
-    final narrowHeight = tester.getSize(find.byType(TimelineMarkdown)).height;
+    final narrowHeight = tester.getSize(find.byType(StudioMarkdown)).height;
     final codeRect = tester.getRect(find.byType(CodeField));
-    final markdownRect = tester.getRect(find.byType(TimelineMarkdown));
+    final markdownRect = tester.getRect(find.byType(StudioMarkdown));
     expect(codeRect.left, greaterThanOrEqualTo(markdownRect.left - .5));
     expect(codeRect.right, lessThanOrEqualTo(markdownRect.right + .5));
 
@@ -448,7 +447,7 @@ void main() {
     for (final element
         in find
             .descendant(
-              of: find.byType(TimelineMarkdown),
+              of: find.byType(StudioMarkdown),
               matching: find.byWidgetPredicate((widget) => widget is RichText),
             )
             .evaluate()) {
@@ -471,7 +470,7 @@ void main() {
     await tester.pumpWidget(surface(640, markdown));
     await tester.pumpAndSettle();
     expect(
-      tester.getSize(find.byType(TimelineMarkdown)).height,
+      tester.getSize(find.byType(StudioMarkdown)).height,
       lessThan(narrowHeight),
     );
 
@@ -521,7 +520,7 @@ void main() {
               key: const ValueKey('markdown-parent'),
               width: size.width,
               child: SelectionArea(
-                child: TimelineMarkdown(
+                child: StudioMarkdown(
                   id: 'wrap',
                   text: text,
                   onLink: (_) {},
@@ -544,7 +543,7 @@ void main() {
         'https://example.test/very/long/path/without/spaces/abcdefghijklmnopqrstuvwxyz0123456789';
     await pumpWrappedMarkdown(tester, text: 'See `$url` and $url');
     expect(tester.takeException(), isNull);
-    final markdown = tester.getRect(find.byType(TimelineMarkdown));
+    final markdown = tester.getRect(find.byType(StudioMarkdown));
     _expectWithinParent(tester, markdown);
     final paragraphs = _paragraphs(tester);
     expect(
@@ -564,7 +563,7 @@ void main() {
       size: const Size(220, 640),
     );
     expect(tester.takeException(), isNull);
-    final markdown = tester.getRect(find.byType(TimelineMarkdown));
+    final markdown = tester.getRect(find.byType(StudioMarkdown));
     _expectWithinParent(tester, markdown);
     expect(find.byType(CodeField), findsOneWidget);
     final codeFieldRect = tester.getRect(find.byType(CodeField));
@@ -727,8 +726,117 @@ void main() {
       size: const Size(640, 320),
     );
     expect(tester.takeException(), isNull);
-    expect(find.byType(TimelinePlainText), findsOneWidget);
+    expect(find.byType(StudioPlainText), findsOneWidget);
     expect(find.byType(GptMarkdown), findsNothing);
+  });
+
+  testWidgets('StudioMarkdownScope 默认只读与作用域策略继承按预期生效', (tester) async {
+    const sample =
+        '[安全](https://example.test/ok)\n\n![图](https://example.test/a.png)';
+    // 无外层 Scope 时默认只读：不绑定链接手势，图片回退为 URL 文本
+    await tester.pumpWidget(
+      host(const StudioMarkdown(id: 'no-scope', text: sample)),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('https://example.test/a.png'), findsOneWidget);
+    bool hasGesture(InlineSpan span) =>
+        span is TextSpan &&
+        (span.recognizer != null || (span.children?.any(hasGesture) ?? false));
+    for (final rich in tester.widgetList<RichText>(
+      find.descendant(
+        of: find.byType(StudioMarkdown),
+        matching: find.byType(RichText),
+      ),
+    )) {
+      expect(hasGesture(rich.text), isFalse);
+    }
+
+    // 注入 StudioMarkdownScope 后，子组件无需传参即可继承外链打开与自定义图片渲染
+    final clicked = <String>[];
+    await tester.pumpWidget(
+      host(
+        StudioMarkdownScope(
+          policy: StudioMarkdownPolicy(
+            isSafeLink: (url) => url.startsWith('https://'),
+            onLink: (_, url) => clicked.add(url),
+            imageBuilder: (_, url) => Text('img:$url'),
+          ),
+          child: const StudioMarkdown(id: 'with-scope', text: sample),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('img:https://example.test/a.png'), findsOneWidget);
+    await tester.tap(find.text('安全', findRichText: true));
+    await tester.pumpAndSettle();
+    expect(clicked, ['https://example.test/ok']);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('StudioMarkdownVariant 语义预设保持统一主题并区分布局层级', (tester) async {
+    const md = '# 标题\n\n正文内容。';
+    await tester.pumpWidget(
+      host(
+        const SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              StudioMarkdown(
+                id: 'v-conv',
+                text: md,
+                variant: StudioMarkdownVariant.conversation,
+              ),
+              StudioMarkdown(
+                id: 'v-doc',
+                text: md,
+                variant: StudioMarkdownVariant.document,
+              ),
+              StudioMarkdown(
+                id: 'v-compact',
+                text: md,
+                variant: StudioMarkdownVariant.compact,
+              ),
+              StudioMarkdown(
+                id: 'v-summary',
+                text: '# 标题 正文内容',
+                variant: StudioMarkdownVariant.singleLineSummary,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final convContext = tester.element(
+      find.byKey(const ValueKey('gpt-markdown-v-conv')),
+    );
+    final docContext = tester.element(
+      find.byKey(const ValueKey('gpt-markdown-v-doc')),
+    );
+    final compactContext = tester.element(
+      find.byKey(const ValueKey('gpt-markdown-v-compact')),
+    );
+    final summaryContext = tester.element(
+      find.byKey(const ValueKey('gpt-markdown-v-summary')),
+    );
+
+    final convTheme = GptMarkdownTheme.of(convContext);
+    final docTheme = GptMarkdownTheme.of(docContext);
+    final compactTheme = GptMarkdownTheme.of(compactContext);
+    final summaryTheme = GptMarkdownTheme.of(summaryContext);
+
+    expect(docTheme.h1?.fontSize, 24);
+    expect(docTheme.autoAddDividerLineAfterH1, isFalse);
+    expect(docTheme.styleSheet, same(convTheme.styleSheet));
+
+    expect(compactTheme.h1?.fontSize, 16);
+    expect(compactTheme.autoAddDividerLineAfterH1, isFalse);
+    expect(compactTheme.styleSheet, same(convTheme.styleSheet));
+
+    expect(summaryTheme.autoAddDividerLineAfterH1, isFalse);
+    expect(summaryTheme.styleSheet, same(convTheme.styleSheet));
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('支持 GitHub Alerts 与任务列表原生渲染，单行摘要保持紧凑文本', (tester) async {
@@ -765,7 +873,7 @@ void main() {
       size: const Size(180, 80),
     );
     expect(tester.takeException(), isNull);
-    final markdown = tester.getRect(find.byType(TimelineMarkdown));
+    final markdown = tester.getRect(find.byType(StudioMarkdown));
     _expectWithinParent(tester, markdown);
     final summary = _paragraphs(tester).singleWhere(
       (paragraph) => paragraph.text.toPlainText().contains('summary'),
@@ -856,7 +964,7 @@ void main() {
 Iterable<RenderParagraph> _paragraphs(WidgetTester tester) =>
     tester.renderObjectList<RenderParagraph>(
       find.descendant(
-        of: find.byType(TimelineMarkdown),
+        of: find.byType(StudioMarkdown),
         matching: find.bySubtype<RichText>(),
       ),
     );

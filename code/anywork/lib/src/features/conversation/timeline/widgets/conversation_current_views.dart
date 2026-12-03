@@ -2,7 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../../app/theme/studio_tokens.dart';
 import '../../../../l10n/studio_l10n.dart';
-import 'timeline_markdown.dart';
+import '../../../../shared/studio_markdown.dart';
 
 /// A bounded current-content window. The supplied text is already accepted by
 /// its owner; this view never starts a query or retains a resource handle.
@@ -72,17 +72,10 @@ class ConversationCurrentWindowView extends StatelessWidget {
               ),
             ),
           bodyBuilder?.call(text) ??
-              TimelineMarkdown(
+              StudioMarkdown(
                 id: 'current:$id',
                 text: text,
-                style: context.text.bodySmall?.copyWith(
-                  color: colors.onSurface,
-                  fontSize: 12.5,
-                  height: 1.48,
-                ),
-                onLink: (_) {},
-                isSafeLink: (_) => false,
-                imageBuilder: (_, url) => Text(url),
+                variant: StudioMarkdownVariant.compact,
               ),
           if (hasEarlier || hasLater)
             Padding(

@@ -1,21 +1,26 @@
-import 'package:material_ui/material_ui.dart';
 import 'package:gpt_markdown/gpt_markdown.dart';
+import 'package:material_ui/material_ui.dart';
 
-import '../../../../app/theme/studio_tokens.dart';
-import '../../../../l10n/app_localizations.dart';
-import 'timeline_plain_text.dart';
+import '../../app/theme/studio_tokens.dart';
+import '../../l10n/app_localizations.dart';
+import 'studio_markdown_policy.dart';
+import 'studio_markdown_variant.dart';
+import 'studio_plain_text.dart';
 
-/// Shared body renderer for completed and streaming text. Only syntax-free
-/// messages use standard Flutter Text; Markdown uses GptMarkdown's built-in
-/// renderers (including syntax-highlighted code blocks with copy controls and
-/// dollar-sign LaTeX) with explicit media/link safety actions and soft-wrapping
-/// tables. Never repair, trim or insert characters into canonical text.
+/// Shared Markdown renderer for all reading surfaces in Studio.
+///
+/// Only syntax-free messages use standard Flutter Text ([StudioPlainText]);
+/// Markdown uses GptMarkdown's built-in renderers (including syntax-highlighted
+/// code blocks with copy controls and dollar-sign LaTeX) with explicit media
+/// and link safety boundaries from [StudioMarkdownScope] (or per-widget
+/// overrides) and soft-wrapping tables. Never repair, trim or insert characters
+/// into canonical text.
 ///
 /// Newlines, indentation, colons, bare emails and single currency `$` signs do
 /// not opt ordinary text into Markdown: its native Text selection preserves the
 /// complete source. Paired `$` candidates route to GptMarkdown, whose
 /// `DollarMathCloser` separates inline/block LaTeX from price pairs.
-bool timelineNeedsSafeMarkdown(String text) =>
+bool studioMarkdownNeedsRichRenderer(String text) =>
     // A leading dash/plus may start a list or a thematic break (`---`).
     // Route candidates, not a second Markdown parser: GptMarkdown decides.
     RegExp(r'^ {0,3}(?:[-+]|\d+[.)]\s+)', multiLine: true).hasMatch(text) ||
@@ -24,24 +29,27 @@ bool timelineNeedsSafeMarkdown(String text) =>
     RegExp(r'www\.', caseSensitive: false).hasMatch(text) ||
     text.indexOf(r'$') != text.lastIndexOf(r'$');
 
-class TimelineMarkdown extends StatelessWidget {
-  const TimelineMarkdown({
+class StudioMarkdown extends StatelessWidget {
+  const StudioMarkdown({
     super.key,
     required this.id,
     required this.text,
-    required this.onLink,
-    required this.isSafeLink,
-    required this.imageBuilder,
+    this.variant = StudioMarkdownVariant.conversation,
+    this.onLink,
+    this.isSafeLink,
+    this.imageBuilder,
     this.style,
     this.maxLines,
     this.overflow,
     this.inlineCodeBackgroundColor,
   });
+
   final String id;
   final String text;
-  final ValueChanged<String> onLink;
-  final bool Function(String) isSafeLink;
-  final Widget Function(BuildContext, String) imageBuilder;
+  final StudioMarkdownVariant variant;
+  final ValueChanged<String>? onLink;
+  final StudioMarkdownLinkPredicate? isSafeLink;
+  final StudioMarkdownImageBuilder? imageBuilder;
   final TextStyle? style;
   final int? maxLines;
   final TextOverflow? overflow;
@@ -49,25 +57,44 @@ class TimelineMarkdown extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final textStyle = style ?? context.text.bodyMedium?.copyWith(height: 1.57);
-    final singleLine = maxLines == 1;
-    if (!singleLine && !timelineNeedsSafeMarkdown(text)) {
-      return TimelinePlainText(id: id, text: text, style: textStyle);
+    final singleLine =
+        variant == StudioMarkdownVariant.singleLineSummary || maxLines == 1;
+    final effectiveMaxLines =
+        maxLines ??
+        (variant == StudioMarkdownVariant.singleLineSummary ? 1 : null);
+    final effectiveOverflow =
+        overflow ??
+        (variant == StudioMarkdownVariant.singleLineSummary
+            ? TextOverflow.ellipsis
+            : null);
+    final textStyle =
+        style ?? StudioMarkdownTheme.defaultBodyStyle(context, variant);
+    if (!singleLine && !studioMarkdownNeedsRichRenderer(text)) {
+      return StudioPlainText(id: id, text: text, style: textStyle);
     }
+
+    final policy = StudioMarkdownScope.of(context);
+    final effectiveIsSafeLink =
+        isSafeLink ?? (singleLine ? (_) => false : policy.isSafeLink);
+    final effectiveOnLink =
+        onLink ??
+        (singleLine ? (_) {} : (String url) => policy.onLink(context, url));
+    final effectiveImageBuilder = imageBuilder ?? policy.imageBuilder;
     final l10n = Localizations.of<AppLocalizations>(context, AppLocalizations);
-    return DefaultTextStyle.merge(
+
+    Widget rendered = DefaultTextStyle.merge(
       softWrap: !singleLine,
       child: GptMarkdown(
         text,
         key: ValueKey('gpt-markdown-$id'),
         style: textStyle,
-        maxLines: maxLines,
-        overflow: overflow,
+        maxLines: effectiveMaxLines,
+        overflow: effectiveOverflow,
         useDollarSignsForLatex: true,
         // No global onLinkTap: unsafe targets must keep their text without any
         // gesture instead of relying on a final callback to refuse the launch.
         inlineLinkBuilder: (link) {
-          if (!isSafeLink(link.url)) {
+          if (!effectiveIsSafeLink(link.url)) {
             return TextSpan(children: link.labelSpans, style: link.style);
           }
           return LinkTextSpan.wrapping(
@@ -76,7 +103,7 @@ class TimelineMarkdown extends StatelessWidget {
             linkStyle: link.linkStyle,
             style: link.style,
             hoverStyle: link.hoverStyle,
-            onTap: () => onLink(link.url),
+            onTap: () => effectiveOnLink(link.url),
           );
         },
         inlineSourceTagBuilder: (tag) {
@@ -88,13 +115,20 @@ class TimelineMarkdown extends StatelessWidget {
             id: tag.id,
             url: url,
             sourceTagStyle: tag.sourceTagStyle,
-            onTap: url != null && isSafeLink(url) ? () => onLink(url) : null,
+            onTap: url != null && effectiveIsSafeLink(url)
+                ? () => effectiveOnLink(url)
+                : null,
           ).defaultSpan();
         },
-        imageBuilder: (context, url, _, _) => imageBuilder(context, url),
+        imageBuilder: (context, url, _, _) =>
+            effectiveImageBuilder(context, url),
         styleSheet: GptMarkdownStyleSheet(
           codeBlock: CodeBlockStyle(
-            fontSize: style?.fontSize,
+            fontSize:
+                style?.fontSize ??
+                (variant == StudioMarkdownVariant.compact
+                    ? textStyle?.fontSize
+                    : null),
             copyLabel: l10n?.markdownCopyCode,
             copiedLabel: l10n?.markdownCodeCopied,
           ),
@@ -139,5 +173,14 @@ class TimelineMarkdown extends StatelessWidget {
             : null,
       ),
     );
+
+    if (variant != StudioMarkdownVariant.conversation) {
+      rendered = StudioMarkdownTheme(
+        variant: variant,
+        baseStyle: textStyle,
+        child: rendered,
+      );
+    }
+    return rendered;
   }
 }

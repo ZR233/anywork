@@ -3,10 +3,10 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../../app/theme/studio_tokens.dart';
 import '../../../../l10n/studio_l10n.dart';
+import '../../../../shared/studio_markdown.dart';
 import '../state/timeline_display_models.dart';
 import '../widgets/timeline_activity_clock.dart';
 import '../widgets/timeline_activity_row.dart';
-import '../widgets/timeline_markdown.dart';
 import '../widgets/timeline_reasoning_view.dart';
 import 'live_status_state.dart';
 
@@ -256,7 +256,7 @@ final class LiveStatusHeaderSpec {
     final Widget? labelWidget =
         thinkingThought != null &&
             view.errorMessage == null &&
-            (timelineNeedsSafeMarkdown(thinkingThought) ||
+            (studioMarkdownNeedsRichRenderer(thinkingThought) ||
                 thinkingThought.contains('\n') ||
                 thinkingThought.contains('\r'))
         ? TimelineReasoningSummary(
@@ -383,7 +383,7 @@ final class LiveStatusHeaderSpec {
         height: 1.36,
       );
       final Widget? labelWidget =
-          timelineNeedsSafeMarkdown(thought) ||
+          studioMarkdownNeedsRichRenderer(thought) ||
               thought.contains('\n') ||
               thought.contains('\r')
           ? TimelineReasoningSummary(

@@ -9,10 +9,10 @@ import '../../../../app/theme/studio_tokens.dart';
 import '../../../../l10n/studio_l10n.dart';
 import '../../../../shared/draft_attachment_image.dart';
 import '../../../../shared/studio_chrome.dart';
+import '../../../../shared/studio_markdown.dart';
 import '../../../../shared/widgets/attachment_display.dart';
 import '../../../../shared/widgets/attachment_lightbox.dart';
 import '../../timeline/widgets/timeline_activity_row.dart';
-import '../../timeline/widgets/timeline_markdown.dart';
 import '../state/acp_view_state.dart';
 
 const acpImageLightboxDecodeLimit = 2048;
@@ -167,7 +167,7 @@ class AcpContentBlockView extends StatelessWidget {
       :final pending,
     ) =>
       AcpSubmittedAttachmentPill(attachment: attachment, pending: pending),
-    AcpTextBlockPresentation(:final text) => TimelineMarkdown(
+    AcpTextBlockPresentation(:final text) => StudioMarkdown(
       id: id,
       text: text,
       style: textStyle,

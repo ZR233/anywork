@@ -9,16 +9,15 @@ import 'package:anywork_previews/src/features/conversation/timeline/previews/tim
 import 'package:anywork_previews/src/features/conversation/timeline/previews/tool_detail_previews.dart';
 import 'package:anywork/src/features/conversation/interactions/views/plan_confirmation_view.dart';
 import 'package:anywork/src/features/conversation/timeline/views/plan_detail_view.dart';
-import 'package:anywork/src/features/conversation/timeline/views/plan_document_theme.dart';
 import 'package:anywork/src/features/conversation/timeline/views/plan_receipt_view.dart';
 import 'package:anywork/src/features/conversation/timeline/views/timeline_view.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/conversation_activity_bar.dart';
-import 'package:anywork/src/features/conversation/timeline/widgets/timeline_markdown.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/completion_run_view.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_activity_row.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_children_view.dart';
 import 'package:anywork/src/features/conversation/timeline/work_group/work_group_member_view.dart';
 import 'package:anywork/src/shared/studio_badges.dart';
+import 'package:anywork/src/shared/studio_markdown.dart';
 import 'package:anywork/src/shared/latest_scroll.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
@@ -373,7 +372,7 @@ void main() {
         expect(find.byType(PlanDetailView), findsOneWidget);
         if (id != 'drafting') {
           final panel = tester.getRect(find.byType(PlanDetailView));
-          final document = tester.getRect(find.byType(PlanDocumentTheme));
+          final document = tester.getRect(find.byType(StudioMarkdownTheme));
           final padding = panel.width < 520 ? 20.0 : 24.0;
           expect(
             document.left,
@@ -456,12 +455,10 @@ void main() {
     const headings = ['阅读标题', '实施范围', '步骤', '补充', '细节', '备注'];
     const document =
         '# 阅读标题\n\n## 实施范围\n\n### 步骤\n\n#### 补充\n\n##### 细节\n\n###### 备注\n\n正文内容。';
-    Widget markdown(String id) => TimelineMarkdown(
+    Widget markdown(String id) => StudioMarkdown(
       key: ValueKey(id),
       id: id,
       text: document,
-      onLink: (_) {},
-      isSafeLink: (_) => false,
       imageBuilder: (_, _) => const SizedBox.shrink(),
     );
     await tester.pumpWidget(
@@ -549,7 +546,7 @@ void main() {
     for (final id in ['plan-detail-body', 'plan-receipt-body']) {
       final rendered = renderer(id);
       expect(
-        find.ancestor(of: rendered, matching: find.byType(PlanDocumentTheme)),
+        find.ancestor(of: rendered, matching: find.byType(StudioMarkdownTheme)),
         findsOneWidget,
       );
       final scoped = GptMarkdownTheme.of(tester.element(rendered));

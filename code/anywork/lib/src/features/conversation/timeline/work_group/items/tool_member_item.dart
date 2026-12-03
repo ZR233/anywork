@@ -4,6 +4,7 @@ import 'package:anywork_client/models.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../../shared/studio_code_block.dart';
+import '../../../../../shared/studio_markdown.dart';
 import '../../connectors/timeline_feed_body_connector.dart';
 import '../../state/chat_item_presentation.dart';
 import '../../state/chat_payload_reading.dart';
@@ -15,7 +16,6 @@ import '../../tools/tool_item_view.dart';
 import '../../widgets/content_layout_witness.dart';
 import '../../widgets/timeline_activity_row.dart';
 import '../../widgets/timeline_content_range_view.dart';
-import '../../widgets/timeline_plain_text.dart';
 import '../work_group_member_adapter.dart';
 
 const _commandToolNames = {
@@ -287,7 +287,7 @@ class ToolMemberItem extends WorkGroupMemberAdapter {
     final id = '${item.id}:${body.key}';
     Widget render(String text) =>
         context.bodyBuilder?.call(id, text) ??
-        TimelinePlainText(id: id, text: text);
+        StudioPlainText(id: id, text: text);
 
     Widget witness(String text, Widget child) {
       final clock = context.monotonicMicros;

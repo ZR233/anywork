@@ -577,13 +577,10 @@ void main() {
             body: Center(
               child: SizedBox(
                 width: 480,
-                child: TimelineMarkdown(
+                child: StudioMarkdown(
                   id: 'single-line-fenced',
                   text: '```lua\nlocal r = 1\n```',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  onLink: (_) {},
-                  isSafeLink: (_) => false,
+                  variant: StudioMarkdownVariant.singleLineSummary,
                   imageBuilder: (_, url) => Text(url),
                 ),
               ),

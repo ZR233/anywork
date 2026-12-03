@@ -15,11 +15,11 @@ import '../../../../platform/external_url_launcher.dart';
 import '../../../../presentation/providers/client_provider.dart';
 import '../../../../presentation/view_models/timeline_session_owner.dart';
 import '../../../../shared/studio_driver_keys.dart';
+import '../../../../shared/studio_markdown.dart';
 import '../view_models/timeline_view_model.dart';
 import '../views/timeline_view.dart';
 import '../state/chat_item_presentation.dart';
 import '../state/timeline_display_unit.dart';
-import '../widgets/timeline_markdown.dart';
 import '../widgets/plan_summary_card.dart';
 import 'timeline_media_connector.dart';
 import 'timeline_file_download.dart';
@@ -124,18 +124,12 @@ class _TimelineConnectorBodyState
     super.dispose();
   }
 
-  void _openLink(String raw) {
-    final url = safeExternalWebUrl(raw);
-    if (url == null || !mounted) return;
-    unawaited(
-      ref.read(externalUrlLauncherProvider)(url).catchError((Object error) {
-        if (mounted) {
-          ScaffoldMessenger.of(context)
-              .showSnackBar(SnackBar(content: Text(error.toString())));
-        }
-      }),
-    );
-  }
+  void _openLink(String raw) => openSafeExternalWebUrl(
+    context,
+    ref.read(externalUrlLauncherProvider),
+    raw,
+    isActive: () => mounted,
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -409,7 +403,7 @@ Widget _remoteImage(BuildContext context, String url) =>
     TimelineRemoteImageConnector(url: url);
 
 Widget _timelineMarkdown(String id, String text, ValueChanged<String> onLink) =>
-    TimelineMarkdown(
+    StudioMarkdown(
       id: id,
       text: text,
       onLink: onLink,

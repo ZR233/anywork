@@ -38,12 +38,11 @@ import 'package:anywork/src/features/conversation/timeline/widgets/timeline_chil
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_content_range_view.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_display_unit_view.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_image_view.dart';
-import 'package:anywork/src/features/conversation/timeline/widgets/timeline_markdown.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_outcome_card.dart';
-import 'package:anywork/src/features/conversation/timeline/widgets/timeline_plain_text.dart';
 import 'package:anywork/src/features/conversation/timeline/tools/tool_item_view.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_wait_blocks.dart';
 import 'package:anywork/src/shared/latest_scroll.dart';
+import 'package:anywork/src/shared/studio_markdown.dart';
 
 import 'timeline_preview_fixtures.dart';
 import 'model_request_wait_preview.dart';
@@ -96,10 +95,9 @@ Widget _chatItem(
   ),
 );
 
-Widget _previewMarkdown(String id, String text) => TimelineMarkdown(
+Widget _previewMarkdown(String id, String text) => StudioMarkdown(
   id: id,
   text: text,
-  onLink: (_) {},
   isSafeLink: (url) => Uri.tryParse(url)?.scheme == 'https',
   imageBuilder: (_, _) => const Text('外部图片需要显式加载'),
 );
@@ -871,12 +869,11 @@ Widget timelineAttachmentStoragePreview() => _timelinePreviewHost(
 
 @Preview(name: '正文 / Markdown', group: 'Timeline · 历史组件', size: Size(720, 320))
 Widget timelineMarkdownPreview() => _timelinePreviewHost(
-  TimelineMarkdown(
+  StudioMarkdown(
     id: 'preview-markdown',
     text:
         '## 有界阅读\n\n正文与 **强调**、`代码`、列表共享生产排版。\n\n'
         '- [官方文档](https://api.flutter.dev/)\n- 长行自然换行，不截断正文。',
-    onLink: (_) {},
     isSafeLink: (url) => Uri.tryParse(url)?.scheme == 'https',
     imageBuilder: (_, _) => const Text('外部图片需要显式加载'),
   ),
@@ -884,7 +881,7 @@ Widget timelineMarkdownPreview() => _timelinePreviewHost(
 
 @Preview(name: '正文 / 纯文本', group: 'Timeline · 历史组件', size: Size(340, 180))
 Widget timelinePlainTextPreview() => _timelinePreviewHost(
-  const TimelinePlainText(
+  const StudioPlainText(
     id: 'preview-plain',
     text: '不含 Markdown 的正文使用标准 Flutter 文本排版。窄窗口下这段合成文本仍应自然换行，并保留完整内容。',
   ),
@@ -1414,12 +1411,10 @@ class _FollowLatestPreviewState extends State<_FollowLatestPreview> {
             children: [
               Flexible(
                 child: ConversationResponseView(
-                  child: TimelineMarkdown(
+                  child: StudioMarkdown(
                     id: 'follow-live-output',
                     text:
                         '$_response${[for (var i = 1; i <= _output; i++) '\n\n已接收第 $i 批补充结果。'].join()}',
-                    onLink: (_) {},
-                    isSafeLink: (_) => false,
                     imageBuilder: (_, _) => const SizedBox.shrink(),
                   ),
                 ),
