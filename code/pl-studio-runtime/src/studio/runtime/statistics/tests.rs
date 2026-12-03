@@ -696,6 +696,86 @@ async fn terminal_facts_commit_before_they_publish_and_replays_change_no_amount(
 }
 
 #[tokio::test]
+async fn same_second_acp_terminals_follow_numeric_run_order() -> Result<()> {
+    let member = member("session-a", "agent-1", "thread-1", "root-1");
+    let fixture = fixture(std::slice::from_ref(&member)).await?;
+    let instance = "acp-instance";
+    let agent = &member.agent;
+    let sink = fixture.service.bind(member.execution(instance));
+    let projection = &fixture.service.inner.projection;
+    let submit_terminal = |sequence: u64| {
+        let record_id = format!("acp:{instance}:{sequence}");
+        let mut observation = terminal(&record_id, sequence, 1_000);
+        observation.correlation.run_id = Some(format!("7:{sequence}"));
+        sink.try_submit(StatisticsInput::Terminal(Box::new(observation)))
+    };
+    let observe = |sequence: u64, run: u64| {
+        let mut sample = live_at(instance, sequence, 1_000, 20, 1);
+        sample.run_id = format!("7:{run}");
+        projection.observe_live(agent, &sample)
+    };
+
+    assert_eq!(observe(1, 10), LiveSampleOutcome::Accepted);
+    submit_terminal(9)?;
+    settle(&fixture.store).await?;
+    let snapshot = fixture.service.query_agent(agent.clone()).await?;
+    assert_eq!(
+        snapshot
+            .active
+            .as_ref()
+            .map(|active| active.run_id.as_str()),
+        Some("7:10")
+    );
+
+    submit_terminal(10)?;
+    settle(&fixture.store).await?;
+    let snapshot = fixture.service.query_agent(agent.clone()).await?;
+    assert_eq!(
+        snapshot.last_completed.as_ref().unwrap().record_id,
+        "acp:acp-instance:10"
+    );
+    assert!(snapshot.active.is_none());
+    assert_eq!(
+        observe(2, 9),
+        LiveSampleOutcome::Ignored(LiveIgnoredReason::ExecutionEnded)
+    );
+    assert_eq!(observe(3, 11), LiveSampleOutcome::Accepted);
+
+    let mut older_measurement = measurement(agent, "acp:acp-instance:9", 120);
+    older_measurement.run_id = "7:9".into();
+    sink.try_submit(StatisticsInput::AcpMeasurement(older_measurement))?;
+    settle(&fixture.store).await?;
+    let snapshot = fixture.service.query_agent(agent.clone()).await?;
+    assert_eq!(
+        snapshot.last_completed.as_ref().unwrap().record_id,
+        "acp:acp-instance:10"
+    );
+    assert_eq!(
+        snapshot
+            .active
+            .as_ref()
+            .map(|active| active.run_id.as_str()),
+        Some("7:11")
+    );
+
+    let history = fixture
+        .service
+        .query_history(agent.clone(), HistoryQuery::default())
+        .await?;
+    assert_eq!(history.items.len(), 2);
+    assert_eq!(history.items[0].recorded_at, history.items[1].recorded_at);
+    assert_eq!(history.items[0].observation.record_id, "acp:acp-instance:9");
+    assert_eq!(history.items[0].observation.evidence, Evidence::Measured);
+    assert_eq!(
+        history.items[1].observation.record_id,
+        "acp:acp-instance:10"
+    );
+
+    drop(sink);
+    fixture.close().await
+}
+
+#[tokio::test]
 async fn agy_measurement_upgrades_the_estimated_terminal_in_place() -> Result<()> {
     let member = member("session-a", "agent-1", "thread-1", "root-1");
     let fixture = fixture(std::slice::from_ref(&member)).await?;

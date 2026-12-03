@@ -14,7 +14,7 @@ use pl_studio_statistics::ActiveStatistics;
 use pl_studio_statistics::{
     AgentCostSummary, AgentKey, AgentStatisticsSnapshot, AgentUsageTotals, CompletedStatistics,
     CostObservation, CostSource, LiveIgnoredReason, LiveObservation, LiveRateReducer,
-    LiveSampleOutcome, StatisticsGapKind, StatisticsHealth,
+    LiveSampleOutcome, StatisticsGapKind, StatisticsHealth, StatisticsRecordKind,
 };
 use tokio::sync::watch;
 
@@ -37,8 +37,40 @@ struct Committed {
     totals: AgentUsageTotals,
     cost: AgentCostSummary,
     last_completed: Option<CompletedStatistics>,
-    /// 最近终态所属的执行实例与 run；终态提交时据此结束同一前台的 live。
-    completed_run: Option<(Option<String>, Option<String>)>,
+    completed_run: Option<CompletedRun>,
+}
+
+/// 已提交终态的执行身份。ACP 在同一对端实例内按递增轮次关闭前台。
+#[derive(Debug, Clone, PartialEq)]
+struct CompletedRun {
+    kind: StatisticsRecordKind,
+    instance_id: String,
+    run_id: String,
+}
+
+impl CompletedRun {
+    fn covers(&self, instance_id: &str, run_id: &str) -> bool {
+        if self.instance_id != instance_id {
+            return false;
+        }
+        if self.run_id == run_id {
+            return true;
+        }
+        if self.kind != StatisticsRecordKind::Acp {
+            return false;
+        }
+        let Some(((completed_peer, completed), (peer, sequence))) =
+            self.run_id.split_once(':').zip(run_id.split_once(':'))
+        else {
+            return false;
+        };
+        completed_peer == peer
+            && completed
+                .parse::<u64>()
+                .ok()
+                .zip(sequence.parse::<u64>().ok())
+                .is_some_and(|(completed, sequence)| completed >= sequence)
+    }
 }
 
 /// 一条已受理、尚未得到结论的事实，连同受理时写入器的全局状态。
@@ -230,10 +262,7 @@ impl AgentProjection {
             .committed
             .completed_run
             .as_ref()
-            .is_some_and(|(instance_id, run_id)| {
-                instance_id.as_deref() == Some(observation.instance_id.as_str())
-                    && run_id.as_deref() == Some(observation.run_id.as_str())
-            })
+            .is_some_and(|run| run.covers(&observation.instance_id, &observation.run_id))
         {
             return LiveSampleOutcome::Ignored(LiveIgnoredReason::ExecutionEnded);
         }
@@ -330,10 +359,15 @@ impl AgentProjection {
         }
         let mut completed_run = None;
         if let Some(latest) = &material.completed {
-            completed_run = Some((
-                latest.instance_id.clone(),
-                latest.observation.correlation.run_id.clone(),
-            ));
+            completed_run = latest
+                .instance_id
+                .clone()
+                .zip(latest.observation.correlation.run_id.clone())
+                .map(|(instance_id, run_id)| CompletedRun {
+                    kind: latest.kind,
+                    instance_id,
+                    run_id,
+                });
             match &slot.committed.last_completed {
                 Some(current) => {
                     if current.superseded_by(&latest.observation) {
@@ -349,19 +383,17 @@ impl AgentProjection {
         }
         slot.committed.totals = totals;
         slot.committed.cost = cost;
-        slot.committed.completed_run = completed_run.clone();
         slot.health.read_failed = false;
         slot.dirty = false;
         slot.refreshed = true;
-        if let (Some(active), Some((instance_id, run_id))) =
-            (slot.live.active().cloned(), completed_run)
-            && Some(active.instance_id.as_str()) == instance_id.as_deref()
-            && Some(&active.run_id) == run_id.as_ref()
+        if let (Some(active), Some(run)) = (slot.live.active().cloned(), completed_run.as_ref())
+            && run.covers(&active.instance_id, &active.run_id)
         {
             // 该 run 的终态已提交：前台 live 结束，last_completed 保持最近有效指标。
             slot.live
                 .finish_attempt(active.instance_id.as_str(), active.run_id.as_str());
         }
+        slot.committed.completed_run = completed_run;
         self.publish(slot, agent, true);
     }
 

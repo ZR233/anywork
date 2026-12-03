@@ -255,7 +255,44 @@ pub(super) async fn read_agent_completed_sample(
             agent_values(agent),
         ))
         .await?;
-    row.as_ref().map(ledger_row).transpose()
+    let Some(latest) = row.as_ref().map(ledger_row).transpose()? else {
+        return Ok(None);
+    };
+    let Some(instance) = latest.instance_id.as_deref() else {
+        return Ok(Some(latest));
+    };
+    let prefix = format!("acp:{instance}:");
+    if latest.kind != StatisticsRecordKind::Acp
+        || latest
+            .observation
+            .record_id
+            .strip_prefix(&prefix)
+            .and_then(|sequence| sequence.parse::<u64>().ok())
+            .is_none()
+    {
+        return Ok(Some(latest));
+    }
+    // 十进制轮次按位数再按字节排序，覆盖完整 u64 范围。只查该 Agent 在同秒同
+    // 执行实例的索引段，历史游标仍沿用原排序。
+    let mut values = agent_values(agent);
+    values.extend([
+        latest.recorded_at.into(),
+        prefix.into(),
+        format!("acp:{instance};").into(),
+        instance.to_owned().into(),
+    ]);
+    let row = db
+        .query_one_raw(statement(
+            "SELECT recorded_at,kind,inference_id,run_id,instance_id,observation_json,billing_json
+             FROM api_call_ledger WHERE session_id=? AND agent_id=? AND recorded_at=?
+               AND kind='acp' AND inference_id>=? AND inference_id<? AND instance_id=?
+             ORDER BY length(inference_id) DESC,inference_id DESC LIMIT 1",
+            values,
+        ))
+        .await?;
+    Ok(Some(
+        row.as_ref().map(ledger_row).transpose()?.unwrap_or(latest),
+    ))
 }
 
 /// Keyset 历史：`(recorded_at DESC, kind ASC, record_id DESC)`，每页最多 `limit` 条。
