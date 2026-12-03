@@ -1,7 +1,6 @@
 import 'dart:convert';
 
-import 'package:anywork_client/models.dart' hide LiveStatusIdle;
-import 'package:anywork_client/models.dart' as feed show LiveStatusIdle;
+import 'package:anywork_client/models.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/widget_previews.dart';
 
@@ -159,8 +158,6 @@ Widget conversationRestingCatPreview() => liveStatusPreviewHost(
         snapshot: LiveStatusSnapshot(
           revision: 1,
           phase: LiveStatusWorking(items: []),
-          attentions: [],
-          suppressedByInteraction: false,
         ),
       ),
     ],
@@ -214,11 +211,9 @@ Widget conversationCompactingZipPreview() => liveStatusPreviewHost(
         ],
       ),
       _liveMachineSurface(
-        snapshot: LiveStatusSnapshot(
+        snapshot: const LiveStatusSnapshot(
           revision: 1,
-          phase: const LiveStatusCompacting(manual: false),
-          attentions: [],
-          suppressedByInteraction: false,
+          phase: LiveStatusCompacting(manual: false),
         ),
       ),
     ],
@@ -251,6 +246,7 @@ Widget _previewScenario(String label, Widget child) => Column(
 Widget _liveMachineSurface({
   required LiveStatusSnapshot snapshot,
   ThreadStorageStateView? storageState,
+  ThreadActivityView? activity,
   bool liveWorkInitiallyExpanded = false,
   DateTime Function()? now,
 }) {
@@ -260,6 +256,7 @@ Widget _liveMachineSurface({
     snapshot,
     receivedAt: previewNow(),
     storageState: storageState,
+    activity: activity,
   );
   return LiveStatusSurfaceView(
     state: projected.state,
@@ -267,6 +264,155 @@ Widget _liveMachineSurface({
     now: previewNow,
   );
 }
+
+@Preview(name: '思考中展开单卡 · run_code 与命令收敛', group: '实时状态栏', size: Size(820, 320))
+Widget conversationLiveStatusWorkingExpandedFixPreview() =>
+    liveStatusPreviewHost(
+      _liveMachineSurface(
+        snapshot: LiveStatusSnapshot(
+          revision: 1,
+          phase: LiveStatusWorking(
+            items: [
+              const WorkGroupReasoning(
+                id: 'fix-reasoning',
+                seq: 1,
+                text: '统一将等待 API、思考、工具调用、`run_code` 与运行中命令收敛入同一工作组。',
+                summary: '核对工作组工具收敛与 `chromium` 检查输出',
+                outcome: 'completed',
+                startedAtMs: 100_000,
+                finishedAtMs: 103_000,
+              ),
+              WorkGroupToolCall(
+                id: 'fix-program',
+                seq: 2,
+                callId: 'fix-program',
+                toolName: 'run_code',
+                presentationContract: 'builtin.run_code@2',
+                status: 'running',
+                summary: 'exec({command = "chromium --version"})',
+                arguments:
+                    '{"code":"exec({command = \'chromium --version\'})"}',
+                payloadJson: '{}',
+                bodies: const [],
+                startedAtMs: 103_000,
+              ),
+              WorkGroupToolCall(
+                id: 'fix-exec',
+                seq: 3,
+                callId: 'fix-exec',
+                toolName: 'exec',
+                presentationContract: 'builtin.exec@3',
+                status: 'running',
+                summary: 'chromium --version',
+                arguments: '{"command":"chromium --version"}',
+                payloadJson: '{}',
+                bodies: const [],
+                startedAtMs: 103_000,
+              ),
+            ],
+            reasoningPreview: '核对工作组工具收敛与 `chromium` 检查输出',
+            startedAtMs: 100_000,
+          ),
+        ),
+        liveWorkInitiallyExpanded: true,
+        now: () => DateTime.fromMillisecondsSinceEpoch(109_000),
+      ),
+    );
+
+@Preview(name: '七态矩阵 · 实时状态栏总览', group: '实时状态栏', size: Size(820, 760))
+Widget conversationLiveStatusSevenStatesPreview() => liveStatusPreviewHost(
+  SingleChildScrollView(
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _liveMachineSurface(
+          snapshot: LiveStatusSnapshot(
+            revision: 1,
+            phase: LiveStatusWorking(items: const [], startedAtMs: 100_000),
+          ),
+          now: () => DateTime.fromMillisecondsSinceEpoch(104_000),
+        ),
+        _liveMachineSurface(
+          snapshot: LiveStatusSnapshot(
+            revision: 2,
+            phase: LiveStatusWorking(
+              items: [
+                WorkGroupToolCall(
+                  id: 'seven-exec',
+                  seq: 1,
+                  callId: 'seven-exec',
+                  toolName: 'exec',
+                  presentationContract: 'builtin.exec@3',
+                  status: 'running',
+                  summary: 'chromium --version',
+                  payloadJson: '{}',
+                  bodies: const [],
+                  startedAtMs: 100_000,
+                ),
+              ],
+              reasoningPreview: '核对 **七态状态机** 与运行中命令收敛',
+              startedAtMs: 100_000,
+            ),
+          ),
+          liveWorkInitiallyExpanded: true,
+          now: () => DateTime.fromMillisecondsSinceEpoch(112_000),
+        ),
+        _liveMachineSurface(
+          snapshot: LiveStatusSnapshot(
+            revision: 3,
+            phase: LiveStatusStreamingText(
+              attemptId: 'seven-stream',
+              itemId: 'seven-reply',
+              text: '当前正在连续生成正文，状态栏与主时间线按同一工作组/正文边界切换。',
+              startedAtMs: 100_000,
+            ),
+          ),
+          now: () => DateTime.fromMillisecondsSinceEpoch(117_000),
+        ),
+        _liveMachineSurface(
+          snapshot: const LiveStatusSnapshot(
+            revision: 4,
+            phase: LiveStatusCompacting(manual: false, startedAtMs: 100_000),
+          ),
+          now: () => DateTime.fromMillisecondsSinceEpoch(108_000),
+        ),
+        _liveMachineSurface(
+          snapshot: const LiveStatusSnapshot(
+            revision: 5,
+            phase: LiveStatusReconnecting(
+              attemptId: 'seven-reconnect',
+              message: '正在重新连接',
+              retryAfterMs: 3000,
+              attempt: 2,
+              maxAttempts: 5,
+            ),
+          ),
+          now: () => DateTime.fromMillisecondsSinceEpoch(100_000),
+        ),
+        _liveMachineSurface(
+          snapshot: const LiveStatusSnapshot(
+            revision: 6,
+            phase: LiveStatusStopping(startedAtMs: 100_000),
+          ),
+          now: () => DateTime.fromMillisecondsSinceEpoch(103_000),
+        ),
+        _liveMachineSurface(
+          snapshot: const LiveStatusSnapshot(
+            revision: 7,
+            phase: LiveStatusIdle(),
+          ),
+          storageState: const ThreadStorageStateView(
+            fault: ThreadHistoryFault.writeFailed,
+            faultGeneration: 1,
+            execution: ThreadStorageExecution.paused,
+            lastError: '保存暂时失败，当前内容已保留。',
+          ),
+        ),
+      ],
+    ),
+  ),
+);
 
 @Preview(name: '四态顶栏指示器零抖动对比', group: '实时状态栏', size: Size(760, 560))
 Widget conversationFourStatesComparisonPreview() => liveStatusPreviewHost(
@@ -281,13 +427,11 @@ Widget conversationFourStatesComparisonPreview() => liveStatusPreviewHost(
             snapshot: LiveStatusSnapshot(
               revision: 1,
               phase: LiveStatusWorking(items: []),
-              attentions: [],
-              suppressedByInteraction: false,
             ),
           ),
         ),
         _previewScenario(
-          '工况 2 · 前台命令执行（圆形进度 + 命令摘要）',
+          '工况 2 · 运行中命令收敛进思考中（顶行保持趴卧猫）',
           _liveMachineSurface(
             snapshot: LiveStatusSnapshot(
               revision: 1,
@@ -306,8 +450,6 @@ Widget conversationFourStatesComparisonPreview() => liveStatusPreviewHost(
                   ),
                 ],
               ),
-              attentions: [],
-              suppressedByInteraction: false,
             ),
           ),
         ),
@@ -319,11 +461,9 @@ Widget conversationFourStatesComparisonPreview() => liveStatusPreviewHost(
               phase: LiveStatusStreamingText(
                 attemptId: 'preview-attempt',
                 itemId: 'preview-response',
-                text: '四态顶栏共享同一 32×32 引导槽位与 15px 标题字号，切换零位移。',
+                text: '顶栏共享同一 32×32 引导槽位与 15px 标题字号，切换零位移。',
                 startedAtMs: (100) * 1000,
               ),
-              attentions: [],
-              suppressedByInteraction: false,
             ),
             now: () => DateTime.fromMillisecondsSinceEpoch(117_000),
           ),
@@ -331,11 +471,9 @@ Widget conversationFourStatesComparisonPreview() => liveStatusPreviewHost(
         _previewScenario(
           '工况 4 · 上下文压缩（拉链图标）',
           _liveMachineSurface(
-            snapshot: LiveStatusSnapshot(
+            snapshot: const LiveStatusSnapshot(
               revision: 1,
-              phase: const LiveStatusCompacting(manual: false),
-              attentions: [],
-              suppressedByInteraction: false,
+              phase: LiveStatusCompacting(manual: false),
             ),
           ),
         ),
@@ -350,8 +488,6 @@ Widget conversationLiveStatusWaitingPreview() => liveStatusPreviewHost(
     snapshot: LiveStatusSnapshot(
       revision: 1,
       phase: LiveStatusWorking(items: []),
-      attentions: [],
-      suppressedByInteraction: false,
     ),
   ),
 );
@@ -359,11 +495,9 @@ Widget conversationLiveStatusWaitingPreview() => liveStatusPreviewHost(
 @Preview(name: '正在压缩上下文', group: '实时状态栏', size: Size(760, 110))
 Widget conversationLiveStatusCompactingPreview() => liveStatusPreviewHost(
   _liveMachineSurface(
-    snapshot: LiveStatusSnapshot(
+    snapshot: const LiveStatusSnapshot(
       revision: 1,
-      phase: const LiveStatusCompacting(manual: false),
-      attentions: [],
-      suppressedByInteraction: false,
+      phase: LiveStatusCompacting(manual: false),
     ),
   ),
 );
@@ -411,8 +545,6 @@ Widget conversationLiveStatusToolsPreview() => liveStatusPreviewHost(
         reasoningPreview: '梳理 **会话共享组件** 与状态机迁移边界',
         startedAtMs: 100_000,
       ),
-      attentions: [],
-      suppressedByInteraction: false,
     ),
     liveWorkInitiallyExpanded: true,
     now: () => DateTime.fromMillisecondsSinceEpoch(225_000),
@@ -422,16 +554,14 @@ Widget conversationLiveStatusToolsPreview() => liveStatusPreviewHost(
 @Preview(name: '重连中 · 独立状态', group: '实时状态栏', size: Size(760, 140))
 Widget conversationLiveStatusReconnectingPreview() => liveStatusPreviewHost(
   _liveMachineSurface(
-    snapshot: LiveStatusSnapshot(
+    snapshot: const LiveStatusSnapshot(
       revision: 1,
-      phase: const LiveStatusReconnecting(
+      phase: LiveStatusReconnecting(
         attemptId: 'preview-reconnect',
         message: '正在重新连接',
         attempt: 1,
         maxAttempts: 3,
       ),
-      attentions: [],
-      suppressedByInteraction: false,
     ),
   ),
 );
@@ -459,8 +589,6 @@ Widget conversationLiveStatusFailedCallPreview() => liveStatusPreviewHost(
         reasoningPreview: '静态分析检查失败，正在定位问题。',
         startedAtMs: 154_000,
       ),
-      attentions: [],
-      suppressedByInteraction: false,
     ),
     liveWorkInitiallyExpanded: true,
     now: () => DateTime.fromMillisecondsSinceEpoch(225_000),
@@ -486,8 +614,6 @@ Widget conversationLiveStatusThinkingPreview() => liveStatusPreviewHost(
         reasoningPreview: '梳理 **会话共享组件** 与状态机转换条件',
         startedAtMs: 100_000,
       ),
-      attentions: [],
-      suppressedByInteraction: false,
     ),
     liveWorkInitiallyExpanded: true,
     now: () => DateTime.fromMillisecondsSinceEpoch(225_000),
@@ -505,8 +631,6 @@ Widget conversationLiveStatusRespondingPreview() => liveStatusPreviewHost(
         text: liveStatusResponseText,
         startedAtMs: (100) * 1000,
       ),
-      attentions: [],
-      suppressedByInteraction: false,
     ),
     now: () => DateTime.fromMillisecondsSinceEpoch(125_000),
   ),
@@ -523,8 +647,6 @@ Widget conversationLiveStatusShortResponsePreview() => liveStatusPreviewHost(
         text: '已完成组件布局调整，正在核对各工况。',
         startedAtMs: (100) * 1000,
       ),
-      attentions: [],
-      suppressedByInteraction: false,
     ),
     now: () => DateTime.fromMillisecondsSinceEpoch(108_000),
   ),
@@ -551,8 +673,6 @@ Widget conversationLiveStatusWaitPreview() => liveStatusPreviewHost(
         ],
         startedAtMs: 100_000,
       ),
-      attentions: [],
-      suppressedByInteraction: false,
     ),
     liveWorkInitiallyExpanded: true,
     now: () => DateTime.fromMillisecondsSinceEpoch(225_000),
@@ -570,8 +690,6 @@ Widget conversationLiveStatusWidePreview() => liveStatusPreviewHost(
         text: liveStatusResponseText,
         startedAtMs: (100) * 1000,
       ),
-      attentions: [],
-      suppressedByInteraction: false,
     ),
     now: () => DateTime.fromMillisecondsSinceEpoch(125_000),
   ),
@@ -580,14 +698,11 @@ Widget conversationLiveStatusWidePreview() => liveStatusPreviewHost(
 @Preview(name: '停止中', group: '实时状态栏', size: Size(760, 110))
 Widget conversationLiveStatusStoppingPreview() => liveStatusPreviewHost(
   _liveMachineSurface(
-    snapshot: LiveStatusSnapshot(
+    snapshot: const LiveStatusSnapshot(
       revision: 1,
-      phase: LiveStatusWorking(items: []),
-      attentions: [
-        LiveAttention(id: 'preview-stopping', kind: 'stopping', summary: ''),
-      ],
-      suppressedByInteraction: false,
+      phase: LiveStatusStopping(startedAtMs: 100_000),
     ),
+    now: () => DateTime.fromMillisecondsSinceEpoch(105_000),
   ),
 );
 
@@ -601,11 +716,9 @@ Widget conversationLiveStatusStorageFailurePreview() => liveStatusPreviewHost(
         _previewScenario(
           '工况 1 · 已恢复可继续',
           _liveMachineSurface(
-            snapshot: LiveStatusSnapshot(
+            snapshot: const LiveStatusSnapshot(
               revision: 1,
-              phase: const feed.LiveStatusIdle(),
-              attentions: [],
-              suppressedByInteraction: false,
+              phase: LiveStatusIdle(),
             ),
             storageState: const ThreadStorageStateView(
               fault: ThreadHistoryFault.writeFailed,
@@ -620,11 +733,9 @@ Widget conversationLiveStatusStorageFailurePreview() => liveStatusPreviewHost(
         _previewScenario(
           '工况 2 · 写入故障',
           _liveMachineSurface(
-            snapshot: LiveStatusSnapshot(
+            snapshot: const LiveStatusSnapshot(
               revision: 1,
-              phase: const feed.LiveStatusIdle(),
-              attentions: [],
-              suppressedByInteraction: false,
+              phase: LiveStatusIdle(),
             ),
             storageState: const ThreadStorageStateView(
               fault: ThreadHistoryFault.writeFailed,
@@ -639,11 +750,9 @@ Widget conversationLiveStatusStorageFailurePreview() => liveStatusPreviewHost(
         _previewScenario(
           '工况 3 · 存储受限',
           _liveMachineSurface(
-            snapshot: LiveStatusSnapshot(
+            snapshot: const LiveStatusSnapshot(
               revision: 1,
-              phase: const feed.LiveStatusIdle(),
-              attentions: [],
-              suppressedByInteraction: false,
+              phase: LiveStatusIdle(),
             ),
             storageState: const ThreadStorageStateView(
               pressurePaused: true,
@@ -654,11 +763,9 @@ Widget conversationLiveStatusStorageFailurePreview() => liveStatusPreviewHost(
         _previewScenario(
           '工况 4 · 等待保存恢复',
           _liveMachineSurface(
-            snapshot: LiveStatusSnapshot(
+            snapshot: const LiveStatusSnapshot(
               revision: 1,
-              phase: const feed.LiveStatusIdle(),
-              attentions: [],
-              suppressedByInteraction: false,
+              phase: LiveStatusIdle(),
             ),
             storageState: const ThreadStorageStateView(
               resumeRequired: true,
@@ -670,11 +777,9 @@ Widget conversationLiveStatusStorageFailurePreview() => liveStatusPreviewHost(
         _previewScenario(
           '工况 5 · 保存已暂停',
           _liveMachineSurface(
-            snapshot: LiveStatusSnapshot(
+            snapshot: const LiveStatusSnapshot(
               revision: 1,
-              phase: const feed.LiveStatusIdle(),
-              attentions: [],
-              suppressedByInteraction: false,
+              phase: LiveStatusIdle(),
             ),
             storageState: const ThreadStorageStateView(
               execution: ThreadStorageExecution.paused,
@@ -686,11 +791,7 @@ Widget conversationLiveStatusStorageFailurePreview() => liveStatusPreviewHost(
   ),
 );
 
-@Preview(
-  name: '控制与连接 · 停止 / 审批 / 重连 / 断开',
-  group: '实时状态栏',
-  size: Size(760, 620),
-)
+@Preview(name: '控制与连接 · 停止 / 重连 / 存储阻塞', group: '实时状态栏', size: Size(760, 440))
 Widget conversationLiveStatusControlAndConnectionPreview() =>
     liveStatusPreviewHost(
       SingleChildScrollView(
@@ -699,91 +800,39 @@ Widget conversationLiveStatusControlAndConnectionPreview() =>
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             _previewScenario(
-              '工况 1 · 停止中',
+              '工况 1 · 停止中（最高运行优先级）',
               _liveMachineSurface(
-                snapshot: LiveStatusSnapshot(
+                snapshot: const LiveStatusSnapshot(
                   revision: 1,
-                  phase: LiveStatusWorking(items: []),
-                  attentions: [
-                    LiveAttention(
-                      id: 'preview-ctrl-stopping',
-                      kind: 'stopping',
-                      summary: '',
-                    ),
-                  ],
-                  suppressedByInteraction: false,
+                  phase: LiveStatusStopping(startedAtMs: 100_000),
                 ),
+                now: () => DateTime.fromMillisecondsSinceEpoch(104_000),
               ),
             ),
             _previewScenario(
-              '工况 2 · 等待工具授权',
+              '工况 2 · 实时同步重连中',
               _liveMachineSurface(
-                snapshot: LiveStatusSnapshot(
+                snapshot: const LiveStatusSnapshot(
                   revision: 1,
-                  phase: LiveStatusWorking(items: []),
-                  attentions: [
-                    LiveAttention(
-                      id: 'preview-ctrl-approval',
-                      kind: 'approval',
-                      summary: 'exec: cargo test',
-                    ),
-                  ],
-                  suppressedByInteraction: false,
-                ),
-              ),
-            ),
-            _previewScenario(
-              '工况 3 · 流式输出与停止并发',
-              _liveMachineSurface(
-                snapshot: LiveStatusSnapshot(
-                  revision: 1,
-                  phase: LiveStatusStreamingText(
-                    attemptId: 'preview-attempt',
-                    itemId: 'preview-response',
-                    text: '正在终止当前输出并回收在途工具调用。',
-                    startedAtMs: (100) * 1000,
-                  ),
-                  attentions: [
-                    LiveAttention(
-                      id: 'preview-ctrl-resp-stopping',
-                      kind: 'stopping',
-                      summary: '',
-                    ),
-                  ],
-                  suppressedByInteraction: false,
-                ),
-                now: () => DateTime.fromMillisecondsSinceEpoch(112_000),
-              ),
-            ),
-            _previewScenario(
-              '工况 4 · 实时同步重连中',
-              _liveMachineSurface(
-                snapshot: LiveStatusSnapshot(
-                  revision: 1,
-                  phase: const LiveStatusReconnecting(
+                  phase: LiveStatusReconnecting(
                     attemptId: 'preview-reconnect',
                     message: '正在重新连接',
                     attempt: 1,
+                    maxAttempts: 3,
                   ),
-                  attentions: [],
-                  suppressedByInteraction: false,
                 ),
               ),
             ),
             _previewScenario(
-              '工况 5 · 实时同步已断开',
+              '工况 3 · 非运行期存储恢复阻断',
               _liveMachineSurface(
-                snapshot: LiveStatusSnapshot(
+                snapshot: const LiveStatusSnapshot(
                   revision: 1,
-                  phase: const feed.LiveStatusIdle(),
-                  attentions: [
-                    LiveAttention(
-                      id: 'preview-disconnected',
-                      kind: 'disconnected',
-                      summary: '实时同步连接已断开',
-                    ),
-                  ],
-                  suppressedByInteraction: false,
+                  phase: LiveStatusIdle(),
+                ),
+                storageState: const ThreadStorageStateView(
+                  resumeRequired: true,
+                  canResume: true,
                 ),
               ),
             ),
@@ -808,8 +857,6 @@ Widget conversationLiveStatusStreamingResponsePreview() =>
                 '当前正在连续生成最终答复内容，状态由状态机统一投影。',
             startedAtMs: (112) * 1000,
           ),
-          attentions: [],
-          suppressedByInteraction: false,
         ),
         now: () => DateTime.fromMillisecondsSinceEpoch(225_000),
       ),
@@ -856,8 +903,6 @@ Widget conversationLiveStatusDeferredToolsAndDurationsPreview() =>
                     ],
                     startedAtMs: 100_000,
                   ),
-                  attentions: [],
-                  suppressedByInteraction: false,
                 ),
                 liveWorkInitiallyExpanded: true,
                 now: () => DateTime.fromMillisecondsSinceEpoch(
@@ -866,7 +911,7 @@ Widget conversationLiveStatusDeferredToolsAndDurationsPreview() =>
               ),
             ),
             _previewScenario(
-              '工况 2 · 非命令工具运行（保留猫图标 + 工具摘要）',
+              '工况 2 · 工具运行且无思考摘要（顶行仍为思考中 + 猫）',
               _liveMachineSurface(
                 snapshot: LiveStatusSnapshot(
                   revision: 1,
@@ -886,8 +931,6 @@ Widget conversationLiveStatusDeferredToolsAndDurationsPreview() =>
                     ],
                     startedAtMs: 100_000,
                   ),
-                  attentions: [],
-                  suppressedByInteraction: false,
                 ),
                 now: () => DateTime.fromMillisecondsSinceEpoch(142_000),
               ),
@@ -898,8 +941,6 @@ Widget conversationLiveStatusDeferredToolsAndDurationsPreview() =>
                 snapshot: LiveStatusSnapshot(
                   revision: 1,
                   phase: LiveStatusWorking(items: [], startedAtMs: 100_000),
-                  attentions: [],
-                  suppressedByInteraction: false,
                 ),
                 now: () => DateTime.fromMillisecondsSinceEpoch(
                   100_000 + (86400 + 3 * 3600 + 120) * 1000,
@@ -911,21 +952,10 @@ Widget conversationLiveStatusDeferredToolsAndDurationsPreview() =>
       ),
     );
 
-@Preview(name: '窄窗 360px · 160% 缩放与工作组审批', group: '实时状态栏', size: Size(360, 440))
+@Preview(name: '窄窗 360px · 160% 缩放与存储阻塞', group: '实时状态栏', size: Size(360, 440))
 Widget conversationLiveStatusNarrowMachinePreview() => liveStatusPreviewHost(
   _liveMachineSurface(
-    snapshot: LiveStatusSnapshot(
-      revision: 1,
-      phase: const feed.LiveStatusIdle(),
-      attentions: [
-        LiveAttention(
-          id: 'preview-narrow-approval',
-          kind: 'approval',
-          summary: 'exec: cargo flutter test --no-pub test/ui',
-        ),
-      ],
-      suppressedByInteraction: false,
-    ),
+    snapshot: const LiveStatusSnapshot(revision: 1, phase: LiveStatusIdle()),
     storageState: const ThreadStorageStateView(
       fault: ThreadHistoryFault.writeFailed,
       faultGeneration: 1,
@@ -987,8 +1017,6 @@ Widget conversationReasoningVariantsPreview() => liveStatusPreviewHost(
         reasoningPreview: '核对运行期选择器锁定规则',
         startedAtMs: 100_000,
       ),
-      attentions: [],
-      suppressedByInteraction: false,
     ),
     liveWorkInitiallyExpanded: true,
     now: () => DateTime.fromMillisecondsSinceEpoch(225_000),
@@ -1016,8 +1044,6 @@ Widget conversationLiveStatusLongToolPreview() => liveStatusPreviewHost(
         ],
         startedAtMs: 100_000,
       ),
-      attentions: [],
-      suppressedByInteraction: false,
     ),
     liveWorkInitiallyExpanded: true,
     now: () => DateTime.fromMillisecondsSinceEpoch(225_000),
@@ -1436,8 +1462,6 @@ Widget conversationLiveStatusReasoningHeaderCollapsedPreview() =>
                     reasoningPreview: 'Designing **ToolResult** views',
                     startedAtMs: 100_000,
                   ),
-                  attentions: const [],
-                  suppressedByInteraction: false,
                 ),
                 liveWorkInitiallyExpanded: false,
                 now: () => DateTime.fromMillisecondsSinceEpoch(138_000),
@@ -1465,8 +1489,6 @@ Widget conversationLiveStatusReasoningHeaderCollapsedPreview() =>
                         '**Phase A****Designing `WorkGroupMemberView`**',
                     startedAtMs: 100_000,
                   ),
-                  attentions: const [],
-                  suppressedByInteraction: false,
                 ),
                 liveWorkInitiallyExpanded: false,
                 now: () => DateTime.fromMillisecondsSinceEpoch(116_000),
@@ -1488,8 +1510,6 @@ Widget conversationLiveStatusMixedMatrixPreview() => liveStatusPreviewHost(
             'Designing **ToolResult** views 与 `WorkGroupMemberView`',
         startedAtMs: 100_000,
       ),
-      attentions: const [],
-      suppressedByInteraction: false,
     ),
     liveWorkInitiallyExpanded: true,
     now: () => DateTime.fromMillisecondsSinceEpoch(138_000),
@@ -1628,8 +1648,6 @@ Widget conversationLiveVsHistoryWorkGroupPreview() {
                   reasoningPreview: 'Designing **ToolResult** views',
                   startedAtMs: 100_000,
                 ),
-                attentions: const [],
-                suppressedByInteraction: false,
               ),
               liveWorkInitiallyExpanded: true,
               now: previewNow,
@@ -1700,8 +1718,6 @@ Widget conversationLiveStatusWorkGroupNarrowScaledPreview() {
                   reasoningPreview: 'Designing **ToolResult** views for `WorkGroupMemberView` in narrow panes',
                   startedAtMs: 100_000,
                 ),
-                attentions: const [],
-                suppressedByInteraction: false,
               ),
               liveWorkInitiallyExpanded: false,
               now: previewNow,
@@ -1727,8 +1743,6 @@ Widget conversationLiveStatusWorkGroupNarrowScaledPreview() {
                   reasoningPreview: 'Designing **ToolResult** views',
                   startedAtMs: 100_000,
                 ),
-                attentions: const [],
-                suppressedByInteraction: false,
               ),
               liveWorkInitiallyExpanded: true,
               now: previewNow,

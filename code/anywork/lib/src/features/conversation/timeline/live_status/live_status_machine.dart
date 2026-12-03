@@ -2,7 +2,7 @@ import 'package:anywork_client/models.dart' as feed;
 
 import 'live_status_state.dart';
 
-/// 只读展示投影：每次从后端快照、活动、交互和存储事实计算 [LiveStatusState]，
+/// 只读展示投影：每次从后端快照、活动、交互和存储事实计算 7 态互斥 [LiveStatusState]，
 /// 不保存任务生命周期，也不自行推进 Step。
 abstract final class LiveStatusMachine {
   static LiveStatusView project(
@@ -10,7 +10,6 @@ abstract final class LiveStatusMachine {
     feed.LiveStatusSnapshot snapshot, {
     required DateTime receivedAt,
     feed.PendingInteraction? interaction,
-    bool isChildThread = false,
     feed.ThreadStorageStateView? storageState,
     feed.ThreadActivityView? activity,
   }) {
@@ -23,7 +22,6 @@ abstract final class LiveStatusMachine {
       threadId,
       snapshot,
       interaction: interaction,
-      isChildThread: isChildThread,
       storageState: storageState,
       activity: canonicalActivity,
     );
@@ -40,28 +38,17 @@ abstract final class LiveStatusMachine {
     String threadId,
     feed.LiveStatusSnapshot snapshot, {
     required feed.PendingInteraction? interaction,
-    required bool isChildThread,
     required feed.ThreadStorageStateView? storageState,
     required feed.ConversationActivityView? activity,
   }) {
-    // 1. 根线程交互栏负责直接响应人工审批/输入，状态栏退避为隐藏态，不重复渲染交互详情。
-    if (!isChildThread &&
-        (interaction != null || snapshot.suppressedByInteraction)) {
+    // 1. 存在待决交互时（根线程交互栏与子线程底部只读区各自承载详情），状态栏统一退避隐藏。
+    if (interaction != null) {
       return const LiveStatusHidden();
     }
 
-    // 2. 子线程在右栏只读展示当前待处理交互详情。
-    if (isChildThread && interaction != null) {
-      return LiveStatusChildInteractionState(
-        interactionId: interaction.id,
-        payload: interaction.payload,
-      );
-    }
-
-    // 3. 停止中锁存最高优先级（来自快照相位或显式停止关注项）。
+    // 2. 停止中锁存最高运行期优先级。
     if (activity?.kind == feed.ConversationActivityKind.stopping ||
-        snapshot.phase is feed.LiveStatusStopping ||
-        snapshot.attentions.any((item) => item.kind == 'stopping')) {
+        snapshot.phase is feed.LiveStatusStopping) {
       final startedAtMs = switch (snapshot.phase) {
         feed.LiveStatusStopping(:final startedAtMs) => startedAtMs,
         _ => null,
@@ -69,7 +56,8 @@ abstract final class LiveStatusMachine {
       return LiveStatusStoppingState(startedAtMs: startedAtMs);
     }
 
-    // 4. 模型重连、5. 压缩、6. 文本流输出、7. 思考与工作容器严格互斥。
+    // 3. 模型重连、4. 压缩、5. 文本流输出、6. 思考与工作组严格互斥。
+    //    非 Working 相位不单独展示脱离的运行中进程；下次重新进入 Working 时再从组内展示。
     switch (snapshot.phase) {
       case feed.LiveStatusReconnecting(
         :final attemptId,
@@ -109,7 +97,10 @@ abstract final class LiveStatusMachine {
       ):
         return LiveStatusWorkingState(
           threadId: threadId,
-          items: items,
+          items: _mergeActiveTasks(
+            items,
+            activity?.activeTools ?? const <feed.ThreadActivityToolEntry>[],
+          ),
           reasoningPreview: reasoningPreview,
           startedAtMs: startedAtMs,
         );
@@ -118,70 +109,121 @@ abstract final class LiveStatusMachine {
         break;
     }
 
-    // 8. 非运行主阶段下按 storage > disconnected > error > approval 仲裁单行告警。
-    final alert = _resolveAlert(snapshot.attentions, storageState);
-    if (alert != null) {
-      return alert;
+    // 7. 非运行主阶段下由 typed 存储状态驱动单行存储阻塞告警。
+    if (storageState != null && _needsStorageAlert(storageState)) {
+      return LiveStatusStorageBlockedState(
+        severity: LiveStorageSeverity.fromStorage(storageState),
+        detail: _nonEmpty(storageState.lastError),
+        storage: storageState,
+      );
     }
 
-    // 9. 默认隐藏态。
     return const LiveStatusHidden();
   }
 
-  static LiveStatusAlertState? _resolveAlert(
-    List<feed.LiveAttention> attentions,
-    feed.ThreadStorageStateView? storageState,
+  /// 将后端仍在运行的 Program / Process / Tool 按稳定 callId 收敛进 Working 工作组。
+  static List<feed.WorkGroupMember> _mergeActiveTasks(
+    List<feed.WorkGroupMember> items,
+    List<feed.ThreadActivityToolEntry> activeTasks,
   ) {
-    if (storageState != null && _needsStorageAlert(storageState)) {
-      final severity = LiveStorageSeverity.fromStorage(storageState);
-      return switch (severity) {
-        LiveStorageSeverity.resumeReady => LiveStatusAlertState(
-          kind: LiveAlertKind.storageReady,
-          storage: storageState,
+    final liveTasks = [
+      for (final task in activeTasks)
+        if (task.state != feed.ThreadActivityToolState.finished) task,
+    ];
+    if (liveTasks.isEmpty) return items;
+
+    final tasksByCallId = <String, feed.ThreadActivityToolEntry>{
+      for (final task in liveTasks) task.callId: task,
+    };
+    final matchedCallIds = <String>{};
+    final merged = <feed.WorkGroupMember>[];
+
+    for (final member in items) {
+      if (member case final feed.WorkGroupToolCall tool) {
+        final task = tasksByCallId[tool.callId];
+        if (task != null) {
+          matchedCallIds.add(tool.callId);
+          final taskSummary = task.singleLineLabel;
+          final existingSummary = tool.summary.trim();
+          final mergedSummary =
+              existingSummary.isNotEmpty && existingSummary != tool.toolName
+              ? tool.summary
+              : taskSummary;
+          merged.add(
+            feed.WorkGroupToolCall(
+              id: tool.id,
+              seq: tool.seq,
+              callId: tool.callId,
+              turnId: tool.turnId ?? task.originTurnId,
+              toolName: tool.toolName,
+              presentationContract: tool.presentationContract,
+              execution: tool.execution ?? _executionFromTask(task),
+              status: _activeToolStatus(task.state),
+              summary: mergedSummary,
+              arguments: tool.arguments,
+              resultPreview:
+                  _nonEmpty(task.outputPreview) ?? tool.resultPreview,
+              payloadJson: tool.payloadJson,
+              bodies: tool.bodies,
+              waitJson: tool.waitJson,
+              startedAtMs: tool.startedAtMs ?? task.startedAtMs,
+              finishedAtMs: null,
+            ),
+          );
+          continue;
+        }
+      }
+      merged.add(member);
+    }
+
+    for (final task in liveTasks) {
+      if (matchedCallIds.contains(task.callId)) continue;
+      merged.add(
+        feed.WorkGroupToolCall(
+          id: 'call:${task.callId}',
+          seq: 0,
+          callId: task.callId,
+          turnId: task.originTurnId,
+          toolName: task.name,
+          presentationContract: _contractForTask(task.kind),
+          execution: _executionFromTask(task),
+          status: _activeToolStatus(task.state),
+          summary: task.singleLineLabel,
+          arguments: null,
+          resultPreview: _nonEmpty(task.outputPreview),
+          payloadJson: '{}',
+          bodies: const [],
+          startedAtMs: task.startedAtMs,
+          finishedAtMs: null,
         ),
-        LiveStorageSeverity.fault => LiveStatusAlertState(
-          kind: LiveAlertKind.storageFault,
-          detail: _nonEmpty(storageState.lastError),
-          storage: storageState,
-        ),
-        LiveStorageSeverity.pressure ||
-        LiveStorageSeverity.resumeRequired ||
-        LiveStorageSeverity.paused => LiveStatusAlertState(
-          kind: LiveAlertKind.storageWarning,
-          detail: _nonEmpty(storageState.lastError),
-          storage: storageState,
-        ),
+      );
+    }
+
+    return merged;
+  }
+
+  static String _activeToolStatus(feed.ThreadActivityToolState state) =>
+      switch (state) {
+        feed.ThreadActivityToolState.running => 'running',
+        feed.ThreadActivityToolState.awaitingApproval => 'awaitingApproval',
+        feed.ThreadActivityToolState.cancelling => 'cancelling',
+        feed.ThreadActivityToolState.finished => 'completed',
       };
-    }
 
-    for (final item in attentions) {
-      if (item.kind == 'disconnected') {
-        return LiveStatusAlertState(
-          kind: LiveAlertKind.disconnected,
-          detail: _nonEmpty(item.summary),
-        );
-      }
-    }
+  static String? _contractForTask(feed.ThreadActivityTaskKind kind) =>
+      switch (kind) {
+        feed.ThreadActivityTaskKind.program => 'builtin.run_code@2',
+        feed.ThreadActivityTaskKind.process => 'builtin.exec@3',
+        feed.ThreadActivityTaskKind.tool => null,
+      };
 
-    for (final item in attentions) {
-      if (item.kind != 'approval' && item.kind != 'stopping') {
-        return LiveStatusAlertState(
-          kind: LiveAlertKind.error,
-          detail: _nonEmpty(item.summary),
-        );
-      }
-    }
-
-    for (final item in attentions) {
-      if (item.kind == 'approval') {
-        return LiveStatusAlertState(
-          kind: LiveAlertKind.approval,
-          detail: _nonEmpty(item.summary),
-        );
-      }
-    }
-
-    return null;
+  static feed.ToolExecutionMetadata? _executionFromTask(
+    feed.ThreadActivityToolEntry task,
+  ) {
+    if (task.backgroundExecution case final exec?) return exec;
+    final domain = _nonEmpty(task.domain);
+    if (domain == null) return null;
+    return feed.ToolExecutionMetadata(domain: domain);
   }
 
   static bool _needsStorageAlert(feed.ThreadStorageStateView storage) =>
@@ -236,27 +278,12 @@ abstract final class LiveStatusMachine {
       LiveStatusStoppingState() => activity(
         feed.ConversationActivityKind.stopping,
       ),
-      LiveStatusAlertState(kind: LiveAlertKind.approval, :final detail) =>
-        activity(
-          feed.ConversationActivityKind.awaitingApproval,
-          summary: detail,
-        ),
-      LiveStatusAlertState(
-        kind: LiveAlertKind.storageReady ||
-            LiveAlertKind.storageWarning ||
-            LiveAlertKind.storageFault,
-        :final detail,
-        :final storage,
-      ) =>
-        activity(
-          feed.ConversationActivityKind.storageBlocked,
-          errorMessage: detail,
-          storage: storage,
-        ),
-      LiveStatusHidden() ||
-      LiveStatusReconnectingState() ||
-      LiveStatusAlertState() ||
-      LiveStatusChildInteractionState() => null,
+      LiveStatusStorageBlockedState(:final detail, :final storage) => activity(
+        feed.ConversationActivityKind.storageBlocked,
+        errorMessage: detail,
+        storage: storage,
+      ),
+      LiveStatusHidden() || LiveStatusReconnectingState() => null,
     };
   }
 }

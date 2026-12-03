@@ -49,7 +49,7 @@ class _ImageAttachmentTransport extends RecordingDemoTransport {
 
 void main() {
   testWidgets(
-    'live footer preserves an independent process across foreground activity',
+    'live footer folds background processes into Working and hides them outside Working',
     (tester) async {
       final transport = RecordingDemoTransport();
       final graph = testAppGraph(
@@ -165,12 +165,7 @@ void main() {
           tester,
           feed.emitAndWait(
             ConversationLiveStatus(
-              snapshot: LiveStatusSnapshot(
-                revision: ++revision,
-                phase: phase,
-                attentions: const [],
-                suppressedByInteraction: false,
-              ),
+              snapshot: LiveStatusSnapshot(revision: ++revision, phase: phase),
             ),
           ),
           'deliver ${phase.runtimeType}',
@@ -181,21 +176,11 @@ void main() {
       Finder inFooter(Finder child) =>
           find.descendant(of: find.byType(LiveStatusBar), matching: child);
       final members = inFooter(find.byType(WorkGroupMemberView));
-      final backgroundPath = inFooter(find.textContaining('/host/background'));
-      final currentPath = inFooter(find.textContaining('/workspace/current'));
       final header = inFooter(
         find.byKey(const ValueKey('live-work-header:thread-main')),
       );
-      final backgroundRow = inFooter(
-        find.byKey(const ValueKey('task-activity:background-pid')),
-      );
-      final currentRow = inFooter(
-        find.byKey(const ValueKey('task-activity:current-pid')),
-      );
-      final backgroundOutput = find.descendant(
-        of: backgroundRow,
-        matching: find.textContaining('Background output'),
-      );
+      final sleepText = inFooter(find.textContaining('sleep 60'));
+      final pwdText = inFooter(find.textContaining('pwd'));
 
       await publishActivity(ThreadActivityKind.thinking, const [
         background,
@@ -228,40 +213,14 @@ void main() {
         ),
       );
       expect(header, findsOneWidget);
-      expect(backgroundRow, findsOneWidget);
-      expect(currentRow, findsOneWidget);
-      expect(
-        find.descendant(of: backgroundRow, matching: find.text('host')),
-        findsOneWidget,
-      );
-      expect(
-        find.descendant(of: currentRow, matching: find.text('workspace')),
-        findsOneWidget,
-      );
       expect(members, findsNothing);
-      expect(currentPath, findsNothing);
-      expect(backgroundPath, findsNothing);
 
       await tester.tap(header);
       await tester.pump();
-      expect(members, findsOneWidget);
-      expect(
-        tester.widget<WorkGroupMemberView>(members).member.id,
-        'reasoning:current',
-      );
-      expect(currentPath, findsNothing);
-      await tester.tap(header);
-      await tester.pump();
-      await tester.tap(currentRow);
-      await tester.pump();
-      expect(currentPath, findsOneWidget);
-      expect(backgroundPath, findsNothing);
-      await tester.tap(currentRow);
-      await tester.pump();
-      await tester.tap(backgroundRow);
-      await tester.pump();
-      expect(backgroundOutput, findsOneWidget);
-      expect(backgroundPath, findsNothing);
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(members, findsNWidgets(3));
+      expect(pwdText, findsOneWidget);
+      expect(sleepText, findsOneWidget);
 
       await publishActivity(ThreadActivityKind.responding, const [
         background,
@@ -278,23 +237,29 @@ void main() {
         tester.widget<ConversationCurrentWindowView>(response).text,
         'Current reply',
       );
-      expect(currentRow, findsNothing);
-      expect(backgroundRow, findsOneWidget);
-      expect(backgroundOutput, findsOneWidget);
-      expect(backgroundPath, findsNothing);
+      expect(members, findsNothing);
+      expect(sleepText, findsNothing);
 
       await publishActivity(ThreadActivityKind.idle, const [
         background,
       ], 'previous-turn');
       await show(const LiveStatusIdle());
       expect(response, findsNothing);
-      expect(inFooter(find.text('Idle')), findsOneWidget);
-      expect(backgroundRow, findsOneWidget);
-      expect(backgroundOutput, findsOneWidget);
-      expect(backgroundPath, findsNothing);
+      expect(sleepText, findsNothing);
+      expect(
+        inFooter(find.byKey(const ValueKey('conversation-activity'))),
+        findsNothing,
+      );
+
+      // Next Working turn brings the still-running background process back inside the work group.
+      await publishActivity(ThreadActivityKind.thinking, const [
+        background,
+      ], 'next-turn');
+      await show(LiveStatusWorking(items: const [], startedAtMs: 300));
+      expect(header, findsOneWidget);
+      expect(sleepText, findsOneWidget);
 
       await publishActivity(null, const [], null);
-      expect(backgroundRow, findsNothing);
     },
   );
 
@@ -390,8 +355,6 @@ void main() {
         snapshot: LiveStatusSnapshot(
           revision: 10,
           phase: LiveStatusWorking(items: members),
-          attentions: const [],
-          suppressedByInteraction: false,
         ),
       ),
     );
@@ -527,17 +490,11 @@ void main() {
       final feed = transport.feedFor(_threadId);
       final input = lease.controller.messages.single;
       var revision = 10;
-      void status(LiveStatusPhase phase, {bool suppressed = false}) =>
-          feed.emit(
-            ConversationLiveStatus(
-              snapshot: LiveStatusSnapshot(
-                revision: revision++,
-                phase: phase,
-                attentions: const [],
-                suppressedByInteraction: suppressed,
-              ),
-            ),
-          );
+      void status(LiveStatusPhase phase) => feed.emit(
+        ConversationLiveStatus(
+          snapshot: LiveStatusSnapshot(revision: revision++, phase: phase),
+        ),
+      );
       Finder liveText(String text) => find.descendant(
         of: find.byType(LiveStatusBar),
         matching: find.text(text, findRichText: true),
@@ -716,11 +673,37 @@ void main() {
       expect(lease.controller.messages.single, same(input));
       expect(feed.bodyRequests, isEmpty);
 
-      status(streaming, suppressed: true);
+      final session = graph.client.conversations.session(_threadId);
+      await pumpClientFuture(
+        tester,
+        transport.publishWorkspace(
+          session.state.workspace!.copyWith(
+            interactions: const [
+              PendingInteraction(
+                id: 'int-suppress',
+                threadId: _threadId,
+                turnId: 'turn-1',
+                kind: InteractionKind.toolApproval,
+                title: 'Run shell',
+                body: 'pwd',
+                payload: UnknownInteractionPayload(),
+              ),
+            ],
+          ),
+        ),
+        'publish pending interaction to suppress live surface',
+      );
       await pumpClientUntil(
         tester,
         () => liveText('Streaming draft').evaluate().isEmpty,
         'interaction suppresses the live surface',
+      );
+      await pumpClientFuture(
+        tester,
+        transport.publishWorkspace(
+          session.state.workspace!.copyWith(interactions: const []),
+        ),
+        'clear pending interaction',
       );
       expect(lease.controller.messages.single, same(input));
 

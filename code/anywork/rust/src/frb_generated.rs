@@ -16340,22 +16340,6 @@ impl SseDecode for crate::api::studio::types::bots::BridgeListBotConversationsRe
     }
 }
 
-impl SseDecode for crate::api::studio::types::presentation::BridgeLiveAttention {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
-        let mut var_id = <String>::sse_decode(deserializer);
-        let mut var_kind = <String>::sse_decode(deserializer);
-        let mut var_summary = <String>::sse_decode(deserializer);
-        let mut var_callId = <Option<String>>::sse_decode(deserializer);
-        return crate::api::studio::types::presentation::BridgeLiveAttention {
-            id: var_id,
-            kind: var_kind,
-            summary: var_summary,
-            call_id: var_callId,
-        };
-    }
-}
-
 impl SseDecode for crate::api::studio::statistics::types::agent::BridgeLiveRate {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -16436,16 +16420,9 @@ impl SseDecode for crate::api::studio::types::presentation::BridgeLiveStatusSnap
             <crate::api::studio::types::presentation::BridgeLiveStatusPhase>::sse_decode(
                 deserializer,
             );
-        let mut var_attentions =
-            <Vec<crate::api::studio::types::presentation::BridgeLiveAttention>>::sse_decode(
-                deserializer,
-            );
-        let mut var_suppressedByInteraction = <bool>::sse_decode(deserializer);
         return crate::api::studio::types::presentation::BridgeLiveStatusSnapshot {
             revision: var_revision,
             phase: var_phase,
-            attentions: var_attentions,
-            suppressed_by_interaction: var_suppressedByInteraction,
         };
     }
 }
@@ -25101,22 +25078,6 @@ impl SseDecode for Vec<crate::api::studio::types::thread_stream::BridgeInteracti
         for idx_ in 0..len_ {
             ans_.push(
                 <crate::api::studio::types::thread_stream::BridgeInteractionRequest>::sse_decode(
-                    deserializer,
-                ),
-            );
-        }
-        return ans_;
-    }
-}
-
-impl SseDecode for Vec<crate::api::studio::types::presentation::BridgeLiveAttention> {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
-        let mut len_ = <i32>::sse_decode(deserializer);
-        let mut ans_ = Vec::with_capacity(len_ as usize);
-        for idx_ in 0..len_ {
-            ans_.push(
-                <crate::api::studio::types::presentation::BridgeLiveAttention>::sse_decode(
                     deserializer,
                 ),
             );
@@ -38765,31 +38726,6 @@ impl
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart
-    for crate::api::studio::types::presentation::BridgeLiveAttention
-{
-    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
-        [
-            self.id.into_into_dart().into_dart(),
-            self.kind.into_into_dart().into_dart(),
-            self.summary.into_into_dart().into_dart(),
-            self.call_id.into_into_dart().into_dart(),
-        ]
-        .into_dart()
-    }
-}
-impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
-    for crate::api::studio::types::presentation::BridgeLiveAttention
-{
-}
-impl flutter_rust_bridge::IntoIntoDart<crate::api::studio::types::presentation::BridgeLiveAttention>
-    for crate::api::studio::types::presentation::BridgeLiveAttention
-{
-    fn into_into_dart(self) -> crate::api::studio::types::presentation::BridgeLiveAttention {
-        self
-    }
-}
-// Codec=Dco (DartCObject based), see doc to use other codecs
-impl flutter_rust_bridge::IntoDart
     for crate::api::studio::statistics::types::agent::BridgeLiveRate
 {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
@@ -38900,8 +38836,6 @@ impl flutter_rust_bridge::IntoDart
         [
             self.revision.into_into_dart().into_dart(),
             self.phase.into_into_dart().into_dart(),
-            self.attentions.into_into_dart().into_dart(),
-            self.suppressed_by_interaction.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -55252,16 +55186,6 @@ impl SseEncode for crate::api::studio::types::bots::BridgeListBotConversationsRe
     }
 }
 
-impl SseEncode for crate::api::studio::types::presentation::BridgeLiveAttention {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
-        <String>::sse_encode(self.id, serializer);
-        <String>::sse_encode(self.kind, serializer);
-        <String>::sse_encode(self.summary, serializer);
-        <Option<String>>::sse_encode(self.call_id, serializer);
-    }
-}
-
 impl SseEncode for crate::api::studio::statistics::types::agent::BridgeLiveRate {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -55348,11 +55272,6 @@ impl SseEncode for crate::api::studio::types::presentation::BridgeLiveStatusSnap
         <crate::api::studio::types::presentation::BridgeLiveStatusPhase>::sse_encode(
             self.phase, serializer,
         );
-        <Vec<crate::api::studio::types::presentation::BridgeLiveAttention>>::sse_encode(
-            self.attentions,
-            serializer,
-        );
-        <bool>::sse_encode(self.suppressed_by_interaction, serializer);
     }
 }
 
@@ -62044,18 +61963,6 @@ impl SseEncode for Vec<crate::api::studio::types::thread_stream::BridgeInteracti
         <i32>::sse_encode(self.len() as _, serializer);
         for item in self {
             <crate::api::studio::types::thread_stream::BridgeInteractionRequest>::sse_encode(
-                item, serializer,
-            );
-        }
-    }
-}
-
-impl SseEncode for Vec<crate::api::studio::types::presentation::BridgeLiveAttention> {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
-        <i32>::sse_encode(self.len() as _, serializer);
-        for item in self {
-            <crate::api::studio::types::presentation::BridgeLiveAttention>::sse_encode(
                 item, serializer,
             );
         }

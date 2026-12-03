@@ -14,7 +14,7 @@ import 'thread_stream.dart';
 import 'thread_stream/item.dart';
 part 'presentation.freezed.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 class BridgeBodyRef {
   final String databaseId;
@@ -196,34 +196,6 @@ sealed class BridgeCurrentStateField with _$BridgeCurrentStateField {
   }) = BridgeCurrentStateField_Collection;
 }
 
-class BridgeLiveAttention {
-  final String id;
-  final String kind;
-  final String summary;
-  final String? callId;
-
-  const BridgeLiveAttention({
-    required this.id,
-    required this.kind,
-    required this.summary,
-    this.callId,
-  });
-
-  @override
-  int get hashCode =>
-      id.hashCode ^ kind.hashCode ^ summary.hashCode ^ callId.hashCode;
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is BridgeLiveAttention &&
-          runtimeType == other.runtimeType &&
-          id == other.id &&
-          kind == other.kind &&
-          summary == other.summary &&
-          callId == other.callId;
-}
-
 @freezed
 sealed class BridgeLiveStatusPhase with _$BridgeLiveStatusPhase {
   const BridgeLiveStatusPhase._();
@@ -258,22 +230,11 @@ sealed class BridgeLiveStatusPhase with _$BridgeLiveStatusPhase {
 class BridgeLiveStatusSnapshot {
   final BigInt revision;
   final BridgeLiveStatusPhase phase;
-  final List<BridgeLiveAttention> attentions;
-  final bool suppressedByInteraction;
 
-  const BridgeLiveStatusSnapshot({
-    required this.revision,
-    required this.phase,
-    required this.attentions,
-    required this.suppressedByInteraction,
-  });
+  const BridgeLiveStatusSnapshot({required this.revision, required this.phase});
 
   @override
-  int get hashCode =>
-      revision.hashCode ^
-      phase.hashCode ^
-      attentions.hashCode ^
-      suppressedByInteraction.hashCode;
+  int get hashCode => revision.hashCode ^ phase.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -281,9 +242,7 @@ class BridgeLiveStatusSnapshot {
       other is BridgeLiveStatusSnapshot &&
           runtimeType == other.runtimeType &&
           revision == other.revision &&
-          phase == other.phase &&
-          attentions == other.attentions &&
-          suppressedByInteraction == other.suppressedByInteraction;
+          phase == other.phase;
 }
 
 class BridgeModelRecoveryNotice {

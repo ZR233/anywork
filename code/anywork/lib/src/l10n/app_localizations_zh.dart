@@ -8636,6 +8636,21 @@ class AppLocalizationsZh extends AppLocalizations {
   String get conversationTaskWakeDisabled => '已关闭周期唤醒';
 
   @override
+  String get agentInfoBackgroundTasks => '后台任务';
+
+  @override
+  String get agentInfoRunningChildThreads => '运行中子线程';
+
+  @override
+  String get agentInfoChildStatusRunning => '运行中';
+
+  @override
+  String get agentInfoChildStatusWaiting => '等待确认';
+
+  @override
+  String get agentInfoChildStatusStopping => '停止中';
+
+  @override
   String agentInfoObservedCalls(int count) {
     return '已观察 $count 次调用';
   }

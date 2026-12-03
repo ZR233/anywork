@@ -19,18 +19,6 @@ enum LiveStorageSeverity {
   }
 }
 
-/// 告警单态分类（与存储／连接／审批／错误一一对应）。
-enum LiveAlertKind {
-  approval,
-  storageReady,
-  storageWarning,
-  storageFault,
-  disconnected,
-  error,
-}
-
-const _liveCommandTools = {'exec', 'run_code', 'shell', 'bash'};
-
 const _liveActiveToolStatuses = {
   'running',
   'streaming',
@@ -54,18 +42,24 @@ bool isLiveWorkMemberActive(WorkGroupMember member) => switch (member) {
   WorkGroupFileChange() || WorkGroupSkill() || WorkGroupFallback() => false,
 };
 
-/// 实时状态栏前端展示层的单一扁平状态机（8 个互斥态）。
+/// 实时状态栏前端展示层的单一扁平状态机（7 个互斥态）。
+///
+/// 与主时间线 `Work`（折叠过程）vs `Boundary`（直接展示）切分完全对齐：
+/// - 所有过程工作（准备、等待模型 API、思考、工具、运行中 `Program`/`Process`）统一归入
+///   [LiveStatusWorkingState]（顶行固定「思考中」，出现思考摘要即替换为最新摘要）。
+/// - 遇到不相容的独立边界/相位时立即互斥切换；非 `Working` 态不展示脱离的运行中进程，
+///   下次重新进入 `Working` 时再从工作组内恢复展示。
 @immutable
 sealed class LiveStatusState {
   const LiveStatusState();
 }
 
-/// 隐藏状态（空闲或被根线程交互覆盖）。
+/// 隐藏状态（空闲或由交互区接管）。
 final class LiveStatusHidden extends LiveStatusState {
   const LiveStatusHidden();
 }
 
-/// 思考中或执行工具容器状态（包含可折叠的单行工作条目列表与单行思考摘要）。
+/// 思考与工作组容器状态（包含可折叠的单行工作条目列表与单行思考摘要）。
 final class LiveStatusWorkingState extends LiveStatusState {
   LiveStatusWorkingState({
     required this.threadId,
@@ -78,10 +72,6 @@ final class LiveStatusWorkingState extends LiveStatusState {
   final List<WorkGroupMember> items;
   final String? reasoningPreview;
   final int? startedAtMs;
-
-  bool get hasRunningCommand => items.whereType<WorkGroupToolCall>().any(
-    (t) => _liveCommandTools.contains(t.toolName) && isLiveToolActive(t.status),
-  );
 
   @override
   bool operator ==(Object other) =>
@@ -206,46 +196,29 @@ final class LiveStatusStoppingState extends LiveStatusState {
   int get hashCode => Object.hash(LiveStatusStoppingState, startedAtMs);
 }
 
-/// 最高优先级单行告警状态（审批、存储、断连或错误）。
-final class LiveStatusAlertState extends LiveStatusState {
-  const LiveStatusAlertState({required this.kind, this.detail, this.storage});
+/// 非运行期存储阻塞告警状态（全部字段来自后端 typed [ThreadStorageStateView]）。
+final class LiveStatusStorageBlockedState extends LiveStatusState {
+  const LiveStatusStorageBlockedState({
+    required this.severity,
+    this.detail,
+    this.storage,
+  });
 
-  final LiveAlertKind kind;
+  final LiveStorageSeverity severity;
   final String? detail;
   final ThreadStorageStateView? storage;
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
-      other is LiveStatusAlertState &&
-          kind == other.kind &&
+      other is LiveStatusStorageBlockedState &&
+          severity == other.severity &&
           detail == other.detail &&
           storage == other.storage;
 
   @override
-  int get hashCode => Object.hash(LiveStatusAlertState, kind, detail, storage);
-}
-
-/// 子线程只读交互详情状态（仅子线程使用）。
-final class LiveStatusChildInteractionState extends LiveStatusState {
-  const LiveStatusChildInteractionState({
-    required this.interactionId,
-    required this.payload,
-  });
-
-  final String interactionId;
-  final InteractionPayload payload;
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is LiveStatusChildInteractionState &&
-          interactionId == other.interactionId &&
-          payload == other.payload;
-
-  @override
   int get hashCode =>
-      Object.hash(LiveStatusChildInteractionState, interactionId, payload);
+      Object.hash(LiveStatusStorageBlockedState, severity, detail, storage);
 }
 
 /// 实时状态栏对外发布的只读投影视图。

@@ -385,6 +385,29 @@
         }
       } else if (spec.live === 'compacting') {
         this.startCompression();
+      } else if (spec.live === 'reconnecting') {
+        this.state.live = {
+          id: this.id('reconnect'),
+          kind: 'reconnecting',
+          attempt: 2,
+          maxAttempts: 5,
+          retryAfter: 3,
+          elapsed: 0
+        };
+      } else if (spec.live === 'stopping') {
+        this.state.live = {
+          id: this.id('stopping'),
+          kind: 'stopping',
+          elapsed: 3
+        };
+        this.state.transitionPhase = 'stopping';
+      } else if (spec.live === 'storageBlocked') {
+        this.state.live = {
+          id: this.id('storage'),
+          kind: 'storageBlocked',
+          resumeReady: false,
+          message: '保存暂时失败，当前内容已保留。'
+        };
       } else if (spec.pending) {
         const sealed = app.fixtures.group(this.id('group'), true);
         sealed.members = sealed.members.slice(0, 2);

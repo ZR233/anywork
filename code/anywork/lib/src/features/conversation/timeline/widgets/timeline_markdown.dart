@@ -47,11 +47,12 @@ class TimelineMarkdown extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final textStyle = style ?? context.text.bodyMedium?.copyWith(height: 1.57);
-    if (maxLines == null && !timelineNeedsSafeMarkdown(text)) {
+    final singleLine = maxLines == 1;
+    if (!singleLine && !timelineNeedsSafeMarkdown(text)) {
       return TimelinePlainText(id: id, text: text, style: textStyle);
     }
     return DefaultTextStyle.merge(
-      softWrap: maxLines != 1,
+      softWrap: !singleLine,
       child: GptMarkdown(
         text,
         key: ValueKey('gpt-markdown-$id'),
@@ -104,16 +105,34 @@ class TimelineMarkdown extends StatelessWidget {
           backgroundColor:
               inlineCodeBackgroundColor ?? context.colors.surfaceContainerLow,
         ),
-        codeBuilder: (context, name, code, closed) => StudioCodeBlock(
-          text: code,
-          horizontalScroll: false,
-          margin: EdgeInsets.zero,
-          padding: const EdgeInsets.all(16),
-          backgroundColor: context.colors.surfaceContainerLow,
-          borderColor: context.colors.outlineVariant,
-          borderRadius: const Radius.circular(StudioRadii.sm),
-          textStyle: style?.copyWith(fontFamily: studioCodeFontFamily),
-        ),
+        blockQuoteBuilder: singleLine ? (_, content, _) => content : null,
+        hrBuilder: singleLine ? (_, _) => const SizedBox.shrink() : null,
+        codeBuilder: (context, name, code, closed) {
+          if (singleLine) {
+            final compactCode = code.replaceAll(RegExp(r'[\r\n]+'), ' ').trim();
+            final label = compactCode.isNotEmpty ? compactCode : name.trim();
+            if (label.isEmpty) {
+              return const SizedBox.shrink();
+            }
+            return Text(
+              label,
+              maxLines: 1,
+              softWrap: false,
+              overflow: TextOverflow.ellipsis,
+              style: textStyle?.copyWith(fontFamily: studioCodeFontFamily),
+            );
+          }
+          return StudioCodeBlock(
+            text: code,
+            horizontalScroll: false,
+            margin: EdgeInsets.zero,
+            padding: const EdgeInsets.all(16),
+            backgroundColor: context.colors.surfaceContainerLow,
+            borderColor: context.colors.outlineVariant,
+            borderRadius: const Radius.circular(StudioRadii.sm),
+            textStyle: style?.copyWith(fontFamily: studioCodeFontFamily),
+          );
+        },
       ),
     );
   }

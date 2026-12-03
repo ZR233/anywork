@@ -47,7 +47,7 @@ TimelineToolPresentation workGroupToolPresentationFromMember(
           execution: member.execution,
         );
   if (reading is DecodedToolCard) {
-    return _enrichToolPresentation(reading.value, member);
+    return _enrichToolPresentation(reading.value, member, isLive: isLive);
   }
 
   final statusString = _normalizeToolStatus(member.status);
@@ -334,13 +334,20 @@ class ToolMemberItem extends WorkGroupMemberAdapter {
 
 TimelineToolPresentation _enrichToolPresentation(
   TimelineToolPresentation base,
-  WorkGroupToolCall member,
-) {
+  WorkGroupToolCall member, {
+  bool isLive = false,
+}) {
+  final normalizedStatus = _normalizeToolStatus(member.status);
+  final statusString = isLive && isTimelineToolActive(normalizedStatus)
+      ? normalizedStatus
+      : base.statusString;
   final createdAt = base.createdAt ?? _millisToDateTime(member.startedAtMs);
-  final completedAt =
-      base.completedAt ?? _millisToDateTime(member.finishedAtMs);
+  final completedAt = isLive && isTimelineToolActive(statusString)
+      ? null
+      : base.completedAt ?? _millisToDateTime(member.finishedAtMs);
   final execution = member.execution ?? base.execution;
-  if (createdAt == base.createdAt &&
+  if (statusString == base.statusString &&
+      createdAt == base.createdAt &&
       completedAt == base.completedAt &&
       execution == base.execution) {
     return base;
@@ -350,7 +357,7 @@ TimelineToolPresentation _enrichToolPresentation(
     toolCallId: base.toolCallId,
     name: base.name,
     presentationContract: base.presentationContract,
-    statusString: base.statusString,
+    statusString: statusString,
     arguments: base.arguments,
     output: base.output,
     createdAt: createdAt,

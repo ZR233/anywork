@@ -3831,6 +3831,11 @@
     }
   },
   "conversationTaskWakeDisabled": "已关闭周期唤醒",
+  "agentInfoBackgroundTasks": "后台任务",
+  "agentInfoRunningChildThreads": "运行中子线程",
+  "agentInfoChildStatusRunning": "运行中",
+  "agentInfoChildStatusWaiting": "等待确认",
+  "agentInfoChildStatusStopping": "停止中",
   "agentInfoObservedCalls": "已观察 {count} 次调用",
   "@agentInfoObservedCalls": {
     "placeholders": {

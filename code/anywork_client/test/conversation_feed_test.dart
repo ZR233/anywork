@@ -329,15 +329,13 @@ void main() {
       final meta = sessionMetaForWorkspace(
         emptyConversationWorkspace('thread').copyWith(revision: 5),
       );
-      final status = LiveStatusSnapshot(
+      const status = LiveStatusSnapshot(
         revision: 6,
-        phase: const LiveStatusStreamingText(
+        phase: LiveStatusStreamingText(
           attemptId: 'attempt',
           itemId: 'msg:7',
           text: 'stream',
         ),
-        attentions: [],
-        suppressedByInteraction: true,
       );
       expect(
         const LiveStatusReconnecting(

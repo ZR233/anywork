@@ -19,7 +19,7 @@ use any_agent::thread::{CoreLiveEvent, ExecutionPhase};
 use crate::history::{HistoryEventKind, HistoryEventRecord, HistoryTimelineRole};
 
 use super::member_decoder::{decode_work_group_member, merge_work_group_member};
-use super::models::{LiveAttention, LiveStatusPhase, LiveStatusSnapshot, WorkGroupMember};
+use super::models::{LiveStatusPhase, LiveStatusSnapshot, WorkGroupMember};
 use super::public_tool_history::{
     ToolBodyVisibility, ToolCompletion, ToolCompletionOrigin, tool_completion,
 };
@@ -62,8 +62,6 @@ struct State {
     stream_dirty: bool,
     turn_active: bool,
     stopping: bool,
-    attentions: Vec<LiveAttention>,
-    suppressed_by_interaction: bool,
     // A question boundary clears the working container before its Program completes.
     sensitive_question_calls: BTreeMap<String, ToolCompletionOrigin>,
 }
@@ -77,8 +75,6 @@ impl State {
         LiveStatusSnapshot {
             revision: self.revision,
             phase: self.current_phase(),
-            attentions: self.attentions.clone(),
-            suppressed_by_interaction: self.suppressed_by_interaction,
         }
     }
 
@@ -133,8 +129,6 @@ impl State {
         self.clear_stream_buffer();
         self.turn_active = false;
         self.stopping = false;
-        self.attentions.clear();
-        self.suppressed_by_interaction = false;
     }
 
     fn upsert_work_member(&mut self, member: WorkGroupMember) {
@@ -252,7 +246,7 @@ pub fn latest_reasoning_summary_preview(text: &str) -> Option<String> {
     let line = text
         .rsplit(['\n', '\r'])
         .map(str::trim)
-        .find(|line| !line.is_empty())?;
+        .find(|line| !line.is_empty() && !is_markdown_structural_noise(line))?;
     let segment = extract_latest_bold_segment(line).trim();
     if segment.is_empty() {
         return None;
@@ -281,6 +275,46 @@ pub fn latest_reasoning_summary_preview(text: &str) -> Option<String> {
         }
         Some(format!("{head}…"))
     }
+}
+
+fn is_markdown_structural_noise(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+
+    for fence in ['`', '~'] {
+        let count = trimmed.chars().take_while(|&ch| ch == fence).count();
+        if count >= 3 {
+            let rest = &trimmed[count..];
+            if !rest.contains(fence) {
+                return true;
+            }
+        }
+    }
+
+    let non_ws: String = trimmed.chars().filter(|ch| !ch.is_whitespace()).collect();
+    if non_ws.chars().count() >= 3
+        && let Some(first) = non_ws.chars().next()
+        && matches!(first, '-' | '*' | '_')
+        && non_ws.chars().all(|ch| ch == first)
+    {
+        return true;
+    }
+
+    let without_quotes = trimmed.trim_start_matches(['>', ' ', '\t']);
+    if without_quotes.is_empty() || matches!(without_quotes, "-" | "*" | "+") {
+        return true;
+    }
+
+    if let Some(prefix) = without_quotes.strip_suffix('.')
+        && !prefix.is_empty()
+        && prefix.chars().all(|ch| ch.is_ascii_digit())
+    {
+        return true;
+    }
+
+    false
 }
 
 fn has_meaningful_content(slice: &str) -> bool {
@@ -771,7 +805,6 @@ impl LiveStatusDataLayer {
                     return None;
                 }
                 state.turn_active = true;
-                state.suppressed_by_interaction = false;
                 if matches!(state.current_phase(), LiveStatusPhase::Idle) {
                     state.enter_fresh_working(now_ms);
                     state.revision += 1;
@@ -784,7 +817,6 @@ impl LiveStatusDataLayer {
                 if matches!(state.current_phase(), LiveStatusPhase::Idle)
                     && !state.turn_active
                     && !state.stopping
-                    && state.attentions.is_empty()
                 {
                     return None;
                 }
@@ -893,16 +925,12 @@ impl LiveStatusDataLayer {
                         let public_record = tool_visibility.public_record(record.clone()).ok()?;
                         let mut member = decode_work_group_member(&public_record)?;
                         if let WorkGroupMember::ToolCall {
-                            call_id,
                             status,
                             started_at_ms,
                             finished_at_ms,
                             ..
                         } = &mut member
                         {
-                            state
-                                .attentions
-                                .retain(|a| a.call_id.as_deref() != Some(call_id.as_str()));
                             if started_at_ms.is_none() {
                                 *started_at_ms = Some(now_ms);
                             }
@@ -966,7 +994,6 @@ impl LiveStatusDataLayer {
                 match &record.kind {
                     HistoryEventKind::InputAccepted | HistoryEventKind::InboxMessageReceived => {
                         state.turn_active = true;
-                        state.suppressed_by_interaction = false;
                         state.clear_stream_buffer();
                         let keep_empty_working = matches!(
                             state.phase,

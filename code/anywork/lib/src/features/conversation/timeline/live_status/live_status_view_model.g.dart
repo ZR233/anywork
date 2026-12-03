@@ -59,7 +59,7 @@ final class LiveStatusViewModelProvider
 }
 
 String _$liveStatusViewModelHash() =>
-    r'94ded576155cdf93d3804f8d2b8bcc3cb4e5979a';
+    r'38db2aa5eef1b1c43f071397649a685988e96188';
 
 final class LiveStatusViewModelFamily extends $Family
     with

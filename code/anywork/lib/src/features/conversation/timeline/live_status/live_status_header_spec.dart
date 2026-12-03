@@ -25,8 +25,7 @@ TimelineActivityIndicatorStyle resolveLiveHeaderIndicatorStyle(
   if (displayingThinkingSummary) {
     return TimelineActivityIndicatorStyle.restingCat;
   }
-  if (view.kind == ConversationActivityKind.stopping ||
-      (view.wait == null && view.hasRunningProgram)) {
+  if (view.kind == ConversationActivityKind.stopping) {
     return TimelineActivityIndicatorStyle.circularProgress;
   }
   return TimelineActivityIndicatorStyle.restingCat;

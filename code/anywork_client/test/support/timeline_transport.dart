@@ -112,11 +112,9 @@ class TestConversationFeed implements ConversationFeedHandle {
   @override
   SessionMetaSnapshot sessionMetaSnapshot;
   @override
-  LiveStatusSnapshot liveStatusSnapshot = LiveStatusSnapshot(
+  LiveStatusSnapshot liveStatusSnapshot = const LiveStatusSnapshot(
     revision: 0,
-    phase: const LiveStatusIdle(),
-    attentions: [],
-    suppressedByInteraction: false,
+    phase: LiveStatusIdle(),
   );
   final controller = StreamController<ConversationFeedEvent>();
   final requestCloseStarted = Completer<void>();

@@ -524,15 +524,6 @@ pub(crate) fn timeline_patch(value: protocol::TimelinePatch) -> Result<BridgeTim
     })
 }
 
-fn live_attention(value: protocol::LiveAttention) -> BridgeLiveAttention {
-    BridgeLiveAttention {
-        id: value.id,
-        kind: value.kind,
-        summary: value.summary,
-        call_id: value.call_id,
-    }
-}
-
 fn live_status_phase(value: protocol::LiveStatusPhase) -> BridgeLiveStatusPhase {
     match value {
         protocol::LiveStatusPhase::Idle => BridgeLiveStatusPhase::Idle,
@@ -588,8 +579,6 @@ pub(crate) fn live_status_snapshot(
     BridgeLiveStatusSnapshot {
         revision: value.revision,
         phase: live_status_phase(value.phase),
-        attentions: value.attentions.into_iter().map(live_attention).collect(),
-        suppressed_by_interaction: value.suppressed_by_interaction,
     }
 }
 

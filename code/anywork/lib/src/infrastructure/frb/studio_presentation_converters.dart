@@ -412,15 +412,6 @@ LiveStatusSnapshot _liveStatusFromFrb(
         startedAtMs: _timelineMillisFromFrb(phase.startedAtMs),
       ),
   },
-  attentions: value.attentions.map(
-    (attention) => LiveAttention(
-      id: attention.id,
-      kind: attention.kind,
-      summary: attention.summary,
-      callId: attention.callId,
-    ),
-  ),
-  suppressedByInteraction: value.suppressedByInteraction,
 );
 
 ConversationFeedEvent _conversationEventFromFrb(

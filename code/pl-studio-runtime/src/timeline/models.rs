@@ -368,16 +368,6 @@ pub enum TimelinePatch {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LiveAttention {
-    pub id: String,
-    pub kind: String,
-    pub summary: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub call_id: Option<String>,
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(
     tag = "phase",
@@ -425,8 +415,6 @@ pub enum LiveStatusPhase {
 pub struct LiveStatusSnapshot {
     pub revision: u64,
     pub phase: LiveStatusPhase,
-    pub attentions: Vec<LiveAttention>,
-    pub suppressed_by_interaction: bool,
 }
 
 impl Default for LiveStatusSnapshot {
@@ -434,8 +422,6 @@ impl Default for LiveStatusSnapshot {
         Self {
             revision: 0,
             phase: LiveStatusPhase::Idle,
-            attentions: Vec::new(),
-            suppressed_by_interaction: false,
         }
     }
 }

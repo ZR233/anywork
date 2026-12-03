@@ -3,7 +3,7 @@ import 'package:anywork_client/models.dart' as feed;
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  test('projects flat 8-state machine with strict priority arbitration', () {
+  test('projects 7-state machine with strict priority arbitration', () {
     final now = DateTime.utc(2026);
     const approval = feed.PendingInteraction(
       id: 'int-1',
@@ -34,63 +34,60 @@ void main() {
         reasoningPreview: '分析状态机边界',
         startedAtMs: 100,
       ),
-      attentions: const [],
-      suppressedByInteraction: false,
     );
 
-    // 1. Root interaction hides the status bar.
-    final rootHidden = LiveStatusMachine.project(
+    // 1. Any pending interaction (root or child) hides the status bar.
+    final hiddenWithInteraction = LiveStatusMachine.project(
       'thread-main',
       workingSnapshot,
       receivedAt: now,
       interaction: approval,
-      isChildThread: false,
     );
-    expect(rootHidden.state, const LiveStatusHidden());
+    expect(hiddenWithInteraction.state, const LiveStatusHidden());
 
-    // 2. Child interaction projects into LiveStatusChildInteractionState
-    final childView = LiveStatusMachine.project(
-      'thread-child',
-      workingSnapshot,
-      receivedAt: now,
-      interaction: approval,
-      isChildThread: true,
-    );
-    expect(
-      childView.state,
-      const LiveStatusChildInteractionState(
-        interactionId: 'int-1',
-        payload: feed.UnknownInteractionPayload(),
-      ),
-    );
-
-    // 3. Stopping beats Working/Streaming/Reconnecting
+    // 2. Stopping beats Working/Streaming/Reconnecting.
     final stoppingView = LiveStatusMachine.project(
       'thread-main',
-      feed.LiveStatusSnapshot(
+      const feed.LiveStatusSnapshot(
         revision: 2,
-        phase: const feed.LiveStatusStopping(startedAtMs: 500),
-        attentions: const [],
-        suppressedByInteraction: false,
+        phase: feed.LiveStatusStopping(startedAtMs: 500),
       ),
       receivedAt: now,
     );
     expect(stoppingView.state, const LiveStatusStoppingState(startedAtMs: 500));
 
-    // 4. Reconnecting retains retry delay and attempt counters
+    // Activity stopping also latches Stopping even when snapshot phase lags.
+    final activityStoppingView = LiveStatusMachine.project(
+      'thread-main',
+      workingSnapshot,
+      receivedAt: now,
+      activity: feed.ThreadActivityView(
+        threadId: 'thread-main',
+        identity: 'act-1',
+        revision: 1,
+        turnId: null,
+        kind: feed.ThreadActivityKind.stopping,
+        summary: '',
+        tools: feed.ThreadActivityTools(count: 0),
+      ),
+    );
+    expect(
+      activityStoppingView.state,
+      const LiveStatusStoppingState(startedAtMs: null),
+    );
+
+    // 3. Reconnecting retains retry delay and attempt counters.
     final retryView = LiveStatusMachine.project(
       'thread-main',
-      feed.LiveStatusSnapshot(
+      const feed.LiveStatusSnapshot(
         revision: 3,
-        phase: const feed.LiveStatusReconnecting(
+        phase: feed.LiveStatusReconnecting(
           attemptId: 'retry-1',
           message: 'Request failed',
           retryAfterMs: 2500,
           attempt: 2,
           maxAttempts: 5,
         ),
-        attentions: const [],
-        suppressedByInteraction: false,
       ),
       receivedAt: now,
     );
@@ -105,7 +102,45 @@ void main() {
       ),
     );
 
-    // 5. Working passes through WorkGroupMember items including finishedAtMs
+    // 4. Compacting projects cleanly.
+    final compactingView = LiveStatusMachine.project(
+      'thread-main',
+      const feed.LiveStatusSnapshot(
+        revision: 4,
+        phase: feed.LiveStatusCompacting(manual: true, startedAtMs: 700),
+      ),
+      receivedAt: now,
+    );
+    expect(
+      compactingView.state,
+      const LiveStatusCompactingState(manual: true, startedAtMs: 700),
+    );
+
+    // 5. Streaming projects active output state.
+    final streamingView = LiveStatusMachine.project(
+      'thread-main',
+      const feed.LiveStatusSnapshot(
+        revision: 5,
+        phase: feed.LiveStatusStreamingText(
+          attemptId: 'att-1',
+          itemId: 'msg-1',
+          text: 'Hello',
+          startedAtMs: 900,
+        ),
+      ),
+      receivedAt: now,
+    );
+    expect(
+      streamingView.state,
+      const LiveStatusStreamingState(
+        attemptId: 'att-1',
+        itemId: 'msg-1',
+        text: 'Hello',
+        startedAtMs: 900,
+      ),
+    );
+
+    // 6. Working passes through WorkGroupMember items including finishedAtMs.
     final workingView = LiveStatusMachine.project(
       'thread-main',
       workingSnapshot,
@@ -115,21 +150,12 @@ void main() {
     final mappedTool = working.items.single as feed.WorkGroupToolCall;
     expect(mappedTool.finishedAtMs, 250);
     expect(mappedTool.status, 'completed');
-    expect(working.hasRunningCommand, isFalse);
     expect(working.reasoningPreview, '分析状态机边界');
 
-    // 6. Alert arbitration picks highest single priority: storage > disconnected > approval
-    final alertView = LiveStatusMachine.project(
+    // 7. Storage fault / blocked appears only outside active running phases.
+    final storageBlockedView = LiveStatusMachine.project(
       'thread-main',
-      feed.LiveStatusSnapshot(
-        revision: 4,
-        phase: const feed.LiveStatusIdle(),
-        attentions: const [
-          feed.LiveAttention(id: 'a1', kind: 'approval', summary: 'exec'),
-          feed.LiveAttention(id: 'd1', kind: 'disconnected', summary: '离线'),
-        ],
-        suppressedByInteraction: false,
-      ),
+      const feed.LiveStatusSnapshot(revision: 6, phase: feed.LiveStatusIdle()),
       receivedAt: now,
       storageState: const feed.ThreadStorageStateView(
         fault: feed.ThreadHistoryFault.writeFailed,
@@ -139,9 +165,9 @@ void main() {
       ),
     );
     expect(
-      alertView.state,
-      const LiveStatusAlertState(
-        kind: LiveAlertKind.storageFault,
+      storageBlockedView.state,
+      const LiveStatusStorageBlockedState(
+        severity: LiveStorageSeverity.fault,
         detail: '磁盘写入失败',
         storage: feed.ThreadStorageStateView(
           fault: feed.ThreadHistoryFault.writeFailed,
@@ -152,18 +178,152 @@ void main() {
       ),
     );
 
-    // 7. Plain idle without alerts or interaction also hides the status bar.
+    // Plain idle without blocking storage hides the status bar.
     final idleView = LiveStatusMachine.project(
       'thread-main',
-      feed.LiveStatusSnapshot(
-        revision: 5,
-        phase: const feed.LiveStatusIdle(),
-        attentions: const [],
-        suppressedByInteraction: false,
-      ),
+      const feed.LiveStatusSnapshot(revision: 7, phase: feed.LiveStatusIdle()),
       receivedAt: now,
     );
     expect(idleView.state, const LiveStatusHidden());
+  });
+
+  test('active Program and Process tasks fold into Working and hide outside Working', () {
+    final now = DateTime.utc(2026);
+    const program = feed.ThreadActivityToolEntry(
+      callId: 'call-run-code',
+      taskId: 'prog-1',
+      name: 'run_code',
+      summary: 'chromium --version',
+      arguments: feed.ThreadActivityArgumentsKind.opaque,
+      state: feed.ThreadActivityToolState.running,
+      kind: feed.ThreadActivityTaskKind.program,
+      originTurnId: 'turn-1',
+      startedAtMs: 100,
+    );
+    const process = feed.ThreadActivityToolEntry(
+      callId: 'call-exec',
+      taskId: 'pid-1',
+      name: 'exec',
+      summary: 'chromium --version',
+      arguments: feed.ThreadActivityArgumentsKind.commandLine,
+      state: feed.ThreadActivityToolState.running,
+      kind: feed.ThreadActivityTaskKind.process,
+      originTurnId: 'turn-1',
+      domain: 'host',
+      outputPreview: 'Chromium 135',
+      startedAtMs: 120,
+    );
+    final activity = feed.ThreadActivityView(
+      threadId: 'thread-main',
+      identity: 'act',
+      revision: 1,
+      turnId: 'turn-1',
+      kind: feed.ThreadActivityKind.thinking,
+      summary: '',
+      tools: feed.ThreadActivityTools(
+        count: 2,
+        active: const [program, process],
+      ),
+    );
+
+    // In Working: existing call-run-code card is updated to running and detached pid-1 is folded in.
+    final working =
+        LiveStatusMachine.project(
+              'thread-main',
+              feed.LiveStatusSnapshot(
+                revision: 1,
+                phase: feed.LiveStatusWorking(
+                  items: [
+                    feed.WorkGroupToolCall(
+                      id: 'call:run-code',
+                      seq: 1,
+                      callId: 'call-run-code',
+                      toolName: 'run_code',
+                      presentationContract: 'builtin.run_code@2',
+                      status: 'succeeded',
+                      summary: 'run_code',
+                      payloadJson: '{}',
+                      bodies: const [],
+                      startedAtMs: 100,
+                      finishedAtMs: 105,
+                    ),
+                  ],
+                  startedAtMs: 100,
+                ),
+              ),
+              receivedAt: now,
+              activity: activity,
+            ).state
+            as LiveStatusWorkingState;
+
+    expect(working.items, hasLength(2));
+    final updatedProgram = working.items[0] as feed.WorkGroupToolCall;
+    expect(updatedProgram.callId, 'call-run-code');
+    expect(updatedProgram.status, 'running');
+    expect(updatedProgram.finishedAtMs, isNull);
+    final foldedProcess = working.items[1] as feed.WorkGroupToolCall;
+    expect(foldedProcess.callId, 'call-exec');
+    expect(foldedProcess.status, 'running');
+    expect(foldedProcess.summary, 'chromium --version');
+    expect(foldedProcess.resultPreview, 'Chromium 135');
+    expect(foldedProcess.execution?.domain, 'host');
+
+    // In Idle / Streaming / Compacting / Reconnecting / Stopping: detached process is hidden.
+    for (final phase in const <feed.LiveStatusPhase>[
+      feed.LiveStatusIdle(),
+      feed.LiveStatusStreamingText(
+        attemptId: 'att-2',
+        itemId: 'item-2',
+        text: 'Streaming',
+      ),
+      feed.LiveStatusCompacting(manual: false),
+      feed.LiveStatusReconnecting(
+        attemptId: 'r1',
+        message: 'retrying',
+        attempt: 1,
+      ),
+      feed.LiveStatusStopping(),
+    ]) {
+      final projected = LiveStatusMachine.project(
+        'thread-main',
+        feed.LiveStatusSnapshot(revision: 2, phase: phase),
+        receivedAt: now,
+        activity: phase is feed.LiveStatusStopping ? null : activity,
+      );
+      expect(projected.state, isNot(isA<LiveStatusWorkingState>()));
+    }
+
+    // Re-entering Working restores still-running detached process into the work group.
+    final nextWorking =
+        LiveStatusMachine.project(
+              'thread-main',
+              feed.LiveStatusSnapshot(
+                revision: 3,
+                phase: feed.LiveStatusWorking(
+                  items: const [],
+                  startedAtMs: 300,
+                ),
+              ),
+              receivedAt: now,
+              activity: feed.ThreadActivityView(
+                threadId: 'thread-main',
+                identity: 'act',
+                revision: 2,
+                turnId: 'turn-2',
+                kind: feed.ThreadActivityKind.thinking,
+                summary: '',
+                tools: feed.ThreadActivityTools(
+                  count: 1,
+                  active: const [process],
+                ),
+              ),
+            ).state
+            as LiveStatusWorkingState;
+    expect(nextWorking.items, hasLength(1));
+    expect(
+      (nextWorking.items.single as feed.WorkGroupToolCall).callId,
+      'call-exec',
+    );
   });
 
   test('storage severity comes from typed flags', () {

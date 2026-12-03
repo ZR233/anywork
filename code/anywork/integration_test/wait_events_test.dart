@@ -11,7 +11,6 @@ import 'package:anywork/src/features/conversation/timeline/state/chat_payload_re
 import 'package:anywork/src/features/conversation/timeline/state/timeline_feed_projection.dart';
 import 'package:anywork/src/features/conversation/timeline/live_status/live_status_surface_view.dart';
 import 'package:anywork/src/features/settings/statistics/view_models/statistics_repository_provider.dart';
-import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
 import 'package:anywork_client/lifecycle.dart';
 import 'package:anywork_client/studio_client.dart';
@@ -133,39 +132,47 @@ void main() {
       );
       ThreadActivityView? activity() =>
           graph.client.conversations.sessionState(id)?.activity;
-      final l10n = AppLocalizations.of(tester.element(input));
-      final idleHeader = find.descendant(
-        of: find.byType(LiveStatusSurfaceView),
-        matching: find.text(l10n.threadStatusIdle),
-      );
-
+      await tester.tap(find.byKey(StudioDriverKeys.statusAgentInfoButton));
+      await tester.pump();
       late ThreadActivityToolEntry process;
-      await _until(tester, () {
-        final current = activity();
-        if (current?.kind != ThreadActivityKind.idle) return false;
-        final tasks = current!.tools.active;
-        if (tasks.length != 1) return false;
-        final running = tasks.single;
-        if (running.kind != ThreadActivityTaskKind.process ||
-            running.state != ThreadActivityToolState.running ||
-            running.taskId == null) {
-          return false;
-        }
-        process = running;
-        return find
-                    .byKey(ValueKey('task-activity:${process.taskId}'))
-                    .evaluate()
-                    .length ==
-                1 &&
-            idleHeader.evaluate().length == 1;
-      }, 'Idle with the detached process still running in the bottom bar');
+      await _until(
+        tester,
+        () {
+          final current = activity();
+          if (current?.kind != ThreadActivityKind.idle) return false;
+          final tasks = current!.tools.active;
+          if (tasks.length != 1) return false;
+          final running = tasks.single;
+          if (running.kind != ThreadActivityTaskKind.process ||
+              running.state != ThreadActivityToolState.running ||
+              running.taskId == null) {
+            return false;
+          }
+          process = running;
+          return find
+                  .byKey(
+                    ValueKey('agent-info-background-task:${process.taskId}'),
+                  )
+                  .evaluate()
+                  .length ==
+              1;
+        },
+        'Idle hides detached process in status bar and shows it in Agent Info sidebar',
+      );
       expect(process.originTurnId, started.turnId);
       expect(process.originProgramId, isNotEmpty);
       expect(process.domain, 'workspace');
       final processRow = find.byKey(
-        ValueKey('task-activity:${process.taskId}'),
+        ValueKey('agent-info-background-task:${process.taskId}'),
       );
       expect(processRow, findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(LiveStatusSurfaceView),
+          matching: find.byKey(const ValueKey('conversation-activity')),
+        ),
+        findsNothing,
+      );
 
       await send('[[process_across_turns_close]]');
       final finished = await waitForCompletedTurn(
@@ -184,7 +191,7 @@ void main() {
             (current.kind == ThreadActivityKind.idle &&
                 current.tools.active.isEmpty);
         return settled && processRow.evaluate().isEmpty;
-      }, 'original process leaves the bottom bar after the second Turn');
+      }, 'original process leaves Agent Info sidebar after the second Turn');
 
       await _until(
         tester,

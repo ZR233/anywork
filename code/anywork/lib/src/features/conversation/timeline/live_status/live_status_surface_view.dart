@@ -1,33 +1,26 @@
 import 'dart:async';
 
-import 'package:anywork_client/models.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../app/theme/studio_tokens.dart';
 import '../../../../l10n/studio_l10n.dart';
-import '../connectors/interaction_details_connector.dart';
 import '../state/chat_item_presentation.dart';
-import '../tools/tool_item_adapter.dart';
-import '../tools/tool_item_registry.dart';
 import '../widgets/conversation_activity_bar.dart';
 import '../widgets/conversation_activity_viewport.dart';
 import '../widgets/conversation_current_views.dart';
-import '../widgets/conversation_task_activity_view.dart';
 import '../widgets/timeline_activity_clock.dart';
 import '../widgets/timeline_activity_row.dart';
 import '../widgets/timeline_activity_section.dart';
 import '../widgets/timeline_markdown.dart';
 import '../widgets/timeline_reasoning_view.dart';
 import '../widgets/timeline_work_group_shell.dart';
-import '../work_group/items/tool_member_item.dart';
 import '../work_group/work_group_members_view.dart';
 import 'live_status_state.dart';
-import 'live_status_header_spec.dart';
 
-/// 实时状态栏唯一纯 UI 表面：直接消费扁平单状态 [LiveStatusState]。
+/// 实时状态栏唯一纯 UI 表面：直接消费 7 态互斥 [LiveStatusState]。
 ///
-/// 采用概念稿对齐的轻量卡片几何（固定 `32×32` 左侧图标槽与表格式等宽计时），
-/// 用布局区分思考、工具折叠列表、文本流输出与异常状态，杜绝二级副标题与重复堆叠行。
+/// 任意时刻底栏最多只呈现一张卡片；思考与工作组（含运行中命令与程序）统一由
+/// `_WorkingCard` 承载，展开后经增量列表局部刷新成员行。
 class LiveStatusSurfaceView extends StatelessWidget {
   const LiveStatusSurfaceView({
     required this.state,
@@ -36,7 +29,6 @@ class LiveStatusSurfaceView extends StatelessWidget {
     this.now,
     this.bodyBuilder,
     this.attachmentBuilder,
-    this.activity,
     super.key,
   });
 
@@ -46,76 +38,16 @@ class LiveStatusSurfaceView extends StatelessWidget {
   final DateTime Function()? now;
   final Widget Function(String id, String text)? bodyBuilder;
   final Widget Function(ChatItemPresentation item)? attachmentBuilder;
-  final ConversationActivityView? activity;
 
   @override
-  Widget build(BuildContext context) {
-    final current = activity;
-    final hasTasks = current?.activeTools.isNotEmpty ?? false;
-    final parked =
-        current != null &&
-        (current.kind == ConversationActivityKind.waiting ||
-            current.kind == ConversationActivityKind.idle) &&
-        (state is LiveStatusWorkingState ||
-            state is LiveStatusHidden ||
-            state is LiveStatusStreamingState);
-    final phase = parked
-        ? _ActivityPhaseHeader(activity: current)
-        : _buildPhase(context);
-    if (!hasTasks) return phase;
-    // The same active collection survives model streaming, Turn completion and
-    // interaction presentation. No task list is retained by the Flutter view.
-    final members = switch (state) {
-      LiveStatusWorkingState(:final items) => items,
-      _ => const <WorkGroupMember>[],
-    };
-    return ConversationActivityViewport(
-      key: viewportKey,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          phase,
-          ConversationActivityBar(
-            children: [
-              ConversationTaskActivityView(
-                activity: current!,
-                members: members,
-                now: now,
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildPhase(BuildContext context) => switch (state) {
+  Widget build(BuildContext context) => switch (state) {
     LiveStatusHidden() => const SizedBox.shrink(),
-    LiveStatusChildInteractionState(:final interactionId, :final payload) =>
-      ConversationActivityViewport(
-        key: viewportKey,
-        child: ReadOnlyInteractionDetails(
-          key: ValueKey(interactionId),
-          id: interactionId,
-          payload: payload,
-        ),
-      ),
     final LiveStatusWorkingState working => ConversationActivityBar(
       key: viewportKey,
       children: [
         _WorkingCard(
           key: ValueKey(('live-work', working.threadId)),
-          working: (activity?.activeTools.isEmpty ?? true)
-              ? working
-              : LiveStatusWorkingState(
-                  threadId: working.threadId,
-                  items: working.items
-                      .where((item) => item is! WorkGroupToolCall)
-                      .toList(),
-                  reasoningPreview: working.reasoningPreview,
-                  startedAtMs: working.startedAtMs,
-                ),
+          working: working,
           initiallyExpanded: liveWorkInitiallyExpanded,
           now: now,
           bodyBuilder: bodyBuilder,
@@ -159,37 +91,12 @@ class LiveStatusSurfaceView extends StatelessWidget {
       contentKey: const ValueKey('live-stopping'),
       child: _StoppingRow(stopping: stopping, now: now),
     ),
-    final LiveStatusAlertState alert => _SingleStatusCard(
+    final LiveStatusStorageBlockedState blocked => _SingleStatusCard(
       viewportKey: viewportKey,
-      contentKey: ValueKey(('live-alert', alert.kind)),
-      child: _AlertRow(alert: alert),
+      contentKey: ValueKey(('live-storage-blocked', blocked.severity)),
+      child: _StorageBlockedRow(blocked: blocked),
     ),
   };
-}
-
-class _ActivityPhaseHeader extends StatelessWidget {
-  const _ActivityPhaseHeader({required this.activity});
-
-  final ConversationActivityView activity;
-
-  @override
-  Widget build(BuildContext context) {
-    final spec = LiveStatusHeaderSpec.forActivity(context, activity);
-    return ConversationActivityBar(
-      children: [
-        TimelineActivityRow(
-          label: spec.label,
-          icon: spec.icon,
-          iconColor: spec.iconColor,
-          labelColor: spec.labelColor,
-          active: spec.active,
-          indicatorStyle: spec.indicatorStyle,
-          header: true,
-          expandable: false,
-        ),
-      ],
-    );
-  }
 }
 
 class _SingleStatusCard extends StatelessWidget {
@@ -244,21 +151,19 @@ class _WorkingCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (working.items.isEmpty) {
-      return TimelineActivitySection(
-        header: _buildHeader(context, expanded: false, expandable: false),
-      );
-    }
-
     final effectiveBodyBuilder = bodyBuilder ?? _defaultBodyBuilder;
+    final expandable = working.items.isNotEmpty;
     return TimelineWorkGroupShell(
-      scrollBody: true,
+      key: ValueKey(('live-work-shell', working.threadId)),
+      expandable: expandable,
+      bodyIsScrollable: true,
       railInset: 15.5,
       railContentInset: 25.5,
       initiallyExpanded: initiallyExpanded,
       disclosureKey: ValueKey('live-work-disclosure:${working.threadId}'),
+      storageKey: PageStorageKey('live-work-expanded:${working.threadId}'),
       headerBuilder: (context, expanded) =>
-          _buildHeader(context, expanded: expanded, expandable: true),
+          _buildHeader(context, expanded: expanded, expandable: expandable),
       bodyBuilder: (context) => WorkGroupMembersView(
         members: working.items,
         isLive: true,
@@ -289,9 +194,7 @@ class _WorkingCard extends StatelessWidget {
               );
         final preview = working.reasoningPreview?.trim();
         final hasSummary = preview != null && preview.isNotEmpty;
-        final fallbackTitle = expandable
-            ? context.l10n.timelineActivityTitle
-            : context.l10n.timelineReasoningActive;
+        final fallbackTitle = context.l10n.timelineReasoningActive;
         final titleStyle = context.text.bodySmall!.copyWith(
           color: context.colors.onSurface,
           fontSize: TimelineActivityRow.headerFontSize,
@@ -314,13 +217,10 @@ class _WorkingCard extends StatelessWidget {
                 .withValues(alpha: .75),
           );
         } else {
-          label = _activeToolHeadline(context) ?? fallbackTitle;
+          label = fallbackTitle;
           labelWidget = null;
         }
 
-        final indicator = working.hasRunningCommand && !hasSummary
-            ? TimelineActivityIndicatorStyle.circularProgress
-            : TimelineActivityIndicatorStyle.restingCat;
         return TimelineActivityRow(
           key: ValueKey('live-work-header:${working.threadId}'),
           label: label,
@@ -328,7 +228,7 @@ class _WorkingCard extends StatelessWidget {
           labelColor: titleStyle.color,
           icon: Icons.psychology_outlined,
           iconColor: StudioTone.active.indicator(context),
-          indicatorStyle: indicator,
+          indicatorStyle: TimelineActivityIndicatorStyle.restingCat,
           active: !reducedMotion,
           emphasized: true,
           header: true,
@@ -340,31 +240,6 @@ class _WorkingCard extends StatelessWidget {
         );
       },
     );
-  }
-
-  String? _activeToolHeadline(BuildContext context) {
-    final activeTool = working.items
-        .whereType<WorkGroupToolCall>()
-        .where((tool) => isLiveToolActive(tool.status))
-        .lastOrNull;
-    if (activeTool == null) return null;
-    final tool = workGroupToolPresentationFromMember(activeTool, isLive: true);
-    final adapter = timelineToolItemRegistry.resolveForPresentation(tool);
-    final controller = adapter.createController(tool);
-    try {
-      final summary = adapter.buildRowSummary(
-        TimelineToolItemContext(
-          buildContext: context,
-          l10n: context.l10n,
-          item: tool,
-          controller: controller,
-        ),
-      );
-      final trimmed = summary.label.trim();
-      return trimmed.isEmpty ? null : trimmed;
-    } finally {
-      controller.dispose();
-    }
   }
 }
 
@@ -494,66 +369,56 @@ class _StoppingRow extends StatelessWidget {
   }
 }
 
-class _AlertRow extends StatelessWidget {
-  const _AlertRow({required this.alert});
+class _StorageBlockedRow extends StatelessWidget {
+  const _StorageBlockedRow({required this.blocked});
 
-  final LiveStatusAlertState alert;
+  final LiveStatusStorageBlockedState blocked;
 
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final detail = alert.detail;
-    final (label, icon, iconColor, labelColor, isIssue) = switch (alert.kind) {
-      LiveAlertKind.approval => (
-        detail ?? l10n.statusInteractionToolApproval,
-        Icons.verified_outlined,
-        StudioTone.warning.indicator(context),
-        context.colors.onSurface,
-        false,
-      ),
-      LiveAlertKind.storageReady => (
+    final detail = blocked.detail;
+    final (
+      label,
+      icon,
+      iconColor,
+      labelColor,
+      isIssue,
+    ) = switch (blocked.severity) {
+      LiveStorageSeverity.resumeReady => (
         l10n.conversationActivityResumeReady,
         Icons.check_circle_outline,
         StudioTone.success.indicator(context),
         context.colors.onSurface,
         false,
       ),
-      LiveAlertKind.storageWarning => (
-        detail ??
-            (alert.storage?.pressurePaused == true
-                ? l10n.conversationActivityStoragePressure
-                : alert.storage?.resumeRequired == true
-                ? l10n.conversationActivityResumeRequired
-                : l10n.conversationActivitySavePaused),
-        alert.storage?.pressurePaused == true
-            ? Icons.storage_outlined
-            : alert.storage?.resumeRequired == true
-            ? Icons.sync_problem_outlined
-            : Icons.pause_circle_outline,
-        StudioTone.warning.indicator(context),
-        context.colors.onSurface,
-        false,
-      ),
-      LiveAlertKind.storageFault => (
+      LiveStorageSeverity.fault => (
         detail ?? l10n.conversationActivitySaveFailed,
         Icons.error_outline,
         context.colors.error,
         context.colors.error,
         true,
       ),
-      LiveAlertKind.disconnected => (
-        detail ?? l10n.liveStatusConnectionDisconnected,
-        Icons.cloud_off_outlined,
-        context.colors.error,
-        context.colors.error,
-        true,
+      LiveStorageSeverity.pressure => (
+        detail ?? l10n.conversationActivityStoragePressure,
+        Icons.storage_outlined,
+        StudioTone.warning.indicator(context),
+        context.colors.onSurface,
+        false,
       ),
-      LiveAlertKind.error => (
-        detail ?? l10n.conversationActivityAttentionDefault,
-        Icons.error_outline,
-        context.colors.error,
-        context.colors.error,
-        true,
+      LiveStorageSeverity.resumeRequired => (
+        detail ?? l10n.conversationActivityResumeRequired,
+        Icons.sync_problem_outlined,
+        StudioTone.warning.indicator(context),
+        context.colors.onSurface,
+        false,
+      ),
+      LiveStorageSeverity.paused => (
+        detail ?? l10n.conversationActivitySavePaused,
+        Icons.pause_circle_outline,
+        StudioTone.neutral.indicator(context),
+        context.colors.onSurfaceVariant,
+        false,
       ),
     };
 
@@ -564,7 +429,7 @@ class _AlertRow extends StatelessWidget {
       labelColor: labelColor,
       isIssue: isIssue,
       active: false,
-      emphasized: true,
+      emphasized: blocked.severity != LiveStorageSeverity.paused,
       header: true,
       expandable: false,
       semanticsLabel: label,

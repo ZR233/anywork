@@ -12,11 +12,13 @@ class TimelineWorkGroupShell extends StatefulWidget {
   const TimelineWorkGroupShell({
     required this.headerBuilder,
     required this.bodyBuilder,
+    this.expandable = true,
     this.initiallyExpanded = false,
     this.onExpandedChanged,
     this.disclosureKey,
     this.storageKey,
     this.scrollBody = false,
+    this.bodyIsScrollable = false,
     this.railInset = 9.5,
     this.railContentInset = 17.5,
     this.bodyPadding = const EdgeInsets.only(top: 5, bottom: 3),
@@ -26,11 +28,13 @@ class TimelineWorkGroupShell extends StatefulWidget {
 
   final Widget Function(BuildContext context, bool expanded) headerBuilder;
   final WidgetBuilder bodyBuilder;
+  final bool expandable;
   final bool initiallyExpanded;
   final ValueChanged<bool>? onExpandedChanged;
   final Key? disclosureKey;
   final PageStorageKey<Object>? storageKey;
   final bool scrollBody;
+  final bool bodyIsScrollable;
   final double railInset;
   final double railContentInset;
   final EdgeInsetsGeometry bodyPadding;
@@ -116,17 +120,21 @@ class _TimelineWorkGroupShellState extends State<TimelineWorkGroupShell> {
       animationStyle: MediaQuery.disableAnimationsOf(context)
           ? AnimationStyle.noAnimation
           : null,
-      headerBuilder: (context, animation) => Semantics(
-        button: true,
-        expanded: _disclosure.isExpanded,
-        child: InkWell(
-          onTap: _disclosure.toggle,
-          borderRadius: widget.headerBorderRadius,
-          child: widget.headerBuilder(context, _disclosure.isExpanded),
-        ),
-      ),
+      headerBuilder: (context, animation) => widget.expandable
+          ? Semantics(
+              button: true,
+              expanded: _disclosure.isExpanded,
+              child: InkWell(
+                onTap: _disclosure.toggle,
+                borderRadius: widget.headerBorderRadius,
+                child: widget.headerBuilder(context, _disclosure.isExpanded),
+              ),
+            )
+          : widget.headerBuilder(context, false),
       bodyBuilder: (context, animation) {
-        if (!_disclosure.isExpanded) return const SizedBox.shrink();
+        if (!widget.expandable || !_disclosure.isExpanded) {
+          return const SizedBox.shrink();
+        }
         final content = Padding(
           padding: widget.bodyPadding,
           child: TimelineActivityRail(
@@ -135,7 +143,7 @@ class _TimelineWorkGroupShellState extends State<TimelineWorkGroupShell> {
             child: Builder(builder: widget.bodyBuilder),
           ),
         );
-        return widget.scrollBody
+        return widget.scrollBody && !widget.bodyIsScrollable
             ? SingleChildScrollView(primary: false, child: content)
             : content;
       },
@@ -144,7 +152,10 @@ class _TimelineWorkGroupShellState extends State<TimelineWorkGroupShell> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           header,
-          widget.scrollBody ? Flexible(child: body) : body,
+          if (widget.expandable)
+            (widget.scrollBody || widget.bodyIsScrollable)
+                ? Flexible(fit: FlexFit.loose, child: body)
+                : body,
         ],
       ),
     );

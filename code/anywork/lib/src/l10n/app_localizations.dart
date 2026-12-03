@@ -16221,6 +16221,36 @@ abstract class AppLocalizations {
   /// **'Periodic wakeups disabled'**
   String get conversationTaskWakeDisabled;
 
+  /// No description provided for @agentInfoBackgroundTasks.
+  ///
+  /// In en, this message translates to:
+  /// **'Background tasks'**
+  String get agentInfoBackgroundTasks;
+
+  /// No description provided for @agentInfoRunningChildThreads.
+  ///
+  /// In en, this message translates to:
+  /// **'Running sub-threads'**
+  String get agentInfoRunningChildThreads;
+
+  /// No description provided for @agentInfoChildStatusRunning.
+  ///
+  /// In en, this message translates to:
+  /// **'Running'**
+  String get agentInfoChildStatusRunning;
+
+  /// No description provided for @agentInfoChildStatusWaiting.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting for input'**
+  String get agentInfoChildStatusWaiting;
+
+  /// No description provided for @agentInfoChildStatusStopping.
+  ///
+  /// In en, this message translates to:
+  /// **'Stopping'**
+  String get agentInfoChildStatusStopping;
+
   /// No description provided for @agentInfoObservedCalls.
   ///
   /// In en, this message translates to:
