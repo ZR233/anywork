@@ -214,6 +214,7 @@ final class ProductionStudioHarness {
       graph.client.transport,
       (_) {},
       remainingMs: 30000,
+      flushDraft: graph.client.drafts.startDraft.flushForExit,
       closeClient: (budget) => graph.close(budget: budget),
       closeRoot: graph.closeLifecycleRoot,
     );

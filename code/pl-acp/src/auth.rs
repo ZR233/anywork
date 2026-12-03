@@ -276,7 +276,7 @@ impl fmt::Display for AuthStage {
 pub struct AuthError {
     kind: AuthFailureKind,
     stage: AuthStage,
-    source: Option<RedactedRpcFailure>,
+    source: Option<Box<RedactedRpcFailure>>,
     probe_session_id: Option<crate::session::schema::SessionId>,
 }
 
@@ -301,13 +301,13 @@ impl AuthError {
     /// 服务端 JSON-RPC 错误码，仅用于安全诊断，不参与恢复决策。
     #[must_use]
     pub fn rpc_code(&self) -> Option<i32> {
-        self.source.as_ref().map(RedactedRpcFailure::code)
+        self.source.as_deref().map(RedactedRpcFailure::code)
     }
 
     /// 本次失败是否是服务端要求登录。
     pub(crate) fn is_auth_required(&self) -> bool {
         self.source
-            .as_ref()
+            .as_deref()
             .is_some_and(RedactedRpcFailure::is_auth_required)
     }
 
@@ -351,7 +351,7 @@ impl AuthError {
         Self {
             kind,
             stage,
-            source: Some(RedactedRpcFailure { error }),
+            source: Some(Box::new(RedactedRpcFailure { error })),
             probe_session_id: None,
         }
     }
@@ -384,7 +384,7 @@ impl fmt::Display for AuthError {
 impl std::error::Error for AuthError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         self.source
-            .as_ref()
+            .as_deref()
             .map(|source| source as &(dyn std::error::Error + 'static))
     }
 }

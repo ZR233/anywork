@@ -78,6 +78,7 @@ Future<StudioExitReport> runStudioShutdown(
   required int remainingMs,
   StudioExitIntent intent = StudioExitIntent.exit,
   String? updateVersion,
+  Future<void>? Function()? flushDraft,
   Future<CloseReport> Function(ClientCloseBudget budget)? closeClient,
   Future<CloseReport> Function(ClientCloseBudget budget)? closeRoot,
 }) async {
@@ -113,8 +114,28 @@ Future<StudioExitReport> runStudioShutdown(
     );
   }
 
-  // 尽早同步封闭退出准入：一经进入关闭就封闭新的 mutation/订阅，绝不因随后的 Dart 进度
-  // 订阅取消挂住而允许新的 mutation 借机进入。
+  // 草稿编辑在退出请求时冻结，最后一次保存仍需要可写的桥接通道。
+  try {
+    final pending = flushDraft?.call();
+    if (pending != null) await pending.timeout(budget.remaining);
+  } catch (error, stackTrace) {
+    final correlationId = _correlationOf(error);
+    issues.add(
+      StudioShutdownIssue(
+        stage: 'draft-flush',
+        code: error is TimeoutException ? 'shutdownTimeout' : 'draftSaveFailed',
+        message: 'The new session draft could not be saved before shutdown.',
+        retryable: false,
+        correlationId: correlationId,
+      ),
+    );
+    recordDartError(
+      error,
+      stackTrace,
+      stage: 'draft-flush',
+      correlationId: correlationId,
+    );
+  }
   api.sealForShutdown();
   // 本地受控进度：bridge 关机进度流在 runtime 收束前即被取消，故不依赖它仍存活；终态
   // `Stopped` 只由协调器在可靠 Clean 之后发布。

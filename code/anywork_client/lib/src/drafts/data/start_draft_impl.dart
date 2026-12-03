@@ -45,7 +45,8 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
   ({String inputId, int editVersion})? _rejectedStart;
   Future<bool>? _submission;
   Future<void>? _closing;
-  bool _saveQueued = false;
+  Timer? _saveTimer;
+  bool _exitRequested = false;
   String? _workspaceId;
   StartSessionProjectDraft _project = const StartSessionProjectDraft();
   Map<AcpConfigId, AcpSessionConfigValueView> _acpSelections = const {};
@@ -64,6 +65,7 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
 
   bool get _editable =>
       !_closed &&
+      !_exitRequested &&
       !_dependencies.isClosed &&
       _submission == null &&
       _pendingStart == null;
@@ -82,7 +84,7 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
 
   @override
   Future<void> open(String workspaceId) async {
-    if (_closed || _dependencies.isClosed) return;
+    if (_closed || _exitRequested || _dependencies.isClosed) return;
     final changed = _workspaceId != workspaceId;
     if (!changed && _saved != null) return;
     _workspaceId = workspaceId;
@@ -205,24 +207,25 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
   }
 
   void _scheduleSave() {
-    if (_saveQueued) return;
-    _saveQueued = true;
-    unawaited(
-      _writes
-          .enqueue(_save)
-          .then<void>(
-            (_) {},
-            onError: (Object error, StackTrace stack) {
-              if (_workspaceId case final workspace?) {
-                _dependencies.attachments.reportNewThreadFailure(
-                  workspace,
-                  error,
-                );
-              }
-            },
-          )
-          .whenComplete(() => _saveQueued = false),
-    );
+    _saveTimer?.cancel();
+    _saveTimer = Timer(const Duration(milliseconds: 300), () {
+      _saveTimer = null;
+      unawaited(
+        _writes
+            .enqueue(_save)
+            .then<void>(
+              (_) {},
+              onError: (Object error, StackTrace stack) {
+                if (_workspaceId case final workspace?) {
+                  _dependencies.attachments.reportNewThreadFailure(
+                    workspace,
+                    error,
+                  );
+                }
+              },
+            ),
+      );
+    });
   }
 
   int? _connectionRevision(String accountId) => _dependencies
@@ -274,6 +277,8 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
   }
 
   Future<SavedSessionDraft> _save() async {
+    _saveTimer?.cancel();
+    _saveTimer = null;
     var saved = await _load();
     while (_savedVersion != _editVersion) {
       final version = _editVersion;
@@ -544,7 +549,12 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
         _editVersion++;
       }
       final draft = retry == null ? await _save() : await _load();
-      if (_closing != null || _closed || _dependencies.isClosed) return false;
+      if (_exitRequested ||
+          _closing != null ||
+          _closed ||
+          _dependencies.isClosed) {
+        return false;
+      }
       final request =
           retry ??
           SessionDraftStartRequest(
@@ -734,6 +744,7 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
 
   @override
   Future<bool> retrySubmission(String workspaceId, String inputId) async {
+    if (_exitRequested) return false;
     final request = _pendingStart;
     if (request == null) {
       final rejection = _rejectedStart;
@@ -825,7 +836,10 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
 
   @override
   Future<void> discard() {
-    if (_closed || _dependencies.isClosed || _submission != null) {
+    if (_closed ||
+        _exitRequested ||
+        _dependencies.isClosed ||
+        _submission != null) {
       return Future.value();
     }
     return _writes.enqueue(() async {
@@ -851,15 +865,24 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
   }
 
   @override
+  Future<void>? flushForExit() {
+    _exitRequested = true;
+    _saveTimer?.cancel();
+    _saveTimer = null;
+    if (_closed || _pendingStart != null || _editVersion == _savedVersion) {
+      return null;
+    }
+    return _writes.enqueue(_save).then<void>((_) {});
+  }
+
+  @override
   Future<void> close() => _closing ??= _close();
 
   Future<void> _close() async {
     _accountObservation?.cancel();
     _authObservation?.cancel();
     try {
-      if (_pendingStart == null && _editVersion != _savedVersion) {
-        await _writes.enqueue(_save);
-      }
+      await flushForExit();
     } finally {
       _closed = true;
       _writes.seal();

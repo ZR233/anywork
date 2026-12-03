@@ -670,9 +670,9 @@ impl StudioRuntime {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             ensure!(
-                !running
+                running
                     .as_ref()
-                    .is_some_and(|start| start.request != request),
+                    .is_none_or(|start| start.request == request),
                 StudioError::new(
                     StudioErrorCode::Busy,
                     "another first input is running",

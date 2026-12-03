@@ -632,6 +632,21 @@ StudioTurnView _inputTurn(
 );
 
 void main() {
+  test('exit flushes the newest draft before the save timer fires', () async {
+    final transport = _DraftTransport();
+    final client = await _client(transport);
+    addTearDown(() => _close(client, transport));
+    final owner = client.drafts.startDraft;
+    await owner.open(_project.id);
+    owner.updateDraft(_project.id, '初稿');
+    owner.updateDraft(_project.id, '退出前的最新输入');
+    expect((await transport.openSessionDraft()).edit.project.text, isEmpty);
+    await owner.flushForExit();
+    owner.updateDraft(_project.id, '退出后不能写入');
+    expect((await transport.openSessionDraft()).edit.project.text, '退出前的最新输入');
+    expect(await owner.submit(_project.id), isFalse);
+  });
+
   test(
     'the saved draft retains image types and clipboard bytes across targets',
     () async {

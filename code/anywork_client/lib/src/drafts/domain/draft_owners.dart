@@ -64,6 +64,9 @@ abstract interface class StartSessionDraftOwner {
   void markInputsPresented(Iterable<String> inputIds);
   ModeModelRouteView resolveRoute(ThreadModeId mode);
   Future<void> discardProject(String workspaceId);
+
+  /// Freezes edits and flushes an editable draft before transport shutdown.
+  Future<void>? flushForExit();
   Future<void> close();
 }
 
