@@ -849,7 +849,16 @@ async fn program_source_survives_fragmented_responses_http_and_websocket() {
         let snapshot = thread.snapshot();
         let effects = thread.effects().await.unwrap();
         thread.close().await.unwrap();
-        let requests = fixture.finish().await.unwrap();
+        let report = fixture.shutdown().await.unwrap();
+        report.verify().unwrap_or_else(|error| {
+            panic!("{}: expected a committed Program result: {error:#}; request input and continuation: {:?}",
+                if ws { "WebSocket" } else { "HTTP" },
+                report.requests.last().map(|request| (
+                    &request.body["input"],
+                    &request.body["previous_response_id"],
+                )));
+        });
+        let requests = report.requests;
         result.unwrap();
         assert_eq!(requests.len(), 2);
         let declaration = requests[0].body["tools"]

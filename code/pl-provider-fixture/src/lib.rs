@@ -4806,7 +4806,11 @@ fn match_step(
                             && body["input"].to_string().contains(marker)
                     }
                     RequestMatch::Delivery { marker, step } => {
-                        *step == index && user_messages_contain(body, marker)
+                        *step == index
+                            && user_messages_contain(
+                                &step_context(body, &script.steps[index].request),
+                                marker,
+                            )
                     }
                     RequestMatch::AgentReport { marker, step } => {
                         *step == index && agent_report_contains(body, marker)
