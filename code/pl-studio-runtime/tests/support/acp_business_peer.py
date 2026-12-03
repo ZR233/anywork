@@ -12,6 +12,10 @@ stdio_endpoints = set()
 stdio_capabilities = set()
 stdio_sessions = 0
 permission_prompts = {}
+def format_config(current):
+    return [{'id':'format','name':'Output format','type':'select',
+        'currentValue':current,'options':[{'value':'plain','name':'Plain'}, {'value':'json','name':'JSON'}]}]
+
 def emit(value):
     sys.stdout.write(json.dumps(value) + '\n')
     sys.stdout.flush()
@@ -89,6 +93,8 @@ for line in sys.stdin:
             result = {'sessionId':sid}
             if mode == 'probe-empty':
                 result['configOptions'] = []
+            elif mode == 'config':
+                result['configOptions'] = format_config('plain')
             emit({'jsonrpc':'2.0','id':rid,'result':result})
             continue
         if mode == 'mcp-http':
@@ -190,12 +196,10 @@ for line in sys.stdin:
                     'options':[{'value':token, 'name':f'peer: {url} {authorization} {token}'}],
                 })
         if mode == 'config':
-            result['configOptions']=[{'id':'format','name':'Output format','type':'select',
-                'currentValue':'plain','options':[{'value':'plain','name':'Plain'}, {'value':'json','name':'JSON'}]}]
+            result['configOptions'] = format_config('plain')
     elif method == 'session/set_config_option':
         assert msg['params']['configId'] == 'format'
-        result={'configOptions':[{'id':'format','name':'Output format','type':'select',
-            'currentValue':msg['params']['value'],'options':[{'value':'plain','name':'Plain'}, {'value':'json','name':'JSON'}]}]}
+        result={'configOptions':format_config(msg['params']['value'])}
     elif method == 'session/prompt':
         sid=msg['params']['sessionId']
         assert sid

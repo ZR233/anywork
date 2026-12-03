@@ -235,21 +235,25 @@ impl StudioRuntime {
 
         // D4：会话工作区在发布 Thread 之前就已确定。`worktree` 先做前置校验与物理创建，
         // 再记录 `active` lease；任一阶段失败都让命令失败且不留下已发布 Thread。
-        let identity = match &draft_start {
-            Some(start) => {
-                let start = start.clone();
+        let identity = if let Some(start) = &draft_start {
+            let start = start.clone();
+            Some(
                 tokio::task::spawn_blocking(move || start.begin())
                     .await??
-                    .identity
-            }
-            None => crate::studio::ids::new_root_identity()?,
+                    .identity,
+            )
+        } else {
+            None
         };
-        let thread_id = identity.thread_id.as_str();
+        let thread_id = identity.as_ref().map_or_else(
+            || crate::studio::ids::new_id("thread"),
+            |identity| identity.thread_id.to_string(),
+        );
         let workspace_started = std::time::Instant::now();
         let (workspace_path, mut session_lease) = self
             .prepare_first_workspace(
                 &project,
-                thread_id,
+                &thread_id,
                 request.workspace_mode,
                 &report,
                 draft_start.as_ref(),
@@ -266,25 +270,30 @@ impl StudioRuntime {
             let path = workspace_path.clone();
             if let Err(error) = tokio::task::spawn_blocking(move || start.promote(path)).await? {
                 self.settle_session_worktree_failure(
-                    thread_id,
+                    &thread_id,
                     Some("the session draft could not be promoted"),
                 )
                 .await;
                 return Err(error);
             }
         }
-        let (mut delta, mut session, agent) = DirectoryDelta::register_session_with_identity(
-            crate::studio::store::directory::SessionDirectoryUpsert {
-                session_id: identity.session_id.as_str().to_owned(),
-                workspace_id: &request.workspace_id,
-                title: &provisional,
-                mode: request.mode,
-                workspace_mode: request.workspace_mode,
-                workspace_path,
-                role: crate::config::ROOT_AGENT_ROUTE_KEY,
-            },
-            identity,
-        )?;
+        let upsert = crate::studio::store::directory::SessionDirectoryUpsert {
+            session_id: identity.as_ref().map_or_else(
+                || thread_id.clone(),
+                |identity| identity.session_id.to_string(),
+            ),
+            workspace_id: &request.workspace_id,
+            title: &provisional,
+            mode: request.mode,
+            workspace_mode: request.workspace_mode,
+            workspace_path,
+            role: crate::config::ROOT_AGENT_ROUTE_KEY,
+        };
+        let (mut delta, mut session, agent) = if let Some(identity) = identity {
+            DirectoryDelta::register_session_with_identity(upsert, identity)?
+        } else {
+            DirectoryDelta::register_session(upsert)
+        };
         session.delegation_mode = request
             .delegation_mode
             .unwrap_or(config.config.delegation.mode);
