@@ -243,7 +243,7 @@ Studio 的 `AcpSessionOpen` 同时交付 target、可选的唯一观察入口及
 
 ### 统计观测、费用归属与 AGY 测量
 
-`pl-acp` 通过可选的 `OpenRequest.on_statistics_observation`（`OnStatisticsObservation`）交付协议边界的原始统计事实；回调只允许非阻塞的有界受理（如 `try_send`），不得等待或回调 session。五类事实都自包含 run 身份与派发时冻结的配置，消费者不依赖投递顺序，并容忍终态先于 `PromptStarted` 到达：
+`pl-acp` 通过可选的 `OpenRequest.on_statistics_observation`（`OnStatisticsObservation`）交付协议边界的原始统计事实。会话在锁内确定事实归属，在锁外交付。回调使用 `try_send` 等非阻塞的有界受理方式。消费者按 run 匹配事实，首条用量或终态可以早于 `PromptStarted` 到达。User 和 Host 发给对端的 prompt 都产生统计记录。
 
 | 事实 | 含义 |
 | --- | --- |
@@ -252,6 +252,8 @@ Studio 的 `AcpSessionOpen` 同时交付 target、可选的唯一观察入口及
 | `UsageUpdate` | 一条 `usage_update`：`usage` 是当前上下文占用，`cost` 是会话级累计快照；`run` 为通知到达时的活动 prompt，prompt 之间为 `None` |
 | `PromptCompleted` | 每个 prompt 恰好一条终态，无论是否产生正文：`outcome` 为成功、失败或取消；只有成功且请求带正文的 prompt 携带 `successful_prompt_window` 与 `text_performance`；`usage`/`cost` 是 owner 在完成时保留的会话级值，不是逐 prompt 累计 |
 | `SessionClosed` | 驱动在该 prompt 没有结算结果时结束：这是该 prompt 唯一的终态，从不宣称成功 |
+
+关闭 ACP 执行实例时，Studio 在协议驱动退出、已取得归属的锁外观测交付完成且测量任务结算后结束统计租约。等待超时时保留租约和未完成的关闭责任，由下一次关闭继续结算。
 
 终态回调在原运行身份仍可证明时冻结 model、effort、account、run、完成时间与已有的 `SuccessfulPromptWindow`；不使用 `watch<latest completion>` 作为唯一终态采集通道，因为快速连续的 prompt 可能被合并。原 owner 继续保留协议所需的 `latest_usage`、`latest_cost` 与 `latest_text_performance`，会话信息快照（`AcpSessionInfoSnapshot`）在运行期维护最近一次读数，重新附着驻留会话时由 `Accepted.infoSnapshot` 和 `AcpBusinessSnapshot` 交付；这些快照只承担协议自身的上下文与费用读数，冷启动或冷恢复从当前实例重新采集，不再从已识别服务读取实测速度，也不作为吞吐来源。
 

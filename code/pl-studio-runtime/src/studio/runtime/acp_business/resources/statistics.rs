@@ -7,7 +7,7 @@
 //!
 //! | SDK 事实                          | 统计输入                                                                |
 //! |-----------------------------------|-------------------------------------------------------------------------|
-//! | `PromptStarted`                   | 记住 run 的起点，供上下文 Live 样本报告 elapsed                            |
+//! | `PromptStarted`                   | 登记 run 的 Live 基线；迟到时沿用已有 elapsed 并报告暂存的占用               |
 //! | `TextProgress`                    | `Live`：估算输出 token 与 elapsed，`Evidence::Estimated`                  |
 //! | `UsageUpdate { run, usage }`      | `Live`：只带上下文 used/size，不带 token——它是当前占用，不是累计用量        |
 //! | `UsageUpdate { cost }`            | `AcpCost`：对端累计快照；接管会话的首个报告是 baseline 候选                 |
@@ -16,14 +16,21 @@
 //!
 //! `usage.used/size` 永远不会进入 token 计数；对端 `cost` 是会话级累计快照，只经
 //! `AcpCost` 进入归属计算，从不写进单条终态。
+//!
+//! 协议驱动任务与 SDK 回调任务之间不保证 `PromptStarted`、`TextProgress`、
+//! `UsageUpdate` 的到达顺序。基线按 run 登记：尚未见到 start 的 run 把最新一份占用
+//! 暂存，随它的 start 或进度一起报告；迟到的 start 不重置已有 elapsed。已出终态的 run
+//! 是 `sequence` 水位：不比它新的 start/进度/占用，以及比当前 run 更旧的同类事实，都是
+//! 迟到旧事实，不报告也不改基线。
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use pl_acp::session::{
-    CostSnapshot, OnStatisticsObservation, PromptCompleted, PromptOutcome, RunId, SessionClosed,
-    StatisticsObservation, SuccessfulPromptWindow, TimedTextPerformance, UsageObservation,
+    CostSnapshot, OnStatisticsObservation, PromptCompleted, PromptOutcome, PromptStarted, RunId,
+    SessionClosed, StatisticsObservation, SuccessfulPromptWindow, TimedTextPerformance,
+    UsageObservation, UsageSnapshot,
 };
 use pl_protocol::FirstOutputSource;
 use pl_studio_statistics::{
@@ -60,8 +67,8 @@ pub(super) struct AcpStatistics {
     remote_session: OnceLock<String>,
     /// 本实例内单调的来源序号，供 Live 差分与费用报告排序。
     sequence: AtomicU64,
-    /// 当前 run 最近一次报告的 elapsed；上下文 Live 样本沿用它，不把 0 当成观测值。
-    elapsed: Mutex<Option<(RunId, u64)>>,
+    /// 当前 run 的 Live 基线：最近一次报告的 elapsed 与缺 start 时暂存的上下文占用。
+    live: Mutex<LiveBaseline>,
     /// 接管会话是否已经报告过一次费用。
     cost_reported: AtomicBool,
     /// AGY 测量 worker 的有界队列；`None` 表示源不可识别或 worker 尚未就位。
@@ -96,7 +103,7 @@ impl AcpStatistics {
             session_origin,
             remote_session: OnceLock::new(),
             sequence: AtomicU64::new(0),
-            elapsed: Mutex::new(None),
+            live: Mutex::new(LiveBaseline::default()),
             cost_reported: AtomicBool::new(false),
             measurement: OnceLock::new(),
             cancellation,
@@ -134,12 +141,7 @@ impl AcpStatistics {
 
     fn observe(&self, observation: StatisticsObservation) {
         match observation {
-            StatisticsObservation::PromptStarted(started) => {
-                *self
-                    .elapsed
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((started.run, 0));
-            }
+            StatisticsObservation::PromptStarted(started) => self.started(&started),
             StatisticsObservation::TextProgress(progress) => self.text_progress(&progress),
             StatisticsObservation::UsageUpdate(update) => self.usage_update(&update),
             StatisticsObservation::PromptCompleted(completed) => self.completed(&completed),
@@ -147,24 +149,81 @@ impl AcpStatistics {
         }
     }
 
+    /// SDK 回调可能跑在另一任务上：start 晚于同一 run 的进度/占用到达时沿用现有
+    /// elapsed，不重置基线；此前暂存的上下文占用随 start 一起报告。已结束或比当前
+    /// run 更旧的 start 是迟到旧事实，不能重置前台。
+    fn started(&self, started: &PromptStarted) {
+        // 锁内只读写基线；受理在锁外，hook 永不阻塞。
+        let (elapsed_ms, context) = {
+            let mut live = self
+                .live
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if live.is_stale(started.run) {
+                return;
+            }
+            let elapsed_ms = match live.run {
+                Some((current, elapsed_ms)) if current == started.run => elapsed_ms,
+                _ => {
+                    live.run = Some((started.run, 0));
+                    0
+                }
+            };
+            (elapsed_ms, take_context(&mut live, started.run))
+        };
+        if let Some((used, size)) = context {
+            self.submit_live(started.run, elapsed_ms, None, Some(used), Some(size));
+        }
+    }
+
     fn text_progress(&self, progress: &TimedTextPerformance) {
         let elapsed_ms = progress.performance.response_millis;
-        self.retain_elapsed(progress.run, elapsed_ms);
+        // 锁内只读写基线；受理在锁外，hook 永不阻塞。
+        let context = {
+            let mut live = self
+                .live
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if live.is_stale(progress.run) {
+                return;
+            }
+            live.run = Some((progress.run, elapsed_ms));
+            take_context(&mut live, progress.run)
+        };
+        let (context_used_tokens, context_size_tokens) =
+            context.map_or((None, None), |(used, size)| (Some(used), Some(size)));
         self.submit_live(
             progress.run,
             elapsed_ms,
             Some(pl_model::completion::estimate_text_tokens(
                 progress.performance.characters,
             )),
-            None,
-            None,
+            context_used_tokens,
+            context_size_tokens,
         );
     }
 
     fn usage_update(&self, update: &UsageObservation) {
-        if let Some(run) = update.run
-            && let Some(elapsed_ms) = self.elapsed_of(run)
-        {
+        // 已登记的 run 立即沿用它的 elapsed 报告占用；尚未见到 start 的更新 run 只暂存
+        // 最新一份占用（它是当前占用，不是累计用量），等 start 或进度到达再报告。
+        // 已结束或比当前 run 更旧的占用是迟到旧事实，不报告也不占暂存槽。
+        let started = update.run.and_then(|run| {
+            let mut live = self
+                .live
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if live.is_stale(run) {
+                return None;
+            }
+            match live.run {
+                Some((current, elapsed_ms)) if current == run => Some((run, elapsed_ms)),
+                _ => {
+                    live.context = Some((run, update.usage));
+                    None
+                }
+            }
+        });
+        if let Some((run, elapsed_ms)) = started {
             self.submit_live(
                 run,
                 elapsed_ms,
@@ -395,34 +454,55 @@ impl AcpStatistics {
         }
     }
 
-    fn retain_elapsed(&self, run: RunId, elapsed_ms: u64) {
-        *self
-            .elapsed
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((run, elapsed_ms));
-    }
-
-    fn elapsed_of(&self, run: RunId) -> Option<u64> {
-        self.elapsed
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .filter(|(current, _)| *current == run)
-            .map(|(_, elapsed_ms)| elapsed_ms)
-    }
-
+    /// 终态已受理：这个 run 不再报告 Live，迟到的进度/占用不能附到别的 run 上；它成为
+    /// 水位，不比它新的 start/usage/progress 都是迟到旧事实。
     fn forget_run(&self, run: RunId) {
-        let mut elapsed = self
-            .elapsed
+        let mut live = self
+            .live
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if elapsed.is_some_and(|(current, _)| current == run) {
-            *elapsed = None;
+        if matches!(live.run, Some((current, _)) if current == run) {
+            live.run = None;
+        }
+        if matches!(live.context, Some((current, _)) if current == run) {
+            live.context = None;
+        }
+        if live.settled.is_none_or(|last| last.sequence < run.sequence) {
+            live.settled = Some(run);
         }
     }
 
     fn next_sequence(&self) -> u64 {
         self.sequence.fetch_add(1, Ordering::Relaxed) + 1
     }
+}
+
+/// 当前 run 的 Live 基线：run 与最近一次报告的 elapsed（上下文 Live 样本沿用它，不把 0
+/// 当成观测值）；缺 start 时暂存的最新一份上下文占用；最近一个已出终态的 run 水位。
+#[derive(Default)]
+struct LiveBaseline {
+    run: Option<(RunId, u64)>,
+    context: Option<(RunId, UsageSnapshot)>,
+    settled: Option<RunId>,
+}
+
+impl LiveBaseline {
+    /// 迟到的旧事实：run 已结束（含同一 run 再来的 start/进度/占用），或比当前登记的
+    /// run 更旧。跨任务的到达顺序不保证，这类样本不能重置前台，也不占暂存槽。instance
+    /// 在一个执行代次内固定，来自别的 instance 的 run 无从比较，同样拒绝。
+    fn is_stale(&self, run: RunId) -> bool {
+        let ended = |last: RunId| last.instance != run.instance || run.sequence <= last.sequence;
+        let older =
+            |current: RunId| current.instance != run.instance || run.sequence < current.sequence;
+        matches!(self.settled, Some(last) if ended(last))
+            || matches!(self.run, Some((current, _)) if older(current))
+    }
+}
+
+/// 取出暂存的 `run` 上下文占用；别的 run 的占用继续等待它自己的事实。
+fn take_context(live: &mut LiveBaseline, run: RunId) -> Option<(u64, u64)> {
+    let (_, usage) = live.context.take_if(|(current, _)| *current == run)?;
+    Some((usage.used, usage.size))
 }
 
 fn run_id(run: RunId) -> String {
@@ -1007,6 +1087,216 @@ mod tests {
         assert_eq!(usd.reported_acp_attributed, Some(0.35));
         assert_eq!(usd.completeness, Completeness::Complete);
         assert_eq!(snapshot.totals.estimated.output_tokens.known, 160);
+        assert_eq!(snapshot.totals.acp_prompts.succeeded, 2);
+        drop(subscription);
+        harness.close().await
+    }
+
+    #[tokio::test]
+    async fn usage_update_before_start_is_reported_with_the_late_start() -> Result<()> {
+        let harness = harness(AcpCostSessionOrigin::Fresh).await;
+        let mut subscription = harness
+            .service
+            .subscribe_agent(harness.agent.clone())
+            .await?;
+        // SDK 回调任务先于协议驱动任务报告占用：没有 start 就不附到任何 run，也不丢。
+        harness
+            .statistics
+            .observe(usage_update(Some(1), 40_000, 200_000, None));
+        harness
+            .statistics
+            .observe(usage_update(Some(1), 50_000, 200_000, None));
+        assert!(
+            harness.snapshot().await?.active.is_none(),
+            "a usage report without its start is not attached to any run"
+        );
+        // 迟到的 start 只带出最新一份占用；run 从 0 起算，没有可差分的速率。
+        harness.statistics.observe(started(1));
+        let live = wait_for(&mut subscription, |snapshot| {
+            snapshot
+                .active
+                .as_ref()
+                .is_some_and(|active| active.context_used_tokens.is_some())
+        })
+        .await?;
+        let active = live.active.as_ref().expect("active run");
+        assert_eq!(active.run_id, "7:1");
+        assert_eq!(active.context_used_tokens, Some(50_000));
+        assert_eq!(active.context_size_tokens, Some(200_000));
+        assert_eq!(active.elapsed_ms, 0);
+        assert!(active.live_rate.is_none());
+        harness.statistics.observe(completed(
+            1,
+            PromptOutcome::Succeeded,
+            Some(2_000),
+            Some((320, 2_000)),
+        ));
+        let snapshot = harness.snapshot().await?;
+        assert!(!snapshot.health.statistics_gap);
+        assert!(!snapshot.health.live_gap);
+        assert_eq!(snapshot.totals.acp_prompts.succeeded, 1);
+        drop(subscription);
+        harness.close().await
+    }
+
+    #[tokio::test]
+    async fn a_late_start_does_not_reset_the_elapsed_baseline() -> Result<()> {
+        let harness = harness(AcpCostSessionOrigin::Fresh).await;
+        let mut subscription = harness
+            .service
+            .subscribe_agent(harness.agent.clone())
+            .await?;
+        // 占用先于 start 和进度到达：随首条进度一起报告，沿用进度的 elapsed，不是 0。
+        harness
+            .statistics
+            .observe(usage_update(Some(1), 40_000, 200_000, None));
+        harness.statistics.observe(progress(1, 160, 1_000));
+        let live = wait_for(&mut subscription, |snapshot| {
+            snapshot.active.as_ref().is_some_and(|active| {
+                active.context_used_tokens == Some(40_000) && active.live_rate.is_none()
+            })
+        })
+        .await?;
+        let active = live.active.as_ref().expect("active run");
+        assert_eq!(active.run_id, "7:1");
+        assert_eq!(active.elapsed_ms, 1_000);
+        // 迟到的 start 不重置基线：之后的占用仍沿用最近一次进度的 elapsed。
+        harness.statistics.observe(started(1));
+        harness
+            .statistics
+            .observe(usage_update(Some(1), 41_000, 200_000, None));
+        let live = wait_for(&mut subscription, |snapshot| {
+            snapshot
+                .active
+                .as_ref()
+                .is_some_and(|active| active.context_used_tokens == Some(41_000))
+        })
+        .await?;
+        assert_eq!(live.active.as_ref().expect("active run").elapsed_ms, 1_000);
+        // 差分基线也没有被打断：下一条进度仍按 (40 tokens, 1 s) 起算。
+        harness.statistics.observe(progress(1, 320, 2_000));
+        let live = wait_for(&mut subscription, |snapshot| {
+            snapshot
+                .active
+                .as_ref()
+                .is_some_and(|active| active.live_rate.is_some())
+        })
+        .await?;
+        let active = live.active.as_ref().expect("active run");
+        assert_eq!(
+            active
+                .live_rate
+                .as_ref()
+                .map(|rate| (rate.interval_tokens, rate.interval_millis)),
+            Some((40, 1_000))
+        );
+        harness.statistics.observe(completed(
+            1,
+            PromptOutcome::Succeeded,
+            Some(2_000),
+            Some((320, 2_000)),
+        ));
+        wait_for(&mut subscription, |snapshot| {
+            snapshot.active.is_none()
+                && snapshot
+                    .last_completed
+                    .as_ref()
+                    .is_some_and(|done| done.record_id == record(1))
+        })
+        .await?;
+        let snapshot = harness.snapshot().await?;
+        assert!(!snapshot.health.statistics_gap);
+        assert!(!snapshot.health.live_gap);
+        drop(subscription);
+        harness.close().await
+    }
+
+    #[tokio::test]
+    async fn stale_runs_cannot_reset_the_foreground_or_occupy_the_stash() -> Result<()> {
+        let harness = harness(AcpCostSessionOrigin::Fresh).await;
+        let mut subscription = harness
+            .service
+            .subscribe_agent(harness.agent.clone())
+            .await?;
+        // run 1 已出终态：之后迟到的 start/占用不能把前台重新拉回 run 1。
+        harness.statistics.observe(completed(
+            1,
+            PromptOutcome::Succeeded,
+            Some(2_000),
+            Some((320, 2_000)),
+        ));
+        wait_for(&mut subscription, |snapshot| {
+            snapshot
+                .last_completed
+                .as_ref()
+                .is_some_and(|done| done.record_id == record(1))
+        })
+        .await?;
+        harness.statistics.observe(started(1));
+        harness
+            .statistics
+            .observe(usage_update(Some(1), 40_000, 200_000, None));
+        assert!(
+            harness.snapshot().await?.active.is_none(),
+            "an ended run is never revived"
+        );
+        // run 2 进行中：比它更旧的 start/进度/占用被拒绝，前台保持 run 2 的最后样本。
+        harness.statistics.observe(started(2));
+        harness.statistics.observe(progress(2, 160, 1_000));
+        wait_for(&mut subscription, |snapshot| {
+            snapshot
+                .active
+                .as_ref()
+                .is_some_and(|active| active.run_id == "7:2" && active.elapsed_ms == 1_000)
+        })
+        .await?;
+        harness.statistics.observe(started(1));
+        harness.statistics.observe(progress(1, 320, 2_000));
+        harness
+            .statistics
+            .observe(usage_update(Some(1), 40_000, 200_000, None));
+        let snapshot = harness.snapshot().await?;
+        let active = snapshot.active.as_ref().expect("run 2 stays active");
+        assert_eq!(active.run_id, "7:2");
+        assert_eq!(active.elapsed_ms, 1_000);
+        assert!(active.context_used_tokens.is_none());
+        // 比当前 run 更新的占用照常暂存：不抢前台，等它的 start 到达再报告。
+        harness
+            .statistics
+            .observe(usage_update(Some(3), 50_000, 200_000, None));
+        let snapshot = harness.snapshot().await?;
+        let active = snapshot.active.as_ref().expect("run 2 stays active");
+        assert_eq!(active.run_id, "7:2");
+        assert!(active.context_used_tokens.is_none());
+        harness.statistics.observe(started(3));
+        let live = wait_for(&mut subscription, |snapshot| {
+            snapshot
+                .active
+                .as_ref()
+                .is_some_and(|active| active.run_id == "7:3")
+        })
+        .await?;
+        let active = live.active.as_ref().expect("run 3");
+        assert_eq!(active.context_used_tokens, Some(50_000));
+        assert_eq!(active.elapsed_ms, 0);
+        // 被拒绝的旧事实不是账本丢失：没有缺口，终态仍恰好一条。
+        harness.statistics.observe(completed(
+            3,
+            PromptOutcome::Succeeded,
+            Some(2_000),
+            Some((320, 2_000)),
+        ));
+        wait_for(&mut subscription, |snapshot| {
+            snapshot.active.is_none()
+                && snapshot
+                    .last_completed
+                    .as_ref()
+                    .is_some_and(|done| done.record_id == record(3))
+        })
+        .await?;
+        let snapshot = harness.snapshot().await?;
+        assert!(!snapshot.health.statistics_gap);
+        assert!(!snapshot.health.live_gap);
         assert_eq!(snapshot.totals.acp_prompts.succeeded, 2);
         drop(subscription);
         harness.close().await

@@ -64,6 +64,8 @@ struct Owned {
     interaction_wakeup_join: Option<JoinHandle<Result<()>>>,
     workflow_persistence_close: Option<JoinHandle<Result<()>>>,
     workflow_persistence_closed: bool,
+    /// 统计准入只在全部生产者结算后封闭；未结算的 close 保留租约与事实待重试。
+    statistics_ended: bool,
     workspace_closed: bool,
 }
 
@@ -220,6 +222,7 @@ impl AcpResources {
                 interaction_wakeup_join: None,
                 workflow_persistence_close: None,
                 workflow_persistence_closed: false,
+                statistics_ended: false,
                 workspace_closed: false,
             }),
             statistics: OnceLock::new(),
@@ -282,13 +285,6 @@ impl AcpResources {
     ) {
         if let Some(statistics) = self.statistics() {
             statistics.retain_remote_session(remote_session_id);
-        }
-    }
-
-    /// 生产者已经结算：结束本执行实例的 live 基线并封闭统计准入。
-    pub(super) fn end_statistics(&self) {
-        if let Some(statistics) = self.statistics() {
-            statistics.end_execution();
         }
     }
 

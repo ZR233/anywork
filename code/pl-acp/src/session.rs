@@ -115,11 +115,30 @@ pub type OnTextPerformance =
     Arc<dyn Fn(RunId, TextPerformance, Option<String>, Option<String>) + Send + Sync>;
 
 /// Receives every [`StatisticsObservation`] of this session in the driver or SDK
-/// callback task after the session lock has been released. It must be
-/// nonblocking (bounded admission such as `try_send`): it runs on the task that
-/// drives the protocol, so waiting there delays prompts, notifications and
-/// cancellation, and it must not call back into the session.
+/// callback task after the session lock has been released. Observations from
+/// different tasks are not ordered against each other; a consumer that needs
+/// the start of a run before its usage tolerates a late start. The hook must
+/// be nonblocking (bounded admission such as `try_send`): it runs on the task
+/// that drives the protocol, so waiting there delays prompts, notifications
+/// and cancellation, and it must not call back into the session.
 pub type OnStatisticsObservation = Arc<dyn Fn(StatisticsObservation) + Send + Sync>;
+
+/// Settlement of this session's statistics hook deliveries. Claims are counted
+/// under the session lock; completion is published by the delivering task
+/// through the shared sender, never by taking that lock again.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct StatisticsSettlement {
+    finished: bool,
+    in_flight: usize,
+}
+
+impl StatisticsSettlement {
+    /// The driver finished and every claimed hook invocation was delivered or
+    /// dropped; nothing else can be claimed afterwards.
+    pub(crate) fn settled(self) -> bool {
+        self.finished && self.in_flight == 0
+    }
+}
 
 impl fmt::Debug for OpenRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -414,14 +433,29 @@ pub struct SessionClosed {
 
 /// A hook invocation assembled under the session lock and delivered after the
 /// lock is released. Host callbacks never run while the session is locked.
+/// Each claimed invocation counts as in flight until it has been delivered or
+/// dropped, so [`Session::statistics_settled`] cannot report a settled session
+/// while a callback task is still handing over its terminal. Dropping it, with
+/// or without delivery, publishes the end of its claim without taking the
+/// session lock, so a drop under the lock cannot self-deadlock.
 pub(crate) struct PendingStatistics {
+    settlement: watch::Sender<StatisticsSettlement>,
     observer: OnStatisticsObservation,
-    observation: StatisticsObservation,
+    observation: Option<StatisticsObservation>,
 }
 
 impl PendingStatistics {
-    pub(crate) fn deliver(self) {
-        (self.observer)(self.observation);
+    pub(crate) fn deliver(mut self) {
+        if let Some(observation) = self.observation.take() {
+            (self.observer)(observation);
+        }
+    }
+}
+
+impl Drop for PendingStatistics {
+    fn drop(&mut self) {
+        self.settlement
+            .send_modify(|settlement| settlement.in_flight -= 1);
     }
 }
 
@@ -610,6 +644,7 @@ pub struct Session {
     completion_changes: watch::Receiver<u64>,
     title_changes: watch::Receiver<Option<SessionTitleUpdate>>,
     activity_changes: watch::Receiver<Option<PromptActivity>>,
+    statistics: watch::Receiver<StatisticsSettlement>,
 }
 
 /// Current activity of the original SDK prompt.
@@ -920,6 +955,23 @@ impl Session {
         while changes.changed().await.is_ok() {}
     }
 
+    /// Resolves once the driver has finished and every statistics observation
+    /// produced under the session lock has reached the hook. Nothing further
+    /// is produced afterwards, so an owner that closes the execution's
+    /// statistics admission awaits this first instead of rejecting a terminal
+    /// that an SDK callback is still handing over. It never resolves while the
+    /// driver runs.
+    pub async fn statistics_settled(&self) {
+        let mut settlement = self.statistics.clone();
+        while !settlement.borrow_and_update().settled() {
+            // The sender lives in the retained state, so this only ends early
+            // when no task can deliver anything anymore.
+            if settlement.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+
     /// Publish a derived result only while this completion is still current.
     /// The callback must be nonblocking and must not reenter the session.
     pub fn with_idle_completion(&self, run: RunId, publish: impl FnOnce()) {
@@ -1035,6 +1087,7 @@ fn make_channel(
     let (completion_changes, completion_receiver) = watch::channel(0);
     let (title_changes, title_receiver) = watch::channel(None);
     let (activity_changes, activity_receiver) = watch::channel(None);
+    let (statistics, statistics_receiver) = watch::channel(StatisticsSettlement::default());
     let session_id = match &request.intent {
         Open::New => None,
         Open::Load(id) | Open::Resume(id) | Open::Recover(id) => Some(id.clone()),
@@ -1059,6 +1112,7 @@ fn make_channel(
         host_instructions: None,
         on_text_performance: request.on_text_performance.clone(),
         on_statistics_observation: request.on_statistics_observation.clone(),
+        statistics,
         next_run: 0,
         allow_once_for_tool: None,
         project_observed_tool_call: None,
@@ -1094,6 +1148,7 @@ fn make_channel(
             completion_changes: completion_receiver,
             title_changes: title_receiver,
             activity_changes: activity_receiver,
+            statistics: statistics_receiver,
         },
         observer,
         Driver {
@@ -1224,6 +1279,9 @@ pub(crate) struct State {
     host_instructions: Option<HostInstructionsSnapshot>,
     on_text_performance: Option<OnTextPerformance>,
     on_statistics_observation: Option<OnStatisticsObservation>,
+    /// Statistics hook settlement: claims are counted under this lock and
+    /// completions are published by the delivering task; see [`PendingStatistics`].
+    statistics: watch::Sender<StatisticsSettlement>,
     next_run: u64,
     allow_once_for_tool: Option<AllowOnceForTool>,
     project_observed_tool_call: Option<ProjectObservedToolCall>,
@@ -1350,6 +1408,10 @@ impl State {
         self.title_changes.take();
         self.activity_changes.take();
         self.events.close();
+        // Only after the terminal above was claimed: settlement requires a
+        // finished driver with nothing in flight.
+        self.statistics
+            .send_modify(|settlement| settlement.finished = true);
         closed.flatten()
     }
 
@@ -1369,16 +1431,20 @@ impl State {
         });
     }
 
-    /// Builds the hook invocation for a fact observed under the lock. The
-    /// observation is only constructed when a hook is installed.
+    /// Builds the hook invocation for a fact observed under the lock and
+    /// counts it in flight until delivered or dropped. The observation is only
+    /// constructed when a hook is installed.
     fn pending(
         &self,
         observation: impl FnOnce() -> StatisticsObservation,
     ) -> Option<PendingStatistics> {
         let observer = self.on_statistics_observation.clone()?;
+        self.statistics
+            .send_modify(|settlement| settlement.in_flight += 1);
         Some(PendingStatistics {
+            settlement: self.statistics.clone(),
             observer,
-            observation: observation(),
+            observation: Some(observation()),
         })
     }
 
@@ -6616,6 +6682,53 @@ mod tests {
             Arc::new(move |observation| sink.lock().unwrap().push(observation)),
             log,
         )
+    }
+
+    #[tokio::test]
+    async fn statistics_settled_waits_for_a_terminal_claimed_before_the_driver_finished() {
+        let (hook, log) = statistics_recorder();
+        let (session, _observer, driver) = channel(OpenRequest {
+            cwd: "/workspace/real-business".into(),
+            intent: Open::New,
+            cleanup: CleanupBudget::new(Duration::from_secs(2)),
+            on_text_performance: None,
+            on_statistics_observation: Some(hook),
+            expected_server_version: None,
+            prepare: None,
+        });
+        let started = || {
+            StatisticsObservation::PromptStarted(PromptStarted {
+                run: RunId {
+                    instance: 1,
+                    sequence: 1,
+                },
+                started_at: SystemTime::UNIX_EPOCH,
+                model: None,
+                effort: None,
+            })
+        };
+        // A claim dropped while the lock is still held must not take that lock again.
+        drop(lock(&driver.state).pending(started));
+        // A claim stays in flight across the driver's finish: the session is settled
+        // only once the delivering task handed the observation over.
+        let pending = {
+            let mut owner = lock(&driver.state);
+            let pending = owner.pending(started).expect("a hook is installed");
+            assert!(owner.finish_driver().is_none(), "no prompt was admitted");
+            pending
+        };
+        assert!(
+            tokio::time::timeout(Duration::ZERO, session.statistics_settled())
+                .await
+                .is_err(),
+            "the finished driver still waits for its in-flight claim"
+        );
+        assert!(log.lock().unwrap().is_empty());
+        pending.deliver();
+        tokio::time::timeout(Duration::from_secs(5), session.statistics_settled())
+            .await
+            .expect("the delivered claim settles the session");
+        assert_eq!(log.lock().unwrap().len(), 1);
     }
 
     /// The hook runs after the command reply and the observer frame, so tests wait
