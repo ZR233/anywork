@@ -345,7 +345,12 @@ Widget acpStatusBarPreview() => _acpPreviewShell(
         isLive: true,
       ),
     ),
-    cost: const AcpCostReadoutView(state: (amount: 0.04, currency: 'USD')),
+    cost: AcpCostReadoutView(
+      state: (
+        currencies: [(currency: 'USD', attributed: 0.04, reported: 0.04)],
+        incomplete: false,
+      ),
+    ),
     externalHistory: AcpExternalHistoryButtonView(
       threadId: 'preview-thread',
       state: const AcpExternalHistoryButtonState(

@@ -48,11 +48,9 @@ final _liveContextDetail = AcpContextDetailViewState(
   updatedAt: DateTime(2026, 11, 23, 10, 42, 18),
 );
 
-final _retainedCostDetail = AcpCostDetailViewState(
-  amount: 0.42,
-  currency: 'USD',
-  isLive: false,
-  updatedAt: DateTime(2026, 11, 23, 10, 41, 52),
+const _retainedCostDetail = (
+  currencies: [(currency: 'USD', attributed: 0.15, reported: 0.35)],
+  incomplete: true,
 );
 
 final _sessionDetail = AcpSessionDetailViewState(
@@ -118,10 +116,7 @@ Widget acpStatusBarContextPopoverPreview() => _acpStatusPreviewShell(
                 AcpContextDetailView(state: _liveContextDetail),
           ),
           throughput: const AcpThroughputReadoutView(tokensPerSecond: 82),
-          cost: AcpCostReadoutView(
-            state: const (amount: 0.42, currency: 'USD'),
-            detailBuilder: (_) => AcpCostDetailView(state: _retainedCostDetail),
-          ),
+          cost: AcpCostReadoutView(state: _retainedCostDetail),
           externalHistory: AcpExternalHistoryButtonView(
             threadId: 'preview-live',
             state: const AcpExternalHistoryButtonState(

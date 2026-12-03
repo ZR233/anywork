@@ -40,6 +40,7 @@ AgentStatisticsSnapshot _agentSnapshot(
   double? tokensPerSecond,
   double? liveTokensPerSecond,
   StatisticsEvidence evidence = StatisticsEvidence.measured,
+  AgentCostSummary? cost,
 }) => AgentStatisticsSnapshot(
   agent: agent,
   ownerEpoch: 'owner-1',
@@ -76,13 +77,31 @@ AgentStatisticsSnapshot _agentSnapshot(
           evidence: evidence,
         ),
   totals: const AgentUsageTotals(),
-  cost: AgentCostSummary.empty,
+  cost: cost ?? AgentCostSummary.empty,
   health: const StatisticsHealth(),
+);
+
+AgentCostSummary _cost(
+  double attributed, {
+  double? lifetime,
+  String currency = 'USD',
+}) => AgentCostSummary(
+  currencies: [
+    CurrencyCost(
+      currency: currency,
+      reportedAcpAttributed: attributed,
+      reportedAcpLifetime: lifetime ?? attributed,
+      knownAttributedTotal: attributed,
+      completeness: lifetime == null
+          ? StatisticsCompleteness.complete
+          : StatisticsCompleteness.partial,
+    ),
+  ],
 );
 
 void main() {
   testWidgets(
-    'unknown ring shows neutral fallback, retains cost across omitted cost, and avoids u64 overflow',
+    'unknown context ring shows neutral fallback and avoids u64 overflow',
     (tester) async {
       final h = await AcpComponentHarness.create();
       addTearDown(() => h.close(tester));
@@ -113,7 +132,7 @@ void main() {
               .progress,
           0,
         );
-        expect(find.text('0.0 USD'), findsOneWidget);
+        expect(find.textContaining('USD'), findsNothing);
         expect(find.bySemanticsLabel('上下文'), findsOneWidget);
         expect(
           tester.getSemantics(find.bySemanticsLabel('上下文')).value,
@@ -128,7 +147,6 @@ void main() {
               .progress,
           0.25,
         );
-        expect(find.text('1.5 USD'), findsOneWidget);
         expect(
           tester.getSemantics(find.bySemanticsLabel('上下文')).value,
           contains('25%'),
@@ -147,10 +165,8 @@ void main() {
           contains('<100%'),
         );
 
-        // Omitting cost on later usage updates retains the last valid cost.
         h.update(_usage(25, 100));
         await tester.pumpAndSettle();
-        expect(find.text('1.5 USD'), findsOneWidget);
         expect(find.byType(ContextUsageRing), findsOneWidget);
 
         // Zero capacity falls back to a neutral ring rather than disappearing.
@@ -164,7 +180,6 @@ void main() {
           isNull,
         );
         expect(find.bySemanticsLabel('上下文'), findsOneWidget);
-        expect(find.text('2.0 USD'), findsOneWidget);
 
         h.update(
           AcpUsageUpdateView(
@@ -264,13 +279,13 @@ void main() {
     expect(find.byType(AcpSessionDetailView), findsNothing);
     h.update(_usage(25, 100, amount: 2));
     await tester.pumpAndSettle();
-    expectChanges([0, 0, 1, 0, 0]);
+    expectChanges([0, 0, 0, 0, 0]);
     h.update(_usage(50, 100, amount: 2));
     await tester.pumpAndSettle();
     expectChanges([0, 1, 0, 0, 0]);
     h.update(_usage(50, 100));
     await tester.pumpAndSettle();
-    // Cost is retained when omitted on usage update.
+    // Raw cost is carried only by protocol state.
     expectChanges([0, 0, 0, 0, 0]);
     h.update(_usage(50, 100, amount: 2));
     await tester.pumpAndSettle();
@@ -323,18 +338,20 @@ void main() {
     feed.emitSnapshot(
       _agentSnapshot(
         agent,
+        cost: _cost(2),
         tokensPerSecond: 40,
         evidence: StatisticsEvidence.estimated,
       ),
     );
     await tester.pumpAndSettle();
     expect(find.text('≈ 40 词元/秒'), findsOneWidget);
-    expectChanges([0, 0, 0, 0, 1]);
+    expectChanges([0, 0, 1, 0, 1]);
     // An equal rate at a newer revision does not rebuild the readout.
     feed.emitSnapshot(
       _agentSnapshot(
         agent,
         revision: 2,
+        cost: _cost(2),
         tokensPerSecond: 40,
         evidence: StatisticsEvidence.estimated,
       ),
@@ -373,7 +390,7 @@ void main() {
       tester.widget<ContextUsageRing>(find.byType(ContextUsageRing)).progress,
       0.5,
     );
-    expect(find.text('2.0 USD'), findsOneWidget);
+    expect(find.text(r'$2.00'), findsOneWidget);
     expect(find.text('≈ 40 词元/秒'), findsOneWidget);
     expect(h.port.calls.where((call) => call.$1 == 'open'), hasLength(1));
     expect(h.agentStatistics.openCalls[agent], 1);
@@ -395,10 +412,12 @@ void main() {
       // it outlives the conversation stream.
       final agent = h.agentKeyOf('thread');
       final feed = await h.agentStatistics.waitForFeed(agent);
-      feed.emitSnapshot(_agentSnapshot(agent, tokensPerSecond: 60));
+      feed.emitSnapshot(
+        _agentSnapshot(agent, tokensPerSecond: 60, cost: _cost(1)),
+      );
       await tester.pumpAndSettle();
       expect(find.byType(ContextUsageRing), findsOneWidget);
-      expect(find.text('1.0 USD'), findsOneWidget);
+      expect(find.text(r'$1.00'), findsOneWidget);
       expect(find.text('60 词元/秒'), findsOneWidget);
       if (end == 'eof') {
         h.source.read!.complete(null);
@@ -411,7 +430,7 @@ void main() {
         tester.widget<ContextUsageRing>(find.byType(ContextUsageRing)).progress,
         0.25,
       );
-      expect(find.text('1.0 USD'), findsOneWidget);
+      expect(find.text(r'$1.00'), findsOneWidget);
       expect(find.text('60 词元/秒'), findsOneWidget);
     });
   }
@@ -435,7 +454,11 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('1.0 USD'), findsOneWidget);
+    final firstKey = first.agentKeyOf('thread');
+    final firstFeed = await first.agentStatistics.waitForFeed(firstKey);
+    firstFeed.emitSnapshot(_agentSnapshot(firstKey, cost: _cost(1)));
+    await tester.pumpAndSettle();
+    expect(find.text(r'$1.00'), findsOneWidget);
     expect(
       tester.widget<ContextUsageRing>(find.byType(ContextUsageRing)).progress,
       0.25,
@@ -446,7 +469,7 @@ void main() {
       tester.widget<ContextUsageRing>(find.byType(ContextUsageRing)).progress,
       isNull,
     );
-    expect(find.textContaining('USD'), findsNothing);
+    expect(find.text(r'$1.00'), findsNothing);
     second.source.read!.complete(
       AcpEventFrameView(
         AcpUpdateEventView(
@@ -458,14 +481,23 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('3.0 USD'), findsOneWidget);
+    final secondKey = first.agentKeyOf('second');
+    final secondFeed = await first.agentStatistics.waitForFeed(secondKey);
+    secondFeed.emitSnapshot(_agentSnapshot(secondKey, cost: _cost(3)));
+    await tester.pumpAndSettle();
+    expect(find.text(r'$3.00'), findsOneWidget);
     expect(
       tester.widget<ContextUsageRing>(find.byType(ContextUsageRing)).progress,
       0.8,
     );
     thread.value = 'thread';
     await tester.pumpAndSettle();
-    expect(find.text('1.0 USD'), findsOneWidget);
+    final reopenedFeed = await first.agentStatistics.waitForFeed(firstKey, 2);
+    reopenedFeed.emitSnapshot(
+      _agentSnapshot(firstKey, revision: 2, cost: _cost(1)),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text(r'$1.00'), findsOneWidget);
     expect(
       tester.widget<ContextUsageRing>(find.byType(ContextUsageRing)).progress,
       0.25,
@@ -507,9 +539,7 @@ void main() {
               contextUsage: AcpContextUsageView(
                 state: (used: BigInt.one, size: BigInt.two, isLive: true),
               ),
-              cost: const AcpCostReadoutView(
-                state: (amount: 12, currency: 'USD'),
-              ),
+              cost: AcpCostReadoutView(state: acpCostViewData(_cost(12))),
               externalHistory: AcpExternalHistoryButtonView(
                 threadId: 'thread',
                 state: const AcpExternalHistoryButtonState(
@@ -764,7 +794,7 @@ void main() {
   );
 
   testWidgets(
-    'hovering ACP cost readout mounts cost detail popover and updates badge on disconnect',
+    'ACP cost shows committed attribution and distinguishes it from the peer lifetime total',
     (tester) async {
       final h = await AcpComponentHarness.create();
       addTearDown(() => h.close(tester));
@@ -773,6 +803,15 @@ void main() {
       );
       h.update(_usage(64500, 200000, amount: 0.42));
       await tester.pumpAndSettle();
+      final trigger = find.byKey(ValueKey(AcpViewKeyValues.cost('thread')));
+      expect(trigger, findsNothing);
+      final agent = h.agentKeyOf('thread');
+      final feed = await h.agentStatistics.waitForFeed(agent);
+      feed.emitSnapshot(
+        _agentSnapshot(agent, cost: _cost(0.15, lifetime: 0.42)),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text(r'已知 $0.15'), findsOneWidget);
       expect(find.byType(AcpCostDetailView), findsNothing);
 
       final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
@@ -792,8 +831,9 @@ void main() {
       expect(find.byType(AcpContextDetailView), findsNothing);
       expect(find.byType(AcpSessionDetailView), findsNothing);
 
-      expect(find.text('实时'), findsOneWidget);
-      expect(find.text(r'$0.42'), findsOneWidget);
+      expect(find.text('用量不完整'), findsOneWidget);
+      expect(find.text('归属此智能体'), findsOneWidget);
+      expect(find.text('0.15 USD'), findsOneWidget);
       expect(find.text('USD'), findsOneWidget);
       expect(
         find.descendant(of: costDetailFinder, matching: find.text('0.42 USD')),
@@ -804,8 +844,7 @@ void main() {
 
       h.emit(const AcpGapEventView(AcpObservationGapView.disconnected));
       await tester.pumpAndSettle();
-      expect(find.text('上次快照'), findsOneWidget);
-      expect(find.text(r'$0.42'), findsOneWidget);
+      expect(find.text(r'已知 $0.15'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
   );
@@ -933,12 +972,9 @@ void main() {
                         ),
                         const SizedBox(height: 12),
                         AcpCostDetailView(
-                          state: AcpCostDetailViewState(
-                            amount: 12.85,
-                            currency: 'CNY',
-                            isLive: false,
-                            updatedAt: DateTime.utc(2026, 11, 23, 8, 15, 30),
-                          ),
+                          state: acpCostViewData(
+                            _cost(12.85, currency: 'CNY'),
+                          )!,
                         ),
                         const SizedBox(height: 12),
                         AcpSessionDetailView(
@@ -978,10 +1014,10 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('上次快照'), findsNWidgets(2));
+      expect(find.text('上次快照'), findsOneWidget);
       expect(find.text('-5k'), findsOneWidget);
       expect(find.text('超出容量 15k'), findsOneWidget);
-      expect(find.text('￥12.85'), findsOneWidget);
+      expect(find.text('12.85 CNY'), findsNWidgets(2));
       expect(find.text('6 轮'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
