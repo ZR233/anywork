@@ -351,7 +351,7 @@ async fn wait_original_processes_reaped(
             if !pending {
                 return Ok::<_, anyhow::Error>(());
             }
-            tokio::time::sleep(Duration::from_millis(5)).await;
+            tokio::time::sleep(Duration::from_millis(2)).await;
         }
     })
     .await
@@ -1436,7 +1436,7 @@ async fn recover_retires_the_lost_instance_without_replaying_unknown_prompt() ->
             {
                 return Ok::<_, anyhow::Error>(());
             }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            tokio::time::sleep(Duration::from_millis(2)).await;
         }
     })
     .await??;
@@ -1532,7 +1532,7 @@ async fn cancelling_close_waiter_keeps_original_preparation_join_and_worker_tree
     let waiter = tokio::spawn(async move { runtime.close_acp_session(target).await });
     timeout(Duration::from_secs(5), async {
         while owner.phase() == crate::session::SessionPhase::Open {
-            tokio::time::sleep(Duration::from_millis(5)).await;
+            tokio::time::sleep(Duration::from_millis(2)).await;
         }
     })
     .await?;

@@ -31,8 +31,8 @@ pub(super) fn refresh_system_skills(system_dir: &Path) -> Result<()> {
     }
     tracing::info!(cache_hit = false, "system Skills prepared");
     let assets = validated_bundled_assets()?;
-    replace_system_skills_dir(system_dir, &assets)?;
-    write_cache_manifest(system_dir)?;
+    let files = replace_system_skills_dir(system_dir, assets)?;
+    write_cache_manifest(system_dir, files)?;
     Ok(())
 }
 
@@ -105,7 +105,7 @@ fn cache_matches(root: &Path) -> Result<bool> {
         && manifest.files == file_inventory(root)?)
 }
 
-fn write_cache_manifest(root: &Path) -> Result<()> {
+fn write_cache_manifest(root: &Path, files: BTreeMap<PathBuf, FileStamp>) -> Result<()> {
     use std::io::Write;
     let parent = root.parent().context("system Skills parent")?;
     let path = manifest_path(root)?;
@@ -116,7 +116,7 @@ fn write_cache_manifest(root: &Path) -> Result<()> {
     let manifest = CacheManifest {
         version: 1,
         bundle: BUNDLE_FINGERPRINT.to_owned(),
-        files: file_inventory(root)?,
+        files,
     };
     let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
     temporary.write_all(&serde_json::to_vec(&manifest)?)?;
@@ -124,7 +124,18 @@ fn write_cache_manifest(root: &Path) -> Result<()> {
     Ok(())
 }
 
-fn validated_bundled_assets() -> Result<Vec<BundledAsset>> {
+fn validated_bundled_assets() -> Result<&'static [BundledAsset]> {
+    static BUNDLED_ASSETS: std::sync::OnceLock<std::result::Result<Vec<BundledAsset>, String>> =
+        std::sync::OnceLock::new();
+    match BUNDLED_ASSETS
+        .get_or_init(|| collect_validated_bundled_assets().map_err(|e| format!("{e:#}")))
+    {
+        Ok(assets) => Ok(assets.as_slice()),
+        Err(message) => bail!("{message}"),
+    }
+}
+
+fn collect_validated_bundled_assets() -> Result<Vec<BundledAsset>> {
     let mut assets = Vec::new();
     let mut skill_documents = BTreeSet::new();
     let mut skill_directories = BTreeSet::new();
@@ -199,7 +210,10 @@ fn is_main_skill_document(path: &Path) -> bool {
     path.components().count() == 2 && path.file_name().is_some_and(|name| name == "SKILL.md")
 }
 
-fn replace_system_skills_dir(system_dir: &Path, assets: &[BundledAsset]) -> Result<()> {
+fn replace_system_skills_dir(
+    system_dir: &Path,
+    assets: &[BundledAsset],
+) -> Result<BTreeMap<PathBuf, FileStamp>> {
     let skills_dir = prepare_skills_parent(system_dir)?;
     let staging = tempfile::Builder::new()
         .prefix(".system-staging-")
@@ -210,7 +224,7 @@ fn replace_system_skills_dir(system_dir: &Path, assets: &[BundledAsset]) -> Resu
                 skills_dir.display()
             )
         })?;
-    write_assets(staging.path(), assets)?;
+    let files = write_assets(staging.path(), assets)?;
     // Prepare the complete candidate before touching the currently usable bundle.
     let previous = tempfile::Builder::new()
         .prefix(".system-previous-")
@@ -234,7 +248,7 @@ fn replace_system_skills_dir(system_dir: &Path, assets: &[BundledAsset]) -> Resu
     if had_previous {
         remove_current_system_dir(previous.path(), &previous_path)?;
     }
-    Ok(())
+    Ok(files)
 }
 
 fn prepare_skills_parent(system_dir: &Path) -> Result<PathBuf> {
@@ -287,20 +301,48 @@ fn remove_current_system_dir(skills_dir: &Path, system_dir: &Path) -> Result<()>
     }
 }
 
-fn write_assets(staging_dir: &Path, assets: &[BundledAsset]) -> Result<()> {
+fn write_assets(
+    staging_dir: &Path,
+    assets: &[BundledAsset],
+) -> Result<BTreeMap<PathBuf, FileStamp>> {
+    use std::io::Write;
+    let mut files = BTreeMap::new();
+    let mut last_parent: Option<PathBuf> = None;
     for asset in assets {
         let path = staging_dir.join(&asset.path);
         let parent = path
             .parent()
             .context("bundled Skill asset must have a parent")?;
-        fs::create_dir_all(parent).with_context(|| {
-            format!(
-                "failed to create bundled Skill directory '{}'",
-                parent.display()
-            )
-        })?;
-        fs::write(&path, &asset.contents)
+        if last_parent.as_deref() != Some(parent) {
+            fs::create_dir_all(parent).with_context(|| {
+                format!(
+                    "failed to create bundled Skill directory '{}'",
+                    parent.display()
+                )
+            })?;
+            last_parent = Some(parent.to_path_buf());
+        }
+        let mut file = fs::File::create(&path)
             .with_context(|| format!("failed to write bundled Skill asset '{}'", path.display()))?;
+        file.write_all(&asset.contents)
+            .with_context(|| format!("failed to write bundled Skill asset '{}'", path.display()))?;
+        let modified = file
+            .metadata()
+            .with_context(|| format!("failed to inspect bundled Skill asset '{}'", path.display()))?
+            .modified()
+            .with_context(|| {
+                format!(
+                    "failed to read mtime for bundled Skill asset '{}'",
+                    path.display()
+                )
+            })?;
+        files.insert(
+            asset.path.clone(),
+            FileStamp {
+                length: asset.contents.len() as u64,
+                modified,
+            },
+        );
     }
-    Ok(())
+    Ok(files)
 }

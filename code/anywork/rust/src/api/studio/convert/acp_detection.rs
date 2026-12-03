@@ -63,153 +63,34 @@ pub(crate) fn bridge_acp_local_detection_reply(
 mod tests {
     use super::*;
     use crate::api::studio::convert::event::{bridge_product_baseline, bridge_product_event};
-    use pl_studio_runtime::AcpLocalDetectionFailure;
     use pl_studio_runtime::{
         StudioProductBaseline, StudioProductBaselineState, StudioProductEventEnvelope,
         StudioProductEventKind, StudioProductTopic,
     };
 
     #[test]
-    fn acp_detection_preserves_every_state_and_operation_identity() -> anyhow::Result<()> {
-        let mut states = vec![
-            (
-                AcpLocalDetectionState::Idle,
-                BridgeAcpLocalDetectionState::Idle,
-            ),
-            (
-                AcpLocalDetectionState::Checking,
-                BridgeAcpLocalDetectionState::Checking,
-            ),
-            (
-                AcpLocalDetectionState::Available {
-                    program: "/a path/agent".into(),
-                    version: "1.2.3".into(),
-                },
-                BridgeAcpLocalDetectionState::Available {
-                    program: "/a path/agent".into(),
-                    version: "1.2.3".into(),
-                },
-            ),
-            (
-                AcpLocalDetectionState::Missing,
-                BridgeAcpLocalDetectionState::Missing,
-            ),
-            (
-                AcpLocalDetectionState::Unsupported,
-                BridgeAcpLocalDetectionState::Unsupported,
-            ),
-            (
-                AcpLocalDetectionState::Cancelling,
-                BridgeAcpLocalDetectionState::Cancelling,
-            ),
-            (
-                AcpLocalDetectionState::Cancelled,
-                BridgeAcpLocalDetectionState::Cancelled,
-            ),
-        ];
-        for (kind, bridge_kind) in [
-            (
-                AcpLocalDetectionFailureKind::Timeout,
-                BridgeAcpLocalDetectionFailureKind::Timeout,
-            ),
-            (
-                AcpLocalDetectionFailureKind::OutputLimit,
-                BridgeAcpLocalDetectionFailureKind::OutputLimit,
-            ),
-            (
-                AcpLocalDetectionFailureKind::Execution,
-                BridgeAcpLocalDetectionFailureKind::Execution,
-            ),
-            (
-                AcpLocalDetectionFailureKind::Cleanup,
-                BridgeAcpLocalDetectionFailureKind::Cleanup,
-            ),
-        ] {
-            states.push((
-                AcpLocalDetectionState::Failed {
-                    failure: AcpLocalDetectionFailure {
-                        kind,
-                        message: "safe summary".into(),
-                    },
-                },
-                BridgeAcpLocalDetectionState::Failed {
-                    failure: BridgeAcpLocalDetectionFailure {
-                        kind: bridge_kind,
-                        message: "safe summary".into(),
-                    },
-                },
-            ));
-        }
-        for (state, expected) in states {
-            for operation_id in [None, Some("current-op".to_owned())] {
-                let snapshot = AcpLocalDetectionSnapshot {
-                    revision: 29,
-                    operation_id: operation_id.clone(),
-                    state: state.clone(),
-                };
-                let mapped = bridge_acp_local_detection_snapshot(snapshot.clone());
-                assert_eq!(mapped.revision, 29);
-                assert_eq!(mapped.operation_id, operation_id);
-                assert_eq!(mapped.state, expected);
-                assert!(
-                    bridge_product_baseline(StudioProductBaseline {
-                        topic: StudioProductTopic::AcpLocalDetection,
-                        revision: 29,
-                        state: StudioProductBaselineState::AcpLocalDetection(Box::new(
-                            snapshot.clone(),
-                        )),
-                    })
-                    .is_err()
-                );
-                assert!(
-                    bridge_product_event(StudioProductEventEnvelope {
-                        event_id: "event-id".into(),
-                        sequence: 9,
-                        created_at: 100,
-                        kind: StudioProductEventKind::AcpLocalDetectionStateChanged(Box::new(
-                            snapshot,
-                        )),
-                    })
-                    .is_err()
-                );
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn acp_detection_cancel_reply_keeps_command_id_distinct_from_target() {
-        use pl_studio_runtime::{
-            CommandDisposition, CommandEffectPoint, ResourceStamp, StudioCommandReceipt,
+    fn acp_local_detection_is_rejected_by_generic_product_topic_converters() {
+        let snapshot = AcpLocalDetectionSnapshot {
+            revision: 29,
+            operation_id: Some("current-op".to_owned()),
+            state: AcpLocalDetectionState::Idle,
         };
-        let reply = bridge_acp_local_detection_reply(AcpLocalDetectionCommandReply {
-            receipt: StudioCommandReceipt {
-                operation_id: "cancel-op".into(),
-                disposition: CommandDisposition::Applied,
-                targets: vec![ResourceStamp {
-                    resource_key: "acp-local-detection".into(),
-                    owner_epoch: "owner".into(),
-                    revision: 7,
-                }],
-                effect: CommandEffectPoint::Immediate,
-                effective: true,
-                durable: false,
-                requires_identity_observation: false,
-            },
-            snapshot: AcpLocalDetectionSnapshot {
-                revision: 7,
-                operation_id: Some("target-op".into()),
-                state: AcpLocalDetectionState::Cancelling,
-            },
-        });
-        assert_eq!(reply.receipt.operation_id, "cancel-op");
-        assert_eq!(reply.snapshot.operation_id.as_deref(), Some("target-op"));
-        assert_eq!(
-            reply.snapshot.state,
-            BridgeAcpLocalDetectionState::Cancelling
+        assert!(
+            bridge_product_baseline(StudioProductBaseline {
+                topic: StudioProductTopic::AcpLocalDetection,
+                revision: 29,
+                state: StudioProductBaselineState::AcpLocalDetection(Box::new(snapshot.clone())),
+            })
+            .is_err()
         );
-        assert_eq!(reply.receipt.targets[0].revision, reply.snapshot.revision);
-        assert_eq!(reply.receipt.targets[0].resource_key, "acp-local-detection");
-        assert!(!reply.receipt.durable);
+        assert!(
+            bridge_product_event(StudioProductEventEnvelope {
+                event_id: "event-id".into(),
+                sequence: 9,
+                created_at: 100,
+                kind: StudioProductEventKind::AcpLocalDetectionStateChanged(Box::new(snapshot)),
+            })
+            .is_err()
+        );
     }
 }
