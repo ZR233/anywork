@@ -234,20 +234,23 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
       .account(AcpAccountIdentity(accountId))
       ?.acpConnectionRevision;
 
-  SessionDraftEdit _currentEdit() {
+  SessionDraftEdit _currentEdit({ModeModelRouteView? resolvedRoute}) {
     final project = _project;
     final accountId = project.acpAccountId;
     ModeModelRouteView? nativeRoute;
     if (accountId == null) {
-      nativeRoute = overlayStartSessionRoute(
-        mode: project.mode,
-        laneRoute: ModelRouteQueries.modeRoute(
-          _dependencies.settings.value.canonical?.modeModelRoutes ?? const [],
-          project.mode,
-        ),
-        modelIntent: state.modelIntentFor(project.mode),
-        effortIntent: state.effortIntentFor(project.mode),
-      );
+      nativeRoute =
+          resolvedRoute ??
+          overlayStartSessionRoute(
+            mode: project.mode,
+            laneRoute: ModelRouteQueries.modeRoute(
+              _dependencies.settings.value.canonical?.modeModelRoutes ??
+                  const [],
+              project.mode,
+            ),
+            modelIntent: state.modelIntentFor(project.mode),
+            effortIntent: state.effortIntentFor(project.mode),
+          );
     }
     return SessionDraftEdit(
       workspaceId: _workspaceId,
@@ -276,13 +279,25 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
     );
   }
 
-  Future<SavedSessionDraft> _save() async {
+  Future<SavedSessionDraft> _save({ModeModelRouteView? resolvedRoute}) async {
     _saveTimer?.cancel();
     _saveTimer = null;
     var saved = await _load();
+    final savedRoute = switch (saved.edit.backend) {
+      NativeSessionDraftBackend(:final route) => route,
+      AcpSessionDraftBackend() => null,
+    };
+    if (resolvedRoute != null &&
+        _savedVersion == _editVersion &&
+        (savedRoute?.modeId != resolvedRoute.modeId ||
+            savedRoute?.accountId != resolvedRoute.accountId ||
+            savedRoute?.modelId != resolvedRoute.modelId ||
+            savedRoute?.effort != resolvedRoute.effort)) {
+      _editVersion++;
+    }
     while (_savedVersion != _editVersion) {
       final version = _editVersion;
-      final edit = _currentEdit();
+      final edit = _currentEdit(resolvedRoute: resolvedRoute);
       saved = await _transport.saveSessionDraft(
         saved.threadId,
         saved.revision,
@@ -548,7 +563,11 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
         _workspaceId = workspaceId;
         _editVersion++;
       }
-      final draft = retry == null ? await _save() : await _load();
+      final saved = await _load();
+      final route = retry == null && _project.acpAccountId == null
+          ? resolveRoute(_project.mode)
+          : null;
+      final draft = retry == null ? await _save(resolvedRoute: route) : saved;
       if (_exitRequested ||
           _closing != null ||
           _closed ||

@@ -78,6 +78,12 @@ void main() {
     expect(row.workspacePath, isNot(projectPath));
     expect(await Directory(row.workspacePath).exists(), isTrue);
     await scene.capture('native-luna-lightsaber');
+    await scene.until(
+      () => find.byKey(StudioDriverKeys.composerStop).evaluate().isEmpty,
+      'the model finishes the first input',
+      timeout: const Duration(seconds: 120),
+    );
+    await scene.capture('native-luna-complete');
     await metadata.release();
     await close();
   }, timeout: const Timeout(Duration(minutes: 12)));

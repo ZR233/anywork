@@ -226,7 +226,7 @@ void main() {
         projection.preparation?.workspaceMode,
         ThreadWorkspaceMode.worktree,
       );
-      expect(projection.workspaceMode, ThreadWorkspaceMode.local);
+      expect(projection.workspaceMode, ThreadWorkspaceMode.worktree);
       expect(projection.submitting, isTrue);
       expect(
         transport.starts,
@@ -260,7 +260,7 @@ void main() {
         terminal.preparation?.progress?.stage,
         ThreadPreparationStage.creatingWorktree,
       );
-      expect(terminal.draftText, isEmpty);
+      expect(terminal.draftText, 'prepare a workspace');
       final failed =
           graph.client.drafts.startDraft.submissions.value[workspaceId]!.single;
       expect(failed.text, 'prepare a workspace');
