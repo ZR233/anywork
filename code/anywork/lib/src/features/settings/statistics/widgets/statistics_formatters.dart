@@ -131,7 +131,7 @@ String describeStatisticsModelIdentity(
     '${context.l10n.statisticsConfiguredModel}: ${sample.modelId == null ? unavailable : statisticsIdentityLabel(context, sample.modelId!)}',
     '${context.l10n.statisticsSentModel}: ${sample.sentModel == null ? unavailable : statisticsIdentityLabel(context, sample.sentModel!)}',
     '${context.l10n.statisticsReportedModel}: ${sample.reportedModel == null ? unavailable : statisticsIdentityLabel(context, sample.reportedModel!)}',
-    if (status != null) status,
+    ?status,
   ].join('\n');
 }
 
