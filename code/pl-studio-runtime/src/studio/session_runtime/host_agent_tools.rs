@@ -208,7 +208,7 @@ impl QueryKind {
             ),
             Self::Report => (
                 "wait_agent",
-                "Wait for a direct child's original terminal report. Use spawn_agent's agentId as target and timeoutMs from 1 to 300000. Reuse the returned cursor as after to wait for a newer report, especially after another send. Timeout or cancellation only ends observation. Check the report's identity and outcome before continuing.",
+                "Wait for a direct child's terminal report. Set target to the spawn result's agentId and timeoutMs to 60000 (allowed range 1–300000). Reuse the returned cursor as after for newer reports. Decode the first Native report's payload.content as JSON for childId, turnId, turn and message. Timeout or cancellation only ends observation.",
                 pl_agent_tool::typed::input_schema_for::<WaitAgentRequest>(),
             ),
         };

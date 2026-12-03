@@ -163,7 +163,7 @@ impl DiscoverTools {
 
 impl pl_agent_tool::typed::TypedTool for DiscoverTools {
     const NAME: &'static str = NAME;
-    const DESCRIPTION: &'static str = r#"Inspect authorized Program tools. For known IDs, request their exact Lua calls and schemas together, for example {"ids":["exec","apply_patch"]} (1–20 IDs). To find an unknown ID, search by a short ID or name substring and then request the matching IDs. Copy the returned call form and supply its declared argument."#;
+    const DESCRIPTION: &'static str = r#"Inspect authorized Program tools. For known IDs, request their exact Lua calls and schemas together, for example {"ids":["exec","apply_patch"]} (1–20 IDs). Use a short ID or name substring for unknown IDs; search returns summaries. Once you have the exact call form and schema, invoke it in run_code. Reuse that discovery until the needed tool or available catalog changes."#;
     type Args = DiscoveryInput;
     type Context = CallContext;
     type Output = ToolOutput;

@@ -92,8 +92,8 @@ impl ValidatedRunCodeInput {
                 return Err(syntax_error());
             }
             let (key, value) = directive.split_once('=').ok_or_else(syntax_error)?;
-            let key = key.trim_ascii();
-            let value = value.trim_ascii();
+            let key = key.trim_matches([' ', '\t']);
+            let value = value.trim_matches([' ', '\t']);
             let invalid_value = || {
                 let expected = if key == "wake_ms" {
                     "a positive decimal integer or -1"

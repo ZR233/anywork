@@ -109,13 +109,22 @@ fn source_directive_errors_identify_the_field_and_line() {
 }
 
 #[tokio::test]
-async fn program_controls_in_lua_report_the_top_level_call_form() {
-    let source = ValidatedRunCodeInput::parse_source(r#"return task{op="list"}"#).unwrap();
-    let output = super::execute_admitted(source, ProcessHost::default(), CancellationToken::new())
-        .await
-        .unwrap();
-    let error = output.error.unwrap();
-    assert!(error.contains("Call task as a top-level tool"), "{error}");
+async fn unsupported_lua_globals_report_the_authorized_call_form() {
+    for (source, expected) in [
+        (r#"return task{op="list"}"#, "Call task as a top-level tool"),
+        (
+            r#"return io.open("proof.txt")"#,
+            "Use an authorized file tool",
+        ),
+    ] {
+        let source = ValidatedRunCodeInput::parse_source(source).unwrap();
+        let output =
+            super::execute_admitted(source, ProcessHost::default(), CancellationToken::new())
+                .await
+                .unwrap();
+        let error = output.error.unwrap();
+        assert!(error.contains(expected), "{error}");
+    }
 }
 
 #[test]

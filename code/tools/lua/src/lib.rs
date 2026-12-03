@@ -175,11 +175,12 @@ fn input_schema() -> serde_json::Value {
 
 /// Native submission declaration. The Thread Owner returns its receipt before running the worker.
 pub fn run_code_definition() -> pl_agent_tool::ToolDefinition {
-    pl_agent_tool::ToolDefinition::text(TOOL_RUN_CODE, r#"Submit one Lua 5.4 script as the tool input, without Markdown fences. Use self-contained local values; JSON business inputs use Lua tables with key=value. For complex nested data use json.decode with a Lua long string. Choose a closing delimiter absent from shell, patch or JSON text (for text containing ]=], use [==[...]==]).
-Use the exact call form returned by discover_tools. Native business calls use tools, for example: return proc.wait(tools.exec{command="pwd"}). External MCP bindings use mcp.call(name, json_text); use json.encode(value) for dynamic JSON and json.decode(result) to read a non-nil result.
-For independent calls, use one array of functions: local results = parallel({function() return tools.a(first) end, function() return tools.b(second) end}). Read results[1], results[2], etc. Ordinary business calls await their results. Use print or return for selected output; pcall catches errors and can expose observed output.
-Manage process PIDs inside Lua with proc.ps, proc.wait, proc.kill, proc.read, proc.write and proc.close. Wait for the result before using its code and stdout. Read fd 1 for stdout or 2 for stderr. Process PIDs retain their original domain. sleep(ms) takes a positive integer.
-The host accepts the Program asynchronously and delivers its terminal result automatically. Call task and discover_tools as top-level tools. Only when changing defaults, add leading comment directives: --! wake_ms=300000 (-1 disables intermediate wakeups), --! timeout_ms=600000 (optional deadline), --! max_output_bytes=32768."#).expect("static Lua declaration")
+    pl_agent_tool::ToolDefinition::text(TOOL_RUN_CODE, r#"Submit one Lua 5.4 script without Markdown fences. Use self-contained local values and Lua tables with key=value. Use authorized tools for file and shell operations; the Lua VM has no io or os library. A long string's closing delimiter must be absent from its contents (for text containing ]=], use [==[...]==]). Decode a long JSON string with json.decode for deeply nested inputs.
+Use the exact Lua call returned by discover_tools. Native bindings use tools. External MCP bindings use mcp.call(name, json_text), with json.encode for dynamic inputs and json.decode to read a non-nil result. Call discover_tools and task at the top level, outside Lua.
+For a command: local r = proc.wait(tools.exec{command="pwd"}); assert(r.code == 0, r.stderr); return r.stdout. tools.exec returns a PID. proc.wait returns the process result table, including code, stdout and stderr. Other business tools such as apply_patch return their own results directly.
+For parallel commands: local results = parallel({function() return proc.wait(tools.exec{command="cat a.txt"}) end, function() return proc.wait(tools.exec{command="cat b.txt"}) end}). Use results[1].stdout and results[2].stdout in the original order. Use print or return for selected output; pcall can catch errors and expose observed output.
+proc.ps({pid?,domain?}?), proc.wait(pid,{domain?,timeoutMs?}?), proc.kill(pid,{domain?}?), proc.read(pid,fd,{domain?,cursor?,limit?,encoding?}?), proc.write(pid,0,data,{domain?}?), proc.close(pid,0,{domain?}?). Read fd 1 for stdout or 2 for stderr. Process PIDs retain their original domain. sleep(ms) takes a positive integer.
+The receipt identifies an asynchronous Program. The terminal result is delivered automatically; use top-level task to read a retained Program result by its receipt ID. To change defaults, add leading directives: --! wake_ms=300000 (-1 disables intermediate wakeups), --! timeout_ms=600000 (optional deadline), --! max_output_bytes=32768."#).expect("static Lua declaration")
         .with_output_schema(serde_json::json!({"type":"object","properties":{
             "id":{"type":"string"},"status":{"enum":["queued","running"]}
         },"required":["id","status"],"additionalProperties":false}))
@@ -622,6 +623,18 @@ fn diagnostic(code: &str, error: mlua::Error, structured_worker_input: bool) -> 
         {
             return format!(
                 "{error}\nCall {control} as a top-level tool. Inspect earlier results before resubmitting the Program."
+            );
+        }
+        if let mlua::Error::RuntimeError(message) = &error
+            && message.lines().next().is_some_and(|line| {
+                line.starts_with("[string \"run_code\"]:")
+                    && ["io", "os"].into_iter().any(|name| {
+                        line.ends_with(&format!("attempt to index a nil value (global '{name}')"))
+                    })
+            })
+        {
+            return format!(
+                "{error}\nThe Lua VM provides no io or os library. Use an authorized file tool or proc.wait(tools.exec{{command=...}}) to access your workspace. Inspect earlier results before applying edits again."
             );
         }
         return error.to_string();
