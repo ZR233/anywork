@@ -136,7 +136,7 @@ pub(crate) fn program_source(name: &str, input: &Value) -> String {
 pub(crate) fn expected_failure_source(name: &str, args: &Value) -> String {
     let binding = lua_string(name);
     source_with_args(
-        &format!(
+        format!(
             "local ok, err = pcall(tools[{binding}], args); assert(not ok); return tostring(err)"
         ),
         args,
