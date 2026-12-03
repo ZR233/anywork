@@ -899,8 +899,8 @@ void main() {
         }
       }
       if (programOnly) {
-        const source = """--! wake_ms=100
-local pid = tools.exec({command='sleep 4; printf host-program-682'})
+        const source = """--! wake_ms=5000
+local pid = tools.exec({command='sleep 12; printf host-program-682'})
 return proc.wait(pid)""";
         final input =
             'Use only the anywork Host MCP tools. First discover exec. '

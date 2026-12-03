@@ -21,7 +21,7 @@ marker 分别为同一运行前缀加 `A`、`B`、`C`。每阶段独立有界 **
 | --- | --- |
 | A | 文件／位置挑战、STDIN/EOF、长命令取消；要求原任务终态与独立文件／进程回读，再取得 root 新 run 的成功终态 |
 | B | 同账号 ACP child、wait_agent 原报告身份及关闭 child、独立 child 挑战回读；不重做 A，不启动关闭测试任务 |
-| C | 第三个任务的真实受理、list 和一次 1 ms wait 证明仍运行；最后只读 list_agents 核对原宿主调用计数，再明确结束本阶段，不继续等业务任务终态，随后由测试关闭成员并核对回收 |
+| C | 读取 Program 的运行时定时事件后结束外部提示，保留远端进程继续运行，再由测试关闭成员并核对回收 |
 
 每阶段先记录前一 completionSequence/run，再观察本次真实受理的 `activeRun`，
 仅接受相同新 run 且 completionSequence 严格增加的成功完成；上一阶段的 idle 或
@@ -32,13 +32,13 @@ lastCompleted 不能充当新阶段完成。同一 session/target 身份与最�
 不导出宿主指令正文，不从回显猜测本次实际发送内容。各阶段只用自己的新 tool call 集
 验证，再最终重验全阶段来源。
 
-完整场景保留以下必要断言：
+完整场景保留以下必要断言。
 
 - 远程文件读取／写入与小命令的位置回读；
 - 阻塞输入的长命令、一次性 STDIN 与 EOF、精确任务 ID 的 wait／终态读取；
 - 第二个长命令取消、原始 cancelled payload 与独立所属进程退出核对；
-- 真实 ACP 协作子任务、原始 `generation/run/completionSequence` 身份以及
-  `anywork_wait_agent`，不虚构 ACP 没有提供的 Native input/turn 字段；
+- 真实 ACP 协作子任务、Program 内 `tools.wait_agent` 的原始
+  `generation/run/completionSequence` 身份与子成员关闭回执；
 - 在第三个远程进程树仍运行时关闭 ACP，然后核对公开关闭回执、harness shutdown、
   本机所属进程退出与远端进程树退出。干净 shutdown 不单独代证远程退出。
 
@@ -152,59 +152,22 @@ SDK 的 env/header 擦除不等于通用凭据过滤；rmcp 的请求／结果�
 Host MCP 返回、日志中生成响应、传输发送、代理消费和 ACP 显示分别是不同边界；日志
 不是对端 ACK，MCP request id、宿主 call id 和 ACP toolCallId 也不能合成同一种身份。
 
-业务回执可从原 Host MCP handler 的定向 `pl_studio_runtime::acp_host_call_evidence=trace`
-事件核对；该路径同时覆盖 HTTP 和 stdio IPC，不要求外部代理把结果重发到 ACP 显示。
-v2 事件在写入日志前按工具保留允许字段。进程、绑定 caller、宿主调用 ID 和参数投影用来关联调用。
-`data` 保留可核对的任务身份、状态、游标和结果事实，`content` 只记录内容类型与长度。
-完整匹配隔离夹具的命令记录固定类别，stdin 和子报告只对该夹具的合成标识记录单一摘要。
-业务命令、输入和原结果正文沿正式 Host MCP 协议流转。等待中的命令须有自己的受理记录，
-其中 `data.taskId` 来自受理的原任务。日志缺失／重复／调用集合不符或尚未排空时不通过。
-原日志私下保全，公开交付只用已核对的白名单投影与截图。
-阶段 C 的最后一个宿主操作读取现有 `list_agents`：本次 root 的原 `observedToolCalls`
-（包含该查询自身）须等于三个阶段捕获的 root 返回数；child 则与原 wait_agent 返回的
-计数分别核对。这补充日志集合检查，不把短暂文件稳定声明为 logger 队列深度为零。
-
-每个阶段在发送前和 ACP 终态后通过只读 Agent Info 保存 Host MCP transport、
-工具数和入口计数。计数增量为零时，ACP 侧的工具项仍可表明代理尝试了调用，
-但 Host handler 未记录受理。计数有增量且 Host 返回记录不齐时，结合失败快照的
-日志读取状态区分入口后的失败与日志缺失。终态快照保留最终 marker 的精确匹配与包含
-匹配次数及回复条数，回复正文留在原会话。最后一条回复须包含一次独立的精确阶段标识。
-原 Host 工具结果和独立 SSH 读回确认命令、文件和进程的实际结果。
-
-正式 ACP 保留原 `rawInput`。验收从工具报告读取字符串 `toolSummary` 展示元数据，再按
-与 Rust 同一规则生成 v2 参数投影，并核对与原 Host 记录的工具、参数事实和重复次数。
-`toolSummary` 类型不符或日志包含白名单外字段时验收失败。投影仅供这个验收入口使用。
-正式 ACP、FRB、Client 和 MCP 接口继续交付原调用数据。真实业务仍由原任务归档、原报告
-身份、独立 SSH 读回、精确调用计数和关闭事实共同判定。
+每个阶段在发送前和 ACP 终态后，使用 Agent Info 保存 Host MCP 传输方式、工具数和入口计数。
+业务状态由共享 Owner 投影。报告以原 Program ID 关联终态读取或运行时定时事件，
+并用独立 SSH 回读核实文件与进程。定向 TRACE 的 v3 记录可辅助定位传输边界，
+只包含白名单化参数、任务身份与状态、事件数、结果块类型和长度。原始请求及结果正文由 MCP 交付。
 
 ### 新会话业务场景
 
-- Studio 通过公开 Client 打开带 SSH 身份的项目；界面选择 ACP、创建会话、
-  变更配置和发送提示都使用真实生产控件与 `WidgetTester`。
-- 测试只读夹具获取挑战，不把挑战交给模型。模型必须经 `anywork_` 文件工具
-  读取、写入 `result.txt`，并经命令工具把真实工作目录与 Linux 内核类型写入文件。
-  独立 `ssh` 观察者只读取这几份合成文件，比较 token、marker 和规范工作目录。
-- 测试在隔离 Studio home 中通过公开设置命令保存一个绑定同一 agy 账号的
-  ACP child Profile，在 root 创建前等待其 canonical 快照。不改操作者的配置。
-- STDIN 任务从自身 `exec` 原回执获取 taskId，并由 `list_tool_tasks` 确认，
-  再用 `anywork_exec` 的 `write` 操作向该 PID 写入一次，随后用 `close` 发送 EOF。
-  检查 `writtenBytes` 和 `closed`，随后读取精确
-  taskId 的终态原件；远端 `stdin-value.txt`、`stdin-eof.txt` 和进程退出独立证明
-  消费与 EOF，受理不代证消费。
-  ACP 工作区查询返回 `pl.host.tool-result/1` 的 `HostResult`。宿主 trace 仅保留任务身份与状态、
-  归档是否出错、页格式与长度，并从游标 0 的完整原页提取 `terminal`，包含原 `is_error`、
-  PID、进程状态、退出码、信号、取消标志与错误码。原页正文和进程输出留在查询响应内。
-  验收同时校验原 wait 的任务身份与终态、原页完整性和进程事实。归档错误、缺页、缺少投影或未知包装均失败。
-- 取消任务同样关联原 taskId、cancel acknowledgement、wait 与终态 payload。
-  两个远端进程树各记录 shell 与 sleep 子进程的 `/proc/stat`，比较 PID 和
-  starttime，不把复用的 PID 当作旧进程。观察者不发送信号或代替产品回收。
-- 协作比较 spawn 返回的实际 agentId、wait_agent 的 target／cursor／gap、当前
-  ACP 成员的 backend／parentId 及原完成报告。只有取得报告后才关闭 child。
-  如果 `anywork_close_agent` 返回受理回执，等待并读取同一 taskId 的完整终态页。
-  同步关闭与归档终态使用同一投影，按原 target 核对唯一成员的 `executionClosed`
-  及错误存在性。TRACE 的 spawn Profile ID 只允许已知合成夹具，包括原任务查询。
-  ACP 的 `generation`、`run.instance`、`run.sequence`、`completionSequence`
-  保持原身份，不从模型回答拼装。未知供应商 rawOutput 包装明确失败，不猜字段。
+- Studio 通过公开 Client 打开带 SSH 身份的项目，使用真实生产控件创建会话、
+  变更配置和发送提示。隔离 Studio home 中的 ACP 子角色绑定同一 AGY 账号。
+- 阶段 A 通过 `anywork_run_code` 提交两个 Program。第一个用 `tools.exec`
+  处理合成文件、工作目录和系统类型，通过 `proc.write` 和 `proc.close` 交付一次
+  STDIN 与 EOF。第二个保留实际运行中的进程，用 `anywork_wait` 取得定时事件，
+  用 `anywork_task` 请求取消并读取原终态。独立 SSH 校验文件、输入、EOF 和进程退出。
+- 阶段 B 的 Program 用 `tools.spawn_agent`、`tools.wait_agent` 和
+  `tools.close_agent` 取得同一子成员的受理、报告和关闭回执，并等待子成员写入
+  独立合成证据。阶段 C 留下运行中的 Program，由验收框架关闭成员并检查进程回收。
 - 首个 prompt 前捕获本机 GUI 所属 agy／MCP／传输后代的 PID/starttime/exe，
   随阶段及正式工具状态事件增量记录，包含非主线程所生后代；已记录原进程即使
   reparent 也须以 PID/starttime 匹配后才能继续追踪。只读原所属树，不扫全系统命令行。
@@ -214,18 +177,9 @@ v2 事件在写入日志前按工具保留允许字段。进程、绑定 caller�
   再执行原 harness 关闭，独立确认所有已记录本机后代与远端任务身份均已退出。
   HTTP Host MCP 是宿主内服务，没有额外进程；其释放由公开 localComplete／
   driverError 关闭契约覆盖，不把缺少独立 MCP PID 当作进程退出证明。
-- 每阶段 before-send、timeout/error、finally 以及关闭前写入独立 JSON 状态文件，
-  保存 phase、activeRun、lastCompleted、受理 run、真实 tool call ID/名称/status、
-  最后正式调用及进行中调用。必要 rawInput/rawOutput 采用白名单化正式投影：
-  保留 taskID、任务终态、stdin receipt、wait_agent cursor/generation/run/完成序号；
-  分别记录可选 rawOutput 的缺值／显式 null 和正式 tool content 的块类型。工具结果
-  可以来自可用 rawOutput，或同一 toolCallId 的正式 content 中唯一完整 JSON 容器
-  （对象或数组）文本块；对象／数组仍按具体工具的原结果 schema 校验。
-  不从 assistant 消息、标题、Markdown 片段或递归猜测的包装中提取回执。非 JSON、
-  多个候选、字段不足或未知包装均明确失败，不以独立归档结果补造协议受理回执。
-  不导出任意命令正文、stdout/stderr/summary 正文、MCP 启动 env、authorization、
-  capability、登录链接或凭据。已知合成过程命令和 marker stdin 可保留，其他正文脱敏。
-  既有报告和截图只属于本次真实运行，截图不能代证 SSH 任务退出。
+- 每阶段记录受理的 ACP run、完成序号、正式工具调用和共享 Owner 的 Program
+  ID 与状态。公开证据不导出任意命令、原输出、认证请求头或凭据。截图只属于本轮真实运行，
+  远端进程退出由独立的 PID 与启动时间回读确认。
 - 工具名只接受正式 name 字段。保留原始名称和 toolCallId，对本次已证实的
   `mcp_anywork_anywork_*` 仅去掉一次 `mcp_anywork_`，与原始 `anywork_*` 对应；
   不任意剥前缀，不从 title 或模型正文推断，不把其他服务的同名工具算作 Host MCP。

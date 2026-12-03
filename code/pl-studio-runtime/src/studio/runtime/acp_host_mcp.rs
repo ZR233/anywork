@@ -77,10 +77,11 @@ pub(crate) async fn prepare_open(
                 )
             };
             instructions.push_str(
-                "\nUse the `anywork_*` tools for host-managed agent delegation, member queries, \
-                 report waiting, interruption and closing. Agent IDs and profile IDs come from \
-                 these tools. Receipt acceptance is not completion; use `anywork_wait_agent` \
-                 cursors and retain actual report identities.\n\
+                "\nDiscover host-managed agent delegation, member queries, report waiting, \
+                 interruption and closing with `anywork_discover_tools`. Call the discovered \
+                 tools in a Program. Use the returned agent and profile IDs. A spawn receipt \
+                 confirms acceptance; use `tools.wait_agent` and its report cursor to observe \
+                 the child's actual completion.\n\
                  Use `anywork_plan_current`, `anywork_plan_next`, and `anywork_plan_history` to \
                  inspect your own Plan.\n\
                  These host MCP tools do not grant recursive child-agent spawning or override \

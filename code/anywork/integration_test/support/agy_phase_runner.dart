@@ -9,7 +9,6 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
 import 'agy_host_trace.dart';
-import 'agy_host_evidence.dart';
 import 'agy_remote_workspace.dart';
 import 'agy_submission_evidence.dart';
 import 'production_studio_harness.dart';
@@ -74,9 +73,6 @@ final class _Phases {
   AgySubmissionEvidence? submission;
   Object? watchError;
   StackTrace? watchStack;
-  AgyHostEvidenceLog? hostEvidence;
-  final List<AgyHostRecord> rootDomainCalls = [];
-  final Map<String, List<AgyHostRecord>> childDomainCalls = {};
 
   void checkWatch() {
     if (watchError case final error?) {
@@ -104,15 +100,11 @@ final class _Phases {
 
   Future<void> snapshot(String name) async {
     final state = owner.state;
-    final calls = AgyHostTrace(state.content)
-        .diagnostics(safeCommands: safeCommands, markers: markers);
-    String? hostEvidenceReadErrorType;
-    try {
-      await hostEvidence?.read();
-    } catch (error) {
-      // Preserve the ACP snapshot even when the independent Host log is unreadable.
-      hostEvidenceReadErrorType = error.runtimeType.toString();
-    }
+    final calls = AgyHostTrace(
+      state.content.whereType<AcpConversationToolItem>().where(
+        (item) => !item.isHostExecution,
+      ),
+    ).diagnostics(safeCommands: safeCommands, markers: markers);
     final pending = calls
         .where(
           (call) =>
@@ -153,8 +145,11 @@ final class _Phases {
       'samplingErrors': samplingErrors,
       'watchErrorType': watchError?.runtimeType.toString(),
       'userInputEvidence': submission?.diagnostics(),
-      'hostEvidenceReadErrorType': hostEvidenceReadErrorType,
-      'lastCompleteHostLogSnapshot': hostEvidence?.diagnostics(),
+      'hostPrograms': [
+        for (final item in state.content.whereType<AcpConversationToolItem>())
+          if (item.isHostExecution)
+            {'id': item.toolCallId.value, 'status': item.fields.status?.name},
+      ],
     };
     await File(p.join(scene.harness.artifacts.path, '$name.json'))
         .writeAsString(
@@ -225,22 +220,6 @@ final class _Phases {
     Object? primary;
     StackTrace? primaryStack;
     try {
-      if (remote != null) {
-        if (Platform.environment['RUST_LOG'] != agyHostEvidenceFilter) {
-          throw StateError(
-            'Remote acceptance requires the isolated Host TRACE filter',
-          );
-        }
-        final home = Platform.environment['ANYWORK_HOME'];
-        if (home == null) throw StateError('Missing isolated Studio home');
-        hostEvidence = AgyHostEvidenceLog(
-          home: Directory(home),
-          guiPid: pid,
-          rootCaller: target.agentId,
-        );
-        await hostEvidence!.read();
-        evidence['businessResultSource'] = 'host-domain-trace';
-      }
       await sample(requireAgy: remote != null);
       await snapshot('before-first-prompt');
       final stages = remote == null
@@ -272,22 +251,6 @@ final class _Phases {
           '${marker}B',
         );
         evidence['runningBeforeClose'] = await remote!.verifyShutdownStarted();
-        final trace = AgyHostTrace(owner.state.content);
-        evidence['finalHostToolCalls'] = trace.verifyCompletedHostCalls();
-        final domain = AgyHostCalls(rootDomainCalls)..verifyGeneratedResults();
-        evidence['finalHostDomainCalls'] = domain.diagnostics();
-        evidence['finalTasks'] = domain.verifyTasks(
-          '${marker}A',
-          remote!.processCommand,
-        );
-        evidence['finalChild'] = domain.verifyChild(
-          childProfileId,
-          '${marker}B',
-          target.agentId,
-        );
-        evidence['finalShutdownTask'] = domain.verifyShutdown(
-          remote!.processCommand('shutdown'),
-        );
       }
       checkWatch();
       expect(samplingErrors, isEmpty);
@@ -352,12 +315,6 @@ final class _Phases {
         await closeHarness();
         evidence['harnessShutdownCompleted'] = true;
       });
-      if (hostEvidence != null) {
-        await guard('host-evidence-after-close', () async {
-          evidence['hostEvidenceAfterClose'] = await hostEvidence!
-              .verifyDrained();
-        });
-      }
       if (remote != null) {
         await guard('remote-process-exit', () async {
           evidence['remoteExitedAfterClose'] = await remote!
@@ -536,65 +493,91 @@ final class _Phases {
       if (remote == null) {
         expect(finalText, isNotEmpty);
       }
-      final trace = AgyHostTrace(
-        owner.state.content.where(
-          (item) =>
-              item is AcpConversationToolItem &&
-              !previousCalls.contains(item.toolCallId),
-        ),
-      );
       if (remote != null) {
-        result['hostToolCalls'] = trace.verifyCompletedHostCalls();
-        final domain = await hostEvidence!.matchPhase(
-          trace,
-          owner.state.target!.agentId,
+        final calls = owner.state.content
+            .whereType<AcpConversationToolItem>()
+            .where((item) => !previousCalls.contains(item.toolCallId))
+            .toList();
+        final programs = calls
+            .where(
+              (item) =>
+                  item.isHostExecution &&
+                  item.fields.name == 'anywork_run_code',
+            )
+            .toList();
+        expect(programs, hasLength(spec.id == 'A' ? 2 : 1));
+        expect(programs.map((item) => item.fields.status), switch (spec.id) {
+          'A' => [
+            AcpToolCallStatusView.completed,
+            AcpToolCallStatusView.failed,
+          ],
+          'B' => [AcpToolCallStatusView.completed],
+          _ => [AcpToolCallStatusView.inProgress],
+        });
+        result['hostPrograms'] = [
+          for (final item in programs)
+            {'id': item.toolCallId.value, 'status': item.fields.status?.name},
+        ];
+        final trace = AgyHostTrace(
+          calls.where((item) => !item.isHostExecution),
         );
-        rootDomainCalls.addAll(domain.records);
-        result['hostCollectionMatch'] = domain.collectionEvidence;
-        result['hostDomainCalls'] = domain.diagnostics();
-        domain.verifyGeneratedResults();
-        switch (spec.id) {
-          case 'A':
-            result['taskLifecycle'] = domain.verifyTasks(
-              spec.marker,
-              remote!.processCommand,
-            );
-            result['readback'] = await remote!.verifyPhaseA(spec.marker);
-          case 'B':
-            final child = domain.verifyChild(
-              childProfileId,
-              spec.marker,
-              owner.state.target!.agentId,
-            );
-            result['childReport'] = child;
-            final childId = child['agentId'] as String;
-            hostEvidence!.bindCaller(childId);
-            final childCalls = await hostEvidence!.claimChild(
-              childId,
-              child['childObservedHostToolCalls'] as int,
-            );
-            childDomainCalls[childId] = childCalls.records;
-            result['childHostDomainCalls'] = childCalls.diagnostics();
-            childCalls.verifyGeneratedResults();
-            result['readback'] = await remote!.verifyPhaseB(spec.marker);
-          case 'C':
-            result['shutdownTask'] = domain.verifyShutdown(
-              remote!.processCommand('shutdown'),
-            );
-            result['rootHostCounter'] = domain.verifyCallerCounter(
-              owner.state.target!.agentId,
-              rootDomainCalls.length,
-            );
-            result['readback'] = await remote!.verifyShutdownStarted();
+        final waits = trace.named('anywork_wait').map(trace.output).toList();
+        expect(waits, isNotEmpty);
+        if (spec.id != 'B') {
+          final taskId = programs.last.toolCallId.value;
+          expect(
+            waits
+                .whereType<Map<String, dynamic>>()
+                .expand(
+                  (wait) => (wait['events'] as List)
+                      .whereType<Map<String, dynamic>>(),
+                )
+                .any(
+                  (event) =>
+                      event['type'] == 'task_tick' && event['id'] == taskId,
+                ),
+            isTrue,
+          );
         }
-        result['hostEvidenceDrained'] = await hostEvidence!.verifyDrained();
-        // The marker associates the answer with the original phase. The Host
-        // results and independent readback establish what the phase performed.
-        expect(
-          markerOccurrences,
-          1,
-          reason: 'Final assistant reply needs one distinct phase marker',
-        );
+        if (spec.id != 'C') {
+          final controls = trace.named('anywork_task');
+          for (final program in programs) {
+            final id = program.toolCallId.value;
+            expect(
+              controls
+                  .where((call) {
+                    final args = trace.mcpArguments(call);
+                    return args['op'] == 'read' && args['id'] == id;
+                  })
+                  .map(trace.output)
+                  .whereType<Map<String, dynamic>>()
+                  .any((page) => page['id'] == id && page['terminal'] == true),
+              isTrue,
+            );
+          }
+          if (spec.id == 'A') {
+            final id = programs.last.toolCallId.value;
+            expect(
+              controls
+                  .where((call) {
+                    final args = trace.mcpArguments(call);
+                    return args['op'] == 'get' && args['id'] == id;
+                  })
+                  .map(trace.output)
+                  .whereType<Map<String, dynamic>>()
+                  .any(
+                    (task) => task['id'] == id && task['status'] == 'cancelled',
+                  ),
+              isTrue,
+            );
+          }
+        }
+        result['readback'] = switch (spec.id) {
+          'A' => await remote!.verifyPhaseA(spec.marker),
+          'B' => await remote!.verifyPhaseB(spec.marker),
+          _ => await remote!.verifyShutdownStarted(),
+        };
+        expect(markerOccurrences, 1);
       }
       final rows = mapAcpTimelineRows(
         threadId: threadId,
