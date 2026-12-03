@@ -68,6 +68,7 @@ pub(crate) fn preparer(
             .model_messages
             .instructions_template
             .clone(),
+        wire_api: route.model.extra.binding.transport.protocol,
         instruction_binding,
         supports_workflow: route.model.extra.capabilities.supports_function_calling(),
         models: models.clone(),
@@ -83,6 +84,7 @@ struct StudioCompaction {
     context_window: Option<u64>,
     options: ThreadCompactionOptions,
     base_instructions: String,
+    wire_api: pl_model::protocol::WireApi,
     instruction_binding: InstructionBinding,
     supports_workflow: bool,
     models: pl_model::config::AgentModelConfig,
@@ -143,6 +145,7 @@ impl StudioCompaction {
         let mut instruction_repair = restore_current_instructions(
             &mut request,
             &self.base_instructions,
+            self.wire_api,
             &self.instruction_binding,
             mode.as_deref(),
             mode_mutations,
@@ -306,6 +309,7 @@ impl StudioCompaction {
                     match restore_current_instructions(
                         &mut request,
                         &self.base_instructions,
+                        self.wire_api,
                         &self.instruction_binding,
                         mode.as_deref(),
                         Vec::new(),
