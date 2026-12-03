@@ -90,7 +90,7 @@ impl StudioRuntime {
         self.thread_factory
             .verify_project_workspace(&project)
             .await?;
-        let workspace_path = local_thread_workspace(&project, &thread_id, None).await?;
+        let workspace_path = local_thread_workspace(&project, &thread_id, None, None).await?;
         let (mut delta, session, agent) = DirectoryDelta::register_session(
             crate::studio::store::directory::SessionDirectoryUpsert {
                 session_id: thread_id,
@@ -468,7 +468,7 @@ impl StudioRuntime {
         };
         if mode == crate::ThreadWorkspaceMode::Local {
             return Ok((
-                local_thread_workspace(project, thread_id, saved_path.as_deref()).await?,
+                local_thread_workspace(project, thread_id, saved_path.as_deref(), draft).await?,
                 None,
             ));
         }
@@ -1086,6 +1086,7 @@ async fn local_thread_workspace(
     project: &crate::studio::WorkspaceRecord,
     thread_id: &str,
     saved_path: Option<&str>,
+    draft: Option<&std::sync::Arc<DraftStart>>,
 ) -> Result<String> {
     if project.kind == crate::WorkspaceKind::Project {
         return Ok(project.path.clone());
@@ -1105,15 +1106,41 @@ async fn local_thread_workspace(
         .await?
         .context("resolve standalone workspace root")?;
     let path = root.join(thread_id);
-    // Exclusive creation intentionally rejects unknown leftovers, including links. A failure after
-    // this point preserves the owned directory rather than deleting possible user work.
+    let metadata = match tokio::fs::symlink_metadata(&path).await {
+        Ok(metadata) => Some(metadata),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => {
+            return Err(error)
+                .with_context(|| format!("create standalone Thread directory {}", path.display()));
+        }
+    };
     if let Some(saved) = saved_path {
-        let metadata = tokio::fs::symlink_metadata(&path).await?;
         anyhow::ensure!(
-            metadata.is_dir() && !metadata.is_symlink() && std::path::Path::new(saved) == path,
+            std::path::Path::new(saved) == path
+                && metadata
+                    .as_ref()
+                    .is_none_or(|entry| entry.is_dir() && !entry.is_symlink()),
             "the prepared standalone workspace could not be confirmed"
         );
     } else {
+        anyhow::ensure!(
+            metadata.is_none(),
+            "the standalone workspace already exists"
+        );
+        if let Some(draft) = draft {
+            let workspace_path = path
+                .to_str()
+                .context("standalone workspace path is not UTF-8")?
+                .to_owned();
+            let draft = draft.clone();
+            // Save the reserved path before mkdir so recovery covers either side of creation.
+            tokio::task::spawn_blocking(move || {
+                draft.advance(DraftStartState::WorkspacePrepared { workspace_path })
+            })
+            .await??;
+        }
+    }
+    if metadata.is_none() {
         tokio::fs::create_dir(&path)
             .await
             .with_context(|| format!("create standalone Thread directory {}", path.display()))?;
