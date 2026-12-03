@@ -95,14 +95,27 @@ async fn patch_journey(custom: bool) -> Result<()> {
             .iter()
             .find(|item| item["name"] == "run_code" && item["call_id"] == "patch-call")
             .context("patch Program call missing from model history")?;
-        let arguments: serde_json::Value = serde_json::from_str(
-            call["arguments"]
-                .as_str()
-                .context("patch Program arguments")?,
-        )?;
+        let (input, output_kind) = if custom {
+            ensure!(call["type"] == "custom_tool_call");
+            (call["input"].clone(), "custom_tool_call_output")
+        } else {
+            ensure!(call["type"] == "function_call");
+            let arguments: serde_json::Value = serde_json::from_str(
+                call["arguments"]
+                    .as_str()
+                    .context("patch Program arguments")?,
+            )?;
+            (arguments["input"].clone(), "function_call_output")
+        };
         ensure!(
-            call["type"] == "function_call" && arguments["args"]["text"] == patch,
+            input == pl_provider_fixture::lua_program_source("apply_patch", &json!(patch)),
             "Program history did not preserve the original patch text"
+        );
+        ensure!(
+            calls
+                .iter()
+                .any(|item| item["type"] == output_kind && item["call_id"] == "patch-call"),
+            "Program history did not pair the original provider call with its output"
         );
         Ok(())
     }
@@ -198,14 +211,12 @@ fn show_files_reply(call: &str, arguments: serde_json::Value) -> pl_provider_fix
     }
     .program("show_files");
     let mut input: serde_json::Value = serde_json::from_str(&encoded.arguments).unwrap();
-    let invocation = input["code"]
+    let (directives, invocation) = input["input"]
         .as_str()
         .unwrap()
-        .strip_prefix("return ")
+        .rsplit_once("\nreturn ")
         .unwrap();
-    input["code"] =
-        format!("local r={invocation}; return {{caption=r.caption, id=r.files[1].resource.id}}")
-            .into();
+    input["input"] = format!("{directives}\nlocal r={invocation}; return {{caption=r.caption, id=r.files[1].resource.id}}").into();
     support::tool_reply("run_code", call, input)
 }
 

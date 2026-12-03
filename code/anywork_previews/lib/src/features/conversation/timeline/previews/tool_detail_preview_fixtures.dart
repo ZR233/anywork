@@ -25,7 +25,7 @@ final class ToolDetailPreviewFixture {
 
   final String name;
   final String contract;
-  final Map<String, Object?> arguments;
+  final Object arguments;
   final String output;
   final ToolDataArtifact toolData;
   final String status;
@@ -42,7 +42,10 @@ final class ToolDetailPreviewFixture {
         name: name,
         presentationContract: contract,
         statusString: status,
-        arguments: jsonEncode(arguments),
+        arguments: switch (arguments) {
+          final String source => source,
+          final Object fields => jsonEncode(fields),
+        },
         output: output,
         toolData: toolData,
         error: error,
@@ -159,15 +162,12 @@ Map<String, Object?> _workflowSnapshot({
 final toolDetailPreviewFixtures = List<ToolDetailPreviewFixture>.unmodifiable([
   ToolDetailPreviewFixture(
     name: 'run_code',
-    contract: 'builtin.run_code@1',
-    arguments: {
-      'code': 'local res = tools.exec_command({ command = "pwd" })\nreturn res.output',
-    },
-    output: '/workspace/sample-project',
+    contract: 'builtin.run_code@3',
+    arguments:
+        'local res = proc.wait(tools.exec{command="pwd"})\nreturn res.stdout',
     toolData: const ToolDataArtifactPresent({
-      'nestedCallIds': ['call:child-1'],
-      'modelOutputBytes': 26,
-      'forwardsNestedResults': true,
+      'output': '/workspace/sample-project',
+      'error': null,
     }),
   ),
   ToolDetailPreviewFixture(

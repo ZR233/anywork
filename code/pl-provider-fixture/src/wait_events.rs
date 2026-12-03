@@ -92,7 +92,7 @@ fn call(id: &str, code: &str, args: Value) -> Vec<Value> {
             item_id: id,
             call_id: id,
             name: "run_code",
-            arguments: json!({"code": code, "args": args, "wakeIntervalMs": -1}).to_string(),
+            arguments: json!({"input": format!("--! wake_ms=-1\n{}", crate::source_with_args(code, &args))}).to_string(),
         }],
     )
 }
@@ -245,7 +245,8 @@ pub(super) async fn responses(
         return StatusCode::BAD_REQUEST.into_response();
     };
     match process_reply(&body) {
-        Ok((events, note)) => {
+        Ok((mut events, note)) => {
+            crate::tool_directory::project_programs(&body, &mut events);
             record(&state, "POST", "/v1/responses", body, true, Some(note));
             sse_reply(events, false, state.stopping.clone())
         }
@@ -285,9 +286,9 @@ mod tests {
             .unwrap()["item"];
         let args: Value = serde_json::from_str(item["arguments"].as_str().unwrap()).unwrap();
         assert_eq!(item["name"], "run_code");
-        assert_eq!(args["args"]["pid"], pid);
+        assert!(args["input"].as_str().unwrap().contains(pid));
         assert!(
-            args["code"]
+            args["input"]
                 .as_str()
                 .unwrap()
                 .contains("proc.close(args.pid, 0)")

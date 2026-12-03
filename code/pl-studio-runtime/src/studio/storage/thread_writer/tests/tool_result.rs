@@ -41,21 +41,19 @@ impl ModelSession for Script {
         let tool_calls = if completed {
             vec![]
         } else {
-            let (call_id, tool_id, args) = if turn == "run-original" {
+            let (call_id, tool_id, format, source) = if turn == "run-original" {
                 (
                     ORIGINAL_CALL.into(),
                     "run_code",
-                    json!({
-                        "code":"return tools.exec({}).stdout",
-                        "wakeIntervalMs":-1,
-                        "maxOutputBytes":128,
-                    }),
+                    "text/plain",
+                    "--! wake_ms=-1\n--! max_output_bytes=128\nreturn tools.exec({}).stdout".into(),
                 )
             } else {
                 (
                     format!("query:{turn}"),
                     QUERY,
-                    json!({"op":"read","id":TASK_ID,"cursor":self.cursor}),
+                    "application/json",
+                    json!({"op":"read","id":TASK_ID,"cursor":self.cursor}).to_string(),
                 )
             };
             vec![ModelToolCall {
@@ -63,7 +61,7 @@ impl ModelSession for Script {
                 rejection: None,
                 call_id,
                 tool_id: tool_id.into(),
-                arguments: OpaquePayload::new("application/json", 1, args.to_string()).unwrap(),
+                arguments: OpaquePayload::new(format, 1, source).unwrap(),
             }]
         };
         Ok(PreparedModelCall::new(async move {

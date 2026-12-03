@@ -711,12 +711,13 @@ async fn real_thread_selects_a_legacy_card_whose_context_contains_no_media() {
     let model = DynModelSession::new(host::Calls {
         calls: [(
             "run_code".into(),
-            serde_json::json!({
-                "code":"return tools.show_files(args)",
-                "wakeIntervalMs":-1,
-                "args":{"files":[{"kind":"attachment","attachmentId":"legacy-image"}]}
-            })
-            .to_string(),
+            format!(
+                "--! wake_ms=-1\n{}",
+                pl_provider_fixture::source_with_args(
+                    "return tools.show_files(args)",
+                    &serde_json::json!({"files":[{"kind":"attachment","attachmentId":"legacy-image"}]})
+                )
+            ),
         )]
         .into(),
         requests: Default::default(),

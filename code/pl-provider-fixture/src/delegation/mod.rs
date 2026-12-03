@@ -392,7 +392,7 @@ pub(super) async fn responses(
             }
         }
         let id = format!("delegation-{}", Sha256::digest(&bytes).iter().take(8).map(|byte| format!("{byte:02x}")).collect::<String>());
-        let events = if let Some(call) = decision.call {
+        let mut events = if let Some(call) = decision.call {
             let item_id = format!("{}-item", call.id);
             let calls = [RealtimeToolCall {
                 item_id: &item_id, call_id: &call.id, name: &call.name, arguments: call.arguments.to_string(),
@@ -416,6 +416,7 @@ pub(super) async fn responses(
         } else {
             responses_text(&decision.text, &id, &request.model)
         };
+        crate::tool_directory::project_programs(&body, &mut events);
         Ok(sse_reply(events, false, state.stopping.clone()))
     }.await;
     match result {

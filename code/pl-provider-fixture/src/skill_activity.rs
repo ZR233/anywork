@@ -539,9 +539,9 @@ impl Call {
                             | "skill-dynamic-view-deleted-call"
                             | "skill-dynamic-view-invalid-call"
                     ) {
-                        lua::expected_failure_arguments(call.name, &input)
+                        serde_json::json!({"input":lua::expected_failure_source(call.name, &input)})
                     } else {
-                        lua::arguments(call.name, &input)
+                        lua::program_input(call.name, &input)
                     }
                     .to_string()
                 },

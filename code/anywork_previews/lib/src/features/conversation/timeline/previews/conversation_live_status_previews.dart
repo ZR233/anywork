@@ -287,11 +287,10 @@ Widget conversationLiveStatusWorkingExpandedFixPreview() =>
                 seq: 2,
                 callId: 'fix-program',
                 toolName: 'run_code',
-                presentationContract: 'builtin.run_code@2',
+                presentationContract: 'builtin.run_code@3',
                 status: 'running',
                 summary: 'exec({command = "chromium --version"})',
-                arguments:
-                    '{"code":"exec({command = \'chromium --version\'})"}',
+                arguments: 'return proc.wait(tools.exec{command = \'chromium --version\'})',
                 payloadJson: '{}',
                 bodies: const [],
                 startedAtMs: 103_000,

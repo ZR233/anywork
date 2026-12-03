@@ -66,6 +66,23 @@ pub(super) struct Item {
     pub name: Option<String>,
     pub output: Option<Text>,
     pub arguments: Option<String>,
+    #[serde(rename = "input")]
+    pub custom_input: Option<String>,
+}
+
+impl Item {
+    pub fn is_call(&self) -> bool {
+        matches!(self.kind.as_str(), "function_call" | "custom_tool_call")
+    }
+
+    pub fn wire_arguments(&self) -> Option<std::borrow::Cow<'_, str>> {
+        match self.kind.as_str() {
+            "custom_tool_call" => {
+                Some(crate::lua::function_input(self.custom_input.as_deref()?).into())
+            }
+            _ => self.arguments.as_deref().map(std::borrow::Cow::Borrowed),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -176,7 +193,7 @@ impl Request {
         if self.direct(name) {
             (name, arguments)
         } else {
-            ("run_code", crate::lua::arguments(name, &arguments))
+            ("run_code", crate::lua::program_input(name, &arguments))
         }
     }
 
@@ -190,13 +207,16 @@ impl Request {
             .input
             .iter()
             .enumerate()
-            .filter(|(_, item)| item.kind == "function_call" && item.call_id.as_deref() == Some(id))
+            .filter(|(_, item)| item.is_call() && item.call_id.as_deref() == Some(id))
             .collect();
         let outputs: Vec<_> = self
             .input
             .iter()
             .filter(|item| {
-                item.kind == "function_call_output" && item.call_id.as_deref() == Some(id)
+                matches!(
+                    item.kind.as_str(),
+                    "function_call_output" | "custom_tool_call_output"
+                ) && item.call_id.as_deref() == Some(id)
             })
             .collect();
         ensure!(
@@ -209,7 +229,10 @@ impl Request {
         };
         let (tool, expected_arguments) =
             if declaration.name.as_deref() == Some("run_code") && tool != "run_code" {
-                ("run_code", crate::lua::arguments(tool, expected_arguments))
+                (
+                    "run_code",
+                    crate::lua::program_input(tool, expected_arguments),
+                )
             } else {
                 (tool, expected_arguments.clone())
             };
@@ -219,7 +242,7 @@ impl Request {
         );
         let declared_arguments: Value = serde_json::from_str(
             declaration
-                .arguments
+                .wire_arguments()
                 .as_deref()
                 .context("tool call declaration has no arguments")?,
         )
@@ -231,6 +254,15 @@ impl Request {
         let Some(output) = outputs.first() else {
             anyhow::bail!("tool call {id} has no committed result")
         };
+        let expected_kind = if declaration.kind == "custom_tool_call" {
+            "custom_tool_call_output"
+        } else {
+            "function_call_output"
+        };
+        ensure!(
+            output.kind == expected_kind,
+            "tool result kind changed during replay"
+        );
         let text = output
             .output
             .as_ref()

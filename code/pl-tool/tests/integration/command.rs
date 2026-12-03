@@ -100,8 +100,10 @@ async fn lua_exec_spawns_a_pid_and_wait_observes_real_stdin_and_exit() {
         ("discover_tools".into(), json!({"ids":["exec"]}).to_string()),
         (
             "run_code".into(),
-            json!({
-                "code": r#"
+            format!(
+                "--! wake_ms=-1\n--! timeout_ms=10000\n{}",
+                pl_provider_fixture::source_with_args(
+                    r#"
                     local pid = tools.exec(args)
                     assert(type(pid) == "string" and proc.ps({pid=pid}).pid == pid)
                     assert(proc.write(pid, 0, "input consumed\n").writtenBytes == 15)
@@ -110,14 +112,12 @@ async fn lua_exec_spawns_a_pid_and_wait_observes_real_stdin_and_exit() {
                     assert(result.status == "exited" and result.code == 7)
                     return {pid=pid, stdout=result.stdout, stderr=result.stderr, code=result.code}
                 "#,
-                "args": {
-                    "command": "printf 'once\\n' >> command-count; cat; printf 'diagnostic' >&2; exit 7",
-                    "interactive": true
-                },
-                "wakeIntervalMs": -1,
-                "timeoutMs": 10000
-            })
-            .to_string(),
+                    &json!({
+                        "command": "printf 'once\\n' >> command-count; cat; printf 'diagnostic' >&2; exit 7",
+                        "interactive": true
+                    })
+                )
+            ),
         ),
     ];
     let thread = AgentHost::start(

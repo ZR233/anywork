@@ -83,11 +83,8 @@ pub fn replay_tool_arguments() -> String {
     } else {
         "printf 'replay-tool-marker\\n'"
     };
-    let input = crate::lua::arguments("exec", &json!({"command":command}));
-    format!(
-        "{{ \"code\" : {}, \"args\" : {} }}",
-        input["code"], input["args"]
-    )
+    let source = crate::lua::program_source("exec", &json!({"command":command}));
+    format!("{{ \"input\" : {} }}", json!(source))
 }
 
 /// Provider output facts, independent of the production request encoder.

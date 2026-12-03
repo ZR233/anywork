@@ -407,7 +407,9 @@ fn options<T: Default + serde::de::DeserializeOwned>(
 
 fn pid(value: Option<Value>) -> Result<String, ProcessError> {
     let Some(Value::String(value)) = value else {
-        return Err(invalid("pid must be a nonempty UTF-8 string"));
+        return Err(invalid(
+            "proc requires a PID string returned by tools.exec. Read business tool result tables directly and look up Program IDs with the top-level task tool.",
+        ));
     };
     let value = value
         .to_str()

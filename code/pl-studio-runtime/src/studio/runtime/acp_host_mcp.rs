@@ -3286,17 +3286,13 @@ mod tests {
                         vec![ModelToolCall {
                             call_id: "transfer-program".into(),
                             tool_id: "run_code".into(),
-                            arguments: any_agent::context::OpaquePayload::new(
-                                "application/json",
-                                1,
-                                json!({
-                                    "code": "return tools.transfer_file(args)",
-                                    "args": args,
-                                    "wakeIntervalMs": -1,
-                                })
-                                .to_string(),
-                            )
-                            .expect("valid input"),
+                            arguments: any_agent::context::OpaquePayload::text(format!(
+                                "--! wake_ms=-1\n{}",
+                                pl_provider_fixture::source_with_args(
+                                    "return tools.transfer_file(args)",
+                                    &args
+                                )
+                            )),
                             presentation_contract: None,
                             rejection: None,
                         }],

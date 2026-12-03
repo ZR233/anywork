@@ -308,7 +308,7 @@ impl ModelSession for LiveProgramBatch {
                 (
                     "original-call",
                     "run_code",
-                    json!({"code":"while true do sleep(1000) end", "wakeIntervalMs":-1}),
+                    json!("--! wake_ms=-1\nwhile true do sleep(1000) end"),
                 ),
                 ("read-live", "task", json!({"op":"read", "id":TASK_ID})),
                 ("cancel-live", "task", json!({"op":"cancel", "id":TASK_ID})),
@@ -317,7 +317,11 @@ impl ModelSession for LiveProgramBatch {
             .map(|(call_id, tool_id, args)| ModelToolCall {
                 call_id: call_id.into(),
                 tool_id: tool_id.into(),
-                arguments: OpaquePayload::new("application/json", 1, args.to_string()).unwrap(),
+                arguments: if let Some(source) = args.as_str() {
+                    OpaquePayload::new("text/plain", 1, source).unwrap()
+                } else {
+                    OpaquePayload::new("application/json", 1, args.to_string()).unwrap()
+                },
                 rejection: None,
                 presentation_contract: None,
             })

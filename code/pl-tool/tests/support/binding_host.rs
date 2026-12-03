@@ -21,12 +21,19 @@ impl ModelSession for Calls {
         let calls = self
             .calls
             .pop_front()
-            .map(|(tool_id, raw)| ModelToolCall {
-                call_id: request.attempt_id.clone(),
-                tool_id,
-                arguments: OpaquePayload::new("application/json", 1, raw).unwrap(),
-                rejection: None,
-                presentation_contract: None,
+            .map(|(tool_id, raw)| {
+                let format = if tool_id == pl_tool::lua::TOOL_RUN_CODE {
+                    "text/plain"
+                } else {
+                    "application/json"
+                };
+                ModelToolCall {
+                    call_id: request.attempt_id.clone(),
+                    tool_id,
+                    arguments: OpaquePayload::new(format, 1, raw).unwrap(),
+                    rejection: None,
+                    presentation_contract: None,
+                }
             })
             .into_iter()
             .collect();

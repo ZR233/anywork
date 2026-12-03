@@ -900,3 +900,39 @@ fn message(role: MessageRole, content: MessageContent) -> Message {
         metadata: Default::default(),
     }
 }
+
+#[cfg(test)]
+mod raw_program_tests {
+    use super::*;
+
+    #[test]
+    fn native_and_projected_program_inputs_preserve_the_same_source() {
+        let source = "--! wake_ms=-1\r\nreturn [=[雪\\n\"quoted\" \\bfn\\s+\\w+]=]\r\n";
+        let native = ToolCall::custom("item", "run_code", source, "call");
+        let fallback = ToolCall::function(
+            "item",
+            "run_code",
+            serde_json::json!({"input": source}),
+            "call",
+        );
+        let direct = arguments(&native, ArgumentKind::Text).unwrap();
+        let projected = arguments(&fallback, ArgumentKind::Text).unwrap();
+        assert_eq!(direct, projected);
+        assert_eq!(direct.format(), "text/plain");
+        assert_eq!(direct.version(), 1);
+        assert_eq!(direct.content(), source);
+    }
+
+    #[test]
+    fn program_fallback_rejects_noncanonical_envelopes() {
+        for raw in [
+            r#"{"code":"return 1"}"#,
+            r#"{"input":1}"#,
+            r#"{"input":"return 1","extra":true}"#,
+            r#"{"input":"return 1","input":"return 2"}"#,
+        ] {
+            let call = ToolCall::function_raw("item", "run_code", raw.into(), "call");
+            assert!(arguments(&call, ArgumentKind::Text).is_err(), "{raw}");
+        }
+    }
+}
