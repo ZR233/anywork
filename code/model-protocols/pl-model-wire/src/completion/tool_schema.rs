@@ -192,6 +192,38 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn freeform_program_projects_to_one_string_only_for_function_providers() {
+        let declaration = ToolDefinition::text("run_code", "Submit raw Lua source").unwrap();
+        let tool = tool_definition_to_spec(&declaration, ToolCallPolicy::DirectOnly);
+        let native = provider_compatible_tool(
+            tool.clone(),
+            ToolProjection::Native {
+                apply_patch_freeform: false,
+            },
+        );
+        assert!(matches!(
+            native,
+            ToolSpec::Custom {
+                format: ToolFormat::Text,
+                ..
+            }
+        ));
+        let fallback = provider_compatible_tool(tool, ToolProjection::ToFunction);
+        let ToolSpec::Function { input_schema, .. } = fallback else {
+            panic!("expected function projection");
+        };
+        assert_eq!(
+            input_schema,
+            json!({
+                "type": "object",
+                "properties": {"input": {"type": "string"}},
+                "required": ["input"],
+                "additionalProperties": false
+            })
+        );
+    }
+
+    #[test]
     fn apply_patch_function_fallback_documents_routing_in_the_single_input_field() {
         for projection in [
             ToolProjection::ToFunction,

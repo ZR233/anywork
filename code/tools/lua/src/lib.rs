@@ -175,10 +175,9 @@ fn input_schema() -> serde_json::Value {
 
 /// Native submission declaration. The Thread Owner returns its receipt before running the worker.
 pub fn run_code_definition() -> pl_agent_tool::ToolDefinition {
-    pl_agent_tool::ToolDefinition::json(TOOL_RUN_CODE, r#"Start an asynchronous Lua 5.4 program and return its task ID. The runtime delivers the terminal result automatically. Programs wake the agent every 5 minutes unless wakeIntervalMs sets a different interval or -1 disables intermediate wakeups. A wakeup leaves the program running. Use task to inspect or cancel programs.
+    pl_agent_tool::ToolDefinition::text(TOOL_RUN_CODE, r#"Submit raw Lua 5.4 source (no Markdown fences) to start an asynchronous program and return its task ID. The runtime delivers the terminal result automatically. Optional leading comment directives: --! wake_ms=300000 (default; -1 disables intermediate wakeups), --! timeout_ms=600000 (omit for no wall-clock deadline), --! max_output_bytes=32768 (default). A wakeup leaves the program running. Use task to inspect or cancel programs.
 Use discover_tools for authorized call forms and schemas. Ordinary business calls await their results. tools.exec(args) returns a managed process PID. For one command, use `return proc.wait(tools.exec({command="pwd"}))`. Process controls are `proc.ps({pid?,domain?}?)`, `proc.wait(pid,{domain?,timeoutMs?}?)`, `proc.kill(pid,{domain?}?)`, `proc.read(pid,fd,{domain?,cursor?,limit?,encoding?}?)`, `proc.write(pid,0,data,{domain?}?)` and `proc.close(pid,0,{domain?}?)`. Read fd 1 for stdout or 2 for stderr. A PID retains its original domain. `sleep(ms)` suspends the Lua coroutine for a positive integer number of milliseconds.
-Pass structured inputs via args. `mcp.call(name, json_text)` takes raw JSON such as `args_json`, `raw_args.input` or `json.encode(args)` and returns JSON text from structuredContent, or nil when absent and allowed by the tool. Use `json.decode`, `json.encode`, `json.null` and `json.array`. `pcall` catches tool errors and may expose observed output. `parallel({function() return tools.a(args.a) end, function() return tools.b(args.b) end})` preserves result order and runs up to four eligible calls at a time. Use print or return for selected output. The host delivers permitted media separately and retains the full result for task.read."#,
-        input_schema()).expect("static Lua declaration")
+Use local Lua values and long strings ([=[...]=]) for multi-line text, shell commands, and patches. `mcp.call(name, json_text)` takes raw JSON such as a long string or `json.encode(value)` and returns JSON text from structuredContent, or nil when absent and allowed by the tool. Use `json.decode`, `json.encode`, `json.null` and `json.array`. `pcall` catches tool errors and may expose observed output. `parallel({function() return tools.a(first) end, function() return tools.b(second) end})` preserves result order and runs up to four eligible calls at a time. Use print or return for selected output. The host delivers permitted media separately and retains the full result for task.read."#).expect("static Lua declaration")
         .with_output_schema(serde_json::json!({"type":"object","properties":{
             "id":{"type":"string"},"status":{"enum":["queued","running"]}
         },"required":["id","status"],"additionalProperties":false}))
@@ -335,7 +334,7 @@ async fn run<H: ToolHost>(
                         BindingKind::Text | BindingKind::McpJson => {
                             let Value::String(text) = value else {
                                 let msg = if kind == BindingKind::McpJson {
-                                    "mcp.call requires a raw JSON string argument; pass args_json, raw_args.<key>, [=[...]=], or json.encode(...)"
+                                    "mcp.call requires a raw JSON string argument; pass [=[...]=] or json.encode(...)"
                                 } else {
                                     "this tool requires a string argument"
                                 };
@@ -445,7 +444,7 @@ async fn run<H: ToolHost>(
                         error(string.format("mcp.call(%q, ...) is absent from this program's frozen bindings. Use discover_tools to inspect available calls.", name), 0)
                     end
                     if type(payload) ~= "string" then
-                        error("mcp.call requires a raw JSON string argument; pass args_json, raw_args.<key>, [=[...]=], or json.encode(...)", 0)
+                        error("mcp.call requires a raw JSON string argument; pass [=[...]=] or json.encode(...)", 0)
                     end
                     local ok, value = fn(payload)
                     if not ok then error(value, 0) end

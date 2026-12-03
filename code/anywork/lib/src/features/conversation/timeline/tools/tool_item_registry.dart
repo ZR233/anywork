@@ -128,6 +128,7 @@ final TimelineToolItemRegistry timelineToolItemRegistry =
     TimelineToolItemRegistry(
       adapters: const [
         // Command & code execution
+        RunCodeToolItem(rawSource: true),
         RunCodeToolItem(),
         ExecToolItem(),
         StoredExecutionToolItem(StoredExecutionTool.stdin),

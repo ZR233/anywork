@@ -60,6 +60,61 @@ impl ValidatedRunCodeInput {
         Self::validate(input, raw_args)
     }
 
+    /// Parses the model-facing raw Lua source, without rewriting source bytes.
+    ///
+    /// Only consecutive directive lines at the beginning of the program are
+    /// interpreted before admission. Lua compilation remains a worker concern.
+    pub fn parse_source(source: &str) -> Result<Self, ExecError> {
+        let mut input = ExecInput {
+            code: source.to_owned(),
+            args: Map::new(),
+            wake_interval_ms: None,
+            timeout_ms: None,
+            max_output_bytes: None,
+        };
+        let mut body = source;
+        for line in source.split_inclusive('\n') {
+            let Some(directive) = line.trim_end_matches(['\r', '\n']).strip_prefix("--!") else {
+                break;
+            };
+            let invalid = || {
+                ExecError::InvalidInput(format!("invalid run_code directive: {directive}"))
+            };
+            if !directive.starts_with([' ', '\t']) {
+                return Err(invalid());
+            }
+            let (key, value) = directive.split_once('=').ok_or_else(invalid)?;
+            let key = key.trim_matches([' ', '\t']);
+            let value = value.trim_matches([' ', '\t']);
+            if value.is_empty()
+                || (value != "-1" && !value.bytes().all(|byte| byte.is_ascii_digit()))
+            {
+                return Err(invalid());
+            }
+            match key {
+                "wake_ms" if input.wake_interval_ms.is_none() => {
+                    input.wake_interval_ms = Some(value.parse().map_err(|_| invalid())?);
+                }
+                "timeout_ms" if input.timeout_ms.is_none() => {
+                    input.timeout_ms = Some(value.parse().map_err(|_| invalid())?);
+                }
+                "max_output_bytes" if input.max_output_bytes.is_none() => {
+                    input.max_output_bytes = Some(value.parse().map_err(|_| invalid())?);
+                }
+                _ => {
+                    return Err(ExecError::InvalidInput(format!(
+                        "unknown or duplicate run_code directive: {key}"
+                    )));
+                }
+            }
+            body = &body[line.len()..];
+        }
+        if body.trim().is_empty() {
+            return Err(ExecError::InvalidInput("code must be nonblank".into()));
+        }
+        input.try_into()
+    }
+
     pub fn wake_interval(&self) -> Option<Duration> {
         self.wake_interval
     }

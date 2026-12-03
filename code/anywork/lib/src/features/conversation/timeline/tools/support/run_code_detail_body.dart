@@ -19,11 +19,13 @@ bool hasCodeExecutionPayload(String rawArguments) {
 }
 
 /// Extracts a concise single-line target from Lua `run_code` JSON arguments.
-String extractRunCodeTarget(String rawArguments) {
-  final map = _decodeJsonObject(rawArguments);
-  final code = map?['code'];
-  if (code is! String) return '';
+String extractRunCodeTarget(String rawArguments, {bool rawSource = false}) {
+  final code = decodeRunCodeArguments(rawArguments, rawSource: rawSource).code;
+  if (code == null) return '';
+  var leadingDirectives = rawSource;
   for (final line in code.split('\n')) {
+    if (leadingDirectives && line.startsWith('--!')) continue;
+    leadingDirectives = false;
     final trimmed = line.trim();
     if (trimmed.isNotEmpty) return trimmed;
   }
@@ -31,7 +33,11 @@ String extractRunCodeTarget(String rawArguments) {
 }
 
 /// Extracts optional `(code, args)` fields from `run_code` JSON arguments.
-({String? code, Object? args}) decodeRunCodeArguments(String rawArguments) {
+({String? code, Object? args}) decodeRunCodeArguments(
+  String rawArguments, {
+  bool rawSource = false,
+}) {
+  if (rawSource) return (code: rawArguments, args: null);
   final map = _decodeJsonObject(rawArguments);
   if (map == null) return (code: null, args: null);
   final code = map['code'] is String ? map['code'] as String : null;
@@ -110,6 +116,7 @@ String extractRunCodeTarget(String rawArguments) {
 class RunCodeDetailBody extends StatelessWidget {
   const RunCodeDetailBody({
     this.arguments = '',
+    this.rawSource = false,
     this.output = '',
     this.error,
     this.showCode = true,
@@ -121,6 +128,7 @@ class RunCodeDetailBody extends StatelessWidget {
   });
 
   final String arguments;
+  final bool rawSource;
   final String output;
   final String? error;
   final bool showCode;
@@ -135,7 +143,9 @@ class RunCodeDetailBody extends StatelessWidget {
     final codeBg = codeBackgroundColor ?? colors.surfaceContainerHighest;
     final outBg = outputBackgroundColor ?? colors.surface;
 
-    final decodedArgs = showCode ? decodeRunCodeArguments(arguments) : null;
+    final decodedArgs = showCode
+        ? decodeRunCodeArguments(arguments, rawSource: rawSource)
+        : null;
     final codeText = decodedArgs?.code?.trimRight();
     final hasCode = codeText != null && codeText.isNotEmpty;
     final argsText = decodedArgs?.args != null

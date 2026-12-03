@@ -17,46 +17,8 @@ use tokio_util::sync::CancellationToken;
 #[test]
 fn submission_schema_exposes_only_strict_input_and_the_async_receipt() {
     let declaration = super::run_code_definition();
-    let InputFormat::JsonSchema(schema) = declaration.input() else {
-        panic!("run_code requires a JSON object");
-    };
     assert_eq!(declaration.name(), "run_code");
-    assert_eq!(schema["type"], "object");
-    assert_eq!(schema["additionalProperties"], false);
-    assert_eq!(schema["required"], json!(["code"]));
-    let fields = schema["properties"].as_object().unwrap();
-    let mut field_names = fields.keys().map(String::as_str).collect::<Vec<_>>();
-    field_names.sort_unstable();
-    assert_eq!(
-        field_names,
-        [
-            "args",
-            "code",
-            "maxOutputBytes",
-            "timeoutMs",
-            "wakeIntervalMs"
-        ]
-    );
-    assert_eq!(fields["code"]["type"], "string");
-    assert_eq!(fields["code"]["pattern"], r"\S");
-    assert_eq!(fields["args"]["type"], "object");
-    assert_eq!(fields["args"]["default"], json!({}));
-    let wake = &fields["wakeIntervalMs"];
-    assert_eq!(wake["type"], "integer");
-    assert_eq!(wake["default"], 300_000);
-    assert_eq!(wake["minimum"], -1);
-    assert_eq!(wake["maximum"], 9_007_199_254_740_991_u64);
-    assert_eq!(wake["not"], json!({"const": 0}));
-    let timeout = &fields["timeoutMs"];
-    assert_eq!(timeout["type"], "integer");
-    assert_eq!(timeout["minimum"], 1);
-    assert_eq!(timeout["maximum"], 9_007_199_254_740_991_u64);
-    assert!(timeout.get("default").is_none());
-    let preview = &fields["maxOutputBytes"];
-    assert_eq!(preview["type"], "integer");
-    assert_eq!(preview["minimum"], 1);
-    assert_eq!(preview["maximum"], 16_777_216);
-    assert_eq!(preview["default"], 32_768);
+    assert_eq!(declaration.input(), &InputFormat::Text);
     assert_eq!(
         declaration.output_schema(),
         Some(&json!({
@@ -66,6 +28,59 @@ fn submission_schema_exposes_only_strict_input_and_the_async_receipt() {
             "additionalProperties": false
         })),
     );
+}
+
+#[test]
+fn raw_source_admission_preserves_bytes_and_resolves_directives() {
+    let source = "--! wake_ms=-1\r\n--! timeout_ms = 70\r\n--! max_output_bytes=1\r\nreturn [=[雪\\n\"quoted\"]=]\r\n";
+    let input = ValidatedRunCodeInput::parse_source(source).unwrap();
+    assert_eq!(input.code, source);
+    assert_eq!(input.wake_interval(), None);
+    assert_eq!(input.timeout(), Some(Duration::from_millis(70)));
+    assert_eq!(input.max_output_bytes, 1);
+    assert!(input.args.is_empty());
+
+    let source = "return 1\n--! wake_ms=-1\n";
+    let defaults = ValidatedRunCodeInput::parse_source(source).unwrap();
+    assert_eq!(defaults.code, source);
+    assert_eq!(defaults.wake_interval(), Some(Duration::from_secs(300)));
+    assert_eq!(defaults.timeout(), None);
+    assert_eq!(defaults.max_output_bytes, 32_768);
+
+    // Compilation belongs to the worker, not source admission.
+    assert!(ValidatedRunCodeInput::parse_source("local =").is_ok());
+}
+
+#[test]
+fn raw_source_admission_rejects_bad_directives_before_execution() {
+    for source in [
+        "",
+        " \n\u{2003}",
+        "--! wake_ms=1\n ",
+        "--! wake_ms=0\nreturn 1",
+        "--! wake_ms=-2\nreturn 1",
+        "--! wake_ms=9007199254740992\nreturn 1",
+        "--! timeout_ms=-1\nreturn 1",
+        "--! timeout_ms=0\nreturn 1",
+        "--! timeout_ms=null\nreturn 1",
+        "--! max_output_bytes=16777217\nreturn 1",
+        "--! max_output_bytes=0\nreturn 1",
+        "--! wake_ms=+1\nreturn 1",
+        "--! wake_ms=1.5\nreturn 1",
+        "--! wake_ms=\nreturn 1",
+        "--! wake_ms=1\n--! wake_ms=2\nreturn 1",
+        "--! unknown=1\nreturn 1",
+        "--!wake_ms=1\nreturn 1",
+        "--! wake_ms 1\nreturn 1",
+    ] {
+        assert!(
+            matches!(
+                ValidatedRunCodeInput::parse_source(source),
+                Err(ExecError::InvalidInput(_))
+            ),
+            "{source:?}"
+        );
+    }
 }
 
 #[test]

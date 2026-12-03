@@ -16,15 +16,19 @@ import '../../tool_item_adapter.dart';
 /// `@1` and code-bearing historical `exec` entries are render-only support.
 /// Matching them here does not make those names available for execution.
 class RunCodeToolItem extends StructuredTimelineToolAdapter {
-  const RunCodeToolItem();
+  const RunCodeToolItem({this.rawSource = false});
 
+  final bool rawSource;
   static const String contractId = 'builtin.run_code@2';
+  static const String sourceContractId = 'builtin.run_code@3';
 
   @override
-  String get id => contractId;
+  String get id => rawSource ? sourceContractId : contractId;
 
   @override
-  TimelineToolMatcher get matcher => TimelineToolMatcher.anyOf([
+  TimelineToolMatcher get matcher => rawSource
+      ? const TimelineToolMatcher.contract(sourceContractId)
+      : TimelineToolMatcher.anyOf([
     const TimelineToolMatcher.contract(contractId),
     const TimelineToolMatcher.contract('builtin.run_code@1'),
     const TimelineToolMatcher.toolName('run_code', requireEmptyContract: true),
@@ -62,7 +66,7 @@ class RunCodeToolItem extends StructuredTimelineToolAdapter {
         true,
       _ => false,
     };
-    if (context.item.presentationContract != contractId ||
+    if (context.item.presentationContract != id ||
         context.item.statusString != 'succeeded' ||
         !isReceipt) {
       return base;
@@ -82,13 +86,13 @@ class RunCodeToolItem extends StructuredTimelineToolAdapter {
 
   @override
   String? rowTarget(AppLocalizations l10n, TimelineToolPresentation item) {
-    final target = extractRunCodeTarget(item.arguments);
+    final target = extractRunCodeTarget(item.arguments, rawSource: rawSource);
     return target.isEmpty ? null : target;
   }
 
   @override
   List<ToolDetailValue> input(AppLocalizations l10n, String text) {
-    final decoded = decodeRunCodeArguments(text);
+    final decoded = decodeRunCodeArguments(text, rawSource: rawSource);
     final code = decoded.code?.trimRight();
     if (code == null || code.isEmpty) {
       return const [];
@@ -121,7 +125,7 @@ class RunCodeToolItem extends StructuredTimelineToolAdapter {
     final item = context.item;
     final data = context.controller.toolData;
     final hasAuthoredData =
-        item.presentationContract == contractId &&
+        item.presentationContract == id &&
         (data is ToolDataArtifactPresent || data is ToolDataArtifactInvalid);
     final hasCode = item.arguments.trim().isNotEmpty;
     final decodedOutput = decodeRunCodeOutput(item.output);
@@ -132,6 +136,7 @@ class RunCodeToolItem extends StructuredTimelineToolAdapter {
     if (!hasCode && !hasOut) return null;
     return RunCodeDetailBody(
       arguments: item.arguments,
+      rawSource: rawSource,
       output: item.output,
       showOutput: !hasAuthoredData,
       includeError:
@@ -145,7 +150,7 @@ class RunCodeToolItem extends StructuredTimelineToolAdapter {
     TimelineToolItemContext context, {
     ToolAcceptanceProjection? acceptance,
   }) {
-    if (context.item.presentationContract != contractId) {
+    if (context.item.presentationContract != id) {
       // Historical Lua records kept the visible result in the text body.
       return null;
     }
@@ -160,7 +165,7 @@ class RunCodeToolItem extends StructuredTimelineToolAdapter {
 
   @override
   bool showsOutputWindow(TimelineToolItemContext context) =>
-      context.item.presentationContract != contractId ||
+      context.item.presentationContract != id ||
       context.controller.toolData is! ToolDataArtifactPresent;
 
   @override
@@ -171,6 +176,7 @@ class RunCodeToolItem extends StructuredTimelineToolAdapter {
     ToolAcceptanceProjection? acceptance,
   }) => RunCodeDetailBody(
     arguments: isInput ? windowText : '',
+    rawSource: rawSource,
     output: isInput ? '' : windowText,
     showCode: isInput,
     showOutput: !isInput,
