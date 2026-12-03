@@ -251,6 +251,20 @@ mod tests {
         assert_eq!(row.timing.response_millis, Some(3_000));
         assert_eq!(row.call_count, Some(3));
 
+        let global = harness.service.global();
+        global.initialize_projection().await;
+        let snapshot = global.snapshot().await;
+        let [sample] = snapshot.history.as_slice() else {
+            panic!("expected the upgraded prompt exactly once in global history");
+        };
+        let wire = serde_json::to_value(sample)?;
+        assert_eq!(wire["callId"], row.record_id);
+        assert_eq!(wire["source"], "agYLog");
+        assert_eq!(wire["evidence"], "measured");
+        assert_eq!(wire["unit"], "acpPrompt");
+        assert_eq!(wire["callCount"], 3);
+        assert!(sample.model_id.is_none() && sample.reported_model.is_none());
+
         // 窗口指纹不匹配：没有可验证的日志事实，只标测量缺口、保留估算。
         harness.observe(completed(
             2,

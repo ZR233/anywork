@@ -65,8 +65,9 @@ String formatStatisticsEvidence(
 }
 
 /// What one terminal of the sample counts as.
-String formatStatisticsUnit(BuildContext context, ObservationUnit unit) {
+String formatStatisticsUnit(BuildContext context, ObservationUnit? unit) {
   return switch (unit) {
+    null => context.l10n.usageUnknown,
     ObservationUnit.apiAttempt => context.l10n.statisticsUnitApiAttempt,
     ObservationUnit.acpPrompt => context.l10n.statisticsUnitAcpPrompt,
   };

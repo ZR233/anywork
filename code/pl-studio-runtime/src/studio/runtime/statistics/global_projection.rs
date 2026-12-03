@@ -756,6 +756,10 @@ fn history_sample(row: &PerformanceSampleRow) -> StudioModelPerformanceSample {
         thread_id: row.thread_id.clone(),
         call_id: row.call_id.clone(),
         purpose: row.purpose.clone(),
+        source: row.source,
+        evidence: row.evidence,
+        unit: row.unit,
+        call_count: row.call_count,
         first_output_source: row.first_output_source,
         usage_status: crate::studio::thread_projection::usage_status(row.usage_status),
         ttft_availability: ttft_availability(row),
@@ -792,7 +796,7 @@ fn history_sample(row: &PerformanceSampleRow) -> StudioModelPerformanceSample {
 
 fn ttft_availability(row: &PerformanceSampleRow) -> crate::MetricAvailability {
     use crate::{FirstOutputSource, MetricAvailability as Availability};
-    if row.purpose.as_deref() == Some(crate::studio::storage::calls::ACP_TEXT_ESTIMATE) {
+    if row.source == pl_studio_statistics::Source::AcpTextEstimate {
         return Availability::NotCollected;
     }
     match (row.ttft_millis, row.decode_millis, row.response_millis) {

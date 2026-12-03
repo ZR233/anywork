@@ -5,6 +5,8 @@ import '../../../rust/api/studio/statistics/feed.dart' as frb_statistics;
 import '../../../rust/api/studio/statistics/types.dart' as frb_types;
 import '../../../rust/api/studio/types/error.dart' as frb_error;
 import '../usage_diagnostics.dart';
+import 'frb_agent_statistics_converters.dart'
+    show evidenceFromFrb, sourceFromFrb, unitFromFrb;
 import 'frb_statistics_bridge.dart';
 
 /// Native statistics adapter. It speaks only to the dedicated typed feed/scope API.
@@ -324,6 +326,10 @@ StatisticsSample _sampleFromFrb(frb_types.BridgeStatisticsSample value) =>
       threadId: value.threadId,
       callId: value.callId,
       purpose: value.purpose,
+      source: sourceFromFrb(value.source),
+      evidence: evidenceFromFrb(value.evidence),
+      unit: value.unit == null ? null : unitFromFrb(value.unit!),
+      callCount: value.callCount?.toInt(),
       firstOutputSource: firstOutputSourceFromFrb(value.firstOutputSource),
       usageStatus: usageReportStatusFromFrb(value.usageStatus),
       ttftAvailability: metricAvailabilityFromFrb(value.ttftAvailability),

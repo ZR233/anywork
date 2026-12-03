@@ -326,9 +326,16 @@ pub(super) async fn read_history(
                 has_throughput_sample: row.try_get::<i64>("", "throughput_valid")? != 0,
                 session_id: row.try_get("", "session_id")?,
                 agent_id: row.try_get("", "agent_id")?,
-                source: row.try_get("", "source")?,
-                evidence: row.try_get("", "evidence")?,
-                unit: row.try_get("", "unit")?,
+                // Schema 13 stores `agyLog`; the shared wire enum spells it `agYLog`.
+                source: match row.try_get::<String>("", "source")? {
+                    label if label == SOURCE_AGY_LOG => Source::AgYLog,
+                    label => serde_json::from_value(label.into())?,
+                },
+                evidence: serde_json::from_value(row.try_get::<String>("", "evidence")?.into())?,
+                unit: match row.try_get::<String>("", "unit")? {
+                    label if label == UNIT_UNKNOWN => None,
+                    label => Some(serde_json::from_value(label.into())?),
+                },
                 call_count: optional("call_count")?,
             })
         })

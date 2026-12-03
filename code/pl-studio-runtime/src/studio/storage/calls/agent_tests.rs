@@ -732,9 +732,9 @@ async fn native_terminal_replay_settles_once_and_conflicting_facts_never_overwri
     assert!(samples.iter().all(|sample| {
         sample.session_id.as_deref() == Some("session-1")
             && sample.agent_id.as_deref() == Some("agent-1")
-            && sample.source == "nativeApi"
-            && sample.evidence == "measured"
-            && sample.unit == "apiAttempt"
+            && sample.source == Source::NativeApi
+            && sample.evidence == Evidence::Measured
+            && sample.unit == Some(ObservationUnit::ApiAttempt)
     }));
 
     // 同 record 不同事实：冲突并标记缺口，已结算账本与金额不变。
@@ -836,7 +836,7 @@ async fn acp_estimate_is_replaced_in_place_by_agy_measurement() -> Result<()> {
     let hash_before = terminal_hash().await?;
     assert_eq!(
         store.recent_performance_samples(10).await?[0].source,
-        "acpTextEstimate"
+        Source::AcpTextEstimate
     );
 
     store.admit_acp_measurement(acp_measurement("acp:gen:1", 120)?)?;
@@ -855,9 +855,9 @@ async fn acp_estimate_is_replaced_in_place_by_agy_measurement() -> Result<()> {
     assert_eq!(sample.call_count, Some(3));
     assert_eq!(sample.purpose, None);
     assert_eq!(sample.model_id, None, "AGY does not prove the actual model");
-    assert_eq!(sample.source, "agyLog");
-    assert_eq!(sample.evidence, "measured");
-    assert_eq!(sample.unit, "acpPrompt");
+    assert_eq!(sample.source, Source::AgYLog);
+    assert_eq!(sample.evidence, Evidence::Measured);
+    assert_eq!(sample.unit, Some(ObservationUnit::AcpPrompt));
     assert_eq!(sample.session_id.as_deref(), Some("session-1"));
     assert_eq!(
         terminal_hash().await?,
@@ -883,7 +883,7 @@ async fn acp_estimate_is_replaced_in_place_by_agy_measurement() -> Result<()> {
     assert_eq!(*materials.borrow_and_update(), versions);
     assert_eq!(
         store.recent_performance_samples(10).await?[0].source,
-        "agyLog"
+        Source::AgYLog
     );
 
     // 同证据不同数值、另一终态占用同一证据、缺终态、另一 Agent：全部显式拒绝且不覆盖。

@@ -1157,9 +1157,9 @@ async fn acp_text_performance_is_durable_and_stays_out_of_native_summary() -> Re
     );
     assert_eq!(history[0].completion_tokens, Some(50));
     assert_eq!(history[0].response_millis, Some(2_000));
-    assert_eq!(history[0].source, performance::SOURCE_ACP_TEXT_ESTIMATE);
-    assert_eq!(history[0].evidence, performance::EVIDENCE_ESTIMATED);
-    assert_eq!(history[0].unit, performance::UNIT_ACP_PROMPT);
+    assert_eq!(history[0].source, Source::AcpTextEstimate);
+    assert_eq!(history[0].evidence, Evidence::Estimated);
+    assert_eq!(history[0].unit, Some(ObservationUnit::AcpPrompt));
     assert_eq!(
         (
             history[0].session_id.as_deref(),

@@ -35,6 +35,7 @@ use any_agent::thread::journal::AttemptUpdate;
 #[cfg(test)]
 use any_agent::thread::{AttemptOutcome, ThreadEffectBatch};
 use anyhow::{Context, Result, bail, ensure};
+use pl_studio_statistics::{Evidence, ObservationUnit, Source};
 use sea_orm::sqlx::sqlite::{SqliteJournalMode, SqliteSynchronous};
 use sea_orm::{
     ConnectionTrait, Database, DatabaseBackend, DatabaseConnection, DatabaseTransaction,
@@ -193,10 +194,9 @@ pub(crate) struct PerformanceSampleRow {
     /// 归属 Agent；无法归属的旧记录为 `None`。
     pub(crate) session_id: Option<String>,
     pub(crate) agent_id: Option<String>,
-    /// 来源、证据与单位的持久化文本；迁移后旧行为 `legacyUnknown`/`unknown`。
-    pub(crate) source: String,
-    pub(crate) evidence: String,
-    pub(crate) unit: String,
+    pub(crate) source: Source,
+    pub(crate) evidence: Evidence,
+    pub(crate) unit: Option<ObservationUnit>,
     /// 一个 ACP prompt 内已验证的内部模型调用数。
     pub(crate) call_count: Option<u64>,
 }

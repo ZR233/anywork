@@ -8,7 +8,12 @@ import 'package:anywork/src/features/conversation/composer/views/start_model_sel
 import 'package:anywork/src/shared/studio_driver_keys.dart';
 import 'package:anywork_client/acp.dart';
 import 'package:anywork_client/acp_sessions.dart';
-import 'package:anywork_client/statistics.dart' show StatisticsSample;
+import 'package:anywork_client/statistics.dart'
+    show
+        ObservationUnit,
+        StatisticsEvidence,
+        StatisticsSample,
+        StatisticsSource;
 import 'package:anywork_client/studio_client.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
@@ -746,27 +751,33 @@ void main() {
         final demand = statistics.acquireVisibleDemand();
         addTearDown(demand.release);
         List<StatisticsSample>? samples() => statistics.state.snapshot?.history
-            .where(
-              (sample) =>
-                  sample.threadId == threadId && sample.isAcpTextEstimate,
-            )
+            .where((sample) => sample.threadId == threadId)
             .toList();
         await scene.until(
           () => samples()?.isNotEmpty == true,
           'ACP speed reaches production statistics',
         );
         final sample = samples()!.single;
-        expect(sample.completionTokens, performance.estimatedOutputTokens);
-        expect(sample.totalResponseMillis, performance.responseMillis);
-        expect(sample.tokensPerSecond, closeTo(estimatedSpeed, 0.0001));
+        expect(sample.unit, ObservationUnit.acpPrompt);
+        if (sample.isAcpTextEstimate) {
+          expect(sample.evidence, StatisticsEvidence.estimated);
+          expect(sample.completionTokens, performance.estimatedOutputTokens);
+          expect(sample.totalResponseMillis, performance.responseMillis);
+          expect(sample.tokensPerSecond, closeTo(estimatedSpeed, 0.0001));
+        } else {
+          expect(sample.source, StatisticsSource.agYLog);
+          expect(sample.evidence, StatisticsEvidence.measured);
+          expect(sample.reportedModel, isNull);
+          expect(sample.tokensPerSecond, greaterThan(0));
+        }
         evidence['textPerformance'] = {
           'liveSamples': observedSpeeds.length,
           'estimatedOutputTokens': performance.estimatedOutputTokens,
           'responseMillis': performance.responseMillis,
           'tokensPerSecond': estimatedSpeed,
         };
-        // AGY 实测（若可用）已作为同一 prompt 的证据并入 Agent 统计快照，
-        // 不再有会话级独立实测通道；此处只记录估算证据。
+        evidence['globalHistorySource'] = sample.source.name;
+        evidence['globalHistoryCallCount'] = sample.callCount;
         evidence['measuredThroughputChannel'] = 'agent-statistics';
         demand.release();
         await record('real-agy-speed-visible-and-recorded');

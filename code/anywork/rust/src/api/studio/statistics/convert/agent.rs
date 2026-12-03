@@ -43,7 +43,7 @@ pub(in crate::api::studio::statistics) fn bridge_agent_key(agent: &AgentKey) -> 
     }
 }
 
-fn evidence(value: Evidence) -> BridgeStatisticsEvidence {
+pub(super) fn evidence(value: Evidence) -> BridgeStatisticsEvidence {
     match value {
         Evidence::Measured => BridgeStatisticsEvidence::Measured,
         Evidence::Estimated => BridgeStatisticsEvidence::Estimated,
@@ -51,7 +51,7 @@ fn evidence(value: Evidence) -> BridgeStatisticsEvidence {
     }
 }
 
-fn source(value: Source) -> BridgeStatisticsSource {
+pub(super) fn source(value: Source) -> BridgeStatisticsSource {
     match value {
         Source::NativeApi => BridgeStatisticsSource::NativeApi,
         Source::AcpProtocol => BridgeStatisticsSource::AcpProtocol,
@@ -61,7 +61,7 @@ fn source(value: Source) -> BridgeStatisticsSource {
     }
 }
 
-fn unit(value: ObservationUnit) -> BridgeStatisticsUnit {
+pub(super) fn unit(value: ObservationUnit) -> BridgeStatisticsUnit {
     match value {
         ObservationUnit::ApiAttempt => BridgeStatisticsUnit::ApiAttempt,
         ObservationUnit::AcpPrompt => BridgeStatisticsUnit::AcpPrompt,
