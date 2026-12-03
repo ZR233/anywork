@@ -101,7 +101,13 @@ async fn patch_journey(custom: bool) -> Result<()> {
                 .context("patch Program arguments")?,
         )?;
         ensure!(
-            call["type"] == "function_call" && arguments["args"]["text"] == patch,
+            call["type"] == "function_call"
+                && arguments["input"]
+                    .as_str()
+                    .is_some_and(|source| source.ends_with(&format!(
+                        "return tools[\"apply_patch\"]({})",
+                        pl_provider_fixture::lua_string(&patch)
+                    ))),
             "Program history did not preserve the original patch text"
         );
         Ok(())
@@ -198,14 +204,12 @@ fn show_files_reply(call: &str, arguments: serde_json::Value) -> pl_provider_fix
     }
     .program("show_files");
     let mut input: serde_json::Value = serde_json::from_str(&encoded.arguments).unwrap();
-    let invocation = input["code"]
+    let (directives, invocation) = input["input"]
         .as_str()
         .unwrap()
-        .strip_prefix("return ")
+        .rsplit_once("\nreturn ")
         .unwrap();
-    input["code"] =
-        format!("local r={invocation}; return {{caption=r.caption, id=r.files[1].resource.id}}")
-            .into();
+    input["input"] = format!("{directives}\nlocal r={invocation}; return {{caption=r.caption, id=r.files[1].resource.id}}").into();
     support::tool_reply("run_code", call, input)
 }
 

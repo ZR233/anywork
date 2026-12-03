@@ -171,7 +171,7 @@ fn program(call: &str, code: &str, args: Value) -> Reply {
     native_tool(
         "run_code",
         call,
-        json!({"code": code, "args": args, "wakeIntervalMs": -1}),
+        json!({"input": format!("--! wake_ms=-1\n{}", pl_provider_fixture::source_with_args(code, &args))}),
     )
 }
 

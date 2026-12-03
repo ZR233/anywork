@@ -145,16 +145,10 @@ mod tests {
                     ModelToolCall {
                         call_id: request.attempt_id.clone(),
                         tool_id: "run_code".into(),
-                        arguments: OpaquePayload::new(
-                            "application/json",
-                            1,
-                            serde_json::json!({
-                                "code":"return tools[args.name](args.input)",
-                                "args":{"name":name,"input":input}
-                            })
-                            .to_string(),
-                        )
-                        .unwrap(),
+                        arguments: OpaquePayload::text(pl_provider_fixture::source_with_args(
+                            "return tools[args.name](args.input)",
+                            &serde_json::json!({"name":name,"input":input}),
+                        )),
                         rejection: None,
                         presentation_contract: None,
                     }

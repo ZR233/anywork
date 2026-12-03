@@ -77,7 +77,7 @@ async fn active_root_route_save_then_stop_and_submit_hands_off_the_cancelled_pro
                 tool_reply(
                     "run_code",
                     PROGRAM_CALL,
-                    json!({"code":"sleep(300000)", "wakeIntervalMs":-1}),
+                    json!({"input": format!("--! wake_ms=-1\n{}", "sleep(300000)")}),
                 ),
             ),
             prompt_step(

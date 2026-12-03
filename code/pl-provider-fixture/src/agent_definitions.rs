@@ -209,6 +209,10 @@ pub(super) async fn responses(
             Err(error.context("Agent observation request JSON")),
         ),
     };
+    let mut reply = reply;
+    if let Ok(reply) = &mut reply {
+        crate::tool_directory::project_authored(&body, reply);
+    }
     let diagnostic = reply.as_ref().err().map(|error| RejectDiagnostic {
         category: format!("agent_observation: {error:#}"),
         expected_method: Some("POST".into()),

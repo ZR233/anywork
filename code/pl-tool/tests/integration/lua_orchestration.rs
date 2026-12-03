@@ -216,7 +216,7 @@ async fn real_thread_retains_nested_originals_without_putting_them_into_model_hi
         let model = host::Calls {
             calls: std::collections::VecDeque::from([(
                 "run_code".into(),
-                json!({"code":code,"args":{"n":7}}).to_string(),
+                pl_provider_fixture::source_with_args(code, &json!({"n":7})),
             )]),
             requests: requests.clone(),
         };
@@ -352,24 +352,26 @@ fn lua_tools(
 #[tokio::test]
 async fn run_code_validates_submission_before_admission_and_reports_compile_failure_afterward() {
     let mut calls = [
-        json!({"code":" \n\t"}),
-        json!({"code":"return 1","args":[]}),
-        json!({"code":"return 1","wakeIntervalMs":0}),
-        json!({"code":"return 1","wakeIntervalMs":-2}),
-        json!({"code":"return 1","wakeIntervalMs":null}),
-        json!({"code":"return 1","timeoutMs":0}),
-        json!({"code":"return 1","timeoutMs":9_007_199_254_740_992_u64}),
-        json!({"code":"return 1","maxOutputBytes":0}),
-        json!({"code":"return 1","background":true}),
+        " \n\t",
+        "--! wake_ms=0\nreturn 1",
+        "--! wake_ms=-2\nreturn 1",
+        "--! wake_ms=null\nreturn 1",
+        "--! timeout_ms=0\nreturn 1",
+        "--! timeout_ms=9007199254740992\nreturn 1",
+        "--! max_output_bytes=0\nreturn 1",
+        "--! background=true\nreturn 1",
+        "--! wake_ms=-1",
     ]
-    .map(|args| ("run_code".into(), args.to_string()))
+    .map(|source| ("run_code".into(), source.to_string()))
     .into_iter()
     .collect::<std::collections::VecDeque<_>>();
     let invalid_count = calls.len();
     calls.push_back((
         "run_code".into(),
-        json!({"code":"local =", "wakeIntervalMs":-1, "timeoutMs":5000, "maxOutputBytes":2048})
-            .to_string(),
+        format!(
+            "--! wake_ms=-1\n--! timeout_ms=5000\n--! max_output_bytes=2048\n{}",
+            "local ="
+        ),
     ));
     let requests = Arc::new(Mutex::new(Vec::new()));
     let thread = AgentHost::start(
@@ -438,19 +440,10 @@ async fn run_code_validates_submission_before_admission_and_reports_compile_fail
         .find(|tool| tool.tool_id == "run_code")
         .unwrap()
         .definition;
-    let pl_agent_tool::InputFormat::JsonSchema(input) = definition.input() else {
-        panic!("run_code needs a JSON object declaration");
-    };
-    assert_eq!(input["required"], json!(["code"]));
-    assert_eq!(input["additionalProperties"], false);
-    let properties = &input["properties"];
-    assert_eq!(properties.as_object().unwrap().len(), 5);
-    assert_eq!(properties["args"]["type"], "object");
-    assert_eq!(properties["wakeIntervalMs"]["default"], 300_000);
-    assert_eq!(properties["wakeIntervalMs"]["not"], json!({"const":0}));
-    assert_eq!(properties["timeoutMs"]["minimum"], 1);
-    assert!(properties["timeoutMs"].get("default").is_none());
-    assert_eq!(properties["maxOutputBytes"]["default"], 32_768);
+    assert!(matches!(
+        definition.input(),
+        pl_agent_tool::InputFormat::Text
+    ));
     assert_eq!(
         definition.output_schema().unwrap()["required"],
         json!(["id", "status"])
@@ -531,8 +524,10 @@ async fn one_exec_overlaps_catalog_searches_and_queries_the_selected_ids() {
         DynModelSession::new(host::Calls {
             calls: [(
                 "run_code".into(),
-                json!({"code":code,"args":{"east":{"category":"books"},"west":{"inStock":true}}})
-                    .to_string(),
+                pl_provider_fixture::source_with_args(
+                    code,
+                    &json!({"east":{"category":"books"},"west":{"inStock":true}}),
+                ),
             )]
             .into(),
             requests: requests.clone(),
@@ -630,11 +625,10 @@ async fn real_thread_admits_more_than_256_children_under_ordinary_owner_governan
     let model = host::Calls {
         calls: std::collections::VecDeque::from([(
             "run_code".into(),
-            json!({
-                "code":"for i=1,257 do tools.child({n=7}) end; return 'done'",
-                "wakeIntervalMs":-1,
-            })
-            .to_string(),
+            format!(
+                "--! wake_ms=-1\n{}",
+                "for i=1,257 do tools.child({n=7}) end; return 'done'"
+            ),
         )]),
         requests: Default::default(),
     };
@@ -777,6 +771,127 @@ async fn discovery_thread(fixture: &FixtureServer) -> AgentHost {
 }
 
 #[tokio::test]
+async fn program_source_survives_fragmented_responses_http_and_websocket() {
+    const SOURCE: &str = "--! wake_ms=-1\r\nassert(args == nil and args_json == nil and raw_args == nil)\r\nreturn [=[雪 \\ \"quoted\"]=]\r\n";
+    for (protocol, custom) in [
+        (Protocol::ResponsesHttp, false),
+        (Protocol::ResponsesHttp, true),
+        (Protocol::ResponsesWebSocket, true),
+    ] {
+        let ws = protocol == Protocol::ResponsesWebSocket;
+        let reply = |events| {
+            if ws {
+                Reply::WebSocket(events)
+            } else {
+                Reply::Sse(events)
+            }
+        };
+        let Reply::Sse(mut events) = response_call("lua", "run_code", json!({"input":SOURCE}))
+        else {
+            unreachable!();
+        };
+        let delta_index = events
+            .iter()
+            .position(|event| event["type"] == "response.function_call_arguments.delta")
+            .unwrap();
+        let mut first = events[delta_index].clone();
+        let arguments = first["delta"].as_str().unwrap();
+        let split = arguments.find(r"\r").unwrap() + 1;
+        let (prefix, suffix) = arguments.split_at(split);
+        events[delta_index]["delta"] = json!(suffix);
+        first["delta"] = json!(prefix);
+        events.insert(delta_index, first);
+        let fixture = FixtureServer::start(vec![
+            Step::prompt(protocol, "Run the registered tool", 0, reply(events)),
+            Step::delivery(
+                protocol,
+                "task_completed",
+                1,
+                reply(responses_text("checked", "final", FIXTURE_MODEL)),
+            ),
+        ])
+        .await
+        .unwrap();
+        let mut model = ModelDefinition::compatible(FIXTURE_MODEL);
+        model.extra.binding.set_transport(if ws {
+            ModelTransportProfile::responses_websocket()
+        } else {
+            ModelTransportProfile::responses_http()
+        });
+        let mut endpoint = compatible_endpoint("fixture", fixture.base_url());
+        if custom {
+            endpoint.tool_wire_policy = pl_model::protocol::ToolWirePolicy::NativeCustomTools;
+            let caps = &mut model.extra.capabilities.tools;
+            caps.custom_tools = true;
+            caps.freeform_tools = true;
+        }
+        let runtime = new_with_account_id("fixture", endpoint, model).unwrap();
+        let session = ModelFactory::new(ThreadModel::new(runtime, None))
+            .open_session()
+            .await
+            .unwrap();
+        let thread = AgentHost::start("freeform-program".into(), session).unwrap();
+        thread.register_tools(lua_tools([])).await.unwrap();
+        let mut turn = host::turn("source");
+        turn.max_model_steps = any_agent::thread::ModelStepLimit::Limited(2.try_into().unwrap());
+        let result = thread.run_turn(turn).await;
+        let effects = thread.effects().await.unwrap();
+        thread.close().await.unwrap();
+        let requests = fixture.finish().await.unwrap();
+        result.unwrap();
+        assert_eq!(requests.len(), 2);
+        let declaration = requests[0].body["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["name"] == "run_code")
+            .unwrap();
+        let (call_kind, output_kind) = if custom {
+            assert_eq!(declaration["type"], "custom");
+            assert_eq!(declaration["format"]["type"], "text");
+            ("custom_tool_call", "custom_tool_call_output")
+        } else {
+            assert_eq!(declaration["type"], "function");
+            assert_eq!(declaration["parameters"]["required"], json!(["input"]));
+            ("function_call", "function_call_output")
+        };
+        let items = requests[1].body["input"].as_array().unwrap();
+        let frozen = items
+            .iter()
+            .find(|item| item["type"] == call_kind && item["call_id"] == "lua")
+            .unwrap();
+        let source = if custom {
+            frozen["input"].as_str().unwrap().to_owned()
+        } else {
+            serde_json::from_str::<Value>(frozen["arguments"].as_str().unwrap()).unwrap()["input"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        assert_eq!(source, SOURCE);
+        assert_eq!(
+            items
+                .iter()
+                .filter(|item| item["type"] == output_kind && item["call_id"] == "lua")
+                .count(),
+            1
+        );
+        let parent = effects
+            .iter()
+            .flat_map(|effect| effect.deliveries.iter())
+            .find(|delivery| {
+                delivery.tool_id == "run_code"
+                    && delivery
+                        .output
+                        .data()
+                        .is_some_and(|data| data.get("output").is_some())
+            })
+            .unwrap();
+        assert_eq!(parent.output.data().unwrap()["output"], r#"雪 \ "quoted""#);
+    }
+}
+
+#[tokio::test]
 async fn discovery_delivers_only_selected_guides_and_keeps_the_wire_declaration_stable() {
     let literal = json!({"title":"literal title","default":7,"examples":[4]});
     let input = json!({
@@ -813,11 +928,11 @@ async fn discovery_delivers_only_selected_guides_and_keeps_the_wire_declaration_
                 response_call(
                     "probe",
                     "run_code",
-                    json!({"code":r#"
-                    assert(json.decode(mcp.call("mcp__fixture__read", args_json)) == '{"n":6}')
+                    json!({"input": pl_provider_fixture::source_with_args(r#"
+                    assert(json.decode(mcp.call("mcp__fixture__read", json.encode(args))) == '{"n":6}')
                     assert(not pcall(function() tools.discover_tools({}) end))
                     return "available before discovery"
-                "#, "args": {"n":6}}),
+                "#, &json!({"n":6}))}),
                 ),
             ),
             Step::delivery(
@@ -840,12 +955,12 @@ async fn discovery_delivers_only_selected_guides_and_keeps_the_wire_declaration_
                 response_call(
                     "run",
                     "run_code",
-                    json!({"code":r#"
-                    assert(json.decode(mcp.call("mcp__fixture__write", raw_args.first)) == '{"n":7}')
-                    assert(json.decode(mcp.call("mcp__fixture__read", raw_args.second)) == '{"n":8}')
-                    assert(json.decode(mcp.call("mcp__fixture__spare_02", raw_args.first)) == '{"n":7}')
+                    json!({"input": pl_provider_fixture::source_with_args(r#"
+                    assert(json.decode(mcp.call("mcp__fixture__write", json.encode(args.first))) == '{"n":7}')
+                    assert(json.decode(mcp.call("mcp__fixture__read", json.encode(args.second))) == '{"n":8}')
+                    assert(json.decode(mcp.call("mcp__fixture__spare_02", json.encode(args.first))) == '{"n":7}')
                     return "selected and unselected tools ran"
-                "#, "args":{"first":{"n":7},"second":{"n":8}}}),
+                "#, &json!({"first":{"n":7},"second":{"n":8}}))}),
                 ),
             ),
             Step::delivery(RESPONSES, "task_completed", 4, done()),
@@ -992,11 +1107,9 @@ async fn discovery_can_repeat_after_compaction_and_revoked_guidance_cannot_be_us
         Step::prompt(RESPONSES, "Run the registered tool", 2, select("repeat")),
         Step::tool_output(RESPONSES, "repeat", "Edit authored text", 3, done("repeated")),
         Step::prompt(RESPONSES, "Run the registered tool", 4, select("revoked")),
-        Step::tool_output(RESPONSES, "revoked", "unavailableIds", 5, response_call("stale", "run_code", json!({
-            "code": r#"local ok, err = pcall(function() return tools["edit_text"]("edit") end)
+        Step::tool_output(RESPONSES, "revoked", "unavailableIds", 5, response_call("stale", "run_code", json!({"input": r#"local ok, err = pcall(function() return tools["edit_text"]("edit") end)
                 assert(not ok and tostring(err):find("frozen bindings", 1, true))
-                return "stale guidance denied""#,
-        }))),
+                return "stale guidance denied""#}))),
         Step::delivery(RESPONSES, "task_completed", 6, done("denied")),
     ]).await.unwrap();
     let thread = discovery_thread(&fixture).await;
@@ -1137,14 +1250,13 @@ async fn discovery_uses_the_originating_requests_exclusions_and_catalog() {
                     ),
                     (
                         "run_code".into(),
-                        json!({"code": r#"
+                        (r#"
                     for _, name in ipairs({"scope_private", "scope_excluded"}) do
                         assert(not pcall(function() return tools[name]({}) end))
                     end
                     assert(tools.scope_visible({}) == '{}')
                     return 'only visible tool ran'
-                "#})
-                        .to_string(),
+                "#).to_string(),
                     ),
                 ]
                 .into(),
@@ -1308,7 +1420,7 @@ async fn running_lua_tick_contains_bounded_print_tail_and_one_terminal() {
         DynModelSession::new(host::Calls {
             calls: [(
                 "run_code".into(),
-                json!({"code":script,"maxOutputBytes":32}).to_string(),
+                format!("--! max_output_bytes=32\n{}", script),
             )]
             .into(),
             requests: requests.clone(),
@@ -1453,7 +1565,7 @@ async fn lua_catches_nested_cancellation_without_delivering_the_child_media() {
     let thread = AgentHost::start(
         "lua-cancelled-media".into(),
         DynModelSession::new(host::Calls {
-            calls: [("run_code".into(), json!({"code":code}).to_string())].into(),
+            calls: [("run_code".into(), (code).to_string())].into(),
             requests: Default::default(),
         }),
     )
@@ -1545,10 +1657,7 @@ async fn revocation_during_a_program_prevents_the_next_frozen_child_and_close_jo
         let calls = Arc::new(AtomicUsize::new(0));
         let code = "tools.gate({}); local ok,err=pcall(function() tools.child({n=7}) end); assert(not ok); return 'denied'";
         let model = host::Calls {
-            calls: std::collections::VecDeque::from([(
-                "run_code".into(),
-                json!({"code":code}).to_string(),
-            )]),
+            calls: std::collections::VecDeque::from([("run_code".into(), (code).to_string())]),
             requests: Default::default(),
         };
         let thread = AgentHost::start("lua-stop".into(), DynModelSession::new(model)).unwrap();

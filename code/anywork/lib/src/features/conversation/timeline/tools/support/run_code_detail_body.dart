@@ -18,12 +18,10 @@ bool hasCodeExecutionPayload(String rawArguments) {
       !(command is String && command.trim().isNotEmpty);
 }
 
-/// Extracts a concise single-line target from Lua `run_code` JSON arguments.
-String extractRunCodeTarget(String rawArguments, {bool rawSource = false}) {
-  final code = decodeRunCodeArguments(rawArguments, rawSource: rawSource).code;
-  if (code == null) return '';
-  var leadingDirectives = rawSource;
-  for (final line in code.split('\n')) {
+/// Extracts the first nonblank source line after the leading directives.
+String extractRunCodeTarget(String source) {
+  var leadingDirectives = true;
+  for (final line in source.split('\n')) {
     if (leadingDirectives && line.startsWith('--!')) continue;
     leadingDirectives = false;
     final trimmed = line.trim();
@@ -33,11 +31,7 @@ String extractRunCodeTarget(String rawArguments, {bool rawSource = false}) {
 }
 
 /// Extracts optional `(code, args)` fields from `run_code` JSON arguments.
-({String? code, Object? args}) decodeRunCodeArguments(
-  String rawArguments, {
-  bool rawSource = false,
-}) {
-  if (rawSource) return (code: rawArguments, args: null);
+({String? code, Object? args}) decodeRunCodeArguments(String rawArguments) {
   final map = _decodeJsonObject(rawArguments);
   if (map == null) return (code: null, args: null);
   final code = map['code'] is String ? map['code'] as String : null;
@@ -143,9 +137,11 @@ class RunCodeDetailBody extends StatelessWidget {
     final codeBg = codeBackgroundColor ?? colors.surfaceContainerHighest;
     final outBg = outputBackgroundColor ?? colors.surface;
 
-    final decodedArgs = showCode
-        ? decodeRunCodeArguments(arguments, rawSource: rawSource)
-        : null;
+    final decodedArgs = !showCode
+        ? null
+        : rawSource
+        ? (code: arguments, args: null)
+        : decodeRunCodeArguments(arguments);
     final codeText = decodedArgs?.code?.trimRight();
     final hasCode = codeText != null && codeText.isNotEmpty;
     final argsText = decodedArgs?.args != null

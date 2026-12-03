@@ -259,7 +259,7 @@ pub(super) fn require_no_leak(request: &Request) -> Result<()> {
         let output = item.output.as_ref().map(Text::joined).unwrap_or_default();
         ensure_no_sentinel(&content)?;
         ensure_no_sentinel(&output)?;
-        ensure_no_sentinel(item.arguments.as_deref().unwrap_or_default())?;
+        ensure_no_sentinel(item.wire_arguments().as_deref().unwrap_or_default())?;
     }
     Ok(())
 }

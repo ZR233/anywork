@@ -234,18 +234,19 @@ async fn exercise(manager: &SshManager, remote_path: &str, artifacts: &Path) -> 
         DynModelSession::new(host::Calls {
             calls: [(
                 "run_code".into(),
-                serde_json::json!({
-                    "code":"return tools.show_files(args)",
-                    "wakeIntervalMs":-1,
-                    "args":{"caption":" remote originals ", "files":[
-                        {"kind":"workspace","path":"report.md"},
-                        {"kind":"workspace","path":"valid.png"},
-                        {"kind":"workspace","path":"missing.txt"},
-                        {"kind":"workspace","path":"opaque.bin"},
-                        {"kind":"workspace","path":"report.md"}
-                    ]}
-                })
-                .to_string(),
+                format!(
+                    "--! wake_ms=-1\n{}",
+                    pl_provider_fixture::source_with_args(
+                        "return tools.show_files(args)",
+                        &serde_json::json!({"caption":" remote originals ", "files":[
+                            {"kind":"workspace","path":"report.md"},
+                            {"kind":"workspace","path":"valid.png"},
+                            {"kind":"workspace","path":"missing.txt"},
+                            {"kind":"workspace","path":"opaque.bin"},
+                            {"kind":"workspace","path":"report.md"}
+                        ]})
+                    )
+                ),
             )]
             .into(),
             requests: Default::default(),

@@ -38,7 +38,7 @@ fn raw_source_admission_preserves_bytes_and_resolves_directives() {
     assert_eq!(input.wake_interval(), None);
     assert_eq!(input.timeout(), Some(Duration::from_millis(70)));
     assert_eq!(input.max_output_bytes, 1);
-    assert!(input.args.is_empty());
+    assert!(input.worker_args.is_none());
 
     let source = "return 1\n--! wake_ms=-1\n";
     let defaults = ValidatedRunCodeInput::parse_source(source).unwrap();
@@ -89,7 +89,7 @@ fn admission_resolves_defaults_and_keeps_wakeup_and_timeout_independent() {
     assert_eq!(defaults.wake_interval(), Some(Duration::from_secs(300)));
     assert_eq!(defaults.timeout(), None);
     assert_eq!(defaults.max_output_bytes, 32_768);
-    assert!(defaults.args.is_empty());
+    assert!(defaults.worker_args.unwrap().value.is_empty());
 
     let disabled = ValidatedRunCodeInput::parse(
         r#"{"code":"return 1","wakeIntervalMs":-1,"timeoutMs":70,"maxOutputBytes":1}"#,

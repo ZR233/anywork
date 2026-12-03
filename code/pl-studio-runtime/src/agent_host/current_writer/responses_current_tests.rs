@@ -47,7 +47,7 @@ use crate::studio::{
 const THREAD: &str = "responses-current-thread";
 const TURN: &str = "responses-current-turn";
 const PROMPT: &str = "保存完整 commentary 和仍未完成的工具参数，不执行工具。";
-const PARTIAL: &str = "{\"code\":\"return tools.read_file({path='src/ma";
+const PARTIAL: &str = "{\"input\":\"return tools.read_file({path='src/ma";
 const REPORT: &str = "v2 queued tool report";
 const DEADLINE: Duration = Duration::from_secs(20);
 const CLEANUP_DEADLINE: Duration = Duration::from_secs(5);
@@ -299,10 +299,7 @@ async fn responses_http_sse_current_saves_partial_and_final_handoff() -> Result<
             &[
                 RealtimeToolCall {
                     item_id: "seed-item", call_id: "seed-call", name: "run_code",
-                    arguments: json!({
-                        "code":"return tools.seed_background({})",
-                        "wakeIntervalMs":-1,
-                    }).to_string(),
+                    arguments: json!({"input":"--! wake_ms=-1\nreturn tools.seed_background({})"}).to_string(),
                 },
                 RealtimeToolCall {
                     item_id: "catalog-item", call_id: "catalog-call", name: "discover_tools",

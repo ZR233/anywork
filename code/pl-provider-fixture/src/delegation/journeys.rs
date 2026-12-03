@@ -203,7 +203,7 @@ fn enablement(flow: &Flow<'_>, prompt: &str, environment: &Environment) -> Progr
         let old_call = flow.request.input[..start]
             .iter()
             .rfind(|item| {
-                item.kind == "function_call"
+                item.is_call()
                     && item.name.as_deref() == Some("list_delegation_models")
                     && item
                         .call_id
@@ -217,7 +217,7 @@ fn enablement(flow: &Flow<'_>, prompt: &str, environment: &Environment) -> Progr
             .context("old query missing call id")?;
         let old_arguments: Value = serde_json::from_str(
             old_call
-                .arguments
+                .wire_arguments()
                 .as_deref()
                 .context("old query missing arguments")?,
         )
@@ -397,7 +397,7 @@ fn original_enablement<T: DeserializeOwned>(
     let call = flow.request.input[..start]
         .iter()
         .rfind(|item| {
-            item.kind == "function_call"
+            item.is_call()
                 && item.name.as_deref() == Some(tool)
                 && item
                     .call_id
@@ -406,7 +406,7 @@ fn original_enablement<T: DeserializeOwned>(
         })
         .context("enablement observer lost its real before-disable tool history")?;
     let arguments: Value = serde_json::from_str(
-        call.arguments
+        call.wire_arguments()
             .as_deref()
             .context("original query has no arguments")?,
     )
@@ -493,18 +493,18 @@ fn disabled_spawn(flow: &Flow<'_>, environment: &Environment) -> Progress<Decisi
         .request
         .input
         .iter()
-        .find(|item| item.kind == "function_call" && item.call_id.as_deref() == Some(&call_id))
+        .find(|item| item.is_call() && item.call_id.as_deref() == Some(&call_id))
         .context("disabled-spawn lost its exact call declaration")?;
     let declared_arguments: Value = serde_json::from_str(
         declaration
-            .arguments
+            .wire_arguments()
             .as_deref()
             .context("disabled-spawn call lacks arguments")?,
     )
     .context("decode disabled-spawn arguments")?;
     require(
         declaration.name.as_deref() == Some("run_code")
-            && declared_arguments == crate::lua::arguments("spawn_agent", &arguments),
+            && declared_arguments == crate::lua::program_input("spawn_agent", &arguments),
         "disabled-spawn callId/name/arguments changed",
     )?;
     require(

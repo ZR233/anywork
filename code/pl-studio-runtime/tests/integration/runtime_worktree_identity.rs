@@ -1482,11 +1482,10 @@ fn dirty_close_reply(call: &str, child_id: &str) -> pl_provider_fixture::Reply {
     support::tool_reply(
         "run_code",
         call,
-        serde_json::json!({
-            "code": "local ok, err = pcall(tools.close_agent, args); assert(not ok); return err.output",
-            "args": {"target":child_id, "force":false},
-            "wakeIntervalMs":-1,
-        }),
+        serde_json::json!({"input": format!(
+            "--! wake_ms=-1\nlocal ok, err = pcall(tools.close_agent, {{target={}, force=false}}); assert(not ok); return err.output",
+            pl_provider_fixture::lua_string(child_id)
+        )}),
     )
 }
 

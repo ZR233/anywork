@@ -583,7 +583,7 @@ pub(super) fn original<T: DeserializeOwned>(
     let call = flow.request.input[..start]
         .iter()
         .rfind(|item| {
-            item.kind == "function_call"
+            item.is_call()
                 && item.name.as_deref() == Some(tool)
                 && item
                     .call_id
@@ -593,7 +593,7 @@ pub(super) fn original<T: DeserializeOwned>(
         .context("original public tool history is missing")?;
     let call_id = call.call_id.as_deref().context("original callId missing")?;
     let arguments: serde_json::Value = serde_json::from_str(
-        call.arguments
+        call.wire_arguments()
             .as_deref()
             .context("original call arguments missing")?,
     )

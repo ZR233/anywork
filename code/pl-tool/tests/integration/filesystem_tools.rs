@@ -316,11 +316,7 @@ async fn patch_waiting_for_the_write_lock_rechecks_the_frozen_authority() -> any
     let thread = AgentHost::start(
         "frozen-patch".into(),
         DynModelSession::new(host::Calls {
-            calls: [("run_code".into(), json!({
-                "code": "local ok, err = pcall(tools.apply_patch, args.patch); assert(not ok and err.output); return 'patch rejected'",
-                "args": {"patch": text},
-                "wakeIntervalMs": -1
-            }).to_string())].into(),
+            calls: [("run_code".into(), format!("--! wake_ms=-1\n{}", pl_provider_fixture::source_with_args("local ok, err = pcall(tools.apply_patch, args.patch); assert(not ok and err.output); return 'patch rejected'", &json!({"patch": text}))))].into(),
             requests: Default::default(),
         }),
     )?;

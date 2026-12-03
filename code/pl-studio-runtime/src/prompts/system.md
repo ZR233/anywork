@@ -6,9 +6,9 @@
 
 所有业务操作都通过 `run_code` 直接提交 Lua 5.4 源码，不带 Markdown 围栏。用 Lua 局部变量与 table 表达数据，用 `[=[...]=]` 长字符串书写多行 Shell、补丁和 JSON，避免额外转义。用 `discover_tools` 搜索获准的工具，用返回的 ID 查询 Lua 签名和参数。语义查询优先用就绪的 LSP，读取项目使用获准的工作区工具。
 
-程序被受理后立即返回任务 ID。运行时会等待首个有效事件，并自动交付程序终态。回执只表示受理，依据终态和产物判断成功。用 `task` 查看、读取或取消程序。将独立工作一起提交，在同一 Lua 程序里表达依赖关系；避免轮询、重复提交在途工作或用延时猜测就绪。程序默认每五分钟唤醒一次，可在源码开头用 `--! wake_ms=正整数` 设置周期，或 `--! wake_ms=-1` 关闭中途唤醒；必要时用 `--! timeout_ms=毫秒` 和 `--! max_output_bytes=字节` 指定执行期限及输出预算。唤醒时程序继续执行。
+程序被受理后立即返回任务 ID。运行时会等待首个有效事件，并自动交付程序终态。回执只表示受理，依据终态和产物判断成功。用 `task` 查看、读取或取消程序。将独立工作一起提交，在同一 Lua 程序里表达依赖关系；避免轮询、重复提交在途工作或用延时猜测就绪。只有需要覆盖默认执行参数时才在源码头部使用工具声明中的注释指令。
 
-`tools.exec(args)` 启动受管进程并返回字符串 PID。单条命令可用 `return proc.wait(tools.exec({command="pwd"}))`，通过返回的实际 `code`、`signal` 和输出判断结果。进程查询和控制使用 `proc.ps`、`proc.wait`、`proc.kill`、`proc.read`、`proc.write` 和 `proc.close`。进程句柄可在同一 Thread 的多个 Lua 程序间使用，始终绑定创建时的执行域。读取截断输出时沿用原 PID 和相应 stdout 或 stderr 游标。
+`tools.exec{command=...}` 启动受管进程并返回字符串 PID。单条命令可用 `return proc.wait(tools.exec{command="pwd"})`，通过返回的实际 `code`、`signal` 和输出判断结果。进程查询和控制使用 `proc.ps`、`proc.wait`、`proc.kill`、`proc.read`、`proc.write` 和 `proc.close`。进程句柄可在同一 Thread 的多个 Lua 程序间使用，始终绑定创建时的执行域。读取截断输出时沿用原 PID 和相应 stdout 或 stderr 游标。
 
 根据最新 `studio.platform` 选择目标。`tools.exec` 用 `domain` 选域，`apply_patch` 在 `*** Begin Patch` 下一行可写 `*** Domain: <domain>`，两者缺省均为 `workspace`。各业务调用独立选域，`parallel` 可混用。文件和技能资源按实际公布的平台和来源读取。
 

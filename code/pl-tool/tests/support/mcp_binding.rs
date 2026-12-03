@@ -154,20 +154,14 @@ async fn frozen_peer_descriptor_and_results_survive_the_new_handle() -> anyhow::
         };
         let raw_mode_json = format!(r#"{{"mode":{:?}}}"#, mode);
         let code = format!(
-            "local ok,r=pcall(mcp.call, {:?}, args_json); {checks}; return 'checked'",
-            definition.name()
+            "local ok,r=pcall(mcp.call, {:?}, {}); {checks}; return 'checked'",
+            definition.name(),
+            pl_provider_fixture::lua_string(&raw_mode_json)
         );
         let thread = AgentHost::start(
             format!("peer-{mode}"),
             DynModelSession::new(binding_host::Calls {
-                calls: [(
-                    pl_tool::lua::TOOL_RUN_CODE.into(),
-                    format!(
-                        r#"{{"code":{},"args":{raw_mode_json}}}"#,
-                        serde_json::json!(code)
-                    ),
-                )]
-                .into(),
+                calls: [(pl_tool::lua::TOOL_RUN_CODE.into(), code)].into(),
                 requests: Arc::new(Mutex::new(Vec::new())),
             }),
         )?;
@@ -262,18 +256,13 @@ async fn frozen_peer_descriptor_and_results_survive_the_new_handle() -> anyhow::
     let declaration =
         prepare_registration("binding.mcp", tool.definition(), ToolCallPolicy::DirectOnly)?;
     let untyped_code = format!(
-        "local bad_ok = pcall(mcp.call, {0:?}, '{{malformed'); assert(not bad_ok); local res = mcp.call({0:?}, args_json); assert(res == nil); return 'text-only-nil'",
+        "local bad_ok = pcall(mcp.call, {0:?}, '{{malformed'); assert(not bad_ok); local res = mcp.call({0:?}, [=[{{\"mode\":\"missing_structure\"}}]=]); assert(res == nil); return 'text-only-nil'",
         descriptor.exposed_name
     );
     let thread = AgentHost::start(
         "peer-untyped".into(),
         DynModelSession::new(binding_host::Calls {
-            calls: [(
-                pl_tool::lua::TOOL_RUN_CODE.into(),
-                serde_json::json!({"code": untyped_code, "args": {"mode": "missing_structure"}})
-                    .to_string(),
-            )]
-            .into(),
+            calls: [(pl_tool::lua::TOOL_RUN_CODE.into(), untyped_code)].into(),
             requests: Default::default(),
         }),
     )?;

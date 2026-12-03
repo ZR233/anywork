@@ -1,6 +1,7 @@
 //! Offline Harbor task environment, using the same strict provider fixture as runtime tests.
 
 use anyhow::Result;
+use serde_json::json;
 
 use crate::{FixtureOptions, FixtureServer, Protocol, RealtimeToolCall, Reply, Step};
 
@@ -12,16 +13,11 @@ pub async fn serve(cancel: bool) -> Result<()> {
         item_id: "harbor-write",
         call_id: "harbor-write",
         name: "run_code",
-        arguments: serde_json::json!({
-            "code": if cancel { "return {pid=tools.exec(args)}" } else { "local result = proc.wait(tools.exec(args)); assert(result.code == 0); return result" },
-            "wakeIntervalMs": -1,
-            "args":{"command": if cancel {
+        arguments: json!({"input": format!("--! wake_ms=-1\n{}", crate::source_with_args(if cancel { "return {pid=tools.exec(args)}" } else { "local result = proc.wait(tools.exec(args)); assert(result.code == 0); return result" }, &json!({"command": if cancel {
                 "while :; do printf 'ANYWK_HARBOR_OK\\n' >> harbor-result.txt; sleep 0.05; done"
             } else {
                 "printf 'ANYWK_HARBOR_OK\\n' > harbor-result.txt"
-            }}
-        })
-        .to_string(),
+            }})))}).to_string(),
     };
     let steps = vec![
         Step::prompt(

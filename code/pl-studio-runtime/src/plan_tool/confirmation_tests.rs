@@ -44,15 +44,10 @@ impl ModelSession for PlanningModel {
             (
                 "transition-plan",
                 "run_code",
-                json!({
-                    "code": "return tools.plan_transition(args)",
-                    "wakeIntervalMs": -1,
-                    "args": {
-                        "targetState": "awaitingConfirmation",
-                        "expectedRevision": 0,
-                        "content": DOCUMENT
-                    }
-                }),
+                json!(format!(
+                    "--! wake_ms=-1\nreturn tools.plan_transition{{targetState='awaitingConfirmation', expectedRevision=0, content={}}}",
+                    pl_provider_fixture::lua_string(DOCUMENT)
+                )),
             )
         };
         Ok(PreparedModelCall::new(async move {
@@ -70,8 +65,11 @@ impl ModelSession for PlanningModel {
                 tool_calls: vec![ModelToolCall {
                     call_id: call_id.into(),
                     tool_id: tool_id.into(),
-                    arguments: OpaquePayload::new("application/json", 1, arguments.to_string())
-                        .unwrap(),
+                    arguments: if let Some(source) = arguments.as_str() {
+                        OpaquePayload::text(source.to_owned())
+                    } else {
+                        OpaquePayload::new("application/json", 1, arguments.to_string()).unwrap()
+                    },
                     presentation_contract: None,
                     rejection: None,
                 }],

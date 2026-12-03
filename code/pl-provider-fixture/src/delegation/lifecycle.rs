@@ -361,7 +361,7 @@ fn historical<T: serde::de::DeserializeOwned>(
         .input
         .iter()
         .rfind(|item| {
-            item.kind == "function_call"
+            item.is_call()
                 && item.name.as_deref() == Some(tool)
                 && item
                     .call_id
@@ -374,7 +374,7 @@ fn historical<T: serde::de::DeserializeOwned>(
         .as_deref()
         .context("historical call has no identity")?;
     let arguments: serde_json::Value = serde_json::from_str(
-        call.arguments
+        call.wire_arguments()
             .as_deref()
             .context("historical call has no arguments")?,
     )

@@ -190,7 +190,7 @@ fn reopened(flow: &Flow<'_>) -> Progress<Decision> {
             .input
             .iter()
             .find(|item| {
-                item.kind == "function_call"
+                item.is_call()
                     && item.name.as_deref() == Some("evaluate_agent")
                     && item
                         .call_id
@@ -203,7 +203,7 @@ fn reopened(flow: &Flow<'_>) -> Progress<Decision> {
             .as_deref()
             .context("evaluation has no call id")?;
         let arguments: serde_json::Value = serde_json::from_str(
-            call.arguments
+            call.wire_arguments()
                 .as_deref()
                 .context("evaluation call has no arguments")?,
         )

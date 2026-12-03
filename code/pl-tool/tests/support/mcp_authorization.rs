@@ -138,10 +138,13 @@ async fn target_effect_and_resource_assignment_changes_deny_old_calls_but_allow_
     Ok(())
 }
 
-fn program_call(code: impl Into<String>, args: Value) -> (String, String) {
+fn program_call(code: impl AsRef<str>, args: Value) -> (String, String) {
     (
         TOOL_RUN_CODE.into(),
-        json!({"code":code.into(),"args":args,"wakeIntervalMs":-1}).to_string(),
+        format!(
+            "--! wake_ms=-1\n{}",
+            pl_provider_fixture::source_with_args(code, &args)
+        ),
     )
 }
 
@@ -226,8 +229,17 @@ impl ModelSession for FrozenResponse {
                 release.notified().await;
                 vec![ModelToolCall {
                     call_id: request.attempt_id.clone(),
+                    arguments: OpaquePayload::new(
+                        if tool_id == pl_tool::lua::TOOL_RUN_CODE {
+                            "text/plain"
+                        } else {
+                            "application/json"
+                        },
+                        1,
+                        input,
+                    )
+                    .unwrap(),
                     tool_id,
-                    arguments: OpaquePayload::new("application/json", 1, input).unwrap(),
                     rejection: None,
                     presentation_contract: None,
                 }]
@@ -450,7 +462,7 @@ async fn identical_transport_reset_rejects_frozen_thread_calls_not_yet_admitted(
         "unchanged-authorization".into(),
         DynModelSession::new(FrozenResponse {
             call: Some(program_call(
-                format!("return mcp.call({name:?}, args_json)"),
+                format!("return mcp.call({name:?}, json.encode(args))"),
                 json!({"mode":"success"}),
             )),
             started: started.clone(),

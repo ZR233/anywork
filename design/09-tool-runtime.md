@@ -141,9 +141,9 @@ Native 单路捕获补存沿原 History 写入器提交。补存记录在原资�
 
 模型直接用 Lua 局部变量、table、长字符串表达数据，不再提交独立 `args` 字段；独立 worker 的 Rust 结构化输入不属于模型协议。`json.encode`、`json.decode`、`json.null` 和 `json.array` 保持 JSON 值语义。普通工具使用 `tools.<name>(args)` 或 `tools.<name>(text)`。MCP 使用 `mcp.call(name, jsonText)` 透传 JSON，只在服务提供 `structuredContent` 时返回 JSON 文本。缺值返回 Lua `nil`，显式 null 返回 `"null"`。`pcall` 的错误结果保留诊断和已经观察到的结构化输出。`parallel` 保持输入次序及 `nil` 占位，受并行绑定和宿主资源预算约束。`sleep(ms)` 暂停原协程，支持取消。每次提交有独立沙箱。文件、网络、进程等业务资源只通过获准的作者能力访问。
 
-示例 `return proc.wait(tools.exec{command="pwd"})` 使用同一个程序完成命令启动和等待。需要跨程序控制时，先返回 `tools.exec(args)` 的 PID，后续通过原 PID 等待、读取输出、写入 stdin 或终止。已成功返回终态给 Lua 观察者的进程完成不再唤醒模型。创建者已终态且无人等待或消费时，进程完成由原 Owner 提交一次通知，时序见 [14](./14-runtime-host.md)。
+示例 `return proc.wait(tools.exec{command="pwd"})` 使用同一个程序完成命令启动和等待。需要跨程序控制时，先返回 `tools.exec{command=...}` 的 PID，后续通过原 PID 等待、读取输出、写入 stdin 或终止。已成功返回终态给 Lua 观察者的进程完成不再唤醒模型。创建者已终态且无人等待或消费时，进程完成由原 Owner 提交一次通知，时序见 [14](./14-runtime-host.md)。
 
-程序作者结果包含 `{output, error}`，由 `print`、`return` 和真实失败构成。模型预览默认 32,768 字节，完整可靠结果和媒体资源沿用统一 ToolDelivery。程序回执配对原始模型 call ID，自动完成通知独立进入 Inbox。较长结果经 `task.read` 分页访问。旧的呈现版本和工具结果保存在历史读取及恢复边界。
+程序作者结果包含 `{output, error}`，由 `print`、`return` 和真实失败构成。模型预览默认 32,768 字节，完整可靠结果和媒体资源沿用统一 ToolDelivery。程序回执配对原始模型 call ID，自动完成通知独立进入 Inbox。较长结果经 `task.read` 分页访问。新记录使用 `builtin.run_code@3` 展示源码。旧记录由时间线通用条目展示，原始供应商记录和结果仍用于历史回放。
 
 ## 9.6 MCP 能力声明、Thread 独占运行时与轮次租约
 

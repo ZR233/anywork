@@ -420,11 +420,7 @@ async fn sync_failure_history(failure: SyncFailure) {
     let thread = AgentHost::start(
         "git-sync-history".into(),
         DynModelSession::new(host::Calls {
-            calls: [("run_code".into(), json!({
-                "code": "local ok, err = pcall(tools.git_sync_default_branch, args); assert(not ok and err.output); return #err.output.observations",
-                "args": {"preserveChanges": true},
-                "wakeIntervalMs": -1
-            }).to_string())].into(),
+            calls: [("run_code".into(), format!("--! wake_ms=-1\n{}", pl_provider_fixture::source_with_args("local ok, err = pcall(tools.git_sync_default_branch, args); assert(not ok and err.output); return #err.output.observations", &json!({"preserveChanges": true}))))].into(),
             requests: Default::default(),
         }),
     )

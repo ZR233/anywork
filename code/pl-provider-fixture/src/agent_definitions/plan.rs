@@ -326,7 +326,7 @@ fn call(phase: AgentPhase, name: &str, arguments: Value, model: &str) -> Result<
             item_id: &id,
             call_id: &id,
             name: "run_code",
-            arguments: crate::lua::arguments(name, &arguments).to_string(),
+            arguments: crate::lua::program_input(name, &arguments).to_string(),
         }],
     )))
 }

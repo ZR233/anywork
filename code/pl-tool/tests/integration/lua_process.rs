@@ -188,16 +188,26 @@ fn calls<const N: usize>(steps: [(&str, Value); N]) -> host::Calls {
     host::Calls {
         calls: steps
             .into_iter()
-            .map(|(tool, args)| (tool.into(), args.to_string()))
+            .map(|(tool, args)| (tool.into(), call_payload(args)))
             .collect(),
         requests: Default::default(),
+    }
+}
+
+fn call_payload(args: Value) -> String {
+    match args {
+        Value::String(source) => source,
+        json => json.to_string(),
     }
 }
 
 fn program(code: &str, args: Value) -> (&'static str, Value) {
     (
         "run_code",
-        json!({"code":code, "args":args, "wakeIntervalMs":-1, "timeoutMs":10000}),
+        Value::String(format!(
+            "--! wake_ms=-1\n--! timeout_ms=10000\n{}",
+            pl_provider_fixture::source_with_args(code, &args)
+        )),
     )
 }
 
@@ -215,7 +225,7 @@ impl ModelSession for Followup {
         {
             self.model
                 .calls
-                .push_back((tool.into(), args(&request).to_string()));
+                .push_back((tool.into(), call_payload(args(&request))));
         }
         self.model.prepare(request).await
     }
@@ -883,11 +893,13 @@ async fn program_deadline_leaves_process_alive_and_proc_kill_preserves_captured_
     let processes = Processes::local(root.path());
     let first = (
         "run_code",
-        json!({
-            "code":"return proc.wait(tools.exec(args))",
-            "args":{"command":"printf 'observed diagnostic' >&2; cat", "interactive":true},
-            "wakeIntervalMs":-1, "timeoutMs":1000
-        }),
+        Value::String(format!(
+            "--! wake_ms=-1\n--! timeout_ms=1000\n{}",
+            pl_provider_fixture::source_with_args(
+                "return proc.wait(tools.exec(args))",
+                &json!({"command":"printf 'observed diagnostic' >&2; cat", "interactive":true})
+            )
+        )),
     );
     let second = program(
         r#"
@@ -1136,7 +1148,7 @@ async fn truncated_program_previews_link_to_the_original_task_read_without_reexe
         );
         let first = (
             "run_code",
-            json!({"code":code,"maxOutputBytes":256,"wakeIntervalMs":-1}),
+            Value::String(format!("--! wake_ms=-1\n--! max_output_bytes=256\n{code}")),
         );
         let failed = ending != "return text";
         let prints_or_returns = !ending.starts_with("error(");
