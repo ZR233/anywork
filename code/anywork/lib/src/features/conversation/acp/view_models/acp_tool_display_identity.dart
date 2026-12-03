@@ -76,7 +76,7 @@ String? _hostToolFromName(String value) {
   );
 }
 
-final RegExp _acpDisplayIdPattern = RegExp(r'^[A-Za-z0-9_-]{1,128}$');
+final RegExp _acpDisplayIdPattern = RegExp(r'^[A-Za-z0-9_-]{1,392}$');
 
 String? _validDisplayId(Object? value) {
   if (value is! String) return null;

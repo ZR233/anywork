@@ -232,6 +232,25 @@ List<_RowRange> _indexRows(List<AcpConversationContentItem> content) {
   }
 
   for (final (index, source) in content.indexed) {
+    if (source case AcpConversationToolItem(
+      isHostExecution: false,
+      :final fields,
+      :final meta,
+    )) {
+      final identity = acpToolDisplayIdentity(
+        name: fields.name,
+        title: fields.title,
+        meta: meta,
+      );
+      if (const {
+        'anywork_discover_tools',
+        'anywork_run_code',
+        'anywork_task',
+        'anywork_wait',
+      }.contains(identity.hostToolName)) {
+        continue;
+      }
+    }
     if (source case AcpConversationMessageItem(:final parts)) {
       for (final (partIndex, part) in parts.indexed) {
         final position = (entry: index, part: partIndex);

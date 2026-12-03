@@ -118,7 +118,7 @@ impl StudioThreadTools {
             );
         }
         let resources = host_workspace_tools::workspace(
-            &mut NativeWorkspaceSink(&mut registrations),
+            &mut NativeWorkspaceSink::new(&mut registrations),
             binding,
             &capabilities,
             commands,
@@ -178,7 +178,7 @@ impl StudioThreadTools {
         B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
     {
         host_workspace_tools::git(
-            &mut NativeWorkspaceSink(&mut self.registrations),
+            &mut NativeWorkspaceSink::new(&mut self.registrations),
             self.capabilities.git,
             binding,
         )?;
@@ -238,7 +238,7 @@ impl StudioThreadTools {
         sources: pl_tool::skill::SkillDiscoverySources,
     ) -> Result<Self, ThreadAssemblyError> {
         host_workspace_tools::skills(
-            &mut NativeWorkspaceSink(&mut self.registrations),
+            &mut NativeWorkspaceSink::new(&mut self.registrations),
             self.capabilities.skills,
             sources,
         )?;
@@ -255,7 +255,7 @@ impl StudioThreadTools {
         workspace: pl_tool::workspace::ToolWorkspace,
     ) -> Result<Self, ThreadAssemblyError> {
         host_workspace_tools::local_skill_management(
-            &mut NativeWorkspaceSink(&mut self.registrations),
+            &mut NativeWorkspaceSink::new(&mut self.registrations),
             self.capabilities.skills,
             true,
             catalog,
@@ -301,7 +301,7 @@ impl StudioThreadTools {
         paths: pl_tool::lsp::LspPathBinding,
     ) -> Result<Self, ThreadAssemblyError> {
         host_workspace_tools::lsp(
-            &mut NativeWorkspaceSink(&mut self.registrations),
+            &mut NativeWorkspaceSink::new(&mut self.registrations),
             self.capabilities.lsp,
             registry,
             paths,
@@ -329,7 +329,7 @@ impl StudioThreadTools {
     }
 }
 
-fn media_tools<B: pl_tool::workspace_file::WorkspaceFileBackend + 'static>(
+pub(crate) fn media_tools<B: pl_tool::workspace_file::WorkspaceFileBackend + 'static>(
     backend: Arc<B>,
     workspace: pl_tool::workspace::ToolWorkspace,
     media: Arc<super::media::MediaHost>,
@@ -384,7 +384,33 @@ fn media_tools<B: pl_tool::workspace_file::WorkspaceFileBackend + 'static>(
 }
 
 /// Native-only policy projection, after the shared family has selected its author.
-pub(crate) struct NativeWorkspaceSink<'a>(pub(crate) &'a mut Vec<Registration>);
+pub(crate) struct NativeWorkspaceSink<'a> {
+    registrations: &'a mut Vec<Registration>,
+    policy: Option<&'a WorkspacePolicyFactory<'a>>,
+}
+
+type WorkspacePolicyFactory<'a> =
+    dyn Fn(
+            &str,
+            host_workspace_tools::HostToolDomain,
+        ) -> any_agent::tool::execution_policy::ExecutionPolicyHandle
+        + 'a
+        + Send
+        + Sync;
+
+impl<'a> NativeWorkspaceSink<'a> {
+    pub(crate) fn new(registrations: &'a mut Vec<Registration>) -> Self {
+        Self {
+            registrations,
+            policy: None,
+        }
+    }
+
+    pub(crate) fn with_policy(mut self, policy: &'a WorkspacePolicyFactory<'a>) -> Self {
+        self.policy = Some(policy);
+        self
+    }
+}
 pub(crate) struct PreparedNativeWorkspace {
     registration: any_agent::tool::opaque::PreparedRegistration,
     metadata: HostToolMetadata,
@@ -437,7 +463,11 @@ impl HostWorkspaceSink for NativeWorkspaceSink<'_> {
         if metadata.records_skill_view {
             registration = registration.with_extension_updates();
         }
-        self.0
+        if let Some(policy) = self.policy {
+            let execution_policy = policy(registration.tool_id(), metadata.domain);
+            registration = registration.with_execution_policy(execution_policy);
+        }
+        self.registrations
             .push(registration.with_exposure(ToolExposure::Program {
                 parallel: metadata.parallel,
             }));

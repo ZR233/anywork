@@ -60,14 +60,15 @@ impl PendingOpen {
             .context("ACP preparation stopped before observation")??;
         let workflow_state = self.resources.workflow_snapshot();
         let workflow_updates = self.resources.subscribe_workflow();
-        let (active_skills, skill_updates) = self.resources.observe_active_skills();
+        let (active_skills, program_updates) = self.resources.observe_active_skills();
         Ok(AcpSessionOpen {
             target: self.target,
             observation: Some(AcpSessionObservation::new(
                 observer,
                 self.resources.completion.clone(),
                 workflow_updates,
-                skill_updates,
+                program_updates,
+                active_skills.clone(),
             )),
             completion: self.resources.completion.clone(),
             history_incomplete: false,
@@ -637,7 +638,6 @@ impl MemberWorkspace<'_> {
                 .await
                 .map_err(|error| projection::preparation(&error.to_string()))?;
             let tools = crate::studio::runtime::acp_workspace_tools::WorkspaceTools::new(
-                self.thread_id.to_owned(),
                 binding,
                 &workspace_config,
             );

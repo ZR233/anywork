@@ -12,7 +12,7 @@ pub(crate) mod entry_registry;
 pub(crate) use crate::studio::session_runtime::host_agent_tools;
 pub(crate) use crate::studio::session_runtime::host_workspace_tools;
 pub(crate) use agents::StudioAgentHost;
-pub(crate) use tools::NativeWorkspaceSink;
+pub(crate) use tools::{NativeWorkspaceSink, media_tools};
 
 pub(crate) use crate::studio::session_runtime::delegation_models;
 #[cfg(test)]

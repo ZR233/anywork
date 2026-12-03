@@ -723,6 +723,8 @@ AcpSessionFrameView acpFrameFromFrb(b.BridgeAcpSessionFrame v) => switch (v) {
         AcpCompletedEventView(_completed(completed)),
       b.BridgeAcpSessionEvent_WorkflowStateUpdated(:final state) =>
         AcpWorkflowStateUpdatedEventView(acpWorkflowStateFromFrb(state)),
+      b.BridgeAcpSessionEvent_HostToolsUpdated(:final calls) =>
+        AcpHostToolsUpdatedEventView(calls.map(_toolCall)),
       b.BridgeAcpSessionEvent_ActiveSkillsUpdated(:final activeSkills) =>
         AcpActiveSkillsUpdatedEventView(activeSkills),
       b.BridgeAcpSessionEvent_Gap(:final gap) => AcpGapEventView(_gap(gap)),

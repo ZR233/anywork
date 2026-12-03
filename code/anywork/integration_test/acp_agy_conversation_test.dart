@@ -107,7 +107,13 @@ void main() {
       // Managed acceptance uses the product template and a verified installation
       // prepared under this isolated home's studio directory, never a raw command.
       final managed = Platform.environment['ANYWORK_AGY_MANAGED'] == '1';
-      final verifySpeed = remote == null && !managed && !titleOnly;
+      final programOnly =
+          Platform.environment['ANYWORK_AGY_PROGRAM_ONLY'] == '1';
+      if (programOnly && (remote != null || managed || titleOnly)) {
+        throw StateError('Program acceptance requires local command ACP New');
+      }
+      final verifySpeed =
+          remote == null && !managed && !titleOnly && !programOnly;
       final statisticsOnly =
           Platform.environment['ANYWORK_AGY_STATISTICS_ONLY'] == '1';
       if (statisticsOnly && !verifySpeed) {
@@ -546,6 +552,29 @@ void main() {
         };
         await scene.capture('agy-draft-worktree-ready');
       }
+      if (programOnly) {
+        final model = owner.state.configOptions!.singleWhere(
+          (option) => option.id.value == 'model',
+        );
+        final hydrogen = _values(model.kind as AcpSelectConfigView)
+            .singleWhere((option) => option.value.value == 'gemini-4-hydrogen');
+        await owner.configure(
+          model.id,
+          AcpSelectConfigValueView(hydrogen.value),
+        );
+        await scene.until(
+          () =>
+              !owner.state.configPending &&
+              (owner.state.configOptions!
+                              .singleWhere((option) => option.id == model.id)
+                              .kind
+                          as AcpSelectConfigView)
+                      .currentValue ==
+                  hydrogen.value,
+          'Hydrogen selected on the actual ACP session',
+        );
+        evidence['programModel'] = hydrogen.value.value;
+      }
       final preparedRemoteSessionId = owner.state.remoteSessionId;
       final preparedThreadId = owner.state.target!.threadId;
       await record('draft-prepared-before-first-send');
@@ -868,6 +897,69 @@ void main() {
           await record('statistics-acceptance-complete');
           return;
         }
+      }
+      if (programOnly) {
+        const source = """--! wake_ms=100
+local pid = tools.exec({command='sleep 4; printf host-program-682'})
+return proc.wait(pid)""";
+        final input =
+            'Use only the anywork Host MCP tools. First discover exec. '
+            'Submit the following Lua source exactly once with anywork_run_code '
+            'and clientRequestId program-682. Use anywork_wait with timeoutMs 10 '
+            'once. Continue waiting with the returned cursor until the Program completes. '
+            'Read its original output with anywork_task and reply with the printed marker. '
+            'Do not use your own shell.\n\n```lua\n$source\n```';
+        final firstCompletion = owner.state.lastCompleted!.completionSequence;
+        await tester.enterText(
+          find.descendant(
+            of: find.byType(AcpConversationComposerView),
+            matching: find.byType(TextField),
+          ),
+          input,
+        );
+        await tester.tap(find.byKey(StudioDriverKeys.composerSubmit));
+        Iterable<AcpConversationToolItem> programs() =>
+            owner.state.content.whereType<AcpConversationToolItem>().where(
+              (item) =>
+                  item.isHostExecution &&
+                  item.fields.name == 'anywork_run_code',
+            );
+        await scene.until(
+          () => programs().any(
+            (item) => item.fields.status == AcpToolCallStatusView.inProgress,
+          ),
+          'shared Program is visible while still running',
+          timeout: const Duration(seconds: 90),
+        );
+        await scene.capture('agy-hydrogen-program-running');
+        await scene.until(
+          () {
+            checkOwner();
+            return owner.state.activeRun == null &&
+                owner.state.lastCompleted!.completionSequence >
+                    firstCompletion &&
+                programs().any(
+                  (item) =>
+                      item.fields.status == AcpToolCallStatusView.completed,
+                );
+          },
+          'real Hydrogen result and original Host Program completion',
+          timeout: const Duration(seconds: 120),
+        );
+        final program = programs().single;
+        expect(
+          (program.fields.rawOutput as AcpJsonString).value,
+          contains('host-program-682'),
+        );
+        evidence['programTaskId'] = program.toolCallId.value;
+        await scene.capture('agy-hydrogen-program-completed');
+        await closeHarness();
+        evidence['coverage'] =
+            'real Hydrogen, original Host Program running and completed';
+        evidence['verdict'] = 'passed';
+        evidence['shutdown'] = 'completed';
+        await record('host-program-acceptance-complete');
+        return;
       }
       final draft = graph.client.drafts.composer(threadId);
       expect(draft.state.draft, isEmpty);

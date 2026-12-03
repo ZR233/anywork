@@ -460,9 +460,7 @@ impl StudioRuntime {
     ) -> Result<(), AcpBusinessFailure> {
         let resources = self.business_resources(&target)?;
         resources
-            .session()
-            .map_err(|_| projection::failure(sdk::Error::NotReady))?
-            .interrupt(sdk::RunId {
+            .interrupt_run(sdk::RunId {
                 instance: run.instance,
                 sequence: run.sequence,
             })
@@ -724,7 +722,7 @@ async fn observe_resident(
     let info_snapshot = snapshot.as_ref().and_then(projection::info_snapshot);
     let workflow_updates = acp.subscribe_workflow();
     let workflow_state = acp.workflow_snapshot();
-    let (active_skills, skill_updates) = acp.observe_active_skills();
+    let (active_skills, program_updates) = acp.observe_active_skills();
     AcpSessionOpen {
         target: target(session, agent, acp),
         observation: observation.map(|observer| {
@@ -732,7 +730,8 @@ async fn observe_resident(
                 observer,
                 acp.completion.clone(),
                 workflow_updates,
-                skill_updates,
+                program_updates,
+                active_skills.clone(),
             )
         }),
         completion: acp.completion.clone(),

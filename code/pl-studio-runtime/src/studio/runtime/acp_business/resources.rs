@@ -157,6 +157,7 @@ pub(crate) struct AcpResources {
     association_gate: Mutex<()>,
     obligations: AtomicBool,
     host_mcp: Mutex<Option<HostMcp>>,
+    pub(crate) program_owner: OnceLock<any_agent::thread::AgentHost>,
     pub(in crate::studio::runtime) workspace_tools:
         OnceLock<Arc<super::super::acp_workspace_tools::WorkspaceTools>>,
     pub(in crate::studio::runtime) workflow_plan: OnceLock<Arc<super::AcpWorkflowPlanOwner>>,
@@ -230,6 +231,7 @@ impl AcpResources {
             obligations: AtomicBool::new(true),
             association_gate: Mutex::new(()),
             host_mcp: Mutex::new(None),
+            program_owner: OnceLock::new(),
             workspace_tools: OnceLock::new(),
             workflow_plan: OnceLock::new(),
             workspace_close: Mutex::new(None),
@@ -404,6 +406,14 @@ impl AcpResources {
                 self.workflow_plan.get().cloned(),
             )
             .await?;
+        self.program_owner
+            .set(
+                service
+                    .program_owner()
+                    .context("ACP Program owner is missing")?
+                    .clone(),
+            )
+            .map_err(|_| anyhow::anyhow!("ACP Program owner already attached"))?;
         *self
             .mcp_frontend
             .lock()
@@ -663,8 +673,29 @@ impl AcpResources {
         Ok(())
     }
 
+    pub(crate) async fn interrupt_run(
+        &self,
+        run: pl_acp::session::RunId,
+    ) -> Result<(), pl_acp::session::Error> {
+        use pl_acp::session::Error;
+        self.session()
+            .map_err(|_| Error::NotReady)?
+            .interrupt(run)
+            .await?;
+        if let Some(owner) = self.program_owner.get() {
+            owner
+                .stop_external_scope(format!("acp:{}:{}", run.instance, run.sequence))
+                .await
+                .map_err(|error| Error::Preparation(error.to_string()))?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn cancel(&self) {
         self.cancellation.cancel();
+        if let Some(owner) = self.program_owner.get() {
+            owner.request_shutdown();
+        }
         if let Some(tools) = self.workspace_tools.get() {
             tools.stop();
         }

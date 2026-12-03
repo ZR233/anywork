@@ -14414,14 +14414,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           state: dco_decode_box_bridge_acp_workflow_state_snapshot(raw[1]),
         );
       case 11:
+        return BridgeAcpSessionEvent_HostToolsUpdated(
+          calls: dco_decode_list_bridge_acp_tool_call(raw[1]),
+        );
+      case 12:
         return BridgeAcpSessionEvent_ActiveSkillsUpdated(
           activeSkills: dco_decode_list_String(raw[1]),
         );
-      case 12:
+      case 13:
         return BridgeAcpSessionEvent_Gap(
           gap: dco_decode_bridge_acp_observation_gap(raw[1]),
         );
-      case 13:
+      case 14:
         return BridgeAcpSessionEvent_HostPromptStarted(
           run: dco_decode_box_autoadd_bridge_acp_run_id(raw[1]),
         );
@@ -22740,6 +22744,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     return (raw as List<dynamic>)
         .map(dco_decode_bridge_acp_submitted_attachment)
         .toList();
+  }
+
+  @protected
+  List<BridgeAcpToolCall> dco_decode_list_bridge_acp_tool_call(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_bridge_acp_tool_call).toList();
   }
 
   @protected
@@ -31698,14 +31708,17 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         );
         return BridgeAcpSessionEvent_WorkflowStateUpdated(state: var_state);
       case 11:
+        var var_calls = sse_decode_list_bridge_acp_tool_call(deserializer);
+        return BridgeAcpSessionEvent_HostToolsUpdated(calls: var_calls);
+      case 12:
         var var_activeSkills = sse_decode_list_String(deserializer);
         return BridgeAcpSessionEvent_ActiveSkillsUpdated(
           activeSkills: var_activeSkills,
         );
-      case 12:
+      case 13:
         var var_gap = sse_decode_bridge_acp_observation_gap(deserializer);
         return BridgeAcpSessionEvent_Gap(gap: var_gap);
-      case 13:
+      case 14:
         var var_run = sse_decode_box_autoadd_bridge_acp_run_id(deserializer);
         return BridgeAcpSessionEvent_HostPromptStarted(run: var_run);
       default:
@@ -42612,6 +42625,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<BridgeAcpToolCall> sse_decode_list_bridge_acp_tool_call(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <BridgeAcpToolCall>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_bridge_acp_tool_call(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
   List<BridgeAcpToolContent> sse_decode_list_bridge_acp_tool_content(
     SseDeserializer deserializer,
   ) {
@@ -52485,16 +52512,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       case BridgeAcpSessionEvent_WorkflowStateUpdated(state: final state):
         sse_encode_i_32(10, serializer);
         sse_encode_box_bridge_acp_workflow_state_snapshot(state, serializer);
+      case BridgeAcpSessionEvent_HostToolsUpdated(calls: final calls):
+        sse_encode_i_32(11, serializer);
+        sse_encode_list_bridge_acp_tool_call(calls, serializer);
       case BridgeAcpSessionEvent_ActiveSkillsUpdated(
         activeSkills: final activeSkills,
       ):
-        sse_encode_i_32(11, serializer);
+        sse_encode_i_32(12, serializer);
         sse_encode_list_String(activeSkills, serializer);
       case BridgeAcpSessionEvent_Gap(gap: final gap):
-        sse_encode_i_32(12, serializer);
+        sse_encode_i_32(13, serializer);
         sse_encode_bridge_acp_observation_gap(gap, serializer);
       case BridgeAcpSessionEvent_HostPromptStarted(run: final run):
-        sse_encode_i_32(13, serializer);
+        sse_encode_i_32(14, serializer);
         sse_encode_box_autoadd_bridge_acp_run_id(run, serializer);
     }
   }
@@ -60957,6 +60987,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_i_32(self.length, serializer);
     for (final item in self) {
       sse_encode_bridge_acp_submitted_attachment(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_bridge_acp_tool_call(
+    List<BridgeAcpToolCall> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_bridge_acp_tool_call(item, serializer);
     }
   }
 

@@ -286,6 +286,35 @@ impl ThreadStorageSink {
         Self::start(history, channel, Some((desktop, registration)), None).await
     }
 
+    /// ACP retains its provider transcript independently. This writer only receives Core facts.
+    pub(in crate::studio) async fn attach_external(
+        history: HistoryStore,
+        thread: &any_agent::thread::AgentHost,
+    ) -> Result<Arc<HistoryChannel>> {
+        let channel = Arc::new(HistoryChannel::new(Arc::new(AtomicU64::new(0))));
+        let sink = Self::start(
+            history,
+            channel.clone(),
+            None,
+            Some(IsolatedHistory {
+                epoch: thread.runtime_epoch(),
+                files: None,
+                completion: None,
+            }),
+        )
+        .await?;
+        if let Err(error) = thread
+            .attach_history(any_agent::thread::history_sink::HistorySinkHandle::new(
+                sink,
+            ))
+            .await
+        {
+            channel.stop_and_join_for_deletion().await?;
+            return Err(error.into());
+        }
+        Ok(channel)
+    }
+
     pub(crate) async fn attach_isolated(
         history: HistoryStore,
         thread: &any_agent::thread::AgentHost,
