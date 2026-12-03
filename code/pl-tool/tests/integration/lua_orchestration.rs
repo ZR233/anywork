@@ -426,12 +426,14 @@ async fn run_code_validates_submission_before_admission_and_reports_compile_fail
         delivery.outcome,
         any_agent::thread::ToolOutcome::Failed(_)
     ));
+    let diagnostic = delivery.output.data().unwrap()["error"].as_str().unwrap();
     assert!(
-        delivery.output.data().unwrap()["error"]
-            .as_str()
-            .unwrap()
-            .contains("syntax")
+        diagnostic.contains(r#"[string "run_code"]:4:"#),
+        "{diagnostic}"
     );
+    assert!(diagnostic.contains("Resubmit the corrected Lua source."));
+    assert!(diagnostic.contains("json.decode"));
+    assert!(!diagnostic.contains("JSON args object"));
 
     let requests = requests.lock().unwrap();
     let definition = &requests[0]
@@ -801,14 +803,23 @@ async fn program_source_survives_fragmented_responses_http_and_websocket() {
         events[delta_index]["delta"] = json!(suffix);
         first["delta"] = json!(prefix);
         events.insert(delta_index, first);
+        let after = Step::delivery(
+            protocol,
+            "task_completed",
+            1,
+            reply(responses_text("checked", "final", FIXTURE_MODEL)),
+        );
+        let after = if ws {
+            after.with_replay(pl_provider_fixture::ReplayExpectation {
+                history: vec![json!({"type":"custom_tool_call","id":"lua","call_id":"lua","name":"run_code","input":SOURCE})],
+                previous_response_id: Some("lua".into()),
+            })
+        } else {
+            after
+        };
         let fixture = FixtureServer::start(vec![
             Step::prompt(protocol, "Run the registered tool", 0, reply(events)),
-            Step::delivery(
-                protocol,
-                "task_completed",
-                1,
-                reply(responses_text("checked", "final", FIXTURE_MODEL)),
-            ),
+            after,
         ])
         .await
         .unwrap();
@@ -835,6 +846,7 @@ async fn program_source_survives_fragmented_responses_http_and_websocket() {
         let mut turn = host::turn("source");
         turn.max_model_steps = any_agent::thread::ModelStepLimit::Limited(2.try_into().unwrap());
         let result = thread.run_turn(turn).await;
+        let snapshot = thread.snapshot();
         let effects = thread.effects().await.unwrap();
         thread.close().await.unwrap();
         let requests = fixture.finish().await.unwrap();
@@ -856,19 +868,30 @@ async fn program_source_survives_fragmented_responses_http_and_websocket() {
             ("function_call", "function_call_output")
         };
         let items = requests[1].body["input"].as_array().unwrap();
-        let frozen = items
-            .iter()
-            .find(|item| item["type"] == call_kind && item["call_id"] == "lua")
-            .unwrap();
-        let source = if custom {
-            frozen["input"].as_str().unwrap().to_owned()
+        if ws {
+            assert_eq!(requests[1].body["previous_response_id"], "lua");
         } else {
-            serde_json::from_str::<Value>(frozen["arguments"].as_str().unwrap()).unwrap()["input"]
-                .as_str()
-                .unwrap()
-                .to_owned()
-        };
-        assert_eq!(source, SOURCE);
+            let frozen = items
+                .iter()
+                .find(|item| item["type"] == call_kind && item["call_id"] == "lua")
+                .unwrap();
+            let source = if custom {
+                frozen["input"].as_str().unwrap().to_owned()
+            } else {
+                serde_json::from_str::<Value>(frozen["arguments"].as_str().unwrap())
+                    .unwrap()["input"].as_str().unwrap().to_owned()
+            };
+            assert_eq!(source, SOURCE);
+        }
+        let committed = snapshot
+            .context
+            .records
+            .iter()
+            .flat_map(|record| &record.tool_calls)
+            .find(|call| call.tool_id == "run_code")
+            .unwrap();
+        assert_eq!(committed.arguments.format(), "text/plain");
+        assert_eq!(committed.arguments.content(), SOURCE);
         assert_eq!(
             items
                 .iter()

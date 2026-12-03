@@ -177,7 +177,7 @@ fn input_schema() -> serde_json::Value {
 pub fn run_code_definition() -> pl_agent_tool::ToolDefinition {
     pl_agent_tool::ToolDefinition::text(TOOL_RUN_CODE, r#"Submit raw Lua 5.4 source (no Markdown fences) to start an asynchronous program and return its task ID. The runtime delivers the terminal result automatically. Optional leading comment directives: --! wake_ms=300000 (default; -1 disables intermediate wakeups), --! timeout_ms=600000 (omit for no wall-clock deadline), --! max_output_bytes=32768 (default). A wakeup leaves the program running. Use task to inspect or cancel programs.
 Use discover_tools for authorized call forms and schemas. Ordinary business calls await their results. `tools.exec{command=...}` returns a managed process PID. For one command, use `return proc.wait(tools.exec{command="pwd"})`. Process controls are `proc.ps({pid?,domain?}?)`, `proc.wait(pid,{domain?,timeoutMs?}?)`, `proc.kill(pid,{domain?}?)`, `proc.read(pid,fd,{domain?,cursor?,limit?,encoding?}?)`, `proc.write(pid,0,data,{domain?}?)` and `proc.close(pid,0,{domain?}?)`. Read fd 1 for stdout or 2 for stderr. A PID retains its original domain. `sleep(ms)` suspends the Lua coroutine for a positive integer number of milliseconds.
-Use local Lua values and long strings ([=[...]=]) for multi-line text, shell commands, and patches. `mcp.call(name, json_text)` takes raw JSON such as a long string or `json.encode(value)` and returns JSON text from structuredContent, or nil when absent and allowed by the tool. Use `json.decode`, `json.encode`, `json.null` and `json.array`. `pcall` catches tool errors and may expose observed output. `parallel({function() return tools.a(first) end, function() return tools.b(second) end})` preserves result order and runs up to four eligible calls at a time. Use print or return for selected output. The host delivers permitted media separately and retains the full result for task.read."#).expect("static Lua declaration")
+Use local Lua values and long strings for multi-line text. Choose a closing delimiter absent from the text, such as ]==] when the text contains ]=]. `mcp.call(name, json_text)` takes raw JSON such as a long string or `json.encode(value)` and returns JSON text from structuredContent, or nil when absent and allowed by the tool. Use `json.decode`, `json.encode`, `json.null` and `json.array`. `pcall` catches tool errors and may expose observed output. `parallel({function() return tools.a(first) end, function() return tools.b(second) end})` returns one results table in input order and runs up to four eligible calls at a time. Use print or return for selected output. The host delivers permitted media separately and retains the full result for task.read."#).expect("static Lua declaration")
         .with_output_schema(serde_json::json!({"type":"object","properties":{
             "id":{"type":"string"},"status":{"enum":["queued","running"]}
         },"required":["id","status"],"additionalProperties":false}))
@@ -269,6 +269,7 @@ async fn run<H: ToolHost>(
         max_output_bytes,
         ..
     } = input;
+    let structured_worker_input = worker_args.is_some();
     let logs = Arc::new(Mutex::new(Capture::default()));
     let forwarding = Arc::new(Mutex::new(Forwarding::default()));
     let lua = Lua::new_with(
@@ -598,16 +599,18 @@ async fn run<H: ToolHost>(
             .clone(),
         model_output_bytes: DEFAULT_MODEL_OUTPUT_BYTES,
         forwarded_nested_count: result.as_ref().copied().unwrap_or_default(),
-        error: result.err().map(|error| diagnostic(&code, error)),
+        error: result
+            .err()
+            .map(|error| diagnostic(&code, error, structured_worker_input)),
     })
 }
 
-fn diagnostic(code: &str, error: mlua::Error) -> String {
+fn diagnostic(code: &str, error: mlua::Error, structured_worker_input: bool) -> String {
     let mlua::Error::SyntaxError { message, .. } = &error else {
         return error.to_string();
     };
     let mut text = format!(
-        "{error}\nLua parsing failed before any tool started. No child calls or side effects ran.\nRepair the Lua syntax locally, preserving the original args and intended tool sequence, then resubmit explicitly."
+        "{error}\nLua parsing failed before any tool started. No child calls or side effects ran.\nRepair the Lua syntax locally, preserving the intended tool calls and data, then resubmit explicitly."
     );
     // Read only the location emitted by our named Lua chunk, not Lua source tokens.
     // MLua exposes the native parser message, without a separate line/column field.
@@ -639,9 +642,15 @@ fn diagnostic(code: &str, error: mlua::Error) -> String {
             text.push_str(&format!("\n{} | {quoted}", index + 1));
         }
     }
-    text.push_str(&format!(
-        "\nTo avoid Lua table syntax errors, pass structured tool arguments in the JSON args object instead of hand-building nested Lua tables in code:\n- Any single tool: {{\"code\":\"return tools.<name>(args)\",\"args\":{{...}}}}\n- Shell command: {COMMAND_EXAMPLE}"
-    ));
+    if structured_worker_input {
+        text.push_str(&format!(
+            "\nFor the structured worker, pass complex data in the JSON args object. Example: {COMMAND_EXAMPLE}"
+        ));
+    } else {
+        text.push_str(
+            "\nResubmit the corrected Lua source. For deeply nested data, use json.decode with a Lua long string, for example: local values = json.decode([=[{\"n\":1}]=]). Use a closing delimiter absent from the embedded text.",
+        );
+    }
     text
 }
 
