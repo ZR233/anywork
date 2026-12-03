@@ -737,10 +737,7 @@ void main() {
         // （界面标注 ≈），被实测升级后与估算分离，不再用估算冒充实测。
         expect(readout.tokensPerSecond, isNotNull);
         if (readout.estimated) {
-          expect(
-            readout.tokensPerSecond,
-            closeTo(estimatedSpeed, 0.0001),
-          );
+          expect(readout.tokensPerSecond, closeTo(estimatedSpeed, 0.0001));
         } else {
           expect(readout.tokensPerSecond, greaterThan(0));
         }
