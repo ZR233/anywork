@@ -806,6 +806,7 @@ fn acp_measurement(record: &str, output_tokens: u64) -> Result<AcpMeasurementFac
         ),
         sample: Some(AcpMeasuredIdentity {
             account_display_name: "Agy".into(),
+            reported_model: None,
             effort: None,
         }),
     })

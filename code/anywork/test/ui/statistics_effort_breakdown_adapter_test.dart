@@ -570,6 +570,56 @@ void main() {
     );
   }
 
+  test('AGY history filters by reported model and keeps unknown separate', () {
+    final original = _snapshot();
+    StatisticsSample sample(String callId, String? model) =>
+        StatisticsSample.fromJson({
+          ...original.history.last.toJson(),
+          'callId': callId,
+          'source': 'agYLog',
+          'modelId': null,
+          'sentModel': null,
+          'reportedModel': model,
+        });
+    final neon = sample('agy-neon', 'gemini-4-neon');
+    final other = sample('agy-other', 'gemini-other');
+    final unknown = sample('agy-unknown', null);
+    final repository = _FixtureStatisticsRepository(
+      StatisticsSnapshot(
+        ownerEpoch: original.ownerEpoch,
+        feedId: original.feedId,
+        publicationRevision: 1,
+        summariesRevision: 1,
+        historyRevision: 1,
+        summaries: const [],
+        history: [neon, other, unknown],
+        statisticsPending: false,
+        statisticsGap: false,
+        readFailed: false,
+      ),
+    );
+    final container = ProviderContainer(
+      overrides: [statisticsRepositoryProvider.overrideWithValue(repository)],
+    );
+    addTearDown(container.dispose);
+    final subscription = container.listen(
+      statisticsViewModelProvider,
+      (_, _) {},
+    );
+    addTearDown(subscription.close);
+    final notifier = container.read(statisticsViewModelProvider.notifier);
+
+    expect(neon.displayModel, 'gemini-4-neon');
+    expect(neon.modelId, isNull);
+    expect(unknown.displayModel, isEmpty);
+    for (final selected in [neon, other, unknown]) {
+      notifier.selectModel(selected.filterKey);
+      expect(container.read(statisticsViewModelProvider).filteredHistory, [
+        selected,
+      ]);
+    }
+  });
+
   test('status publications reuse filtered materials, filter and epoch changes do not', () {
     final snapshot = _snapshot();
     final repository = _FixtureStatisticsRepository(snapshot);
