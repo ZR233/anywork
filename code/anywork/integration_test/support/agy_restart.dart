@@ -353,6 +353,8 @@ Future<void> _requireManagedConnection(
     final revision = graph.accounts.state.value
         .account(identity)!
         .acpConnectionRevision!;
+    await (graph.client.transport as SessionDraftTransport)
+        .readDraftAcpConfiguration(accountId, revision, refresh: true);
     await untilObserved(graph.acp.auth, (reading) {
       if (reading.failure case final failure?) throw failure;
       final account = reading.value?.account(
