@@ -117,6 +117,10 @@ impl Owner {
             &interactions,
             &self.state.permissions,
         )?;
+        self.interaction_generation = self
+            .interaction_generation
+            .checked_add(1)
+            .ok_or(ThreadError::RevisionExhausted)?;
         self.state.interactions = interactions;
         let mut changes = self.state.interaction_changes.to_vec();
         changes.push(record.clone());
@@ -216,6 +220,13 @@ impl Owner {
         Ok(record)
     }
 
+    pub(super) fn has_pending_interaction(&self) -> bool {
+        self.state
+            .interactions
+            .values()
+            .any(|record| record.state == InteractionState::Pending)
+    }
+
     pub(super) fn has_pending_nested_interaction(&self) -> bool {
         !self.nested_interactions.is_empty()
     }
@@ -275,6 +286,10 @@ impl Owner {
                     &candidate.permissions,
                 )
                 .map_err(ToolError::new)?;
+            self.interaction_generation = self
+                .interaction_generation
+                .checked_add(1)
+                .ok_or_else(|| ToolError::new(ThreadError::RevisionExhausted))?;
             self.state = candidate;
             self.claim_output(super::tool_execution::tool_output_operation(
                 &completion.call.call.call_id,
@@ -295,9 +310,6 @@ impl Owner {
                     clock
                         .paused_at
                         .get_or_insert_with(tokio::time::Instant::now);
-                }
-                if let Some(run) = self.active.as_mut() {
-                    run.step_interrupted_by_interaction = true;
                 }
                 self.nested_interactions.insert(id, (completion, settled));
                 None

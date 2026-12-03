@@ -81,6 +81,7 @@ pub(super) struct CompactionCall {
     attempt_id: Option<String>,
     model: Option<AdmittedCompactionModel>,
     admission_deferred: bool,
+    interaction_generation: u64,
 }
 
 /// Candidate observation; validate the final input with [`Self::matches_input`] and its route.
@@ -267,6 +268,7 @@ impl Owner {
             attempt_id,
             model: None,
             admission_deferred: false,
+            interaction_generation: self.interaction_generation,
         });
         Ok(Some(Box::pin(async move {
             let result = crate::error_record::catch_boundary("context preparation", async move {
@@ -331,7 +333,7 @@ impl Owner {
             self.settle_operation_output(&inference_id);
         }
         let discard_candidate = call.admission_deferred
-            || (self.step_interrupted_by_interaction()
+            || (!self.candidate_gate_open(call.interaction_generation)
                 && !(call.operation_id.is_some() && has_compaction_candidate));
         let mut replacement_accepted = false;
         let mut preparation_storage_error = None;
@@ -500,8 +502,7 @@ impl Owner {
 
     pub(super) fn admit_context_compaction(&mut self, admission: CompactionAdmission) {
         let CompactionAdmission { model, reply } = admission;
-        let interrupted = self.step_interrupted_by_interaction();
-        let Some(call) = self.compaction_call.as_mut() else {
+        let Some(call) = self.compaction_call.as_ref() else {
             let _ = reply.send(Err(ThreadError::Closed));
             return;
         };
@@ -509,12 +510,18 @@ impl Owner {
             let _ = reply.send(Err(ThreadError::Cancelled));
             return;
         }
-        if interrupted && (call.operation_id.is_none() || (model.is_some() && call.model.is_none()))
+        let needs_admission =
+            call.operation_id.is_none() || (model.is_some() && call.model.is_none());
+        let generation = call.interaction_generation;
+        if needs_admission
+            && (!self.candidate_gate_open(generation)
+                || (self.cold_error.is_none() && !self.storage_admission_ready()))
         {
-            call.admission_deferred = true;
+            self.compaction_call.as_mut().unwrap().admission_deferred = true;
             let _ = reply.send(Err(ThreadError::PendingInteraction));
             return;
         }
+        let call = self.compaction_call.as_mut().unwrap();
         if call.operation_id.is_none() {
             let operation_id = format!(
                 "context-compaction:{}:{}",
@@ -579,7 +586,9 @@ impl Owner {
             turn_id: source_turn.clone().unwrap_or_else(|| inference_id.clone()),
             attempt_id: inference_id.clone(),
             content: Vec::new(),
-            cancellation,
+            // The member rejection is returned to the auxiliary stream through its reply.
+            // The preparation hook still owns the Turn token for explicit cancellation.
+            cancellation: cancellation.child_token(),
         };
         let budget = self.try_reserve_operation_output(&inference_id)?;
         let (sender, receiver) =

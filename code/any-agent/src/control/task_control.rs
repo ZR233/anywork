@@ -161,7 +161,9 @@ impl pl_agent_tool::typed::TypedTool for TaskControl {
                     json!({"id": id, "cursor": start, "nextCursor": null, "content": "", "terminal": false})
                 }
             }
-            TaskInput::Wait {} => json!({"status": "waiting"}),
+            TaskInput::Wait {} => {
+                return Ok(ToolOutput::json(json!({"status": "waiting"})).passive());
+            }
             TaskInput::Cancel { id } => {
                 let receipt = access.cancel(id.clone()).await.map_err(ToolError::new)?;
                 json!({"id": id, "cancellation": receipt})
@@ -169,15 +171,6 @@ impl pl_agent_tool::typed::TypedTool for TaskControl {
         };
         Ok(ToolOutput::json(result))
     }
-}
-
-pub(crate) fn waits_for_event(call: &crate::model::ModelToolCall) -> bool {
-    use pl_agent_tool::typed::TypedTool;
-    call.tool_id == TaskControl::NAME
-        && matches!(
-            serde_json::from_str::<TaskInput>(call.arguments.content()),
-            Ok(TaskInput::Wait {})
-        )
 }
 
 fn task_order(task: &TaskRecord) -> (u64, &str) {

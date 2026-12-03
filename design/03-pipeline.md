@@ -32,17 +32,16 @@ Native 会话由同一个所有者安装模型会话、上下文准备器、工�
 
 ## 3.2 模型循环与首事件驱动
 
-每个 Native Thread 由一个 Owner 推进串行 Step。Thread 先等待首个有效事件，然后将此时已就绪的其他事件一起消费并冻结模型输入。每个 Step 发出一次推理请求。Owner 在推理、控制面存储和其他异步操作期间持续处理 mailbox，关闭和显式停止可以抢占模型请求。
+每个 Native Thread 由一个 Owner 串行执行 Turn。每个 Step 先准备并正式准入模型请求，提交完整响应，再按顺序派发和配对整批工具调用，最后等待首个可驱动下一步的事件，或结束 Turn。每个阶段等待期间都用同一个事件泵服务命令、流式进度、后台结果、交互和存储通知。实时状态只用于展示。
 
 ```mermaid
 flowchart TD
-    Wait["等待首个有效事件"] --> Freeze["消费已就绪事件并冻结输入"]
-    Freeze --> Model["请求模型并提交完整响应"]
-    Model --> Controls["按调用顺序提交控制面回执或结果"]
-    Controls --> Settle["结算当前 Step 与 Turn 状态"]
-    Settle --> Wait
-    Controls --> Programs["独立 Lua 程序和受管进程"]
-    Programs -->|可靠完成或周期唤醒| Wait
+    Model["Model：准备、准入、结算"] --> Dispatch["Dispatch：按原顺序派发并配对整批回执"]
+    Dispatch --> Join["Join：检查可交付工作或结束"]
+    Join -->|准入开放且有有效事件| Model
+    Join -->|当前轮已完成| Finish["结算 Turn"]
+    Dispatch --> Programs["独立 Lua 程序和受管进程"]
+    Programs -->|可靠完成或周期唤醒| Join
 ```
 
 完整模型响应提交后，Owner 按顺序处理 `run_code`、`discover_tools` 和 `task` 调用。每个原始 call ID 只配对一次。`run_code` 的回执表示受理，Lua 的终态经可靠 Inbox 交付。查询、控制错误和有效的外部事件可以启动下一 Step，成功的程序受理回执、流式增量和普通子工具完成只更新各自的观察者。Lua 直接表达业务依赖，工作流和其它业务状态写入仍由宿主校验并原子提交。具体事件和提交顺序见 [14](./14-runtime-host.md)。

@@ -100,25 +100,7 @@ impl Owner {
         completion: super::tool_execution::ToolExecutionCompletion,
     ) {
         let id = completion.call.call.call_id.clone();
-        let inline =
-            completion.call.executor.execution_mode() == crate::tool::opaque::ExecutionMode::Inline;
-        let waits_for_event =
-            inline && crate::control::task_control::waits_for_event(&completion.call.call);
         let result = self.commit_tool_execution(completion);
-        if inline
-            && let Some(run) = self.active.as_mut()
-            && let super::execution::RunPhase::ToolBatch(batch) = &mut run.phase
-            && batch.waiting.as_deref() == Some(id.as_str())
-        {
-            batch.waiting = None;
-            if let Ok(completion) = &result {
-                if waits_for_event && matches!(completion.outcome(), ToolOutcome::Succeeded) {
-                    batch.wait_for_event = true;
-                } else {
-                    batch.ready = true;
-                }
-            }
-        }
         if let Some(reply) = self
             .nested_replies
             .remove(&super::tool_execution::tool_output_operation(&id))
@@ -127,11 +109,7 @@ impl Owner {
             return;
         }
         if let Err(error) = result {
-            if inline {
-                self.fail_owner_work(error);
-            } else {
-                tracing::error!(thread = self.id, %error, "background result commit failed");
-            }
+            tracing::error!(thread = self.id, %error, "background result commit failed");
         }
     }
 }
@@ -362,10 +340,13 @@ impl Owner {
     }
 
     pub(super) fn ready_for_step(&self) -> bool {
-        !self.turn_admission_held()
-            && (self.has_pending_immediate_inputs()
-                || self.state.wake_messages_through > self.state.consumed_messages
-                || self.program_clocks.values().any(|clock| clock.tick_pending))
+        self.has_pending_immediate_inputs(false)
+            || self.state.wake_messages_through > self.state.consumed_messages
+            || self.program_clocks.values().any(|clock| clock.tick_pending)
+    }
+
+    pub(super) fn has_pending_deliverable_work(&self) -> bool {
+        self.ready_for_step() || self.has_pending_immediate_inputs(true)
     }
 
     pub(super) fn has_live_program(&self) -> bool {

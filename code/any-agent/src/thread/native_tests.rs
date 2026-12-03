@@ -419,8 +419,12 @@ async fn program_ticks_respect_the_deadline_and_yield_to_terminal_during_model_w
     assert_eq!(delivered[0]["elapsedMs"], 300_000);
     assert_eq!(delivered[0]["status"], "running");
     assert_no_step(&mut steps);
-    tick.respond.send(vec![]).unwrap();
-    waiting(&thread).await;
+    tick.respond
+        .send(vec![call("wait-on-tick", "task", json!({"op": "wait"}))])
+        .unwrap();
+    let parked = waiting(&thread).await;
+    assert_eq!(parked.attempts.len(), 2);
+    assert_no_step(&mut steps);
     tokio::time::advance(Duration::from_secs(300)).await;
     let tick = next_step(&mut steps).await;
     let delivered = reports(&tick.request.context);
@@ -437,7 +441,9 @@ async fn program_ticks_respect_the_deadline_and_yield_to_terminal_during_model_w
     })
     .await;
     assert_no_step(&mut steps);
-    tick.respond.send(vec![]).unwrap();
+    tick.respond
+        .send(vec![call("wait-on-program", "task", json!({"op": "wait"}))])
+        .unwrap();
     let terminal = next_step(&mut steps).await;
     let delivered = reports(&terminal.request.context);
     assert_eq!(
@@ -447,6 +453,19 @@ async fn program_ticks_respect_the_deadline_and_yield_to_terminal_during_model_w
             .collect::<Vec<_>>(),
         ["task_tick", "task_tick", "task_completed"]
     );
+    for id in ["wait-on-tick", "wait-on-program"] {
+        let mut matching = terminal.request.context.records.iter().filter(|record| {
+            matches!(&record.source, ContextSource::ToolResult { call_id, tool_id }
+                if call_id == id && tool_id == "task")
+        });
+        assert_eq!(
+            matching.next().unwrap().content,
+            [ContextContent::Text {
+                text: r#"{"status":"waiting"}"#.into(),
+            }]
+        );
+        assert!(matching.next().is_none());
+    }
     terminal.respond.send(vec![]).unwrap();
     assert_eq!(complete(running).await.model_steps, 4);
     assert_no_step(&mut steps);
@@ -891,6 +910,54 @@ async fn task_wait_delivers_its_receipt_with_the_next_inbox_event() {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn passive_receipts_in_a_batch_allow_an_active_receipt_to_wake_once() {
+    let (thread, mut steps) = model_thread();
+    install_idle_controls(&thread).await;
+    let running = run(&thread);
+    next_step(&mut steps)
+        .await
+        .respond
+        .send(vec![
+            call("wait-first", "task", json!({"op": "wait"})),
+            call("list", "task", json!({"op": "list"})),
+            call("wait-last", "task", json!({"op": "wait"})),
+        ])
+        .unwrap();
+    let resumed = next_step(&mut steps).await;
+    let paired = resumed
+        .request
+        .context
+        .records
+        .iter()
+        .filter_map(|record| {
+            let ContextSource::ToolResult { call_id, tool_id } = &record.source else {
+                return None;
+            };
+            assert_eq!(tool_id, "task");
+            let [ContextContent::Text { text }] = record.content.as_slice() else {
+                panic!("malformed task receipt");
+            };
+            Some((
+                call_id.as_str(),
+                serde_json::from_str::<Value>(text).unwrap(),
+            ))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        paired.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+        ["wait-first", "list", "wait-last"]
+    );
+    assert_eq!(paired[0].1, json!({"status": "waiting"}));
+    assert_eq!(paired[1].1, json!({"tasks": [], "nextCursor": null}));
+    assert_eq!(paired[2].1, paired[0].1);
+    assert_eq!(thread.snapshot().consumed_messages, 0);
+    assert_no_step(&mut steps);
+    resumed.respond.send(vec![]).unwrap();
+    assert_eq!(complete(running).await.model_steps, 2);
+    thread.close().await.unwrap();
+}
+
 async fn ask_colour(context: CallContext) -> Result<ToolCompletion, ThreadError> {
     context
         .tasks
@@ -1032,13 +1099,17 @@ async fn interaction_pauses_program_clocks_until_the_original_program_resumes() 
 
 #[tokio::test(start_paused = true)]
 async fn interaction_during_model_preparation_preserves_inbox_until_answer() {
-    interaction_during_model_preparation(None, false).await;
+    interaction_during_model_preparation(None, false, false).await;
 }
 
 #[tokio::test(start_paused = true)]
 async fn interaction_during_model_preparation_preserves_provider_error() {
-    interaction_during_model_preparation(Some(crate::model::ModelFailureKind::Unavailable), false)
-        .await;
+    interaction_during_model_preparation(
+        Some(crate::model::ModelFailureKind::Unavailable),
+        false,
+        false,
+    )
+    .await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -1047,14 +1118,21 @@ async fn interaction_during_model_preparation_defers_context_limit_recovery() {
         interaction_during_model_preparation(
             Some(crate::model::ModelFailureKind::ContextLimit),
             hold_admitted_compaction,
+            false,
         )
         .await;
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn answered_interaction_invalidates_a_provider_request_still_in_preparation() {
+    interaction_during_model_preparation(None, false, true).await;
+}
+
 async fn interaction_during_model_preparation(
     failure_kind: Option<crate::model::ModelFailureKind>,
     hold_admitted_compaction: bool,
+    answer_while_preparing: bool,
 ) {
     use context_preparation::{
         ContextPreparation, ContextPreparationHook, ContextPreparationRequest, ContextPreparer,
@@ -1110,7 +1188,7 @@ async fn interaction_during_model_preparation(
     }
 
     struct PreparationGate {
-        entered: oneshot::Sender<()>,
+        entered: oneshot::Sender<String>,
         release: oneshot::Receiver<Result<(), ModelError>>,
     }
 
@@ -1125,13 +1203,16 @@ async fn interaction_during_model_preparation(
             request: ModelRequest,
         ) -> Result<PreparedModelCall, ModelError> {
             self.calls += 1;
-            let prepared = self.model.prepare(request).await?;
             if self.calls == 2 {
+                let attempt_id = request.attempt_id.clone();
+                let prepared = self.model.prepare(request).await?;
                 let PreparationGate { entered, release } = self.gate.take().unwrap();
-                entered.send(()).unwrap();
+                entered.send(attempt_id).unwrap();
                 release.await.unwrap()?;
+                Ok(prepared)
+            } else {
+                self.model.prepare(request).await
             }
-            Ok(prepared)
         }
 
         async fn close(&mut self) -> Result<(), ModelError> {
@@ -1234,7 +1315,7 @@ async fn interaction_during_model_preparation(
         .unwrap();
     waiting(&thread).await;
     tokio::time::advance(Duration::from_secs(1)).await;
-    tokio::time::timeout(Duration::from_secs(1), preparing)
+    let prepared_attempt = tokio::time::timeout(Duration::from_secs(1), preparing)
         .await
         .unwrap()
         .unwrap();
@@ -1280,7 +1361,7 @@ async fn interaction_during_model_preparation(
             ModelExecutionPhase::PreparingRequest
         })
     );
-    let switched = if failure_kind.is_none() {
+    let switched = if failure_kind.is_none() && !answer_while_preparing {
         let (steps, received) = mpsc::unbounded_channel();
         let mut update = RuntimeBundle::model_only(
             &thread,
@@ -1296,6 +1377,28 @@ async fn interaction_during_model_preparation(
     } else {
         None
     };
+    let answer = json!({"answers": {"colour": "green"}});
+    let respond = || {
+        thread.resolve_interaction(InteractionResolution {
+            continuation: None,
+            id: pending.request.id.clone(),
+            expected_revision: pending.revision,
+            response: InteractionResponse {
+                payload: OpaquePayload::new("application/json", 1, answer.to_string()).unwrap(),
+                context: vec![],
+            },
+            mutations: vec![ExtensionMutation::Put {
+                id: CONFIRMATION.into(),
+                expected_revision: Some(extensions[CONFIRMATION].revision),
+                payload: OpaquePayload::text("confirmed"),
+            }],
+        })
+    };
+    if answer_while_preparing {
+        respond().await.unwrap();
+        assert_eq!(thread.snapshot().consumed_messages, 0);
+        assert_no_step(&mut steps);
+    }
     if let Some((release, result)) = release_preparation {
         release.send(result).unwrap();
     } else {
@@ -1319,43 +1422,28 @@ async fn interaction_during_model_preparation(
         thread.close().await.unwrap();
         return;
     }
-    let deferred = observe(&thread, |snapshot| snapshot.model_execution.is_none()).await;
-    assert!(deferred.active_context_compaction.is_none());
-    assert_eq!(deferred.consumed_messages, 0);
-    if hold_admitted_compaction {
-        assert!(deferred.context.revision > buffered.context.revision);
-    }
-    if let Some((installed, routed_steps)) = switched {
-        tokio::time::timeout(Duration::from_secs(1), installed.installed())
-            .await
-            .expect("deferred provider call released the previous route")
-            .unwrap();
-        assert!(matches!(
-            steps.try_recv(),
-            Err(mpsc::error::TryRecvError::Empty | mpsc::error::TryRecvError::Disconnected)
-        ));
-        steps = routed_steps;
-    }
-    assert_no_step(&mut steps);
+    if !answer_while_preparing {
+        let deferred = observe(&thread, |snapshot| snapshot.model_execution.is_none()).await;
+        assert!(deferred.active_context_compaction.is_none());
+        assert_eq!(deferred.consumed_messages, 0);
+        if hold_admitted_compaction {
+            assert!(deferred.context.revision > buffered.context.revision);
+        }
+        if let Some((installed, routed_steps)) = switched {
+            tokio::time::timeout(Duration::from_secs(1), installed.installed())
+                .await
+                .expect("deferred provider call released the previous route")
+                .unwrap();
+            assert!(matches!(
+                steps.try_recv(),
+                Err(mpsc::error::TryRecvError::Empty | mpsc::error::TryRecvError::Disconnected)
+            ));
+            steps = routed_steps;
+        }
+        assert_no_step(&mut steps);
 
-    let answer = json!({"answers": {"colour": "green"}});
-    thread
-        .resolve_interaction(InteractionResolution {
-            continuation: None,
-            id: pending.request.id.clone(),
-            expected_revision: pending.revision,
-            response: InteractionResponse {
-                payload: OpaquePayload::new("application/json", 1, answer.to_string()).unwrap(),
-                context: vec![],
-            },
-            mutations: vec![ExtensionMutation::Put {
-                id: CONFIRMATION.into(),
-                expected_revision: Some(extensions[CONFIRMATION].revision),
-                payload: OpaquePayload::text("confirmed"),
-            }],
-        })
-        .await
-        .unwrap();
+        respond().await.unwrap();
+    }
     assert_eq!(
         tokio::time::timeout(Duration::from_secs(1), answers.recv())
             .await
@@ -1364,6 +1452,7 @@ async fn interaction_during_model_preparation(
         answer
     );
     let resumed = next_step(&mut steps).await;
+    assert_eq!(resumed.request.attempt_id, prepared_attempt);
     let confirmation = resumed.request.context.records.iter().rfind(|record| {
         matches!(&record.source, ContextSource::RuntimeFact { source_id } if source_id == CONFIRMATION)
     }).expect("confirmation fact projected by before_step");
@@ -1603,6 +1692,74 @@ async fn interaction_deferral_keeps_the_preparation_conflict_budget() {
         assert_no_step(&mut steps);
         thread.close().await.unwrap();
     }
+}
+
+#[tokio::test]
+async fn an_auxiliary_output_refusal_fails_the_turn_and_retains_its_accepted_member() {
+    use context_preparation::{
+        ContextPreparation, ContextPreparationHook, ContextPreparationRequest, ContextPreparer,
+    };
+
+    #[derive(Debug)]
+    struct OverBudget;
+
+    impl ContextPreparationHook for OverBudget {
+        async fn before_step(&self, request: ContextPreparationRequest) -> ContextPreparation {
+            let (_, members) = request.enter_model_compacting().await.unwrap();
+            members
+                .submit(0, "retained".into(), OpaquePayload::text("accepted"), None)
+                .await
+                .unwrap();
+            let refused = members
+                .submit(
+                    0,
+                    "refused".into(),
+                    OpaquePayload::text(
+                        "x".repeat((cold::MAX_OPERATION_OUTPUT_BYTES as usize / 4) * 3),
+                    ),
+                    None,
+                )
+                .await
+                .unwrap_err();
+            assert!(!request.model.cancellation.is_cancelled());
+            ContextPreparation::Failed {
+                error: ModelError {
+                    kind: crate::model::ModelFailureKind::InvalidResponse,
+                    context_recovery: None,
+                    details: None,
+                    usage: Default::default(),
+                    source: Some(Box::new(refused)),
+                },
+                mutations: Vec::new(),
+            }
+        }
+    }
+
+    let (thread, mut steps) = model_thread();
+    install_idle_controls(&thread).await;
+    thread
+        .set_context_preparation(Some(ContextPreparer::new(OverBudget)))
+        .await
+        .unwrap();
+    let error = run(&thread).await.unwrap().unwrap_err();
+    assert!(matches!(error, ThreadError::Model(_)), "{error:?}");
+    assert!(thread.snapshot().persistence.resume_required);
+    let effects = thread.effects().await.unwrap();
+    let turn = effects
+        .iter()
+        .filter_map(|effect| effect.turn.as_ref())
+        .next_back()
+        .unwrap();
+    assert!(matches!(turn.state, TurnState::Failed { .. }));
+    assert!(effects.iter().all(|effect| effect.attempt.is_none()));
+    let members = effects
+        .iter()
+        .flat_map(|effect| effect.model_members.iter())
+        .map(|member| member.member_id.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(members, ["retained"]);
+    assert_no_step(&mut steps);
+    thread.close().await.unwrap();
 }
 
 #[tokio::test(start_paused = true)]

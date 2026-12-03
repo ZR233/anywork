@@ -48,6 +48,16 @@ pub(super) struct PendingEffect {
     pub(super) encoded_bytes: Option<u64>,
 }
 
+pub(super) struct OwnerIo {
+    user_rx: mpsc::Receiver<UserCommand>,
+    event_rx: mpsc::Receiver<LoopEvent>,
+    pub(super) pressure_updates: Option<watch::Receiver<()>>,
+    pressure_subscribed: bool,
+    user_open: bool,
+    stop_seen: bool,
+    primary_completion: Option<super::execution::PrimaryCompletion>,
+}
+
 pub(super) struct Owner {
     pub(super) active: Option<super::execution::ActiveRun>,
     pub(super) primary: Option<super::execution::PrimaryWork>,
@@ -110,6 +120,7 @@ pub(super) struct Owner {
     pub(super) nested_plans: std::collections::BTreeMap<String, NestedScope>,
     pub(super) executions:
         crate::tool::task::ExecutionTasks<super::tool_execution::ToolExecutionCompletion>,
+    pub(super) interaction_generation: u64,
     pub(super) nested_interactions: std::collections::BTreeMap<
         String,
         (
@@ -392,146 +403,190 @@ impl Owner {
 
     pub(super) async fn run(
         mut self,
-        mut user_rx: mpsc::Receiver<UserCommand>,
-        mut event_rx: mpsc::Receiver<LoopEvent>,
+        user_rx: mpsc::Receiver<UserCommand>,
+        event_rx: mpsc::Receiver<LoopEvent>,
     ) {
-        use futures::StreamExt;
-        let mut pressure_updates = self.subscribe_pressure();
-        let mut pressure_subscribed = self.cold.is_some();
-        let mut user_open = true;
-        let settlements = Arc::clone(&self.auxiliary_settlements);
+        let mut io = OwnerIo {
+            user_rx,
+            event_rx,
+            pressure_updates: self.subscribe_pressure(),
+            pressure_subscribed: self.cold.is_some(),
+            user_open: true,
+            stop_seen: false,
+            primary_completion: None,
+        };
         loop {
-            let drained_full = self.drain_ready(&mut user_rx, &mut event_rx);
-            if let Err(error) = self.poll_program_clocks() {
-                self.fail_owner_work(error);
+            self.service_ready(&mut io);
+            if self.active.is_some() {
+                self.execute_run(&mut io).await;
+                // Give the completed caller its next turn before admitting more driver work.
+                tokio::task::yield_now().await;
+                continue;
             }
-            if let Err(error) = self.settle_nested_interactions() {
-                self.fail_owner_work(error);
-            }
-            if !pressure_subscribed && self.cold.is_some() {
-                pressure_updates = self.subscribe_pressure();
-                pressure_subscribed = true;
-                self.admit_cold();
-                self.refresh_storage_pressure();
-                self.publish_snapshot();
-            }
-            if self.tools.poll_cleanup() {
-                self.publish_snapshot();
-            }
-            match self.start_ready_work(pressure_updates.as_ref()) {
+            self.settle_drain_waiters();
+            let ready = if self.lifecycle.is_closing() {
+                self.advance_close()
+            } else {
+                self.install_ready_bundle();
+                self.start_immediate_work()
+            };
+            match ready {
                 Ok(true) => {
                     tokio::task::yield_now().await;
                     continue;
                 }
-                Ok(false) if drained_full => {
-                    tokio::task::yield_now().await;
-                    continue;
-                }
+                Err(error) => self.fail_owner_work(error),
                 Ok(false) => (),
-                Err(error) => {
+            }
+            if self.primary.is_some() {
+                let completion = self.wait_primary(&mut io).await;
+                if let Err(error) = self.finish_close_work(completion) {
                     self.fail_owner_work(error);
-                    tokio::task::yield_now().await;
-                    continue;
                 }
+                continue;
             }
             let should_exit = match &self.lifecycle {
-                super::execution::LifecycleControl::Open => !user_open,
+                super::execution::LifecycleControl::Open => !io.user_open,
                 super::execution::LifecycleControl::Closing(machine) => {
-                    !user_open && machine.paused_on_error
+                    !io.user_open && machine.paused_on_error
                 }
                 super::execution::LifecycleControl::Closed => true,
             };
-            if should_exit
-                && self.primary.is_none()
-                && self.active.is_none()
-                && (!user_open || self.final_current.borrow().is_some())
-            {
+            if should_exit && (!io.user_open || self.final_current.borrow().is_some()) {
                 self.handoff_final_current();
                 self.domain_events.close();
                 self.api_stats.close();
                 return;
             }
-            let cancelled = self.interrupt.active_token().filter(|token| {
-                // 若取消在本轮状态检查后到达，仍需唤醒可以自行收尾的执行。
-                !token.is_cancelled()
-                    || (self.primary.is_none()
-                        && self.active.as_ref().is_some_and(|run| {
-                            !matches!(run.phase, super::execution::RunPhase::Settling(_))
-                        }))
-            });
-            let program_deadline = self.next_program_deadline();
-            tokio::select! {
-                biased;
-                // Tier 0: immediate cancellation
-                () = async { match cancelled { Some(token) => token.cancelled().await, None => std::future::pending().await } } => self.publish_snapshot(),
-                // Tier 1: user commands & lifecycle control
-                command = user_rx.recv(), if user_open => match command {
-                    Some(command) => self.handle_user_command(command),
-                    None => { user_open = false; self.begin_closing(ClosePurpose::Preserve, None); }
-                },
-                () = self.turn_admission.released.notified() => {},
-                // Tier 2: internal runtime, model, tool, inbox events
-                event = event_rx.recv(), if !event_rx.is_closed() || !event_rx.is_empty() => if let Some(event) = event { self.handle_loop_event(event); },
-                () = settlements.ready.notified() => {
-                    if let Err(error) = self.publish() {
-                        self.fail_owner_work(error);
-                    }
-                },
-                completion = async { match self.primary.as_mut() { Some(work) => (&mut work.future).await, None => std::future::pending().await } } => {
-                    self.primary = None;
-                    if let Err(error) = self.accept_primary(completion) { self.fail_owner_work(error); }
-                },
-                Some(completion) = self.background.next(), if !self.background.is_empty() => self.finish_background(completion),
-                Some(completion) = self.maintenance.next(), if !self.maintenance.is_empty() => self.finish_maintenance(completion),
-                Some(()) = self.interaction_wakes.next(), if !self.interaction_wakes.is_empty() => {},
-                Some(wait) = self.process_delivery.dropped.next(), if !self.process_delivery.dropped.is_empty() => {
-                    if let Err(error) = self.drop_process_wait(wait) { self.fail_owner_work(error); }
-                },
-                () = async { match program_deadline { Some(deadline) => tokio::time::sleep_until(deadline).await, None => std::future::pending().await } } => {},
-                Some(admission) = async { match self.model_members.as_mut() { Some(call) => call.receiver.recv().await, None => std::future::pending().await } }, if self.model_members.as_ref().is_some_and(|call| !call.receiver.is_closed() || !call.receiver.is_empty()) => self.admit_model_member(admission),
-                Some(reply) = async { match self.compaction_call.as_mut() { Some(call) => call.receiver.recv().await, None => std::future::pending().await } }, if self.compaction_call.as_ref().is_some_and(|call| !call.receiver.is_closed() || !call.receiver.is_empty()) => self.admit_context_compaction(reply),
-                changed = async { match self.model_progress.as_mut() { Some((_, receiver)) => receiver.changed().await, None => std::future::pending().await } } => {
-                    if changed.is_ok() {
-                        if let Some((attempt_id, receiver)) = &self.model_progress {
-                            let progress = receiver.borrow().clone();
-                            self.progress_tracker.observe(attempt_id, &progress, &self.event_bus);
-                        }
-                        self.publish_snapshot();
-                    } else {
-                        if let Some((attempt_id, receiver)) = &self.model_progress {
-                            let progress = receiver.borrow().clone();
-                            self.progress_tracker.observe(attempt_id, &progress, &self.event_bus);
-                            if let Some(call) = self.model_members.as_mut() {
-                                call.generation = progress.observation().generation;
-                            }
-                        }
-                        self.progress_tracker.clear(&self.event_bus);
-                        self.model_progress = None;
-                    }
-                },
-                changed = self.output_refusal_rx.changed() => if changed.is_ok() {
-                    let refusal = self.output_refusal_rx.borrow_and_update().clone();
-                    if let Some(refusal) = refusal && self.operation_budgets.contains_key(&refusal.operation_id) { self.latch_output_budget_fault(&refusal.operation_id, refusal.accepted, refusal.limit); }
-                },
-                () = self.tools.next_cleanup(), if self.tools.has_cleanup() => self.publish_snapshot(),
-                changed = async { match pressure_updates.as_mut() { Some(updates) => updates.changed().await.is_ok(), None => std::future::pending::<bool>().await } } => {
-                    if !changed { pressure_updates = None; self.pressure_watch_closed = true; }
-                    self.admit_cold(); self.refresh_storage_pressure();
-                    if self.cold_error.is_some() { self.state.persistence.resume_required = true; }
-                    self.publish_snapshot();
-                },
+            self.pump_one(&mut io).await;
+        }
+    }
+
+    pub(super) fn service_ready(&mut self, io: &mut OwnerIo) {
+        self.drain_ready(&mut io.user_rx, &mut io.event_rx);
+        io.stop_seen = self
+            .interrupt
+            .active_token()
+            .is_some_and(|token| token.is_cancelled());
+        if let Err(error) = self.observe_turn_stop() {
+            self.fail_owner_work(error);
+        }
+        if let Err(error) = self.poll_program_clocks() {
+            self.fail_owner_work(error);
+        }
+        if let Err(error) = self.settle_nested_interactions() {
+            self.fail_owner_work(error);
+        }
+        if !io.pressure_subscribed && self.cold.is_some() {
+            io.pressure_updates = self.subscribe_pressure();
+            io.pressure_subscribed = true;
+            self.admit_cold();
+            self.refresh_storage_pressure();
+            self.publish_snapshot();
+        }
+        if self.tools.poll_cleanup() {
+            self.publish_snapshot();
+        }
+        if let Err(error) = self.retire_revoked_runtime_tools() {
+            self.fail_owner_work(error);
+        }
+    }
+
+    pub(super) async fn pump_until<T>(
+        &mut self,
+        io: &mut OwnerIo,
+        mut condition: impl FnMut(&mut Self, &mut OwnerIo) -> Option<T>,
+    ) -> T {
+        loop {
+            self.service_ready(io);
+            if let Some(result) = condition(self, io) {
+                return result;
             }
+            self.pump_one(io).await;
+        }
+    }
+
+    pub(super) async fn wait_primary(
+        &mut self,
+        io: &mut OwnerIo,
+    ) -> super::execution::PrimaryCompletion {
+        // An admitted operation returns its ownership and actual result even after cancellation.
+        self.pump_until(io, |_, io| io.primary_completion.take())
+            .await
+    }
+
+    async fn pump_one(&mut self, io: &mut OwnerIo) {
+        use futures::StreamExt;
+        let settlements = Arc::clone(&self.auxiliary_settlements);
+        let cancelled = self.interrupt.active_token().filter(|_| !io.stop_seen);
+        let program_deadline = self.next_program_deadline();
+        tokio::select! {
+            () = async { match cancelled { Some(token) => token.cancelled().await, None => std::future::pending().await } } => self.publish_snapshot(),
+            command = io.user_rx.recv(), if io.user_open => match command {
+                Some(command) => self.handle_user_command(command),
+                None => { io.user_open = false; self.begin_closing(ClosePurpose::Preserve, None); }
+            },
+            () = self.turn_admission.released.notified() => {},
+            event = io.event_rx.recv(), if !io.event_rx.is_closed() || !io.event_rx.is_empty() => if let Some(event) = event { self.handle_loop_event(event); },
+            () = settlements.ready.notified() => {
+                if let Err(error) = self.publish() {
+                    self.fail_owner_work(error);
+                }
+            },
+            completion = async { match self.primary.as_mut() { Some(work) => (&mut work.future).await, None => std::future::pending().await } } => {
+                self.primary = None;
+                io.primary_completion = Some(completion);
+            },
+            Some(completion) = self.background.next(), if !self.background.is_empty() => self.finish_background(completion),
+            Some(completion) = self.maintenance.next(), if !self.maintenance.is_empty() => self.finish_maintenance(completion),
+            Some(()) = self.interaction_wakes.next(), if !self.interaction_wakes.is_empty() => {},
+            Some(wait) = self.process_delivery.dropped.next(), if !self.process_delivery.dropped.is_empty() => {
+                if let Err(error) = self.drop_process_wait(wait) { self.fail_owner_work(error); }
+            },
+            () = async { match program_deadline { Some(deadline) => tokio::time::sleep_until(deadline).await, None => std::future::pending().await } } => {},
+            Some(admission) = async { match self.model_members.as_mut() { Some(call) => call.receiver.recv().await, None => std::future::pending().await } }, if self.model_members.as_ref().is_some_and(|call| !call.receiver.is_closed() || !call.receiver.is_empty()) => self.admit_model_member(admission),
+            Some(reply) = async { match self.compaction_call.as_mut() { Some(call) => call.receiver.recv().await, None => std::future::pending().await } }, if self.compaction_call.as_ref().is_some_and(|call| !call.receiver.is_closed() || !call.receiver.is_empty()) => self.admit_context_compaction(reply),
+            changed = async { match self.model_progress.as_mut() { Some((_, receiver)) => receiver.changed().await, None => std::future::pending().await } } => {
+                if changed.is_ok() {
+                    if let Some((attempt_id, receiver)) = &self.model_progress {
+                        let progress = receiver.borrow().clone();
+                        self.progress_tracker.observe(attempt_id, &progress, &self.event_bus);
+                    }
+                    self.publish_snapshot();
+                } else {
+                    if let Some((attempt_id, receiver)) = &self.model_progress {
+                        let progress = receiver.borrow().clone();
+                        self.progress_tracker.observe(attempt_id, &progress, &self.event_bus);
+                        if let Some(call) = self.model_members.as_mut() {
+                            call.generation = progress.observation().generation;
+                        }
+                    }
+                    self.progress_tracker.clear(&self.event_bus);
+                    self.model_progress = None;
+                }
+            },
+            changed = self.output_refusal_rx.changed() => if changed.is_ok() {
+                let refusal = self.output_refusal_rx.borrow_and_update().clone();
+                if let Some(refusal) = refusal && self.operation_budgets.contains_key(&refusal.operation_id) { self.latch_output_budget_fault(&refusal.operation_id, refusal.accepted, refusal.limit); }
+            },
+            () = self.tools.next_cleanup(), if self.tools.has_cleanup() => self.publish_snapshot(),
+            changed = async { match io.pressure_updates.as_mut() { Some(updates) => updates.changed().await.is_ok(), None => std::future::pending::<bool>().await } } => {
+                if !changed { io.pressure_updates = None; self.pressure_watch_closed = true; }
+                self.admit_cold(); self.refresh_storage_pressure();
+                if self.cold_error.is_some() { self.state.persistence.resume_required = true; }
+                self.publish_snapshot();
+            },
         }
     }
 
     /// Bounded priority drain: Tier 1 user commands always drain before Tier 2 events and ready
-    /// background/maintenance completions. Returns true when the per-tick budget was saturated so
-    /// the caller yields fairly before returning to `select!`.
+    /// background/maintenance completions. The asynchronous poll also gives primary, progress
+    /// and storage work a chance to run when a mailbox remains ready.
     fn drain_ready(
         &mut self,
         user_rx: &mut mpsc::Receiver<UserCommand>,
         event_rx: &mut mpsc::Receiver<LoopEvent>,
-    ) -> bool {
+    ) {
         use futures::{FutureExt, StreamExt};
         const DRAIN_BUDGET: usize = 32;
         let mut drained = 0;
@@ -545,11 +600,10 @@ impl Owner {
             } else if let Some(Some(completion)) = self.maintenance.next().now_or_never() {
                 self.finish_maintenance(completion);
             } else {
-                return false;
+                break;
             }
             drained += 1;
         }
-        true
     }
 
     fn handle_user_command(&mut self, command: UserCommand) {
