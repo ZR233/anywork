@@ -176,7 +176,7 @@ fn input_schema() -> serde_json::Value {
 /// Native submission declaration. The Thread Owner returns its receipt before running the worker.
 pub fn run_code_definition() -> pl_agent_tool::ToolDefinition {
     pl_agent_tool::ToolDefinition::text(TOOL_RUN_CODE, r#"Submit one Lua 5.4 script without Markdown fences. Use self-contained local values and Lua tables with key=value. Use authorized tools for file and shell operations; the Lua VM has no io or os library. A long string's closing delimiter must be absent from its contents (for text containing ]=], use [==[...]==]). Decode a long JSON string with json.decode for deeply nested inputs. Lua string.format('%q', value) quotes Lua literals. For shell data with special characters, follow the shell quoting rules in exec or send bytes over stdin.
-Use the exact Lua call returned by discover_tools. Native bindings use tools. External MCP bindings use mcp.call(name, json_text), with json.encode for dynamic inputs and json.decode to read a non-nil result. Call discover_tools and task at the top level, outside Lua.
+Use the exact Lua call returned by discover_tools. The host already provides the tools, proc, json and mcp globals. Use them directly without require. Native bindings use tools. External MCP bindings use mcp.call(name, json_text), with json.encode for dynamic inputs and json.decode to read a non-nil result. Call discover_tools and task at the top level, outside Lua.
 For a command: local r = proc.wait(tools.exec{command="pwd"}); assert(r.code == 0, r.stderr); return r.stdout. tools.exec returns a PID. proc.wait returns the process result table, including code, stdout and stderr. Other business tools such as apply_patch return their own results directly.
 For parallel commands: local results = parallel({function() return proc.wait(tools.exec{command="cat a.txt"}) end, function() return proc.wait(tools.exec{command="cat b.txt"}) end}). Use results[1].stdout and results[2].stdout in the original order. Use print or return for selected output; pcall can catch errors and expose observed output.
 For stdin, start the process with tools.exec{command=..., interactive=true}, then use proc.write(pid,0,data) and check writtenBytes. Call proc.close(pid,0) to send EOF before proc.wait(pid).
@@ -616,27 +616,28 @@ async fn run<H: ToolHost>(
 fn diagnostic(code: &str, error: mlua::Error, structured_worker_input: bool) -> String {
     let mlua::Error::SyntaxError { message, .. } = &error else {
         if let mlua::Error::RuntimeError(message) = &error
-            && let Some(control) = ["task", "discover_tools"].into_iter().find(|name| {
-                message.lines().next().is_some_and(|line| {
-                    line.starts_with("[string \"run_code\"]:")
-                        && line.ends_with(&format!("attempt to call a nil value (global '{name}')"))
-                })
-            })
+            && let Some((_, detail)) = message
+                .lines()
+                .next()
+                .and_then(|line| line.strip_prefix("[string \"run_code\"]:"))
+                .and_then(|line| line.split_once(": "))
         {
+            let guidance = match detail {
+                "attempt to call a nil value (global 'task')" => "Call task as a top-level tool.",
+                "attempt to call a nil value (global 'discover_tools')" => {
+                    "Call discover_tools as a top-level tool."
+                }
+                "attempt to index a nil value (global 'io')"
+                | "attempt to index a nil value (global 'os')" => {
+                    "The Lua VM provides no io or os library. Use an authorized file tool or proc.wait(tools.exec{command=...}) to access your workspace."
+                }
+                "attempt to call a nil value (global 'require')" => {
+                    "Remove require and use the preloaded tools, proc, json or mcp global directly. Call discover_tools at the top level if you need the exact call signature."
+                }
+                _ => return error.to_string(),
+            };
             return format!(
-                "{error}\nCall {control} as a top-level tool. Inspect earlier results before resubmitting the Program."
-            );
-        }
-        if let mlua::Error::RuntimeError(message) = &error
-            && message.lines().next().is_some_and(|line| {
-                line.starts_with("[string \"run_code\"]:")
-                    && ["io", "os"].into_iter().any(|name| {
-                        line.ends_with(&format!("attempt to index a nil value (global '{name}')"))
-                    })
-            })
-        {
-            return format!(
-                "{error}\nThe Lua VM provides no io or os library. Use an authorized file tool or proc.wait(tools.exec{{command=...}}) to access your workspace. Inspect earlier results before applying edits again."
+                "{error}\n{guidance} Inspect earlier results before resubmitting the Program."
             );
         }
         return error.to_string();

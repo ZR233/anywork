@@ -116,6 +116,10 @@ async fn unsupported_lua_globals_report_the_authorized_call_form() {
             r#"return io.open("proof.txt")"#,
             "Use an authorized file tool",
         ),
+        (
+            r#"local tools = require("tools")"#,
+            "Remove require and use the preloaded tools, proc, json or mcp global directly.",
+        ),
     ] {
         let source = ValidatedRunCodeInput::parse_source(source).unwrap();
         let output =
