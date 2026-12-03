@@ -471,8 +471,6 @@ enum AcpStopReasonKind {
 
 typedef AcpContextUsageViewState = ({BigInt? used, BigInt? size, bool isLive});
 
-typedef AcpCostViewState = ({double amount, String currency});
-
 @freezed
 abstract class AcpStatusBarViewState with _$AcpStatusBarViewState {
   const factory AcpStatusBarViewState({
@@ -502,16 +500,6 @@ abstract class AcpContextDetailViewState with _$AcpContextDetailViewState {
     @Default(false) bool isLive,
     DateTime? updatedAt,
   }) = _AcpContextDetailViewState;
-}
-
-@freezed
-abstract class AcpCostDetailViewState with _$AcpCostDetailViewState {
-  const factory AcpCostDetailViewState({
-    required double amount,
-    required String currency,
-    @Default(false) bool isLive,
-    DateTime? updatedAt,
-  }) = _AcpCostDetailViewState;
 }
 
 @freezed

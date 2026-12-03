@@ -496,7 +496,8 @@ impl ServiceInner {
         let agent = &lease.execution().agent;
         if kind == pl_studio_statistics::StatisticsGapKind::LiveGap {
             // 丢样本只作废差分基线；最近有效速率保留，不升级为持久缺口。
-            self.projection.mark_lag(agent);
+            self.projection
+                .mark_lag(agent, &lease.execution().instance_id);
         } else {
             self.projection.mark_gap(agent, kind);
         }

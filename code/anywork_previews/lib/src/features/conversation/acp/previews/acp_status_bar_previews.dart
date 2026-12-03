@@ -1,3 +1,4 @@
+import 'package:anywork_client/statistics.dart';
 import 'package:anywork/src/app/theme/material3_theme.dart';
 import 'package:anywork/src/app/theme/studio_tokens.dart';
 import 'package:anywork/src/features/conversation/acp/acp_views.dart';
@@ -48,11 +49,16 @@ final _liveContextDetail = AcpContextDetailViewState(
   updatedAt: DateTime(2026, 11, 23, 10, 42, 18),
 );
 
-final _retainedCostDetail = AcpCostDetailViewState(
-  amount: 0.42,
-  currency: 'USD',
-  isLive: false,
-  updatedAt: DateTime(2026, 11, 23, 10, 41, 52),
+final _retainedCostDetail = AgentCostSummary(
+  currencies: const [
+    CurrencyCost(
+      currency: 'USD',
+      reportedAcpAttributed: 0.15,
+      reportedAcpLifetime: 0.35,
+      knownAttributedTotal: 0.15,
+      completeness: StatisticsCompleteness.partial,
+    ),
+  ],
 );
 
 final _sessionDetail = AcpSessionDetailViewState(
@@ -118,10 +124,7 @@ Widget acpStatusBarContextPopoverPreview() => _acpStatusPreviewShell(
                 AcpContextDetailView(state: _liveContextDetail),
           ),
           throughput: const AcpThroughputReadoutView(tokensPerSecond: 82),
-          cost: AcpCostReadoutView(
-            state: const (amount: 0.42, currency: 'USD'),
-            detailBuilder: (_) => AcpCostDetailView(state: _retainedCostDetail),
-          ),
+          cost: AcpCostReadoutView(state: _retainedCostDetail),
           externalHistory: AcpExternalHistoryButtonView(
             threadId: 'preview-live',
             state: const AcpExternalHistoryButtonState(

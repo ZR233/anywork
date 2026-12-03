@@ -1,10 +1,12 @@
 import 'package:anywork_client/accounts.dart';
 import 'package:anywork_client/acp_sessions.dart';
 import 'package:anywork_client/models.dart' show AcpAgentBackendView;
+import 'package:anywork_client/statistics.dart' show AgentCostSummary;
 import 'package:riverpod/riverpod.dart' show ProviderListenableSelect;
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import '../../../../presentation/providers/account_domains.dart';
+import '../../../../presentation/providers/agent_statistics_providers.dart';
 import '../../../../presentation/providers/client_provider.dart';
 import '../../../../presentation/providers/observe_client.dart';
 import '../../../../presentation/providers/thread_directory_store.dart';
@@ -166,12 +168,10 @@ AcpContextUsageViewState? acpContextUsageViewModel(Ref ref, String threadId) {
 }
 
 @riverpod
-AcpCostViewState? acpCostViewModel(Ref ref, String threadId) {
+AgentCostSummary? acpCostViewModel(Ref ref, String threadId) {
   return ref.watch(
-    acpConversationStateProvider(threadId).select((asyncState) {
-      final state = asyncState.value;
-      return state?.latestCost ?? state?.latestUsage?.cost;
-    }),
+    agentStatisticsStateProvider(threadId)
+        .select((state) => state?.snapshot?.cost),
   );
 }
 
@@ -194,29 +194,6 @@ AcpContextDetailViewState acpContextDetailViewModel(Ref ref, String threadId) {
     used: selected.used,
     size: selected.size,
     previousUsed: selected.previousUsed,
-    isLive: selected.isLive,
-    updatedAt: selected.updatedAt,
-  );
-}
-
-@riverpod
-AcpCostDetailViewState? acpCostDetailViewModel(Ref ref, String threadId) {
-  final selected = ref.watch(
-    acpConversationStateProvider(threadId).select((asyncState) {
-      final state = asyncState.value;
-      final cost = state?.latestCost ?? state?.latestUsage?.cost;
-      return (
-        cost: cost,
-        isLive: state?.metricsLive ?? false,
-        updatedAt: state?.costUpdatedAt,
-      );
-    }),
-  );
-  final cost = selected.cost;
-  if (cost == null) return null;
-  return AcpCostDetailViewState(
-    amount: cost.amount,
-    currency: cost.currency,
     isLive: selected.isLive,
     updatedAt: selected.updatedAt,
   );

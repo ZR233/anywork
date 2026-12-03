@@ -19102,14 +19102,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 5)
-      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
+    if (arr.length != 6)
+      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
     return BridgeSessionCostSnapshot(
       rootThreadId: dco_decode_String(arr[0]),
       purposeCosts: dco_decode_list_bridge_purpose_cost_snapshot(arr[1]),
       estimatedCosts: dco_decode_list_bridge_runtime_cost_amount(arr[2]),
-      hasUnpricedUsage: dco_decode_bool(arr[3]),
-      hasIncompleteUsage: dco_decode_bool(arr[4]),
+      knownAttributedCosts: dco_decode_list_bridge_runtime_cost_amount(arr[3]),
+      hasUnpricedUsage: dco_decode_bool(arr[4]),
+      hasIncompleteUsage: dco_decode_bool(arr[5]),
     );
   }
 
@@ -37711,12 +37712,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_estimatedCosts = sse_decode_list_bridge_runtime_cost_amount(
       deserializer,
     );
+    var var_knownAttributedCosts = sse_decode_list_bridge_runtime_cost_amount(
+      deserializer,
+    );
     var var_hasUnpricedUsage = sse_decode_bool(deserializer);
     var var_hasIncompleteUsage = sse_decode_bool(deserializer);
     return BridgeSessionCostSnapshot(
       rootThreadId: var_rootThreadId,
       purposeCosts: var_purposeCosts,
       estimatedCosts: var_estimatedCosts,
+      knownAttributedCosts: var_knownAttributedCosts,
       hasUnpricedUsage: var_hasUnpricedUsage,
       hasIncompleteUsage: var_hasIncompleteUsage,
     );
@@ -57177,6 +57182,10 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.rootThreadId, serializer);
     sse_encode_list_bridge_purpose_cost_snapshot(self.purposeCosts, serializer);
     sse_encode_list_bridge_runtime_cost_amount(self.estimatedCosts, serializer);
+    sse_encode_list_bridge_runtime_cost_amount(
+      self.knownAttributedCosts,
+      serializer,
+    );
     sse_encode_bool(self.hasUnpricedUsage, serializer);
     sse_encode_bool(self.hasIncompleteUsage, serializer);
   }

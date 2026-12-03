@@ -1,3 +1,4 @@
+import 'package:anywork_client/statistics.dart';
 import 'package:flutter/widget_previews.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -715,8 +716,17 @@ Widget unifiedSidebar08AcpUnifiedSidebar() => _host(
                 throughput: const AcpThroughputReadoutView(
                   tokensPerSecond: 64.0,
                 ),
-                cost: const AcpCostReadoutView(
-                  state: (amount: 0.18, currency: 'USD'),
+                cost: AcpCostReadoutView(
+                  state: AgentCostSummary(
+                    currencies: const [
+                      CurrencyCost(
+                        currency: 'USD',
+                        reportedAcpAttributed: 0.18,
+                        knownAttributedTotal: 0.18,
+                        completeness: StatisticsCompleteness.complete,
+                      ),
+                    ],
+                  ),
                 ),
                 externalHistory: const SizedBox.shrink(),
                 sidebarToggle: ConversationSidebarToggleButton(

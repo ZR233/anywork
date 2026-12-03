@@ -621,6 +621,7 @@ class BridgeSessionCostSnapshot {
   final String rootThreadId;
   final List<BridgePurposeCostSnapshot> purposeCosts;
   final List<BridgeRuntimeCostAmount> estimatedCosts;
+  final List<BridgeRuntimeCostAmount> knownAttributedCosts;
   final bool hasUnpricedUsage;
   final bool hasIncompleteUsage;
 
@@ -628,6 +629,7 @@ class BridgeSessionCostSnapshot {
     required this.rootThreadId,
     required this.purposeCosts,
     required this.estimatedCosts,
+    required this.knownAttributedCosts,
     required this.hasUnpricedUsage,
     required this.hasIncompleteUsage,
   });
@@ -637,6 +639,7 @@ class BridgeSessionCostSnapshot {
       rootThreadId.hashCode ^
       purposeCosts.hashCode ^
       estimatedCosts.hashCode ^
+      knownAttributedCosts.hashCode ^
       hasUnpricedUsage.hashCode ^
       hasIncompleteUsage.hashCode;
 
@@ -648,6 +651,7 @@ class BridgeSessionCostSnapshot {
           rootThreadId == other.rootThreadId &&
           purposeCosts == other.purposeCosts &&
           estimatedCosts == other.estimatedCosts &&
+          knownAttributedCosts == other.knownAttributedCosts &&
           hasUnpricedUsage == other.hasUnpricedUsage &&
           hasIncompleteUsage == other.hasIncompleteUsage;
 }

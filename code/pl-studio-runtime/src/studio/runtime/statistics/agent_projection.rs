@@ -288,11 +288,14 @@ impl AgentProjection {
     }
 
     /// 本实例的 Live 样本被丢弃（订阅 Lagged）：差分基线作废，最近有效速率保留。
-    pub(super) fn mark_lag(&self, agent: &AgentKey) {
+    pub(super) fn mark_lag(&self, agent: &AgentKey, instance_id: &str) {
         let mut slots = self.lock();
         let Some(slot) = slots.get_mut(agent) else {
             return;
         };
+        if slot.instance.as_deref() != Some(instance_id) {
+            return;
+        }
         slot.live.mark_lag();
         slot.health.mark(StatisticsGapKind::LiveGap);
         self.publish(slot, agent, true);
