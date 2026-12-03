@@ -6,13 +6,17 @@ import 'dart:typed_data';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../../app/app_graph.dart';
+import '../../../../domain/timeline_file_download.dart';
 import '../../../../l10n/studio_l10n.dart';
 import '../../../../platform/external_url_launcher.dart';
 import '../../../../presentation/providers/client_provider.dart';
 import '../../../../shared/studio_driver_keys.dart';
 import '../../../../shared/widgets/attachment_lightbox.dart';
 import '../../timeline/connectors/file_reading_panel.dart';
+import '../../timeline/connectors/timeline_file_download.dart';
 import '../../timeline/widgets/timeline_image_view.dart';
+import 'acp_file_display_connector.dart';
 import '../state/acp_view_state.dart';
 import '../state/acp_timeline_row.dart';
 import '../widgets/acp_content_block_view.dart';
@@ -33,16 +37,28 @@ class AcpTimelineConnector extends ConsumerStatefulWidget {
 
 class _AcpTimelineConnectorState extends ConsumerState<AcpTimelineConnector> {
   final _window = AcpTimelineWindow();
+  (TimelineFileDownloadStart Function(String), String)? _downloadOwner;
+  TimelineFileDownloadStart? _startFileDownload;
 
   @override
   Widget build(BuildContext context) {
     final threadId = widget.threadId;
     final provider = acpTimelineRowsViewModelProvider(threadId);
     final history = ref.watch(provider);
+    final fileDownloads = ref.watch(
+      appGraphProvider.select((graph) => graph.fileDownloads),
+    );
+    final downloadOwner = fileDownloads == null
+        ? null
+        : (fileDownloads, threadId);
+    if (downloadOwner != _downloadOwner) {
+      _downloadOwner = downloadOwner;
+      _startFileDownload = downloadOwner?.$1(threadId);
+    }
     _window.update(history);
     final generation = _window.generation;
     final oldestId = _window.rows.firstOrNull?.id;
-    return AcpConversationContentView(
+    final content = AcpConversationContentView(
       key: ValueKey((threadId, generation)),
       threadId: threadId,
       header: ref.watch(acpTimelineHeaderViewModelProvider(threadId)),
@@ -66,6 +82,10 @@ class _AcpTimelineConnectorState extends ConsumerState<AcpTimelineConnector> {
       itemBuilder: (context, row) =>
           _AcpTimelineItemConnector(threadId: threadId, row: row),
     );
+    final start = _startFileDownload;
+    return start == null
+        ? content
+        : TimelineFileDownloadScope(start: start, child: content);
   }
 }
 
@@ -138,6 +158,14 @@ class _AcpTimelineItemConnector extends ConsumerWidget {
         onOpenLink: onOpenLink,
         imageBuilder: imageBuilder,
         onOpenMarkdownResource: onOpenMarkdownResource,
+        fileDisplayBuilder: (toolItem, displayId, fallback) =>
+            AcpFileDisplayConnector(
+              key: ValueKey((threadId, toolItem.id, displayId)),
+              threadId: threadId,
+              item: toolItem,
+              displayId: displayId,
+              fallback: fallback,
+            ),
       ),
       final AcpTimelineProcessRow process => AcpTimelineProcessGroupView(
         row: process,

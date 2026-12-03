@@ -1863,6 +1863,17 @@ class FrbStudioTransport
   }
 
   @override
+  Future<String?> readAcpFileDisplay(String threadId, String displayId) async {
+    await _ensureReady();
+    return _bridgeCall(
+      () => frb_attachment.readAcpFileDisplay(
+        threadId: threadId,
+        displayId: displayId,
+      ),
+    );
+  }
+
+  @override
   Future<SettingsCommandReply> saveRuntimePermissionMode(
     PermissionMode mode, {
     required OperationId operationId,

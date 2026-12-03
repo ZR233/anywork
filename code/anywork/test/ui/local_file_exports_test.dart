@@ -38,7 +38,7 @@ void main() {
         },
         isActive: () => true,
       );
-      expect(saved, isFalse);
+      expect(saved, isNull);
       expect(reads, 0);
       expect(await temporary.list().toList(), isEmpty);
     },
@@ -60,7 +60,7 @@ void main() {
           readBytes: () async => original,
           isActive: () => true,
         ),
-        isTrue,
+        destination.path,
       );
       expect(await destination.readAsBytes(), original);
     },
@@ -84,7 +84,7 @@ void main() {
       );
       active = false;
       choice.complete(destination.path);
-      expect(await selecting, isFalse);
+      expect(await selecting, isNull);
       expect(reads, 0);
       expect(await destination.exists(), isFalse);
 
@@ -106,7 +106,7 @@ void main() {
       await started.future;
       active = false;
       bytes.complete(Uint8List.fromList([1, 2, 3]));
-      expect(await reading, isFalse);
+      expect(await reading, isNull);
       expect(await destination.exists(), isFalse);
     },
   );
@@ -169,4 +169,29 @@ void main() {
       expect(calls, 1);
     },
   );
+
+  test('openLocalFile validates an existing absolute file and propagates system errors', () async {
+    final file = File(p.join(temporary.path, 'report.pdf'));
+    var calls = 0;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls++;
+      expect(call.method, 'openFile');
+      expect(call.arguments, file.path);
+      return null;
+    });
+    await expectLater(
+      openLocalFile('relative.pdf', isActive: () => true),
+      throwsStateError,
+    );
+    await expectLater(
+      openLocalFile(file.path, isActive: () => true),
+      throwsStateError,
+    );
+    expect(calls, 0);
+    await file.writeAsString('pdf');
+    await openLocalFile(file.path, isActive: () => false);
+    expect(calls, 0);
+    await openLocalFile(file.path, isActive: () => true);
+    expect(calls, 1);
+  });
 }

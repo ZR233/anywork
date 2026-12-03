@@ -9,6 +9,7 @@ import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import '../../../../presentation/providers/client_provider.dart';
 import '../../timeline/state/patch_presentation.dart';
+import '../../timeline/state/timeline_file_presentation.dart';
 import '../../timeline/state/tool_presentation.dart';
 import '../state/acp_view_state.dart';
 import 'acp_tool_display_identity.dart';
@@ -22,6 +23,19 @@ Future<Uint8List> acpSubmittedAttachmentPreview(
   String attachmentId,
 ) =>
     ref.read(anyworkClientProvider).readAttachmentBytes(threadId, attachmentId);
+
+@riverpod
+Future<TimelineFilesPresentation?> acpFileDisplay(
+  Ref ref,
+  String threadId,
+  String displayId,
+) async {
+  final raw = await ref
+      .read(anyworkClientProvider)
+      .readAcpFileDisplay(threadId, displayId);
+  if (raw == null || raw.isEmpty) return null;
+  return TimelineFilesPresentation.fromReceipt(raw);
+}
 
 const int _maxSafeExternalUrlBytes = 8 * 1024;
 final RegExp _controlCharacters = RegExp(r'[\u0000-\u001F\u007F-\u009F]');
@@ -584,6 +598,7 @@ AcpTimelineItemPresentation mapAcpTimelineItem({
           status: mapAcpToolStatus(fields.status),
           kindLabel: fields.kind?.name,
           rawName: fields.name,
+          fileDisplayId: extractAcpFileDisplayId(fields, meta: meta),
           locations: locations,
           terminals: terminals,
           diffs: diffs,

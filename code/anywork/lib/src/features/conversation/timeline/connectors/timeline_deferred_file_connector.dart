@@ -12,20 +12,26 @@ class TimelineDeferredFileState {
     this.selecting = false,
     this.completed = false,
     this.paused = false,
+    this.savedPath,
     this.error,
     this.onDownload,
     this.onPauseOrResume,
     this.onStop,
+    this.onRevealSaved,
+    this.onOpenSaved,
   });
 
   final double? progress;
   final bool selecting;
   final bool completed;
   final bool paused;
+  final String? savedPath;
   final String? error;
   final VoidCallback? onDownload;
   final VoidCallback? onPauseOrResume;
   final VoidCallback? onStop;
+  final VoidCallback? onRevealSaved;
+  final VoidCallback? onOpenSaved;
 }
 
 class TimelineDeferredFileConnector extends StatefulWidget {
@@ -52,9 +58,10 @@ class TimelineDeferredFileConnector extends StatefulWidget {
 }
 
 class _DownloadAttempt {
-  _DownloadAttempt(this.transfer);
+  _DownloadAttempt(this.transfer, this.destination);
 
   final TimelineFileDownload transfer;
+  final String destination;
   StreamSubscription<int>? subscription;
   Future<void>? stopping;
   int written = 0;
@@ -68,6 +75,7 @@ class _TimelineDeferredFileConnectorState
   Object? _selection;
   _DownloadAttempt? _attempt;
   bool _completed = false;
+  String? _savedPath;
   String? _error;
 
   @override
@@ -104,6 +112,7 @@ class _TimelineDeferredFileConnectorState
     final attempt = _attempt;
     _attempt = null;
     _completed = false;
+    _savedPath = null;
     _error = null;
     if (attempt != null) {
       unawaited(attempt.subscription?.cancel());
@@ -129,6 +138,7 @@ class _TimelineDeferredFileConnectorState
     setState(() {
       _selection = selection;
       _completed = false;
+      _savedPath = null;
       _error = null;
     });
     try {
@@ -142,6 +152,7 @@ class _TimelineDeferredFileConnectorState
           index: widget.index,
           destination: path,
         ),
+        path,
       );
       setState(() => _attempt = attempt);
       unawaited(_observeFinished(attempt));
@@ -187,10 +198,33 @@ class _TimelineDeferredFileConnectorState
     setState(() {
       _attempt = null;
       _completed = widget.isActive() && failure == null;
+      _savedPath = widget.isActive() && failure == null
+          ? attempt.destination
+          : null;
       _error = widget.isActive() && !stopped && failure != null
           ? '$failure'
           : null;
     });
+  }
+
+  Future<void> _revealSaved() async {
+    final path = _savedPath;
+    if (path == null || !widget.isActive()) return;
+    try {
+      await revealLocalFile(path, isActive: widget.isActive);
+    } catch (error) {
+      if (mounted && widget.isActive()) setState(() => _error = '$error');
+    }
+  }
+
+  Future<void> _openSaved() async {
+    final path = _savedPath;
+    if (path == null || !widget.isActive()) return;
+    try {
+      await openLocalFile(path, isActive: widget.isActive);
+    } catch (error) {
+      if (mounted && widget.isActive()) setState(() => _error = '$error');
+    }
   }
 
   Future<void> _togglePause(_DownloadAttempt attempt) async {
@@ -245,6 +279,7 @@ class _TimelineDeferredFileConnectorState
         selecting: _selection != null,
         completed: _completed,
         paused: attempt?.paused ?? false,
+        savedPath: _completed ? _savedPath : null,
         error: _error,
         onDownload:
             active && _scope != null && attempt == null && _selection == null
@@ -259,6 +294,12 @@ class _TimelineDeferredFileConnectorState
             : null,
         onStop: active && attempt != null && attempt.stopping == null
             ? () => unawaited(_stop(attempt))
+            : null,
+        onRevealSaved: _completed && _savedPath != null && active
+            ? () => unawaited(_revealSaved())
+            : null,
+        onOpenSaved: _completed && _savedPath != null && active
+            ? () => unawaited(_openSaved())
             : null,
       ),
     );

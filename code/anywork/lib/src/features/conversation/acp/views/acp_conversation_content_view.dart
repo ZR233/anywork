@@ -23,6 +23,12 @@ import '../widgets/acp_content_block_view.dart';
 import '../widgets/acp_message_actions.dart';
 import '../widgets/acp_tool_card.dart';
 
+typedef AcpFileDisplayWidgetBuilder = Widget Function(
+  AcpTimelineToolCallItem item,
+  String displayId,
+  Widget fallback,
+);
+
 /// Pure conversation reading stream for ACP sessions.
 class AcpConversationContentView extends StatefulWidget {
   const AcpConversationContentView({
@@ -551,6 +557,7 @@ class AcpTimelineEntryView extends StatelessWidget {
     this.userImageBuilder,
     this.submittedImageBuilder,
     this.onOpenMarkdownResource,
+    this.fileDisplayBuilder,
     this.padding = const EdgeInsets.only(bottom: 14),
   });
 
@@ -561,6 +568,7 @@ class AcpTimelineEntryView extends StatelessWidget {
   final AcpUserImageBuilder? userImageBuilder;
   final AcpSubmittedImageBuilder? submittedImageBuilder;
   final void Function(String uri, String text)? onOpenMarkdownResource;
+  final AcpFileDisplayWidgetBuilder? fileDisplayBuilder;
   final EdgeInsetsGeometry padding;
 
   @override
@@ -590,13 +598,21 @@ class AcpTimelineEntryView extends StatelessWidget {
         context,
         thought,
       ),
-      final AcpTimelineToolCallItem tool => AcpToolCard(
-        item: tool,
-        isSafeLink: isSafeLink,
-        onOpenLink: onOpenLink,
-        imageBuilder: imageBuilder,
-        onOpenMarkdownResource: onOpenMarkdownResource,
-      ),
+      final AcpTimelineToolCallItem tool => () {
+        final fallback = AcpToolCard(
+          item: tool,
+          isSafeLink: isSafeLink,
+          onOpenLink: onOpenLink,
+          imageBuilder: imageBuilder,
+          onOpenMarkdownResource: onOpenMarkdownResource,
+        );
+        final displayId = tool.fileDisplayId;
+        final builder = fileDisplayBuilder;
+        if (displayId != null && builder != null) {
+          return builder(tool, displayId, fallback);
+        }
+        return fallback;
+      }(),
       final AcpTimelineSessionUpdateItem update => _SessionUpdateBlock(
         item: update,
       ),

@@ -36,6 +36,7 @@ class TimelineImageConnector extends StatefulWidget {
     required this.readBytes,
     required this.isActive,
     this.content,
+    this.onErrorWidget,
   });
 
   final String itemId;
@@ -45,6 +46,8 @@ class TimelineImageConnector extends StatefulWidget {
   final Future<Uint8List> Function() readBytes;
   final bool Function() isActive;
   final AttachmentImageContent? content;
+  final Widget Function(BuildContext context, Object error, VoidCallback retry)?
+  onErrorWidget;
 
   @override
   State<TimelineImageConnector> createState() => _TimelineImageConnectorState();
@@ -126,6 +129,9 @@ class _TimelineImageConnectorState extends State<TimelineImageConnector> {
       future: _read,
       builder: (context, snapshot) {
         if (widget.content case final content?) {
+          if (snapshot.hasError && widget.onErrorWidget != null) {
+            return widget.onErrorWidget!(context, snapshot.error!, _retry);
+          }
           final bytes = snapshot.connectionState == ConnectionState.done
               ? snapshot.data
               : null;
@@ -171,15 +177,81 @@ class TimelineAttachmentsConnector extends StatefulWidget {
       _TimelineAttachmentsConnectorState();
 }
 
+enum TimelineFileAction { save, reveal, openExternal }
+
+class TimelineFileActionCoordinator {
+  final Set<String> busyIds = {};
+  final Map<String, String> errors = {};
+  final Map<String, String> savedPaths = {};
+
+  void clear() {
+    busyIds.clear();
+    errors.clear();
+    savedPaths.clear();
+  }
+
+  Future<void> run({
+    required TimelineFileEntry file,
+    required TimelineFileAction action,
+    required Future<Uint8List> Function(String attachmentId)? readAttachment,
+    required bool Function() isActive,
+    required VoidCallback notifyChanged,
+  }) async {
+    final id = file.attachment?.id;
+    if (id == null || busyIds.contains(id) || !isActive()) return;
+    busyIds.add(id);
+    errors.remove(id);
+    notifyChanged();
+    try {
+      switch (action) {
+        case TimelineFileAction.reveal:
+          final path = file.origin == TimelineFileOrigin.local
+              ? file.localPath
+              : savedPaths[id];
+          if (path == null) {
+            throw StateError('文件没有有效的本地来源');
+          }
+          await revealLocalFile(path, isActive: isActive);
+        case TimelineFileAction.openExternal:
+          final path = file.origin == TimelineFileOrigin.local
+              ? file.localPath
+              : savedPaths[id];
+          if (path == null) {
+            throw StateError('文件没有有效的本地来源');
+          }
+          await openLocalFile(path, isActive: isActive);
+        case TimelineFileAction.save:
+          final saved = await saveArchivedFile(
+            filename: suggestedTimelineSaveFilename(file),
+            readBytes: () => readAttachment!(id),
+            isActive: isActive,
+          );
+          if (saved != null && isActive()) {
+            savedPaths[id] = saved;
+          }
+      }
+    } catch (error) {
+      if (isActive()) {
+        errors[id] = error.toString();
+      }
+    } finally {
+      if (isActive()) {
+        busyIds.remove(id);
+        notifyChanged();
+      }
+    }
+  }
+}
+
 class _TimelineAttachmentsConnectorState
     extends State<TimelineAttachmentsConnector> {
   final Object _imageOwner = Object();
+  final TimelineFileActionCoordinator _actions =
+      TimelineFileActionCoordinator();
   List<ThreadAttachmentView> _attachments = const [];
   Object? _error;
   TimelineFilesPresentation? _files;
   bool _loading = false;
-  final Set<String> _busyIds = {};
-  final Map<String, String> _operationErrors = {};
   ({TimelineImageResources resources, String itemId, String? callId})?
   _itemBinding;
   late Object _source;
@@ -285,8 +357,7 @@ class _TimelineAttachmentsConnectorState
 
   void _bind() {
     ++_generation;
-    _busyIds.clear();
-    _operationErrors.clear();
+    _actions.clear();
     _files = null;
     _error = null;
     _loading = _source is BodyRef;
@@ -433,8 +504,9 @@ class _TimelineAttachmentsConnectorState
         _ => null,
       },
       isActive: current,
-      busyIds: _busyIds,
-      errors: _operationErrors,
+      busyIds: _actions.busyIds,
+      errors: _actions.errors,
+      savedPaths: Map.unmodifiable(_actions.savedPaths),
       locationBuilder: widget.readLocation == null
           ? null
           : (file) => TimelineLocationConnector(
@@ -476,10 +548,28 @@ class _TimelineAttachmentsConnectorState
                 ),
               );
             },
+      onOpenExternal: (file) =>
+          _operate(file, TimelineFileAction.openExternal, current),
       onSave: widget.readAttachment == null
           ? null
-          : (file) => _operate(file, false, current),
-      onReveal: (file) => _operate(file, true, current),
+          : (file) => _operate(file, TimelineFileAction.save, current),
+      onReveal: (file) => _operate(file, TimelineFileAction.reveal, current),
+      attachmentImageBuilder: (_files == null || widget.readAttachment == null)
+          ? null
+          : (file) => buildTimelineAttachmentImage(
+              file: file,
+              itemId: widget.item.id,
+              isTool: widget.item.type == 'tool',
+              resources: widget.resources,
+              readAttachment: widget.readAttachment!,
+              isActive: current,
+              savedPath: () => _actions.savedPaths[file.attachment!.id],
+              onOpenExternal: () =>
+                  _operate(file, TimelineFileAction.openExternal, current),
+              onReveal: () =>
+                  _operate(file, TimelineFileAction.reveal, current),
+              onSave: () => _operate(file, TimelineFileAction.save, current),
+            ),
       imageBuilder: (attachment) {
         final read = widget.readAttachment;
         if (read == null) return const Text('图片读取尚未就绪');
@@ -517,8 +607,8 @@ class _TimelineAttachmentsConnectorState
               tooltip: context.l10n.timelineFileDownload,
               visualDensity: VisualDensity.compact,
               icon: const Icon(Icons.download_outlined, size: 18),
-              onPressed: current() && !_busyIds.contains(id)
-                  ? () => _operate(file, false, current)
+              onPressed: current() && !_actions.busyIds.contains(id)
+                  ? () => _operate(file, TimelineFileAction.save, current)
                   : null,
             )
           : null;
@@ -583,7 +673,7 @@ class _TimelineAttachmentsConnectorState
           byteSize: attachment.byteSize,
           icon: image ? Icons.image_outlined : null,
           status:
-              _operationErrors[id] ??
+              _actions.errors[id] ??
               (location is LocationAttachmentStorage
                   ? context.l10n.attachmentLocationUnavailable
                   : null),
@@ -625,58 +715,140 @@ class _TimelineAttachmentsConnectorState
     return Size(width.toDouble(), height.toDouble());
   }
 
-  static String _suggestedSaveFilename(TimelineFileEntry file) {
-    final filename = file.filename;
-    final attachment = file.attachment;
-    if (attachment == null ||
-        attachment.storage is! SnapshotAttachmentStorage ||
-        attachment.modality != AttachmentModalityView.image ||
-        !const {
-          '.bmp',
-          '.ico',
-          '.tif',
-          '.tiff',
-        }.contains(p.extension(filename).toLowerCase())) {
-      return filename;
-    }
-    return switch (attachment.mediaType.toLowerCase()) {
-      'image/png' => '${p.withoutExtension(filename)}.png',
-      'image/jpeg' => '${p.withoutExtension(filename)}.jpg',
-      _ => filename,
-    };
-  }
-
   Future<void> _operate(
     TimelineFileEntry file,
-    bool reveal,
+    TimelineFileAction action,
     bool Function() current,
-  ) async {
-    final id = file.attachment?.id;
-    if (id == null || _busyIds.contains(id) || !current()) return;
-    setState(() {
-      _busyIds.add(id);
-      _operationErrors.remove(id);
-    });
-    try {
-      if (reveal) {
-        if (file.origin != TimelineFileOrigin.local || file.localPath == null) {
-          throw StateError('文件没有有效的本地来源');
-        }
-        await revealLocalFile(file.localPath!, isActive: current);
-      } else {
-        final read = widget.readAttachment!;
-        await saveArchivedFile(
-          filename: _suggestedSaveFilename(file),
-          readBytes: () => read(id),
-          isActive: current,
-        );
-      }
-    } catch (error) {
-      if (current()) setState(() => _operationErrors[id] = error.toString());
-    } finally {
-      if (current()) setState(() => _busyIds.remove(id));
-    }
+  ) => _actions.run(
+    file: file,
+    action: action,
+    readAttachment: widget.readAttachment,
+    isActive: current,
+    notifyChanged: () {
+      if (mounted) setState(() {});
+    },
+  );
+}
+
+String suggestedTimelineSaveFilename(TimelineFileEntry file) {
+  final filename = file.filename;
+  final attachment = file.attachment;
+  if (attachment == null ||
+      attachment.storage is! SnapshotAttachmentStorage ||
+      attachment.modality != AttachmentModalityView.image ||
+      !const {
+        '.bmp',
+        '.ico',
+        '.tif',
+        '.tiff',
+      }.contains(p.extension(filename).toLowerCase())) {
+    return filename;
   }
+  return switch (attachment.mediaType.toLowerCase()) {
+    'image/png' => '${p.withoutExtension(filename)}.png',
+    'image/jpeg' => '${p.withoutExtension(filename)}.jpg',
+    _ => filename,
+  };
+}
+
+List<Widget> buildTimelineAttachmentImageActions({
+  required BuildContext context,
+  required TimelineFileEntry file,
+  String? Function()? savedPath,
+  VoidCallback? onOpenExternal,
+  VoidCallback? onReveal,
+  VoidCallback? onSave,
+}) {
+  final hasLocal =
+      (file.origin == TimelineFileOrigin.local && file.localPath != null) ||
+      savedPath?.call() != null;
+  final l10n = context.l10n;
+  return [
+    if (hasLocal && onOpenExternal != null)
+      IconButton(
+        tooltip: l10n.timelineFileOpenExternal,
+        visualDensity: VisualDensity.compact,
+        icon: const Icon(Icons.open_in_new_rounded, size: 18),
+        onPressed: onOpenExternal,
+      ),
+    if (hasLocal && onReveal != null)
+      IconButton(
+        tooltip: l10n.timelineFileOpenFolder,
+        visualDensity: VisualDensity.compact,
+        icon: const Icon(Icons.folder_open_outlined, size: 18),
+        onPressed: onReveal,
+      ),
+    if (onSave != null)
+      IconButton(
+        tooltip: hasLocal ? l10n.timelineFileSaveAs : l10n.timelineFileDownload,
+        visualDensity: VisualDensity.compact,
+        icon: const Icon(Icons.download_outlined, size: 18),
+        onPressed: onSave,
+      ),
+  ];
+}
+
+AttachmentImage buildTimelineAttachmentImage({
+  required TimelineFileEntry file,
+  required String itemId,
+  required bool isTool,
+  required TimelineImageResources resources,
+  required Future<Uint8List> Function(String attachmentId) readAttachment,
+  required bool Function() isActive,
+  String? Function()? savedPath,
+  VoidCallback? onOpenExternal,
+  VoidCallback? onReveal,
+  VoidCallback? onSave,
+}) {
+  final attachment = file.attachment!;
+  final id = attachment.id;
+  final entryId = StudioDriverKeys.toolImageEntryId(itemId, id);
+  final displayId = isTool ? entryId : id;
+  final width = attachment.width;
+  final height = attachment.height;
+  final placeholderSize =
+      width != null && height != null && width > 0 && height > 0
+      ? Size(width.toDouble(), height.toDouble())
+      : null;
+
+  return AttachmentImage(
+    filename: file.filename,
+    isActive: isActive,
+    thumbnailKey: StudioDriverKeys.viewImageThumbnail(displayId),
+    dialogKey: isTool
+        ? StudioDriverKeys.viewImageDialog(entryId)
+        : StudioDriverKeys.timelineImageDialog(id),
+    retryKey: StudioDriverKeys.timelineImageRetry(displayId),
+    placeholderSize: placeholderSize,
+    actionsBuilder: (context) => buildTimelineAttachmentImageActions(
+      context: context,
+      file: file,
+      savedPath: savedPath,
+      onOpenExternal: onOpenExternal,
+      onReveal: onReveal,
+      onSave: onSave,
+    ),
+    onRetry: () {
+      if (!isActive()) return;
+      resources.borrow(id).retry(() => readAttachment(id));
+    },
+    resolve: (content) => TimelineImageConnector(
+      key: ValueKey((resources, id)),
+      itemId: itemId,
+      attachment: attachment,
+      isTool: isTool,
+      resources: resources,
+      readBytes: () => readAttachment(id),
+      isActive: isActive,
+      content: content,
+      onErrorWidget: (context, error, retry) => TextButton.icon(
+        key: StudioDriverKeys.timelineImageRetry(displayId),
+        onPressed: isActive() ? retry : null,
+        icon: const Icon(Icons.refresh),
+        label: Text('图片读取失败：$error，重试', softWrap: true),
+      ),
+    ),
+  );
 }
 
 class TimelineRemoteImageConnector extends StatelessWidget {
