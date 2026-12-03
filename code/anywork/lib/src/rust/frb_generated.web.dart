@@ -1353,6 +1353,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   dco_decode_box_autoadd_bridge_statistics_feed_header(dynamic raw);
 
   @protected
+  BridgeStatisticsUnit dco_decode_box_autoadd_bridge_statistics_unit(
+    dynamic raw,
+  );
+
+  @protected
   BridgeStoppedResource dco_decode_box_autoadd_bridge_stopped_resource(
     dynamic raw,
   );
@@ -5018,6 +5023,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   dco_decode_opt_box_autoadd_bridge_statistics_cost_observation(dynamic raw);
 
   @protected
+  BridgeStatisticsUnit? dco_decode_opt_box_autoadd_bridge_statistics_unit(
+    dynamic raw,
+  );
+
+  @protected
   BridgeStudioCommandReceipt?
   dco_decode_opt_box_autoadd_bridge_studio_command_receipt(dynamic raw);
 
@@ -6775,6 +6785,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   BridgeStatisticsFeedHeader
   sse_decode_box_autoadd_bridge_statistics_feed_header(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeStatisticsUnit sse_decode_box_autoadd_bridge_statistics_unit(
     SseDeserializer deserializer,
   );
 
@@ -11430,6 +11445,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeStatisticsUnit? sse_decode_opt_box_autoadd_bridge_statistics_unit(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeStudioCommandReceipt?
   sse_decode_opt_box_autoadd_bridge_studio_command_receipt(
     SseDeserializer deserializer,
@@ -13453,6 +13473,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_bridge_statistics_feed_header(
     BridgeStatisticsFeedHeader self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_bridge_statistics_unit(
+    BridgeStatisticsUnit self,
     SseSerializer serializer,
   );
 
@@ -18962,6 +18988,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_bridge_statistics_cost_observation(
     BridgeStatisticsCostObservation? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_bridge_statistics_unit(
+    BridgeStatisticsUnit? self,
     SseSerializer serializer,
   );
 
