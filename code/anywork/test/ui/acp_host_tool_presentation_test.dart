@@ -1,0 +1,445 @@
+import 'package:anywork/src/features/conversation/acp/state/acp_view_state.dart';
+import 'package:anywork/src/features/conversation/acp/view_models/acp_content_view_model.dart';
+import 'package:anywork/src/features/conversation/acp/widgets/acp_tool_card.dart';
+import 'package:anywork/src/features/conversation/timeline/tools/tool_item_registry.dart';
+import 'package:anywork/src/features/conversation/timeline/widgets/timeline_activity_row.dart';
+import 'package:anywork_client/acp_sessions.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../support/pump_client_future.dart';
+import 'acp_components_support.dart';
+
+AcpTimelineToolCallItem _card({
+  String? name,
+  String? title,
+  AcpJsonValue? output,
+  AcpJsonObject? meta,
+  AcpToolCallStatusView status = AcpToolCallStatusView.completed,
+}) {
+  const id = AcpToolCallId('host-call');
+  final tool = mapAcpToolPresentation(
+    id,
+    AcpToolCallUpdateFieldsView(
+      name: name,
+      title: title,
+      kind: AcpToolKindView.other,
+      status: status,
+      rawOutput: output,
+    ),
+    meta: meta,
+  );
+  return AcpTimelineItemPresentation.toolCall(
+    id: id.value,
+    toolCallId: id.value,
+    tool: tool,
+    status: mapAcpToolStatus(status),
+    kindLabel: 'other',
+    rawName: name,
+  ) as AcpTimelineToolCallItem;
+}
+
+void main() {
+  testWidgets(
+    'host MCP rows reuse semantic names and icons without Native output',
+    (tester) async {
+      for (final (tool, label, icon) in [
+        ('plan_current', '查询当前计划', Icons.checklist_rtl),
+        ('workflow_transition', '推进工作流', Icons.route_outlined),
+        ('exec', '执行命令', Icons.terminal),
+        ('exec_command', '执行命令', Icons.terminal),
+      ]) {
+        final card = _card(
+          name: 'mcp_anywork_anywork_$tool',
+          title: 'Run mcp_anywork_anywork_$tool',
+        );
+        expect(
+          timelineToolItemRegistry.resolveForPresentation(card.tool).id,
+          'acp.tool',
+        );
+        await tester.pumpWidget(
+          acpTestApp(AcpToolCard(key: ValueKey(tool), item: card)),
+        );
+        expect(
+          tester
+              .widget<TimelineActivityRow>(find.byType(TimelineActivityRow))
+              .label,
+          label,
+          reason: tool,
+        );
+        expect(find.byIcon(icon), findsOneWidget, reason: tool);
+        await tester.tap(find.byType(TimelineActivityRow));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('不可用'), findsNothing);
+        expect(find.textContaining('待确认'), findsNothing);
+      }
+    },
+  );
+
+  testWidgets(
+    'unknown host tool keeps its own prefix; third party stays original',
+    (tester) async {
+      for (final (name, title, label) in [
+        (
+          'mcp_anywork_anywork_probe',
+          'Run mcp_anywork_anywork_probe',
+          'anywork_probe',
+        ),
+        (
+          'mcp_anywork_probe_plain',
+          'Run mcp_anywork_probe_plain',
+          'Run mcp_anywork_probe_plain',
+        ),
+        ('mcp_external_anywork_exec', 'External command', 'External command'),
+        (null, 'Run mcp_anywork_anywork_exec', 'Run anywork_exec'),
+      ]) {
+        await tester.pumpWidget(
+          acpTestApp(
+            AcpToolCard(
+              item: _card(name: name, title: title),
+            ),
+          ),
+        );
+        expect(
+          tester
+              .widget<TimelineActivityRow>(find.byType(TimelineActivityRow))
+              .label,
+          label,
+        );
+        expect(find.byIcon(Icons.handyman_outlined), findsOneWidget);
+      }
+    },
+  );
+
+  test('only complete server namespaces are recognized, with all design separators', () {
+    for (final sep in ['__', '_', ':', '/', '.', '-']) {
+      for (final prefix in ['anywork$sep', 'mcp${sep}anywork$sep']) {
+        final card = _card(name: '${prefix}anywork_exec');
+        expect(card.tool.name, 'anywork_exec', reason: prefix);
+        expect(card.tool.acpHostToolName, 'anywork_exec');
+      }
+    }
+    for (final name in [
+      'anywork_exec',
+      'mcp_anywork_exec',
+      'external_anywork_anywork_exec',
+      'mcp_other_anywork_exec',
+      'mcp_anywork_anywork_',
+      'mcp_anywork_anywork_exec trailing',
+      'mcp_anywork_anywork_exec\n',
+    ]) {
+      expect(_card(name: name).tool.acpHostToolName, isNull, reason: name);
+    }
+    expect(
+      _card(name: 'mcp_anywork_anywork_anywork_probe').tool.name,
+      'anywork_anywork_probe',
+    );
+  });
+
+  testWidgets(
+    'structured identity must be valid and agree with the programmatic name',
+    (tester) async {
+      AcpJsonObject mcp(String server, String tool) => AcpJsonObject({
+        'server': AcpJsonString(server),
+        'tool': AcpJsonString(tool),
+      });
+      final valid = mcp('anywork', 'anywork_plan_current');
+      final cases = [
+        (
+          name: 'anywork_plan_current',
+          meta: AcpJsonObject({'mcp': valid}),
+          host: true,
+        ),
+        (name: null, meta: AcpJsonObject({'mcp': valid}), host: true),
+        (
+          name: 'mcp_anywork_anywork_plan_current',
+          meta: AcpJsonObject({
+            'mcp': valid,
+            'is_mcp_tool_call': const AcpJsonBool(true),
+          }),
+          host: true,
+        ),
+        (
+          name: 'mcp_anywork_anywork_plan_current',
+          meta: AcpJsonObject({
+            'mcp': valid,
+            'is_mcp_tool_call': const AcpJsonBool(false),
+          }),
+          host: false,
+        ),
+        (
+          name: 'mcp_anywork_anywork_plan_current',
+          meta: AcpJsonObject({
+            'is_mcp_tool_call': const AcpJsonString('true'),
+          }),
+          host: false,
+        ),
+        (
+          name: 'mcp_anywork_anywork_plan_current',
+          meta: AcpJsonObject({'mcp': mcp('other', 'anywork_plan_current')}),
+          host: false,
+        ),
+        (
+          name: 'mcp_anywork_anywork_plan_current',
+          meta: AcpJsonObject({'mcp': mcp('anywork', 'anywork_exec')}),
+          host: false,
+        ),
+        (
+          name: 'mcp_other_anywork_plan_current',
+          meta: AcpJsonObject({'mcp': valid}),
+          host: false,
+        ),
+        (
+          name: 'plan_current',
+          meta: AcpJsonObject({'mcp': valid}),
+          host: false,
+        ),
+        (
+          name: null,
+          meta: AcpJsonObject({'mcp': mcp('anywork', 'plan_current')}),
+          host: false,
+        ),
+        (
+          name: null,
+          meta: AcpJsonObject({'mcp': mcp('anywork', 'anywork_exec invalid')}),
+          host: false,
+        ),
+        (
+          name: null,
+          meta: AcpJsonObject({'mcp': const AcpJsonNull()}),
+          host: false,
+        ),
+      ];
+      for (final (index, spec) in cases.indexed) {
+        final card = _card(
+          name: spec.name,
+          title: 'Peer title',
+          meta: spec.meta,
+        );
+        await tester.pumpWidget(
+          acpTestApp(AcpToolCard(key: ValueKey(index), item: card)),
+        );
+        expect(
+          tester
+              .widget<TimelineActivityRow>(find.byType(TimelineActivityRow))
+              .label,
+          spec.host ? '查询当前计划' : 'Peer title',
+          reason: '$index',
+        );
+        expect(
+          find.byIcon(
+            spec.host ? Icons.checklist_rtl : Icons.handyman_outlined,
+          ),
+          findsOneWidget,
+          reason: '$index',
+        );
+      }
+      for (final malformed in [
+        AcpJsonObject({'mcp': const AcpJsonString('anywork')}),
+        AcpJsonObject({
+          'mcp': AcpJsonObject({
+            'server': const AcpJsonBool(true),
+            'tool': const AcpJsonString('anywork_exec'),
+          }),
+        }),
+        AcpJsonObject({
+          'mcp': AcpJsonObject({'server': const AcpJsonString('anywork')}),
+        }),
+      ]) {
+        expect(
+          _card(
+            name: 'mcp_anywork_anywork_exec',
+            meta: malformed,
+          ).tool.acpHostToolName,
+          isNull,
+        );
+      }
+      final unknown = _card(
+        meta: AcpJsonObject({'mcp': mcp('anywork', 'anywork_unknown')}),
+      );
+      expect(unknown.tool.name, 'anywork_unknown');
+    },
+  );
+
+  testWidgets(
+    'title-only deduplication is literal, never semantic or a substring rewrite',
+    (tester) async {
+      for (final (title, expected, meta, name) in [
+        ('anywork_anywork_exec', 'anywork_exec', null, null),
+        ('Run anywork:anywork_exec', 'Run anywork_exec', null, null),
+        (
+          'Please Run mcp_anywork_anywork_exec now',
+          'Please Run mcp_anywork_anywork_exec now',
+          null,
+          null,
+        ),
+        (
+          'Run mcp_external_anywork_exec',
+          'Run mcp_external_anywork_exec',
+          null,
+          null,
+        ),
+        (
+          'Run mcp_anywork_anywork_exec',
+          'Run mcp_anywork_anywork_exec',
+          AcpJsonObject({'is_mcp_tool_call': const AcpJsonBool(false)}),
+          null,
+        ),
+        (
+          'Run mcp_anywork_anywork_exec',
+          'Run mcp_anywork_anywork_exec',
+          null,
+          'third_party_exec',
+        ),
+      ]) {
+        await tester.pumpWidget(
+          acpTestApp(
+            AcpToolCard(
+              item: _card(name: name, title: title, meta: meta),
+            ),
+          ),
+        );
+        expect(
+          tester
+              .widget<TimelineActivityRow>(find.byType(TimelineActivityRow))
+              .label,
+          expected,
+        );
+        expect(find.byIcon(Icons.handyman_outlined), findsOneWidget);
+      }
+    },
+  );
+
+  testWidgets(
+    'host styling keeps ACP failure, details and peer output instead of Native acceptance',
+    (tester) async {
+      final card = _card(
+        name: 'mcp_anywork_anywork_workflow_transition',
+        status: AcpToolCallStatusView.failed,
+        output: const AcpJsonString(
+          'peer result, not a Native workflow envelope',
+        ),
+      ).copyWith(locations: ['lib/main.dart:7'], terminals: ['peer-terminal']);
+      await tester.pumpWidget(acpTestApp(AcpToolCard(item: card)));
+      final row = tester.widget<TimelineActivityRow>(
+        find.byType(TimelineActivityRow),
+      );
+      expect(row.label, '推进工作流');
+      expect(row.isIssue, isTrue);
+      expect(row.meta, '工具 · 失败');
+      expect(find.byIcon(Icons.route_outlined), findsOneWidget);
+      expect(
+        find.text('peer result, not a Native workflow envelope'),
+        findsNothing,
+      );
+      await tester.tap(find.byType(TimelineActivityRow));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('peer result, not a Native workflow envelope'),
+        findsWidgets,
+      );
+      expect(find.text('lib/main.dart:7'), findsOneWidget);
+      expect(find.textContaining('peer-terminal'), findsOneWidget);
+      expect(find.textContaining('不可用'), findsNothing);
+      expect(find.textContaining('待确认'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'replay and live merged snapshots share the display boundary without rewriting facts',
+    (tester) async {
+      final meta = AcpJsonObject({
+        'mcp': AcpJsonObject({
+          'server': const AcpJsonString('anywork'),
+          'tool': const AcpJsonString('anywork_plan_current'),
+        }),
+      });
+      const id = AcpToolCallId('merged-call');
+      final harness = await AcpComponentHarness.create(
+        entries: [
+          AcpToolEntryChangeView(
+            index: 0,
+            call: AcpToolCallView(
+              toolCallId: id,
+              title: 'Run mcp_anywork_anywork_plan_current',
+              kind: AcpToolKindView.other,
+              status: AcpToolCallStatusView.inProgress,
+              meta: meta,
+            ),
+          ),
+        ],
+      );
+      addTearDown(() => harness.close(tester));
+      await pumpClientUntil(
+        tester,
+        () => harness.owner.state.content.isNotEmpty,
+        'replay tool',
+      );
+      AcpTimelineToolCallItem mapped() => mapAcpTimelineItem(
+        threadId: 'thread',
+        index: 0,
+        item: harness.owner.state.content.single,
+        isLastAndRunning: false,
+      ) as AcpTimelineToolCallItem;
+      await tester.pumpWidget(acpTestApp(AcpToolCard(item: mapped())));
+      expect(
+        tester
+            .widget<TimelineActivityRow>(find.byType(TimelineActivityRow))
+            .label,
+        '查询当前计划',
+      );
+      expect(
+        tester
+            .widget<TimelineActivityRow>(find.byType(TimelineActivityRow))
+            .active,
+        isTrue,
+      );
+      // EntryPage carries a merged call from the original protocol owner;
+      // raw SessionUpdate tool deltas are not a second transcript input.
+      harness.entry(
+        AcpToolEntryChangeView(
+          index: 0,
+          call: AcpToolCallView(
+            toolCallId: id,
+            name: 'mcp_anywork_anywork_plan_current',
+            title: 'Peer completed title',
+            kind: AcpToolKindView.other,
+            status: AcpToolCallStatusView.completed,
+            rawOutput: const AcpJsonString('peer replay output'),
+            meta: meta,
+          ),
+        ),
+      );
+      await pumpClientUntil(
+        tester,
+        () =>
+            (harness.owner.state.content.single as AcpConversationToolItem)
+                .fields
+                .status ==
+            AcpToolCallStatusView.completed,
+        'merged live update',
+      );
+      final source =
+          harness.owner.state.content.single as AcpConversationToolItem;
+      expect(source.fields.name, 'mcp_anywork_anywork_plan_current');
+      expect(source.fields.title, 'Peer completed title');
+      expect(source.meta, same(meta));
+      await tester.pumpWidget(acpTestApp(AcpToolCard(item: mapped())));
+      expect(
+        tester
+            .widget<TimelineActivityRow>(find.byType(TimelineActivityRow))
+            .label,
+        '查询当前计划',
+      );
+      expect(
+        tester
+            .widget<TimelineActivityRow>(find.byType(TimelineActivityRow))
+            .active,
+        isFalse,
+      );
+      await tester.tap(find.byType(TimelineActivityRow));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('peer replay output'), findsWidgets);
+    },
+  );
+}
