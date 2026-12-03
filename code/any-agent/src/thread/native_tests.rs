@@ -214,8 +214,16 @@ async fn observe(
     thread: &AgentHost,
     predicate: impl Fn(&ThreadSnapshot) -> bool,
 ) -> ThreadSnapshot {
+    observe_within(thread, Duration::from_secs(1), predicate).await
+}
+
+async fn observe_within(
+    thread: &AgentHost,
+    timeout: Duration,
+    predicate: impl Fn(&ThreadSnapshot) -> bool,
+) -> ThreadSnapshot {
     let mut updates = thread.subscribe();
-    tokio::time::timeout(Duration::from_secs(1), async {
+    tokio::time::timeout(timeout, async {
         let current = thread.snapshot();
         if predicate(&current) {
             return current;

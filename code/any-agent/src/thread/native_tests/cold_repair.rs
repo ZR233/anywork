@@ -301,7 +301,8 @@ async fn evicted_delivery_uses_history_for_repair_and_original_program_queries()
     let old = "task:sibling-0";
     observe(&thread, |_| history.original(old).is_some()).await;
     release_siblings.cancel();
-    observe(&thread, |snapshot| {
+    // The full retention window must complete and persist before testing eviction.
+    observe_within(&thread, Duration::from_secs(5), |snapshot| {
         !snapshot
             .tasks
             .values()
