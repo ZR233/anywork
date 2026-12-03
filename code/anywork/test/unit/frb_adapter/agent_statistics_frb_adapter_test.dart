@@ -88,6 +88,12 @@ final _bridgeSnapshot = frb.BridgeAgentStatisticsSnapshot(
     sourceSequence: BigInt.from(4),
     elapsedMs: BigInt.from(900),
   ),
+  context: frb.BridgeContextStatistics(
+    usedTokens: '18446744073709551615',
+    sizeTokens: '200000',
+    previousUsedTokens: '1200',
+    observedAt: PlatformInt64Util.from(1700000000),
+  ),
   lastCompleted: frb.BridgeCompletedStatistics(
     recordId: 'record-1',
     source: frb.BridgeStatisticsSource.acpProtocol,
@@ -224,6 +230,10 @@ void main() {
       expect(active.sourceSequence, 4);
       expect(active.elapsedMs, 900);
 
+      expect(snapshot.context!.usedTokens, (BigInt.one << 64) - BigInt.one);
+      expect(snapshot.context!.sizeTokens, BigInt.from(200000));
+      expect(snapshot.context!.previousUsedTokens, BigInt.from(1200));
+      expect(snapshot.context!.observedAt, 1700000000);
       final completed = snapshot.lastCompleted!;
       expect(completed.source, StatisticsSource.acpProtocol);
       expect(completed.unit, ObservationUnit.acpPrompt);

@@ -14075,6 +14075,9 @@ impl SseDecode for crate::api::studio::statistics::types::agent::BridgeAgentStat
         let mut var_active = <Option<
             crate::api::studio::statistics::types::agent::BridgeActiveStatistics,
         >>::sse_decode(deserializer);
+        let mut var_context = <Option<
+            crate::api::studio::statistics::types::agent::BridgeContextStatistics,
+        >>::sse_decode(deserializer);
         let mut var_lastCompleted = <Option<
             crate::api::studio::statistics::types::agent::BridgeCompletedStatistics,
         >>::sse_decode(deserializer);
@@ -14096,6 +14099,7 @@ impl SseDecode for crate::api::studio::statistics::types::agent::BridgeAgentStat
             revision: var_revision,
             updated_at: var_updatedAt,
             active: var_active,
+            context: var_context,
             last_completed: var_lastCompleted,
             totals: var_totals,
             cost: var_cost,
@@ -15423,6 +15427,22 @@ impl SseDecode for crate::api::studio::types::settings::BridgeConnectionModeDesc
         return crate::api::studio::types::settings::BridgeConnectionModeDescriptor {
             id: var_id,
             display_name: var_displayName,
+        };
+    }
+}
+
+impl SseDecode for crate::api::studio::statistics::types::agent::BridgeContextStatistics {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_usedTokens = <String>::sse_decode(deserializer);
+        let mut var_sizeTokens = <String>::sse_decode(deserializer);
+        let mut var_previousUsedTokens = <Option<String>>::sse_decode(deserializer);
+        let mut var_observedAt = <i64>::sse_decode(deserializer);
+        return crate::api::studio::statistics::types::agent::BridgeContextStatistics {
+            used_tokens: var_usedTokens,
+            size_tokens: var_sizeTokens,
+            previous_used_tokens: var_previousUsedTokens,
+            observed_at: var_observedAt,
         };
     }
 }
@@ -27002,6 +27022,21 @@ impl SseDecode for Option<crate::api::studio::statistics::types::agent::BridgeCo
     }
 }
 
+impl SseDecode for Option<crate::api::studio::statistics::types::agent::BridgeContextStatistics> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(
+                <crate::api::studio::statistics::types::agent::BridgeContextStatistics>::sse_decode(
+                    deserializer,
+                ),
+            );
+        } else {
+            return None;
+        }
+    }
+}
+
 impl SseDecode for Option<crate::api::studio::types::command::BridgeContinuationDisposition> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -35609,6 +35644,7 @@ impl flutter_rust_bridge::IntoDart
             self.revision.into_into_dart().into_dart(),
             self.updated_at.into_into_dart().into_dart(),
             self.active.into_into_dart().into_dart(),
+            self.context.into_into_dart().into_dart(),
             self.last_completed.into_into_dart().into_dart(),
             self.totals.into_into_dart().into_dart(),
             self.cost.into_into_dart().into_dart(),
@@ -37381,6 +37417,35 @@ impl
     > for crate::api::studio::types::settings::BridgeConnectionModeDescriptor
 {
     fn into_into_dart(self) -> crate::api::studio::types::settings::BridgeConnectionModeDescriptor {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart
+    for crate::api::studio::statistics::types::agent::BridgeContextStatistics
+{
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.used_tokens.into_into_dart().into_dart(),
+            self.size_tokens.into_into_dart().into_dart(),
+            self.previous_used_tokens.into_into_dart().into_dart(),
+            self.observed_at.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::studio::statistics::types::agent::BridgeContextStatistics
+{
+}
+impl
+    flutter_rust_bridge::IntoIntoDart<
+        crate::api::studio::statistics::types::agent::BridgeContextStatistics,
+    > for crate::api::studio::statistics::types::agent::BridgeContextStatistics
+{
+    fn into_into_dart(
+        self,
+    ) -> crate::api::studio::statistics::types::agent::BridgeContextStatistics {
         self
     }
 }
@@ -53427,6 +53492,10 @@ impl SseEncode for crate::api::studio::statistics::types::agent::BridgeAgentStat
             self.active,
             serializer,
         );
+        <Option<crate::api::studio::statistics::types::agent::BridgeContextStatistics>>::sse_encode(
+            self.context,
+            serializer,
+        );
         <Option<crate::api::studio::statistics::types::agent::BridgeCompletedStatistics>>::sse_encode(self.last_completed, serializer);
         <crate::api::studio::statistics::types::agent::BridgeAgentUsageTotals>::sse_encode(
             self.totals,
@@ -54508,6 +54577,16 @@ impl SseEncode for crate::api::studio::types::settings::BridgeConnectionModeDesc
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <String>::sse_encode(self.id, serializer);
         <String>::sse_encode(self.display_name, serializer);
+    }
+}
+
+impl SseEncode for crate::api::studio::statistics::types::agent::BridgeContextStatistics {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.used_tokens, serializer);
+        <String>::sse_encode(self.size_tokens, serializer);
+        <Option<String>>::sse_encode(self.previous_used_tokens, serializer);
+        <i64>::sse_encode(self.observed_at, serializer);
     }
 }
 
@@ -63564,6 +63643,18 @@ impl SseEncode for Option<crate::api::studio::statistics::types::agent::BridgeCo
         <bool>::sse_encode(self.is_some(), serializer);
         if let Some(value) = self {
             <crate::api::studio::statistics::types::agent::BridgeCompletedStatistics>::sse_encode(
+                value, serializer,
+            );
+        }
+    }
+}
+
+impl SseEncode for Option<crate::api::studio::statistics::types::agent::BridgeContextStatistics> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::api::studio::statistics::types::agent::BridgeContextStatistics>::sse_encode(
                 value, serializer,
             );
         }

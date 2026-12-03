@@ -13,8 +13,9 @@ use std::time::{Duration, Instant};
 use pl_studio_statistics::ActiveStatistics;
 use pl_studio_statistics::{
     AgentCostSummary, AgentKey, AgentStatisticsSnapshot, AgentUsageTotals, CompletedStatistics,
-    CostObservation, CostSource, LiveIgnoredReason, LiveObservation, LiveRateReducer,
-    LiveSampleOutcome, StatisticsGapKind, StatisticsHealth, StatisticsRecordKind,
+    ContextObservation, ContextStatistics, CostObservation, CostSource, LiveIgnoredReason,
+    LiveObservation, LiveRateReducer, LiveSampleOutcome, StatisticsGapKind, StatisticsHealth,
+    StatisticsRecordKind,
 };
 use tokio::sync::watch;
 
@@ -73,10 +74,28 @@ impl CompletedRun {
     }
 }
 
+#[derive(Clone, Copy)]
+struct ContextState {
+    observation: ContextObservation,
+    previous_used_tokens: Option<u64>,
+}
+
+impl ContextState {
+    fn snapshot(self) -> ContextStatistics {
+        ContextStatistics {
+            used_tokens: self.observation.used_tokens.to_string(),
+            size_tokens: self.observation.size_tokens.to_string(),
+            previous_used_tokens: self.previous_used_tokens.map(|value| value.to_string()),
+            observed_at: self.observation.observed_at,
+        }
+    }
+}
+
 struct AgentSlot {
     /// 同一槽的读事务到发布共用此锁；Live、删除及其他 Agent 不等待该槽的 I/O。
     refresh_lock: Arc<tokio::sync::Mutex<()>>,
     live: LiveRateReducer,
+    context: Option<ContextState>,
     /// 当前绑定到 reducer 的执行实例；只有它的 `ExecutionEnded` 才能结束 live 状态。
     instance: Option<String>,
     committed: Committed,
@@ -101,6 +120,7 @@ impl AgentSlot {
         Self {
             refresh_lock: Arc::default(),
             live,
+            context: None,
             instance: Some(instance_id.to_owned()),
             committed: Committed::default(),
             health: StatisticsHealth::default(),
@@ -134,6 +154,7 @@ impl AgentSlot {
             revision: self.revision,
             updated_at: now,
             active: self.live.active().cloned(),
+            context: self.context.map(ContextState::snapshot),
             last_completed: self.committed.last_completed.clone(),
             totals: self.committed.totals,
             cost: self.committed.cost.clone(),
@@ -206,8 +227,10 @@ impl AgentProjection {
         match slots.get_mut(agent) {
             Some(slot) => {
                 slot.live.start_execution(instance_id);
+                slot.context = None;
                 slot.instance = Some(instance_id.to_owned());
                 slot.leases += 1;
+                self.publish(slot, agent, true);
             }
             None => {
                 let mut slot = AgentSlot::new(agent, &self.owner_epoch, instance_id);
@@ -285,6 +308,45 @@ impl AgentProjection {
             slot.live_dirty = true;
         }
         outcome
+    }
+
+    /// Merge the latest absolute context independently of prompt attempts.
+    pub(super) fn observe_context(
+        &self,
+        agent: &AgentKey,
+        instance_id: &str,
+        observation: ContextObservation,
+    ) {
+        let mut slots = self.lock();
+        let Some(slot) = slots.get_mut(agent) else {
+            return;
+        };
+        if slot.instance.as_deref() != Some(instance_id)
+            || slot.context.is_some_and(|context| {
+                context.observation.source_sequence >= observation.source_sequence
+            })
+        {
+            return;
+        }
+        let previous_used_tokens = slot.context.and_then(|context| {
+            if context.observation.used_tokens == observation.used_tokens {
+                context.previous_used_tokens
+            } else {
+                Some(context.observation.used_tokens)
+            }
+        });
+        slot.context = Some(ContextState {
+            observation,
+            previous_used_tokens,
+        });
+        slot.live_dirty = true;
+    }
+
+    pub(super) fn context_reading(&self, agent: &AgentKey) -> Option<ContextObservation> {
+        self.lock()
+            .get(agent)?
+            .context
+            .map(|context| context.observation)
     }
 
     /// 本实例的 Live 样本被丢弃（订阅 Lagged）：差分基线作废，最近有效速率保留。
@@ -430,7 +492,13 @@ impl AgentProjection {
         let slot = slots.get_mut(agent)?;
         let health = slot.health;
         let dirty = self.sync_progress(slot);
-        if health != slot.health {
+        let unobserved_context_changed = !slot.observed()
+            && slot
+                .published
+                .as_ref()
+                .and_then(|value| value.context.as_ref())
+                != slot.context.map(ContextState::snapshot).as_ref();
+        if health != slot.health || unobserved_context_changed {
             self.publish(slot, agent, true);
         }
         let snapshot = slot.published.as_ref()?.clone();
@@ -506,6 +574,7 @@ impl AgentProjection {
         let mut snapshot = slot.snapshot(agent, &self.owner_epoch, now);
         let unchanged = slot.published.as_ref().is_some_and(|published| {
             published.active == snapshot.active
+                && published.context == snapshot.context
                 && published.last_completed == snapshot.last_completed
                 && published.totals == snapshot.totals
                 && published.cost == snapshot.cost
@@ -710,6 +779,7 @@ pub(super) fn cold_snapshot(
         revision: 0,
         updated_at: now,
         active: None,
+        context: None,
         last_completed: material
             .completed
             .as_ref()

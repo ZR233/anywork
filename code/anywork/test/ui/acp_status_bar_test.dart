@@ -40,6 +40,7 @@ AgentStatisticsSnapshot _agentSnapshot(
   double? tokensPerSecond,
   double? liveTokensPerSecond,
   StatisticsEvidence evidence = StatisticsEvidence.measured,
+  AgentContextStatistics? context,
 }) => AgentStatisticsSnapshot(
   agent: agent,
   ownerEpoch: 'owner-1',
@@ -75,9 +76,17 @@ AgentStatisticsSnapshot _agentSnapshot(
           usageStatus: UsageReportStatus.reported,
           evidence: evidence,
         ),
+  context: context,
   totals: const AgentUsageTotals(),
   cost: AgentCostSummary.empty,
   health: const StatisticsHealth(),
+);
+
+AgentContextStatistics _context(Object used, int size, {int? previous}) => (
+  usedTokens: BigInt.parse(used.toString()),
+  sizeTokens: BigInt.from(size),
+  previousUsedTokens: previous == null ? null : BigInt.from(previous),
+  observedAt: 1700000000,
 );
 
 void main() {
@@ -105,7 +114,17 @@ void main() {
         );
         expect(find.textContaining('USD'), findsNothing);
 
+        final agent = h.agentKeyOf('thread');
+        final feed = await h.agentStatistics.waitForFeed(agent);
         h.update(_usage(0, 100, amount: 0));
+        await tester.pumpAndSettle();
+        expect(
+          tester
+              .widget<ContextUsageRing>(find.byType(ContextUsageRing))
+              .progress,
+          isNull,
+        );
+        feed.emitSnapshot(_agentSnapshot(agent, context: _context(0, 100)));
         await tester.pumpAndSettle();
         expect(
           tester
@@ -121,6 +140,9 @@ void main() {
         );
 
         h.update(_usage(25, 100, amount: 1.5));
+        feed.emitSnapshot(
+          _agentSnapshot(agent, revision: 2, context: _context(25, 100)),
+        );
         await tester.pumpAndSettle();
         expect(
           tester
@@ -135,12 +157,18 @@ void main() {
         );
 
         h.update(_usage(1, 1000));
+        feed.emitSnapshot(
+          _agentSnapshot(agent, revision: 3, context: _context(1, 1000)),
+        );
         await tester.pumpAndSettle();
         expect(
           tester.getSemantics(find.bySemanticsLabel('上下文')).value,
           contains('<1%'),
         );
         h.update(_usage(999, 1000));
+        feed.emitSnapshot(
+          _agentSnapshot(agent, revision: 4, context: _context(999, 1000)),
+        );
         await tester.pumpAndSettle();
         expect(
           tester.getSemantics(find.bySemanticsLabel('上下文')).value,
@@ -151,10 +179,18 @@ void main() {
         h.update(_usage(25, 100));
         await tester.pumpAndSettle();
         expect(find.text('1.5 USD'), findsOneWidget);
-        expect(find.byType(ContextUsageRing), findsOneWidget);
+        expect(
+          tester
+              .widget<ContextUsageRing>(find.byType(ContextUsageRing))
+              .progress,
+          0.999,
+        );
 
         // Zero capacity falls back to a neutral ring rather than disappearing.
         h.update(_usage(25, 0, amount: 2));
+        feed.emitSnapshot(
+          _agentSnapshot(agent, revision: 5, context: _context(25, 0)),
+        );
         await tester.pumpAndSettle();
         expect(find.byType(ContextUsageRing), findsOneWidget);
         expect(
@@ -170,6 +206,13 @@ void main() {
           AcpUsageUpdateView(
             used: BigInt.parse('18446744073709551615'),
             size: BigInt.one,
+          ),
+        );
+        feed.emitSnapshot(
+          _agentSnapshot(
+            agent,
+            revision: 6,
+            context: _context('18446744073709551615', 1),
           ),
         );
         await tester.pumpAndSettle();
@@ -200,6 +243,10 @@ void main() {
     await tester.pumpWidget(
       h.scope(const AcpStatusBarConnector(threadId: 'thread')),
     );
+    await tester.pumpAndSettle();
+    final agent = h.agentKeyOf('thread');
+    final feed = await h.agentStatistics.waitForFeed(agent);
+    feed.emitSnapshot(_agentSnapshot(agent, context: _context(25, 100)));
     await tester.pumpAndSettle();
     final container = ProviderScope.containerOf(
       tester.element(find.byType(AcpStatusBarConnector)),
@@ -266,6 +313,9 @@ void main() {
     await tester.pumpAndSettle();
     expectChanges([0, 0, 1, 0, 0]);
     h.update(_usage(50, 100, amount: 2));
+    feed.emitSnapshot(
+      _agentSnapshot(agent, revision: 2, context: _context(50, 100)),
+    );
     await tester.pumpAndSettle();
     expectChanges([0, 1, 0, 0, 0]);
     h.update(_usage(50, 100));
@@ -276,9 +326,15 @@ void main() {
     await tester.pumpAndSettle();
     expectChanges([0, 0, 0, 0, 0]);
     h.update(_usage(50, 0, amount: 2));
+    feed.emitSnapshot(
+      _agentSnapshot(agent, revision: 3, context: _context(50, 0)),
+    );
     await tester.pumpAndSettle();
     expectChanges([0, 1, 0, 0, 0]);
     h.update(_usage(50, 100, amount: 2));
+    feed.emitSnapshot(
+      _agentSnapshot(agent, revision: 4, context: _context(50, 100)),
+    );
     await tester.pumpAndSettle();
     expectChanges([0, 1, 0, 0, 0]);
     h.emit(const AcpInitializedEventView(_capabilities));
@@ -318,11 +374,11 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('40 词元/秒'), findsNothing);
     expectChanges([0, 0, 0, 0, 0]);
-    final agent = h.agentKeyOf('thread');
-    final feed = await h.agentStatistics.waitForFeed(agent);
     feed.emitSnapshot(
       _agentSnapshot(
         agent,
+        revision: 5,
+        context: _context(50, 100),
         tokensPerSecond: 40,
         evidence: StatisticsEvidence.estimated,
       ),
@@ -334,7 +390,8 @@ void main() {
     feed.emitSnapshot(
       _agentSnapshot(
         agent,
-        revision: 2,
+        revision: 6,
+        context: _context(50, 100),
         tokensPerSecond: 40,
         evidence: StatisticsEvidence.estimated,
       ),
@@ -395,7 +452,9 @@ void main() {
       // it outlives the conversation stream.
       final agent = h.agentKeyOf('thread');
       final feed = await h.agentStatistics.waitForFeed(agent);
-      feed.emitSnapshot(_agentSnapshot(agent, tokensPerSecond: 60));
+      feed.emitSnapshot(
+        _agentSnapshot(agent, tokensPerSecond: 60, context: _context(25, 100)),
+      );
       await tester.pumpAndSettle();
       expect(find.byType(ContextUsageRing), findsOneWidget);
       expect(find.text('1.0 USD'), findsOneWidget);
@@ -435,6 +494,12 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    final firstKey = first.agentKeyOf('thread');
+    final firstFeed = await first.agentStatistics.waitForFeed(firstKey);
+    firstFeed.emitSnapshot(
+      _agentSnapshot(firstKey, context: _context(25, 100)),
+    );
+    await tester.pumpAndSettle();
     expect(find.text('1.0 USD'), findsOneWidget);
     expect(
       tester.widget<ContextUsageRing>(find.byType(ContextUsageRing)).progress,
@@ -458,12 +523,23 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    final secondKey = first.agentKeyOf('second');
+    final secondFeed = await first.agentStatistics.waitForFeed(secondKey);
+    secondFeed.emitSnapshot(
+      _agentSnapshot(secondKey, context: _context(80, 100)),
+    );
+    await tester.pumpAndSettle();
     expect(find.text('3.0 USD'), findsOneWidget);
     expect(
       tester.widget<ContextUsageRing>(find.byType(ContextUsageRing)).progress,
       0.8,
     );
     thread.value = 'thread';
+    await tester.pumpAndSettle();
+    final reopenedFeed = await first.agentStatistics.waitForFeed(firstKey, 2);
+    reopenedFeed.emitSnapshot(
+      _agentSnapshot(firstKey, revision: 2, context: _context(25, 100)),
+    );
     await tester.pumpAndSettle();
     expect(find.text('1.0 USD'), findsOneWidget);
     expect(
@@ -641,6 +717,15 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(AcpContextDetailView), findsNothing);
 
+      final agent = h.agentKeyOf('thread');
+      final feed = await h.agentStatistics.waitForFeed(agent);
+      feed.emitSnapshot(
+        _agentSnapshot(
+          agent,
+          context: _context(64500, 200000, previous: 50000),
+        ),
+      );
+      await tester.pumpAndSettle();
       final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
       addTearDown(mouse.removePointer);
       await mouse.addPointer(location: Offset.zero);

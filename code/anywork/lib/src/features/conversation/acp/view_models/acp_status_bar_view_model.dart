@@ -6,6 +6,7 @@ import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import '../../../../presentation/providers/account_domains.dart';
 import '../../../../presentation/providers/client_provider.dart';
+import '../../../../presentation/providers/agent_statistics_providers.dart';
 import '../../../../presentation/providers/observe_client.dart';
 import '../../../../presentation/providers/thread_directory_store.dart';
 import '../state/acp_view_state.dart';
@@ -151,17 +152,23 @@ AcpStatusBarViewState acpStatusBarViewModel(Ref ref, String threadId) {
 
 @riverpod
 AcpContextUsageViewState? acpContextUsageViewModel(Ref ref, String threadId) {
-  return ref.watch(
-    acpConversationStateProvider(threadId).select((asyncState) {
-      final state = asyncState.value;
-      if (state == null) return null;
-      final usage = state.latestUsage;
-      return (
-        used: usage?.used,
-        size: usage != null && usage.size > BigInt.zero ? usage.size : null,
-        isLive: state.metricsLive,
-      );
+  final status = ref.watch(
+    acpConversationStateProvider(threadId).select((state) {
+      final session = state.value;
+      return session == null ? null : session.metricsLive;
     }),
+  );
+  final context = ref.watch(
+    agentStatisticsStateProvider(threadId)
+        .select((state) => state?.snapshot?.context),
+  );
+  if (status == null && context == null) return null;
+  return (
+    used: context?.usedTokens,
+    size: context != null && context.sizeTokens > BigInt.zero
+        ? context.sizeTokens
+        : null,
+    isLive: context != null && status == true,
   );
 }
 
@@ -177,25 +184,22 @@ AcpCostViewState? acpCostViewModel(Ref ref, String threadId) {
 
 @riverpod
 AcpContextDetailViewState acpContextDetailViewModel(Ref ref, String threadId) {
-  final selected = ref.watch(
-    acpConversationStateProvider(threadId).select((asyncState) {
-      final state = asyncState.value;
-      final usage = state?.latestUsage;
-      return (
-        used: usage?.used,
-        size: usage != null && usage.size > BigInt.zero ? usage.size : null,
-        previousUsed: state?.previousContextUsed,
-        isLive: state?.metricsLive ?? false,
-        updatedAt: state?.usageUpdatedAt,
-      );
-    }),
+  final usage = ref.watch(acpContextUsageViewModelProvider(threadId));
+  final context = ref.watch(
+    agentStatisticsStateProvider(threadId)
+        .select((state) => state?.snapshot?.context),
   );
   return AcpContextDetailViewState(
-    used: selected.used,
-    size: selected.size,
-    previousUsed: selected.previousUsed,
-    isLive: selected.isLive,
-    updatedAt: selected.updatedAt,
+    used: usage?.used,
+    size: usage?.size,
+    previousUsed: context?.previousUsedTokens,
+    isLive: usage?.isLive ?? false,
+    updatedAt: context == null
+        ? null
+        : DateTime.fromMillisecondsSinceEpoch(
+            context.observedAt * 1000,
+            isUtc: true,
+          ),
   );
 }
 
