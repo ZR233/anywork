@@ -18,14 +18,7 @@ async fn agent_info_observes_acp_delivery_and_cold_directory_without_rpc() -> Re
     ] {
         let fixture = Fixture::new(profile).await?;
         let runtime = &fixture.runtime;
-        let mut opened = fixture
-            .open_intent(AcpOpenIntent::Draft {
-                workspace_mode: crate::ThreadWorkspaceMode::Local,
-                delegation_mode: None,
-                delegation_preference: None,
-                mode: None,
-            })
-            .await?;
+        let mut opened = fixture.open().await?;
         Fixture::ready(&mut opened).await?;
         let target = opened.target.clone();
         let call_log = fixture.home.path().join("business-calls");
@@ -193,7 +186,6 @@ async fn agent_info_observes_acp_delivery_and_cold_directory_without_rpc() -> Re
             AcpBusinessFailureKind::Stale
         );
 
-        runtime.commit_acp_draft(target.clone(), "test").await?;
         let native_error = runtime
             .read_thread_agent_info(&target.thread_id)
             .await
@@ -450,98 +442,408 @@ async fn public_launch_failures_distinguish_install_required_from_missing_execut
     Ok(())
 }
 
-#[tokio::test]
-async fn draft_is_configurable_without_publication_and_commits_the_same_session() -> Result<()> {
-    let fixture = Fixture::new("config").await?;
-    let mut open = fixture
-        .open_intent(AcpOpenIntent::Draft {
-            workspace_mode: crate::ThreadWorkspaceMode::Local,
-            delegation_mode: None,
-            delegation_preference: None,
-            mode: None,
-        })
-        .await?;
-    Fixture::ready(&mut open).await?;
-    assert!(
-        fixture
-            .runtime
-            .store
-            .directory_members_for_project(&fixture.workspace.id)?
-            .is_empty()
-    );
-    let snapshot = fixture
-        .runtime
-        .acp_session_snapshot(open.target.clone())
-        .await?;
-    assert!(snapshot.config_options.is_some());
+async fn save_start_draft(
+    fixture: &Fixture,
+    workspace_mode: crate::ThreadWorkspaceMode,
+) -> Result<crate::SessionDraft> {
+    let draft = fixture.runtime.get_or_create_session_draft().await?;
     fixture
         .runtime
-        .configure_acp_session(
-            open.target.clone(),
-            "format".into(),
-            crate::SessionConfigOptionValue::value_id("json"),
+        .save_session_draft(
+            draft.identity.thread_id,
+            draft.revision,
+            crate::SessionDraftContent {
+                workspace_id: Some(fixture.workspace.id.clone()),
+                workspace_mode,
+                backend: crate::DraftBackend::Acp {
+                    account_id: "business-peer".into(),
+                    expected_connection_revision: fixture.revision,
+                    selections: Vec::new(),
+                    legacy_mode: None,
+                },
+                text: "First input from the durable draft".into(),
+                ..Default::default()
+            },
+        )
+        .await
+}
+
+fn draft_request(
+    fixture: &Fixture,
+    draft: &crate::SessionDraft,
+    id: &str,
+) -> crate::DraftStartRequest {
+    crate::DraftStartRequest {
+        thread_id: draft.identity.thread_id.clone(),
+        workspace_id: fixture.workspace.id.clone(),
+        expected_revision: draft.revision,
+        operation_id: id.into(),
+    }
+}
+
+#[tokio::test]
+async fn repeated_draft_edits_reuse_identity_and_one_account_probe() -> Result<()> {
+    let fixture = Fixture::new("probe-empty").await?;
+    let runtime = &fixture.runtime;
+    let original = runtime.get_or_create_session_draft().await?.identity;
+    let account = "business-peer";
+    let other_directory = fixture.home.path().join("other-project");
+    std::fs::create_dir(&other_directory)?;
+    let other = runtime.open_project(&other_directory).await?;
+    let configuration = || runtime.read_acp_initial_configuration(account, fixture.revision, false);
+    let first = tokio::try_join!(configuration(), configuration(), configuration())?;
+    assert!(matches!(
+        first.0,
+        crate::AcpConfigCacheState::Loading | crate::AcpConfigCacheState::Ready { .. }
+    ));
+    timeout(Duration::from_secs(15), async {
+        loop {
+            if let crate::AcpConfigCacheState::Ready { snapshot } = configuration().await? {
+                assert_eq!(snapshot.config_options, Some(Vec::new()));
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
+    for index in 0..100 {
+        let draft = runtime.get_or_create_session_draft().await?;
+        assert_eq!(draft.identity, original);
+        let selected = if index % 2 == 0 {
+            &fixture.workspace
+        } else {
+            &other
+        };
+        let workspace_mode = if index % 2 == 0 {
+            crate::ThreadWorkspaceMode::Local
+        } else {
+            crate::ThreadWorkspaceMode::Worktree
+        };
+        let backend = if index % 4 < 2 {
+            crate::DraftBackend::Native {
+                route: None,
+                service_tier: None,
+            }
+        } else {
+            crate::DraftBackend::Acp {
+                account_id: account.into(),
+                expected_connection_revision: fixture.revision,
+                selections: Vec::new(),
+                legacy_mode: None,
+            }
+        };
+        runtime
+            .save_session_draft(
+                draft.identity.thread_id,
+                draft.revision,
+                crate::SessionDraftContent {
+                    workspace_id: Some(selected.id.clone()),
+                    workspace_mode,
+                    backend,
+                    text: format!("edit {index}"),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        assert!(matches!(
+            configuration().await?,
+            crate::AcpConfigCacheState::Ready { .. }
+        ));
+    }
+    let path = runtime
+        .store
+        .paths()
+        .draft_session_dir(&original.thread_id)?;
+    assert_eq!(std::fs::read_dir(path.parent().unwrap())?.count(), 1);
+    assert!(fixture.business_sessions()?.is_empty());
+    assert!(runtime.sessions.get(&original.session_id).is_none());
+    assert!(
+        runtime
+            .agent_facility
+            .worktrees
+            .get(original.thread_id.as_str())
+            .is_none()
+    );
+    for project in [&fixture.workspace, &other] {
+        assert!(
+            runtime
+                .store
+                .directory_members_for_project(&project.id)?
+                .is_empty()
+        );
+    }
+    let calls = std::fs::read_to_string(fixture.home.path().join("probe-calls"))?;
+    assert_eq!(
+        calls
+            .lines()
+            .filter(|method| *method == "session/new")
+            .count(),
+        1
+    );
+    assert_eq!(
+        calls
+            .lines()
+            .filter(|method| *method == "session/prompt")
+            .count(),
+        0
+    );
+    runtime.shutdown_runtime().await?;
+
+    let restarted = crate::StudioRuntime::initialize(crate::StudioRuntimeOptions {
+        studio_home: Some(fixture.home.path().join("studio")),
+        host: crate::StudioHostKind::Test,
+        host_mcp_source: crate::HostMcpSource::External,
+        ..crate::StudioRuntimeOptions::desktop()
+    })
+    .await?;
+    let restored_revision = restarted
+        .read_settings()?
+        .config
+        .settings
+        .acp_accounts
+        .into_iter()
+        .find(|definition| definition.account_id == account)
+        .context("reloaded account")?
+        .connection_revision;
+    let state = restarted
+        .read_acp_initial_configuration(account, restored_revision, false)
+        .await?;
+    let crate::AcpConfigCacheState::Ready { snapshot } = state else {
+        anyhow::bail!("fresh persisted configuration was not reused: {state:?}");
+    };
+    assert_eq!(snapshot.config_options, Some(Vec::new()));
+    assert_eq!(
+        std::fs::read_to_string(fixture.home.path().join("probe-calls"))?,
+        calls
+    );
+    assert_eq!(
+        restarted.get_or_create_session_draft().await?.identity,
+        original
+    );
+    restarted.shutdown_runtime().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn configuration_probe_filters_its_history_without_retiring_a_running_account() -> Result<()>
+{
+    let fixture = Fixture::new("probe-no-close").await?;
+    let runtime = &fixture.runtime;
+    let mut open = fixture.open().await?;
+    Fixture::ready(&mut open).await?;
+    let original = fixture.pid("pid")?;
+    timeout(Duration::from_secs(15), async {
+        loop {
+            if matches!(
+                runtime
+                    .read_acp_initial_configuration("business-peer", fixture.revision, false)
+                    .await?,
+                crate::AcpConfigCacheState::Ready { .. }
+            ) {
+                return Ok::<_, anyhow::Error>(());
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await??;
+    assert_eq!(fixture.pid("pid")?, original);
+    assert_eq!(fixture.business_sessions()?.len(), 1);
+    let probe_dir = runtime.store.paths().acp_probe_dir("business-peer")?;
+    std::fs::write(
+        fixture.home.path().join("listed.json"),
+        serde_json::to_vec(&serde_json::json!([
+            {"sessionId":"probe-1","cwd":fixture.workspace.path},
+            {"sessionId":"lost-probe-id","cwd":probe_dir},
+            {"sessionId":"real-history","cwd":fixture.workspace.path},
+        ]))?,
+    )?;
+    let listed = runtime
+        .list_acp_sessions(open.target.clone(), ListSessionsRequest::new())
+        .await?;
+    assert_eq!(listed.sessions.len(), 1);
+    assert_eq!(listed.sessions[0].session_id.to_string(), "real-history");
+    let rejected = fixture
+        .open_intent(AcpOpenIntent::Load {
+            session_id: "probe-1".into(),
+        })
+        .await;
+    assert!(rejected.is_err());
+    let calls = std::fs::read_to_string(fixture.home.path().join("probe-calls"))?;
+    assert_eq!(calls.lines().collect::<Vec<_>>(), ["session/new"]);
+    let run = runtime
+        .prompt_acp_session(open.target.clone(), vec!["still connected".into()])
+        .await?;
+    let observer = open.observation.as_mut().context("original observation")?;
+    timeout(Duration::from_secs(15), async {
+        loop {
+            if let AcpSessionEvent::Completed { completed } =
+                observer.recv().await.context("observer ended")?
+            {
+                assert_eq!(completed.run, run);
+                assert!(completed.result.is_ok());
+                return Ok::<_, anyhow::Error>(());
+            }
+        }
+    })
+    .await??;
+    runtime.shutdown_runtime().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn invalid_explicit_first_configuration_preserves_input_and_never_sends_prompt() -> Result<()>
+{
+    let fixture = Fixture::new("config").await?;
+    let runtime = &fixture.runtime;
+    let mut draft = save_start_draft(&fixture, crate::ThreadWorkspaceMode::Local).await?;
+    let crate::DraftBackend::Acp { selections, .. } = &mut draft.content.backend else {
+        unreachable!("the fixture selects ACP");
+    };
+    selections.push(crate::DraftAcpSelection {
+        id: "format".into(),
+        value: crate::SessionConfigOptionValue::value_id("unsupported"),
+    });
+    let draft = runtime
+        .save_session_draft(draft.identity.thread_id, draft.revision, draft.content)
+        .await?;
+    let request = draft_request(&fixture, &draft, "invalid-first-configuration");
+    let state = runtime.submit_session_draft(request.clone(), None).await?;
+    assert!(
+        matches!(&state, crate::DraftStartState::AcpNeedsInput { thread_id, error }
+        if thread_id == draft.identity.thread_id.as_str() && error.kind == AcpBusinessFailureKind::InvalidOption)
+    );
+    assert_eq!(runtime.submit_session_draft(request, None).await?, state);
+    assert_eq!(fixture.business_sessions()?.len(), 1);
+    let calls = std::fs::read_to_string(fixture.home.path().join("business-calls"))?;
+    assert_eq!(
+        calls
+            .lines()
+            .filter(|call| *call == "session/prompt")
+            .count(),
+        0
+    );
+    let recovered = runtime
+        .read_session_retry_input(draft.identity.thread_id.clone())
+        .await?
+        .context("saved retry input")?;
+    assert_eq!(recovered.content.text, draft.content.text);
+    assert_ne!(
+        runtime.get_or_create_session_draft().await?.identity,
+        draft.identity
+    );
+    runtime.shutdown_runtime().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn first_open_with_lost_reply_is_never_replayed_even_after_restart() -> Result<()> {
+    let fixture = Fixture::new("first-open-reply-lost").await?;
+    let draft = save_start_draft(&fixture, crate::ThreadWorkspaceMode::Local).await?;
+    let request = draft_request(&fixture, &draft, "lost-open-reply");
+    let first = fixture
+        .runtime
+        .submit_session_draft(request.clone(), None)
+        .await;
+    assert!(first.is_err());
+    assert_eq!(
+        fixture.runtime.read_draft_start(request.clone()).await?,
+        Some(crate::DraftStartState::BackendOpening)
+    );
+    assert_eq!(fixture.business_sessions()?.len(), 1);
+    fixture.runtime.shutdown_runtime().await?;
+
+    let restarted = crate::StudioRuntime::initialize(crate::StudioRuntimeOptions {
+        studio_home: Some(fixture.home.path().join("studio")),
+        host: crate::StudioHostKind::Test,
+        host_mcp_source: crate::HostMcpSource::External,
+        ..crate::StudioRuntimeOptions::desktop()
+    })
+    .await?;
+    let original = restarted.get_or_create_session_draft().await?;
+    assert_eq!(original.identity, draft.identity);
+    assert_eq!(original.content.text, draft.content.text);
+    assert_eq!(original.active_start.as_ref(), Some(&request));
+    assert_eq!(
+        restarted
+            .submit_session_draft(request.clone(), None)
+            .await?,
+        crate::DraftStartState::BackendOpening
+    );
+    assert_eq!(fixture.business_sessions()?.len(), 1);
+    let business_calls = std::fs::read_to_string(fixture.home.path().join("business-calls"))?;
+    assert_eq!(
+        business_calls
+            .lines()
+            .filter(|line| *line == "session/prompt")
+            .count(),
+        0
+    );
+    restarted
+        .discard_session_draft(draft.identity.thread_id, draft.revision)
+        .await?;
+    assert_ne!(
+        restarted.get_or_create_session_draft().await?.identity,
+        original.identity
+    );
+    restarted.shutdown_runtime().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn draft_attachments_survive_restart_and_explicit_discard_only_unlinks_owned_files()
+-> Result<()> {
+    let fixture = Fixture::new("normal").await?;
+    let runtime = &fixture.runtime;
+    let draft = save_start_draft(&fixture, crate::ThreadWorkspaceMode::Local).await?;
+    let external = fixture.home.path().join("original.txt");
+    std::fs::write(&external, b"portable contents")?;
+    let draft = runtime
+        .add_session_draft_attachments(
+            draft.identity.thread_id.clone(),
+            draft.revision,
+            "attach-draft-original".into(),
+            vec![crate::ComposerAttachmentSource::LocalFile {
+                path: external.clone(),
+                security_bookmark: None,
+            }],
         )
         .await?;
-    let configured = fixture
-        .runtime
-        .acp_session_snapshot(open.target.clone())
-        .await?;
-    let config = serde_json::to_value(configured.config_options)?;
-    assert_eq!(config[0]["currentValue"], "json");
-    let error = fixture
-        .runtime
-        .prompt_acp_session(open.target.clone(), vec![])
-        .await
-        .unwrap_err();
-    assert_eq!(error.kind, AcpBusinessFailureKind::NotReady);
-    fixture
-        .runtime
-        .commit_acp_draft(open.target.clone(), "")
-        .await?;
-    let members = fixture
-        .runtime
+    let source = runtime
         .store
-        .directory_members_for_project(&fixture.workspace.id)?;
-    assert_eq!(members.len(), 1);
-    let committed = fixture
-        .runtime
-        .acp_session_snapshot(open.target.clone())
+        .paths()
+        .draft_session_dir(&draft.identity.thread_id)?;
+    runtime.shutdown_runtime().await?;
+    let restarted = crate::StudioRuntime::initialize(crate::StudioRuntimeOptions {
+        studio_home: Some(fixture.home.path().join("studio")),
+        host: crate::StudioHostKind::Test,
+        host_mcp_source: crate::HostMcpSource::External,
+        ..crate::StudioRuntimeOptions::desktop()
+    })
+    .await?;
+    let recovered = restarted.get_or_create_session_draft().await?;
+    assert_eq!(recovered.identity, draft.identity);
+    assert_eq!(recovered.content, draft.content);
+    assert_eq!(recovered.attachments, draft.attachments);
+    let attachment = recovered
+        .attachments
+        .first()
+        .context("persistent attachment")?;
+    let bytes = restarted
+        .read_session_draft_attachment(recovered.identity.thread_id.clone(), attachment.id.clone())
         .await?;
-    assert_eq!(snapshot.acp_session_id, committed.acp_session_id);
-    fixture.runtime.close_acp_session(open.target).await?;
-    fixture.runtime.shutdown_runtime().await?;
-    assert_eq!(members[0].session.title, "New Session");
+    assert_eq!(bytes, b"portable contents");
+    restarted
+        .discard_session_draft(recovered.identity.thread_id, recovered.revision)
+        .await?;
+    assert!(!source.exists());
+    assert_eq!(std::fs::read(external)?, b"portable contents");
+    restarted.shutdown_runtime().await?;
     Ok(())
 }
 
 #[tokio::test]
-async fn closing_unused_draft_does_not_publish_it() -> Result<()> {
-    let fixture = Fixture::new("normal").await?;
-    let mut open = fixture
-        .open_intent(AcpOpenIntent::Draft {
-            workspace_mode: crate::ThreadWorkspaceMode::Local,
-            delegation_mode: None,
-            delegation_preference: None,
-            mode: None,
-        })
-        .await?;
-    Fixture::ready(&mut open).await?;
-    let closed = fixture.runtime.close_acp_session(open.target).await?;
-    assert!(closed.local_complete, "{closed:?}");
-    assert!(
-        fixture
-            .runtime
-            .store
-            .directory_members_for_project(&fixture.workspace.id)?
-            .is_empty()
-    );
-    fixture.runtime.shutdown_runtime().await?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn worktree_draft_close_and_committed_recovery_after_app_exit() -> Result<()> {
-    use crate::studio::worktree::worktree_lease::WorktreeLeaseState;
+async fn draft_worktree_is_prepared_at_first_input_and_recovered_after_restart() -> Result<()> {
     let fixture = Fixture::new("config").await?;
     for args in [
         vec!["init", "--quiet"],
@@ -568,97 +870,69 @@ async fn worktree_draft_close_and_committed_recovery_after_app_exit() -> Result<
             String::from_utf8_lossy(&output.stderr)
         );
     }
-    let mut open = fixture
-        .open_intent(AcpOpenIntent::Draft {
-            workspace_mode: crate::ThreadWorkspaceMode::Worktree,
-            delegation_mode: None,
-            delegation_preference: None,
-            mode: None,
-        })
-        .await?;
-    Fixture::ready(&mut open).await?;
-    let lease = fixture
+    let draft = save_start_draft(&fixture, crate::ThreadWorkspaceMode::Worktree).await?;
+    let draft = fixture
         .runtime
-        .agent_facility
-        .worktrees
-        .get(&open.target.thread_id)
-        .context("draft worktree lease")?;
-    assert_eq!(lease.state, WorktreeLeaseState::Active);
+        .add_session_draft_attachments(
+            draft.identity.thread_id.clone(),
+            draft.revision,
+            "attach-before-promotion".into(),
+            vec![crate::ComposerAttachmentSource::Bytes {
+                filename: "first.txt".into(),
+                bytes: std::sync::Arc::from(b"attached on first input".as_slice()),
+            }],
+        )
+        .await?;
+    let attachment_id = draft.attachments[0].id.clone();
+    let id = draft.identity.thread_id.clone();
+    let source = fixture.runtime.store.paths().draft_session_dir(&id)?;
+    use std::os::unix::fs::MetadataExt;
+    let original_inode = source.metadata()?.ino();
+    assert!(source.is_dir());
     assert!(
         fixture
             .runtime
             .agent_facility
             .worktrees
-            .is_creating(&open.target.thread_id)
+            .get(id.as_str())
+            .is_none()
     );
-    assert_ne!(lease.path, fixture.workspace.path);
-    let opened = fixture.business_sessions()?;
-    assert_eq!(opened.len(), 1, "one actual business worktree open");
-    assert_eq!(opened[0]["cwd"], lease.path);
-    let closed = fixture
+    assert!(!fixture.home.path().join("sessions").exists());
+    let request = draft_request(&fixture, &draft, "first-accepted-worktree");
+    let state = fixture
         .runtime
-        .close_acp_session(open.target.clone())
+        .submit_session_draft(request.clone(), None)
         .await?;
-    assert!(closed.local_complete, "{closed:?}");
-    let retained = fixture
+    let crate::DraftStartState::AcpSettled {
+        target: original,
+        receipt,
+    } = state.clone()
+    else {
+        anyhow::bail!("unexpected first input result {state:?}");
+    };
+    assert_eq!(receipt.operation_id, request.operation_id);
+    assert_eq!(original.thread_id, id.as_str());
+    assert_eq!(original.agent_id, draft.identity.agent_id.as_str());
+    assert_eq!(original.session_id, draft.identity.session_id.as_str());
+    assert!(!source.exists());
+    let formal = fixture
         .runtime
-        .agent_facility
-        .worktrees
-        .get(&open.target.thread_id)
-        .context("retained worktree lease")?;
-    assert_eq!(retained.state, WorktreeLeaseState::Preserved);
-    assert!(
-        !fixture
-            .runtime
-            .agent_facility
-            .worktrees
-            .is_creating(&open.target.thread_id)
-    );
-    assert!(std::path::Path::new(&retained.path).is_dir());
-    assert!(
-        fixture
-            .runtime
-            .recovery
-            .snapshot()
-            .iter()
-            .any(|issue| issue.thread_id.as_deref() == Some(open.target.thread_id.as_str()))
-    );
-    assert!(
-        fixture
-            .runtime
-            .store
-            .directory_members_for_project(&fixture.workspace.id)?
-            .is_empty()
-    );
-    let mut committed = fixture
-        .open_intent(AcpOpenIntent::Draft {
-            workspace_mode: crate::ThreadWorkspaceMode::Worktree,
-            delegation_mode: None,
-            delegation_preference: None,
-            mode: None,
-        })
-        .await?;
-    Fixture::ready(&mut committed).await?;
-    fixture
-        .runtime
-        .commit_acp_draft(committed.target.clone(), "Start work in the ACP worktree")
-        .await?;
-    assert!(
-        !fixture
-            .runtime
-            .agent_facility
-            .worktrees
-            .is_creating(&committed.target.thread_id)
-    );
+        .store
+        .paths()
+        .session_paths(&fixture.workspace.id, id.as_str())?;
+    assert_eq!(formal.root().metadata()?.ino(), original_inode);
     assert_eq!(
         fixture
             .runtime
-            .store
-            .directory_members_for_project(&fixture.workspace.id)?
-            .len(),
-        1
+            .read_session_draft_attachment(id.clone(), attachment_id)
+            .await?,
+        b"attached on first input"
     );
-    let original = committed.target.clone();
+    assert_eq!(
+        fixture.runtime.submit_session_draft(request, None).await?,
+        state
+    );
+    assert_eq!(fixture.business_sessions()?.len(), 1);
     let committed_lease = fixture
         .runtime
         .agent_facility
@@ -679,7 +953,6 @@ async fn worktree_draft_close_and_committed_recovery_after_app_exit() -> Result<
     let before_exit = std::fs::read_to_string(&calls_path)?;
     let pid = fixture.pid("pid")?;
     let started = pl_provider_fixture::proc_start_ticks(pid).context("original ACP process")?;
-    drop(committed);
     let report = fixture
         .runtime
         .shutdown_runtime_for_exit(28_000, Vec::new())

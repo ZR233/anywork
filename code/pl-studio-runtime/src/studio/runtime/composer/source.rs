@@ -165,13 +165,38 @@ impl PreparedSource {
             .media_type
             .as_deref()
             .context("attachment MIME missing")?;
-        let reference = match (&self.normalized, &self.original) {
-            (Some(bytes), _) => {
-                self.original.verify_version().await?;
-                store.retain_bytes(bytes.clone(), media_type).await?
-            }
-            (None, Source::Bytes(bytes)) => store.retain_bytes(bytes.clone(), media_type).await?,
-            (None, Source::File { lease, version, .. }) => {
+        let reference = if let Some(bytes) = &self.normalized {
+            self.original.verify_version().await?;
+            store.retain_bytes(bytes.clone(), media_type).await?
+        } else {
+            self.retain_original(store, media_type, cancellation)
+                .await?
+        };
+        ensure!(
+            Some(reference.byte_len()) == self.facts.bytes,
+            "attachment changed while archiving"
+        );
+        Ok(reference)
+    }
+
+    pub(in crate::studio::runtime) async fn retain_draft_original(
+        &self,
+        store: &FileResourceStore,
+        cancellation: CancellationToken,
+    ) -> Result<ResourceReference> {
+        self.retain_original(store, self.original_media_type, cancellation)
+            .await
+    }
+
+    async fn retain_original(
+        &self,
+        store: &FileResourceStore,
+        media_type: &str,
+        cancellation: CancellationToken,
+    ) -> Result<ResourceReference> {
+        let reference = match &self.original {
+            Source::Bytes(bytes) => store.retain_bytes(bytes.clone(), media_type).await?,
+            Source::File { lease, version, .. } => {
                 let mut lease = lease.lock().await;
                 version.verify(&lease).await?;
                 lease.rewind().await?;
@@ -184,8 +209,8 @@ impl PreparedSource {
             }
         };
         ensure!(
-            Some(reference.byte_len()) == self.facts.bytes,
-            "attachment changed while archiving"
+            reference.byte_len() == self.original_len,
+            "attachment changed while retaining its contents"
         );
         Ok(reference)
     }

@@ -73,18 +73,23 @@ abstract class AcpStartComposerViewState with _$AcpStartComposerViewState {
     @Default(false) bool serviceEnabled,
     @Default(false) bool ready,
     @Default(false) bool preparing,
-    String? preparedThreadId,
+    @Default(false) bool draftFrozen,
+    @Default(false) bool configurationStale,
+    @Default(false) bool authenticationRequired,
+    String? retryInputId,
+    @Default(<AcpConfigControlPresentation>[])
+    List<AcpConfigControlPresentation> configurationControls,
     @Default(<AttachmentRef>[]) List<AttachmentRef> stagedAttachments,
     String? failureMessage,
   }) = _AcpStartComposerViewState;
 
-  bool get canEditDraft => true;
+  bool get canEditDraft => !submitting && !draftFrozen;
 
   bool get canCreate =>
       accountId != null &&
       serviceEnabled &&
       ready &&
-      !submitting &&
+      canEditDraft &&
       (text.trim().isNotEmpty || stagedAttachments.isNotEmpty);
 }
 

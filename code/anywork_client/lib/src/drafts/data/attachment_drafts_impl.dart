@@ -1,6 +1,5 @@
 import 'dart:typed_data';
 
-import '../../contracts/stamps.dart';
 import '../../observation/read_model.dart';
 import '../../../models.dart';
 import 'attachment_ledger.dart';
@@ -46,8 +45,6 @@ final class AttachmentReferencesImpl extends ReadModel<AttachmentReferenceBoard>
 
   final Map<OperationId, _FrozenAttachments> _submissions = {};
   final Map<String, CommandLane> _lanes = {};
-  final Map<String, int> _generations = {};
-  final Map<String, int> _revisions = {};
   int _sequence = 0;
   bool _closed = false;
   bool _sealed = false;
@@ -63,6 +60,7 @@ final class AttachmentReferencesImpl extends ReadModel<AttachmentReferenceBoard>
       RemoteUrlAttachmentSource(:final filename, :final url) =>
         filename ?? Uri.tryParse(url)?.pathSegments.lastOrNull ?? url,
       BytesAttachmentSource(:final filename) => filename,
+      SavedDraftAttachmentSource(:final filename) => filename,
     };
     final extension = filename.split('.').last.toLowerCase();
     final bytes = source is BytesAttachmentSource ? source.bytes : null;
@@ -151,13 +149,13 @@ final class AttachmentReferencesImpl extends ReadModel<AttachmentReferenceBoard>
     required String workspaceId,
     required ThreadModeId mode,
     required List<AttachmentSource> sources,
-  }) => _add(newThreadBinding(workspaceId), sources);
+  }) => _dependencies.startDraft.addAttachments(workspaceId, sources);
 
   Future<void> addNewThreadRemote({
     required String workspaceId,
     required ThreadModeId mode,
     required String url,
-  }) => _add(newThreadBinding(workspaceId), [
+  }) => _dependencies.startDraft.addAttachments(workspaceId, [
     AttachmentSource.remoteUrl(url.trim()),
   ]);
 
@@ -165,50 +163,20 @@ final class AttachmentReferencesImpl extends ReadModel<AttachmentReferenceBoard>
     required String workspaceId,
     required ThreadModeId mode,
     required Uint8List pngBytes,
-  }) => _add(newThreadBinding(workspaceId), [
+  }) => _dependencies.startDraft.addAttachments(workspaceId, [
     AttachmentSource.bytes(clipboardImageFilename(pngBytes), pngBytes),
   ]);
 
   Future<void> removeNewThreadDraft(String workspaceId, String draftId) =>
-      _remove(newThreadBinding(workspaceId), draftId);
+      _dependencies.startDraft.removeAttachment(workspaceId, draftId);
 
-  void seedNewThreadIfEmpty(String workspaceId, ComposerThreadState incoming) {
-    if (_closed ||
-        _sealed ||
-        state.newThread(workspaceId).attachments.isNotEmpty)
-      return;
-    _remember(incoming.attachments);
-    _ownership.adopt(
-      'start:$workspaceId',
-      incoming.attachments.map((item) => item.id),
-    );
-    _put(workspaceId, incoming);
+  @override
+  void showSessionDraft(ComposerThreadState draft) {
+    if (!_closed) state = AttachmentReferenceBoard(sessionDraft: draft);
   }
 
   void reportNewThreadFailure(String workspaceId, Object error) =>
-      _put(workspaceId, state.newThread(workspaceId).reportFailure(error));
-
-  ComposerDraftBinding newThreadBinding(String workspaceId) =>
-      ComposerDraftBinding(
-        read: () => state.newThread(workspaceId),
-        write: (next) => _put(workspaceId, next),
-        mounted: () => !_closed,
-        draftId: 'start:$workspaceId',
-        generation: () => _generations[workspaceId] ?? 0,
-      );
-
-  void _put(String workspaceId, ComposerThreadState next) {
-    if (_closed) return;
-    _revisions[workspaceId] = (_revisions[workspaceId] ?? 0) + 1;
-    state = state.copyWith(
-      newThreadDrafts: {...state.newThreadDrafts, workspaceId: next},
-    );
-  }
-
-  DraftStamp newThreadStamp(String workspaceId) => DraftStamp(
-    draftId: 'start:$workspaceId',
-    revision: _revisions[workspaceId] ?? 0,
-  );
+      showSessionDraft(state.newThread(workspaceId).reportFailure(error));
 
   void retainFrozen({
     required OperationId operationId,
@@ -261,36 +229,6 @@ final class AttachmentReferencesImpl extends ReadModel<AttachmentReferenceBoard>
     await _release(_ownership.completeSubmission(operationId));
   }
 
-  Future<void> transferNewThread({
-    required String workspaceId,
-    required String threadId,
-    required ComposerDraftBinding destination,
-    required String Function() text,
-    required bool Function() isCurrent,
-    List<AttachmentRef>? frozenAttachments,
-  }) => runLocked(attachmentLaneKeyForNewThread(workspaceId), () async {
-    if (_closed || !destination.mounted() || !isCurrent()) return;
-    final incoming = state.newThread(workspaceId);
-    final current = destination.read();
-    if (current.draft.isNotEmpty || current.attachments.isNotEmpty) {
-      throw StateError('The created conversation already has a draft');
-    }
-    final transferred = frozenAttachments ?? incoming.attachments;
-    final ids = transferred.map((item) => item.id).toSet();
-    _ownership.adopt(destination.draftId, ids);
-    _ownership.detach('start:$workspaceId', ids);
-    _put(
-      workspaceId,
-      incoming.updateAttachments([
-        for (final ref in incoming.attachments)
-          if (!ids.contains(ref.id)) ref,
-      ]),
-    );
-    destination.write(
-      ComposerThreadState.idle(draft: text(), attachments: transferred),
-    );
-  });
-
   Future<void> discard({
     required ComposerDraftBinding binding,
     required String? workspaceId,
@@ -299,15 +237,6 @@ final class AttachmentReferencesImpl extends ReadModel<AttachmentReferenceBoard>
     final released = _ownership.discardDraft(binding.draftId);
     binding.write(const ComposerThreadState.idle());
     await _release(released);
-  }
-
-  Future<void> discardProject(String workspaceId) async {
-    _generations[workspaceId] = (_generations[workspaceId] ?? 0) + 1;
-    await discard(
-      binding: newThreadBinding(workspaceId),
-      workspaceId: workspaceId,
-      threadId: null,
-    );
   }
 
   Future<void> close() async {

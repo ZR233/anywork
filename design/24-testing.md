@@ -25,8 +25,10 @@ Windows 更新相关变更在 PR 质量门禁中运行隔离安装场景。测�
 
 Linux 的工程工具与 helper 分开准备：`linux-inputs` 只构建并共享同次运行的 xtask，`gui-generated` 在工具就绪后即可执行；`remote-helpers` 恢复该工具并构建两个 Linux musl 架构的 helper，与生成检查并行。桌面与原生集成同时等待工具、helper 和 `linux-test-inputs` 的共享测试输入。各作业继续校验构件的来源及适用环境，最终门禁要求路径计划选中的 helper 作业成功；仅生成相关变更不触发 helper。Rust、Flutter 与规模检查不等待 helper。
 
-桌面集成测试通过动态发现与确定性分片执行，各分片无重叠且完整覆盖同一待测集合，不另行维护第二份场景清单。桌面 `smoke` 子集保留基础跨层等待场景；`full` 子集覆盖全部受控桌面集成场景；需要真实外部账号与网络的场景（`acp_real_login`、`chatgpt_real_login`、`acp_agy_conversation`）仅在提供对应环境变量与授权条件时显式启用，不依赖运行期跳过伪装通过。
+桌面集成测试通过动态发现与确定性分片执行，各分片无重叠且完整覆盖同一待测集合，不另行维护第二份场景清单。桌面 `smoke` 子集保留基础跨层等待场景；`full` 子集覆盖全部受控桌面集成场景；需要真实外部账号与网络的场景（`acp_real_login`、`chatgpt_real_login`、`acp_agy_conversation`、`session_draft_native_live`）仅在提供对应环境变量与授权条件时显式启用，不依赖运行期跳过伪装通过。
 `test-project --list` 与执行只使用 `code/anywork/integration_test` 当前发现的 case；请求不存在的 case 会直接以 `unknown desktop case` 失败，不回退到其他场景或空成功。
+
+新会话草稿的 Rust 测试从公开命令驱动草稿、首次提交和恢复，核对目录及租约、对端的 `session/new` 与 `session/prompt` 次数、同一目录提升和附件内容。客户端与桌面测试覆盖切换项目和服务时保留同一份草稿、冻结操作回执、较新的导航，以及配置选项展示。真实 ACP 验收另外记录账号配置探测、选择工作树时的草稿身份、首次提交后的会话和实际工作目录；真实 Native 验收使用指定账号的 GPT-6 Luna 在隔离项目的工作树发送首次输入，并保存原生界面截图。两种真实验收通过各自的显式环境变量启用，沿用官方登录或已配置的环境引用。
 
 首次输入受理、正常消息交接、冷读分页、停止后继续及正常 LSP 绑定隔离已有桌面自动断言，重复的 Rust 场景由桌面套件承接。Rust 测试保留独有的协议变体、计费、存储迁移与损坏、事务回滚、游标边界、错误传播和并发交错；混合测例只移除重复部分，保留独有判定所需的准备与断言。
 
@@ -74,7 +76,7 @@ Waiting 桌面集成场景（`wait_events`）通过隔离主目录与本地回�
 - **消息提交与中断续行（`message_submission`）**：覆盖运行中提交排队、屏障推进、权威历史交接以及取消后继续执行；展示截图仅在显式开启 `ANYWORK_PRESENTATION_SCREENSHOTS` 时采集与校图。
 - **侧栏项目与会话管理（`sidebar`）**：覆盖项目与会话的增删改查、归档/恢复、后端状态过滤与退出清理结果；纯布局对齐、搜索过滤、二级菜单、对话框取消与侧栏宽度持久化已由 UI/单元测试覆盖。
 - **会话语言服务（`thread_lsp_status`）**：在隔离多项目环境中验证语言服务状态往返、重载绑定与关闭后系统进程清理。
-- **真实供应商 opt-in 集成（`acp_real_login`、`chatgpt_real_login`、`acp_agy_conversation`）**：仅在明确提供实时环境与外部账号条件时执行真实登录、配额检查与真实 ACP 对话流程。
+- **真实供应商 opt-in 集成（`acp_real_login`、`chatgpt_real_login`、`acp_agy_conversation`、`session_draft_native_live`）**：仅在明确提供实时环境与外部账号条件时执行真实登录、配额检查与真实 ACP 对话流程。
 
 ### 24.1.4 官方无头工具与界面设计对齐
 

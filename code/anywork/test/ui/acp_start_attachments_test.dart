@@ -9,7 +9,6 @@ import 'package:anywork/src/platform/file_picking.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
 import 'package:anywork_client/accounts.dart';
 import 'package:anywork_client/accounts_ports.dart';
-import 'package:anywork_client/acp_sessions.dart';
 import 'package:anywork_client/models.dart';
 import 'package:anywork_previews/src/features/conversation/timeline/previews/message_attachment_previews.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
@@ -18,8 +17,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../../anywork_client/test/support/acp_business_port.dart';
-import '../support/pump_client_future.dart';
 import 'acp_components_support.dart';
 
 final class _Clipboard implements ClipboardAttachmentReader {
@@ -87,7 +84,7 @@ void main() {
       final board = harness.client.drafts.attachments;
       List<AttachmentRef> draft() =>
           board.state.newThread('workspace').attachments;
-      expect(draft().single.localPath, '/chosen.pdf');
+      expect(draft().single.filename, 'chosen.pdf');
 
       await _openAttachmentMenu(tester, StudioDriverKeys.attachmentUrl);
       await tester.enterText(
@@ -96,13 +93,13 @@ void main() {
       );
       await tester.tap(find.byKey(StudioDriverKeys.attachmentUrlSubmit));
       await tester.pumpAndSettle();
-      expect(draft().last.source, isA<RemoteUrlAttachmentSource>());
+      expect(draft().last.source, isA<SavedDraftAttachmentSource>());
 
       clipboard.readNext = () async =>
           const ClipboardAttachmentFiles(['/from-paste.md']);
       await tester.tap(input);
       await _paste(tester);
-      expect(draft().last.localPath, '/from-paste.md');
+      expect(draft().last.filename, 'from-paste.md');
 
       final bmp = attachmentPreviewBmp();
       clipboard.readNext = () async => ClipboardAttachmentImage(bmp);
@@ -110,7 +107,7 @@ void main() {
       final bitmap = draft().last;
       expect(bitmap.modality, AttachmentModalityView.image);
       expect(bitmap.filename, endsWith('.bmp'));
-      expect(bitmap.previewBytes, bmp);
+      expect(await (bitmap.source as SavedDraftAttachmentSource).read(), bmp);
 
       final drop = tester.widget<DesktopFileDropTarget>(
         find.byType(DesktopFileDropTarget),
@@ -119,7 +116,7 @@ void main() {
         DroppedFileTransfer(name: 'dropped.txt', localPath: '/dropped.txt'),
       ]);
       await tester.pumpAndSettle();
-      expect(draft().last.localPath, '/dropped.txt');
+      expect(draft().last.filename, 'dropped.txt');
       await tester.tap(
         find.byKey(StudioDriverKeys.attachmentRemove(bitmap.id)),
       );
@@ -140,7 +137,7 @@ void main() {
       await _paste(tester);
       expect(controller.text, 'keep plain text');
       expect(draft(), hasLength(4));
-      expect(board.state.newThread('other').attachments, isEmpty);
+      expect(board.state.newThread('other').attachments, hasLength(4));
     },
   );
 
@@ -195,6 +192,7 @@ void main() {
     (tester) async {
       final harness = await AcpComponentHarness.create();
       addTearDown(() => harness.close(tester));
+      final existingOpens = harness.port.calls.length;
       final accounts = harness.graph.accountDomains;
       accounts.adoptOwnerEpoch('attachment-test');
       void publishConnection(int revision) {
@@ -227,39 +225,9 @@ void main() {
         );
       }
 
-      for (final revision in [1, 2]) {
-        final target = AcpSessionTargetView(
-          sessionId: 'draft-session-$revision',
-          agentId: 'draft-agent-$revision',
-          threadId: 'draft-thread-$revision',
-          instance: BigInt.from(revision + 10),
-        );
-        harness.port.sources.add(
-          ControlledAcpObservation([
-            AcpAcceptedFrameView(target: target, hasObservation: true),
-            AcpEventFrameView(
-              AcpReadyEventView(
-                AcpNewSessionResponseView(sessionId: acpRemoteFixture),
-              ),
-            ),
-            const AcpSettledFrameView(AcpSuccessView<void>(null)),
-          ]),
-        );
-      }
-
       final draft = harness.client.drafts.startDraft;
       publishConnection(1);
       draft.setAcpService('workspace', 'account');
-      bool readyFor(String threadId) =>
-          switch (draft.state.acpPreparations['workspace']) {
-            AcpDraftReady(threadId: final prepared) => prepared == threadId,
-            _ => false,
-          };
-      await pumpClientUntil(
-        tester,
-        () => readyFor('draft-thread-1'),
-        'first ACP preparation',
-      );
       final picker = Completer<List<String>>();
       var pickCount = 0;
       await tester.pumpWidget(
@@ -283,11 +251,8 @@ void main() {
       expect(pickCount, 1);
 
       publishConnection(2);
-      await pumpClientUntil(
-        tester,
-        () => readyFor('draft-thread-2'),
-        'replacement ACP preparation',
-      );
+      await tester.pumpAndSettle();
+      expect(harness.port.calls, hasLength(existingOpens));
       expect(draft.state.forProject('workspace').acpAccountId, 'account');
       picker.complete(['/late.txt']);
       await tester.pumpAndSettle();
@@ -300,7 +265,7 @@ void main() {
           .attachments;
       expect(attachments(), isEmpty);
       await _openAttachmentMenu(tester, StudioDriverKeys.attachmentLocal);
-      expect(attachments().single.localPath, '/fresh.txt');
+      expect(attachments().single.filename, 'fresh.txt');
     },
   );
 }

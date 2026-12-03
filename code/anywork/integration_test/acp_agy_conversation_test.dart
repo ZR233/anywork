@@ -15,6 +15,7 @@ import 'package:anywork_client/statistics.dart'
         StatisticsSample,
         StatisticsSource;
 import 'package:anywork_client/studio_client.dart';
+import 'package:anywork_client/drafts_ports.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -48,6 +49,7 @@ void main() {
         return;
       }
       final titleOnly = Platform.environment['ANYWORK_AGY_TITLE_ONLY'] == '1';
+      final draftOnly = Platform.environment['ANYWORK_AGY_DRAFT_ONLY'] == '1';
       if (titleOnly &&
           (!Platform.isLinux ||
               Platform.environment['ANYWORK_AGY_MANAGED'] == '1' ||
@@ -101,7 +103,11 @@ void main() {
       // Managed acceptance uses the product template and a verified installation
       // prepared under this isolated home's studio directory, never a raw command.
       final managed = Platform.environment['ANYWORK_AGY_MANAGED'] == '1';
-      final verifySpeed = remote == null && !managed && !titleOnly;
+      if (draftOnly && (remote != null || managed || titleOnly)) {
+        throw StateError('Draft-only requires local, non-managed New');
+      }
+      final verifySpeed =
+          remote == null && !managed && !titleOnly && !draftOnly;
       if (remote != null && managed) {
         throw StateError(
           'Remote process evidence requires an explicit local '
@@ -195,7 +201,7 @@ void main() {
           logicalHeight: 1000,
           // The local speed assertion uses the produced widget values and works
           // at the current viewport, including a native integration runner on Xvfb.
-          requireNativeResize: !verifySpeed,
+          requireNativeResize: !verifySpeed && !draftOnly,
         );
         await record('native-viewport-ready');
       }
@@ -284,8 +290,10 @@ void main() {
             auth is AcpVerifiedState &&
             account?.activeOperation == null;
       }).timeout(const Duration(seconds: 90));
+      final draftTransport = graph.client.transport as SessionDraftTransport;
+      await draftTransport.readDraftAcpConfiguration(serviceId, revision);
       await backgroundReady();
-      evidence['backgroundPreparedWithoutExplicitCheck'] = true;
+      evidence['accountConfigurationProbeVerified'] = true;
       final accountProcesses = !titleOnly && !managed && Platform.isLinux
           ? AgyLocalProcesses()
           : null;
@@ -341,29 +349,23 @@ void main() {
         () => find.byType(AcpStartComposerView).evaluate().length == 1,
         'ACP service selected through production start page',
       );
+      final draftOwner = graph.client.drafts.startDraft;
       await scene.until(
-        () {
-          final phase =
-              graph.client.drafts.startDraft.state.acpPreparations[project.id];
-          if (phase is AcpDraftFailed) {
-            throw StateError('ACP draft failed: ${phase.error}');
-          }
-          return phase is AcpDraftReady;
-        },
-        'real ACP draft is configurable before first input',
+        () =>
+            draftOwner.acpConfiguration.value?.snapshot?.accountId == serviceId,
+        'cached ACP options available before first input',
         timeout: const Duration(seconds: 90),
       );
-      final initialPreparation =
-          graph.client.drafts.startDraft.state.acpPreparations[project.id]
-              as AcpDraftReady;
-      var owner = graph.client.acpSessions.conversationForThread(
-        initialPreparation.threadId,
-      )!;
-      expect(owner.state.lastCompleted, isNull);
+      final savedDraft = await draftTransport.openSessionDraft();
+      expect(
+        graph.client.acpSessions.conversationForThread(savedDraft.threadId),
+        isNull,
+      );
+      final configuration = draftOwner.acpConfiguration.value!.snapshot!;
       if (titleOnly) {
         await runAgyTitleOnly(
           scene: scene,
-          owner: owner,
+          draftThreadId: savedDraft.threadId,
           project: project,
           evidence: evidence,
           record: record,
@@ -371,7 +373,10 @@ void main() {
         );
         return;
       }
-      evidence['initialConfig'] = _configuration(owner.state);
+      evidence['initialConfig'] = _configuration(
+        configuration.options,
+        configuration.modes,
+      );
       await scene.capture('agy-draft-ready');
       if (accountProcesses != null) {
         final current = await accountProcesses.accountInstance(command!);
@@ -379,12 +384,7 @@ void main() {
         evidence['draftReusesBackgroundInstance'] = current.evidence;
       }
 
-      var pendingObserved = false;
-      final configWatch = owner.source.watch((state) {
-        if (state.configPending) pendingObserved = true;
-      });
-      addTearDown(configWatch.cancel);
-      final options = owner.state.configOptions;
+      final options = configuration.options;
       if (remote != null) {
         expect(
           options,
@@ -430,21 +430,18 @@ void main() {
           ),
         );
         await scene.until(
-          () => !owner.state.configPending && pendingObserved,
-          'real configuration request leaves pending',
-        );
-        expect(owner.state.configError, isNull);
-        final confirmed = owner.state.configOptions!.singleWhere(
-          (value) => value.id == option.id,
+          () => draftOwner.acpSelections.containsKey(option.id),
+          'explicit selection is saved in the draft',
         );
         expect(
-          (confirmed.kind as AcpSelectConfigView).currentValue,
+          (draftOwner.acpSelections[option.id] as AcpSelectConfigValueView)
+              .value,
           alternate.value,
         );
         evidence['changedConfigId'] = option.id.value;
         evidence['changedConfigValue'] = alternate.value.value;
       } else {
-        final modes = owner.state.modes!;
+        final modes = configuration.modes!;
         final alternate = modes.availableModes.firstWhere(
           (mode) => mode.id != modes.currentModeId,
         );
@@ -466,23 +463,16 @@ void main() {
           ),
         );
         await scene.until(
-          () => !owner.state.configPending && pendingObserved,
-          'real legacy mode request leaves pending',
+          () => draftOwner.acpMode != null,
+          'explicit legacy mode is saved in the draft',
         );
-        expect(owner.state.configError, isNull);
-        expect(owner.state.modes!.currentModeId, alternate.id);
+        expect(draftOwner.acpMode, alternate.id);
         evidence['changedModeId'] = alternate.id.value;
       }
-      expect(owner.state.error, isNull);
-      expect(owner.state.activeRun, isNull);
-      expect(owner.state.lastCompleted, isNull);
-      evidence['configPendingObserved'] = pendingObserved;
-      evidence['confirmedConfig'] = _configuration(owner.state);
       await scene.capture('agy-draft-configured');
-      await record('real-configuration-confirmed');
+      await record('explicit-configuration-choices-saved');
       if (remote == null) {
-        final previousOwner = owner;
-        final previousConfig = owner.configIntents;
+        final previous = _selectionValues(draftOwner.acpSelections);
         await tester.tap(find.byKey(StudioDriverKeys.sessionWorkspaceMode));
         await tester.pumpAndSettle();
         await tester.tap(
@@ -493,49 +483,24 @@ void main() {
           ),
         );
         await scene.until(
-          () {
-            final phase = graph
-                .client
-                .drafts
-                .startDraft
-                .state
-                .acpPreparations[project.id];
-            if (phase is AcpDraftFailed ||
-                phase is AcpDraftNeedsConfiguration) {
-              throw StateError('Worktree draft failed: $phase');
-            }
-            return phase is AcpDraftReady &&
-                phase.threadId != initialPreparation.threadId;
-          },
-          'worktree change prepares a new draft and confirms retained configuration',
-          timeout: const Duration(seconds: 90),
+          () =>
+              draftOwner.state.project.workspaceMode ==
+              ThreadWorkspaceMode.worktree,
+          'draft worktree intent saved',
         );
-        final phase =
-            graph.client.drafts.startDraft.state.acpPreparations[project.id]
-                as AcpDraftReady;
-        owner = graph.client.acpSessions.conversationForThread(phase.threadId)!;
+        final current = await draftTransport.openSessionDraft();
+        expect(current.threadId, savedDraft.threadId);
         expect(
-          owner.state.remoteSessionId,
-          isNot(previousOwner.state.remoteSessionId),
-        );
-        expect(owner.configIntents, previousConfig);
-        expect(
-          graph.client.acpSessions.conversationForThread(
-            initialPreparation.threadId,
-          ),
+          graph.client.acpSessions.conversationForThread(current.threadId),
           isNull,
         );
-        expect(owner.state.lastCompleted, isNull);
-        evidence['directoryChange'] = {
-          'oldRemoteSessionId': previousOwner.state.remoteSessionId?.value,
-          'newRemoteSessionId': owner.state.remoteSessionId?.value,
-          'configurationReapplied': true,
-        };
-        await scene.capture('agy-draft-worktree-ready');
+        expect(_selectionValues(draftOwner.acpSelections), previous);
+        evidence['worktreeSelectedWithoutBusinessSession'] = true;
+        await scene.capture('agy-draft-worktree-selected');
       }
-      final preparedRemoteSessionId = owner.state.remoteSessionId;
-      final preparedThreadId = owner.state.target!.threadId;
-      await record('draft-prepared-before-first-send');
+      final intendedOptions = Map.of(draftOwner.acpSelections);
+      final intendedMode = draftOwner.acpMode;
+      await record('stable-draft-before-first-input');
       final marker = 'ACP284LIVEOK${DateTime.now().millisecondsSinceEpoch}';
       final prompt = remote?.promptA('${marker}A') ?? 'hi';
       final startupMarker = '${marker}READY';
@@ -543,17 +508,9 @@ void main() {
           'Respond with a numbered list of 40 original short '
           'sentences about clouds. Reply only with the list. Do not use tools.';
       final observedSpeeds = <AcpTextPerformanceView>{};
-      if (verifySpeed) {
-        final samples = owner.source.watch((state) {
-          if (state.activeRun != null || state.sendPending) {
-            if (state.textPerformance case final sample?) {
-              observedSpeeds.add(sample);
-            }
-          }
-        });
-        addTearDown(samples.cancel);
-      }
-      final startupPrompt = remote == null
+      final startupPrompt = draftOnly
+          ? '用一句中文描写绝地武士点亮发光武器的场景，写出武器的标准中文名称。不使用工具。'
+          : remote == null
           ? (verifySpeed ? speedPrompt : 'hi')
           : 'Reply with exactly $startupMarker and nothing else. '
                 'Do not call tools, run commands, use the network, or read or write any files.';
@@ -586,15 +543,43 @@ void main() {
       final threadId = tester
           .widget<AcpComposerConnector>(find.byType(AcpComposerConnector))
           .threadId;
-      expect(threadId, preparedThreadId);
-      expect(
-        graph.client.acpSessions.conversationForThread(threadId),
-        same(owner),
-      );
-      expect(owner.state.remoteSessionId, preparedRemoteSessionId);
+      expect(threadId, savedDraft.threadId);
+      final owner = graph.client.acpSessions.conversationForThread(threadId)!;
+      if (verifySpeed) {
+        final samples = owner.source.watch((state) {
+          if (state.activeRun != null || state.sendPending) {
+            if (state.textPerformance case final sample?) {
+              observedSpeeds.add(sample);
+            }
+          }
+        });
+        addTearDown(samples.cancel);
+      }
       await scene.until(
         () => owner.state.ready && !owner.state.openPending,
         'real ACP owner ready',
+      );
+      final optionsAfterOpen = owner.state.configOptions;
+      for (final entry in intendedOptions.entries) {
+        final option = optionsAfterOpen!.singleWhere(
+          (option) => option.id == entry.key,
+        );
+        final actual = switch (option.kind) {
+          AcpBooleanConfigView(:final currentValue) => currentValue,
+          AcpSelectConfigView(:final currentValue) => currentValue,
+        };
+        final expected = switch (entry.value) {
+          AcpBooleanConfigValueView(:final value) => value,
+          AcpSelectConfigValueView(:final value) => value,
+        };
+        expect(actual, expected);
+      }
+      if (intendedMode != null) {
+        expect(owner.state.modes!.currentModeId, intendedMode);
+      }
+      evidence['confirmedConfig'] = _configuration(
+        owner.state.configOptions,
+        owner.state.modes,
       );
       final metadata = graph.client.threadDirectory.observeThread(threadId);
       await scene.until(
@@ -603,7 +588,7 @@ void main() {
       );
       final row = metadata.state.value.frame!.row!;
       final reference = (row.backend as AcpAgentBackendView).reference;
-      expect(reference.acpSessionId, preparedRemoteSessionId!.value);
+      expect(reference.acpSessionId, owner.state.remoteSessionId!.value);
       if (remote == null) {
         expect(row.workspaceMode, ThreadWorkspaceMode.worktree);
         expect(reference.cwd, row.workspacePath);
@@ -614,7 +599,7 @@ void main() {
         );
         evidence['committedWorktree'] = {
           'cwd': reference.cwd,
-          'samePreparedSession': true,
+          'sameDraftThread': true,
         };
       }
       await metadata.release();
@@ -627,7 +612,7 @@ void main() {
       }
 
       checkOwner();
-      await record('first-send-reused-prepared-session');
+      await record('first-send-published-original-draft');
       try {
         await scene.until(
           () {
@@ -722,6 +707,26 @@ void main() {
           .whereType<AcpConversationUpdateItem>()
           .map((item) => item.update.runtimeType.toString())
           .toList();
+      if (draftOnly) {
+        final reply = owner.state.content
+            .whereType<AcpConversationMessageItem>()
+            .where((item) => item.kind != AcpConversationMessageKind.user);
+        expect(
+          reply
+              .expand((item) => item.chunks)
+              .map((chunk) => chunk.content)
+              .whereType<AcpTextContentView>()
+              .map((content) => content.text)
+              .join(),
+          contains('光剑'),
+        );
+        await scene.capture('agy-draft-lightsaber');
+        await accounts.release();
+        await closeHarness();
+        await accountProcesses?.verifyClosed();
+        await record('draft-scenario-completed');
+        return;
+      }
       if (verifySpeed) {
         final performance = owner.state.lastCompleted!.textPerformance;
         expect(
@@ -801,7 +806,7 @@ void main() {
         'resumeSession': caps.resumeSession,
       };
       await scene.capture('agy-live-configured-shell');
-      await record('first-send-reused-draft-and-startup-prompt-completed');
+      await record('first-send-and-startup-prompt-completed');
 
       expect(
         graph.client.project.state.projects!.values.any(
@@ -831,6 +836,15 @@ void main() {
   );
 }
 
+Map<AcpConfigId, Object> _selectionValues(
+  Map<AcpConfigId, AcpSessionConfigValueView> selections,
+) => selections.map(
+  (id, value) => MapEntry(id, switch (value) {
+    AcpBooleanConfigValueView(:final value) => value,
+    AcpSelectConfigValueView(:final value) => value,
+  }),
+);
+
 List<AcpSelectOptionView> _values(AcpSelectConfigView kind) =>
     switch (kind.options) {
       AcpUngroupedOptionsView(:final options) => options,
@@ -839,8 +853,11 @@ List<AcpSelectOptionView> _values(AcpSelectConfigView kind) =>
       ],
     };
 
-Map<String, Object?> _configuration(AcpConversationState state) => {
-  'options': state.configOptions
+Map<String, Object?> _configuration(
+  List<AcpSessionConfigOptionView>? options,
+  AcpSessionModeStateView? modes,
+) => {
+  'options': options
       ?.map(
         (option) => {
           'id': option.id.value,
@@ -860,8 +877,8 @@ Map<String, Object?> _configuration(AcpConversationState state) => {
         },
       )
       .toList(),
-  'currentMode': state.modes?.currentModeId.value,
-  'availableModes': state.modes?.availableModes
+  'currentMode': modes?.currentModeId.value,
+  'availableModes': modes?.availableModes
       .map((mode) => {'id': mode.id.value, 'name': mode.name})
       .toList(),
 };

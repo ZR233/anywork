@@ -13,7 +13,7 @@ use crate::studio::records::AcpPeerTitle;
 use crate::{
     AcpBusinessFailureKind, AcpEntryChange, AcpEntryKind, AcpOpenIntent, AcpSessionEvent,
     AcpSessionOpen, ListSessionsRequest, OpenAcpSessionRequest, StudioProductEventKind,
-    StudioProductFrame, StudioProductTopic, StudioProductTopicSubscription, ThreadWorkspaceMode,
+    StudioProductFrame, StudioProductTopic, StudioProductTopicSubscription,
 };
 
 const DEADLINE: Duration = Duration::from_secs(15);
@@ -41,15 +41,8 @@ async fn next_title(directory: &mut StudioProductTopicSubscription, id: &str) ->
     .await?
 }
 
-async fn draft(fixture: &Fixture) -> Result<AcpSessionOpen> {
-    let mut open = fixture
-        .open_intent(AcpOpenIntent::Draft {
-            workspace_mode: ThreadWorkspaceMode::Local,
-            delegation_mode: None,
-            delegation_preference: None,
-            mode: None,
-        })
-        .await?;
+async fn open_root(fixture: &Fixture) -> Result<AcpSessionOpen> {
+    let mut open = fixture.open().await?;
     Fixture::ready(&mut open).await?;
     open.completion.wait().await?;
     Ok(open)
@@ -1076,7 +1069,7 @@ async fn acp_peer_titles_outrank_lists_and_survive_reopen_without_overriding_ali
         let mut directory = runtime
             .subscribe_product_topic(StudioProductTopic::ThreadDirectory)
             .await?;
-        let mut open = draft(&fixture).await?;
+        let mut open = open_root(&fixture).await?;
         let target = open.target.clone();
         let thread = &target.thread_id;
         let current = || {
@@ -1087,9 +1080,14 @@ async fn acp_peer_titles_outrank_lists_and_survive_reopen_without_overriding_ali
                 .context("published root")
                 .map(|(session, _)| session)
         };
-        runtime
-            .commit_acp_draft(target.clone(), "  Fix\n the documentation  ")
-            .await?;
+        ensure!(next_title(&mut directory, thread).await? == "New Session");
+        peer_turn(
+            &fixture,
+            &mut open,
+            "  Fix\n the documentation  ",
+            json!([]),
+        )
+        .await?;
         ensure!(next_title(&mut directory, thread).await? == "Fix the documentation");
         let snapshot = runtime.acp_session_snapshot(target.clone()).await?;
         let remote_id = snapshot.acp_session_id.context("peer session ID")?;
@@ -1263,38 +1261,17 @@ async fn acp_peer_titles_outrank_lists_and_survive_reopen_without_overriding_ali
 }
 
 #[tokio::test]
-async fn first_accepted_acp_input_sets_the_fallback_even_after_a_draft_publication_failure()
--> Result<()> {
+async fn first_accepted_acp_input_sets_the_fallback_after_a_rejected_prompt() -> Result<()> {
     let fixture = Fixture::new("session-titles").await?;
     let runtime = &fixture.runtime;
     let outcome = async {
         let mut directory = runtime
             .subscribe_product_topic(StudioProductTopic::ThreadDirectory)
             .await?;
-        let mut open = draft(&fixture).await?;
+        let mut open = open_root(&fixture).await?;
         let target = open.target.clone();
         let thread = &target.thread_id;
-        let catalog = runtime.store.paths().catalog_file();
-        let original = fixture.home.path().join("catalog-before-draft");
-        tokio::fs::rename(&catalog, &original).await?;
-        tokio::fs::create_dir(&catalog).await?;
-        let frozen = format!(" \t{}\n始标题 ", "初".repeat(78));
-        let failed = runtime.commit_acp_draft(target.clone(), &frozen).await;
-        tokio::fs::remove_dir(&catalog).await?;
-        tokio::fs::rename(&original, &catalog).await?;
-        ensure!(failed.is_err(), "directory publication should have failed");
-        ensure!(
-            runtime
-                .prompt_acp_session(target.clone(), vec![text("never sent")])
-                .await
-                .unwrap_err()
-                .kind
-                == AcpBusinessFailureKind::NotReady
-        );
-        runtime
-            .commit_acp_draft(target.clone(), "retry must not change the first label")
-            .await?;
-        ensure!(next_title(&mut directory, thread).await? == format!("{} 始", "初".repeat(78)));
+        ensure!(next_title(&mut directory, thread).await? == "New Session");
         ensure!(
             runtime
                 .prompt_acp_session(
@@ -1326,9 +1303,8 @@ async fn first_accepted_acp_input_sets_the_fallback_even_after_a_draft_publicati
         ensure!(session.display_title() == "Actual first input");
         ensure!(runtime.close_acp_session(target).await?.local_complete);
 
-        let attachments = draft(&fixture).await?;
+        let attachments = open_root(&fixture).await?;
         let target = attachments.target;
-        runtime.commit_acp_draft(target.clone(), "").await?;
         ensure!(next_title(&mut directory, &target.thread_id).await? == "New Session");
         runtime
             .prompt_acp_session(

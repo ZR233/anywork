@@ -1,0 +1,512 @@
+use pl_studio_runtime::{self as studio, acp_schema};
+use std::sync::Arc;
+
+use super::bridge_runtime::active_bridge;
+use super::convert::acp::bridge_acp_auth_failure;
+use super::convert::acp_business::{draft_configuration, failure, protocol_config_value};
+use super::convert::{records::thread_from_record, thread_stream::bridge_thread};
+use super::handlers::acp_business::composer_receipt;
+use super::types::{
+    BridgeAcpBusinessError, BridgeAcpBusinessFailure, BridgeAcpComposerReceipt, BridgeAcpConfigId,
+    BridgeAcpConfigOption, BridgeAcpConfigValue, BridgeAcpConfigValueId, BridgeAcpModeId,
+    BridgeAcpModeState, BridgeAcpSessionTarget, BridgeAcpWorkspaceMode,
+    BridgeComposerAttachmentSource, BridgeDelegationMode, BridgeDelegationPreference, BridgeError,
+    BridgeNewThreadModelRoute, BridgeThreadPreparationProgress, StartNewThreadResponse,
+    SubmitPromptResponse,
+};
+use crate::frb_generated::StreamSink;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct BridgeSessionDraft {
+    pub session_id: String,
+    pub agent_id: String,
+    pub thread_id: String,
+    pub revision: u64,
+    pub content: BridgeSessionDraftContent,
+    pub attachments: Vec<BridgeDraftAttachment>,
+    pub active_start: Option<BridgeDraftStartRequest>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct BridgeDraftAttachment {
+    pub id: String,
+    pub filename: String,
+    pub byte_size: u64,
+    pub media_type: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct BridgeSessionDraftContent {
+    pub workspace_id: Option<String>,
+    pub workspace_mode: BridgeAcpWorkspaceMode,
+    pub mode: String,
+    pub delegation_mode: Option<BridgeDelegationMode>,
+    pub delegation_preference: Option<BridgeDelegationPreference>,
+    pub backend: BridgeDraftBackend,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum BridgeDraftBackend {
+    Native {
+        route: Option<BridgeNewThreadModelRoute>,
+        service_tier: Option<String>,
+    },
+    Acp {
+        account_id: String,
+        expected_connection_revision: u64,
+        selections: Vec<BridgeDraftAcpSelection>,
+        legacy_mode: Option<BridgeAcpModeId>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct BridgeDraftAcpSelection {
+    pub id: BridgeAcpConfigId,
+    pub value: BridgeAcpConfigValue,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct BridgeAcpDraftConfiguration {
+    pub account_id: String,
+    pub connection_revision: u64,
+    pub server_version: Option<String>,
+    pub fetched_at: i64,
+    pub options: Option<Vec<BridgeAcpConfigOption>>,
+    pub modes: Option<BridgeAcpModeState>,
+}
+
+#[derive(Debug, Clone)]
+pub enum BridgeAcpConfigCacheState {
+    Loading,
+    Ready {
+        snapshot: BridgeAcpDraftConfiguration,
+    },
+    Stale {
+        snapshot: BridgeAcpDraftConfiguration,
+        refreshing: bool,
+        failure: Option<super::types::BridgeAcpAuthFailure>,
+    },
+    Failed {
+        failure: super::types::BridgeAcpAuthFailure,
+    },
+    AuthenticationRequired,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct BridgeDraftStartRequest {
+    pub thread_id: String,
+    pub workspace_id: String,
+    pub expected_revision: u64,
+    pub operation_id: String,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum BridgeDraftStartPhase {
+    Frozen,
+    WorkspacePrepared,
+    Promoted,
+    BackendOpening,
+    BackendReady,
+    Published,
+    InputDispatching,
+}
+
+#[derive(Debug, Clone)]
+pub enum BridgeDraftStartState {
+    Starting {
+        phase: BridgeDraftStartPhase,
+    },
+    NativeSubmitted {
+        response: StartNewThreadResponse,
+    },
+    NativeNeedsInput {
+        thread: super::types::BridgeThread,
+        error: BridgeError,
+    },
+    AcpSubmitted {
+        target: BridgeAcpSessionTarget,
+        receipt: BridgeAcpComposerReceipt,
+    },
+    AcpNeedsInput {
+        thread_id: String,
+        error: BridgeAcpBusinessFailure,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub enum BridgeDraftStartEvent {
+    Progress(BridgeThreadPreparationProgress),
+    State(Box<BridgeDraftStartState>),
+    Failed(BridgeAcpBusinessError),
+}
+
+impl TryFrom<BridgeDraftStartRequest> for studio::DraftStartRequest {
+    type Error = BridgeError;
+
+    fn try_from(request: BridgeDraftStartRequest) -> Result<Self, BridgeError> {
+        Ok(Self {
+            thread_id: studio::ThreadId::new(request.thread_id)?,
+            workspace_id: request.workspace_id,
+            expected_revision: request.expected_revision,
+            operation_id: request.operation_id,
+        })
+    }
+}
+
+pub async fn studio_submit_session_draft(
+    request: BridgeDraftStartRequest,
+    sink: StreamSink<BridgeDraftStartEvent>,
+) -> Result<(), BridgeAcpBusinessError> {
+    let progress = sink.clone();
+    let observer: studio::ThreadPreparationObserver = Arc::new(move |update| {
+        let _ = progress.add(BridgeDraftStartEvent::Progress(update.into()));
+    });
+    let result = async {
+        let state = active_bridge()
+            .await?
+            .studio
+            .submit_session_draft(request.try_into()?, Some(observer))
+            .await
+            .map_err(BridgeError::from)?;
+        start_state(state)
+    }
+    .await;
+    let _ = sink.add(match result {
+        Ok(state) => BridgeDraftStartEvent::State(Box::new(state)),
+        Err(error) => BridgeDraftStartEvent::Failed(error),
+    });
+    Ok(())
+}
+
+pub async fn studio_read_session_draft_start(
+    request: BridgeDraftStartRequest,
+) -> Result<Option<BridgeDraftStartState>, BridgeAcpBusinessError> {
+    active_bridge()
+        .await?
+        .studio
+        .read_draft_start(request.try_into()?)
+        .await
+        .map_err(BridgeError::from)?
+        .map(start_state)
+        .transpose()
+}
+
+pub async fn studio_cancel_session_draft_start(
+    request: BridgeDraftStartRequest,
+) -> Result<bool, BridgeError> {
+    Ok(active_bridge()
+        .await?
+        .studio
+        .cancel_session_draft_start(&request.try_into()?))
+}
+
+fn start_state(
+    state: studio::DraftStartState,
+) -> Result<BridgeDraftStartState, BridgeAcpBusinessError> {
+    use studio::DraftStartState::*;
+    let phase = match state {
+        Frozen => BridgeDraftStartPhase::Frozen,
+        WorkspacePrepared { .. } => BridgeDraftStartPhase::WorkspacePrepared,
+        Promoted => BridgeDraftStartPhase::Promoted,
+        BackendOpening => BridgeDraftStartPhase::BackendOpening,
+        BackendReady { .. } => BridgeDraftStartPhase::BackendReady,
+        Published => BridgeDraftStartPhase::Published,
+        InputDispatching => BridgeDraftStartPhase::InputDispatching,
+        Settled { receipt } => {
+            return Ok(BridgeDraftStartState::NativeSubmitted {
+                response: StartNewThreadResponse {
+                    thread: bridge_thread(thread_from_record(receipt.thread)),
+                    receipt: SubmitPromptResponse {
+                        thread_id: receipt.submission.thread_id,
+                        input_id: receipt.submission.input_id,
+                        revision: receipt.submission.cursor,
+                    },
+                },
+            });
+        }
+        NativeNeedsInput { thread, error } => {
+            return Ok(BridgeDraftStartState::NativeNeedsInput {
+                thread: bridge_thread(thread_from_record(*thread)),
+                error: error.into(),
+            });
+        }
+        AcpSettled { target, receipt } => {
+            return Ok(BridgeDraftStartState::AcpSubmitted {
+                target: target.into(),
+                receipt: composer_receipt(receipt),
+            });
+        }
+        AcpNeedsInput { thread_id, error } => {
+            return Ok(BridgeDraftStartState::AcpNeedsInput {
+                thread_id,
+                error: failure(error)?,
+            });
+        }
+    };
+    Ok(BridgeDraftStartState::Starting { phase })
+}
+
+pub async fn studio_open_session_draft() -> Result<BridgeSessionDraft, BridgeError> {
+    let draft = active_bridge()
+        .await?
+        .studio
+        .get_or_create_session_draft()
+        .await?;
+    draft_view(draft)
+}
+
+pub async fn studio_read_session_retry_input(
+    thread_id: String,
+) -> Result<Option<BridgeSessionDraft>, BridgeError> {
+    active_bridge()
+        .await?
+        .studio
+        .read_session_retry_input(studio::ThreadId::new(thread_id)?)
+        .await?
+        .map(draft_view)
+        .transpose()
+}
+
+pub async fn studio_save_session_draft(
+    thread_id: String,
+    expected_revision: u64,
+    content: BridgeSessionDraftContent,
+) -> Result<BridgeSessionDraft, BridgeError> {
+    let draft = active_bridge()
+        .await?
+        .studio
+        .save_session_draft(
+            studio::ThreadId::new(thread_id)?,
+            expected_revision,
+            content.try_into()?,
+        )
+        .await?;
+    draft_view(draft)
+}
+
+pub async fn studio_discard_session_draft(
+    thread_id: String,
+    expected_revision: u64,
+) -> Result<(), BridgeError> {
+    Ok(active_bridge()
+        .await?
+        .studio
+        .discard_session_draft(studio::ThreadId::new(thread_id)?, expected_revision)
+        .await?)
+}
+
+pub async fn studio_add_session_draft_attachments(
+    thread_id: String,
+    expected_revision: u64,
+    upload_operation: String,
+    sources: Vec<BridgeComposerAttachmentSource>,
+) -> Result<BridgeSessionDraft, BridgeError> {
+    let draft = active_bridge()
+        .await?
+        .studio
+        .add_session_draft_attachments(
+            studio::ThreadId::new(thread_id)?,
+            expected_revision,
+            upload_operation,
+            sources.into_iter().map(Into::into).collect(),
+        )
+        .await?;
+    draft_view(draft)
+}
+
+pub async fn studio_remove_session_draft_attachment(
+    thread_id: String,
+    expected_revision: u64,
+    attachment_id: String,
+) -> Result<BridgeSessionDraft, BridgeError> {
+    let draft = active_bridge()
+        .await?
+        .studio
+        .remove_session_draft_attachment(
+            studio::ThreadId::new(thread_id)?,
+            expected_revision,
+            attachment_id,
+        )
+        .await?;
+    draft_view(draft)
+}
+
+pub async fn studio_read_session_draft_attachment(
+    thread_id: String,
+    attachment_id: String,
+) -> Result<Vec<u8>, BridgeError> {
+    Ok(active_bridge()
+        .await?
+        .studio
+        .read_session_draft_attachment(studio::ThreadId::new(thread_id)?, attachment_id)
+        .await?)
+}
+
+pub async fn studio_read_acp_draft_configuration(
+    account_id: String,
+    expected_connection_revision: u64,
+    refresh: bool,
+) -> Result<BridgeAcpConfigCacheState, BridgeAcpBusinessError> {
+    use studio::AcpConfigCacheState as State;
+    let state = active_bridge()
+        .await?
+        .studio
+        .read_acp_initial_configuration(&account_id, expected_connection_revision, refresh)
+        .await
+        .map_err(BridgeError::from)?;
+    Ok(match state {
+        State::Loading => BridgeAcpConfigCacheState::Loading,
+        State::Ready { snapshot } => BridgeAcpConfigCacheState::Ready {
+            snapshot: draft_configuration(*snapshot)?,
+        },
+        State::Stale {
+            snapshot,
+            refreshing,
+            failure,
+        } => BridgeAcpConfigCacheState::Stale {
+            snapshot: draft_configuration(*snapshot)?,
+            refreshing,
+            failure: failure.map(bridge_acp_auth_failure),
+        },
+        State::Failed { failure } => BridgeAcpConfigCacheState::Failed {
+            failure: bridge_acp_auth_failure(failure),
+        },
+        State::AuthenticationRequired => BridgeAcpConfigCacheState::AuthenticationRequired,
+    })
+}
+
+fn draft_view(source: studio::SessionDraft) -> Result<BridgeSessionDraft, BridgeError> {
+    let content = source.content;
+    let backend = match content.backend {
+        studio::DraftBackend::Native {
+            route,
+            service_tier,
+        } => BridgeDraftBackend::Native {
+            route: route.map(Into::into),
+            service_tier,
+        },
+        studio::DraftBackend::Acp {
+            account_id,
+            expected_connection_revision,
+            selections,
+            legacy_mode,
+        } => BridgeDraftBackend::Acp {
+            account_id,
+            expected_connection_revision,
+            selections: selections
+                .into_iter()
+                .map(draft_selection)
+                .collect::<Result<_, _>>()?,
+            legacy_mode: legacy_mode.map(|mode| BridgeAcpModeId {
+                value: mode.to_string(),
+            }),
+        },
+    };
+    Ok(BridgeSessionDraft {
+        session_id: source.identity.session_id.into_string(),
+        agent_id: source.identity.agent_id.into_string(),
+        thread_id: source.identity.thread_id.into_string(),
+        revision: source.revision,
+        active_start: source.active_start.map(|request| BridgeDraftStartRequest {
+            thread_id: request.thread_id.into_string(),
+            workspace_id: request.workspace_id,
+            expected_revision: request.expected_revision,
+            operation_id: request.operation_id,
+        }),
+        content: BridgeSessionDraftContent {
+            workspace_id: content.workspace_id,
+            workspace_mode: match content.workspace_mode {
+                studio::ThreadWorkspaceMode::Local => BridgeAcpWorkspaceMode::Local,
+                studio::ThreadWorkspaceMode::Worktree => BridgeAcpWorkspaceMode::Worktree,
+            },
+            mode: content.mode.as_str().to_owned(),
+            delegation_mode: content.delegation_mode.map(Into::into),
+            delegation_preference: content.delegation_preference.map(Into::into),
+            backend,
+            text: content.text,
+        },
+        attachments: source
+            .attachments
+            .into_iter()
+            .map(|attachment| BridgeDraftAttachment {
+                id: attachment.id,
+                filename: attachment.filename,
+                byte_size: attachment.resource.byte_len(),
+                media_type: attachment.resource.media_type().to_owned(),
+            })
+            .collect(),
+    })
+}
+
+fn draft_selection(
+    selection: studio::DraftAcpSelection,
+) -> Result<BridgeDraftAcpSelection, BridgeError> {
+    let value = match selection.value {
+        acp_schema::SessionConfigOptionValue::ValueId { value } => BridgeAcpConfigValue::ValueId {
+            value: BridgeAcpConfigValueId {
+                value: value.to_string(),
+            },
+        },
+        acp_schema::SessionConfigOptionValue::Boolean { value } => {
+            BridgeAcpConfigValue::Boolean { value }
+        }
+        _ => {
+            return Err(studio::StudioError::invalid_argument(
+                "unsupported draft ACP option value",
+            )
+            .into());
+        }
+    };
+    Ok(BridgeDraftAcpSelection {
+        id: BridgeAcpConfigId {
+            value: selection.id.to_string(),
+        },
+        value,
+    })
+}
+
+impl TryFrom<BridgeSessionDraftContent> for studio::SessionDraftContent {
+    type Error = BridgeError;
+
+    fn try_from(source: BridgeSessionDraftContent) -> Result<Self, Self::Error> {
+        let backend = match source.backend {
+            BridgeDraftBackend::Native {
+                route,
+                service_tier,
+            } => studio::DraftBackend::Native {
+                route: route.map(Into::into),
+                service_tier,
+            },
+            BridgeDraftBackend::Acp {
+                account_id,
+                expected_connection_revision,
+                selections,
+                legacy_mode,
+            } => studio::DraftBackend::Acp {
+                account_id,
+                expected_connection_revision,
+                selections: selections
+                    .into_iter()
+                    .map(|selection| studio::DraftAcpSelection {
+                        id: selection.id.value.into(),
+                        value: protocol_config_value(selection.value),
+                    })
+                    .collect(),
+                legacy_mode: legacy_mode.map(|mode| mode.value.into()),
+            },
+        };
+        Ok(Self {
+            workspace_id: source.workspace_id,
+            workspace_mode: match source.workspace_mode {
+                BridgeAcpWorkspaceMode::Local => studio::ThreadWorkspaceMode::Local,
+                BridgeAcpWorkspaceMode::Worktree => studio::ThreadWorkspaceMode::Worktree,
+            },
+            mode: studio::mode::ThreadModeId::new(source.mode).map_err(anyhow::Error::from)?,
+            delegation_mode: source.delegation_mode.map(Into::into),
+            delegation_preference: source.delegation_preference.map(Into::into),
+            backend,
+            text: source.text,
+        })
+    }
+}

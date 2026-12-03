@@ -224,8 +224,7 @@ final class AcpConversationSession {
        _previousCompleted = previousCompleted,
        _previousHistory = previousHistory,
        _history = switch (intent) {
-         AcpNewIntentView() ||
-         AcpDraftIntentView() => AcpConversationHistory.newSession,
+         AcpNewIntentView() => AcpConversationHistory.newSession,
          AcpLoadIntentView() => AcpConversationHistory.loadReplay,
          AcpResumeIntentView() => AcpConversationHistory.resumedWithoutHistory,
          AcpRecoverIntentView() => AcpConversationHistory.incomplete,

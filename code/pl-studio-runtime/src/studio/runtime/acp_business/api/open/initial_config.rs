@@ -1,0 +1,113 @@
+use pl_acp::session::{self, schema::*};
+
+use crate::studio::DraftAcpSelection;
+
+pub(super) async fn apply(
+    session: &session::Session,
+    selections: &[DraftAcpSelection],
+    legacy_mode: Option<SessionModeId>,
+) -> Result<(), session::Error> {
+    if let Some(mode) = &legacy_mode {
+        let snapshot = session.snapshot().await?;
+        if snapshot.config_options.is_some()
+            || !snapshot
+                .modes
+                .is_some_and(|modes| modes.available_modes.iter().any(|item| item.id == *mode))
+        {
+            return Err(session::Error::InvalidOption);
+        }
+        session.set_mode(mode.clone()).await?;
+    }
+
+    let mut pending: Vec<_> = selections.iter().collect();
+    while !pending.is_empty() {
+        let snapshot = session.snapshot().await?;
+        let options = snapshot
+            .config_options
+            .ok_or(session::Error::InvalidOption)?;
+        let (index, option) = pending
+            .iter()
+            .enumerate()
+            .filter_map(|(index, selection)| {
+                options
+                    .iter()
+                    .enumerate()
+                    .find(|(_, option)| option.id == selection.id)
+                    .map(|(order, option)| (index, order, option))
+            })
+            .min_by_key(|(_, order, option)| (priority(option.category.as_ref()), *order))
+            .map(|(index, _, option)| (index, option))
+            .ok_or(session::Error::InvalidOption)?;
+        let selection = pending.remove(index);
+        if !supports(option, &selection.value) {
+            return Err(session::Error::InvalidOption);
+        }
+        session
+            .set_config(selection.id.clone(), selection.value.clone())
+            .await?;
+    }
+
+    if !selections.is_empty() || legacy_mode.is_some() {
+        let confirmed = session.snapshot().await?;
+        if let Some(mode) = legacy_mode
+            && !confirmed
+                .modes
+                .is_some_and(|modes| modes.current_mode_id == mode)
+        {
+            return Err(session::Error::InvalidOption);
+        }
+        if selections.iter().any(|selection| {
+            !confirmed.config_options.as_ref().is_some_and(|options| {
+                options.iter().any(|option| {
+                    option.id == selection.id && current_matches(option, &selection.value)
+                })
+            })
+        }) {
+            return Err(session::Error::InvalidOption);
+        }
+    }
+    Ok(())
+}
+
+fn priority(category: Option<&SessionConfigOptionCategory>) -> u8 {
+    match category {
+        Some(SessionConfigOptionCategory::Mode) => 0,
+        Some(SessionConfigOptionCategory::Model) => 1,
+        Some(
+            SessionConfigOptionCategory::ModelConfig | SessionConfigOptionCategory::ThoughtLevel,
+        ) => 2,
+        _ => 3,
+    }
+}
+
+fn supports(option: &SessionConfigOption, value: &SessionConfigOptionValue) -> bool {
+    match (&option.kind, value) {
+        (SessionConfigKind::Boolean(_), SessionConfigOptionValue::Boolean { .. }) => true,
+        (SessionConfigKind::Select(select), SessionConfigOptionValue::ValueId { value }) => {
+            match &select.options {
+                SessionConfigSelectOptions::Ungrouped(items) => {
+                    items.iter().any(|item| item.value == *value)
+                }
+                SessionConfigSelectOptions::Grouped(groups) => groups
+                    .iter()
+                    .flat_map(|group| &group.options)
+                    .any(|item| item.value == *value),
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
+fn current_matches(option: &SessionConfigOption, value: &SessionConfigOptionValue) -> bool {
+    match (&option.kind, value) {
+        (SessionConfigKind::Boolean(boolean), SessionConfigOptionValue::Boolean { value }) => {
+            boolean.current_value == *value
+        }
+        (SessionConfigKind::Select(select), SessionConfigOptionValue::ValueId { value }) => {
+            select.current_value == *value
+                && supports(option, &SessionConfigOptionValue::value_id(value.clone()))
+        }
+        _ => false,
+    }
+}

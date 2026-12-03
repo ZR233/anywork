@@ -122,9 +122,18 @@ pub enum AuthOutcome {
     Verified {
         /// 协商出的服务端身份。
         server: Option<ServerInfo>,
+        /// 空工作目录中建立的会话及其初始选项，早于任何策略探测输入。
+        initial_configuration: ProbeConfiguration,
         /// 仅显式探测动作返回报告；普通检查、登录不发送 prompt。
         report: Option<ProbeReport>,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProbeConfiguration {
+    pub session_id: crate::session::schema::SessionId,
+    pub config_options: Option<Vec<crate::session::schema::SessionConfigOption>>,
+    pub modes: Option<crate::session::schema::SessionModeState>,
 }
 
 /// 宿主探测请求的文本报告或安全失败类别；由宿主策略解释文本。
@@ -268,9 +277,15 @@ pub struct AuthError {
     kind: AuthFailureKind,
     stage: AuthStage,
     source: Option<RedactedRpcFailure>,
+    probe_session_id: Option<crate::session::schema::SessionId>,
 }
 
 impl AuthError {
+    /// A real probe identity confirmed before the failure, including a failed close.
+    #[must_use]
+    pub fn probe_session_id(&self) -> Option<&crate::session::schema::SessionId> {
+        self.probe_session_id.as_ref()
+    }
     /// 失败类别。
     #[must_use]
     pub fn kind(&self) -> AuthFailureKind {
@@ -301,6 +316,7 @@ impl AuthError {
             kind,
             stage,
             source: None,
+            probe_session_id: None,
         }
     }
 
@@ -336,6 +352,7 @@ impl AuthError {
             kind,
             stage,
             source: Some(RedactedRpcFailure { error }),
+            probe_session_id: None,
         }
     }
 }

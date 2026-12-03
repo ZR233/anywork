@@ -47,8 +47,6 @@ pub(crate) struct AcpCloseOutcome {
 }
 
 struct Owned {
-    draft: bool,
-    draft_worktree: Option<(crate::studio::StudioThreadFactory, String)>,
     driver: Option<Driver>,
     join: Option<JoinHandle<Exit>>,
     exit: Option<Exit>,
@@ -190,7 +188,6 @@ impl AcpResources {
         workspace_id: String,
         account_summary: AcpAccountSummary,
         completion: super::AcpSessionCompletion,
-        draft: bool,
     ) -> Arc<Self> {
         let cleanup = pl_acp::auth::CleanupBudget::new(Duration::from_secs(5));
         Arc::new(Self {
@@ -206,8 +203,6 @@ impl AcpResources {
             initial_configuration: AtomicBool::new(false),
             cleanup,
             owned: Mutex::new(Owned {
-                draft,
-                draft_worktree: None,
                 driver: None,
                 join: None,
                 exit: None,
@@ -309,9 +304,7 @@ impl AcpResources {
 
     pub(super) async fn association_published(&self) -> bool {
         let owned = self.owned.lock().await;
-        // `draft` ends when commit takes on publication responsibility, not
-        // when the write succeeds. A failed write still retains its association.
-        !owned.draft && owned.association.is_none()
+        owned.association.is_none()
     }
 
     /// Order a title directory write against this exact generation's close.
@@ -368,15 +361,6 @@ impl AcpResources {
                 }
             }
         }));
-    }
-
-    pub(crate) async fn retain_draft_worktree(
-        &self,
-        factory: crate::studio::StudioThreadFactory,
-        id: String,
-    ) {
-        self.owned.lock().await.draft_worktree = Some((factory, id));
-        self.obligations.store(true, Ordering::Release);
     }
 
     pub(crate) async fn prepare_host_mcp(
@@ -741,34 +725,6 @@ impl AcpResources {
         events: &crate::studio::ProductEventBus,
     ) -> Result<()> {
         let _gate = self.association_gate.lock().await;
-        if self.owned.lock().await.draft {
-            return Ok(());
-        }
-        self.publish_association(events).await
-    }
-
-    /// Explicit first-submission boundary; ordinary shutdown never publishes an unused draft.
-    pub(super) async fn commit_draft(
-        &self,
-        events: &crate::studio::ProductEventBus,
-        first_prompt_text: &str,
-    ) -> Result<()> {
-        let _gate = self.association_gate.lock().await;
-        ensure!(!self.cancellation.is_cancelled(), "ACP draft is closed");
-        {
-            let mut owned = self.owned.lock().await;
-            if owned.draft {
-                let association = owned
-                    .association
-                    .as_mut()
-                    .context("ACP draft association is missing")?;
-                association.session.title =
-                    super::super::thread_title::provisional_title(first_prompt_text);
-                // Freeze the title before the first publication attempt, including
-                // when an unsuccessful commit must settle this same association later.
-                owned.draft = false;
-            }
-        }
         self.publish_association(events).await
     }
 
@@ -863,9 +819,6 @@ impl AcpResources {
                 }));
             }
             owned.association = None;
-            if let Some((factory, id)) = owned.draft_worktree.take() {
-                factory.complete_acp_draft_worktree(&id);
-            }
         }
         Ok(())
     }
@@ -956,7 +909,6 @@ mod tests {
                 service_kind: "custom",
             },
             super::super::AcpSessionCompletion { publication },
-            false,
         )
     }
 

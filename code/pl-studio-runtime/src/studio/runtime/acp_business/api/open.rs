@@ -18,6 +18,17 @@ use crate::{
     AcpSessionTarget, AgentBackend,
 };
 
+mod initial_config;
+
+pub(super) struct InitialRoot {
+    pub(super) draft: Arc<crate::studio::runtime::session_draft::DraftStart>,
+    pub(super) mode: crate::mode::ThreadModeId,
+    pub(super) selections: Vec<crate::studio::DraftAcpSelection>,
+    pub(super) legacy_mode: Option<crate::SessionModeId>,
+    pub(super) lease: Option<crate::studio::worktree::worktree_lease::WorktreeLease>,
+    pub(super) configuration: tokio::sync::oneshot::Sender<Result<(), AcpBusinessFailure>>,
+}
+
 pub(super) struct MemberOpen {
     pub(super) owner: crate::thread_assembler::SessionRuntime,
     pub(super) identity: crate::AgentThreadIdentity,
@@ -251,6 +262,14 @@ impl AcpBusinessOwner {
     }
 
     pub(super) fn begin_open(&self, request: MemberOpen) -> Result<PendingOpen> {
+        self.begin_member_open(request, None)
+    }
+
+    pub(super) fn begin_member_open(
+        &self,
+        request: MemberOpen,
+        mut initial: Option<InitialRoot>,
+    ) -> Result<PendingOpen> {
         let MemberOpen {
             owner,
             identity,
@@ -260,7 +279,7 @@ impl AcpBusinessOwner {
             previous,
             intent,
             cwd,
-            mut business_root,
+            business_root,
             role,
             title,
             usage,
@@ -268,34 +287,28 @@ impl AcpBusinessOwner {
         } = request;
         let agent_id = identity.agent_id.to_string();
         let thread_id = identity.thread_id.to_string();
-        let now = crate::studio::ids::unix_seconds();
+        let now = if initial.is_some() {
+            session_record.created_at
+        } else {
+            crate::studio::ids::unix_seconds()
+        };
         let (publication, published) = tokio::sync::watch::channel(None);
         let completion = AcpSessionCompletion {
             publication: published,
         };
-        let draft = matches!(&intent, AcpOpenIntent::Draft { .. });
         // 远端会话是否为本次新建：只有加载/接管的会话，首个费用报告才可能成为 baseline。
         let session_origin = match &intent {
-            AcpOpenIntent::New | AcpOpenIntent::Draft { .. } => {
-                crate::studio::storage::calls::AcpCostSessionOrigin::Fresh
-            }
+            AcpOpenIntent::New => crate::studio::storage::calls::AcpCostSessionOrigin::Fresh,
             AcpOpenIntent::Load { .. }
             | AcpOpenIntent::Resume { .. }
             | AcpOpenIntent::Recover { .. } => {
                 crate::studio::storage::calls::AcpCostSessionOrigin::Adopted
             }
         };
-        let requested_mode = match &intent {
-            AcpOpenIntent::Draft { mode, .. } => mode.clone(),
-            _ => None,
-        };
-        let resources = AcpResources::new(
-            project.id.clone(),
-            (&definition).into(),
-            completion.clone(),
-            draft,
-        );
-        if identity.parent_agent_id.is_some() && previous.is_none() {
+        let requested_mode = initial.as_ref().map(|root| root.mode.clone());
+        let resources =
+            AcpResources::new(project.id.clone(), (&definition).into(), completion.clone());
+        if initial.is_some() || (identity.parent_agent_id.is_some() && previous.is_none()) {
             resources.begin_initial_configuration();
         }
         let preparation =
@@ -328,20 +341,14 @@ impl AcpBusinessOwner {
                     let workspace_task = MemberWorkspace {
                         project: &project,
                         thread_id: &thread_id,
-                        session: &mut session_record,
-                        business_root: &mut business_root,
+                        session: &session_record,
+                        business_root: &business_root,
                         cwd: cwd.as_deref(),
                         verify_recovery: matches!(intent, AcpOpenIntent::Recover { .. }),
                         usage,
                         config: &business.config,
                     }
-                    .prepare(
-                        &business.factory,
-                        &resources,
-                        &preparation,
-                        draft,
-                        &workspace_cancel,
-                    );
+                    .prepare(&business.factory, &resources, &workspace_cancel);
                     let (usage, cwd, prepared) = prepare_business_connection(
                         &account,
                         workspace_task,
@@ -349,6 +356,13 @@ impl AcpBusinessOwner {
                         &ready_cancel,
                     )
                     .await?;
+                    if let Some(lease) = initial.as_ref().and_then(|root| root.lease.as_ref()) {
+                        business
+                            .factory
+                            .confirm_acp_worktree(lease, &usage, &preparation)
+                            .await
+                            .map_err(|error| projection::preparation(&error.to_string()))?;
+                    }
                     let observer = business
                         .observe_member(MemberProtocol {
                             owner: &owner,
@@ -375,6 +389,14 @@ impl AcpBusinessOwner {
                         .take()
                         .expect("single observation")
                         .send(Ok(observer));
+                    if let Some(root) = &initial {
+                        let draft = root.draft.clone();
+                        let frozen_session = session_record.clone();
+                        tokio::task::spawn_blocking(move || draft.begin_acp_open(frozen_session))
+                            .await
+                            .map_err(|error| projection::preparation(&error.to_string()))?
+                            .map_err(|error| projection::preparation(&error.to_string()))?;
+                    }
                     resources
                         .start(account, prepared.protocol, usage)
                         .await
@@ -400,6 +422,22 @@ impl AcpBusinessOwner {
                         account_id: definition.id,
                         acp_session_id: remote_id.to_string(),
                         cwd: cwd.clone(),
+                    };
+                    let configuration_result = if let Some(root) = initial.as_ref() {
+                        let draft = root.draft.clone();
+                        let reference = reference.clone();
+                        tokio::task::spawn_blocking(move || {
+                            draft
+                                .advance(crate::studio::DraftStartState::BackendReady { reference })
+                        })
+                        .await
+                        .map_err(|error| projection::preparation(&error.to_string()))?
+                        .map_err(|error| projection::preparation(&error.to_string()))?;
+                        initial_config::apply(session, &root.selections, root.legacy_mode.clone())
+                            .await
+                            .map_err(projection::failure)
+                    } else {
+                        Ok(())
                     };
                     let backend = AgentBackend::Acp {
                         reference: reference.clone(),
@@ -454,8 +492,11 @@ impl AcpBusinessOwner {
                         .bind_acp_result_delivery(&identity, &resources)
                         .await
                         .map_err(|error| projection::preparation(&error.to_string()))?;
-                    if !draft && identity.parent_agent_id.is_none() {
+                    if identity.parent_agent_id.is_none() {
                         resources.start_interaction_wakeups().await;
+                    }
+                    if let Some(root) = initial.take() {
+                        let _ = root.configuration.send(configuration_result);
                     }
                     Ok::<_, AcpBusinessFailure>(())
                 })
@@ -478,6 +519,19 @@ impl AcpBusinessOwner {
                 .unwrap_or_else(|_| Err(projection::preparation("ACP preparation panicked")));
             if result.is_err() {
                 let outcome = resources.close().await;
+                if outcome.local_complete
+                    && let (Some(root), Err(error)) = (&initial, &result)
+                    && error.rpc_code == Some(i32::from(crate::acp_schema::ErrorCode::AuthRequired))
+                {
+                    let draft = root.draft.clone();
+                    if let Err(error) = tokio::task::spawn_blocking(move || draft.reject_acp_open())
+                        .await
+                        .map_err(anyhow::Error::from)
+                        .and_then(|result| result)
+                    {
+                        tracing::warn!(%error, "unable to record the rejected ACP session open");
+                    }
+                }
                 if let (Err(error), Some(exit)) = (&mut result, outcome.exit) {
                     error.auth_methods = projection::methods(exit.auth_methods);
                 }
@@ -535,7 +589,7 @@ impl AcpBusinessOwner {
             .retain_workflow_plan(wp_owner)
             .map_err(|error| projection::preparation(&error.to_string()))?;
         let intent = match intent {
-            AcpOpenIntent::New | AcpOpenIntent::Draft { .. } => sdk::Open::New,
+            AcpOpenIntent::New => sdk::Open::New,
             AcpOpenIntent::Load { session_id: id } => sdk::Open::Load(id.into()),
             AcpOpenIntent::Resume { session_id: id } => sdk::Open::Resume(id.into()),
             AcpOpenIntent::Recover { session_id: id } => sdk::Open::Recover(id.into()),
@@ -569,8 +623,8 @@ impl AcpBusinessOwner {
 struct MemberWorkspace<'a> {
     project: &'a WorkspaceRecord,
     thread_id: &'a str,
-    session: &'a mut SessionDirectoryRecord,
-    business_root: &'a mut String,
+    session: &'a SessionDirectoryRecord,
+    business_root: &'a str,
     cwd: Option<&'a str>,
     verify_recovery: bool,
     usage: Option<WorkspaceUsageLease>,
@@ -582,25 +636,8 @@ impl MemberWorkspace<'_> {
         self,
         factory: &StudioThreadFactory,
         resources: &AcpResources,
-        preparation: &impl crate::thread_assembler::WorkspaceBindingAdmission,
-        draft: bool,
         cancellation: &CancellationToken,
     ) -> Result<(WorkspaceUsageLease, String), AcpBusinessFailure> {
-        let draft_worktree =
-            if draft && self.session.workspace_mode == crate::ThreadWorkspaceMode::Worktree {
-                resources
-                    .retain_draft_worktree(factory.clone(), self.thread_id.to_owned())
-                    .await;
-                let lease = factory
-                    .prepare_acp_root_worktree(self.thread_id, self.project)
-                    .await
-                    .map_err(|error| projection::preparation(&error.to_string()))?;
-                *self.business_root = lease.path.clone();
-                self.session.workspace_path = self.business_root.clone();
-                Some(lease)
-            } else {
-                None
-            };
         let usage = match self.usage {
             Some(usage) => usage,
             None => factory
@@ -648,12 +685,6 @@ impl MemberWorkspace<'_> {
         }
         if cancellation.is_cancelled() {
             return Err(projection::preparation("ACP preparation cancelled"));
-        }
-        if let Some(lease) = &draft_worktree {
-            factory
-                .confirm_acp_worktree(lease, &usage, preparation)
-                .await
-                .map_err(|error| projection::preparation(&error.to_string()))?;
         }
         Ok::<_, AcpBusinessFailure>((usage, cwd))
     }

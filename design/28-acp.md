@@ -213,7 +213,7 @@ Open 在发送 new/load/resume 前交付本次观察入口，同一流保留回�
 
 准备 owner 通过 `Session::opened() -> Result<schema::SessionId, Error>` 取得同一次 open 的最终结算，结算只保留真实对端 ID 或真实失败，不复制内容更新或配置列表。它由原有序 setup/fail_open 写入口完成，观察窗口失效不丢结算，重复等待返回原结果，等待者取消不撤销 open；连接先断开或关闭等未成功路径也必须结束等待。观察入口仍在请求前交付，owner 不能消费或转发显示 Observer 来等待 Ready，显示缺口也不能驱动目录提交。这个结算只证明协议打开结果，不证明产品发布、进程或租约已收束。
 
-Studio 的 `AcpSessionOpen` 同时交付 target、可选的唯一观察入口及 `completion: AcpSessionCompletion`。`completion.wait()` 可重复等待原 Preparation 的结算结果，New/Load/Resume/Recover 为产品发布，Draft 为可配置草稿准备就绪。并发冷重开共享同一准备结果，已发布实例返回已完成句柄。原观察失效但会话仍存活时，Recover 从该实例重新建立内容基线，并交付当时实际运行的 prompt 身份。`observation=None` 只表示没有新观察流。接收方先取得完整 open 返回并开始消费回放。等待取消不撤销已受理准备，失败仍返回原准备错误。
+Studio 的 `AcpSessionOpen` 同时交付 target、可选的唯一观察入口及 `completion: AcpSessionCompletion`。`completion.wait()` 可重复等待原 Preparation 的结算结果，New/Load/Resume/Recover 均结算正式会话的产品发布。并发冷重开共享同一准备结果，已发布实例返回已完成句柄。原观察失效但会话仍存活时，Recover 从该实例重新建立内容基线，并交付当时实际运行的 prompt 身份。`observation=None` 只表示没有新观察流。接收方先取得完整 open 返回并开始消费回放。等待取消不撤销已受理准备，失败仍返回原准备错误。
 
 传输使用 `AcpSessionFrame` 薄封装。首帧 `Accepted` 交付实例、观察资格及恢复时的状态，`Settled` 只映射一次原准备结算，`Event` 按序交付会话内容页与控制状态。回放事件可早于 Settled，后者只证明产品准备已结算。HTTP open 直接返回同次 POST 的 SSE 流，其他控制和查询使用 target 的独立类型化请求。FRB open 返回持有同一准备与观察资源的具体句柄，逐次读取上述帧，并发 next 明确 Busy。关闭或丢弃观察只释放观察与等待。关闭业务成员仍须调用原 Session close。无新观察的驻留流仍交 Accepted 和原准备 Settled。
 
@@ -223,11 +223,11 @@ Studio 的 `AcpSessionOpen` 同时交付 target、可选的唯一观察入口及
 
 ### 提交、控制与完成
 
-打开意图 `kind=draft` 显式携带 `workspaceMode` 与可空的 `delegationMode` / `delegationPreference`；它不占用远端 `sessionId` 字段。HTTP `/api/v1/acp/sessions/commit-draft` 在原目标对象的顶层字段之外接收可选 `firstPromptText`；FRB `commit_acp_draft` 和 Client `commitDraft` 传原 target 和冻结的首条用户文本（只有附件时为空）。这仍是首次提交前的正式目录发布边界；发布未成功不能 prompt。Studio 只用这段文本派生临时标题，不在 commit 时发送 ACP prompt；同一 target 重复确认不执行第二次 session/new，也不覆盖已发布的标题。
+新会话页面读 Rust 草稿与账号级配置快照。选中 ACP 账号后，缓存未命中才与同一代次的账号连接检查共享一次探测。探测在账号专属目录创建临时协议会话，使用空 MCP 列表，读取初始 `configOptions` 和 `modes`，然后按对端能力关闭。探测不发送提示词、不准备真实项目，也不产生正式目录条目。已确认的探测标识和专属目录用于过滤外部历史。对端的关闭能力只证明资源释放，历史是否被删除取决于对端。
 
-新会话先由选择 ACP 服务的显式意图准备草稿：以已选项目目录或立即准备的新工作树执行一次 session/new，取得真实配置但暂不发布产品目录。Draft 准备沿原 SessionRuntime 注册、观察与关闭边界执行，Ready 仍只证明协议打开，Settled 在该分支证明草稿准备已就绪；业务 New/Load/Resume 的原发布语义不变。目录、服务或冻结设置改变时旧草稿失去发送资格，收束后创建替代 session，迟到结果只结算原资源。只读目录查询与组件重建仍不启动探测。
+配置快照保留协议原有类型。存在但为空的选项列表表示没有动态控件，只有选项列表缺失时才回退到旧协议的模式清单。账号所有者负责缓存刷新、代次和错误，页面保存用户明确选择的值。页面看到的默认值随缓存更新，首次真实打开仍采用对端当次默认值。已经保存的快照按账号启动身份与有效期使用，认证变化撤销原快照；读取不到配置时继续保留草稿。
 
-首次非空提交显式 commit 同一草稿的产品关联，再经原 prompt 通路提交一次输入；未 commit 的草稿不能 prompt。空输入可持有配置草稿但不发布正式会话。commit 与关闭通过原资源所有者串行，普通关闭不发布未使用草稿；一旦进入正式发布责任，失败仍保留同一关联供原路径结算。配置、prompt 或创建结果未知不自动重放，已发布但发送失败保留原会话。外部 session/close 按能力执行，其失败不等于本地责任未释放，也不承诺删除供应商历史。
+统一首次提交先冻结草稿和操作身份，再准备真实工作区、移动同一会话根目录并写入正式清单。ACP 在最终工作目录调用真实 `session/new`，记录返回的远端身份，按模式、模型、推理强度及其他选项的依赖顺序逐项读取、应用和验证用户选择。发布正式目录后，通过原 Composer 提交首条输入。配置或输入明确失败时保留正式会话与未发输入；远端创建或首条输入结果未知时，通过既有身份与回执对账，避免重复调用。首次提交的目录与恢复契约见 [15.5](./15-session-storage.md#155-新会话草稿与首次提交)。
 
 通用官方 ABI `AcpPromptRequest { target, content: Vec<ContentBlock> }` 完整保留，消费正式 `ContentBlock` 并按对端 `promptCapabilities` 校验；产品输入框（含新建会话与已有会话）另提供平行的按来源提交入口 `submitComposer(target, operationId, text, sourceRefs)`，在 Rust 后端经统一 `AcpChannel`（共享 `attachment_delivery` 规划器与分层回退）生成官方块后复用同一业务发布、workflow 注入与单运行准入。ACP 附件优先按协商能力与安全载荷预算（防撑爆观察窗口）直投 `Image`（含经 Rust 自动归一化转码的 BMP/ICO/TIFF） / 小文本 `TextResource` / 小文件 `BlobResource`；不满足时自动回退为**单份位置表达**（仅使用 `host` / `workspace` 两域；已证明对端可解析、可读且授权时发单个 `ResourceLink`，否则发单个结构化文本位置块并将文件名作为数据隔离，绝不重复双发；未落盘粘贴内容先单次落盘至会话 `temp/uploads/`）。对有效图片，无论直投还是位置回退均在会话资源库生成有界 UI 展示预览快照并返回 `previewAttachmentId`，确保用户消息气泡直接显示图片而非纯文本位置卡（且预览快照仅用于界面呈现，不改变对端收到的协议块）。最多一个活动 prompt，busy 明确拒绝。独立业务驱动同时推进更新、有限命令、控制请求完成和 EOF；配置/权限 RPC 的等待不持有整个会话锁，权限只保留 SDK responder、合法选项及当前请求资格，回答后释放，cancel/close 按协议回答 Cancelled。待决权限独立受最多 64 项、保留数据合计 8 MiB 的资源上限约束，消费观察事件不会释放仍待回答的权限额度；回答后归还额度，超限请求立即回答 Cancelled。权限事件无法交付或观察已失效时，取消失去有效观察通路的待决权限，后续请求不再积存；活动 prompt 与其他控制仍按实际协议结果继续。
 
@@ -235,7 +235,7 @@ Studio 的 `AcpSessionOpen` 同时交付 target、可选的唯一观察入口及
 
 中断发送前在原 owner 核对已观察的 runtime/运行资格，取消通知只有 session ID 也不能迟到命中新 prompt。后续 send 的替换输入由原受管操作持有：cancel 当前运行、消费合法尾部并真实收束后再提交，已有替换在途返回 Busy，不建立可靠输入队列。只有真实 PromptResponse 或错误才结束运行，输出文本或 idle 不构成成功，不自动重发。
 
-唯一运行对象只保留一个 `last_completed`：本次实例、递增完成序号、实际结果/错误及最多 16 KiB 的可见摘要与截断标记，供后续结果读取使用；不保留第二执行日志或 transcript。公开 Native 创建/提交请求仍只表达 Native；ACP 使用独立 open/prompt/config/permission/interrupt/close 及会话查询操作，由 HTTP/FRB 做薄类型转换，不经过 Native 模型路由或历史 materialize。关闭与准备责任统一见 [14](./14-runtime-host.md#141-统一装配与激活)，不因远端关闭失败复制另一套资源回收框架。
+唯一运行对象只保留一个 `last_completed`：本次实例、递增完成序号、实际结果/错误及最多 16 KiB 的可见摘要与截断标记，供后续结果读取使用；不保留第二执行日志或 transcript。桌面首次提交统一选择 Native 或 ACP；已经发布的 ACP 会话使用独立 open/prompt/config/permission/interrupt/close 及会话查询操作，由 HTTP/FRB 做薄类型转换，不经过 Native 模型路由或历史 materialize。关闭与准备责任统一见 [14](./14-runtime-host.md#141-统一装配与激活)，不因远端关闭失败复制另一套资源回收框架。
 
 跨层载荷复用与 SDK 同次锁定的官方 `agent-client-protocol-schema` 数据类型；产品 wire 只补会话/成员身份、实例与运行资格、观察缺口和操作回执。HTTP 保留官方 ACP 序列化形状，FRB 在桥内转换为可生成的显式联合值，SDK-only Client 消费同一业务事件与结果；保留配置缺失/空列表及 select/boolean 的类型差异。产品层不重新解析 JSON-RPC，也不以不透明 JSON 字符串代替内容和配置类型。
 

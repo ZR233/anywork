@@ -279,7 +279,11 @@ ChatGPT 安装身份保存在 `<Studio home>/data/chatgpt-host.toml`，具有独
 
 会话附件记录区分 `Snapshot` 与 `Location` 两种持久化变体：`Snapshot` 在单次留存、目录加载、运行时传递与输入历史载荷中保存相对于所属会话目录的 `resources/<sha256>` 路径（`storagePath`），唯有附件存储边界可结合会话身份解析宿主绝对路径，拒绝绝对路径与越出 `resources/` 的相对路径，消除旧双 `retain_file` 重复拷贝；`Location` 仅记录提交时的位置标识（`locatorId`）、执行域与展示元信息，真实定位映射保存在受保护的会话产品元数据中，推理准备期由受控 resolver 按当前授权投影，原文件消失或 `temp/uploads/` 归档清理后历史如实呈现“当时的位置，当前不可访问”。旧 `blobs/` 引用和遗留绝对路径仅在具名迁移边界转换，不在正常读取时回退。
 
-旧的全局预入库草稿目录（`data/temp/attachment-drafts/`）及其添加时入库 RPC 已彻底移除。输入框添加本地文件与剪贴板内容仅保存前端轻量引用；点击发送后按 `(operationId, slot)` 在发送操作作用域内接管内容（FRB 经本地授权句柄或 typed bytes 一次接管，HTTP 经流式 multipart/raw body 接管并由 JSON 控制面仅传受权 `sourceRef`，避免 4 MiB JSON 上限与路径越权）。未完成或失败提交的私有操作临时文件随最后一个操作所有者释放而回收，不影响共享可靠资源库或用户原文件；输入处于“结果未知”状态时继续保有冻结引用与操作追踪，已受理会话可靠资源不参与临时回收。机器人转发与 `session_tools` 直接传递已授权可靠源，不再经由 `uploads/` 伪造草稿。应用正常退出不会删除旧版本隔离目录、迁移备份、配置文件或系统凭据；客户端关闭仅负责收束在途资源任务，不得以清空本地数据代替生命周期确认（前端草稿状态契约见 [25](./25-frontend-state.md)）。
+未提交的新会话在 `data/drafts/scopes/` 保留工作室的活动草稿指针，在 `data/drafts/sessions/` 保留该草稿的 `draft.json` 与 `resources/`。两处路径使用稳定身份派生。Rust 以修订号校验并原子保存草稿。文本和附件跨页面、项目选择及进程重启保留。工作区绑定的远程附件必须按原来源校验；本机选择的文件或粘贴内容由草稿资源库接管。首次提交将整个会话目录移入正式路径，派发仍引用同一份资源。草稿资源与发送操作暂存有独立寿命，普通暂存回收器只扫描自己的目录。
+
+账号 ACP 配置缓存位于 `data/acp-config-cache/`，包含可重新获取的协议配置与实际确认的探测身份。快照到期只改变读模型的有效性，历史过滤另外使用所记录的探测身份。
+
+已发布会话的普通 Composer 添加本地文件与剪贴板内容时仅保存前端轻量引用；点击发送后按 `(operationId, slot)` 在发送操作作用域内接管内容（FRB 经本地授权句柄或 typed bytes 一次接管，HTTP 经流式 multipart/raw body 接管并由 JSON 控制面仅传受权 `sourceRef`，避免 4 MiB JSON 上限与路径越权）。未完成或失败提交的私有操作临时文件随最后一个操作所有者释放而回收，不影响共享可靠资源库或用户原文件；输入处于“结果未知”状态时继续保有冻结引用与操作追踪，已受理会话可靠资源不参与临时回收。机器人转发与 `session_tools` 直接传递已授权可靠源，不再经由 `uploads/` 伪造草稿。应用正常退出不会删除旧版本隔离目录、迁移备份、配置文件或系统凭据；客户端关闭仅负责收束在途资源任务，不得以清空本地数据代替生命周期确认（前端草稿状态契约见 [25](./25-frontend-state.md)）。
 
 每个活动 Native 会话由 Current writer 周期捕获完整 Core `ThreadCurrent` 并独立覆盖 `current.json`，同时由独立 History writer 无状态接纳 schema 27 原子事件。Current 保存不等待历史；History 的 pending、flush、压力与失败沿用原 `HistoryChannel` 责任；两者都不读取对方的提交位置。全局调用诊断记录器仍是独立的尽力而为后台任务，其队列积压或写入故障不阻塞会话执行、Current 或 History。历史 pending 在 SQLite 提交前保持原事件和字节，失败可显式重试；Current 的 dirty/错误也独立保留，任何一方成功都不能掩盖另一方失败。
 

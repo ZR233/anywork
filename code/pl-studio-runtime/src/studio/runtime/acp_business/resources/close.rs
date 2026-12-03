@@ -30,7 +30,6 @@ impl AcpResources {
             self.close_host_tools(&mut owned, &mut host_mcp).await;
         }
         let local_complete = owned.join.is_none()
-            && owned.draft_worktree.is_none()
             && owned.association.is_none()
             && owned.activity_join.is_none()
             && owned.title_join.is_none()
@@ -198,15 +197,6 @@ impl AcpResources {
             owned.title_join = None;
             if let Err(error) = result {
                 owned.driver_error = Some(format!("ACP title projection failed: {error}"));
-            }
-        }
-        if owned.draft {
-            owned.association = None;
-            if let Some((factory, id)) = &owned.draft_worktree {
-                match factory.preserve_acp_draft_worktree(id).await {
-                    Ok(()) => owned.draft_worktree = None,
-                    Err(error) => owned.driver_error = Some(error.to_string()),
-                }
             }
         }
         // No driver was launched: dropping it settles SDK opened() waiters.

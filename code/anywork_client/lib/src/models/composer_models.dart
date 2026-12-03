@@ -295,57 +295,30 @@ final class FailedComposerThreadState extends ComposerThreadState {
 }
 
 /// 起始页草稿。相等性按值比较，供 ViewProvider 过滤通知。
-/// Preparation state contains only draft qualification, never a second ACP config snapshot.
-sealed class AcpDraftPreparation {
-  const AcpDraftPreparation(this.generation);
-  final int generation;
-}
-
-final class AcpDraftPreparing extends AcpDraftPreparation {
-  const AcpDraftPreparing(super.generation);
-}
-
-final class AcpDraftReady extends AcpDraftPreparation {
-  const AcpDraftReady(super.generation, this.threadId);
-  final String threadId;
-}
-
-final class AcpDraftFailed extends AcpDraftPreparation {
-  const AcpDraftFailed(super.generation, this.error);
-  final Object error;
-}
-
-final class AcpDraftNeedsConfiguration extends AcpDraftPreparation {
-  const AcpDraftNeedsConfiguration(super.generation, this.threadId, this.error);
-  final String threadId;
-  final Object error;
-}
-
 class StartSessionDraft {
   const StartSessionDraft({
-    this.projects = const {},
+    this.project = const StartSessionProjectDraft(),
     this.modelIntents = const {},
     this.effortIntents = const {},
     this.serviceTierIntents = const {},
     this.preparations = const {},
-    this.acpPreparations = const {},
     this.submitting = false,
+    this.frozen = false,
     this.revision = 0,
   });
 
-  final Map<String, StartSessionProjectDraft> projects;
+  final StartSessionProjectDraft project;
   final Map<String, StartSessionModelIntent> modelIntents;
   final Map<String, String> effortIntents;
   final Map<String, String> serviceTierIntents;
   final Map<String, NewThreadPreparation> preparations;
-  final Map<String, AcpDraftPreparation> acpPreparations;
   final bool submitting;
+  final bool frozen;
+  bool get locked => submitting || frozen;
   final int revision;
 
-  StartSessionProjectDraft forProject(String? workspaceId) {
-    if (workspaceId == null) return const StartSessionProjectDraft();
-    return projects[workspaceId] ?? const StartSessionProjectDraft();
-  }
+  StartSessionProjectDraft forProject(String? workspaceId) =>
+      workspaceId == null ? const StartSessionProjectDraft() : project;
 
   StartSessionModelIntent? modelIntentFor(ThreadModeId mode) =>
       modelIntents[mode.id];
@@ -357,23 +330,23 @@ class StartSessionDraft {
   }
 
   StartSessionDraft copyWith({
-    Map<String, StartSessionProjectDraft>? projects,
+    StartSessionProjectDraft? project,
     Map<String, StartSessionModelIntent>? modelIntents,
     Map<String, String>? effortIntents,
     Map<String, String>? serviceTierIntents,
     Map<String, NewThreadPreparation>? preparations,
-    Map<String, AcpDraftPreparation>? acpPreparations,
     bool? submitting,
+    bool? frozen,
     int? revision,
   }) {
     return StartSessionDraft(
-      projects: projects ?? this.projects,
+      project: project ?? this.project,
       modelIntents: modelIntents ?? this.modelIntents,
       effortIntents: effortIntents ?? this.effortIntents,
       serviceTierIntents: serviceTierIntents ?? this.serviceTierIntents,
       preparations: preparations ?? this.preparations,
-      acpPreparations: acpPreparations ?? this.acpPreparations,
       submitting: submitting ?? this.submitting,
+      frozen: frozen ?? this.frozen,
       revision: revision ?? this.revision,
     );
   }
@@ -383,24 +356,24 @@ class StartSessionDraft {
       identical(this, other) ||
       other is StartSessionDraft &&
           submitting == other.submitting &&
+          frozen == other.frozen &&
           revision == other.revision &&
-          _mapEquals(projects, other.projects) &&
+          project == other.project &&
           _mapEquals(modelIntents, other.modelIntents) &&
           _mapEquals(effortIntents, other.effortIntents) &&
           _mapEquals(serviceTierIntents, other.serviceTierIntents) &&
-          _mapEquals(preparations, other.preparations) &&
-          _mapEquals(acpPreparations, other.acpPreparations);
+          _mapEquals(preparations, other.preparations);
 
   @override
   int get hashCode => Object.hash(
     submitting,
+    frozen,
     revision,
-    _mapHash(projects),
+    project,
     _mapHash(modelIntents),
     _mapHash(effortIntents),
     _mapHash(serviceTierIntents),
     _mapHash(preparations),
-    _mapHash(acpPreparations),
   );
 }
 
@@ -547,20 +520,18 @@ int _mapHash<K, V>(Map<K, V> values) => Object.hashAll(
 );
 
 final class AttachmentReferenceBoard {
-  const AttachmentReferenceBoard({this.newThreadDrafts = const {}});
-  final Map<String, ComposerThreadState> newThreadDrafts;
-  ComposerThreadState newThread(String workspaceId) =>
-      newThreadDrafts[workspaceId] ?? const ComposerThreadState.idle();
-  AttachmentReferenceBoard copyWith({
-    Map<String, ComposerThreadState>? newThreadDrafts,
-  }) => AttachmentReferenceBoard(
-    newThreadDrafts: newThreadDrafts ?? this.newThreadDrafts,
-  );
+  const AttachmentReferenceBoard({
+    this.sessionDraft = const ComposerThreadState.idle(),
+  });
+  final ComposerThreadState sessionDraft;
+
+  ComposerThreadState newThread(String workspaceId) => sessionDraft;
+
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
-      other is AttachmentReferenceBoard &&
-          _mapEquals(newThreadDrafts, other.newThreadDrafts);
+      other is AttachmentReferenceBoard && sessionDraft == other.sessionDraft;
+
   @override
-  int get hashCode => _mapHash(newThreadDrafts);
+  int get hashCode => sessionDraft.hashCode;
 }

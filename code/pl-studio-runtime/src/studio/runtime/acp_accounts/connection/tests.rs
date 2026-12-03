@@ -1414,16 +1414,7 @@ async fn business_open_wakes_retrying_backoff_immediately() -> Result<()> {
                     |deadline| deadline > tokio::time::Instant::now() + Duration::from_secs(10)
                 )
         );
-        let mut open = tokio::time::timeout(
-            Duration::from_secs(5),
-            fixture.open_intent(AcpOpenIntent::Draft {
-                workspace_mode: crate::ThreadWorkspaceMode::Local,
-                delegation_mode: None,
-                delegation_preference: None,
-                mode: None,
-            }),
-        )
-        .await??;
+        let mut open = tokio::time::timeout(Duration::from_secs(5), fixture.open()).await??;
         Fixture::ready(&mut open).await?;
         open.completion.wait().await?;
         assert_eq!(

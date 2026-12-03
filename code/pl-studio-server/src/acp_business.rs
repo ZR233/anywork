@@ -20,16 +20,6 @@ use frames::OpenFrames;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct AcpDraftCommitRequest {
-    pub session_id: String,
-    pub agent_id: String,
-    pub thread_id: String,
-    pub instance: u64,
-    pub first_prompt_text: Option<String>,
-}
-
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct AcpPromptRequest {
     pub target: AcpSessionTarget,
     #[schema(value_type = Vec<serde_json::Value>)]
@@ -90,7 +80,6 @@ pub(crate) struct AcpListRequest {
 pub(crate) fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(open))
-        .routes(routes!(commit_draft))
         .routes(routes!(prompt))
         .routes(routes!(submit_composer))
         .routes(routes!(replace))
@@ -102,35 +91,6 @@ pub(crate) fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(snapshot))
         .routes(routes!(agent_info))
         .routes(routes!(close))
-}
-
-#[utoipa::path(post, path = "/api/v1/acp/sessions/commit-draft", operation_id = "acpSessions.commitDraft",
-    request_body = AcpDraftCommitRequest,
-    responses(StudioApiErrors, (status = 200), (status = 502, body = AcpBusinessFailure)))]
-async fn commit_draft(
-    State(state): State<AppState>,
-    ApiJson(request): ApiJson<AcpDraftCommitRequest>,
-) -> Result<Json<()>, AcpApiError> {
-    let AcpDraftCommitRequest {
-        session_id,
-        agent_id,
-        thread_id,
-        instance,
-        first_prompt_text,
-    } = request;
-    state
-        .runtime
-        .commit_acp_draft(
-            AcpSessionTarget {
-                session_id,
-                agent_id,
-                thread_id,
-                instance,
-            },
-            first_prompt_text.as_deref().unwrap_or_default(),
-        )
-        .await?;
-    Ok(Json(()))
 }
 
 /// Preserve business diagnostics, including original RPC data and auth methods.

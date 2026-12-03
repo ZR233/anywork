@@ -107,8 +107,8 @@ void main() {
       ..updateDraft('closed Thread draft');
     await client.directoryCommands.archiveProject(workspaceId);
     expect(
-      client.drafts.startDraft.state.projects.containsKey(workspaceId),
-      isFalse,
+      client.drafts.startDraft.state.project.text,
+      'closed project draft',
     );
     expect(client.drafts.existingComposer('thread-main')?.state, isNull);
     expect(composer.state.draft, isEmpty);

@@ -5139,6 +5139,20 @@ class AppLocalizationsEn extends AppLocalizations {
   String get acpAuthChecking => 'Checking connection…';
 
   @override
+  String get acpInitialConfigurationStale =>
+      'Showing the last available configuration';
+
+  @override
+  String get sessionDraftRecover => 'Recover first submission';
+
+  @override
+  String get sessionDraftAbandon => 'Abandon submission';
+
+  @override
+  String get sessionDraftAbandonDetails =>
+      'You can start a new draft after abandoning this submission. The provider may already have created a session or received the message. Its workspace and session files will be kept.';
+
+  @override
   String get acpAuthRequiredTitle => 'Sign-in required';
 
   @override

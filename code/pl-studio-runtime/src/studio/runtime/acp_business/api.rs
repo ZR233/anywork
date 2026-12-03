@@ -57,6 +57,282 @@ enum OpenAttempt {
 }
 
 impl StudioRuntime {
+    pub(in crate::studio::runtime) fn read_acp_first_input_receipt(
+        &self,
+        identity: &crate::AgentThreadIdentity,
+        operation_id: &str,
+    ) -> Result<Option<(AcpSessionTarget, AcpComposerReceipt)>> {
+        let Some(owner) = self.sessions.get(&identity.session_id) else {
+            return Ok(None);
+        };
+        let Some(resources) = owner.resident_acp(identity.thread_id.as_str())? else {
+            return Ok(None);
+        };
+        let Some((_, receipt)) = composer::composer_receipt(&resources, operation_id) else {
+            return Ok(None);
+        };
+        Ok(Some((
+            AcpSessionTarget {
+                session_id: identity.session_id.to_string(),
+                agent_id: identity.agent_id.to_string(),
+                thread_id: identity.thread_id.to_string(),
+                instance: resources.instance,
+            },
+            receipt,
+        )))
+    }
+
+    pub(in crate::studio::runtime) async fn start_acp_draft(
+        &self,
+        draft: Arc<crate::studio::runtime::session_draft::DraftStart>,
+        content: crate::studio::SessionDraftContent,
+        input: crate::StudioPromptInput,
+        observer: Option<crate::studio::ThreadPreparationObserver>,
+    ) -> Result<crate::DraftStartState> {
+        use crate::{DraftBackend, DraftStartState};
+        let DraftBackend::Acp {
+            account_id,
+            expected_connection_revision,
+            selections,
+            legacy_mode,
+        } = content.backend
+        else {
+            anyhow::bail!("ACP first input requires an ACP draft");
+        };
+        ensure!(
+            !input.text.trim().is_empty() || !input.attachments.is_empty(),
+            crate::StudioError::invalid_argument("prompt is empty")
+        );
+        ensure!(
+            input.text.len() <= 1024 * 1024,
+            crate::StudioError::invalid_argument("ACP composer text exceeds the submission budget")
+        );
+        let workspace_id = content
+            .workspace_id
+            .context("draft has no selected project")?;
+        let admission = self.thread_lifecycle_admission().await?;
+        self.ensure_prompt_runtime_ready()?;
+        self.ensure_project_thread_admission_open(&workspace_id)?;
+        let project = self
+            .agent_facility
+            .product_events
+            .project_snapshot()
+            .await
+            .into_iter()
+            .find(|project| project.id == workspace_id)
+            .context("selected Project not found")?;
+        ensure!(
+            project.kind != crate::WorkspaceKind::Standalone
+                || content.workspace_mode == crate::ThreadWorkspaceMode::Local,
+            "standalone sessions only support local workspaces"
+        );
+        let definition = self
+            .config_runtime
+            .resolve_acp_definition(&account_id, expected_connection_revision)?;
+        self.thread_modes
+            .snapshot()
+            .mode(&content.mode)
+            .context("requested Thread Mode is unavailable")?;
+        self.thread_factory
+            .verify_project_workspace(&project)
+            .await?;
+        let journal = draft.clone();
+        let identity = tokio::task::spawn_blocking(move || journal.begin())
+            .await??
+            .identity;
+        let input_id = input.input_id.clone();
+        let report = |stage, path: Option<&str>, branch: Option<&str>| {
+            if let Some(observer) = &observer {
+                observer(crate::ThreadPreparationProgress {
+                    workspace_id: workspace_id.clone(),
+                    input_id: input_id.clone(),
+                    stage,
+                    workspace_path: path.map(str::to_owned),
+                    branch: branch.map(str::to_owned),
+                });
+            }
+        };
+        let (business_root, lease) = self
+            .prepare_first_workspace(
+                &project,
+                identity.thread_id.as_str(),
+                content.workspace_mode,
+                &report,
+                Some(&draft),
+            )
+            .await?;
+        let thread_id = identity.thread_id.clone();
+        let preparation = async {
+            let journal = draft.clone();
+            let workspace_path = business_root.clone();
+            tokio::task::spawn_blocking(move || journal.promote(workspace_path)).await??;
+            let delegation = self.config_runtime.read()?.config.delegation;
+            let now = crate::studio::ids::unix_seconds();
+            let session_record = SessionDirectoryRecord {
+                session_id: identity.session_id.to_string(),
+                root_agent_id: identity.agent_id.to_string(),
+                workspace_id: workspace_id.clone(),
+                title: provisional_title(&input.text),
+                acp_title: Some(AcpDirectoryTitle {
+                    label: AcpTitleLabel::AwaitingInput,
+                    peer: None,
+                }),
+                native_mode: None,
+                workspace_mode: content.workspace_mode,
+                delegation_mode: content.delegation_mode.unwrap_or(delegation.mode),
+                delegation_preference: content
+                    .delegation_preference
+                    .unwrap_or(delegation.preference),
+                workspace_path: business_root.clone(),
+                created_at: now,
+                updated_at: now,
+                last_user_message_at: None,
+                archived: false,
+            };
+            self.store
+                .prepare_root_session_manifest(&identity.thread_id, &session_record)
+                .await?;
+            let owner = self.sessions.materialize(&identity.session_id)?;
+            let business = AcpBusinessOwner::new(
+                self.thread_factory.clone(),
+                self.config_runtime.clone(),
+                self.store.clone(),
+                self.agent_facility.product_events.clone(),
+                self.acp_accounts.clone(),
+                self.thread_modes.clone(),
+            )
+            .with_statistics(self.statistics.clone());
+            let (configuration, configured) = tokio::sync::oneshot::channel();
+            draft.check_cancelled()?;
+            let pending = business.begin_member_open(
+                MemberOpen {
+                    owner,
+                    identity,
+                    project,
+                    definition,
+                    session_record,
+                    previous: None,
+                    intent: AcpOpenIntent::New,
+                    cwd: None,
+                    business_root,
+                    role: crate::config::ROOT_AGENT_ROUTE_KEY.into(),
+                    title: None,
+                    usage: None,
+                    cancellation: Some(draft.cancellation.clone()),
+                },
+                Some(open::InitialRoot {
+                    draft: draft.clone(),
+                    mode: content.mode,
+                    selections,
+                    legacy_mode,
+                    lease: lease.clone(),
+                    configuration,
+                }),
+            )?;
+            Ok::<_, anyhow::Error>((pending, configured))
+        }
+        .await;
+        drop(admission);
+        let opened = async {
+            let (pending, configured) = preparation?;
+            let mut open = pending.observe().await?;
+            open.completion.wait().await?;
+            if let Some(observation) = open.observation.take() {
+                self.business_resources(&open.target)?
+                    .retain_observer(observation.observer)
+                    .await?;
+            }
+            Ok::<_, anyhow::Error>((open, configured.await?))
+        }
+        .await;
+        let (open, configured) = match opened {
+            Ok(result) => result,
+            Err(error) => {
+                if self
+                    .agent_facility
+                    .product_events
+                    .directory_facts(thread_id.as_str())
+                    .is_some()
+                {
+                    self.clear_creating_session_worktree(&lease);
+                } else {
+                    self.settle_session_worktree_failure(
+                        thread_id.as_str(),
+                        Some("ACP first input preparation did not publish"),
+                    )
+                    .await;
+                }
+                return Err(error);
+            }
+        };
+        self.clear_creating_session_worktree(&lease);
+        let target = open.target;
+        let resources = self.business_resources(&target)?;
+        let result = async {
+            let journal = draft.clone();
+            tokio::task::spawn_blocking(move || journal.advance(DraftStartState::Published))
+                .await??;
+            if let Err(error) = configured {
+                self.acp_accounts
+                    .expire_initial_configuration(&account_id, expected_connection_revision)
+                    .await;
+                return Ok(DraftStartState::AcpNeedsInput {
+                    thread_id: target.thread_id,
+                    error,
+                });
+            }
+            if draft.cancellation.is_cancelled() {
+                return Ok(DraftStartState::AcpNeedsInput {
+                    thread_id: target.thread_id,
+                    error: projection::failure(sdk::Error::Cancelled),
+                });
+            }
+            let journal = draft.clone();
+            tokio::task::spawn_blocking(move || journal.advance(DraftStartState::InputDispatching))
+                .await??;
+            report(crate::ThreadPreparationStage::SubmittingPrompt, None, None);
+            let operation_id = input.input_id;
+            let submission = self.submit_acp_first_composer(AcpSubmitComposerRequest {
+                target: target.clone(),
+                operation_id: operation_id.clone(),
+                text: input.text,
+                attachments: input.attachments,
+            });
+            tokio::pin!(submission);
+            let result = tokio::select! {
+                biased;
+                result = &mut submission => result,
+                () = draft.cancellation.cancelled() => {
+                    self.cancel_composer_operation(&operation_id);
+                    submission.await
+                }
+            };
+            match result {
+                Ok(receipt) => Ok(DraftStartState::AcpSettled { target, receipt }),
+                Err(error)
+                    if matches!(
+                        error.kind,
+                        AcpBusinessFailureKind::InvalidOption
+                            | AcpBusinessFailureKind::Unsupported
+                            | AcpBusinessFailureKind::Busy
+                            | AcpBusinessFailureKind::NotReady
+                            | AcpBusinessFailureKind::Cancelled
+                            | AcpBusinessFailureKind::Rpc
+                    ) =>
+                {
+                    Ok(DraftStartState::AcpNeedsInput {
+                        thread_id: target.thread_id,
+                        error,
+                    })
+                }
+                Err(error) => Err(error.into()),
+            }
+        }
+        .await;
+        resources.finish_initial_configuration();
+        result
+    }
+
     pub async fn open_acp_session(&self, request: OpenAcpSessionRequest) -> Result<AcpSessionOpen> {
         loop {
             match self.begin_acp_open(&request).await? {
@@ -142,7 +418,7 @@ impl StudioRuntime {
                 AcpOpenIntent::Load { session_id: id }
                 | AcpOpenIntent::Resume { session_id: id }
                 | AcpOpenIntent::Recover { session_id: id } => id,
-                AcpOpenIntent::New | AcpOpenIntent::Draft { .. } => {
+                AcpOpenIntent::New => {
                     anyhow::bail!("existing ACP association requires Load, Resume, or Recover")
                 }
             };
@@ -188,9 +464,24 @@ impl StudioRuntime {
         let definition = self
             .config_runtime
             .resolve_acp_definition(&request.account_id, request.expected_connection_revision)?;
+        if previous.is_none()
+            && let AcpOpenIntent::Load { session_id } | AcpOpenIntent::Resume { session_id } =
+                &request.intent
+        {
+            let paths = self.store.paths().clone();
+            let account_id = definition.id.clone();
+            let probes = tokio::task::spawn_blocking(move || {
+                super::super::acp_accounts::config_cache::known_probe_ids(&paths, &account_id)
+            })
+            .await?;
+            ensure!(
+                !probes.contains(session_id),
+                crate::StudioError::not_found("external session")
+            );
+        }
         if previous.is_none() {
             session_record.title = match &request.intent {
-                AcpOpenIntent::New | AcpOpenIntent::Draft { .. } => provisional_title(""),
+                AcpOpenIntent::New => provisional_title(""),
                 AcpOpenIntent::Load { .. } | AcpOpenIntent::Resume { .. } => {
                     definition.display_name.clone()
                 }
@@ -258,27 +549,11 @@ impl StudioRuntime {
         project: &crate::studio::WorkspaceRecord,
     ) -> Result<(SessionDirectoryRecord, String, String)> {
         let now = crate::studio::ids::unix_seconds();
-        let session_id = crate::studio::ids::new_id("session");
-        let agent_id = crate::studio::ids::new_id("agent");
-        let thread_id = crate::studio::ids::new_id("acp");
+        let identity = crate::studio::ids::new_root_identity()?;
+        let session_id = identity.session_id.into_string();
+        let agent_id = identity.agent_id.into_string();
+        let thread_id = identity.thread_id.into_string();
         let delegation = self.config_runtime.read()?.config.delegation;
-        let (workspace_mode, delegation_mode, delegation_preference) = match &request.intent {
-            AcpOpenIntent::Draft {
-                workspace_mode,
-                delegation_mode,
-                delegation_preference,
-                mode: _,
-            } => (
-                *workspace_mode,
-                delegation_mode.unwrap_or(delegation.mode),
-                delegation_preference.unwrap_or(delegation.preference),
-            ),
-            _ => (
-                crate::ThreadWorkspaceMode::Local,
-                delegation.mode,
-                delegation.preference,
-            ),
-        };
         Ok((
             SessionDirectoryRecord {
                 session_id: session_id.clone(),
@@ -287,9 +562,7 @@ impl StudioRuntime {
                 title: request.account_id.clone(),
                 acp_title: Some(AcpDirectoryTitle {
                     label: match &request.intent {
-                        AcpOpenIntent::New | AcpOpenIntent::Draft { .. } => {
-                            AcpTitleLabel::AwaitingInput
-                        }
+                        AcpOpenIntent::New => AcpTitleLabel::AwaitingInput,
                         AcpOpenIntent::Load { .. } | AcpOpenIntent::Resume { .. } => {
                             AcpTitleLabel::Fallback
                         }
@@ -300,9 +573,9 @@ impl StudioRuntime {
                     peer: None,
                 }),
                 native_mode: None,
-                workspace_mode,
-                delegation_mode,
-                delegation_preference,
+                workspace_mode: crate::ThreadWorkspaceMode::Local,
+                delegation_mode: delegation.mode,
+                delegation_preference: delegation.preference,
                 workspace_path: project.path.clone(),
                 created_at: now,
                 updated_at: now,
@@ -338,22 +611,6 @@ impl StudioRuntime {
                     _ => sdk::Error::Stale,
                 })
             })
-    }
-
-    /// Publishes the prepared association with a provisional title from the frozen user text.
-    pub async fn commit_acp_draft(
-        &self,
-        target: AcpSessionTarget,
-        first_prompt_text: &str,
-    ) -> Result<(), AcpBusinessFailure> {
-        let resources = self.business_resources(&target)?;
-        resources.completion.wait().await?;
-        resources
-            .commit_draft(&self.agent_facility.product_events, first_prompt_text)
-            .await
-            .map_err(|error| projection::preparation(&error.to_string()))?;
-        resources.start_interaction_wakeups().await;
-        Ok(())
     }
 
     pub async fn prompt_acp_session(
@@ -592,12 +849,25 @@ impl StudioRuntime {
                     .is_none_or(|cwd| cwd.to_str() == Some(reference.cwd.as_str()))
                     .then_some(reference)
             });
-        let response = resources
+        let mut response = resources
             .session()
             .map_err(|_| projection::failure(sdk::Error::NotReady))?
             .list(request)
             .await
             .map_err(projection::failure)?;
+        let probe_root = self.store.paths().acp_probe_root();
+        let probe_root = dunce::simplified(&probe_root);
+        let paths = self.store.paths().clone();
+        let account_id = resources.account_summary.id.clone();
+        let probes = tokio::task::spawn_blocking(move || {
+            super::super::acp_accounts::config_cache::known_probe_ids(&paths, &account_id)
+        })
+        .await
+        .map_err(|error| projection::preparation(&error.to_string()))?;
+        response.sessions.retain(|session| {
+            !dunce::simplified(&session.cwd).starts_with(probe_root)
+                && !probes.contains(session.session_id.0.as_ref())
+        });
         if let Some(source) = source
             && let Some(_gate) = resources.title_update_admission().await
         {
@@ -663,7 +933,7 @@ impl StudioRuntime {
         if let Some(lease) = self.agent_facility.worktrees.get(&target.thread_id)
             && lease.state == crate::studio::worktree::worktree_lease::WorktreeLeaseState::Preserved
         {
-            self.publish_worktree_recovery(Some("unused ACP draft worktree retained"), &lease)
+            self.publish_worktree_recovery(Some("ACP worktree retained after close"), &lease)
                 .await;
         }
         let mut result = projection::close(resources.outcome().await);

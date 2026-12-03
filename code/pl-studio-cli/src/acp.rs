@@ -10,10 +10,10 @@ use anyhow::{Context, Result, ensure};
 use clap::Args;
 use pl_studio_runtime::{
     AcpBusinessFailure, AcpBusinessFailureKind, AcpBusinessSnapshot, AcpCompletedRun,
-    AcpEntryChange, AcpEntryKind, AcpOpenIntent, AcpRunId, AcpSessionEvent, AcpSessionObservation,
-    AcpSessionTarget, OpenAcpSessionRequest, SessionConfigId, SessionConfigOptionValue,
-    SkillSearchOptions, StudioPendingPersistence, StudioRuntime, StudioRuntimeOptions,
-    StudioShutdownOutcome, StudioShutdownReport, StudioStartupErrorKind, ThreadWorkspaceMode,
+    AcpConfigCacheState, AcpEntryChange, AcpEntryKind, AcpOpenIntent, AcpRunId, AcpSessionEvent,
+    AcpSessionObservation, AcpSessionTarget, OpenAcpSessionRequest, SessionConfigId,
+    SessionConfigOptionValue, SkillSearchOptions, StudioPendingPersistence, StudioRuntime,
+    StudioRuntimeOptions, StudioShutdownOutcome, StudioShutdownReport, StudioStartupErrorKind,
     acp_schema::{
         ContentBlock, SessionConfigKind, SessionConfigSelectOptions, StopReason, TextContent,
     },
@@ -224,6 +224,72 @@ pub async fn execute_acp(
     report
 }
 
+async fn read_options<S: Future<Output = CancellationSignal>>(
+    runtime: &StudioRuntime,
+    account: &str,
+    revision: u64,
+    mut signal: Pin<&mut S>,
+    report: &mut AcpExecutionReport,
+) -> std::result::Result<(), Failure> {
+    loop {
+        let state = tokio::select! {
+            biased;
+            caught = signal.as_mut() => {
+                report.signal = Some(caught);
+                return Ok(());
+            }
+            state = runtime.read_acp_initial_configuration(account, revision, false) => {
+                state.map_err(Failure::environment)?
+            }
+        };
+        match state {
+            AcpConfigCacheState::Ready { snapshot }
+            | AcpConfigCacheState::Stale {
+                snapshot,
+                refreshing: false,
+                failure: None,
+            } => {
+                report.output = serde_json::to_string_pretty(&serde_json::json!({
+                    "capabilities": snapshot.capabilities,
+                    "configOptions": snapshot.config_options,
+                    "modes": snapshot.modes,
+                }))
+                .map_err(|error| Failure::runtime(error.to_string()))?;
+                return Ok(());
+            }
+            AcpConfigCacheState::AuthenticationRequired => {
+                return Err(Failure {
+                    code: 10,
+                    message: "ACP 账号需要登录".into(),
+                });
+            }
+            AcpConfigCacheState::Failed { failure }
+            | AcpConfigCacheState::Stale {
+                failure: Some(failure),
+                refreshing: false,
+                ..
+            } => {
+                return Err(Failure {
+                    code: 10,
+                    message: failure.message,
+                });
+            }
+            AcpConfigCacheState::Loading
+            | AcpConfigCacheState::Stale {
+                refreshing: true, ..
+            } => {}
+        }
+        tokio::select! {
+            biased;
+            caught = signal.as_mut() => {
+                report.signal = Some(caught);
+                return Ok(());
+            }
+            () = tokio::time::sleep(std::time::Duration::from_millis(50)) => {}
+        }
+    }
+}
+
 async fn run_session<S: Future<Output = CancellationSignal>>(
     runtime: &StudioRuntime,
     cwd: PathBuf,
@@ -244,6 +310,16 @@ async fn run_session<S: Future<Output = CancellationSignal>>(
     if !account.enabled {
         return Err(Failure::input("ACP 账号未启用"));
     }
+    let Some(prompt) = prompt else {
+        return read_options(
+            runtime,
+            &account.account_id,
+            account.connection_revision,
+            signal,
+            report,
+        )
+        .await;
+    };
     let project = latch_during(
         runtime.open_project(&cwd),
         signal.as_mut(),
@@ -260,17 +336,7 @@ async fn run_session<S: Future<Output = CancellationSignal>>(
             expected_connection_revision: account.connection_revision,
             workspace_id: project.id,
             thread_id: None,
-            // Discovery must not publish an empty conversation; execution uses normal membership.
-            intent: if prompt.is_some() {
-                AcpOpenIntent::New
-            } else {
-                AcpOpenIntent::Draft {
-                    workspace_mode: ThreadWorkspaceMode::Local,
-                    delegation_mode: None,
-                    delegation_preference: None,
-                    mode: None,
-                }
-            },
+            intent: AcpOpenIntent::New,
         }),
         signal.as_mut(),
         &mut report.signal,
@@ -284,31 +350,14 @@ async fn run_session<S: Future<Output = CancellationSignal>>(
     let mut observation = open
         .observation
         .ok_or_else(|| Failure::runtime("新 ACP 会话没有原始观察流"))?;
-    let mut capabilities = None;
     loop {
         let Some(event) = next_event(&mut observation, signal.as_mut(), report).await? else {
             return Ok(());
         };
         match event {
-            AcpSessionEvent::Initialized {
-                capabilities: value,
-                ..
-            } => capabilities = Some(value),
             AcpSessionEvent::Ready { .. } => break,
             event => check_event(runtime, &target, event).await?,
         }
-    }
-    let initial = snapshot(runtime, &target).await?;
-    if prompt.is_none() {
-        let capabilities = capabilities.ok_or_else(|| Failure::runtime("ACP 未声明初始化能力"))?;
-        report.output = serde_json::to_string_pretty(&serde_json::json!({
-            "capabilities": capabilities,
-            "configOptions": initial.config_options,
-            "modes": initial.modes,
-            "acpSessionId": initial.acp_session_id,
-        }))
-        .map_err(|e| Failure::runtime(e.to_string()))?;
-        return Ok(());
     }
     let mut requested = Vec::new();
     for (id, value) in configs {
@@ -363,9 +412,6 @@ async fn run_session<S: Future<Output = CancellationSignal>>(
             )));
         }
     }
-    let Some(prompt) = prompt else {
-        return Err(Failure::input("缺少 ACP 任务正文"));
-    };
     let run = tokio::select! { biased;
         caught = signal.as_mut() => {
             report.signal = Some(caught);

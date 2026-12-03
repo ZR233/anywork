@@ -1,7 +1,4 @@
 import 'package:anywork_client/acp_sessions.dart';
-import 'package:anywork_client/models.dart' as models;
-
-import '../../rust/api/studio/types/delegation.dart' as delegation;
 
 import '../../rust/api/studio/types/acp.dart' as auth;
 import '../../rust/api/studio/types/acp_business.dart' as b;
@@ -94,34 +91,6 @@ b.BridgeOpenAcpSessionRequest acpOpenToFrb(OpenAcpSessionRequestView v) =>
       threadId: v.threadId,
       intent: switch (v.intent) {
         AcpNewIntentView() => const b.BridgeAcpOpenIntent.new_(),
-        AcpDraftIntentView(
-          :final workspaceMode,
-          :final delegationMode,
-          :final delegationPreference,
-          :final mode,
-        ) =>
-          b.BridgeAcpOpenIntent.draft(
-            workspaceMode: workspaceMode.isWorktree
-                ? b.BridgeAcpWorkspaceMode.worktree
-                : b.BridgeAcpWorkspaceMode.local,
-            delegationMode: switch (delegationMode) {
-              null => null,
-              models.DelegationMode.profile =>
-                delegation.BridgeDelegationMode.profile,
-              models.DelegationMode.automatic =>
-                delegation.BridgeDelegationMode.automatic,
-            },
-            delegationPreference: switch (delegationPreference) {
-              null => null,
-              models.DelegationPreference.economy =>
-                delegation.BridgeDelegationPreference.economy,
-              models.DelegationPreference.balanced =>
-                delegation.BridgeDelegationPreference.balanced,
-              models.DelegationPreference.fast =>
-                delegation.BridgeDelegationPreference.fast,
-            },
-            mode: mode,
-          ),
         AcpLoadIntentView(:final sessionId) => b.BridgeAcpOpenIntent.load(
           sessionId: b.BridgeAcpRemoteSessionId(value: sessionId.value),
         ),
@@ -358,7 +327,7 @@ b.BridgeAcpConfigValue acpConfigValueToFrb(AcpSessionConfigValueView v) =>
         value: b.BridgeAcpConfigValueId(value: value.value),
       ),
     };
-AcpSessionModeStateView _modes(b.BridgeAcpModeState v) =>
+AcpSessionModeStateView acpModesFromFrb(b.BridgeAcpModeState v) =>
     AcpSessionModeStateView(
       currentModeId: AcpModeId(v.currentModeId.value),
       availableModes: v.availableModes.map(
@@ -374,7 +343,7 @@ AcpSessionModeStateView _modes(b.BridgeAcpModeState v) =>
 AcpNewSessionResponseView _ready(b.BridgeAcpNewSessionResponse v) =>
     AcpNewSessionResponseView(
       sessionId: AcpRemoteSessionId(v.sessionId.value),
-      modes: v.modes == null ? null : _modes(v.modes!),
+      modes: v.modes == null ? null : acpModesFromFrb(v.modes!),
       configOptions: v.configOptions?.map(acpConfigFromFrb),
       meta: acpMetaFromFrb(v.meta),
     );
@@ -578,7 +547,7 @@ AcpBusinessSnapshotView acpSnapshotFromFrb(
   closing: v.closing,
   configPending: v.configPending,
   configOptions: v.configOptions?.map(acpConfigFromFrb),
-  modes: v.modes == null ? null : _modes(v.modes!),
+  modes: v.modes == null ? null : acpModesFromFrb(v.modes!),
   activeRun: v.activeRun == null ? null : acpRunFromFrb(v.activeRun!),
   lastCompleted: v.lastCompleted == null ? null : _completed(v.lastCompleted!),
   observationGap: v.observationGap == null ? null : _gap(v.observationGap!),

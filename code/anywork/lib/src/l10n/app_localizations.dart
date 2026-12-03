@@ -9225,6 +9225,30 @@ abstract class AppLocalizations {
   /// **'Checking connection…'**
   String get acpAuthChecking;
 
+  /// No description provided for @acpInitialConfigurationStale.
+  ///
+  /// In en, this message translates to:
+  /// **'Showing the last available configuration'**
+  String get acpInitialConfigurationStale;
+
+  /// No description provided for @sessionDraftRecover.
+  ///
+  /// In en, this message translates to:
+  /// **'Recover first submission'**
+  String get sessionDraftRecover;
+
+  /// No description provided for @sessionDraftAbandon.
+  ///
+  /// In en, this message translates to:
+  /// **'Abandon submission'**
+  String get sessionDraftAbandon;
+
+  /// No description provided for @sessionDraftAbandonDetails.
+  ///
+  /// In en, this message translates to:
+  /// **'You can start a new draft after abandoning this submission. The provider may already have created a session or received the message. Its workspace and session files will be kept.'**
+  String get sessionDraftAbandonDetails;
+
   /// No description provided for @acpAuthRequiredTitle.
   ///
   /// In en, this message translates to:

@@ -276,6 +276,9 @@ fn desktop_env_ready(id: &str) -> bool {
         .all(env_present),
         "chatgpt_real_login" => env_present("ANYWORK_CHATGPT_ACCEPTANCE"),
         "acp_agy_conversation" => std::env::var("ANYWORK_AGY_LIVE").is_ok_and(|value| value == "1"),
+        "session_draft_native_live" => {
+            std::env::var("ANYWORK_DRAFT_NATIVE_LIVE").is_ok_and(|value| value == "1")
+        }
         _ => true,
     }
 }
@@ -287,7 +290,10 @@ fn env_present(name: &str) -> bool {
 fn desktop_opt_in(id: &str) -> bool {
     matches!(
         id,
-        "acp_real_login" | "chatgpt_real_login" | "acp_agy_conversation"
+        "acp_real_login"
+            | "chatgpt_real_login"
+            | "acp_agy_conversation"
+            | "session_draft_native_live"
     )
 }
 

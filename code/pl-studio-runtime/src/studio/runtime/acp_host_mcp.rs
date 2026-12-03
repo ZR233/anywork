@@ -3184,10 +3184,6 @@ mod tests {
 
         async fn authorize_transfer_source(&self, path: &std::path::Path) -> Result<String> {
             use crate::studio::store::attachment::authority::FileVersion;
-            self.fixture
-                .runtime
-                .commit_acp_draft(self.target.clone(), "Transfer test")
-                .await?;
             let path = tokio::fs::canonicalize(path).await?;
             let file = tokio::fs::File::open(&path).await?;
             let version = FileVersion::read(&file).await?;
@@ -3395,7 +3391,6 @@ mod tests {
             let completed = first.completed_value("anywork_transfer_file", args.clone()).await?;
             let id = completed["transfer_id"].as_str().context("transfer ID")?.to_owned();
             with_ssh_workspace(move |other| Box::pin(async move {
-                other.fixture.runtime.commit_acp_draft(other.target.clone(), "Independent owner").await?;
                 let config = other.config.clone();
                 let binding = other.transfer_binding(None)?;
                 let mut foreign = other.start(&config, binding).await?;

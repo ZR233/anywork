@@ -6,6 +6,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:anywork_client/src/drafts/data/attachment_drafts_impl.dart';
+import 'package:anywork_client/src/drafts/data/composer_draft_impl.dart';
 
 import 'support/product_topic_owner.dart';
 
@@ -19,11 +20,14 @@ import 'package:anywork_client/accounts_ports.dart';
 
 import 'support/accounts_test_runtime.dart';
 import 'support/directory_feed.dart';
+import 'support/session_draft_fixture.dart';
+
+import 'package:anywork_client/drafts_ports.dart';
 
 /// Only transport responses and asynchronous barriers are fake. Draft revision,
 /// route freezing, attachment ownership and operation observation are production.
 final class _DraftTransport extends AccountsTestTransport
-    with DirectoryFeedFixture {
+    with DirectoryFeedFixture, MemorySessionDraftFixture {
   _DraftTransport() {
     seedThread(_row());
     addTearDown(() => frames.close());
@@ -281,6 +285,54 @@ final class _DraftTransport extends AccountsTestTransport
       return secondPromptReply!.future;
     }
     return promptReply.future;
+  }
+
+  @override
+  Future<SessionDraftStartResult> startDraftAtHost(
+    SavedSessionDraft draft,
+    SessionDraftStartRequest request,
+    void Function(ThreadPreparationProgress) onProgress,
+  ) async {
+    final backend = draft.edit.backend as NativeSessionDraftBackend;
+    final project = draft.edit.project;
+    var rejected = false;
+    try {
+      await for (final event in startNewThread(
+        request.workspaceId,
+        StudioPromptInput(
+          inputId: request.operationId,
+          text: project.text,
+          attachments: draft.attachmentReferences(this),
+        ),
+        project.mode,
+        route: backend.route!,
+        serviceTier: backend.serviceTier,
+        delegationMode:
+            project.delegationModeOverride ?? DelegationMode.automatic,
+        delegationPreference:
+            project.delegationPreferenceOverride ??
+            DelegationPreference.balanced,
+        workspaceMode: project.workspaceMode.id,
+      )) {
+        switch (event) {
+          case NewThreadStartProgress(:final progress):
+            onProgress(progress);
+          case NewThreadStartSucceeded(:final result):
+            return SessionDraftNativeSubmitted(result);
+          case NewThreadStartFailed():
+            rejected = true;
+            throw event.error;
+        }
+      }
+    } catch (_) {
+      if (rejected) rethrow;
+      return const SessionDraftStartPending(
+        SessionDraftStartPhase.inputDispatching,
+      );
+    }
+    return const SessionDraftStartPending(
+      SessionDraftStartPhase.inputDispatching,
+    );
   }
 
   @override
@@ -580,62 +632,74 @@ StudioTurnView _inputTurn(
 );
 
 void main() {
-  test('workspace-scoped image drafts recognize local, drop, URL and clipboard sources', () async {
-    final transport = _DraftTransport();
-    final client = await _client(transport);
-    addTearDown(() => _close(client, transport));
-    final drafts = client.drafts.attachments;
-    final workspaceId = _project.id;
-    const mode = ThreadModeId.auto;
+  test(
+    'the saved draft retains image types and clipboard bytes across targets',
+    () async {
+      final transport = _DraftTransport();
+      final client = await _client(transport);
+      addTearDown(() => _close(client, transport));
+      final drafts = client.drafts.attachments;
+      final workspaceId = _project.id;
+      const mode = ThreadModeId.auto;
 
-    await drafts.admitNewThread(
-      workspaceId: workspaceId,
-      mode: mode,
-      sources: [
-        const AttachmentSource.localFile('/picked/SCREEN.BMP'),
-        const AttachmentSource.localFile('/dropped/icon.ico'),
-        const AttachmentSource.localFile('/dropped/scan.tif'),
-        const AttachmentSource.localFile('/dropped/mobile.wbmp'),
-        AttachmentSource.bytes(
-          'unknown.bin',
-          Uint8List.fromList([77, 77, 0, 42]),
-        ),
-      ],
-    );
-    await drafts.addNewThreadRemote(
-      workspaceId: workspaceId,
-      mode: mode,
-      url: 'https://example.test/scan.tiff?version=1',
-    );
-    await drafts.addNewThreadClipboard(
-      workspaceId: workspaceId,
-      mode: mode,
-      pngBytes: Uint8List.fromList([0, 0, 1, 0, 1, 0]),
-    );
-    final attachments = drafts.state.newThread(workspaceId).attachments;
-    expect(
-      attachments.map((ref) => ref.modality),
-      everyElement(AttachmentModalityView.image),
-    );
-    expect(attachments.map((ref) => ref.mediaType), [
-      'image/bmp',
-      'image/x-icon',
-      'image/tiff',
-      'image/vnd.wap.wbmp',
-      'image/tiff',
-      'image/tiff',
-      'image/x-icon',
-    ]);
-    expect(attachments.last.filename, 'clipboard-image.ico');
-    expect(attachments.last.previewBytes, [0, 0, 1, 0, 1, 0]);
-    expect(drafts.state.newThread('other-workspace').attachments, isEmpty);
-    await drafts.removeNewThreadDraft(workspaceId, attachments.last.id);
-    expect(
-      drafts.state.newThread(workspaceId).attachments,
-      attachments.take(6),
-    );
-    expect(transport.attachmentRpcCalls, 0);
-  });
+      await drafts.admitNewThread(
+        workspaceId: workspaceId,
+        mode: mode,
+        sources: [
+          const AttachmentSource.localFile('/picked/SCREEN.BMP'),
+          const AttachmentSource.localFile('/dropped/icon.ico'),
+          const AttachmentSource.localFile('/dropped/scan.tif'),
+          const AttachmentSource.localFile('/dropped/mobile.wbmp'),
+          AttachmentSource.bytes(
+            'unknown.bin',
+            Uint8List.fromList([77, 77, 0, 42]),
+          ),
+        ],
+      );
+      await drafts.addNewThreadRemote(
+        workspaceId: workspaceId,
+        mode: mode,
+        url: 'https://example.test/scan.tiff?version=1',
+      );
+      await drafts.addNewThreadClipboard(
+        workspaceId: workspaceId,
+        mode: mode,
+        pngBytes: Uint8List.fromList([0, 0, 1, 0, 1, 0]),
+      );
+      final attachments = drafts.state.newThread(workspaceId).attachments;
+      expect(
+        attachments.map((ref) => ref.modality),
+        everyElement(AttachmentModalityView.image),
+      );
+      expect(attachments.map((ref) => ref.mediaType), [
+        'image/bmp',
+        'image/x-icon',
+        'image/tiff',
+        'image/vnd.wap.wbmp',
+        'image/tiff',
+        'image/tiff',
+        'image/x-icon',
+      ]);
+      expect(attachments.last.filename, 'clipboard-image.ico');
+      expect(
+        await (attachments.last.source as SavedDraftAttachmentSource).read(),
+        [0, 0, 1, 0, 1, 0],
+      );
+      expect(
+        drafts.state
+            .newThread('other-workspace')
+            .attachments
+            .map((ref) => ref.id),
+        attachments.map((ref) => ref.id),
+      );
+      await drafts.removeNewThreadDraft(workspaceId, attachments.last.id);
+      expect(
+        drafts.state.newThread(workspaceId).attachments.map((ref) => ref.id),
+        attachments.take(6).map((ref) => ref.id),
+      );
+      expect(transport.attachmentRpcCalls, 0);
+    },
+  );
 
   test('confirmed Native cancellation settles an earlier unknown transport failure and releases its echo', () async {
     final transport = _DraftTransport()..cancellationReply = Completer<bool>();
@@ -663,6 +727,7 @@ void main() {
   test('failed managed file deletion retains cleanup responsibility for explicit retry', () async {
     final client = await _client(_DraftTransport());
     final refs = client.drafts.attachments as AttachmentReferencesImpl;
+    final composer = client.drafts.composer('thread') as ComposerDraftImpl;
     var disposals = 0;
     final lease = AttachmentFileLease(
       dispose: () async {
@@ -670,28 +735,29 @@ void main() {
         if (disposals == 1) throw FileSystemException('temporarily busy');
       },
     );
-    await refs.admitNewThread(
+    await refs.admitThread(
       workspaceId: _project.id,
-      mode: ThreadModeId.auto,
+      threadId: composer.threadId,
+      binding: composer.binding,
       sources: [
         AttachmentSource.localFile('/managed/source.bin', lease: lease),
       ],
     );
-    final id = refs.state.newThread(_project.id).attachments.single.id;
+    final id = composer.state.attachments.single.id;
     final operation = OperationId('retry-managed-release');
     refs.retainFrozen(
       operationId: operation,
-      binding: refs.newThreadBinding(_project.id),
+      binding: composer.binding,
       attachmentIds: [id],
     );
-    await refs.removeNewThreadDraft(_project.id, id);
+    await composer.removeAttachment(id);
     await expectLater(
       refs.completeFrozen(
         operationId: operation,
         accepted: false,
         clearCurrent: false,
         workspaceId: _project.id,
-        threadId: null,
+        threadId: composer.threadId,
       ),
       throwsA(isA<FileSystemException>()),
     );
@@ -700,7 +766,7 @@ void main() {
       accepted: false,
       clearCurrent: false,
       workspaceId: _project.id,
-      threadId: null,
+      threadId: composer.threadId,
     );
     expect(disposals, 2);
     await refs.close();
@@ -746,27 +812,29 @@ void main() {
         },
       )..retain(capture);
       final owner = client.drafts.attachments as AttachmentReferencesImpl;
-      await owner.admitNewThread(
+      final composer = client.drafts.composer('thread') as ComposerDraftImpl;
+      await owner.admitThread(
         workspaceId: _project.id,
-        mode: ThreadModeId.auto,
+        threadId: composer.threadId,
+        binding: composer.binding,
         sources: [AttachmentSource.localFile(file.path, lease: lease)],
       );
       await lease.release(capture);
-      final id = owner.state.newThread(_project.id).attachments.single.id;
+      final id = composer.state.attachments.single.id;
       final op = OperationId('managed-send');
       owner.retainFrozen(
         operationId: op,
-        binding: owner.newThreadBinding(_project.id),
+        binding: composer.binding,
         attachmentIds: [id],
       );
-      await owner.removeNewThreadDraft(_project.id, id);
+      await composer.removeAttachment(id);
       expect(await file.exists(), isTrue);
       await owner.completeFrozen(
         operationId: op,
         accepted: false,
         clearCurrent: false,
         workspaceId: _project.id,
-        threadId: null,
+        threadId: composer.threadId,
       );
       expect(await dir.exists(), isFalse);
     },
@@ -798,7 +866,7 @@ void main() {
         if (close) {
           await owner.close();
         } else {
-          await owner.discardProject(_project.id);
+          await client.drafts.startDraft.discard();
         }
         expect(await dir.exists(), isFalse);
       },
@@ -828,44 +896,53 @@ void main() {
             .last;
         expect(ref.filename, 'clipboard-image.${sample.$2}');
         expect(ref.mediaType, sample.$3);
-        expect((ref.source as BytesAttachmentSource).bytes, same(bytes));
+        expect(await (ref.source as SavedDraftAttachmentSource).read(), bytes);
       }
       expect(transport.attachmentRpcCalls, 0);
     },
   );
 
-  test('adding, pasting and removing references performs zero attachment RPC or capability admission', () async {
-    final transport = _DraftTransport();
-    final client = await _client(transport);
-    final attachments = client.drafts.attachments;
-    await attachments.admitNewThread(
-      workspaceId: _project.id,
-      mode: ThreadModeId.auto,
-      sources: const [
-        AttachmentSource.localFile('/missing/huge-video.mp4'),
-        AttachmentSource.remoteUrl('https://example.invalid/resource.bin'),
-      ],
-    );
-    final bytes = Uint8List.fromList([0, 1, 2]);
-    await attachments.addNewThreadClipboard(
-      workspaceId: _project.id,
-      mode: ThreadModeId.auto,
-      pngBytes: bytes,
-    );
-    final refs = attachments.state.newThread(_project.id).attachments;
-    expect(refs.map((item) => item.filename), [
-      'huge-video.mp4',
-      'resource.bin',
-      'clipboard-image.bin',
-    ]);
-    expect(refs.first.localPath, '/missing/huge-video.mp4');
-    expect((refs.last.source as BytesAttachmentSource).bytes, same(bytes));
-    expect(transport.attachmentRpcCalls, 0);
-    expect(transport.attachmentRpcCalls, 0);
-    await attachments.removeNewThreadDraft(_project.id, refs.first.id);
-    expect(attachments.state.newThread(_project.id).attachments, hasLength(2));
-    expect(transport.attachmentRpcCalls, 0);
-  });
+  test(
+    'saved draft attachments are reusable without formal attachment RPCs',
+    () async {
+      final transport = _DraftTransport();
+      final client = await _client(transport);
+      final attachments = client.drafts.attachments;
+      await attachments.admitNewThread(
+        workspaceId: _project.id,
+        mode: ThreadModeId.auto,
+        sources: const [
+          AttachmentSource.localFile('/missing/huge-video.mp4'),
+          AttachmentSource.remoteUrl('https://example.invalid/resource.bin'),
+        ],
+      );
+      final bytes = Uint8List.fromList([0, 1, 2]);
+      await attachments.addNewThreadClipboard(
+        workspaceId: _project.id,
+        mode: ThreadModeId.auto,
+        pngBytes: bytes,
+      );
+      final refs = attachments.state.newThread(_project.id).attachments;
+      expect(refs.map((item) => item.filename), [
+        'huge-video.mp4',
+        'resource.bin',
+        'clipboard-image.bin',
+      ]);
+      expect(refs.first.source, isA<SavedDraftAttachmentSource>());
+      expect(
+        await (refs.last.source as SavedDraftAttachmentSource).read(),
+        bytes,
+      );
+      expect(transport.attachmentRpcCalls, 0);
+      expect(transport.attachmentRpcCalls, 0);
+      await attachments.removeNewThreadDraft(_project.id, refs.first.id);
+      expect(
+        attachments.state.newThread(_project.id).attachments,
+        hasLength(2),
+      );
+      expect(transport.attachmentRpcCalls, 0);
+    },
+  );
 
   test(
     'pre-dispatch input and storage evidence survives until receipt',
@@ -932,134 +1009,64 @@ void main() {
     },
   );
 
-  test('new-thread first baseline before result future binds its pre-registered evidence', () async {
-    final transport = _DraftTransport()..startCancelGate = Completer<void>();
-    final client = await _client(transport);
-    addTearDown(() {
-      if (!transport.startCancelGate!.isCompleted)
-        transport.startCancelGate!.complete();
-    });
-    final owner = client.drafts.startDraft;
-    owner.updateDraft(_project.id, 'new input');
-    final submission = owner.submit(_project.id);
-    final request = await transport.startEntered.future;
-    final operation = client.mutations.lookup(
-      OperationId(request.input.inputId),
-    )!;
-    final selected = client.selection.source.watch((state) {
-      if (state.selectedThreadId == 'new-thread') {
-        client.conversations.setVisibleThread('new-thread');
-      }
-    });
-    transport.startReply.complete(
-      StartNewThreadResult(
-        thread: _thread('new-thread'),
-        receipt: SubmitPromptReceipt(
-          threadId: 'new-thread',
-          inputId: request.input.inputId,
-          cursor: 8,
-        ),
-      ),
-    );
-    await scriptedConversationFeed('new-thread');
-    final newSession = client.conversations.session('new-thread');
-    await newSession.deliverWorkspace(
-      _workspace(
-        thread: _thread('new-thread'),
-        turn: _inputTurn(
-          request.input.inputId,
-          const CompletedStudioTurnState(
-            startedAt: 1,
-            completedAt: 2,
-            completion: StudioTurnCompletion.normal,
+  test(
+    'first input stays frozen until the exact reply and stream settle',
+    () async {
+      final transport = _DraftTransport()..startCancelGate = Completer<void>();
+      final client = await _client(transport);
+      final owner = client.drafts.startDraft;
+      owner.updateDraft(_project.id, 'new input');
+      final submission = owner.submit(_project.id);
+      final request = await transport.startEntered.future;
+      final opened = transport.startRequests.single;
+      expect(owner.state.frozen, isTrue);
+      transport.startReply.complete(
+        StartNewThreadResult(
+          thread: _thread(opened.threadId),
+          receipt: SubmitPromptReceipt(
+            threadId: opened.threadId,
+            inputId: request.input.inputId,
+            cursor: 8,
           ),
-          threadId: 'new-thread',
         ),
-      ),
-    );
-    await newSession.deliverNotification(
-      const ThreadNotificationFrame(
-        threadId: 'new-thread',
-        revision: 2,
-        baseRevision: 1,
-        epoch: 1,
-        update: ThreadStorageUpdate(
-          storage: ThreadStorageStateView(durableSequence: 8),
-        ),
-      ),
-    );
-    expect(client.selection.state.selectedThreadId, 'new-thread');
-    expect(
-      operation.state.value.receipt,
-      isNull,
-      reason: 'ThreadCommands still joins its start stream',
-    );
-    expect(operation.state.value.durable, isFalse);
-    transport.startCancelGate!.complete();
-    expect(await submission, isTrue);
-    expect(operation.state.value.observed, isTrue);
-    expect(operation.state.value.effective, isTrue);
-    expect(operation.state.value.durable, isTrue);
-    client.conversations.setVisibleThread(null);
-    expect(
-      (await client.conversations.retryCleanup(
-        budget: ClientCloseBudget(const Duration(seconds: 30)),
-      )).complete,
-      isTrue,
-    );
-    selected.cancel();
-    await _close(client, transport);
-  });
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(client.selection.state.selectedThreadId, isNull);
+      transport.startCancelGate!.complete();
+      expect(await submission, isTrue);
+      expect(client.selection.state.selectedThreadId, opened.threadId);
+      expect(owner.state.frozen, isFalse);
+      await _close(client, transport);
+    },
+  );
 
-  test('new-thread accepts a valid result before conflicting earlier-thread evidence fails synchronization', () async {
-    final transport = _DraftTransport();
-    final client = await _client(transport);
-    await client.conversations.session('thread').deliverWorkspace(_workspace());
-    final owner = client.drafts.startDraft;
-    owner.updateDraft(_project.id, 'preserve conflicted new-thread draft');
-    final submission = owner.submit(_project.id);
-    final request = await transport.startEntered.future;
-    final operation = client.mutations.lookup(
-      OperationId(request.input.inputId),
-    )!;
-    await transport.emitTurn(
-      _inputTurn(
-        request.input.inputId,
-        const CompletedStudioTurnState(
-          startedAt: 1,
-          completedAt: 2,
-          completion: StudioTurnCompletion.normal,
+  test(
+    'mismatched first input receipt cannot clear the draft or open a thread',
+    () async {
+      final transport = _DraftTransport();
+      final client = await _client(transport);
+      final owner = client.drafts.startDraft;
+      owner.updateDraft(_project.id, 'keep mismatched receipt draft');
+      final submission = owner.submit(_project.id);
+      await transport.startEntered.future;
+      final request = transport.startRequests.single;
+      transport.startReply.complete(
+        StartNewThreadResult(
+          thread: _thread(request.threadId),
+          receipt: SubmitPromptReceipt(
+            threadId: request.threadId,
+            inputId: 'another-operation',
+            cursor: 8,
+          ),
         ),
-      ),
-    );
-    transport.startReply.complete(
-      StartNewThreadResult(
-        thread: _thread('new-thread'),
-        receipt: SubmitPromptReceipt(
-          threadId: 'new-thread',
-          inputId: request.input.inputId,
-          cursor: 8,
-        ),
-      ),
-    );
-    expect(await submission, isFalse);
-    final state = operation.state.value;
-    expect(state.phase, OperationPhase.syncFailed);
-    expect(state.receipt, isNotNull);
-    final stamp = state.receipt!.targets.single as ResourceStamp;
-    expect(stamp.resourceKey, 'input:new-thread:${request.input.inputId}');
-    expect(stamp.ownerEpoch, 'new-thread');
-    expect(stamp.revision, 8);
-    expect(state.observed, isFalse);
-    expect(state.effective, isFalse);
-    expect(state.durable, isFalse);
-    expect(owner.state.forProject(_project.id).text, isEmpty);
-    expect(
-      owner.submissions.value[_project.id]!.single.text,
-      'preserve conflicted new-thread draft',
-    );
-    await _close(client, transport);
-  });
+      );
+      expect(await submission, isFalse);
+      expect(owner.state.frozen, isTrue);
+      expect(owner.state.project.text, 'keep mismatched receipt draft');
+      expect(client.selection.state.selectedThreadId, isNull);
+      await _close(client, transport);
+    },
+  );
 
   test('conflicting registered input identities after acceptance are sync failures, not rejection', () async {
     final transport = _DraftTransport();
@@ -1212,12 +1219,8 @@ void main() {
     await closing;
     expect(closed, isTrue);
     expect(transport.startCalls, 0);
-    expect(client.mutations.operations.single.phase, OperationPhase.rejected);
-    expect(owner.state.forProject(_project.id).text, isEmpty);
-    expect(
-      owner.submissions.value[_project.id]!.single.text,
-      'one new-thread preparation',
-    );
+    expect(owner.state.project.text, 'one new-thread preparation');
+    expect(owner.submissions.value, isEmpty);
     watch.cancel();
     await _close(client, transport);
   });
@@ -1764,105 +1767,43 @@ void main() {
     },
   );
 
-  test('actual start owner freezes complete route without settings writes and preserves later edits', () async {
+  test('first Native request freezes route and saved attachment without writing settings', () async {
     final transport = _DraftTransport();
     final client = await _client(transport);
     final owner = client.drafts.startDraft;
-    void defaults(
-      int revision,
-      DelegationMode mode,
-      DelegationPreference preference,
-    ) {
-      final canonical = client.settings.state.canonical!;
-      client.settings.merge(
-        SettingsStateSnapshot(
-          revision: revision,
-          modelCatalogRevision: canonical.modelCatalogRevision,
-          modeModelRoutes: canonical.modeModelRoutes,
-          delegation: DelegationSettingsView(
-            mode: mode,
-            preference: preference,
-          ),
-        ),
-      );
-    }
-
     owner.updateDraft(_project.id, 'first request');
+    owner.setModelIntent(ThreadModeId.auto, 'account', 'alpha');
     owner.setServiceTierIntent(ThreadModeId.auto, 'priority');
     owner.setEffortIntent(ThreadModeId.auto, 'medium');
-    expect(owner.state.serviceTierIntents[ThreadModeId.auto.id], 'priority');
     owner.setWorkspaceMode(_project.id, ThreadWorkspaceMode.worktree);
+    owner.setDelegationModeOverride(_project.id, DelegationMode.profile);
     owner.setDelegationPreferenceOverride(
       _project.id,
       DelegationPreference.fast,
     );
-    owner.updateDraft('other-project', 'independent draft');
-    owner.setDelegationModeOverride('other-project', DelegationMode.profile);
-    defaults(2, DelegationMode.automatic, DelegationPreference.economy);
-    await client.drafts.attachments.admitNewThread(
-      workspaceId: _project.id,
-      mode: ThreadModeId.auto,
-      sources: [const AttachmentSource.localFile('/one.bin')],
-    );
+    await owner.addAttachments(_project.id, [
+      const AttachmentSource.localFile('/one.bin'),
+    ]);
+    final attachmentId = transport.storedDraft!.attachments.single.id;
     final submission = owner.submit(_project.id);
-    owner.setServiceTierIntent(ThreadModeId.auto, null);
-    defaults(3, DelegationMode.profile, DelegationPreference.balanced);
     final request = await transport.startEntered.future;
+    owner.updateDraft(_project.id, 'rejected late edit');
+    owner.setServiceTierIntent(ThreadModeId.auto, null);
+    expect(owner.state.project.text, 'first request');
+    expect(owner.state.serviceTierIntents[ThreadModeId.auto.id], 'priority');
+    expect(request.input.text, 'first request');
+    expect(request.input.attachmentIds, [attachmentId]);
+    expect(request.workspaceMode, ThreadWorkspaceMode.worktree.id);
+    expect(request.serviceTier, 'priority');
     expect(
-      request.serviceTier,
-      'priority',
-      reason: 'Speed is frozen before queued transport dispatch',
-    );
-    expect(owner.state.serviceTierIntents[ThreadModeId.auto.id], isNull);
-    final revision = owner.state.revision;
-    final progressObserved = owner.source.waitFor(
-      (value) =>
-          value.preparations[_project.id]?.progress?.stage ==
-          ThreadPreparationStage.creatingWorktree,
-    );
-    transport.startEvents.add(
-      NewThreadStartProgress(
-        ThreadPreparationProgress(
-          workspaceId: _project.id,
-          inputId: request.input.inputId,
-          stage: ThreadPreparationStage.creatingWorktree,
-          workspacePath: '/isolated/worktree',
-          branch: 'pure/session',
-        ),
-      ),
-    );
-    await progressObserved;
-    expect(
-      owner.state.revision,
-      revision,
-      reason: 'progress is not a draft edit',
+      (request.delegationMode, request.delegationPreference),
+      (DelegationMode.profile, DelegationPreference.fast),
     );
     expect(
-      owner.state.preparations[_project.id]?.progress?.workspacePath,
-      '/isolated/worktree',
+      (request.route.accountId, request.route.modelId, request.route.effort),
+      ('account', 'alpha', 'medium'),
     );
-    owner.updateDraft(_project.id, 'second request');
-    owner.setServiceTierIntent(ThreadModeId.auto, 'priority');
-    owner.setModelIntent(ThreadModeId.auto, 'account', 'beta');
-    expect(
-      owner.state.serviceTierIntents[ThreadModeId.auto.id],
-      isNull,
-      reason: 'Changing models never carries the old speed intent',
-    );
-    owner.setEffortIntent(ThreadModeId.auto, 'high');
-    owner.setWorkspaceMode(_project.id, ThreadWorkspaceMode.local);
-    owner.setDelegationModeOverride(_project.id, DelegationMode.profile);
-    owner.setDelegationPreferenceOverride(_project.id, null);
-    expect(
-      owner.state.preparations[_project.id]?.workspaceMode,
-      ThreadWorkspaceMode.worktree,
-    );
-    await client.drafts.attachments.admitNewThread(
-      workspaceId: _project.id,
-      mode: ThreadModeId.auto,
-      sources: [const AttachmentSource.localFile('/two.bin')],
-    );
-    final thread = _thread('new-thread');
+    final thread = _thread(transport.startRequests.single.threadId);
     transport.startReply.complete(
       StartNewThreadResult(
         thread: thread,
@@ -1875,69 +1816,11 @@ void main() {
     );
     expect(await submission, isTrue);
     expect(owner.state.preparations, isEmpty);
-
-    expect(request.input.text, 'first request');
-    expect(request.input.attachmentIds.toList(), ['attachment-1-0']);
-    expect(
-      (request.delegationMode, request.delegationPreference),
-      (DelegationMode.automatic, DelegationPreference.fast),
-      reason: 'Submission freezes latest inherited mode plus independent explicit preference synchronously',
-    );
-    expect(
-      (request.route.accountId, request.route.modelId, request.route.effort),
-      ('account', 'alpha', 'medium'),
-    );
     expect(transport.settingsWrites, 0);
-    expect(owner.state.forProject(_project.id).text, 'second request');
-    expect(owner.state.modelIntentFor(ThreadModeId.auto)?.modelId, 'beta');
-    expect(owner.state.effortIntentFor(ThreadModeId.auto), 'high');
-    expect(
-      owner.state
-          .forProject(_project.id)
-          .resolveDelegation(client.settings.state.canonical!.delegation),
-      const DelegationSettingsView(
-        mode: DelegationMode.profile,
-        preference: DelegationPreference.balanced,
-      ),
-    );
-    expect(owner.state.forProject('other-project').text, 'independent draft');
-    expect(
-      owner.state.forProject('other-project').delegationModeOverride,
-      DelegationMode.profile,
-    );
-    expect(
-      owner.state.forProject('other-project').delegationPreferenceOverride,
-      isNull,
-    );
-    defaults(4, DelegationMode.automatic, DelegationPreference.economy);
-    expect(
-      owner.state
-          .forProject(_project.id)
-          .resolveDelegation(client.settings.state.canonical!.delegation),
-      const DelegationSettingsView(
-        mode: DelegationMode.profile,
-        preference: DelegationPreference.economy,
-      ),
-      reason: 'Cleared preference inherits independently while fixed mode retains the chosen value',
-    );
-    expect(
-      client.settings.state.canonical!.delegation.mode,
-      DelegationMode.automatic,
-    );
-    expect(
-      client.drafts.attachments.state
-          .newThread(_project.id)
-          .attachments
-          .map((item) => item.id),
-      ['attachment-2-0'],
-    );
-    expect(transport.attachmentRpcCalls, 0);
-    await owner.discardProject(_project.id);
-    expect(transport.attachmentRpcCalls, 0);
     await _close(client, transport);
   });
 
-  test('StartDraft clear and creation failure preserve mode workspace and delegation context', () async {
+  test('StartDraft freeze and creation failure preserve mode workspace and delegation context', () async {
     final transport = _DraftTransport();
     final client = await _client(transport);
     final canonical = client.settings.state.canonical!;
@@ -1971,7 +1854,7 @@ void main() {
     final submitted = owner.submit(_project.id);
     final request = await transport.startEntered.future;
     final duringPreparation = owner.state.forProject(_project.id);
-    expect(duringPreparation.text, isEmpty);
+    expect(duringPreparation.text, 'worktree task request');
     expect(duringPreparation.mode, const ThreadModeId('mode.custom'));
     expect(duringPreparation.workspaceMode, ThreadWorkspaceMode.worktree);
     expect(duringPreparation.delegationModeOverride, DelegationMode.profile);
@@ -1993,7 +1876,7 @@ void main() {
     );
     expect(await submitted, isFalse);
     final afterFailure = owner.state.forProject(_project.id);
-    expect(afterFailure.text, isEmpty);
+    expect(afterFailure.text, 'worktree task request');
     expect(afterFailure.mode, const ThreadModeId('mode.custom'));
     expect(afterFailure.workspaceMode, ThreadWorkspaceMode.worktree);
     expect(afterFailure.delegationModeOverride, DelegationMode.profile);
@@ -2012,7 +1895,7 @@ void main() {
     await _close(client, transport);
   });
 
-  test('StartDraft text clearing and failed creation preserve non-default selections', () async {
+  test('StartDraft frozen text and failed creation preserve non-default selections', () async {
     final transport = _DraftTransport();
     final client = await _client(transport);
     final canonical = client.settings.state.canonical!;
@@ -2046,7 +1929,7 @@ void main() {
     final submitted = owner.submit(_project.id);
     final request = await transport.startEntered.future;
     final duringPreparation = owner.state.forProject(_project.id);
-    expect(duringPreparation.text, isEmpty);
+    expect(duringPreparation.text, 'preserve selected context');
     expect(duringPreparation.mode, const ThreadModeId('mode.custom'));
     expect(duringPreparation.workspaceMode, ThreadWorkspaceMode.worktree);
     expect(duringPreparation.delegationModeOverride, DelegationMode.profile);
@@ -2066,7 +1949,7 @@ void main() {
     );
     expect(await submitted, isFalse);
     final afterFailure = owner.state.forProject(_project.id);
-    expect(afterFailure.text, isEmpty);
+    expect(afterFailure.text, 'preserve selected context');
     expect(afterFailure.mode, const ThreadModeId('mode.custom'));
     expect(afterFailure.workspaceMode, ThreadWorkspaceMode.worktree);
     expect(afterFailure.delegationModeOverride, DelegationMode.profile);
@@ -2492,7 +2375,7 @@ void main() {
     },
   );
 
-  test('definite preparation failure retains the failed stage, newer draft and attachments', () async {
+  test('definite preparation failure retains the failed stage, frozen input and attachments', () async {
     final transport = _DraftTransport();
     final client = await _client(transport);
     final owner = client.drafts.startDraft;
@@ -2536,15 +2419,12 @@ void main() {
       ThreadPreparationStage.creatingWorktree,
     );
     expect(preparation.failure, same(failure));
-    expect(owner.state.forProject(_project.id).text, 'newer request');
+    expect(owner.state.forProject(_project.id).text, 'first request');
     expect(
       owner.submissions.value[_project.id]!.single.attachments.single.id,
-      'attachment-1-0',
+      request.input.attachmentIds.single,
     );
-    expect(
-      client.mutations.latest('start:${_project.id}')?.state.value.phase,
-      OperationPhase.rejected,
-    );
+    expect(owner.state.frozen, isFalse);
     transport.startEvents.add(
       NewThreadStartProgress(
         ThreadPreparationProgress(
@@ -2564,7 +2444,7 @@ void main() {
       _project.id,
       owner.submissions.value[_project.id]!.single.inputId,
     );
-    await owner.discardProject(_project.id);
+    await client.drafts.startDraft.discard();
     expect(transport.attachmentRpcCalls, 0);
     await _close(client, transport);
   });
@@ -2582,13 +2462,13 @@ void main() {
       owner.state.preparations[_project.id]?.phase,
       NewThreadPreparationPhase.unknownOutcome,
     );
-    expect(
-      client.mutations.latest('start:${_project.id}')?.state.value.phase,
-      OperationPhase.unknownOutcome,
-    );
+    expect(owner.state.frozen, isTrue);
     expect(await owner.submit(_project.id), isFalse);
     expect(transport.startCalls, 1);
-    expect(owner.state.forProject(_project.id).text, isEmpty);
+    expect(
+      owner.state.forProject(_project.id).text,
+      'do not duplicate this request',
+    );
     expect(
       owner.submissions.value[_project.id]!.single.phase,
       ComposerSubmissionPhase.unknownOutcome,
@@ -2606,7 +2486,7 @@ void main() {
 
     owner.markInputsPresented([request.input.inputId]);
     expect(owner.submissions.value, isEmpty);
-    final thread = _thread('presented-start');
+    final thread = _thread(transport.startRequests.single.threadId);
     transport.startReply.complete(
       StartNewThreadResult(
         thread: thread,
@@ -2618,11 +2498,8 @@ void main() {
       ),
     );
     expect(await submitted, isTrue);
-    final operation = client.mutations.lookup(
-      OperationId(request.input.inputId),
-    )!;
-    expect(operation.state.value.phase, OperationPhase.awaitingObservation);
-    expect(operation.state.value.phase, isNot(OperationPhase.syncFailed));
+    expect(owner.state.frozen, isFalse);
+    expect(client.selection.state.selectedThreadId, thread.id);
     expect(owner.submissions.value, isEmpty);
     await _close(client, transport);
   });
@@ -2650,13 +2527,13 @@ void main() {
         owner.state.preparations[_project.id]?.phase,
         NewThreadPreparationPhase.unknownOutcome,
       );
-      expect(
-        client.mutations.latest('start:${_project.id}')?.state.value.phase,
-        OperationPhase.unknownOutcome,
-      );
+      expect(owner.state.frozen, isTrue);
       expect(await owner.submit(_project.id), isFalse);
       expect(transport.startCalls, 1);
-      expect(owner.state.forProject(_project.id).text, isEmpty);
+      expect(
+        owner.state.forProject(_project.id).text,
+        'keep an uncertain request',
+      );
       expect(
         owner.submissions.value[_project.id]!.single.text,
         'keep an uncertain request',
@@ -3158,19 +3035,14 @@ void main() {
   });
 
   test(
-    'queued start preflight rejection preserves draft and attachment for retry',
+    'start preflight rejection preserves draft and attachment for retry',
     () async {
       for (final scope in [
         RecoveryIssueScope.application,
         RecoveryIssueScope.project,
       ]) {
-        final transport = _DraftTransport()..compactGate = Completer<void>();
+        final transport = _DraftTransport();
         final client = await _client(transport);
-        final queuedLaneCommand = client.threadCommands.compactThread(
-          'lane-holder',
-        );
-        await transport.compactEntered.future;
-
         final owner = client.drafts.startDraft;
         owner.updateDraft(_project.id, 'retry after queued recovery rejection');
         await client.drafts.attachments.admitNewThread(
@@ -3178,12 +3050,7 @@ void main() {
           mode: ThreadModeId.auto,
           sources: [const AttachmentSource.localFile('/retry.bin')],
         );
-        final submit = owner.submit(_project.id);
-        final attachedId =
-            owner.submissions.value[_project.id]!.single.attachments.single.id;
-        final failedInputId =
-            owner.submissions.value[_project.id]!.single.inputId;
-
+        final attachedId = transport.storedDraft!.attachments.single.id;
         client.recovery.apply(
           RecoveryStateSnapshot(
             revision: 1,
@@ -3202,10 +3069,9 @@ void main() {
           ),
         );
         expect(transport.startCalls, 0);
-        transport.compactGate!.complete();
-        await queuedLaneCommand;
-
-        expect(await submit, isFalse);
+        expect(await owner.submit(_project.id), isFalse);
+        final failedInputId =
+            owner.submissions.value[_project.id]!.single.inputId;
         expect(transport.startCalls, 0);
         expect(
           owner.state.preparations[_project.id]?.phase,
@@ -3213,11 +3079,11 @@ void main() {
           reason:
               'A local preflight rejection is known, not an unknown outcome',
         );
+        expect(owner.state.frozen, isFalse);
         expect(
-          client.mutations.latest('start:${_project.id}')?.state.value.phase,
-          OperationPhase.rejected,
+          owner.state.project.text,
+          'retry after queued recovery rejection',
         );
-        expect(owner.state.forProject(_project.id).text, isEmpty);
         expect(
           owner.submissions.value[_project.id]!.single.text,
           'retry after queued recovery rejection',
@@ -3233,7 +3099,7 @@ void main() {
         expect(transport.startCalls, 1);
         expect(request.input.text, 'retry after queued recovery rejection');
         expect(request.input.attachmentIds.toList(), [attachedId]);
-        final thread = _thread('recovered-start');
+        final thread = _thread(transport.startRequests.single.threadId);
         transport.startReply.complete(
           StartNewThreadResult(
             thread: thread,
@@ -3331,7 +3197,7 @@ void main() {
           .attachments
           .single
           .id,
-      'attachment-1-0',
+      transport.storedDraft!.attachments.single.id,
     );
     expect(
       client.drafts.attachments.state.newThread(_project.id).error,
@@ -3343,7 +3209,7 @@ void main() {
       1,
       reason: 'An execution blocker must not disable diagnostic recovery retry',
     );
-    await owner.discardProject(_project.id);
+    await client.drafts.startDraft.discard();
 
     client.recovery.apply(
       RecoveryStateSnapshot(
@@ -3418,7 +3284,7 @@ void main() {
     expect(composer.error, contains('project project'));
     expect(transport.startCalls, 0);
     expect(client.mutations.operations, isEmpty);
-    await owner.discardProject(_project.id);
+    await client.drafts.startDraft.discard();
     await _close(client, transport);
   });
 
@@ -3893,7 +3759,7 @@ void main() {
     await _close(client, transport);
   });
 
-  test('a canonical input presentation retires an unknown StartDraft echo and attachment', () async {
+  test('a canonical input presentation retires an unknown StartDraft echo while the original attachment stays frozen', () async {
     final transport = _DraftTransport();
     final client = await _client(transport);
     final owner = client.drafts.startDraft;
@@ -3914,10 +3780,10 @@ void main() {
     owner.markInputsPresented([unknown.inputId]);
     await owner.close();
     expect(owner.submissions.value, isEmpty);
-    expect(owner.state.forProject(_project.id).text, 'new StartDraft text');
+    expect(owner.state.project.text, 'unknown StartDraft payload');
     expect(
       client.drafts.attachments.state.newThread(_project.id).attachments,
-      isEmpty,
+      hasLength(1),
     );
     expect(transport.attachmentRpcCalls, 0);
     await _close(client, transport);

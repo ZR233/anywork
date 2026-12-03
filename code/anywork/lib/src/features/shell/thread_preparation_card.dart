@@ -6,18 +6,46 @@ import '../../l10n/studio_l10n.dart';
 import '../../shared/studio_driver_key_values.dart';
 import '../../shared/studio_driver_keys.dart';
 
+Future<bool> confirmAbandonFirstInput(BuildContext context) async {
+  final l10n = context.l10n;
+  return await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: Text(l10n.sessionDraftAbandon),
+          content: Text(l10n.sessionDraftAbandonDetails),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: Text(l10n.commonCancel),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: Text(l10n.sessionDraftAbandon),
+            ),
+          ],
+        ),
+      ) ??
+      false;
+}
+
 /// Presents the Client's frozen submission; expansion is the only local state.
 class ThreadPreparationCard extends StatelessWidget {
   const ThreadPreparationCard({
     required this.project,
     required this.preparation,
     this.onUseLocalDirectory,
+    this.onCancel,
+    this.onRecover,
+    this.onAbandon,
     super.key,
   });
 
   final StudioProject project;
   final NewThreadPreparation preparation;
   final VoidCallback? onUseLocalDirectory;
+  final VoidCallback? onCancel;
+  final VoidCallback? onRecover;
+  final VoidCallback? onAbandon;
 
   @override
   Widget build(BuildContext context) {
@@ -168,6 +196,27 @@ class ThreadPreparationCard extends StatelessWidget {
                       child: Text(l10n.composerWorkspaceModeLocal),
                     ),
                 ],
+                if (onCancel != null || onRecover != null || onAbandon != null)
+                  Wrap(
+                    spacing: 8,
+                    children: [
+                      if (onCancel != null)
+                        TextButton(
+                          onPressed: onCancel,
+                          child: Text(l10n.composerCancelPreparation),
+                        ),
+                      if (onRecover != null)
+                        TextButton(
+                          onPressed: onRecover,
+                          child: Text(l10n.sessionDraftRecover),
+                        ),
+                      if (onAbandon != null)
+                        TextButton(
+                          onPressed: onAbandon,
+                          child: Text(l10n.sessionDraftAbandon),
+                        ),
+                    ],
+                  ),
               ],
             ),
           ),

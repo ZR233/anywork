@@ -107,6 +107,7 @@ class AnyworkClient {
         acpSessions: _acpSessions,
         directory: threadDirectory,
         accountSummaries: _accountDomains?.accounts.state,
+        acp: _accountDomains?.acp,
         selectCreatedThread: (workspaceId, threadId) => selection.selectThread(
           workspaceId: workspaceId,
           threadId: threadId,

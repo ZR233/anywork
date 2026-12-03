@@ -8,6 +8,7 @@ import 'package:anywork/src/features/conversation/composer/views/start_model_sel
 import 'package:anywork_client/acp.dart' show AcpAccountIdentity;
 import 'package:anywork_client/acp_sessions.dart';
 import 'package:anywork_client/studio_client.dart';
+import 'package:anywork_client/drafts_ports.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
@@ -157,25 +158,23 @@ Future<void> runAgyRestart({
       await tester.pumpAndSettle();
       await tester.tap(find.text(accountName).last);
       await scene.until(
-        () {
-          final preparation =
-              client.drafts.startDraft.state.acpPreparations[project.id];
-          if (preparation is AcpDraftFailed) {
-            throw preparation.error;
-          }
-          return preparation is AcpDraftReady;
-        },
-        'managed draft ready',
+        () =>
+            client
+                .drafts
+                .startDraft
+                .acpConfiguration
+                .value
+                ?.snapshot
+                ?.accountId ==
+            accountId,
+        'managed account options available',
         timeout: const Duration(seconds: 120),
       );
-      final preparation =
-          client.drafts.startDraft.state.acpPreparations[project.id]
-              as AcpDraftReady;
-      threadId = preparation.threadId;
-      owner = client.acpSessions.conversationForThread(threadId)!;
-      remoteId = owner.state.remoteSessionId!.value;
-      report.addAll({'threadId': threadId, 'remoteSessionId': remoteId});
-      await record('prepared-original-association');
+      final draft = await (client.transport as SessionDraftTransport)
+          .openSessionDraft();
+      threadId = draft.threadId;
+      expect(client.acpSessions.conversationForThread(threadId), isNull);
+      await record('stable-draft-before-first-input');
       final prompt = _prompt('SEED');
       await tester.enterText(
         find.descendant(
@@ -190,6 +189,8 @@ Future<void> runAgyRestart({
       );
       report['promptCount'] = 1;
       owner = await _completed(scene, threadId, prompt, null, report);
+      remoteId = owner.state.remoteSessionId!.value;
+      report.addAll({'threadId': threadId, 'remoteSessionId': remoteId});
     } else {
       await _requireManagedConnection(harness, scene, accountId);
       await record('managed-account-verified');

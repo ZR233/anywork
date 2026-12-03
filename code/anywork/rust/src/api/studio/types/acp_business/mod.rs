@@ -127,12 +127,6 @@ pub enum BridgeAcpWorkspaceMode {
 #[derive(Debug, Clone, PartialEq)]
 pub enum BridgeAcpOpenIntent {
     New,
-    Draft {
-        workspace_mode: BridgeAcpWorkspaceMode,
-        delegation_mode: Option<super::BridgeDelegationMode>,
-        delegation_preference: Option<super::BridgeDelegationPreference>,
-        mode: Option<String>,
-    },
     Load {
         session_id: BridgeAcpRemoteSessionId,
     },

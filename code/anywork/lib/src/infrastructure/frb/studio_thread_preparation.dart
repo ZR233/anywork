@@ -4,28 +4,8 @@ NewThreadStartEvent _newThreadStartEventFromFrb(
   frb.BridgeNewThreadStartEvent event,
 ) {
   return event.when(
-    progress: (progress) => NewThreadStartProgress(
-      ThreadPreparationProgress(
-        workspaceId: progress.workspaceId,
-        inputId: progress.inputId,
-        stage: switch (progress.stage) {
-          frb.BridgeThreadPreparationStage.checkingProject =>
-            ThreadPreparationStage.checkingProject,
-          frb.BridgeThreadPreparationStage.preparingWorkspace =>
-            ThreadPreparationStage.preparingWorkspace,
-          frb.BridgeThreadPreparationStage.resolvingRepository =>
-            ThreadPreparationStage.resolvingRepository,
-          frb.BridgeThreadPreparationStage.creatingWorktree =>
-            ThreadPreparationStage.creatingWorktree,
-          frb.BridgeThreadPreparationStage.initializingSession =>
-            ThreadPreparationStage.initializingSession,
-          frb.BridgeThreadPreparationStage.submittingPrompt =>
-            ThreadPreparationStage.submittingPrompt,
-        },
-        workspacePath: progress.workspacePath,
-        branch: progress.branch,
-      ),
-    ),
+    progress: (progress) =>
+        NewThreadStartProgress(_threadPreparationProgressFromFrb(progress)),
     succeeded: (response) => NewThreadStartSucceeded(
       StartNewThreadResult(
         thread: _threadFromFrb(response.thread),
@@ -48,3 +28,26 @@ NewThreadStartEvent _newThreadStartEventFromFrb(
     ),
   );
 }
+
+ThreadPreparationProgress _threadPreparationProgressFromFrb(
+  frb.BridgeThreadPreparationProgress progress,
+) => ThreadPreparationProgress(
+  workspaceId: progress.workspaceId,
+  inputId: progress.inputId,
+  stage: switch (progress.stage) {
+    frb.BridgeThreadPreparationStage.checkingProject =>
+      ThreadPreparationStage.checkingProject,
+    frb.BridgeThreadPreparationStage.preparingWorkspace =>
+      ThreadPreparationStage.preparingWorkspace,
+    frb.BridgeThreadPreparationStage.resolvingRepository =>
+      ThreadPreparationStage.resolvingRepository,
+    frb.BridgeThreadPreparationStage.creatingWorktree =>
+      ThreadPreparationStage.creatingWorktree,
+    frb.BridgeThreadPreparationStage.initializingSession =>
+      ThreadPreparationStage.initializingSession,
+    frb.BridgeThreadPreparationStage.submittingPrompt =>
+      ThreadPreparationStage.submittingPrompt,
+  },
+  workspacePath: progress.workspacePath,
+  branch: progress.branch,
+);

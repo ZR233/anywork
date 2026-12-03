@@ -16,6 +16,7 @@ use pl_model::attachment_delivery::{
 use tokio_util::sync::CancellationToken;
 
 use super::super::composer::source::{PreparedSource, input_fingerprint, sources};
+use super::super::session_draft::DraftStart;
 use crate::studio::store::attachment::authority::{ComposerDestination, FileVersion};
 use crate::{
     AttachmentRecord, AttachmentStorage, HostAttachmentAuthorization, MessagePresentation,
@@ -52,7 +53,7 @@ impl StudioRuntime {
         &self,
         request: StudioSubmitPromptRequest,
     ) -> Result<StudioSubmitPromptResponse> {
-        self.submit_owned_prompt(request, None).await
+        self.submit_owned_prompt(request, None, None).await
     }
 
     pub(crate) async fn submit_prompt_cancellable(
@@ -60,13 +61,23 @@ impl StudioRuntime {
         request: StudioSubmitPromptRequest,
         cancel: &CancellationToken,
     ) -> Result<StudioSubmitPromptResponse> {
-        self.submit_owned_prompt(request, Some(cancel)).await
+        self.submit_owned_prompt(request, Some(cancel), None).await
+    }
+
+    pub(in crate::studio::runtime) async fn submit_native_draft_input(
+        &self,
+        request: StudioSubmitPromptRequest,
+        start: &DraftStart,
+    ) -> Result<StudioSubmitPromptResponse> {
+        self.submit_owned_prompt(request, Some(&start.cancellation), Some(start))
+            .await
     }
 
     fn submit_owned_prompt<'a>(
         &'a self,
         request: StudioSubmitPromptRequest,
         cancel: Option<&'a CancellationToken>,
+        first: Option<&'a DraftStart>,
     ) -> impl std::future::Future<Output = Result<StudioSubmitPromptResponse>> + Send + 'a {
         Box::pin(async move {
             let StudioSubmitPromptRequest {
@@ -74,6 +85,7 @@ impl StudioRuntime {
                 input,
                 options,
             } = request;
+            self.ensure_first_input_admission(&thread_id, first)?;
             validate_prompt_content(&input)?;
             let by_value = input.clone();
             let fingerprint = tokio::task::spawn_blocking(move || {
@@ -315,6 +327,9 @@ impl StudioRuntime {
                 return Err(error);
             }
         };
+        if record.last_user_message_at.is_none() {
+            self.finish_session_retry_input(thread_id).await;
+        }
         self.agent_facility
             .product_events
             .record_user_message(thread_id, crate::studio::unix_seconds());

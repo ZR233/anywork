@@ -401,6 +401,7 @@ with open(sys.argv[1], 'a', buffering=1) as log:
                 server: None,
             },
             None,
+            None,
         );
         assert!(matches!(
             runtime.acp_accounts.inner.lock().slots["account"].state,
@@ -494,6 +495,7 @@ with open(sys.argv[1], 'a', buffering=1) as log:
                 checked_at: 1,
                 server: None,
             },
+            None,
             None,
         );
         assert!(matches!(

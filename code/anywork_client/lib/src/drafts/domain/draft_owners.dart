@@ -3,6 +3,8 @@ import 'dart:typed_data';
 import '../../../models.dart';
 import '../../contracts/stamps.dart';
 import '../../observation/latest_value.dart';
+import '../../../acp_sessions.dart';
+import 'session_draft_transport.dart';
 
 abstract interface class ComposerDraftOwner {
   ComposerThreadState get state;
@@ -32,8 +34,19 @@ abstract interface class StartSessionDraftOwner {
   ValueObservation<Map<String, List<ComposerSubmission>>> get submissions;
   void updateDraft(String workspaceId, String text);
   void setAcpService(String workspaceId, String? accountId);
-  Future<void> prepareAcp(String workspaceId, {bool retry = false});
-  void acceptAcpConfiguration(String workspaceId);
+  Future<void> open(String workspaceId);
+  ValueObservation<DraftAcpCacheState?> get acpConfiguration;
+  Map<AcpConfigId, AcpSessionConfigValueView> get acpSelections;
+  AcpModeId? get acpMode;
+  Future<void> refreshAcpConfiguration();
+  void setAcpConfig(AcpConfigId id, AcpSessionConfigValueView value);
+  void setAcpMode(AcpModeId id);
+  Future<void> addAttachments(
+    String workspaceId,
+    List<AttachmentSource> sources,
+  );
+  Future<void> removeAttachment(String workspaceId, String attachmentId);
+  Future<void> discard();
   void setMode(String workspaceId, ThreadModeId mode);
   void setWorkspaceMode(String workspaceId, ThreadWorkspaceMode mode);
   void setDelegationModeOverride(String workspaceId, DelegationMode? mode);
@@ -57,7 +70,6 @@ abstract interface class StartSessionDraftOwner {
 abstract interface class AttachmentReferencesOwner {
   AttachmentReferenceBoard get state;
   ValueObservation<AttachmentReferenceBoard> get source;
-  void seedNewThreadIfEmpty(String workspaceId, ComposerThreadState incoming);
   Future<void> admitNewThread({
     required String workspaceId,
     required ThreadModeId mode,
@@ -75,6 +87,5 @@ abstract interface class AttachmentReferencesOwner {
     required Uint8List pngBytes,
   });
   void reportNewThreadFailure(String workspaceId, Object error);
-  Future<void> discardProject(String workspaceId);
   Future<void> close();
 }

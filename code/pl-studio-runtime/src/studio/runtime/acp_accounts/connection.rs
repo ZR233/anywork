@@ -28,6 +28,7 @@ pub(crate) struct PreparedConnection {
     pub(crate) protocol: pl_acp::connection::Connection,
     pub(crate) probe_dir: PathBuf,
     pub(crate) expected_version: Option<String>,
+    pub(super) installation_id: Option<String>,
     pub(in crate::studio::runtime) throughput_source: Option<AcpThroughputSource>,
 }
 
@@ -330,6 +331,7 @@ impl AcpAccountRuntime {
                 let mut emit_snapshot = None;
                 if wake_backoff {
                     slot.lifecycle.retry_at = None;
+                    slot.connection_requested = true;
                 }
                 let start_at = if wake_backoff {
                     None
@@ -493,25 +495,32 @@ async fn supervise(
     }
     inner.connection_state(&account, AcpConnectionState::Starting);
     let launched = spawn_process(&inner, &account.account_id, &definition, &account.cancel).await;
-    let (mut worker, probe_dir, expected_version, throughput_source) = match launched {
-        Ok((worker, probe_dir, expected_version, throughput_source)) => {
-            *account
-                .installed_version
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) = expected_version.clone();
-            (worker, probe_dir, expected_version, throughput_source)
-        }
-        Err(error) => {
-            *account
-                .failure
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) = Some(error.clone());
-            publish.send_replace(Some(Err(error)));
-            account.cancel.cancel();
-            account.settled.store(true, Ordering::Release);
-            return;
-        }
-    };
+    let (mut worker, probe_dir, expected_version, installation_id, throughput_source) =
+        match launched {
+            Ok((worker, probe_dir, expected_version, installation_id, throughput_source)) => {
+                *account
+                    .installed_version
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = expected_version.clone();
+                (
+                    worker,
+                    probe_dir,
+                    expected_version,
+                    installation_id,
+                    throughput_source,
+                )
+            }
+            Err(error) => {
+                *account
+                    .failure
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = Some(error.clone());
+                publish.send_replace(Some(Err(error)));
+                account.cancel.cancel();
+                account.settled.store(true, Ordering::Release);
+                return;
+            }
+        };
     let streams = worker.take_streams();
     if let Some((writer, reader)) = streams {
         let (protocol, driver) =
@@ -530,6 +539,7 @@ async fn supervise(
             protocol: protocol.clone(),
             probe_dir,
             expected_version,
+            installation_id,
             throughput_source,
         })));
         let mut initialized = false;
@@ -703,6 +713,7 @@ pub(super) async fn spawn_process(
         AcpWorker,
         PathBuf,
         Option<String>,
+        Option<String>,
         Option<AcpThroughputSource>,
     ),
     AcpFailure,
@@ -760,6 +771,7 @@ pub(super) async fn spawn_process(
             worker,
             probe_dir,
             resolved.expected_server_version,
+            resolved.installation_id,
             throughput_source,
         )),
         Err(error) => Err(spawn_failure(error)),

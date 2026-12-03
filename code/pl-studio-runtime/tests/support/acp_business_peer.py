@@ -59,8 +59,10 @@ for line in sys.stdin:
         if mode == 'resume-only':
             capabilities['loadSession'] = False
             capabilities['sessionCapabilities']['resume'] = {}
-        if mode == 'session-titles':
+        if mode in ['session-titles', 'probe-no-close']:
             capabilities['sessionCapabilities']['list'] = {}
+        if mode == 'probe-no-close':
+            capabilities['sessionCapabilities'].pop('close')
         if mode == 'composer-submit':
             capabilities['promptCapabilities'] = {'embeddedContext': True, 'image': True}
         if mode == 'agent-info-append':
@@ -84,7 +86,10 @@ for line in sys.stdin:
             probe_sessions.add(sid)
             with (root / 'sessions').open('a') as log:
                 log.write(json.dumps({'id':sid, 'cwd':msg['params']['cwd'], 'mcp':False}) + '\n')
-            emit({'jsonrpc':'2.0','id':rid,'result':{'sessionId':sid}})
+            result = {'sessionId':sid}
+            if mode == 'probe-empty':
+                result['configOptions'] = []
+            emit({'jsonrpc':'2.0','id':rid,'result':result})
             continue
         if mode == 'mcp-http':
             servers=msg['params'].get('mcpServers', [])
@@ -125,6 +130,8 @@ for line in sys.stdin:
         sid=msg['params'].get('sessionId', 'remote-one' if next_session == 1 else 'remote-' + str(next_session))
         with (root / 'sessions').open('a') as log:
             log.write(json.dumps({'id':sid, 'cwd':msg['params']['cwd'], 'mcp':bool(msg['params'].get('mcpServers', []))}) + '\n')
+        if mode == 'first-open-reply-lost':
+            os._exit(88)
         if mode in ['replay', 'load-hold']:
             update(sid, 'history before ready')
         if mode == 'interaction-echo' and method == 'session/load':
@@ -244,7 +251,7 @@ for line in sys.stdin:
                 log.write(sid + '\n')
         update(sid, '### Quota Limits\n- No quota limits reported.' if usage else 'actual answer')
         result={'stopReason':'end_turn'}
-    elif method == 'session/list' and (root / 'mode').read_text() == 'session-titles':
+    elif method == 'session/list' and (root / 'mode').read_text() in ['session-titles', 'probe-no-close']:
         result={'sessions':json.loads((root / 'listed.json').read_text())}
     elif method == 'authenticate':
         assert msg['params']['methodId'] == 'login'

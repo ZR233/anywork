@@ -59,7 +59,12 @@ mod pull_observation;
 pub(crate) mod rejected_tools;
 mod residency;
 pub(in crate::studio) mod run_export;
+mod session_draft;
 mod session_entry;
+pub use session_draft::{
+    DraftAcpSelection, DraftAttachment, DraftBackend, DraftStartRequest, DraftStartState,
+    SessionDraft, SessionDraftContent,
+};
 pub(crate) mod session_tools;
 mod settings_api;
 mod shutdown_progress;
@@ -256,6 +261,9 @@ pub struct StudioRuntime {
     updater: StudioUpdateRuntime,
     activation: ProjectActivationRuntime,
     composer_staging: composer::AttachmentStaging,
+    draft_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
+    draft_start:
+        std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<session_draft::DraftStart>>>>,
     ssh_manager: std::sync::Arc<pl_tool::remote::SshManager>,
     /// 外部服务（MCP/LSP/SSH）关闭 job 的常驻槽位；跨阶段与跨重试保留，超时不丢句柄。
     service_stops: lifecycle::shutdown::ServiceStopSlots,

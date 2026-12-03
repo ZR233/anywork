@@ -33,6 +33,8 @@ AcpSelectChoicePresentation _mapChoice(AcpSelectOptionView option) =>
 List<AcpConfigControlPresentation> mapAcpConfigControls({
   required List<AcpSessionConfigOptionView>? options,
   required AcpSessionModeStateView? modes,
+  Map<AcpConfigId, AcpSessionConfigValueView> selections = const {},
+  AcpModeId? legacyMode,
 }) {
   if (options != null) {
     return [
@@ -40,7 +42,10 @@ List<AcpConfigControlPresentation> mapAcpConfigControls({
         switch (option.kind) {
           AcpSelectConfigView(:final currentValue, options: final choices) =>
             () {
-              final current = currentValue.value;
+              final intended = selections[option.id];
+              final current = intended is AcpSelectConfigValueView
+                  ? intended.value.value
+                  : currentValue.value;
               var currentLabel = current;
               final flat = <AcpSelectChoicePresentation>[];
               final groups = <AcpSelectGroupPresentation>[];
@@ -87,14 +92,17 @@ List<AcpConfigControlPresentation> mapAcpConfigControls({
               name: option.name,
               description: option.description,
               category: _mapCategory(option.category),
-              currentValue: currentValue,
+              currentValue: switch (selections[option.id]) {
+                AcpBooleanConfigValueView(:final value) => value,
+                _ => currentValue,
+              },
             ),
         },
     ];
   }
 
   if (modes != null && modes.availableModes.isNotEmpty) {
-    final currentId = modes.currentModeId.value;
+    final currentId = (legacyMode ?? modes.currentModeId).value;
     var currentLabel = currentId;
     String? currentDescription;
     final choices = <AcpSelectChoicePresentation>[];

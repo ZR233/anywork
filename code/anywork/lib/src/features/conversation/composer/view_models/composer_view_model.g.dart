@@ -53,7 +53,7 @@ final class ComposerViewModelProvider
   }
 }
 
-String _$composerViewModelHash() => r'30ed4aadb83f17ef9b2f55f93e86498d1130e910';
+String _$composerViewModelHash() => r'56a8f4c00dc0226f1160fd6cc04401a8b3071a3c';
 
 /// One target-bound presentation owner, not a second draft or submission owner.
 

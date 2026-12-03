@@ -219,6 +219,11 @@ final class ComposerHttpClient {
           case BytesAttachmentSource(:final bytes):
             request.contentLength = bytes.length;
             request.add(bytes);
+          case SavedDraftAttachmentSource(:final read):
+            final bytes = await read().timeout(_budget(operation));
+            _check(operation);
+            request.contentLength = bytes.length;
+            request.add(bytes);
           case RemoteUrlAttachmentSource(:final url):
             await request
                 .addStream(

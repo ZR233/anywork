@@ -1,7 +1,11 @@
 import 'dart:async';
 
 import 'package:anywork_client/studio_client.dart'
-    show AttachmentRef, AttachmentModalityView, ModelInputCapabilityView;
+    show
+        AttachmentRef,
+        AttachmentModalityView,
+        ModelInputCapabilityView,
+        SavedDraftAttachmentSource;
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../l10n/studio_l10n.dart';
@@ -61,7 +65,7 @@ class AttachmentMenu extends StatelessWidget {
   }
 }
 
-class AttachmentReferenceRail extends StatelessWidget {
+class AttachmentReferenceRail extends StatefulWidget {
   const AttachmentReferenceRail({
     required this.attachments,
     required this.enabled,
@@ -74,16 +78,56 @@ class AttachmentReferenceRail extends StatelessWidget {
   final ValueChanged<String> onRemove;
 
   @override
+  State<AttachmentReferenceRail> createState() =>
+      _AttachmentReferenceRailState();
+}
+
+class _AttachmentReferenceRailState extends State<AttachmentReferenceRail> {
+  final _storedImages = <String, ImageProvider<Object>?>{};
+
+  Future<void> _readImage(String id, SavedDraftAttachmentSource source) async {
+    try {
+      final bytes = await source.read();
+      if (mounted && _storedImages.containsKey(id) && bytes.isNotEmpty) {
+        setState(() => _storedImages[id] = MemoryImage(bytes));
+      }
+    } catch (_) {
+      // Keep the file card available when the preview cannot be loaded.
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final activeAttachments = <String>{};
+    for (final attachment in widget.attachments) {
+      if (attachment.modality == AttachmentModalityView.image &&
+          attachment.byteSize <= 2 * 1024 * 1024 &&
+          (attachment.source is SavedDraftAttachmentSource)) {
+        activeAttachments.add(attachment.id);
+        if (!_storedImages.containsKey(attachment.id)) {
+          _storedImages[attachment.id] = null;
+          unawaited(
+            _readImage(
+              attachment.id,
+              attachment.source as SavedDraftAttachmentSource,
+            ),
+          );
+        }
+      }
+    }
+    _storedImages.removeWhere((id, _) => !activeAttachments.contains(id));
     final images = <AttachmentImage>[];
     final thumbnails = <Widget>[];
     final files = <Widget>[];
-    for (final attachment in attachments) {
+    for (final attachment in widget.attachments) {
       final key = StudioDriverKeys.attachmentDraft(attachment.id);
       final removeKey = StudioDriverKeys.attachmentRemove(attachment.id);
       final removeTooltip = context.l10n.composerAttachmentRemoveTooltip;
-      final onPressed = enabled ? () => onRemove(attachment.id) : null;
-      if (draftAttachmentImage(attachment) case final provider?) {
+      final onPressed = widget.enabled
+          ? () => widget.onRemove(attachment.id)
+          : null;
+      if ((_storedImages[attachment.id] ?? draftAttachmentImage(attachment))
+          case final provider?) {
         final index = images.length;
         final entry = AttachmentImage(
           filename: attachment.filename,

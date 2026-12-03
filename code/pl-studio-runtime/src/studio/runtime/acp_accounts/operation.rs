@@ -32,12 +32,21 @@ pub(super) async fn run(
             operation.connection_revision,
             AcpAuthState::Cancelled,
             None,
+            None,
         );
         return;
     }
     let runtime = super::admission::AcpAccountRuntime {
         inner: inner.clone(),
     };
+    let paths = inner.store.paths().clone();
+    let definition = plan.definition.clone();
+    let cache_stamp = tokio::task::spawn_blocking(move || {
+        super::config_cache::launch_stamp(&paths, &definition).ok()
+    })
+    .await
+    .ok()
+    .flatten();
     let connection = runtime.connection(&plan.definition);
     let prepared = match connection.as_ref() {
         Ok(connection) => tokio::select! {
@@ -75,6 +84,7 @@ pub(super) async fn run(
                     failure.into_state()
                 },
                 None,
+                None,
             );
             let runtime = super::admission::AcpAccountRuntime {
                 inner: inner.clone(),
@@ -85,18 +95,22 @@ pub(super) async fn run(
             return;
         }
     };
-    if let Ok(initialize) = prepared.protocol.initialized().await
-        && initialize
-            .agent_capabilities
-            .session_capabilities
-            .close
-            .is_none()
+    let capabilities = prepared
+        .protocol
+        .initialized()
+        .await
+        .ok()
+        .map(|value| value.agent_capabilities.clone());
+    if capabilities
+        .as_ref()
+        .is_some_and(|value| value.session_capabilities.close.is_none())
     {
         tracing::warn!(account_id = %operation.account_id,
             "ACP server does not support independent probe session close; remote resources remain until account shutdown");
     }
     let strategy = AcpAgentStrategy::for_definition(&plan.definition);
     let (progress, mut receiver) = watch::channel(pl_acp::auth::AuthProgress::Initializing);
+    let installation_id = prepared.installation_id;
     let request = pl_acp::auth::AuthRequest {
         probe_cwd: dunce::simplified(&prepared.probe_dir)
             .to_string_lossy()
@@ -112,12 +126,30 @@ pub(super) async fn run(
     };
     let mut flow = Box::pin(pl_acp::auth::run(prepared.protocol, request));
     let mut progress_open = true;
+    let mut configuration_invalidated = false;
     let protocol = loop {
         tokio::select! {
             biased;
             changed = receiver.changed(), if progress_open => {
-                if changed.is_err() { progress_open = false; }
-                else if let Some(state) = map_progress(&receiver.borrow_and_update(), &operation.operation_id, &plan.action) {
+                if changed.is_err() { progress_open = false; continue; }
+                let state = map_progress(&receiver.borrow_and_update(), &operation.operation_id, &plan.action);
+                if let Some(state) = state {
+                    if !configuration_invalidated
+                        && matches!(state, AcpAuthState::Required { .. } | AcpAuthState::Authenticating { .. })
+                    {
+                        let account = operation.clone();
+                        let owner = inner.clone();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            owner.config.with_acp_snapshot(|_, config| {
+                                if !account.cancel.is_cancelled()
+                                    && config.definitions.contains_key(&account.account_id)
+                                {
+                                    let _ = super::config_cache::invalidate(owner.store.paths(), &account.account_id);
+                                }
+                            })
+                        }).await;
+                        configuration_invalidated = true;
+                    }
                     match state {
                         AcpAuthState::Closing { .. } => inner.publish_closing(&operation.account_id, operation.generation, operation.connection_revision, None),
                         state => inner.publish_progress(&operation.account_id, operation.generation, operation.connection_revision, state),
@@ -139,7 +171,15 @@ pub(super) async fn run(
         );
         let _ = connection.wait().await;
     }
-    let (mut state, mut usage) = terminal_result(protocol, &operation, &plan.action, strategy);
+    let probe_id = match &protocol {
+        Ok(pl_acp::auth::AuthOutcome::Verified {
+            initial_configuration,
+            ..
+        }) => Some(initial_configuration.session_id.to_string()),
+        Err(error) => error.probe_session_id().map(ToString::to_string),
+    };
+    let (mut state, mut usage, mut configuration) =
+        terminal_result(protocol, &operation, &plan.action, strategy, capabilities);
     if connection
         .as_ref()
         .is_ok_and(|connection| connection.is_closing())
@@ -152,6 +192,32 @@ pub(super) async fn run(
         }
         .into_state();
         usage = None;
+        configuration = None;
+    }
+    if let Some(probe_id) = probe_id {
+        let definition = plan.definition.clone();
+        let snapshot = configuration.clone();
+        let owner = inner.clone();
+        let account = operation.clone();
+        let saved = tokio::task::spawn_blocking(move || {
+            owner.config.with_acp_snapshot(|_, config| {
+                if !config.definitions.contains_key(&definition.id) {
+                    return Ok(());
+                }
+                super::config_cache::record(
+                    owner.store.paths(),
+                    &definition,
+                    cache_stamp,
+                    installation_id,
+                    probe_id,
+                    snapshot.filter(|_| !account.cancel.is_cancelled()),
+                )
+            })?
+        })
+        .await;
+        if !matches!(saved, Ok(Ok(()))) {
+            tracing::warn!(account_id = %operation.account_id, "ACP config cache write failed");
+        }
     }
     inner.complete_operation(
         &operation.account_id,
@@ -159,6 +225,7 @@ pub(super) async fn run(
         operation.connection_revision,
         state,
         usage,
+        configuration,
     );
     let runtime = super::admission::AcpAccountRuntime {
         inner: inner.clone(),
@@ -178,10 +245,29 @@ fn terminal_result(
     operation: &Operation,
     action: &AcpAuthAction,
     strategy: AcpAgentStrategy,
-) -> (AcpAuthState, Option<crate::AcpUsageObservation>) {
+    capabilities: Option<crate::acp_schema::AgentCapabilities>,
+) -> (
+    AcpAuthState,
+    Option<crate::AcpUsageObservation>,
+    Option<crate::AcpConfigSnapshot>,
+) {
     match protocol {
-        Ok(pl_acp::auth::AuthOutcome::Verified { server, report }) => {
+        Ok(pl_acp::auth::AuthOutcome::Verified {
+            server,
+            report,
+            initial_configuration,
+        }) => {
             let checked_at = crate::studio::unix_seconds();
+            let configuration =
+                matches!(action, AcpAuthAction::Check).then(|| crate::AcpConfigSnapshot {
+                    account_id: operation.account_id.clone(),
+                    connection_revision: operation.connection_revision,
+                    server_version: server.as_ref().map(|server| server.version.clone()),
+                    fetched_at: checked_at,
+                    capabilities,
+                    config_options: initial_configuration.config_options,
+                    modes: initial_configuration.modes,
+                });
             let state = AcpAuthState::Verified {
                 checked_at,
                 server: map_auth_server(server),
@@ -195,7 +281,7 @@ fn terminal_result(
                         },
                     ),
                 });
-            (state, usage_update)
+            (state, usage_update, configuration)
         }
         Err(error) => {
             let state = if operation.cancel.is_cancelled()
@@ -205,7 +291,7 @@ fn terminal_result(
             } else {
                 map_auth_error(&error).into_state()
             };
-            (state, None)
+            (state, None, None)
         }
     }
 }

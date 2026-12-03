@@ -21,14 +21,15 @@ use pl_studio_runtime::{
     McpCatalogSnapshot, McpDocumentCommitReceipt, McpDocumentContent, McpDocumentRef, McpScope,
     NativeAgentInfoSnapshot, OpenProjectRequest, PatchAccountRequest, ReconnectThreadMcpRequest,
     RemoveAccountModelRequest, RemoveAccountRequest, RemoveAcpAccountRequest,
-    ResolveInteractionRequest, SetAccountBillingKindRequest, SetAccountModelAutoCompactRequest,
-    SetAccountModelConnectionRequest, SetAccountModelEnabledRequest, SetDefaultAccountRequest,
-    SetThreadModeRequest, SetThreadModelRouteRequest, SettingsCommandReply, SettingsStateResponse,
-    StagedAttachmentRef, StartAcpAuthRequest, StartAcpInstallRequest,
-    StartAcpLocalDetectionRequest, StopThreadRequest, StopThreadResponse, StudioError,
-    SubmitPromptRequest, SyncAccountModelsReply, SyncAccountModelsRequest, ThreadLspResetRequest,
-    ThreadMcpStateSnapshot, ThreadModelRouteCommandReply, UpdateAcpAccountRequest,
-    UpdateMcpDocumentRequest, UpdatePermissionSettingsRequest, UpdateSettingsFieldRequest,
+    ResolveInteractionRequest, SessionDraft, SessionDraftContent, SetAccountBillingKindRequest,
+    SetAccountModelAutoCompactRequest, SetAccountModelConnectionRequest,
+    SetAccountModelEnabledRequest, SetDefaultAccountRequest, SetThreadModeRequest,
+    SetThreadModelRouteRequest, SettingsCommandReply, SettingsStateResponse, StagedAttachmentRef,
+    StartAcpAuthRequest, StartAcpInstallRequest, StartAcpLocalDetectionRequest, StopThreadRequest,
+    StopThreadResponse, StudioError, SubmitPromptRequest, SyncAccountModelsReply,
+    SyncAccountModelsRequest, ThreadLspResetRequest, ThreadMcpStateSnapshot,
+    ThreadModelRouteCommandReply, UpdateAcpAccountRequest, UpdateMcpDocumentRequest,
+    UpdatePermissionSettingsRequest, UpdateSettingsFieldRequest,
 };
 use utoipa::{IntoResponses, OpenApi};
 use utoipa_axum::{router::OpenApiRouter, routes};
@@ -96,6 +97,29 @@ struct RenameThreadRequest {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ExpectedRevisionRequest {
     expected_revision: u64,
+}
+
+#[derive(serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SaveSessionDraftRequest {
+    expected_revision: u64,
+    content: SessionDraftContent,
+}
+
+#[derive(serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AddSessionDraftAttachmentsRequest {
+    expected_revision: u64,
+    upload_operation: String,
+    inputs: Vec<pl_studio_runtime::ComposerAttachmentSource>,
+}
+
+#[derive(serde::Deserialize, utoipa::IntoParams)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AcpInitialConfigurationQuery {
+    expected_connection_revision: u64,
+    #[serde(default)]
+    refresh: bool,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq, utoipa::ToSchema)]
@@ -330,6 +354,17 @@ pub(crate) fn api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(rename_project))
         .routes(routes!(list_threads))
         .routes(routes!(create_thread))
+        .routes(routes!(get_or_create_session_draft))
+        .routes(routes!(read_session_retry_input))
+        .routes(routes!(submit_session_draft))
+        .routes(routes!(read_session_draft_start))
+        .routes(routes!(cancel_session_draft_start))
+        .routes(routes!(save_session_draft, discard_session_draft))
+        .routes(routes!(add_session_draft_attachments))
+        .routes(routes!(
+            read_session_draft_attachment,
+            remove_session_draft_attachment
+        ))
         .routes(routes!(read_thread))
         .routes(routes!(read_thread_agent_info))
         .routes(routes!(archive_thread))
@@ -402,6 +437,7 @@ pub(crate) fn api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(read_account_usage))
         .routes(routes!(check_account_usage))
         .routes(routes!(read_acp_auth))
+        .routes(routes!(read_acp_initial_configuration))
         .routes(routes!(start_acp_auth))
         .routes(routes!(continue_acp_auth))
         .routes(routes!(cancel_acp_auth))
@@ -608,6 +644,143 @@ async fn create_thread(
             .await
             .map_err(ApiError::from)?,
     ))
+}
+
+#[utoipa::path(post, path = "/api/v1/session-drafts", operation_id = "sessionDraft.open", responses(StudioApiErrors, (status = 200, body = SessionDraft)))]
+async fn get_or_create_session_draft(
+    State(state): State<AppState>,
+) -> Result<Json<SessionDraft>, ApiError> {
+    Ok(Json(state.runtime.get_or_create_session_draft().await?))
+}
+
+#[utoipa::path(get, path = "/api/v1/threads/{thread_id}/retry-input", operation_id = "sessionDraft.retryInput", params(("thread_id" = String, Path)), responses(StudioApiErrors, (status = 200, body = SessionDraft)))]
+async fn read_session_retry_input(
+    State(state): State<AppState>,
+    Path(thread_id): Path<String>,
+) -> Result<Json<Option<SessionDraft>>, ApiError> {
+    Ok(Json(
+        state
+            .runtime
+            .read_session_retry_input(
+                pl_studio_runtime::ThreadId::new(thread_id)
+                    .map_err(|error| StudioError::invalid_argument(error.to_string()))?,
+            )
+            .await?,
+    ))
+}
+
+#[utoipa::path(post, path = "/api/v1/session-drafts/start", operation_id = "sessionDraft.start", request_body = pl_studio_runtime::DraftStartRequest, responses(StudioApiErrors, (status = 200, body = Object)))]
+async fn submit_session_draft(
+    State(state): State<AppState>,
+    ApiJson(request): ApiJson<pl_studio_runtime::DraftStartRequest>,
+) -> Result<Json<pl_studio_runtime::DraftStartState>, ApiError> {
+    Ok(Json(
+        state.runtime.submit_session_draft(request, None).await?,
+    ))
+}
+
+#[utoipa::path(post, path = "/api/v1/session-drafts/start/status", operation_id = "sessionDraft.startStatus", request_body = pl_studio_runtime::DraftStartRequest, responses(StudioApiErrors, (status = 200, body = Object)))]
+async fn read_session_draft_start(
+    State(state): State<AppState>,
+    ApiJson(request): ApiJson<pl_studio_runtime::DraftStartRequest>,
+) -> Result<Json<Option<pl_studio_runtime::DraftStartState>>, ApiError> {
+    Ok(Json(state.runtime.read_draft_start(request).await?))
+}
+
+#[utoipa::path(post, path = "/api/v1/session-drafts/start/cancel", operation_id = "sessionDraft.cancelStart", request_body = pl_studio_runtime::DraftStartRequest, responses(StudioApiErrors, (status = 200, body = bool)))]
+async fn cancel_session_draft_start(
+    State(state): State<AppState>,
+    ApiJson(request): ApiJson<pl_studio_runtime::DraftStartRequest>,
+) -> Json<bool> {
+    Json(state.runtime.cancel_session_draft_start(&request))
+}
+
+#[utoipa::path(put, path = "/api/v1/session-drafts/{thread_id}", operation_id = "sessionDraft.save", params(("thread_id" = String, Path)), request_body = SaveSessionDraftRequest, responses(StudioApiErrors, (status = 200, body = SessionDraft)))]
+async fn save_session_draft(
+    State(state): State<AppState>,
+    Path(thread_id): Path<String>,
+    ApiJson(request): ApiJson<SaveSessionDraftRequest>,
+) -> Result<Json<SessionDraft>, ApiError> {
+    Ok(Json(
+        state
+            .runtime
+            .save_session_draft(
+                parse_draft_thread_id(thread_id)?,
+                request.expected_revision,
+                request.content,
+            )
+            .await?,
+    ))
+}
+
+#[utoipa::path(delete, path = "/api/v1/session-drafts/{thread_id}", operation_id = "sessionDraft.discard", params(("thread_id" = String, Path)), request_body = ExpectedRevisionRequest, responses(StudioApiErrors, (status = 204)))]
+async fn discard_session_draft(
+    State(state): State<AppState>,
+    Path(thread_id): Path<String>,
+    ApiJson(request): ApiJson<ExpectedRevisionRequest>,
+) -> Result<StatusCode, ApiError> {
+    state
+        .runtime
+        .discard_session_draft(parse_draft_thread_id(thread_id)?, request.expected_revision)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(post, path = "/api/v1/session-drafts/{thread_id}/attachments", operation_id = "sessionDraft.addAttachments", params(("thread_id" = String, Path)), request_body = AddSessionDraftAttachmentsRequest, responses(StudioApiErrors, (status = 200, body = SessionDraft)))]
+async fn add_session_draft_attachments(
+    State(state): State<AppState>,
+    Path(thread_id): Path<String>,
+    ApiJson(request): ApiJson<AddSessionDraftAttachmentsRequest>,
+) -> Result<Json<SessionDraft>, ApiError> {
+    Ok(Json(
+        state
+            .runtime
+            .add_session_draft_attachments(
+                parse_draft_thread_id(thread_id)?,
+                request.expected_revision,
+                request.upload_operation,
+                request.inputs,
+            )
+            .await?,
+    ))
+}
+
+#[utoipa::path(delete, path = "/api/v1/session-drafts/{thread_id}/attachments/{attachment_id}", operation_id = "sessionDraft.removeAttachment", params(("thread_id" = String, Path), ("attachment_id" = String, Path)), request_body = ExpectedRevisionRequest, responses(StudioApiErrors, (status = 200, body = SessionDraft)))]
+async fn remove_session_draft_attachment(
+    State(state): State<AppState>,
+    Path((thread_id, attachment_id)): Path<(String, String)>,
+    ApiJson(request): ApiJson<ExpectedRevisionRequest>,
+) -> Result<Json<SessionDraft>, ApiError> {
+    Ok(Json(
+        state
+            .runtime
+            .remove_session_draft_attachment(
+                parse_draft_thread_id(thread_id)?,
+                request.expected_revision,
+                attachment_id,
+            )
+            .await?,
+    ))
+}
+
+#[utoipa::path(get, path = "/api/v1/session-drafts/{thread_id}/attachments/{attachment_id}", operation_id = "sessionDraft.readAttachment", params(("thread_id" = String, Path), ("attachment_id" = String, Path)), responses(StudioApiErrors, (status = 200, content_type = "application/octet-stream")))]
+async fn read_session_draft_attachment(
+    State(state): State<AppState>,
+    Path((thread_id, attachment_id)): Path<(String, String)>,
+) -> Result<impl IntoResponse, ApiError> {
+    let bytes = state
+        .runtime
+        .read_session_draft_attachment(parse_draft_thread_id(thread_id)?, attachment_id)
+        .await?;
+    Ok(([(header::CONTENT_TYPE, "application/octet-stream")], bytes))
+}
+
+fn parse_draft_thread_id(value: String) -> Result<pl_studio_runtime::ThreadId, ApiError> {
+    pl_studio_runtime::ThreadId::new(value).map_err(|_| {
+        ApiError(StudioError::invalid_argument(
+            "invalid draft Thread identity",
+        ))
+    })
 }
 
 #[utoipa::path(get, path = "/api/v1/threads/{thread_id}", operation_id = "thread.read", params(("thread_id" = String, Path)), responses(StudioApiErrors, (status = 200)))]
@@ -1293,6 +1466,24 @@ async fn remove_acp_account(
 #[utoipa::path(get, path = "/api/v1/runtime/acp-auth", operation_id = "acpAuth.read", responses(StudioApiErrors, (status = 200, body = AcpAuthSnapshot)))]
 async fn read_acp_auth(State(state): State<AppState>) -> Result<Json<AcpAuthSnapshot>, ApiError> {
     Ok(Json(state.runtime.read_acp_auth_state()))
+}
+
+#[utoipa::path(post, path = "/api/v1/runtime/acp-configuration/{account_id}", operation_id = "acpConfig.read", params(("account_id" = String, Path), AcpInitialConfigurationQuery), responses(StudioApiErrors, (status = 200, body = pl_studio_runtime::AcpConfigCacheState)))]
+async fn read_acp_initial_configuration(
+    State(state): State<AppState>,
+    Path(account_id): Path<String>,
+    ApiQuery(query): ApiQuery<AcpInitialConfigurationQuery>,
+) -> Result<Json<pl_studio_runtime::AcpConfigCacheState>, ApiError> {
+    Ok(Json(
+        state
+            .runtime
+            .read_acp_initial_configuration(
+                &account_id,
+                query.expected_connection_revision,
+                query.refresh,
+            )
+            .await?,
+    ))
 }
 
 #[utoipa::path(post, path = "/api/v1/runtime/acp-auth/start", operation_id = "acpAuth.start", request_body = StartAcpAuthRequest, responses(StudioApiErrors, (status = 200, body = AcpAuthCommandReply)))]
