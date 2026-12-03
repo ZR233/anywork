@@ -85,6 +85,7 @@ void main() {
     );
     await scene.capture('native-luna-complete');
     await metadata.release();
+    await scene.dispose();
     await close();
   }, timeout: const Timeout(Duration(minutes: 12)));
 }

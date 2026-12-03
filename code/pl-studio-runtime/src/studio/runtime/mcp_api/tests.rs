@@ -546,6 +546,61 @@ async fn required_missing_credential_compensates() -> Result<()> {
 }
 
 #[tokio::test]
+async fn first_draft_mcp_rejection_keeps_the_published_session_and_saved_input() -> Result<()> {
+    let server = Server::new("credential").await?;
+    let env = Environment::new(&[(
+        "required",
+        &server,
+        true,
+        "bearer_token_env_var = \"ANYWORK_ISOLATED_MCP_MISSING_CREDENTIAL_6802B2ED\"\n",
+    )])
+    .await?;
+    let initial = env.runtime.get_or_create_session_draft().await?;
+    let draft = env
+        .runtime
+        .save_session_draft(
+            initial.identity.thread_id,
+            initial.revision,
+            crate::SessionDraftContent {
+                workspace_id: Some(env.project_id.clone()),
+                text: "hello".into(),
+                backend: crate::DraftBackend::Native {
+                    route: Some(request(crate::ThreadWorkspaceMode::Local).route),
+                    service_tier: None,
+                },
+                ..Default::default()
+            },
+        )
+        .await?;
+    let thread_id = &draft.identity.thread_id;
+    let expected = crate::DraftStartRequest {
+        thread_id: thread_id.clone(),
+        expected_revision: draft.revision,
+        operation_id: "first-draft-required-mcp".into(),
+        workspace_id: env.project_id.clone(),
+    };
+    let state = env
+        .runtime
+        .submit_session_draft(expected.clone(), None)
+        .await?;
+    let crate::DraftStartState::NativeNeedsInput { thread, .. } = &state else {
+        anyhow::bail!("the rejected input was not retained: {state:?}");
+    };
+    assert_eq!(thread.id, thread_id.as_str());
+    assert_eq!(thread.visibility, crate::studio::ThreadVisibility::Active);
+    assert_eq!(env.runtime.read_draft_start(expected).await?, Some(state));
+    let saved = env
+        .runtime
+        .read_session_retry_input(thread_id.clone())
+        .await?
+        .context("the published composer can recover the frozen input")?;
+    assert_eq!(saved.identity, draft.identity);
+    assert_eq!(saved.content.text, "hello");
+    env.shutdown().await?;
+    server.close().await
+}
+
+#[tokio::test]
 async fn disabled_required_server_accepts_creation_without_starting() -> Result<()> {
     tokio::time::timeout(Duration::from_secs(30), async {
         let server = Server::new("disabled").await?;

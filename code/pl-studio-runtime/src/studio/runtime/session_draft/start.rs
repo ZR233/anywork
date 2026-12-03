@@ -139,6 +139,12 @@ impl DraftStart {
         }))
     }
 
+    pub(in crate::studio::runtime) fn is_before_input(&self) -> Result<bool> {
+        Ok(self
+            .journal()?
+            .is_some_and(|journal| matches!(journal.state, DraftStartState::Published)))
+    }
+
     pub(super) fn can_abandon(&self) -> Result<bool> {
         Ok(self.root()? == self.target
             && self.journal()?.is_some_and(|journal| {

@@ -1,6 +1,7 @@
 //! 输入提交入口：内容校验、持久资源准备与 core 的原子路由受理。
 
 use anyhow::{Context, Result, bail};
+use std::sync::Arc;
 
 use crate::studio::ThreadRecord;
 
@@ -16,7 +17,7 @@ use pl_model::attachment_delivery::{
 use tokio_util::sync::CancellationToken;
 
 use super::super::composer::source::{PreparedSource, input_fingerprint, sources};
-use super::super::session_draft::DraftStart;
+use super::super::session_draft::{DraftStart, DraftStartState};
 use crate::studio::store::attachment::authority::{ComposerDestination, FileVersion};
 use crate::{
     AttachmentRecord, AttachmentStorage, HostAttachmentAuthorization, MessagePresentation,
@@ -67,7 +68,7 @@ impl StudioRuntime {
     pub(in crate::studio::runtime) async fn submit_native_draft_input(
         &self,
         request: StudioSubmitPromptRequest,
-        start: &DraftStart,
+        start: &Arc<DraftStart>,
     ) -> Result<StudioSubmitPromptResponse> {
         self.submit_owned_prompt(request, Some(&start.cancellation), Some(start))
             .await
@@ -77,7 +78,7 @@ impl StudioRuntime {
         &'a self,
         request: StudioSubmitPromptRequest,
         cancel: Option<&'a CancellationToken>,
-        first: Option<&'a DraftStart>,
+        first: Option<&'a Arc<DraftStart>>,
     ) -> impl std::future::Future<Output = Result<StudioSubmitPromptResponse>> + Send + 'a {
         Box::pin(async move {
             let StudioSubmitPromptRequest {
@@ -85,7 +86,7 @@ impl StudioRuntime {
                 input,
                 options,
             } = request;
-            self.ensure_first_input_admission(&thread_id, first)?;
+            self.ensure_first_input_admission(&thread_id, first.map(Arc::as_ref))?;
             validate_prompt_content(&input)?;
             let by_value = input.clone();
             let fingerprint = tokio::task::spawn_blocking(move || {
@@ -156,6 +157,7 @@ impl StudioRuntime {
                     options,
                     caller_cancel: cancel.cloned(),
                     operation_cancel: operation.cancellation.clone(),
+                    first_input: first.cloned(),
                 };
                 (operation, fence, destination)
             };
@@ -305,6 +307,13 @@ impl StudioRuntime {
         };
         let submission = async {
             self.validate_native_fence(&fence).await?;
+            if let Some(start) = &fence.first_input {
+                let start = start.clone();
+                tokio::task::spawn_blocking(move || {
+                    start.advance(DraftStartState::InputDispatching)
+                })
+                .await??;
+            }
             Ok::<_, anyhow::Error>(fence.thread.submit_input(input, Some(driver)).await?)
         }
         .await;
@@ -360,6 +369,7 @@ struct NativeFence {
     options: StudioSubmitPromptOptions,
     caller_cancel: Option<CancellationToken>,
     operation_cancel: CancellationToken,
+    first_input: Option<Arc<DraftStart>>,
 }
 
 #[derive(Clone)]

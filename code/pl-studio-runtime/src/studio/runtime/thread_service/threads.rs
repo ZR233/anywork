@@ -356,11 +356,8 @@ impl StudioRuntime {
         drop(_lifecycle_guard);
         if let Some(start) = &draft_start {
             let start = start.clone();
-            tokio::task::spawn_blocking(move || {
-                start.advance(DraftStartState::Published)?;
-                start.advance(DraftStartState::InputDispatching)
-            })
-            .await??;
+            tokio::task::spawn_blocking(move || start.advance(DraftStartState::Published))
+                .await??;
         }
         let prompt = StudioSubmitPromptRequest {
             thread_id: thread.id.clone(),
@@ -377,15 +374,20 @@ impl StudioRuntime {
             Ok(submission) => submission,
             Err(error) if draft_start.is_some() => {
                 let failure = crate::studio_error_from_anyhow_ref(&error);
-                if matches!(
-                    failure.code,
-                    crate::StudioErrorCode::InvalidArgument
-                        | crate::StudioErrorCode::PermissionDenied
-                        | crate::StudioErrorCode::Busy
-                        | crate::StudioErrorCode::StaleRevision
-                        | crate::StudioErrorCode::Cancelled
-                ) {
-                    let start = draft_start.context("first input journal is missing")?;
+                let start = draft_start.context("first input journal is missing")?;
+                let journal = start.clone();
+                let before_input =
+                    tokio::task::spawn_blocking(move || journal.is_before_input()).await??;
+                if before_input
+                    || matches!(
+                        failure.code,
+                        crate::StudioErrorCode::InvalidArgument
+                            | crate::StudioErrorCode::PermissionDenied
+                            | crate::StudioErrorCode::Busy
+                            | crate::StudioErrorCode::StaleRevision
+                            | crate::StudioErrorCode::Cancelled
+                    )
+                {
                     let thread = thread.clone();
                     tokio::task::spawn_blocking(move || {
                         start.advance(DraftStartState::NativeNeedsInput {
@@ -775,15 +777,18 @@ impl StudioRuntime {
     }
 
     async fn compensate_unstarted_thread(&self, thread_id: &str) -> Result<()> {
+        let (record, _) = self
+            .agent_facility
+            .product_events
+            .directory_facts(thread_id)
+            .context("the new Thread is missing from the directory")?;
         if let Some(session) = self.session_of(thread_id) {
             session.close(thread_id).await?;
         }
         self.residency.remove(thread_id);
         self.agent_facility
             .product_events
-            .commit_directory(DirectoryDelta::archive_sessions(vec![
-                thread_id.to_string(),
-            ]))
+            .commit_directory(DirectoryDelta::archive_sessions(vec![record.session_id]))
             .await?;
         self.title_tasks
             .cancel(
