@@ -11,6 +11,7 @@ import '../../../../presentation/providers/client_provider.dart';
 import '../../timeline/state/patch_presentation.dart';
 import '../../timeline/state/tool_presentation.dart';
 import '../state/acp_view_state.dart';
+import 'acp_tool_display_identity.dart';
 
 part 'acp_content_view_model.g.dart';
 
@@ -220,24 +221,37 @@ String? _firstNonBlank(String? primary, String? fallback) {
 /// Only adapts display values. Tool updates are already merged by the Client.
 TimelineToolPresentation mapAcpToolPresentation(
   AcpToolCallId id,
-  AcpToolCallUpdateFieldsView fields,
-) => TimelineToolPresentation(
-  id: id.value,
-  toolCallId: id.value,
-  name: _firstNonBlank(fields.title, fields.name) ?? id.value,
-  presentationContract: fields.kind != null
-      ? 'acp.tool.${fields.kind!.name}'
-      : 'acp.tool.other',
-  statusString: switch (fields.status) {
-    AcpToolCallStatusView.completed => 'succeeded',
-    AcpToolCallStatusView.failed => 'failed',
-    AcpToolCallStatusView.pending => 'pending',
-    AcpToolCallStatusView.inProgress => 'running',
-    null => 'unknown',
-  },
-  arguments: formatAcpJsonText(fields.rawInput),
-  output: formatAcpJsonText(fields.rawOutput),
-);
+  AcpToolCallUpdateFieldsView fields, {
+  AcpJsonObject? meta,
+}) {
+  final identity = acpToolDisplayIdentity(
+    name: fields.name,
+    title: fields.title,
+    meta: meta,
+  );
+  return TimelineToolPresentation(
+    id: id.value,
+    toolCallId: id.value,
+    name:
+        identity.hostToolName ??
+        identity.literalTitle ??
+        _firstNonBlank(fields.title, fields.name) ??
+        id.value,
+    acpHostToolName: identity.hostToolName,
+    presentationContract: fields.kind != null
+        ? 'acp.tool.${fields.kind!.name}'
+        : 'acp.tool.other',
+    statusString: switch (fields.status) {
+      AcpToolCallStatusView.completed => 'succeeded',
+      AcpToolCallStatusView.failed => 'failed',
+      AcpToolCallStatusView.pending => 'pending',
+      AcpToolCallStatusView.inProgress => 'running',
+      null => 'unknown',
+    },
+    arguments: formatAcpJsonText(fields.rawInput),
+    output: formatAcpJsonText(fields.rawOutput),
+  );
+}
 
 AcpToolStatusKind mapAcpToolStatus(AcpToolCallStatusView? status) =>
     switch (status) {
@@ -537,43 +551,45 @@ AcpTimelineItemPresentation mapAcpTimelineItem({
       itemId,
       isLastAndRunning,
     ),
-    AcpConversationToolItem(:final toolCallId, :final fields) => () {
-      final locations = <String>[
-        for (final loc in fields.locations ?? const <AcpToolCallLocationView>[])
-          '${loc.path}${loc.line == null ? '' : ':${loc.line}'}',
-      ];
-      final terminals = <String>[];
-      final diffs = <TimelinePatchDocument>[];
-      final contentBlocks = <AcpContentBlockPresentation>[];
-      final toolContents = fields.content ?? const <AcpToolCallContentView>[];
-      for (var i = 0; i < toolContents.length; i++) {
-        switch (toolContents[i]) {
-          case AcpToolTerminalView(:final terminalId):
-            terminals.add(terminalId.value);
-          case final AcpToolDiffView diff:
-            diffs.add(mapAcpDiffPresentation(diff));
-          case AcpToolContentView(:final content):
-            contentBlocks.add(
-              mapAcpContentBlock(
-                content,
-                fallbackKey: '$itemId:tool:${toolCallId.value}:$i',
-              ),
-            );
+    AcpConversationToolItem(:final toolCallId, :final fields, :final meta) =>
+      () {
+        final locations = <String>[
+          for (final loc
+              in fields.locations ?? const <AcpToolCallLocationView>[])
+            '${loc.path}${loc.line == null ? '' : ':${loc.line}'}',
+        ];
+        final terminals = <String>[];
+        final diffs = <TimelinePatchDocument>[];
+        final contentBlocks = <AcpContentBlockPresentation>[];
+        final toolContents = fields.content ?? const <AcpToolCallContentView>[];
+        for (var i = 0; i < toolContents.length; i++) {
+          switch (toolContents[i]) {
+            case AcpToolTerminalView(:final terminalId):
+              terminals.add(terminalId.value);
+            case final AcpToolDiffView diff:
+              diffs.add(mapAcpDiffPresentation(diff));
+            case AcpToolContentView(:final content):
+              contentBlocks.add(
+                mapAcpContentBlock(
+                  content,
+                  fallbackKey: '$itemId:tool:${toolCallId.value}:$i',
+                ),
+              );
+          }
         }
-      }
-      return AcpTimelineItemPresentation.toolCall(
-        id: itemId,
-        toolCallId: toolCallId.value,
-        tool: mapAcpToolPresentation(toolCallId, fields),
-        status: mapAcpToolStatus(fields.status),
-        kindLabel: fields.kind?.name,
-        rawName: fields.name,
-        locations: locations,
-        terminals: terminals,
-        diffs: diffs,
-        contentBlocks: contentBlocks,
-      );
-    }(),
+        return AcpTimelineItemPresentation.toolCall(
+          id: itemId,
+          toolCallId: toolCallId.value,
+          tool: mapAcpToolPresentation(toolCallId, fields, meta: meta),
+          status: mapAcpToolStatus(fields.status),
+          kindLabel: fields.kind?.name,
+          rawName: fields.name,
+          locations: locations,
+          terminals: terminals,
+          diffs: diffs,
+          contentBlocks: contentBlocks,
+        );
+      }(),
     AcpConversationUpdateItem(:final update) =>
       AcpTimelineItemPresentation.sessionUpdate(
         id: itemId,

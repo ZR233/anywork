@@ -96,6 +96,20 @@ class TimelineToolItemRegistry {
   TimelineToolItemAdapter? lookupExact(String? contract) =>
       contract == null ? null : _byExactContract[contract];
 
+  /// Looks up styling only for an already identified Host MCP tool. Reuse the
+  /// exact presentation contracts, not a parallel execution catalog or guessed
+  /// aliases. Uncontracted historical names use the existing matcher rules.
+  TimelineToolItemAdapter? lookupHostToolStyle(String toolName) {
+    final contractName = 'builtin.$toolName@';
+    for (final entry in _byExactContract.entries) {
+      if (entry.key.startsWith(contractName)) return entry.value;
+    }
+    final adapter = resolve(
+      TimelineToolMatchContext(toolName: toolName, presentationContract: ''),
+    );
+    return identical(adapter, fallback) ? null : adapter;
+  }
+
   /// Resolves the matching adapter for [context], falling back to [fallback].
   TimelineToolItemAdapter resolve(TimelineToolMatchContext context) {
     final exact = lookupExact(context.presentationContract);
@@ -184,6 +198,11 @@ final TimelineToolItemRegistry timelineToolItemRegistry =
         DeepseekWebFetchToolItem(),
 
         // ACP protocol peer tools
-        AcpToolItem(),
+        AcpToolItem(hostStyleLookup: _lookupHostToolStyle),
       ],
     );
+
+// The ACP adapter borrows styling from this same registry through a narrow
+// callback; it does not depend on the registry or maintain a second catalog.
+TimelineToolItemAdapter? _lookupHostToolStyle(String toolName) =>
+    timelineToolItemRegistry.lookupHostToolStyle(toolName);

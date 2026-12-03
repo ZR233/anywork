@@ -313,6 +313,10 @@ Host MCP 注入成功时，Studio 以同一份实例目录提供 ACP 权限过�
 
 ACP 工具通知的 `rawInput` 由对端报告，执行参数以 Host MCP 实际收到的 `arguments` 为准。供应商已核实的展示元字段只可在 [24](./24-testing.md) 指定的窄验收适配中表达。Studio 将同一 ACP 工具调用 ID 的通知合并到同一个 `EntryPage` 条目。涉及敏感决定的回显在写入展示条目前脱敏，实时观察和历史恢复使用同一规则。
 
+ACP 会话设置中的 MCP `name` 是服务器标识，MCP 工具名则由各服务器独立注册。ACP 的工具通知区分对端发出的程序名 `name`、可读标题 `title` 和粗分类 `kind`，协议不规定拼接方式。`agy` 可将服务器 `anywork` 上的 `anywork_exec` 报为 `mcp_anywork_anywork_exec`，但实际 `tools/call` 仍使用 `anywork_exec`。Studio 不重写这些协议字段。
+
+实时与历史的工具行共用一条展示规则：优先识别结构化 `_meta.mcp`，其工具名须与已有程序名相符；精确的注册名或去掉已知服务器前缀后相同的程序名都表示相符。没有结构化身份时，按字面识别完整的 `anywork<sep>anywork_<tool>` 或 `mcp<sep>anywork<sep>anywork_<tool>`，允许上文列举的分隔符；不把裸名当宿主身份。展示只剥去服务器层，已知宿主工具复用对应的本地化行名和图标（包括历史 `exec_command`）；没有专用样式时显示单层 `anywork_` 名。仅有标题时，最多缩短完整的重复命名标题，不作为工具身份；身份冲突或其他外部工具保留对端原样。展开仍消费 ACP 的原始参数、内容和结果，不套用 Native 的严格结果结构。这一规则不参与权限判断、调用路由或持久化。
+
 IPC 在 Linux/macOS 使用私有短路径 Unix socket，在 Windows 使用拒绝远程连接并限定本机用户的 named pipe，复用锁定 Tokio、h2 与 prost。每个 h2 stream 对应一次目录读取或执行调用，protobuf 外层承载原 JSON 参数/结果；收发上限为 4 MiB，超限明确失败，不截断。h2 负责并发关联、流控、reset 和连接关闭，不新增请求账本、业务 deadline、重放、重连或结果缓存，也不把产品调用塞入 SSH helper 协议。
 
 原实例固定可信 caller、具体运行代次及原 Session 的弱访问入口；成员发布前允许发现、拒绝域调用，发布后逐次校验原资格。HTTP bearer 经标准 header 校验；stdio 只从 `ANYWORK_HOST_IPC_ENDPOINT`、`ANYWORK_HOST_IPC_CAPABILITY` 临时环境取得本地 IPC 端点与每实例随机 capability，不放入 argv。IPC 每次请求验证 capability，连接不能更换调用者；调用参数不能提供可信 caller 或 call ID。真实 call ID 由原运行时生成，MCP/IPC request ID 不充当持久消息 ID。凭据不进入模型内容、参数、持久配置、历史或日志，实例关闭后失效。

@@ -9,6 +9,7 @@ import '../../../widgets/timeline_activity_row.dart';
 import '../../../widgets/timeline_patch_diff_view.dart';
 import '../../../widgets/timeline_copy_path_button.dart';
 import '../../support/run_code_detail_body.dart';
+import '../../support/structured_tool_adapter.dart';
 import '../../support/tool_detail_values.dart';
 import '../../tool_item_adapter.dart';
 import 'acp_tool_details_scope.dart';
@@ -49,7 +50,11 @@ String? acpToolKindLocalizedLabel(AppLocalizations l10n, String? kind) =>
 /// and `rawOutput` are peer reports that may omit output, carry plain text,
 /// or wrap structured fields without Native's strict JSON schema guarantees.
 class AcpToolItem extends TimelineToolItemAdapter {
-  const AcpToolItem();
+  const AcpToolItem({this.hostStyleLookup});
+
+  /// Styling lookup supplied by the owning presentation registry. It cannot
+  /// replace this adapter or opt peer results into Native acceptance rules.
+  final TimelineToolItemAdapter? Function(String toolName)? hostStyleLookup;
 
   static const String contractPrefix = 'acp.tool';
 
@@ -80,8 +85,17 @@ class AcpToolItem extends TimelineToolItemAdapter {
     return null;
   }
 
+  TimelineToolItemAdapter? _hostStyle(TimelineToolPresentation item) {
+    final name = item.acpHostToolName;
+    return name == null
+        ? null
+        : hostStyleLookup?.call(name.substring('anywork_'.length));
+  }
+
   @override
   String displayName(AppLocalizations l10n, TimelineToolPresentation item) {
+    final style = _hostStyle(item);
+    if (style != null) return style.displayName(l10n, item);
     final trimmed = item.name.trim();
     if (trimmed.isNotEmpty) return trimmed;
     final kind = _resolveKind(null, item);
@@ -95,8 +109,9 @@ class AcpToolItem extends TimelineToolItemAdapter {
     final scope = AcpToolDetailsScope.maybeOf(context.buildContext);
     final kind = _resolveKind(scope, item);
     final kindLabel = acpToolKindLocalizedLabel(l10n, kind);
+    final style = _hostStyle(item);
     final label = item.name.trim().isNotEmpty
-        ? item.name.trim()
+        ? displayName(l10n, item)
         : (kindLabel ?? l10n.acpToolKindOther);
 
     final active =
@@ -121,19 +136,35 @@ class AcpToolItem extends TimelineToolItemAdapter {
             : null);
 
     return TimelineToolRowSummary(
-      icon: TimelineToolIcon.data(
-        hasCodeExecutionPayload(item.arguments)
-            ? Icons.code
-            : acpToolKindIcon(kind),
-        activeIndicatorStyle: TimelineActivityIndicatorStyle.circularProgress,
-        preserveWhenIssue: true,
-      ),
+      icon: _rowIcon(context, style, kind),
       label: label,
       meta: meta,
       active: active,
       isIssue: isIssue,
       cardKey: cardKey,
       disclosureKey: ValueKey('timeline-tool-details:${item.id}'),
+    );
+  }
+
+  TimelineToolIcon _rowIcon(
+    TimelineToolItemContext context,
+    TimelineToolItemAdapter? style,
+    String? kind,
+  ) {
+    final shared = style is StructuredTimelineToolAdapter
+        ? style.buildIcon(context)
+        : null;
+    // ACP owns status semantics, including preserving the category icon on
+    // failure. Borrow only the specialized glyph, never its Native body policy.
+    if (shared is TimelineToolIconWidget) return shared;
+    return TimelineToolIcon.data(
+      shared is TimelineToolIconData
+          ? shared.icon
+          : hasCodeExecutionPayload(context.item.arguments)
+          ? Icons.code
+          : acpToolKindIcon(kind),
+      activeIndicatorStyle: TimelineActivityIndicatorStyle.circularProgress,
+      preserveWhenIssue: true,
     );
   }
 

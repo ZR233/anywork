@@ -13,6 +13,7 @@ final class TimelineToolPresentation {
     required this.statusString,
     required this.arguments,
     required this.output,
+    this.acpHostToolName,
     this.createdAt,
     this.completedAt,
     this.error,
@@ -34,6 +35,10 @@ final class TimelineToolPresentation {
   final String id;
   final String toolCallId;
   final String name;
+
+  /// Presentation-only Host MCP identity. Never changes the ACP contract,
+  /// execution routing, result decoding or acceptance policy.
+  final String? acpHostToolName;
   final String presentationContract;
   final String statusString;
   final String arguments;
