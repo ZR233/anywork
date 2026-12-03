@@ -1263,6 +1263,9 @@ impl Owner {
 
     pub(super) fn publish_snapshot(&self) {
         let mut snapshot = self.state.clone();
+        // A synchronous queue refusal is observable as soon as the accepted fact is published.
+        // The pressure-watch arm may run later than this publication and its mailbox reply.
+        snapshot.persistence.pressure_paused = self.storage_pressure_paused();
         snapshot.tool_cleanup = self.tools.cleanup_state();
         snapshot.tool_progress.retain(|id, _| {
             snapshot.lifecycle == ThreadLifecycle::Open

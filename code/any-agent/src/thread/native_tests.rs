@@ -1759,7 +1759,8 @@ async fn an_auxiliary_output_refusal_fails_the_turn_and_retains_its_accepted_mem
         .collect::<Vec<_>>();
     assert_eq!(members, ["retained"]);
     assert_no_step(&mut steps);
-    thread.close().await.unwrap();
+    assert!(matches!(thread.close().await, Err(ThreadError::Storage(_))));
+    thread.close_for_deletion().await.unwrap();
 }
 
 #[tokio::test(start_paused = true)]

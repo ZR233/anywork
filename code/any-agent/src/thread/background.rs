@@ -346,7 +346,10 @@ impl Owner {
     }
 
     pub(super) fn has_pending_deliverable_work(&self) -> bool {
-        self.ready_for_step() || self.has_pending_immediate_inputs(true)
+        // An admission hold routes queued deliveries to the next Turn and lets an otherwise
+        // complete old Turn drain. Other gates delay delivery within the current Turn.
+        !self.turn_admission_held()
+            && (self.ready_for_step() || self.has_pending_immediate_inputs(true))
     }
 
     pub(super) fn has_live_program(&self) -> bool {
