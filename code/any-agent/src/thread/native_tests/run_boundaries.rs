@@ -476,11 +476,8 @@ async fn owner_settles_model_completion_in_observation_order_and_rechecks_unsent
             .context
             .records
             .iter()
-            .filter_map(|record| match &record.source {
-                ContextSource::ToolResult { call_id, .. } if call_id == "after-model" => {
-                    Some(record)
-                }
-                _ => None,
+            .filter(|record| {
+                matches!(&record.source, ContextSource::ToolResult { call_id, .. } if call_id == "after-model")
             })
             .collect();
         let committed_output = snapshot.context.records.iter().flat_map(|record| &record.content)
