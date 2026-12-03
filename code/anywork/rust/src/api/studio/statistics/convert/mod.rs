@@ -84,6 +84,7 @@ fn bridge_sample(
     BridgeStatisticsSample {
         thread_id: value.thread_id,
         call_id: value.call_id,
+        agent: value.agent.as_ref().map(agent::bridge_agent_key),
         purpose: value.purpose,
         source: agent::source(value.source),
         evidence: agent::evidence(value.evidence),

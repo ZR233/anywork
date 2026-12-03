@@ -15645,6 +15645,36 @@ abstract class AppLocalizations {
   /// **'Activated skill · {name}'**
   String workGroupSkillActivated(String name);
 
+  /// No description provided for @statisticsAllSources.
+  ///
+  /// In en, this message translates to:
+  /// **'All sources'**
+  String get statisticsAllSources;
+
+  /// No description provided for @statisticsAllEvidence.
+  ///
+  /// In en, this message translates to:
+  /// **'All evidence'**
+  String get statisticsAllEvidence;
+
+  /// No description provided for @statisticsAllAccounts.
+  ///
+  /// In en, this message translates to:
+  /// **'All accounts'**
+  String get statisticsAllAccounts;
+
+  /// No description provided for @statisticsAllAgents.
+  ///
+  /// In en, this message translates to:
+  /// **'All agents'**
+  String get statisticsAllAgents;
+
+  /// No description provided for @statisticsUnitAcpPromptCalls.
+  ///
+  /// In en, this message translates to:
+  /// **'ACP prompt · {count, plural, one{1 call} other{{count} calls}}'**
+  String statisticsUnitAcpPromptCalls(int count);
+
   /// No description provided for @statisticsSource.
   ///
   /// In en, this message translates to:

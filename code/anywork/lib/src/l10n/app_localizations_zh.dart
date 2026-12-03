@@ -8338,6 +8338,23 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String get statisticsAllSources => '全部来源';
+
+  @override
+  String get statisticsAllEvidence => '全部证据';
+
+  @override
+  String get statisticsAllAccounts => '全部账号';
+
+  @override
+  String get statisticsAllAgents => '全部智能体';
+
+  @override
+  String statisticsUnitAcpPromptCalls(int count) {
+    return 'ACP 提示词 · $count 次调用';
+  }
+
+  @override
   String get statisticsSource => '来源';
 
   @override

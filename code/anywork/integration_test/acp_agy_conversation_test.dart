@@ -1,15 +1,21 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:anywork/src/app/routing/app_route.dart';
 import 'package:anywork/src/features/conversation/acp/acp_views.dart';
 import 'package:anywork/src/features/conversation/acp/connectors/acp_composer_connector.dart';
 import 'package:anywork/src/features/conversation/acp/view_models/acp_content_view_model.dart';
 import 'package:anywork/src/features/conversation/composer/views/start_model_selector_view.dart';
+import 'package:anywork/src/features/settings/settings_section.dart'
+    as settings;
+import 'package:anywork/src/features/settings/statistics/widgets/statistics_formatters.dart';
+import 'package:anywork/src/l10n/studio_l10n.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
 import 'package:anywork_client/acp.dart';
 import 'package:anywork_client/acp_sessions.dart';
 import 'package:anywork_client/statistics.dart'
     show
+        AgentKey,
         ObservationUnit,
         StatisticsEvidence,
         StatisticsSample,
@@ -102,6 +108,13 @@ void main() {
       // prepared under this isolated home's studio directory, never a raw command.
       final managed = Platform.environment['ANYWORK_AGY_MANAGED'] == '1';
       final verifySpeed = remote == null && !managed && !titleOnly;
+      final statisticsOnly =
+          Platform.environment['ANYWORK_AGY_STATISTICS_ONLY'] == '1';
+      if (statisticsOnly && !verifySpeed) {
+        throw StateError(
+          'Statistics-only acceptance requires the local AGY CLI',
+        );
+      }
       if (remote != null && managed) {
         throw StateError(
           'Remote process evidence requires an explicit local '
@@ -689,28 +702,28 @@ void main() {
           (user.chunks.first.content as AcpTextContentView).text,
           startupPrompt,
         );
-        final visiblePrompt = find
-            .descendant(
-              of: find.byWidgetPredicate(
-                (widget) =>
-                    widget is AcpTimelineEntryView &&
-                    widget.item is AcpTimelineUserMessage,
-              ),
-              matching: find.textContaining(startupPrompt, findRichText: true),
-            )
-            .first;
-        // A streamed reply can move the user's row outside the lazy list.
-        await tester.scrollUntilVisible(
-          visiblePrompt,
-          250,
-          scrollable: find
-              .descendant(
-                of: find.byType(AcpConversationContentView),
-                matching: find.byType(Scrollable),
-              )
-              .first,
-        );
-        expect(visiblePrompt, findsOneWidget);
+        if (!statisticsOnly) {
+          final visiblePrompt = find.descendant(
+            of: find.byWidgetPredicate(
+              (widget) =>
+                  widget is AcpTimelineEntryView &&
+                  widget.item is AcpTimelineUserMessage,
+            ),
+            matching: find.textContaining(startupPrompt, findRichText: true),
+          );
+          // A streamed reply can move the user's row outside the lazy list.
+          await tester.scrollUntilVisible(
+            visiblePrompt,
+            250,
+            scrollable: find
+                .descendant(
+                  of: find.byType(AcpConversationContentView),
+                  matching: find.byType(Scrollable),
+                )
+                .first,
+          );
+          expect(visiblePrompt, findsOneWidget);
+        }
         expect(owner.state.lastCompleted!.completionSequence, BigInt.one);
       }
       expect(
@@ -723,6 +736,21 @@ void main() {
           .map((item) => item.update.runtimeType.toString())
           .toList();
       if (verifySpeed) {
+        final agent = AgentKey(sessionId: row.sessionId, agentId: row.agentId);
+        final requireMeasurement =
+            Platform.environment['ANYWORK_AGY_REQUIRE_MEASUREMENT'] == '1';
+        if (requireMeasurement) {
+          await scene.until(
+            () =>
+                graph.agentStatisticsRepository
+                    .stateOf(agent)
+                    ?.snapshot
+                    ?.lastCompleted
+                    ?.source ==
+                StatisticsSource.agYLog,
+            'AGY measurement is committed for the current Agent',
+          );
+        }
         final performance = owner.state.lastCompleted!.textPerformance;
         expect(
           performance,
@@ -747,18 +775,44 @@ void main() {
           expect(readout.tokensPerSecond, greaterThan(0));
         }
         expect(observedSpeeds, isNotEmpty, reason: 'No pre-completion speed');
-        final statistics = graph.statisticsRepository;
-        final demand = statistics.acquireVisibleDemand();
-        addTearDown(demand.release);
-        List<StatisticsSample>? samples() => statistics.state.snapshot?.history
-            .where((sample) => sample.threadId == threadId)
-            .toList();
+        final settingsContext = tester.element(
+          find.byKey(StudioDriverKeys.shell),
+        );
+        // Enter through the production route. The visible settings connector
+        // must acquire the repository demand and populate the history itself.
+        const SettingsRoute(section: settings.SettingsSection.statistics)
+            .go(settingsContext);
+        final history = find.byKey(StudioDriverKeys.statisticsHistory);
         await scene.until(
-          () => samples()?.isNotEmpty == true,
+          () => history.evaluate().length == 1,
+          'statistics settings',
+        );
+        final labels = tester.element(history).l10n;
+        await tester.tap(find.text(labels.settingsStatisticsHistoryTitle));
+        final statistics = graph.statisticsRepository;
+        List<StatisticsSample> samples() =>
+            statistics.state.snapshot?.history
+                .where((sample) => sample.threadId == threadId)
+                .toList() ??
+            const [];
+        await scene.until(
+          () => samples().isNotEmpty,
           'ACP speed reaches production statistics',
         );
-        final sample = samples()!.single;
+        final historyRow = find.byKey(
+          StudioDriverKeys.statisticsHistoryCall(samples().first.callKey),
+        );
+        await scene.until(
+          () => historyRow.evaluate().length == 1,
+          'ACP settings history row',
+        );
+        final sample = samples().single;
+        expect(sample.agent, agent);
         expect(sample.unit, ObservationUnit.acpPrompt);
+        if (requireMeasurement) {
+          expect(sample.source, StatisticsSource.agYLog);
+          expect(sample.callCount, greaterThan(0));
+        }
         if (sample.isAcpTextEstimate) {
           expect(sample.evidence, StatisticsEvidence.estimated);
           expect(sample.completionTokens, performance.estimatedOutputTokens);
@@ -770,6 +824,27 @@ void main() {
           expect(sample.reportedModel, isNull);
           expect(sample.tokensPerSecond, greaterThan(0));
         }
+        final rowContext = tester.element(historyRow);
+        for (final label in [
+          formatStatisticsSource(rowContext, sample.source),
+          formatStatisticsEvidence(rowContext, sample.evidence),
+          formatStatisticsUnit(
+            rowContext,
+            sample.unit,
+            callCount: sample.callCount,
+          ),
+        ]) {
+          expect(
+            find.descendant(of: historyRow, matching: find.text(label)),
+            findsOneWidget,
+          );
+        }
+        await scene.capture('agy-live-statistics-history');
+        const StudioRoute().go(rowContext);
+        await scene.until(
+          () => find.byType(AcpConversationComposerView).evaluate().length == 1,
+          'return to the ACP conversation',
+        );
         evidence['textPerformance'] = {
           'liveSamples': observedSpeeds.length,
           'estimatedOutputTokens': performance.estimatedOutputTokens,
@@ -778,9 +853,21 @@ void main() {
         };
         evidence['globalHistorySource'] = sample.source.name;
         evidence['globalHistoryCallCount'] = sample.callCount;
+        evidence['globalHistoryOutputTokens'] = sample.completionTokens;
+        evidence['globalHistoryResponseMillis'] = sample.totalResponseMillis;
+        evidence['globalHistoryTokensPerSecond'] = sample.tokensPerSecond;
+        evidence['settingsHistoryRowVisible'] = true;
         evidence['measuredThroughputChannel'] = 'agent-statistics';
-        demand.release();
         await record('real-agy-speed-visible-and-recorded');
+        if (statisticsOnly) {
+          await closeHarness();
+          evidence['coverage'] =
+              'one real AGY prompt and production settings history';
+          evidence['verdict'] = 'passed';
+          evidence['shutdown'] = 'completed';
+          await record('statistics-acceptance-complete');
+          return;
+        }
       }
       final draft = graph.client.drafts.composer(threadId);
       expect(draft.state.draft, isEmpty);

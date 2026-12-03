@@ -19816,34 +19816,35 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   BridgeStatisticsSample dco_decode_bridge_statistics_sample(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 25)
-      throw Exception('unexpected arr length: expect 25 but see ${arr.length}');
+    if (arr.length != 26)
+      throw Exception('unexpected arr length: expect 26 but see ${arr.length}');
     return BridgeStatisticsSample(
       threadId: dco_decode_String(arr[0]),
       callId: dco_decode_String(arr[1]),
-      purpose: dco_decode_opt_String(arr[2]),
-      source: dco_decode_bridge_statistics_source(arr[3]),
-      evidence: dco_decode_bridge_statistics_evidence(arr[4]),
-      unit: dco_decode_opt_box_autoadd_bridge_statistics_unit(arr[5]),
-      callCount: dco_decode_opt_box_autoadd_u_64(arr[6]),
-      firstOutputSource: dco_decode_bridge_first_output_source(arr[7]),
-      usageStatus: dco_decode_bridge_usage_report_status(arr[8]),
-      ttftAvailability: dco_decode_bridge_metric_availability(arr[9]),
-      throughputAvailability: dco_decode_bridge_metric_availability(arr[10]),
-      completedAt: dco_decode_i_64(arr[11]),
-      accountId: dco_decode_String(arr[12]),
-      accountDisplayName: dco_decode_String(arr[13]),
-      modelId: dco_decode_opt_String(arr[14]),
-      sentModel: dco_decode_opt_String(arr[15]),
-      reportedModel: dco_decode_opt_String(arr[16]),
-      modelMatchState: dco_decode_bridge_statistics_model_match_state(arr[17]),
-      effort: dco_decode_opt_String(arr[18]),
-      requestedServiceTier: dco_decode_opt_String(arr[19]),
-      completionTokens: dco_decode_opt_box_autoadd_u_64(arr[20]),
-      ttftMillis: dco_decode_opt_box_autoadd_u_64(arr[21]),
-      decodeMillis: dco_decode_opt_box_autoadd_u_64(arr[22]),
-      totalResponseMillis: dco_decode_opt_box_autoadd_u_64(arr[23]),
-      tokensPerSecond: dco_decode_opt_box_autoadd_f_64(arr[24]),
+      agent: dco_decode_opt_box_autoadd_bridge_agent_key(arr[2]),
+      purpose: dco_decode_opt_String(arr[3]),
+      source: dco_decode_bridge_statistics_source(arr[4]),
+      evidence: dco_decode_bridge_statistics_evidence(arr[5]),
+      unit: dco_decode_opt_box_autoadd_bridge_statistics_unit(arr[6]),
+      callCount: dco_decode_opt_box_autoadd_u_64(arr[7]),
+      firstOutputSource: dco_decode_bridge_first_output_source(arr[8]),
+      usageStatus: dco_decode_bridge_usage_report_status(arr[9]),
+      ttftAvailability: dco_decode_bridge_metric_availability(arr[10]),
+      throughputAvailability: dco_decode_bridge_metric_availability(arr[11]),
+      completedAt: dco_decode_i_64(arr[12]),
+      accountId: dco_decode_String(arr[13]),
+      accountDisplayName: dco_decode_String(arr[14]),
+      modelId: dco_decode_opt_String(arr[15]),
+      sentModel: dco_decode_opt_String(arr[16]),
+      reportedModel: dco_decode_opt_String(arr[17]),
+      modelMatchState: dco_decode_bridge_statistics_model_match_state(arr[18]),
+      effort: dco_decode_opt_String(arr[19]),
+      requestedServiceTier: dco_decode_opt_String(arr[20]),
+      completionTokens: dco_decode_opt_box_autoadd_u_64(arr[21]),
+      ttftMillis: dco_decode_opt_box_autoadd_u_64(arr[22]),
+      decodeMillis: dco_decode_opt_box_autoadd_u_64(arr[23]),
+      totalResponseMillis: dco_decode_opt_box_autoadd_u_64(arr[24]),
+      tokensPerSecond: dco_decode_opt_box_autoadd_f_64(arr[25]),
     );
   }
 
@@ -23936,6 +23937,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     return raw == null
         ? null
         : dco_decode_box_autoadd_bridge_agent_identity_summary(raw);
+  }
+
+  @protected
+  BridgeAgentKey? dco_decode_opt_box_autoadd_bridge_agent_key(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_bridge_agent_key(raw);
   }
 
   @protected
@@ -38632,6 +38639,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_threadId = sse_decode_String(deserializer);
     var var_callId = sse_decode_String(deserializer);
+    var var_agent = sse_decode_opt_box_autoadd_bridge_agent_key(deserializer);
     var var_purpose = sse_decode_opt_String(deserializer);
     var var_source = sse_decode_bridge_statistics_source(deserializer);
     var var_evidence = sse_decode_bridge_statistics_evidence(deserializer);
@@ -38668,6 +38676,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     return BridgeStatisticsSample(
       threadId: var_threadId,
       callId: var_callId,
+      agent: var_agent,
       purpose: var_purpose,
       source: var_source,
       evidence: var_evidence,
@@ -44508,6 +44517,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       return (sse_decode_box_autoadd_bridge_agent_identity_summary(
         deserializer,
       ));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
+  BridgeAgentKey? sse_decode_opt_box_autoadd_bridge_agent_key(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_bridge_agent_key(deserializer));
     } else {
       return null;
     }
@@ -57838,6 +57860,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_String(self.threadId, serializer);
     sse_encode_String(self.callId, serializer);
+    sse_encode_opt_box_autoadd_bridge_agent_key(self.agent, serializer);
     sse_encode_opt_String(self.purpose, serializer);
     sse_encode_bridge_statistics_source(self.source, serializer);
     sse_encode_bridge_statistics_evidence(self.evidence, serializer);
@@ -62605,6 +62628,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self != null, serializer);
     if (self != null) {
       sse_encode_box_autoadd_bridge_agent_identity_summary(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_box_autoadd_bridge_agent_key(
+    BridgeAgentKey? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_bridge_agent_key(self, serializer);
     }
   }
 

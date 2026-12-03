@@ -4796,6 +4796,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   dco_decode_opt_box_autoadd_bridge_agent_identity_summary(dynamic raw);
 
   @protected
+  BridgeAgentKey? dco_decode_opt_box_autoadd_bridge_agent_key(dynamic raw);
+
+  @protected
   BridgeAgentModeSummary? dco_decode_opt_box_autoadd_bridge_agent_mode_summary(
     dynamic raw,
   );
@@ -11138,6 +11141,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   BridgeAgentIdentitySummary?
   sse_decode_opt_box_autoadd_bridge_agent_identity_summary(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeAgentKey? sse_decode_opt_box_autoadd_bridge_agent_key(
     SseDeserializer deserializer,
   );
 
@@ -18651,6 +18659,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_bridge_agent_identity_summary(
     BridgeAgentIdentitySummary? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_bridge_agent_key(
+    BridgeAgentKey? self,
     SseSerializer serializer,
   );
 

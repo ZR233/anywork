@@ -10,7 +10,9 @@ pub(super) async fn supervise_writer(shared: Arc<CallsWriter>) {
             break;
         };
         let message = format!("call writer terminated unexpectedly: {error}");
-        if shared.in_flight_bytes.swap(0, Ordering::AcqRel) > 0 {
+        let lost_batch = shared.in_flight_mutations.load(Ordering::Acquire) > 0;
+        clear_reservation(&shared);
+        if lost_batch {
             record_statistics_gap(&shared, message);
         } else {
             record_last_error(&shared, message);
@@ -35,37 +37,14 @@ async fn run_writer(
     diagnostics: tokio::sync::mpsc::Sender<Vec<PreparedRecord>>,
 ) {
     let mut retries = 0usize;
-    let mut native_rx = shared.native_rx.lock().await;
     loop {
-        if shared.native_gap.swap(false, Ordering::AcqRel) {
-            fail_mutation(&shared, "API call event channel is full or closed");
-        }
         let stopping = shared.stopping.load(Ordering::Acquire);
-        if stopping {
-            native_rx.close();
-        }
-        for _ in 0..MAX_BATCH_MUTATIONS {
-            let Ok(event) = native_rx.try_recv() else {
-                break;
-            };
-            native::accept_native(&shared, event);
-        }
         let pressure = queue_pressure(&shared);
         if pressure.mutations == 0 {
-            if !native_rx.is_empty() {
-                continue;
-            }
             if stopping {
                 return;
             }
-            tokio::select! {
-                _ = shared.work_notify.notified() => {}
-                event = native_rx.recv() => {
-                    if let Some(event) = event {
-                        native::accept_native(&shared, event);
-                    }
-                }
-            }
+            shared.work_notify.notified().await;
             continue;
         }
         if pressure.bytes >= MAX_QUEUE_BYTES {
@@ -78,18 +57,15 @@ async fn run_writer(
                 "call writer queue is under pressure"
             );
         }
-        let mut pending: VecDeque<QueuedCallMutation> = drain_batch(&shared).into();
+        let mut pending: VecDeque<QueuedCallMutation> = take_batch(&shared, true).into();
         if pending.is_empty() {
             continue;
         }
-        let batch_bytes = pending.iter().fold(0u64, |total, entry| {
-            total.saturating_add(entry.bytes as u64)
-        });
-        shared.in_flight_bytes.store(batch_bytes, Ordering::Release);
         let deferred = match apply_material_batch(&shared, &pending).await {
             Ok(AppliedBatch {
                 completed,
                 failures,
+                changed_agents,
                 deferred,
                 diagnostics: records,
             }) => {
@@ -99,8 +75,14 @@ async fn run_writer(
                 if completed > 0 {
                     retries = 0;
                     clear_last_error(&shared);
-                    for failure in failures {
-                        fail_mutation(&shared, &failure);
+                    {
+                        let mut progress = shared.agent_progress();
+                        for (agent, ticket) in changed_agents {
+                            progress.entry(agent).or_default().committed = ticket;
+                        }
+                    }
+                    for (index, failure) in failures {
+                        fail_entry(&shared, &pending[index], &failure);
                     }
                     let ticket = pending[completed - 1].ticket;
                     pending.drain(..completed);
@@ -111,14 +93,16 @@ async fn run_writer(
             }
             Err(error) => Some(classify_failure(error)),
         };
-        // 本批已处理完（含退回队首的 deferred 条目），不再有 in-flight 字节。
-        shared.in_flight_bytes.store(0, Ordering::Release);
         let Some(failure) = deferred else {
+            clear_reservation(&shared);
             continue;
         };
         record_last_error(&shared, failure.message.clone());
         if !failure.retryable || shared.stopping.load(Ordering::Acquire) {
-            fail_mutation(&shared, &failure.message);
+            for entry in &pending {
+                fail_entry(&shared, entry, &failure.message);
+            }
+            clear_reservation(&shared);
             if let Some(last) = pending.back() {
                 advance_processed(&shared, last.ticket);
             }
@@ -318,6 +302,17 @@ pub(super) fn publish_status(shared: &CallsWriter) {
         progress.versions.status += 1;
         true
     });
+}
+
+fn fail_entry(shared: &CallsWriter, entry: &QueuedCallMutation, message: &str) {
+    if let Some(agent) = entry.mutation.agent() {
+        shared
+            .agent_progress()
+            .entry(agent.clone())
+            .or_default()
+            .gap = true;
+    }
+    fail_mutation(shared, message);
 }
 
 pub(super) fn fail_mutation(shared: &CallsWriter, message: &str) {

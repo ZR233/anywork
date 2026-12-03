@@ -2,7 +2,9 @@
 
 pub mod agent;
 
-use agent::{BridgeStatisticsEvidence, BridgeStatisticsSource, BridgeStatisticsUnit};
+use agent::{
+    BridgeAgentKey, BridgeStatisticsEvidence, BridgeStatisticsSource, BridgeStatisticsUnit,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::api::studio::types::{
@@ -88,6 +90,7 @@ pub struct BridgeStatisticsEffortSummary {
 pub struct BridgeStatisticsSample {
     pub thread_id: String,
     pub call_id: String,
+    pub agent: Option<BridgeAgentKey>,
     pub purpose: Option<String>,
     pub source: BridgeStatisticsSource,
     pub evidence: BridgeStatisticsEvidence,

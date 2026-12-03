@@ -14,6 +14,7 @@ class StatisticsViewModel extends _$StatisticsViewModel {
   String? _modelFilter;
   String? _effortFilter;
   String? _serviceTierFilter;
+  StatisticsObservationFilters _observationFilters = emptyObservationFilters;
   bool _mismatchesOnly = false;
   StatisticsSection _section = StatisticsSection.summaries;
   int _summaryPageIndex = 0;
@@ -23,6 +24,7 @@ class StatisticsViewModel extends _$StatisticsViewModel {
   String? _filteredModel;
   String? _filteredEffort;
   String? _filteredServiceTier;
+  StatisticsObservationFilters _filteredObservations = emptyObservationFilters;
   bool _filteredMismatches = false;
   List<StatisticsSample> _filteredHistory = StatisticsMaterial.freeze(
     const <StatisticsSample>[],
@@ -76,6 +78,14 @@ class StatisticsViewModel extends _$StatisticsViewModel {
   void selectServiceTier(String? filter) {
     if (_serviceTierFilter == filter) return;
     _serviceTierFilter = filter;
+    _historyPageIndex = 0;
+    _reconciledSnapshot = null;
+    state = _derive(_repository.state);
+  }
+
+  void selectObservations(StatisticsObservationFilters filters) {
+    if (_observationFilters == filters) return;
+    _observationFilters = filters;
     _historyPageIndex = 0;
     _reconciledSnapshot = null;
     state = _derive(_repository.state);
@@ -136,6 +146,22 @@ class StatisticsViewModel extends _$StatisticsViewModel {
         !snapshot.history.any((item) => item.effortKey == effortFilter)) {
       _effortFilter = null;
     }
+    final filters = _observationFilters;
+    final history = snapshot.history;
+    _observationFilters = (
+      source: history.any((item) => item.source == filters.source)
+          ? filters.source
+          : null,
+      evidence: history.any((item) => item.evidence == filters.evidence)
+          ? filters.evidence
+          : null,
+      account: history.any((item) => item.accountId == filters.account)
+          ? filters.account
+          : null,
+      agent: history.any((item) => item.agent == filters.agent)
+          ? filters.agent
+          : null,
+    );
     final serviceTierFilter = _serviceTierFilter;
     if (serviceTierFilter != null &&
         !snapshot.history.any(
@@ -156,6 +182,7 @@ class StatisticsViewModel extends _$StatisticsViewModel {
         _filteredModel == _modelFilter &&
         _filteredEffort == _effortFilter &&
         _filteredServiceTier == _serviceTierFilter &&
+        _filteredObservations == _observationFilters &&
         _filteredMismatches == _mismatchesOnly;
     if (!reuse) {
       final history = snapshot?.history ?? const <StatisticsSample>[];
@@ -163,6 +190,7 @@ class StatisticsViewModel extends _$StatisticsViewModel {
           _modelFilter == null &&
               _effortFilter == null &&
               _serviceTierFilter == null &&
+              _observationFilters == emptyObservationFilters &&
               !_mismatchesOnly
           ? StatisticsMaterial.freeze(history)
           : StatisticsMaterial.freeze(
@@ -173,6 +201,14 @@ class StatisticsViewModel extends _$StatisticsViewModel {
                         item.effortKey == _effortFilter) &&
                     (_serviceTierFilter == null ||
                         item.serviceTierKey == _serviceTierFilter) &&
+                    (_observationFilters.source == null ||
+                        item.source == _observationFilters.source) &&
+                    (_observationFilters.evidence == null ||
+                        item.evidence == _observationFilters.evidence) &&
+                    (_observationFilters.account == null ||
+                        item.accountId == _observationFilters.account) &&
+                    (_observationFilters.agent == null ||
+                        item.agent == _observationFilters.agent) &&
                     (!_mismatchesOnly ||
                         item.modelMatchState ==
                             StatisticsModelMatchState.mismatched),
@@ -182,6 +218,7 @@ class StatisticsViewModel extends _$StatisticsViewModel {
       _filteredModel = _modelFilter;
       _filteredEffort = _effortFilter;
       _filteredServiceTier = _serviceTierFilter;
+      _filteredObservations = _observationFilters;
       _filteredMismatches = _mismatchesOnly;
     }
     _summaryPageIndex = _summaryPageIndex.clamp(
@@ -197,6 +234,7 @@ class StatisticsViewModel extends _$StatisticsViewModel {
       modelFilter: _modelFilter,
       effortFilter: _effortFilter,
       serviceTierFilter: _serviceTierFilter,
+      observationFilters: _observationFilters,
       mismatchesOnly: _mismatchesOnly,
       filteredHistory: _filteredHistory,
       section: _section,

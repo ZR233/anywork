@@ -3710,6 +3710,11 @@
       }
     }
   },
+  "statisticsAllSources": "全部来源",
+  "statisticsAllEvidence": "全部证据",
+  "statisticsAllAccounts": "全部账号",
+  "statisticsAllAgents": "全部智能体",
+  "statisticsUnitAcpPromptCalls": "ACP 提示词 · {count} 次调用",
   "statisticsSource": "来源",
   "statisticsEvidence": "证据",
   "statisticsUnit": "单位",

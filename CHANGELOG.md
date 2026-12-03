@@ -7,6 +7,10 @@ anywork release notes are generated from Conventional Commits by Release Please.
 
 ## Unreleased
 
+### Fixes
+
+- 原生和 ACP 调用共用有界统计队列，智能体各自收到提交进度和写入缺口。ACP 接管远端会话时按币种建立累计费用基线。设置的调用记录可按来源、证据、账号及智能体筛选，并展示 AGY 核实的内部调用次数。
+
 ### BREAKING CHANGES
 
 - 调用统计改为以智能体（Agent）为最小统计、查询与订阅单位：`calls.sqlite` 升至 schema 13，`api_call_ledger` 重建为 Native 与 ACP 共用的终态账本（主键 `(kind, inference_id)`），账本、累计摘要与性能样本增加 `session_id`/`agent_id` 身份列，新增对端累计费用状态 `acp_cost_state`；旧记录的身份只由目录的明确映射回填，无法判定者保持未知，不重算历史费用、不提升旧估算为实测。Runtime 内唯一 `StatisticsService` 经绑定执行实例的 `StatisticsSink` 统一受理 Native 回执、ACP 协议事实与 AGY 实测，提供按 Agent 的快照、费用与 keyset 历史查询及 latest-value 订阅；Native 与 ACP 界面只消费 Agent 快照，不再各自差分速度或累计费用。`pl-acp` 新增 `OnStatisticsObservation` 统计 hook；旧 ACP 独立吞吐累计与性能直写入口删除，AGY 实测改为同一账本记录的成组补全。Client 新增 `AgentStatisticsRepository` 读模型（同 key 共享 feed、`ownerEpoch`+`revision`、`Deleted`）。详见 [#687](https://github.com/ZR233/anywork/issues/687)、[统计观察契约](design/18-studio-state.md#1822-统计观察与不可变读取) 与[存储契约](design/17-studio-storage.md)。

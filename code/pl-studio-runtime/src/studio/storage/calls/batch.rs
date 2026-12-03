@@ -12,11 +12,13 @@ pub(super) struct MaterialChanges {
     pub(super) performance: bool,
     pub(super) costs: bool,
     pub(super) new_billing: bool,
+    pub(super) agent_ledger: bool,
 }
 
 pub(super) struct AppliedBatch {
     pub(super) completed: usize,
-    pub(super) failures: Vec<String>,
+    pub(super) failures: Vec<(usize, String)>,
+    pub(super) changed_agents: BTreeMap<CallAgentKey, u64>,
     pub(super) deferred: Option<BatchFailure>,
     pub(super) diagnostics: Vec<PreparedRecord>,
 }
@@ -35,6 +37,7 @@ pub(super) async fn apply_material_batch(
     let mut batch = AppliedBatch {
         completed: 0,
         failures: Vec::new(),
+        changed_agents: BTreeMap::new(),
         deferred: None,
         diagnostics: Vec::new(),
     };
@@ -46,20 +49,12 @@ pub(super) async fn apply_material_batch(
                 records.first().map(|record| record.thread_id.as_str())
             }
             CallMutation::Billing(record) => Some(record.thread_id.as_str()),
+            CallMutation::Native(event) => Some(event.thread_id.as_ref()),
             CallMutation::AcpTerminal(fact) => Some(fact.thread_id.as_str()),
             CallMutation::AcpMeasurement(fact) => Some(fact.thread_id.as_str()),
             CallMutation::AcpCost(_) => None,
         };
-        let agent = match &entry.mutation {
-            CallMutation::Billing(record) => {
-                record.identity.as_ref().map(|identity| &identity.agent)
-            }
-            CallMutation::AcpTerminal(fact) => Some(&fact.agent),
-            CallMutation::AcpMeasurement(fact) => Some(&fact.agent),
-            CallMutation::AcpCost(fact) => Some(&fact.agent),
-            #[cfg(test)]
-            CallMutation::Records(_) => None,
-        };
+        let agent = entry.mutation.agent();
         if thread_id.is_some_and(|id| deleted(shared, id))
             || agent.is_some_and(|agent| deleted_agent(shared, agent))
         {
@@ -72,19 +67,40 @@ pub(super) async fn apply_material_batch(
             batch.completed += 1;
             continue;
         }
+        let prepared;
+        let mutation = if let CallMutation::Native(event) = &entry.mutation {
+            match event.prepare() {
+                Ok(record) => {
+                    prepared = CallMutation::Billing(Box::new(record));
+                    &prepared
+                }
+                Err(error) => {
+                    batch.failures.push((batch.completed, error.to_string()));
+                    batch.completed += 1;
+                    continue;
+                }
+            }
+        } else {
+            &entry.mutation
+        };
         match apply_mutation(
             &tx,
-            &entry.mutation,
+            mutation,
             #[cfg(feature = "benchmarks")]
             &shared.observation,
         )
         .await
         {
             Ok(change) => {
+                if (change.performance || change.costs || change.new_billing || change.agent_ledger)
+                    && let Some(agent) = agent
+                {
+                    batch.changed_agents.insert(agent.clone(), entry.ticket);
+                }
                 changes.performance |= change.performance;
                 changes.costs |= change.costs;
                 if change.new_billing
-                    && let CallMutation::Billing(record) = &entry.mutation
+                    && let CallMutation::Billing(record) = mutation
                 {
                     batch.diagnostics.push((**record).clone());
                 }
@@ -93,7 +109,7 @@ pub(super) async fn apply_material_batch(
                 batch.deferred = Some(failure);
                 break;
             }
-            Err(failure) => batch.failures.push(failure.message),
+            Err(failure) => batch.failures.push((batch.completed, failure.message)),
         }
         batch.completed += 1;
     }
@@ -153,6 +169,7 @@ async fn apply_mutation(
         CallMutation::Records(_) => {
             unreachable!("diagnostic-only mutations do not write materials")
         }
+        CallMutation::Native(_) => unreachable!("native receipt must be prepared by the writer"),
         CallMutation::Billing(record) => {
             apply_billing(
                 &tx,

@@ -7,6 +7,7 @@ import '../../../../l10n/studio_l10n.dart';
 import '../../../../shared/studio_driver_keys.dart';
 import '../../settings_common.dart';
 import '../state/statistics_filter_options.dart';
+import '../state/statistics_view_state.dart';
 import 'statistics_formatters.dart';
 
 class StatisticsHistoryHeader extends StatelessWidget {
@@ -18,6 +19,8 @@ class StatisticsHistoryHeader extends StatelessWidget {
     required this.onEffortChanged,
     this.serviceTierValue,
     this.onServiceTierChanged,
+    this.observationFilters = emptyObservationFilters,
+    this.onObservationFiltersChanged,
     required this.mismatchesOnly,
     required this.onMismatchesOnlyChanged,
     super.key,
@@ -30,6 +33,8 @@ class StatisticsHistoryHeader extends StatelessWidget {
   final ValueChanged<String?> onEffortChanged;
   final String? serviceTierValue;
   final ValueChanged<String?>? onServiceTierChanged;
+  final StatisticsObservationFilters observationFilters;
+  final ValueChanged<StatisticsObservationFilters>? onObservationFiltersChanged;
   final bool mismatchesOnly;
   final ValueChanged<bool> onMismatchesOnlyChanged;
 
@@ -172,12 +177,95 @@ class StatisticsHistoryHeader extends StatelessWidget {
           crossAxisAlignment: WrapCrossAlignment.center,
           spacing: 12,
           runSpacing: 8,
-          children: [filter, effortFilter, serviceTierFilter, mismatchFilter],
+          children: [
+            filter,
+            effortFilter,
+            serviceTierFilter,
+            if (onObservationFiltersChanged case final change?) ...[
+              _historyFilter(
+                filterWidth,
+                context.l10n.statisticsAllSources,
+                observationFilters.source,
+                options.sources,
+                (source) => formatStatisticsSource(context, source),
+                (source) => change((
+                  source: source,
+                  evidence: observationFilters.evidence,
+                  account: observationFilters.account,
+                  agent: observationFilters.agent,
+                )),
+              ),
+              _historyFilter(
+                filterWidth,
+                context.l10n.statisticsAllEvidence,
+                observationFilters.evidence,
+                options.evidence,
+                (evidence) => formatStatisticsEvidence(context, evidence),
+                (evidence) => change((
+                  source: observationFilters.source,
+                  evidence: evidence,
+                  account: observationFilters.account,
+                  agent: observationFilters.agent,
+                )),
+              ),
+              _historyFilter(
+                filterWidth,
+                context.l10n.statisticsAllAccounts,
+                observationFilters.account,
+                options.accounts.keys,
+                (id) => options.accounts[id]!.isEmpty
+                    ? id
+                    : '${options.accounts[id]} · $id',
+                (account) => change((
+                  source: observationFilters.source,
+                  evidence: observationFilters.evidence,
+                  account: account,
+                  agent: observationFilters.agent,
+                )),
+              ),
+              _historyFilter(
+                filterWidth,
+                context.l10n.statisticsAllAgents,
+                observationFilters.agent,
+                options.agents,
+                (agent) => '${agent.agentId} · ${agent.sessionId}',
+                (agent) => change((
+                  source: observationFilters.source,
+                  evidence: observationFilters.evidence,
+                  account: observationFilters.account,
+                  agent: agent,
+                )),
+              ),
+            ],
+            mismatchFilter,
+          ],
         );
       },
     );
   }
 }
+
+Widget _historyFilter<T>(
+  double width,
+  String allLabel,
+  T? selected,
+  Iterable<T> options,
+  String Function(T) label,
+  ValueChanged<T?> onSelected,
+) => SizedBox(
+  width: width,
+  child: DropdownMenu<T?>(
+    initialSelection: selected,
+    hintText: allLabel,
+    expandedInsets: EdgeInsets.zero,
+    dropdownMenuEntries: [
+      DropdownMenuEntry(value: null, label: allLabel),
+      for (final option in options)
+        DropdownMenuEntry(value: option, label: label(option)),
+    ],
+    onSelected: onSelected,
+  ),
+);
 
 class StatisticsWideHistoryHeader extends StatelessWidget {
   const StatisticsWideHistoryHeader({super.key});
@@ -236,7 +324,13 @@ class StatisticsWideHistoryRow extends StatelessWidget {
         _ModelIdentity(sample: sample),
         Text(formatStatisticsSource(context, sample.source)),
         Text(formatStatisticsEvidence(context, sample.evidence)),
-        Text(formatStatisticsUnit(context, sample.unit)),
+        Text(
+          formatStatisticsUnit(
+            context,
+            sample.unit,
+            callCount: sample.callCount,
+          ),
+        ),
         Text(formatStatisticsReasoningEffort(context, sample.effort)),
         Text(
           formatStatisticsRequestedServiceTier(
@@ -263,7 +357,7 @@ class _WideCells extends StatelessWidget {
 
   // Shared by the header and rows: give the time, model name and TPS label
   // more room; the measurement columns from the output tokens on end-align.
-  static const _columnFlex = [4, 4, 2, 2, 2, 2, 3, 2, 2, 3, 3, 4];
+  static const _columnFlex = [5, 4, 3, 2, 5, 2, 3, 2, 2, 3, 3, 4];
   static const _firstMeasurementColumn = 7;
 
   final List<Widget> children;
@@ -351,7 +445,11 @@ class StatisticsCompactHistoryCard extends StatelessWidget {
               ),
               SettingsMetric(
                 context.l10n.statisticsUnit,
-                formatStatisticsUnit(context, sample.unit),
+                formatStatisticsUnit(
+                  context,
+                  sample.unit,
+                  callCount: sample.callCount,
+                ),
               ),
               SettingsMetric(
                 context.l10n.statisticsRequestedServiceTier,
@@ -486,7 +584,7 @@ class _ModelIdentity extends StatelessWidget {
                   label: context.l10n.statisticsModelMismatchBadge,
                 ),
               ),
-            if (neutralStatus != null)
+            if (neutralStatus != null && sample.displayModel.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.only(left: 12, top: 2),
                 child: Text(

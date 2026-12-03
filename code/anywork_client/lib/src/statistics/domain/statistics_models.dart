@@ -4,7 +4,7 @@ import 'dart:collection';
 import '../../models/collection_equality.dart';
 import '../../models/usage_diagnostics.dart';
 import '../agent/domain/agent_statistics_models.dart'
-    show ObservationUnit, StatisticsEvidence, StatisticsSource;
+    show AgentKey, ObservationUnit, StatisticsEvidence, StatisticsSource;
 
 export '../../models/usage_diagnostics.dart'
     show FirstOutputSource, UsageReportStatus, MetricAvailability;
@@ -182,6 +182,7 @@ final class StatisticsSample {
   StatisticsSample({
     required this.threadId,
     required this.callId,
+    this.agent,
     required this.purpose,
     this.source = StatisticsSource.legacyUnknown,
     this.evidence = StatisticsEvidence.unknown,
@@ -212,6 +213,7 @@ final class StatisticsSample {
       StatisticsSample(
         threadId: json['threadId'] as String,
         callId: json['callId'] as String,
+        agent: json['agent'] == null ? null : AgentKey.fromJson(json['agent']),
         purpose: json['purpose'] as String?,
         source: StatisticsSource.values.byName(
           json['source'] as String? ?? 'legacyUnknown',
@@ -259,6 +261,7 @@ final class StatisticsSample {
   Map<String, Object?> toJson() => {
     'threadId': threadId,
     'callId': callId,
+    if (agent != null) 'agent': agent!.toJson(),
     'purpose': purpose,
     'source': source.name,
     'evidence': evidence.name,
@@ -287,6 +290,7 @@ final class StatisticsSample {
 
   final String threadId;
   final String callId;
+  final AgentKey? agent;
   final String? purpose;
   final StatisticsSource source;
   final StatisticsEvidence evidence;
@@ -333,6 +337,7 @@ final class StatisticsSample {
       other is StatisticsSample &&
           threadId == other.threadId &&
           callId == other.callId &&
+          agent == other.agent &&
           purpose == other.purpose &&
           source == other.source &&
           evidence == other.evidence &&
@@ -361,6 +366,7 @@ final class StatisticsSample {
   int get hashCode => Object.hashAll([
     threadId,
     callId,
+    agent,
     purpose,
     source,
     evidence,
