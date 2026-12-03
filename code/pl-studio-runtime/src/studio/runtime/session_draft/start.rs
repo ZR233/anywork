@@ -718,6 +718,13 @@ impl StudioRuntime {
                         .map(|record| record.accepted_sequence)
                 }),
         };
+        let accepted = match accepted {
+            Some(cursor) => Some(cursor),
+            None => {
+                self.native_acceptance_from_history(thread_id, &journal.request.operation_id)
+                    .await?
+            }
+        };
         let Some(cursor) = accepted else {
             return Ok(journal.state);
         };
@@ -733,6 +740,50 @@ impl StudioRuntime {
         };
         start.advance(state.clone())?;
         Ok(state)
+    }
+
+    async fn native_acceptance_from_history(
+        &self,
+        thread_id: &str,
+        input_id: &str,
+    ) -> Result<Option<u64>> {
+        use crate::history::{EventPayloadEnvelope, HistoryDemand, HistoryEventKind};
+
+        let reader = match self.store.open_history_reader(thread_id).await {
+            Ok(reader) => reader,
+            Err(error)
+                if error
+                    .downcast_ref::<StudioError>()
+                    .is_some_and(|error| error.code == StudioErrorCode::NotFound) =>
+            {
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        };
+        let result = reader
+            .original_for_entity(
+                input_id.to_owned(),
+                None,
+                HistoryDemand {
+                    max_rows: 1,
+                    max_bytes: 1024 * 1024,
+                },
+            )
+            .await;
+        reader.close().await;
+        let Some(event) = result? else {
+            return Ok(None);
+        };
+        if event.kind != HistoryEventKind::InputAccepted
+            || !matches!(event.source, Some(crate::ChatSourceId::Input { input_id: id }) if id == input_id)
+        {
+            return Ok(None);
+        }
+        let envelope: EventPayloadEnvelope = serde_json::from_str(&event.payload_json)?;
+        Ok(envelope
+            .data
+            .get("acceptedSequence")
+            .and_then(serde_json::Value::as_u64))
     }
 
     fn recover_native_before_input(
