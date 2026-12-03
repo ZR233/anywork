@@ -121,8 +121,7 @@ mod projection {
             };
         }
         let paths = ConfigPaths::from_config_dir(home.path());
-        ConfigStore::new(paths.clone()).save(&config)?;
-        let config = ConfigRuntime::initialize(ConfigStore::new(paths))
+        let config = ConfigRuntime::initialize(ConfigStore::transient(paths, config))
             .expect("projection config initializes");
         let store = StudioStore::open_memory().await?;
         let events =
