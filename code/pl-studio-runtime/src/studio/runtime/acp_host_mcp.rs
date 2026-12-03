@@ -522,7 +522,9 @@ impl HostMcp {
 
     pub(super) async fn close_program(&self) -> Result<()> {
         if let Some(owner) = &self.program_owner {
-            owner.close().await?;
+            if owner.snapshot().lifecycle != any_agent::thread::ThreadLifecycle::Closed {
+                owner.close().await?;
+            }
             if let Some(history) = &self.program_history {
                 history
                     .drain_isolated_for_close(self.host.identity.thread_id.as_str())
@@ -1957,25 +1959,6 @@ mod tests {
             );
             Ok(response["result"]["structuredContent"]["result"].clone())
         }
-
-        async fn cancel_request(&self, request_id: u64) -> Result<()> {
-            let response = self
-                .post(
-                    json!({
-                        "jsonrpc": "2.0",
-                        "method": "notifications/cancelled",
-                        "params": {"requestId": request_id}
-                    }),
-                    Some(&self.bearer),
-                )
-                .await?;
-            ensure!(
-                response.status().is_success(),
-                "MCP cancellation notification failed with HTTP status {}",
-                response.status()
-            );
-            Ok(())
-        }
     }
 
     struct SshWorkspaceMcp<'a> {
@@ -1985,7 +1968,6 @@ mod tests {
         host: StudioAgentHost,
         caller: crate::AgentId,
         cancellation: CancellationToken,
-        executor: pl_remote_helper::Executor,
         binding: PreparedAcpWorkspace,
         config: crate::config::StudioConfig,
         services: &'a mut Vec<(HostMcp, Arc<WorkspaceTools>)>,
@@ -2303,7 +2285,6 @@ mod tests {
                 host,
                 caller: identity.agent_id,
                 cancellation: resources.cancellation.clone(),
-                executor: executor.clone(),
                 binding,
                 config,
                 services: &mut services,

@@ -249,14 +249,19 @@ impl SessionRuntime {
         &self,
         terminal: Arc<TerminalDelivery>,
     ) -> Result<()> {
-        if terminal
-            .thread
-            .parent_thread_id
-            .as_deref()
-            .is_some_and(|parent| self.parent_is_acp(parent))
+        if let Some(parent) = terminal.thread.parent_thread_id.as_deref()
+            && self.parent_is_acp(parent)
         {
-            // The source report already belongs to the child's original history handoff.
-            // An ACP parent has no Native inbox or structured-review delivery to acknowledge.
+            // The child's original report is already retained by its History handoff.
+            // Delivery within a live ACP member uses its own Inbox without starting a prompt.
+            if let Some(resources) = self.resident_acp(parent)?
+                && let Some(owner) = resources.program_owner.get()
+            {
+                match owner.send_message(terminal.original.as_ref().clone()).await {
+                    Ok(_) | Err(any_agent::thread::ThreadError::Closed) => {}
+                    Err(error) => return Err(error.into()),
+                }
+            }
             return Ok(());
         }
         let services = self

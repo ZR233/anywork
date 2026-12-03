@@ -881,6 +881,8 @@ impl Owner {
                     | LoopEvent::Retry { .. }
                     | LoopEvent::CompactContext(_, _, _)
                     | LoopEvent::InstallRuntimeBundle(_, _, _)
+                    | LoopEvent::Message(_, Some(_), _)
+                    | LoopEvent::WakeAcceptedMessage { .. }
             )
         {
             event.reject();
