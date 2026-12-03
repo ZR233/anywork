@@ -38,6 +38,9 @@ User configuration must exist and be valid. Startup preserves invalid configurat
 and pending startup recovery without resetting it. Saved API keys, environment
 references and existing ChatGPT login sessions use the desktop credential loader
 and refresh owner. The CLI does not initiate interactive login.
+On headless Linux without a system credential service, API accounts can still use
+their configured environment references. Accounts that require protected stored
+credentials, including ChatGPT sessions, fail explicitly when that service is unavailable.
 
 Use `--account <id> --model <id>` to select a saved account, or `--model` to change
 the model within the default account. `--reasoning-effort` explicitly overrides

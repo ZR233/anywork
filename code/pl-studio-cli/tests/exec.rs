@@ -10,7 +10,7 @@ use pl_provider_fixture::{
 use pl_studio_runtime::{ConfigPaths, ConfigStore, StudioConfig};
 use serde_json::{Value, json};
 use std::{path::PathBuf, process::Stdio, time::Duration};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const MODEL: &str = "vendor/cli-fixture";
 const PROMPT: &str = "CLI synthetic task";
@@ -487,34 +487,57 @@ fn assert_native_model_tools(requests: &[RecordedRequest]) {
     }
 }
 
-/// Drain both pipes while a scenario waits for a provider gate or sends a signal.
-/// JoinSet aborts the wait on failure; the owned child's kill_on_drop remains effective.
+/// Drain both pipes while the test retains the child until its explicit wait.
+/// In particular, a signal target cannot be reaped and have its PID reused before kill.
 struct RunningCommand {
     #[cfg(unix)]
     pid: u32,
-    output: tokio::task::JoinSet<std::io::Result<std::process::Output>>,
+    child: tokio::process::Child,
+    output: tokio::task::JoinSet<std::io::Result<(bool, Vec<u8>)>>,
 }
 
 impl RunningCommand {
     fn spawn(command: &mut tokio::process::Command) -> Result<Self> {
-        let child = command.spawn()?;
+        let mut child = command.spawn()?;
         #[cfg(unix)]
         let pid = child.id().context("child pid")?;
+        let mut stdout = child.stdout.take().context("piped stdout")?;
+        let mut stderr = child.stderr.take().context("piped stderr")?;
         let mut output = tokio::task::JoinSet::new();
-        output.spawn(child.wait_with_output());
+        output.spawn(async move {
+            let mut bytes = Vec::new();
+            stdout.read_to_end(&mut bytes).await?;
+            Ok((true, bytes))
+        });
+        output.spawn(async move {
+            let mut bytes = Vec::new();
+            stderr.read_to_end(&mut bytes).await?;
+            Ok((false, bytes))
+        });
         Ok(Self {
             #[cfg(unix)]
             pid,
+            child,
             output,
         })
     }
 
     async fn finish(mut self) -> Result<std::process::Output> {
-        Ok(self
-            .output
-            .join_next()
-            .await
-            .context("child output owner")???)
+        let status = self.child.wait().await?;
+        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        while let Some(result) = self.output.join_next().await {
+            let (is_stdout, bytes) = result??;
+            if is_stdout {
+                stdout = bytes;
+            } else {
+                stderr = bytes;
+            }
+        }
+        Ok(std::process::Output {
+            status,
+            stdout,
+            stderr,
+        })
     }
 }
 
@@ -788,12 +811,25 @@ async fn selected_route_uses_environment_credentials_and_rejects_missing_authent
         .insert(environment.account.clone(), account);
     store.save(&config)?;
     let before = std::fs::read(environment.home.join("config.toml"))?;
-    let result = output(
-        environment
-            .command()
-            .env_remove("ANYWK_REQUIRED_TEST_TOKEN"),
-    )
-    .await?;
+    let command = || {
+        let mut command = environment.command();
+        // Exercise a fresh process with no Secret Service, regardless of the host desktop.
+        #[cfg(target_os = "linux")]
+        command.env(
+            "DBUS_SESSION_BUS_ADDRESS",
+            format!(
+                "unix:path={}",
+                environment
+                    .temporary
+                    .path()
+                    .join("no-session-bus")
+                    .display()
+            ),
+        );
+        command.env_remove("ANYWK_REQUIRED_TEST_TOKEN");
+        command
+    };
+    let result = output(&mut command()).await?;
     assert_eq!(
         result.status.code(),
         Some(2),
@@ -807,12 +843,8 @@ async fn selected_route_uses_environment_credentials_and_rejects_missing_authent
     );
     assert!(result.stdout.is_empty());
     assert!(server.recorded().is_empty());
-    let result = output(
-        environment
-            .command()
-            .env("ANYWK_REQUIRED_TEST_TOKEN", "synthetic-secret-value"),
-    )
-    .await?;
+    let result =
+        output(command().env("ANYWK_REQUIRED_TEST_TOKEN", "synthetic-secret-value")).await?;
     assert_eq!(
         result.status.code(),
         Some(0),

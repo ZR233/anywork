@@ -195,11 +195,11 @@ fn classify_bot_keyring(error: KeyringError) -> BotCredentialIoError {
         KeyringError::NoEntry => BotCredentialIoError {
             kind: BotCredentialIoKind::Missing,
         },
-        KeyringError::PlatformFailure(_) | KeyringError::NoStorageAccess(_) => {
-            BotCredentialIoError {
-                kind: BotCredentialIoKind::Unavailable,
-            }
-        }
+        KeyringError::NoDefaultStore
+        | KeyringError::PlatformFailure(_)
+        | KeyringError::NoStorageAccess(_) => BotCredentialIoError {
+            kind: BotCredentialIoKind::Unavailable,
+        },
         _ => BotCredentialIoError {
             kind: BotCredentialIoKind::Invalid,
         },
@@ -229,10 +229,14 @@ impl std::fmt::Debug for SystemCredentialStore {
 
 impl SystemCredentialStore {
     fn load_account(&self, scope: &str, id: &str, account: &str) -> Result<Option<String>> {
-        match protected_get(&entry_for_account(scope, id, account)?, account) {
+        // The store can be unavailable at entry creation, before password I/O begins.
+        match Entry::new(CREDENTIAL_SERVICE, account)
+            .and_then(|entry| protected_get(&entry, account))
+        {
             Ok(secret) => Ok(Some(secret)),
             Err(
                 KeyringError::NoEntry
+                | KeyringError::NoDefaultStore
                 | KeyringError::PlatformFailure(_)
                 | KeyringError::NoStorageAccess(_),
             ) => Ok(self
@@ -246,8 +250,15 @@ impl SystemCredentialStore {
     }
 
     fn save_account(&self, scope: &str, id: &str, account: &str, secret: &str) -> Result<()> {
-        match protected_set(&entry_for_account(scope, id, account)?, account, secret) {
-            Ok(()) | Err(KeyringError::PlatformFailure(_) | KeyringError::NoStorageAccess(_)) => {
+        match Entry::new(CREDENTIAL_SERVICE, account)
+            .and_then(|entry| protected_set(&entry, account, secret))
+        {
+            Ok(())
+            | Err(
+                KeyringError::NoDefaultStore
+                | KeyringError::PlatformFailure(_)
+                | KeyringError::NoStorageAccess(_),
+            ) => {
                 self.lease_account(account, secret);
                 Ok(())
             }
@@ -267,10 +278,13 @@ impl SystemCredentialStore {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .remove(account);
-        match protected_delete(&entry_for_account(scope, id, account)?, account) {
+        match Entry::new(CREDENTIAL_SERVICE, account)
+            .and_then(|entry| protected_delete(&entry, account))
+        {
             Ok(())
             | Err(
                 KeyringError::NoEntry
+                | KeyringError::NoDefaultStore
                 | KeyringError::PlatformFailure(_)
                 | KeyringError::NoStorageAccess(_),
             ) => Ok(()),
@@ -308,11 +322,6 @@ impl SystemCredentialStore {
                 }),
                 Err(error) => Err(classify_bot_keyring(error)),
             },
-            Err(KeyringError::PlatformFailure(_) | KeyringError::NoStorageAccess(_)) => {
-                Err(BotCredentialIoError {
-                    kind: BotCredentialIoKind::Unavailable,
-                })
-            }
             Err(error) => Err(classify_bot_keyring(error)),
         }
     }

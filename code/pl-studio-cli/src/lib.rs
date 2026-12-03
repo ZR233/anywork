@@ -832,13 +832,13 @@ mod tests {
             )
             .await?;
             assert_eq!(report.exit_code(), cancellation.exit_code(), "{report:?}");
+            assert!(report.error.is_none(), "{report:?}");
             assert_eq!(report.shutdown.outcome, StudioShutdownOutcome::Clean);
             assert_eq!(
                 report.shutdown.persistence,
                 StudioPendingPersistence::Drained
             );
             assert!(report.submission.is_none());
-            assert!(report.error.is_none());
             assert!(server.recorded().is_empty());
             let reopened = StudioRuntime::initialize(pl_studio_runtime::StudioRuntimeOptions::cli(
                 Some(home.clone()),
