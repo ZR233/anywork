@@ -253,11 +253,7 @@ pub(in crate::api::studio::statistics) fn bridge_cost_summary(
     value: &AgentCostSummary,
 ) -> BridgeAgentCostSummary {
     BridgeAgentCostSummary {
-        currencies: value
-            .currencies
-            .iter()
-            .map(|cost| bridge_currency_cost(cost))
-            .collect(),
+        currencies: value.currencies.iter().map(bridge_currency_cost).collect(),
         observations_without_cost: value.observations_without_cost,
     }
 }

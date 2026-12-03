@@ -509,7 +509,7 @@ mod tests {
                     input: StudioPromptInput {
                         input_id: INPUT.into(),
                         text: PROMPT.into(),
-                        attachment_draft_ids: Vec::new(),
+                        attachments: Vec::new(),
                     },
                     mode: ThreadModeId::auto().as_str().into(),
                     route: NewThreadModelRoute {
