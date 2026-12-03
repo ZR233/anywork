@@ -1227,27 +1227,49 @@ return [=[雪\n"quoted"]=]''';
     });
   });
 
-  testWidgets('saved run_code shows Lua and the terminal result', (
-    tester,
-  ) async {
-    final saved = _historyToolCard(
-      id: 'history-lua',
-      name: 'run_code',
-      contract: 'builtin.run_code@3',
-      status: 'succeeded',
-      arguments: 'return "雪"',
-      result: 'saved Lua output',
-      toolData: null,
-      includeArtifact: false,
-    );
-    expect(readToolCard(saved), isA<DecodedToolCard>());
-    await tester.pumpWidget(
-      _host(ChatItemView(item: saved, initiallyExpanded: true)),
-    );
-    await tester.pumpAndSettle();
-    expect(_visible(tester), contains('return "雪"'));
-    expect(_visible(tester), contains('saved Lua output'));
-  });
+  testWidgets(
+    'saved run_code wraps the source and result without changing the text',
+    (tester) async {
+      final source = 'return "${List.filled(36, '雪').join()}"\n';
+      final result = List.filled(8, 'saved Lua output').join(' ');
+      final saved = _historyToolCard(
+        id: 'history-lua',
+        name: 'run_code',
+        contract: 'builtin.run_code@3',
+        status: 'succeeded',
+        arguments: source,
+        result: result,
+        toolData: null,
+        includeArtifact: false,
+      );
+      expect(readToolCard(saved), isA<DecodedToolCard>());
+      await tester.pumpWidget(
+        _host(
+          Center(
+            child: SizedBox(
+              width: 280,
+              child: ChatItemView(item: saved, initiallyExpanded: true),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      for (final text in [source, result]) {
+        final block = find.byWidgetPredicate(
+          (widget) => widget is StudioCodeBlock && widget.text == text,
+        );
+        expect(block, findsOneWidget);
+        expect(tester.widget<StudioCodeBlock>(block).horizontalScroll, isFalse);
+        final paragraph = find.descendant(
+          of: block,
+          matching: find.byWidgetPredicate(
+            (widget) => widget is RichText && widget.text.toPlainText() == text,
+          ),
+        );
+        expect(tester.getSize(paragraph).height, greaterThan(28));
+      }
+    },
+  );
 
   test('a run_code receipt and program output keep separate meanings', () {
     final receipt = _decodeOutputData('builtin.run_code@3', {

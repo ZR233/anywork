@@ -142,8 +142,10 @@ class RunCodeDetailBody extends StatelessWidget {
         : rawSource
         ? (code: arguments, args: null)
         : decodeRunCodeArguments(arguments);
-    final codeText = decodedArgs?.code?.trimRight();
-    final hasCode = codeText != null && codeText.isNotEmpty;
+    final codeText = rawSource
+        ? decodedArgs?.code
+        : decodedArgs?.code?.trimRight();
+    final hasCode = codeText != null && codeText.trim().isNotEmpty;
     final argsText = decodedArgs?.args != null
         ? _prettyJson(decodedArgs!.args)
         : null;
@@ -168,7 +170,7 @@ class RunCodeDetailBody extends StatelessWidget {
           text: codeText,
           language: 'lua',
           backgroundColor: codeBg,
-          showHorizontalScrollbar: true,
+          horizontalScroll: false,
         ),
       if (argsText != null)
         StudioCodeBlock(
@@ -189,7 +191,7 @@ class RunCodeDetailBody extends StatelessWidget {
           text: outputText,
           language: null,
           backgroundColor: outBg,
-          showHorizontalScrollbar: true,
+          horizontalScroll: false,
         ),
       if (showErrorBlock)
         StudioCodeBlock(
@@ -204,7 +206,7 @@ class RunCodeDetailBody extends StatelessWidget {
             Color.alphaBlend(colors.error.withValues(alpha: .08), outBg),
           ),
           borderColor: colors.error.withValues(alpha: .35),
-          showHorizontalScrollbar: true,
+          horizontalScroll: false,
         ),
     ];
 
