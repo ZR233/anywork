@@ -1,4 +1,3 @@
-import 'package:anywork_client/statistics.dart';
 import 'package:flutter/widget_previews.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -717,15 +716,11 @@ Widget unifiedSidebar08AcpUnifiedSidebar() => _host(
                   tokensPerSecond: 64.0,
                 ),
                 cost: AcpCostReadoutView(
-                  state: AgentCostSummary(
+                  state: (
                     currencies: [
-                      CurrencyCost(
-                        currency: 'USD',
-                        reportedAcpAttributed: 0.18,
-                        knownAttributedTotal: 0.18,
-                        completeness: StatisticsCompleteness.complete,
-                      ),
+                      (currency: 'USD', attributed: 0.18, reported: 0.18),
                     ],
+                    incomplete: false,
                   ),
                 ),
                 externalHistory: const SizedBox.shrink(),

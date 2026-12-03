@@ -1,7 +1,5 @@
 import 'package:anywork_client/models.dart'
     show formatRuntimeCostAmount, formatTokenCount, tokenCountUnknown;
-import 'package:anywork_client/statistics.dart'
-    show AgentCostSummary, StatisticsCompleteness;
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../app/theme/studio_tokens.dart';
@@ -460,23 +458,18 @@ class AcpThroughputReadoutView extends StatelessWidget {
 class AcpCostDetailView extends StatelessWidget {
   const AcpCostDetailView({super.key, required this.state});
 
-  final AgentCostSummary state;
+  final AcpCostViewState state;
 
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final incomplete =
-        state.observationsWithoutCost > 0 ||
-        state.currencies.any(
-          (cost) => cost.completeness != StatisticsCompleteness.complete,
-        );
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         _DetailHeaderRow(
           title: l10n.acpMetricCostTitle,
-          badgeLabel: incomplete ? l10n.sessionCostIncompleteUsage : null,
+          badgeLabel: state.incomplete ? l10n.sessionCostIncompleteUsage : null,
         ),
         for (final cost in state.currencies) ...[
           const StatusDetailDivider(),
@@ -485,11 +478,11 @@ class AcpCostDetailView extends StatelessWidget {
             children: [
               StatusDetailRow(
                 label: l10n.acpCostAttributedLabel,
-                value: cost.knownAttributedTotal == null
+                value: cost.attributed == null
                     ? l10n.statisticsMetricNotCollected
-                    : '${cost.knownAttributedTotal} ${cost.currency}',
+                    : '${cost.attributed} ${cost.currency}',
               ),
-              if (cost.reportedAcpLifetime case final amount?)
+              if (cost.reported case final amount?)
                 StatusDetailRow(
                   label: l10n.acpMetricCostSubtitle,
                   value: '$amount ${cost.currency}',
@@ -929,31 +922,25 @@ String _capabilityLabel(AppLocalizations l10n, AcpCapabilityKind capability) {
 class AcpCostReadoutView extends StatelessWidget {
   const AcpCostReadoutView({super.key, required this.state, this.threadId});
 
-  final AgentCostSummary? state;
+  final AcpCostViewState? state;
   final String? threadId;
 
   @override
   Widget build(BuildContext context) {
     final cost = state;
-    if (cost == null ||
-        (cost.currencies.isEmpty && cost.observationsWithoutCost == 0)) {
+    if (cost == null) {
       return const SizedBox.shrink();
     }
     final l10n = context.l10n;
     final amounts = [
       for (final entry in cost.currencies)
-        if (entry.knownAttributedTotal case final amount?)
+        if (entry.attributed case final amount?)
           formatRuntimeCostAmount(entry.currency, amount),
     ];
-    final incomplete =
-        cost.observationsWithoutCost > 0 ||
-        cost.currencies.any(
-          (entry) => entry.completeness != StatisticsCompleteness.complete,
-        );
     final text = amounts.isEmpty
         ? l10n.statisticsMetricNotCollected
         : amounts.join(' + ');
-    final label = incomplete && amounts.isNotEmpty
+    final label = cost.incomplete && amounts.isNotEmpty
         ? l10n.acpCostKnownPart(text)
         : text;
     return StatusBarItem(

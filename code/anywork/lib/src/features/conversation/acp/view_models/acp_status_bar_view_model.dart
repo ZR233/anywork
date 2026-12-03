@@ -1,7 +1,8 @@
 import 'package:anywork_client/accounts.dart';
 import 'package:anywork_client/acp_sessions.dart';
 import 'package:anywork_client/models.dart' show AcpAgentBackendView;
-import 'package:anywork_client/statistics.dart' show AgentCostSummary;
+import 'package:anywork_client/statistics.dart'
+    show AgentCostSummary, StatisticsCompleteness;
 import 'package:riverpod/riverpod.dart' show ProviderListenableSelect;
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
@@ -168,10 +169,30 @@ AcpContextUsageViewState? acpContextUsageViewModel(Ref ref, String threadId) {
 }
 
 @riverpod
-AgentCostSummary? acpCostViewModel(Ref ref, String threadId) {
-  return ref.watch(
+AcpCostViewState? acpCostViewModel(Ref ref, String threadId) {
+  final cost = ref.watch(
     agentStatisticsStateProvider(threadId)
         .select((state) => state?.snapshot?.cost),
+  );
+  return cost == null ? null : acpCostViewData(cost);
+}
+
+AcpCostViewState? acpCostViewData(AgentCostSummary cost) {
+  if (cost.currencies.isEmpty && cost.observationsWithoutCost == 0) return null;
+  return (
+    currencies: [
+      for (final entry in cost.currencies)
+        (
+          currency: entry.currency,
+          attributed: entry.knownAttributedTotal,
+          reported: entry.reportedAcpLifetime,
+        ),
+    ],
+    incomplete:
+        cost.observationsWithoutCost > 0 ||
+        cost.currencies.any(
+          (entry) => entry.completeness != StatisticsCompleteness.complete,
+        ),
   );
 }
 

@@ -1,4 +1,3 @@
-import 'package:anywork_client/statistics.dart';
 import 'package:anywork/src/app/theme/material3_theme.dart';
 import 'package:anywork/src/app/theme/studio_tokens.dart';
 import 'package:anywork/src/features/conversation/acp/acp_views.dart';
@@ -49,16 +48,9 @@ final _liveContextDetail = AcpContextDetailViewState(
   updatedAt: DateTime(2026, 11, 23, 10, 42, 18),
 );
 
-final _retainedCostDetail = AgentCostSummary(
-  currencies: [
-    CurrencyCost(
-      currency: 'USD',
-      reportedAcpAttributed: 0.15,
-      reportedAcpLifetime: 0.35,
-      knownAttributedTotal: 0.15,
-      completeness: StatisticsCompleteness.partial,
-    ),
-  ],
+const _retainedCostDetail = (
+  currencies: [(currency: 'USD', attributed: 0.15, reported: 0.35)],
+  incomplete: true,
 );
 
 final _sessionDetail = AcpSessionDetailViewState(

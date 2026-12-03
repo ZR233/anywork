@@ -1,4 +1,3 @@
-import 'package:anywork_client/statistics.dart';
 import 'package:flutter/widget_previews.dart';
 import 'package:anywork/src/shared/composer_configuration_bar.dart';
 
@@ -347,15 +346,9 @@ Widget acpStatusBarPreview() => _acpPreviewShell(
       ),
     ),
     cost: AcpCostReadoutView(
-      state: AgentCostSummary(
-        currencies: [
-          CurrencyCost(
-            currency: 'USD',
-            reportedAcpAttributed: 0.04,
-            knownAttributedTotal: 0.04,
-            completeness: StatisticsCompleteness.complete,
-          ),
-        ],
+      state: (
+        currencies: [(currency: 'USD', attributed: 0.04, reported: 0.04)],
+        incomplete: false,
       ),
     ),
     externalHistory: AcpExternalHistoryButtonView(

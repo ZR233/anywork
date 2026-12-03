@@ -539,7 +539,7 @@ void main() {
               contextUsage: AcpContextUsageView(
                 state: (used: BigInt.one, size: BigInt.two, isLive: true),
               ),
-              cost: AcpCostReadoutView(state: _cost(12)),
+              cost: AcpCostReadoutView(state: acpCostViewData(_cost(12))),
               externalHistory: AcpExternalHistoryButtonView(
                 threadId: 'thread',
                 state: const AcpExternalHistoryButtonState(
@@ -971,7 +971,11 @@ void main() {
                           ),
                         ),
                         const SizedBox(height: 12),
-                        AcpCostDetailView(state: _cost(12.85, currency: 'CNY')),
+                        AcpCostDetailView(
+                          state: acpCostViewData(
+                            _cost(12.85, currency: 'CNY'),
+                          )!,
+                        ),
                         const SizedBox(height: 12),
                         AcpSessionDetailView(
                           state: AcpSessionDetailViewState(

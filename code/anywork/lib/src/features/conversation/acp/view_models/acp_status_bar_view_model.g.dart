@@ -184,11 +184,11 @@ final acpCostViewModelProvider = AcpCostViewModelFamily._();
 final class AcpCostViewModelProvider
     extends
         $FunctionalProvider<
-          AgentCostSummary?,
-          AgentCostSummary?,
-          AgentCostSummary?
+          AcpCostViewState?,
+          AcpCostViewState?,
+          AcpCostViewState?
         >
-    with $Provider<AgentCostSummary?> {
+    with $Provider<AcpCostViewState?> {
   AcpCostViewModelProvider._({
     required AcpCostViewModelFamily super.from,
     required String super.argument,
@@ -212,21 +212,21 @@ final class AcpCostViewModelProvider
 
   @$internal
   @override
-  $ProviderElement<AgentCostSummary?> $createElement(
+  $ProviderElement<AcpCostViewState?> $createElement(
     $ProviderPointer pointer,
   ) => $ProviderElement(pointer);
 
   @override
-  AgentCostSummary? create(Ref ref) {
+  AcpCostViewState? create(Ref ref) {
     final argument = this.argument as String;
     return acpCostViewModel(ref, argument);
   }
 
   /// {@macro riverpod.override_with_value}
-  Override overrideWithValue(AgentCostSummary? value) {
+  Override overrideWithValue(AcpCostViewState? value) {
     return $ProviderOverride(
       origin: this,
-      providerOverride: $SyncValueProvider<AgentCostSummary?>(value),
+      providerOverride: $SyncValueProvider<AcpCostViewState?>(value),
     );
   }
 
@@ -241,10 +241,10 @@ final class AcpCostViewModelProvider
   }
 }
 
-String _$acpCostViewModelHash() => r'90871bdfc97e84fe6aeeea5a5813818cfe5df989';
+String _$acpCostViewModelHash() => r'b0b309462c420c9d5f682d49b0564efcca92da6c';
 
 final class AcpCostViewModelFamily extends $Family
-    with $FunctionalFamilyOverride<AgentCostSummary?, String> {
+    with $FunctionalFamilyOverride<AcpCostViewState?, String> {
   AcpCostViewModelFamily._()
     : super(
         retry: null,
