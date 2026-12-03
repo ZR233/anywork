@@ -95,20 +95,27 @@ async fn patch_journey(custom: bool) -> Result<()> {
             .iter()
             .find(|item| item["name"] == "run_code" && item["call_id"] == "patch-call")
             .context("patch Program call missing from model history")?;
-        let arguments: serde_json::Value = serde_json::from_str(
-            call["arguments"]
-                .as_str()
-                .context("patch Program arguments")?,
-        )?;
-        ensure!(
-            call["type"] == "function_call"
-                && arguments["input"]
+        let (input, output_kind) = if custom {
+            ensure!(call["type"] == "custom_tool_call");
+            (call["input"].clone(), "custom_tool_call_output")
+        } else {
+            ensure!(call["type"] == "function_call");
+            let arguments: serde_json::Value = serde_json::from_str(
+                call["arguments"]
                     .as_str()
-                    .is_some_and(|source| source.ends_with(&format!(
-                        "return tools[\"apply_patch\"]({})",
-                        pl_provider_fixture::lua_string(&patch)
-                    ))),
+                    .context("patch Program arguments")?,
+            )?;
+            (arguments["input"].clone(), "function_call_output")
+        };
+        ensure!(
+            input == pl_provider_fixture::lua_program_source("apply_patch", &json!(patch)),
             "Program history did not preserve the original patch text"
+        );
+        ensure!(
+            calls
+                .iter()
+                .any(|item| item["type"] == output_kind && item["call_id"] == "patch-call"),
+            "Program history did not pair the original provider call with its output"
         );
         Ok(())
     }
