@@ -23,6 +23,9 @@ pub const OVERLAP_EARLY_REASONING: &str = "后开始的推理 B 已先完成，�
 pub const EMPTY_TEXT_PROMPT: &str = "A13：始终空正文不切组，前后工作继续使用同一尾组。";
 pub const EMPTY_TEXT_ANSWER: &str = "空正文不显示卡片，前后工作保留在同一尾组。";
 pub const HOT_UPDATE_PROMPT: &str = "同一正文内依次追加二十个可控增量，保持展示身份不变。";
+/// First user input of the `message-submission` story. The lifecycle provider of
+/// that story reuses it to recognize the deferred automatic title request.
+pub const MESSAGE_SUBMISSION_FIRST_PROMPT: &str = "请保持第一轮运行，我将继续发送一条消息。";
 const HOT_UPDATE_HEAD: &str = "热更新正文：";
 pub const REQUIRED_STEPS: usize = 10;
 // Distinct production assets, copied by the isolated harness for ONE input.
@@ -199,7 +202,7 @@ impl Control {
     }
 
     pub fn message_submission_script(&self) -> Vec<Step> {
-        let first = "请保持第一轮运行，我将继续发送一条消息。";
+        let first = MESSAGE_SUBMISSION_FIRST_PROMPT;
         let second = "这是运行中的第二条消息，请确认收到。";
         let mut script = RealtimeScript::new();
         script.optional_title(&session_title_prompt(first));
