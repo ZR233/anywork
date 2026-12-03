@@ -494,6 +494,16 @@ async fn acp_account_reuses_check_and_business_sessions_and_retires_configuratio
                 && matches!(account.state, AcpAuthState::Verified { .. })
         })
         .await;
+        let probe_log = fixture.home.path().join("probe-calls");
+        let calls = std::fs::read_to_string(&probe_log)?;
+        assert!(matches!(
+            fixture
+                .runtime
+                .read_acp_initial_configuration("business-peer", fixture.revision, false)
+                .await?,
+            crate::AcpConfigCacheState::Ready { .. }
+        ));
+        assert_eq!(std::fs::read_to_string(probe_log)?, calls);
         assert!(
             fixture
                 .runtime

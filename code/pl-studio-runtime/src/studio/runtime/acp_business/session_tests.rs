@@ -899,10 +899,11 @@ async fn draft_worktree_is_prepared_at_first_input_and_recovered_after_restart()
     );
     assert!(!fixture.home.path().join("sessions").exists());
     let request = draft_request(&fixture, &draft, "first-accepted-worktree");
-    let state = fixture
-        .runtime
-        .submit_session_draft(request.clone(), None)
-        .await?;
+    let (state, concurrent_receipt) = tokio::try_join!(
+        fixture.runtime.submit_session_draft(request.clone(), None),
+        fixture.runtime.submit_session_draft(request.clone(), None),
+    )?;
+    assert_eq!(concurrent_receipt, state);
     let crate::DraftStartState::AcpSettled {
         target: original,
         receipt,
@@ -929,8 +930,25 @@ async fn draft_worktree_is_prepared_at_first_input_and_recovered_after_restart()
         b"attached on first input"
     );
     assert_eq!(
-        fixture.runtime.submit_session_draft(request, None).await?,
+        fixture
+            .runtime
+            .submit_session_draft(request.clone(), None)
+            .await?,
         state
+    );
+    let conflicting_revision = crate::DraftStartRequest {
+        expected_revision: request.expected_revision + 1,
+        ..request
+    };
+    assert_eq!(
+        fixture
+            .runtime
+            .submit_session_draft(conflicting_revision, None)
+            .await
+            .expect_err("the frozen revision is part of the receipt identity")
+            .downcast_ref::<crate::StudioError>()
+            .map(|error| error.code),
+        Some(crate::StudioErrorCode::Conflict)
     );
     assert_eq!(fixture.business_sessions()?.len(), 1);
     let committed_lease = fixture
@@ -951,6 +969,20 @@ async fn draft_worktree_is_prepared_at_first_input_and_recovered_after_restart()
     assert_eq!(reference.cwd, committed_lease.path);
     let calls_path = fixture.home.path().join("business-calls");
     let before_exit = std::fs::read_to_string(&calls_path)?;
+    assert_eq!(
+        before_exit
+            .lines()
+            .filter(|line| *line == "session/new")
+            .count(),
+        1
+    );
+    assert_eq!(
+        before_exit
+            .lines()
+            .filter(|line| *line == "session/prompt")
+            .count(),
+        1
+    );
     let pid = fixture.pid("pid")?;
     let started = pl_provider_fixture::proc_start_ticks(pid).context("original ACP process")?;
     let report = fixture
