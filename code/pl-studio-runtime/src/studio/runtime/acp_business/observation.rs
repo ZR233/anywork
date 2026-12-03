@@ -1,6 +1,7 @@
 use crate::protocol::*;
 use any_agent::thread::{AgentHost, ThreadSnapshot, ThreadSubscription};
 use pl_acp::session::{Event, Observer, schema};
+use std::sync::{Arc, OnceLock};
 use tokio::sync::watch;
 
 use super::{AcpResources, projection};
@@ -40,7 +41,7 @@ pub struct AcpSessionObservation {
     completion: AcpSessionCompletion,
     workflow_updates: Option<watch::Receiver<Option<AcpWorkflowStateSnapshot>>>,
     program_updates: Option<ThreadSubscription>,
-    program_owner: Option<AgentHost>,
+    program_owner: Arc<OnceLock<AgentHost>>,
     pending_host_event: Option<AcpSessionEvent>,
     active_skills: Vec<String>,
     host_tool_calls: Vec<schema::ToolCall>,
@@ -52,14 +53,14 @@ impl AcpSessionObservation {
         observer: Observer,
         completion: AcpSessionCompletion,
         workflow_updates: Option<watch::Receiver<Option<AcpWorkflowStateSnapshot>>>,
-        program_owner: Option<AgentHost>,
+        program_owner: Arc<OnceLock<AgentHost>>,
         active_skills: Vec<String>,
     ) -> Self {
         Self {
             observer,
             completion,
             workflow_updates,
-            program_updates: program_owner.as_ref().map(AgentHost::subscribe),
+            program_updates: program_owner.get().map(AgentHost::subscribe),
             program_owner,
             pending_host_event: None,
             active_skills,
@@ -87,7 +88,7 @@ impl AcpSessionObservation {
                     continue;
                 }
                 snapshot = next_program_snapshot(&mut self.program_updates) => {
-                    if let Some(snapshot) = snapshot && let Some(owner) = self.program_owner.as_ref() {
+                    if let Some(snapshot) = snapshot && let Some(owner) = self.program_owner.get() {
                         let calls = project_host_calls(owner, &snapshot, &self.host_tool_calls).await;
                         if self.host_tool_calls != calls {
                             self.host_tool_calls = calls.clone();
@@ -113,7 +114,15 @@ impl AcpSessionObservation {
                     server_info: server_info.map(projection::server_info),
                 },
                 Some(Event::Ready(response)) => match self.completion.wait().await {
-                    Ok(()) => AcpSessionEvent::Ready { response },
+                    Ok(()) => {
+                        // The SDK observer is available before Host MCP preparation.
+                        // Ready publishes that original owner before the first prompt.
+                        if self.program_updates.is_none() {
+                            self.program_updates =
+                                self.program_owner.get().map(AgentHost::subscribe);
+                        }
+                        AcpSessionEvent::Ready { response }
+                    }
                     Err(error) => {
                         self.ended = true;
                         AcpSessionEvent::Failed { error }
@@ -176,13 +185,10 @@ impl AcpSessionObservation {
 }
 
 impl AcpResources {
-    pub(super) fn observe_active_skills(&self) -> (Vec<String>, Option<AgentHost>) {
-        let Some(owner) = self.program_owner.get() else {
-            return (Vec::new(), None);
-        };
-        let current =
-            crate::studio::thread_projection::active_skills(&owner.snapshot()).unwrap_or_default();
-        (current, Some(owner.clone()))
+    pub(super) fn observe_active_skills(&self) -> Vec<String> {
+        self.program_owner.get().map_or_else(Vec::new, |owner| {
+            crate::studio::thread_projection::active_skills(&owner.snapshot()).unwrap_or_default()
+        })
     }
 }
 

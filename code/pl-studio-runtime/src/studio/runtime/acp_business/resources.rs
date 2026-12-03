@@ -157,7 +157,7 @@ pub(crate) struct AcpResources {
     association_gate: Mutex<()>,
     obligations: AtomicBool,
     host_mcp: Mutex<Option<HostMcp>>,
-    pub(crate) program_owner: OnceLock<any_agent::thread::AgentHost>,
+    pub(crate) program_owner: Arc<OnceLock<any_agent::thread::AgentHost>>,
     pub(in crate::studio::runtime) workspace_tools:
         OnceLock<Arc<super::super::acp_workspace_tools::WorkspaceTools>>,
     pub(in crate::studio::runtime) workflow_plan: OnceLock<Arc<super::AcpWorkflowPlanOwner>>,
@@ -231,7 +231,7 @@ impl AcpResources {
             obligations: AtomicBool::new(true),
             association_gate: Mutex::new(()),
             host_mcp: Mutex::new(None),
-            program_owner: OnceLock::new(),
+            program_owner: Arc::new(OnceLock::new()),
             workspace_tools: OnceLock::new(),
             workflow_plan: OnceLock::new(),
             workspace_close: Mutex::new(None),

@@ -2968,3 +2968,61 @@ async fn acp_workflow_and_plan_state_recover_after_shutdown_and_restart() -> Res
     restarted.shutdown_runtime().await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn first_acp_observation_subscribes_when_the_program_owner_is_ready() -> Result<()> {
+    use any_agent::{context::OpaquePayload, thread::external::ExternalProgram};
+    use tokio_util::sync::CancellationToken;
+
+    let fixture = Fixture::new("replay").await?;
+    let mut open = fixture.open().await?;
+    Fixture::ready(&mut open).await?;
+    let session = fixture
+        .runtime
+        .sessions
+        .get(&crate::SessionId::new(open.target.session_id.clone())?)
+        .context("Studio session")?;
+    let resources = session
+        .resident_acp(&open.target.thread_id)?
+        .context("ACP resources")?;
+    let owner = resources
+        .program_owner
+        .get()
+        .context("original Program owner")?;
+    let receipt = owner
+        .submit_external(
+            ExternalProgram {
+                input: OpaquePayload::text("return 'first-observation'"),
+                client_request_id: None,
+                prompt_id: None,
+            },
+            CancellationToken::new(),
+        )
+        .await?;
+    let observation = open
+        .observation
+        .as_mut()
+        .context("initial ACP observation")?;
+    timeout(Duration::from_secs(5), async {
+        while let Some(event) = observation.recv().await {
+            if let AcpSessionEvent::HostToolsUpdated { calls } = event
+                && let Some(call) = calls
+                    .iter()
+                    .find(|call| call.tool_call_id.0.as_ref() == receipt.id)
+                && call.status == pl_acp::session::schema::ToolCallStatus::Completed
+            {
+                assert!(
+                    call.raw_output
+                        .as_ref()
+                        .and_then(serde_json::Value::as_str)
+                        .is_some_and(|output| output.contains("first-observation"))
+                );
+                return Ok::<_, anyhow::Error>(());
+            }
+        }
+        anyhow::bail!("ACP observation ended before the original Program result");
+    })
+    .await??;
+    fixture.runtime.shutdown_runtime().await?;
+    Ok(())
+}

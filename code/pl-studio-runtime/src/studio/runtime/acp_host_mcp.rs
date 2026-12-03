@@ -1880,6 +1880,7 @@ mod tests {
         }
 
         async fn initialize(&mut self) -> Result<()> {
+            self.session_id = None;
             let id = self.next_id;
             let response = self
                 .post(

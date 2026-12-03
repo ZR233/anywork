@@ -617,7 +617,7 @@ impl StudioRuntime {
             .snapshot()
             .await
             .map(|snapshot| {
-                let (active_skills, _) = resources.observe_active_skills();
+                let active_skills = resources.observe_active_skills();
                 projection::snapshot(target, snapshot, workflow_state, active_skills)
             })
             .map_err(projection::failure)
@@ -722,7 +722,7 @@ async fn observe_resident(
     let info_snapshot = snapshot.as_ref().and_then(projection::info_snapshot);
     let workflow_updates = acp.subscribe_workflow();
     let workflow_state = acp.workflow_snapshot();
-    let (active_skills, program_updates) = acp.observe_active_skills();
+    let active_skills = acp.observe_active_skills();
     AcpSessionOpen {
         target: target(session, agent, acp),
         observation: observation.map(|observer| {
@@ -730,7 +730,7 @@ async fn observe_resident(
                 observer,
                 acp.completion.clone(),
                 workflow_updates,
-                program_updates,
+                acp.program_owner.clone(),
                 active_skills.clone(),
             )
         }),
