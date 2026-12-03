@@ -11,6 +11,12 @@ import 'composer_action_button.dart';
 import 'composer_input_frame.dart';
 import 'studio_driver_keys.dart';
 
+/// The shared drop surface awaits the handler before releasing borrowed files.
+typedef ComposerDropHandler = Future<void> Function(
+  List<DroppedFileTransfer> files,
+  bool Function() isCurrent,
+);
+
 /// An owner-qualified action; editor composition is checked before send actions.
 final class ComposerActionPresentation {
   const ComposerActionPresentation({
@@ -84,11 +90,7 @@ class ConversationComposer extends StatelessWidget {
   )?
   onPickLocal;
   final Future<void> Function(String url, bool Function() isCurrent)? onAddUrl;
-  final Future<void> Function(
-    List<DroppedFileTransfer> files,
-    bool Function() isCurrent,
-  )?
-  onDropFiles;
+  final ComposerDropHandler? onDropFiles;
   final void Function(
     Future<void> Function() pasteText,
     bool Function() isCurrent,
@@ -210,6 +212,7 @@ class _ConversationComposerState extends State<_ConversationComposerScope> {
 
   Future<void> _addUrl() async {
     final isCurrent = _captureEligibility();
+    final onAddUrl = _composer.onAddUrl;
     var draft = '';
     final url = await showDialog<String>(
       context: context,
@@ -237,7 +240,7 @@ class _ConversationComposerState extends State<_ConversationComposerScope> {
       ),
     );
     if (isCurrent() && url != null && url.isNotEmpty) {
-      await _composer.onAddUrl?.call(url, isCurrent);
+      await onAddUrl?.call(url, isCurrent);
     }
   }
 
@@ -324,7 +327,10 @@ class _ConversationComposerState extends State<_ConversationComposerScope> {
       onLeave: () {
         if (_dragging) setState(() => _dragging = false);
       },
-      onDrop: (files) => onDrop(files, _captureEligibility()),
+      onDrop: (files) {
+        if (_dragging) setState(() => _dragging = false);
+        return onDrop(files, _captureEligibility());
+      },
       child: frame,
     );
   }

@@ -1,5 +1,7 @@
+import 'dart:typed_data';
+
 import 'package:riverpod_annotation/riverpod_annotation.dart';
-import 'package:anywork_client/models.dart';
+import 'package:anywork_client/studio_client.dart';
 
 import '../../../../presentation/providers/attachment_drafts.dart';
 import '../../../../presentation/providers/client_provider.dart';
@@ -110,4 +112,87 @@ class AcpStartComposerViewModel extends _$AcpStartComposerViewModel {
       .drafts
       .attachments
       .removeNewThreadDraft(workspaceId, draftId);
+
+  Future<void> pickLocalAttachments(
+    Future<List<String>> Function() pick,
+    ThreadModeId mode,
+    bool Function() isCurrent,
+  ) async {
+    if (!isCurrent()) return;
+    try {
+      final paths = await pick();
+      if (isCurrent() && paths.isNotEmpty) {
+        await addLocalAttachments(paths, mode, isCurrent);
+      }
+    } catch (error) {
+      if (isCurrent()) reportFailure(error);
+    }
+  }
+
+  Future<void> addLocalAttachments(
+    List<String> paths,
+    ThreadModeId mode,
+    bool Function() isCurrent,
+  ) => addAttachmentSources(
+    [for (final path in paths) AttachmentSource.localFile(path)],
+    mode,
+    isCurrent,
+  );
+
+  Future<void> addAttachmentSources(
+    List<AttachmentSource> sources,
+    ThreadModeId mode,
+    bool Function() isCurrent,
+  ) => _add(
+    isCurrent,
+    (attachments) => attachments.admitNewThread(
+      workspaceId: workspaceId,
+      mode: mode,
+      sources: sources,
+    ),
+  );
+
+  Future<void> addRemoteAttachment(
+    String url,
+    ThreadModeId mode,
+    bool Function() isCurrent,
+  ) => _add(
+    isCurrent,
+    (attachments) => attachments.addNewThreadRemote(
+      workspaceId: workspaceId,
+      mode: mode,
+      url: url,
+    ),
+  );
+
+  Future<void> pasteImage(
+    Uint8List bytes,
+    ThreadModeId mode,
+    bool Function() isCurrent,
+  ) => _add(
+    isCurrent,
+    (attachments) => attachments.addNewThreadClipboard(
+      workspaceId: workspaceId,
+      mode: mode,
+      pngBytes: bytes,
+    ),
+  );
+
+  Future<void> _add(
+    bool Function() isCurrent,
+    Future<void> Function(AttachmentReferencesOwner) add,
+  ) async {
+    if (!isCurrent()) return;
+    try {
+      await add(ref.read(anyworkClientProvider).drafts.attachments);
+    } catch (error) {
+      if (isCurrent()) reportFailure(error);
+    }
+  }
+
+  void reportFailure(Object error) => ref
+      .read(anyworkClientProvider)
+      .drafts
+      .attachments
+      .reportNewThreadFailure(workspaceId, error);
 }

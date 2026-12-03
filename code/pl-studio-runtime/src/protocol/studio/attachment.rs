@@ -115,11 +115,43 @@ pub struct ThreadAttachment {
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(tag = "kind", rename_all = "camelCase")]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum AttachmentPresentationStorage {
     #[default]
     Snapshot,
     Location {
         domain: AttachmentDomain,
+        #[serde(default)]
+        has_preview: bool,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn location_presentation_defaults_to_no_preview_and_writes_camel_case() -> anyhow::Result<()> {
+        let old = serde_json::json!({"kind": "location", "domain": "host"});
+        assert_eq!(
+            serde_json::from_value::<AttachmentPresentationStorage>(old)?,
+            AttachmentPresentationStorage::Location {
+                domain: AttachmentDomain::Host,
+                has_preview: false,
+            }
+        );
+        let current = AttachmentPresentationStorage::Location {
+            domain: AttachmentDomain::Workspace,
+            has_preview: true,
+        };
+        assert_eq!(
+            serde_json::to_value(current)?,
+            serde_json::json!({"kind": "location", "domain": "workspace", "hasPreview": true})
+        );
+        Ok(())
+    }
 }

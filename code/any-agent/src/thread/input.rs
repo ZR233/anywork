@@ -310,13 +310,13 @@ impl Owner {
         self.publish_snapshot();
     }
 
-    pub(super) fn has_pending_immediate_inputs(&self) -> bool {
-        !self.turn_admission_held()
-            && self.state.inputs.iter().any(|record| {
-                self.driveable(record)
-                    && record.input.purpose == InputPurpose::Message
-                    && !self.input_waits_for_runtime_candidate(&record.input.id)
-            })
+    pub(super) fn has_pending_immediate_inputs(&self, include_waiting_for_model: bool) -> bool {
+        self.state.inputs.iter().any(|record| {
+            self.driveable(record)
+                && record.input.purpose == InputPurpose::Message
+                && (include_waiting_for_model
+                    || !self.input_waits_for_runtime_candidate(&record.input.id))
+        })
     }
 
     pub(super) fn first_pending_input_id(&self) -> Option<String> {
@@ -336,6 +336,7 @@ impl Owner {
     pub(super) fn start_immediate_work(&mut self) -> Result<bool, ThreadError> {
         if self.state.lifecycle != ThreadLifecycle::Open
             || self.interrupt.is_closing()
+            || self.has_pending_nested_interaction()
             || !self.continuation_ready()
             || self.turn_admission_held()
         {

@@ -148,7 +148,7 @@ final class AcpDecodedImageProvider
   }
 }
 
-String _$acpDecodedImageHash() => r'92f7cfb18f80d1ee60f284d49bfae07f0f13c12a';
+String _$acpDecodedImageHash() => r'f4c4597fa24a06349a63a832c7a7841d87700008';
 
 final class AcpDecodedImageFamily extends $Family
     with

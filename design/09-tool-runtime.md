@@ -108,7 +108,7 @@ Native 工具执行沿用现有 Thread effect window 和 Current owner。每个�
 
 `discover_tools({query?, cursor?, limit?})` 只返回已授权业务工具的稳定排序分页。缺省页长 20，范围 1 至 50。游标绑定查询和目录代次，失效返回 `stale_cursor`。`discover_tools({ids})` 按给定顺序返回 1 至 20 个精确 ID 的去重结果、Lua 签名、输入和输出 schema、并行能力及 `awaited` 或 `spawned` 执行语义。未授权与缺失 ID 采用相同处理。发现无写入，程序提交时冻结当时全部获准的业务绑定，实际执行前再次核验。
 
-`task` 只控制当前 Thread 的 Program。`list` 按启动顺序分页，`get` 返回已提交状态、预览与原件可用性，`read` 按最终 ToolResult JSON 的 UTF-8 字节页读取，`cancel` 幂等提交取消请求。终态可从可靠存储读取，结果不可用时返回明确错误。运行期间 `read` 标记 `terminal=false`。独立进程仅由 `proc` 查询和控制。任务容量与存储背压在真实准入时核验，已经产生副作用的工作不自动重放。
+`task` 只控制当前 Thread 的 Program。`list` 按启动顺序分页，`get` 返回已提交状态、预览与原件可用性，`read` 按最终 ToolResult JSON 的 UTF-8 字节页读取，`cancel` 幂等提交取消请求，`wait` 让当前轮次等待下一个可交付事件。调用 `task({op: "wait"})` 立即配对 `{"status":"waiting"}` 回执。该回执本身不触发模型请求。若同批工具有可唤醒的结果，或已有可交付的输入或 Inbox 消息，Owner 在整批配对后继续。终态可从可靠存储读取，结果不可用时返回明确错误。运行期间 `read` 标记 `terminal=false`。独立进程仅由 `proc` 查询和控制。任务容量与存储背压在真实准入时核验，已经产生副作用的工作不自动重放。
 
 ## 9.4 受管命令进程与执行域
 
@@ -137,13 +137,13 @@ Native 单路捕获补存沿原 History 写入器提交。补存记录在原资�
 
 ## 9.5 Lua 程序与执行回执
 
-`run_code` 声明为自由文本工具，直接接收 Lua 5.4 源码并启动独立 VM。不支持任意 Custom Tool 的模型由协议层投影为唯一必填字符串 `input`，解包后统一为 `text/plain` v1。非空脚本在校验参数、冻结权限与可靠准入后得到 `{id, status}` 回执。Lua 解析、审批和业务执行都在受理后发生。Lua 语法错误保留编译诊断并结算为可查询的失败终态。源码开头连续的 `--! key=value` 注释由宿主在准入前解释，保留完整源码与行号；仅允许 `wake_ms`（默认 300000，正整数调整周期，`-1` 关闭中途唤醒）、`timeout_ms`（缺省无固定墙钟期限）及 `max_output_bytes`（默认 32768）；未知键、重复键、空值及越界值拒绝。后续同形注释只是 Lua 注释。所有指令、内存、输出、任务和存储限制仍然生效。执行期限包括排队和审批等待。程序退出或取消时排空所属普通子调用，已交接的进程继续由 Thread 持有。
+`run_code` 声明为自由文本工具，直接接收 Lua 5.4 源码并启动独立 VM。不支持任意 Custom Tool 的模型由协议层投影为唯一必填字符串 `input`，解包后统一为 `text/plain` v1。非空脚本在校验参数、冻结权限与可靠准入后得到 `{id, status}` 回执。Lua 解析、审批和业务执行都在受理后发生。Lua 语法错误保留编译诊断并结算为可查询的失败终态。源码开头连续的 `--! key=value` 注释由宿主在准入前解释，保留完整源码与行号；仅允许 `wake_ms`（默认 300000，正整数调整周期，`-1` 关闭中途唤醒）、`timeout_ms`（缺省无固定墙钟期限）及 `max_output_bytes`（默认 32768）；未知键、重复键、空值及越界值拒绝。后续同形注释只是 Lua 注释。所有指令、内存、输出、任务和存储限制仍然生效。执行期限包括排队和执行权限审批等待。结构化用户提问或计划确认登记并待答时，发起交互的 Program 暂停计时和周期唤醒。收到回答后原协程按剩余时间继续。程序退出或取消时排空所属普通子调用，已交接的进程继续由 Thread 持有。
 
 模型直接用 Lua 局部变量、table、长字符串表达数据，不再提交独立 `args` 字段；独立 worker 的 Rust 结构化输入不属于模型协议。`json.encode`、`json.decode`、`json.null` 和 `json.array` 保持 JSON 值语义。普通工具使用 `tools.<name>(args)` 或 `tools.<name>(text)`。MCP 使用 `mcp.call(name, jsonText)` 透传 JSON，只在服务提供 `structuredContent` 时返回 JSON 文本。缺值返回 Lua `nil`，显式 null 返回 `"null"`。`pcall` 的错误结果保留诊断和已经观察到的结构化输出。`parallel` 保持输入次序及 `nil` 占位，受并行绑定和宿主资源预算约束。`sleep(ms)` 暂停原协程，支持取消。每次提交有独立沙箱。文件、网络、进程等业务资源只通过获准的作者能力访问。
 
 示例 `return proc.wait(tools.exec{command="pwd"})` 使用同一个程序完成命令启动和等待。需要跨程序控制时，先返回 `tools.exec{command=...}` 的 PID，后续通过原 PID 等待、读取输出、写入 stdin 或终止。已成功返回终态给 Lua 观察者的进程完成不再唤醒模型。创建者已终态且无人等待或消费时，进程完成由原 Owner 提交一次通知，时序见 [14](./14-runtime-host.md)。
 
-程序作者结果包含 `{output, error}`，由 `print`、`return` 和真实失败构成。模型预览默认 32,768 字节，完整可靠结果和媒体资源沿用统一 ToolDelivery。程序回执配对原始模型 call ID，自动完成通知独立进入 Inbox。较长结果经 `task.read` 分页访问。新记录使用 `builtin.run_code@3` 展示源码。旧记录由时间线通用条目展示，原始供应商记录和结果仍用于历史回放。
+程序作者结果包含 `{output, error}`，由 `print`、`return` 和真实失败构成。模型预览默认 32,768 字节，完整可靠结果和媒体资源沿用统一 ToolDelivery。程序回执配对原始模型 call ID，自动完成通知独立进入 Inbox。较长结果经 `task.read` 分页访问。被事件唤醒后仍需等待时，顶层 `task` 的 `op: wait` 继续等待可交付事件。新记录使用 `builtin.run_code@3` 展示源码。旧记录由时间线通用条目展示，原始供应商记录和结果仍用于历史回放。
 
 ## 9.6 MCP 能力声明、Thread 独占运行时与轮次租约
 

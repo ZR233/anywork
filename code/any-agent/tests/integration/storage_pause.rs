@@ -520,10 +520,14 @@ async fn model_output_admission_waits_on_capacity_without_preparing_or_consuming
         let thread = thread.clone();
         tokio::spawn(async move { thread.run_turn(turn("budget-wait")).await })
     };
-    await_snapshot(&thread, |snapshot| {
+    let blocked = await_snapshot(&thread, |snapshot| {
         snapshot.persistence.execution_phase == StorageExecutionPhase::PausedForStorage
     })
     .await;
+    assert_eq!(
+        blocked.execution.as_ref().unwrap().phase,
+        any_agent::thread::ExecutionPhase::AwaitingStorage
+    );
     assert!(
         requests.lock().unwrap().is_empty(),
         "capacity waits before model.prepare"

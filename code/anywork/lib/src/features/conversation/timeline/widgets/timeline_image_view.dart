@@ -20,6 +20,7 @@ class TimelineImageView extends StatefulWidget {
     this.bytes,
     this.error,
     this.onRetry,
+    this.lightboxDecodeLimit,
   });
 
   final String itemId;
@@ -30,6 +31,7 @@ class TimelineImageView extends StatefulWidget {
   final Uint8List? bytes;
   final Object? error;
   final VoidCallback? onRetry;
+  final int? lightboxDecodeLimit;
 
   String get _entryId =>
       StudioDriverKeys.toolImageEntryId(itemId, attachment.id);
@@ -104,7 +106,7 @@ class _TimelineImageViewState extends State<TimelineImageView> {
         onTap: widget.active ? () => _showOriginal(context, provider) : null,
         child: Image(
           key: ValueKey(widget.imageIdentity),
-          image: ResizeImage.resizeIfNeeded(720, null, provider),
+          image: _thumbnailProvider(provider),
           fit: BoxFit.contain,
           errorBuilder: _decodeFailure,
           frameBuilder: (context, child, frame, _) =>
@@ -114,11 +116,21 @@ class _TimelineImageViewState extends State<TimelineImageView> {
     );
   }
 
+  ImageProvider<Object> _thumbnailProvider(MemoryImage provider) =>
+      widget.lightboxDecodeLimit == null
+      ? ResizeImage.resizeIfNeeded(720, null, provider)
+      : ResizeImage(
+          provider,
+          width: 720,
+          height: 720,
+          policy: ResizeImagePolicy.fit,
+        );
+
   Widget _compactThumbnail(BuildContext context, MemoryImage provider) {
     final colors = Theme.of(context).colorScheme;
     return Image(
       key: ValueKey(widget.imageIdentity),
-      image: ResizeImage.resizeIfNeeded(720, null, provider),
+      image: _thumbnailProvider(provider),
       fit: BoxFit.cover,
       semanticLabel:
           toolPathBasename(widget.attachment.filename) ??
@@ -167,7 +179,15 @@ class _TimelineImageViewState extends State<TimelineImageView> {
             : StudioDriverKeys.timelineImageDialog(widget.attachment.id),
         filename: widget.attachment.filename ?? widget.attachment.mediaType,
         image: Image(
-          image: provider,
+          image: switch (widget.lightboxDecodeLimit) {
+            final limit? => ResizeImage(
+              provider,
+              width: limit,
+              height: limit,
+              policy: ResizeImagePolicy.fit,
+            ),
+            null => provider,
+          },
           fit: BoxFit.contain,
           errorBuilder: (_, error, _) => Text('图片解码失败：$error'),
         ),

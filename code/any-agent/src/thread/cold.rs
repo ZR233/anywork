@@ -1120,6 +1120,12 @@ impl Owner {
         self.publish_snapshot();
     }
 
+    pub(super) fn storage_pressure_paused(&self) -> bool {
+        self.threshold_paused
+            || self.output_backpressure
+            || (self.cold.is_some() && !self.pending_effects.is_empty())
+    }
+
     pub(super) fn refresh_storage_pressure(&mut self) {
         let pressure = match &self.cold {
             Some(store) => store.0.pressure(&self.id),
@@ -1230,10 +1236,8 @@ impl Owner {
         self.threshold_paused = threshold;
         // Backpressure over an operation the reliable budget cannot fund yet pauses new admission
         // without pretending the Thread's resident bytes crossed a threshold of their own.
-        state.pressure_paused = threshold
-            || self.output_backpressure
-            || (self.cold.is_some() && !self.pending_effects.is_empty());
         state.pressure_warning = thread >= 32 * 1024 * 1024 || total >= 128 * 1024 * 1024;
+        self.state.persistence.pressure_paused = self.storage_pressure_paused();
         self.refresh_resume_ready(handed_over);
     }
 

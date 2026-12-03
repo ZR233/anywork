@@ -23,7 +23,6 @@ const WIRE_COST: &str = "acp-prompt-wire-bytes";
 const WIRE_BUDGET: u64 = 6 * 1024 * 1024;
 const MAX_IMAGE_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_EMBEDDED_BYTES: u64 = 512 * 1024;
-const MAX_PREVIEW_BYTES: u64 = 256 * 1024;
 const RECEIPT_WINDOW: usize = 128;
 
 /// Owns one Composer submission admitted for a particular ACP instance.
@@ -644,21 +643,13 @@ async fn prepare_inline(io: &AcpIo, file: &FileFacts) -> Result<AcpPart> {
         };
         ContentBlock::Resource(EmbeddedResource::new(embedded))
     };
-    let record = if image && bytes.len() as u64 <= MAX_PREVIEW_BYTES {
+    let record = if image {
         let store = FileResourceStore::new(io.destination.resources.clone());
-        let reference = store.retain_bytes(bytes, media).await?;
-        let hash = reference
-            .content_digest()
-            .strip_prefix("sha256:")
-            .context("invalid preview digest")?;
-        Some(source.record(
-            &io.target.thread_id,
-            AttachmentStorage::Snapshot {
-                storage_path: format!("resources/{hash}"),
-                content_sha256: hash.into(),
-                byte_size: reference.byte_len(),
-            },
-        )?)
+        Some(
+            source
+                .record_image_preview(&io.target.thread_id, &store)
+                .await?,
+        )
     } else {
         None
     };
@@ -735,7 +726,17 @@ async fn prepare_location(io: &AcpIo, file: &FileFacts) -> Result<AcpPart> {
         .to_str()
         .context("attachment path is not valid Unicode")?
         .to_owned();
-    let record = source.record(&io.target.thread_id, source.position_storage(&location))?;
+    let store = FileResourceStore::new(io.destination.resources.clone());
+    let storage = source.position_storage(&location, &store).await?;
+    let preview_attachment_id = matches!(
+        storage,
+        AttachmentStorage::Location {
+            preview: Some(_),
+            ..
+        }
+    )
+    .then(|| source.id.clone());
+    let record = source.record(&io.target.thread_id, storage)?;
     Ok(AcpPart {
         content,
         authority: Some(location.authorization),
@@ -747,7 +748,7 @@ async fn prepare_location(io: &AcpIo, file: &FileFacts) -> Result<AcpPart> {
             media_type: media.into(),
             delivery,
             fallback_reason: Some(reason),
-            preview_attachment_id: None,
+            preview_attachment_id,
             domain: Some(location.domain),
             location: Some(display_path),
         },

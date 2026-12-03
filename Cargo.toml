@@ -103,7 +103,7 @@ base64 = "0.23"
 which = "8"
 dunce = "1"
 dirs = "7"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "ico", "tiff"] }
 reqwest = { version = "0.13", features = ["json", "stream"] }
 httpdate = "1.0.3"
 downlowd = "0.1.6"

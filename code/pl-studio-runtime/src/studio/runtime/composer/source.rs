@@ -6,7 +6,7 @@ use std::{
 
 use any_agent::context::ResourceReference;
 use anyhow::{Context, Result, ensure};
-use image::ImageReader;
+use image::{ImageDecoder, ImageReader};
 use pl_model::attachment_delivery::{FileFacts, Phase};
 use sha2::{Digest, Sha256};
 use tokio::{
@@ -18,13 +18,14 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     AttachmentDomain, AttachmentLocationLifetime, AttachmentOriginKind, AttachmentRecord,
     AttachmentStorage, ComposerAttachmentSource, HostAttachmentAuthorization,
-    StudioAttachmentModality,
+    LocationPreviewSnapshot, StudioAttachmentModality,
     resource_store::FileResourceStore,
     studio::{
         new_id,
         store::attachment::{
+            EncodedImageAttachment,
             authority::{ComposerDestination, FileVersion, location_note},
-            normalize_image_attachment,
+            normalize_image_attachment, prepare_image_preview_bytes,
         },
     },
 };
@@ -36,7 +37,14 @@ use super::{
 
 const SNIFF_BYTES: u64 = 8 * 1024;
 const MAX_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
+const MAX_UNCOMPRESSED_BMP_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_DECODE_PIXELS: u64 = 24_000_000;
+const MAX_DECODE_ALLOC: u64 = 192 * 1024 * 1024;
+
+struct PreparedImage {
+    inline: EncodedImageAttachment,
+    preview: Option<EncodedImageAttachment>,
+}
 
 pub(in crate::studio::runtime) struct PreparedSource {
     pub(in crate::studio::runtime) id: String,
@@ -44,6 +52,7 @@ pub(in crate::studio::runtime) struct PreparedSource {
     pub(in crate::studio::runtime) facts: FileFacts,
     original: Source,
     normalized: Option<Arc<[u8]>>,
+    image_preview: Option<EncodedImageAttachment>,
     original_len: u64,
     origin: AttachmentOriginKind,
     pub(in crate::studio::runtime) original_media_type: &'static str,
@@ -209,7 +218,7 @@ impl PreparedSource {
         thread_id: &str,
         storage: AttachmentStorage,
     ) -> Result<AttachmentRecord> {
-        let (media_type, dimensions) = match storage {
+        let (media_type, dimensions) = match &storage {
             AttachmentStorage::Snapshot { .. } => (
                 self.facts
                     .media_type
@@ -217,7 +226,13 @@ impl PreparedSource {
                     .context("attachment MIME missing")?,
                 self.facts.dimensions,
             ),
-            AttachmentStorage::Location { .. } => (self.original_media_type, None),
+            AttachmentStorage::Location { preview, .. } => (
+                self.original_media_type,
+                preview
+                    .as_ref()
+                    .and(self.image_preview.as_ref())
+                    .map(|preview| preview.dimensions),
+            ),
         };
         let modality = match self.facts.modality {
             crate::AttachmentModality::Image => StudioAttachmentModality::Image,
@@ -237,11 +252,16 @@ impl PreparedSource {
         })
     }
 
-    pub(in crate::studio::runtime) fn position_storage(
+    pub(in crate::studio::runtime) async fn position_storage(
         &self,
         location: &PreparedLocation,
-    ) -> AttachmentStorage {
-        AttachmentStorage::Location {
+        store: &FileResourceStore,
+    ) -> Result<AttachmentStorage> {
+        let preview = match &self.image_preview {
+            Some(preview) => Some(self.retain_image_preview(store, preview).await?),
+            None => None,
+        };
+        Ok(AttachmentStorage::Location {
             domain: location.domain,
             locator_id: location.authorization.authorization_id.clone(),
             byte_size: Some(location.authorization.byte_size),
@@ -251,7 +271,53 @@ impl PreparedSource {
             } else {
                 AttachmentLocationLifetime::External
             },
-        }
+            preview,
+        })
+    }
+
+    pub(in crate::studio::runtime) async fn record_image_preview(
+        &self,
+        thread_id: &str,
+        store: &FileResourceStore,
+    ) -> Result<AttachmentRecord> {
+        let image = self
+            .image_preview
+            .as_ref()
+            .context("image preview unavailable")?;
+        let preview = self.retain_image_preview(store, image).await?;
+        let mut record = self.record(
+            thread_id,
+            AttachmentStorage::Snapshot {
+                storage_path: preview.storage_path,
+                content_sha256: preview.content_sha256,
+                byte_size: preview.byte_size,
+            },
+        )?;
+        record.media_type = preview.media_type;
+        record.width = Some(image.dimensions.0);
+        record.height = Some(image.dimensions.1);
+        Ok(record)
+    }
+
+    async fn retain_image_preview(
+        &self,
+        store: &FileResourceStore,
+        preview: &EncodedImageAttachment,
+    ) -> Result<LocationPreviewSnapshot> {
+        self.original.verify_version().await?;
+        let reference = store
+            .retain_bytes(preview.bytes.clone(), preview.media_type)
+            .await?;
+        let hash = reference
+            .content_digest()
+            .strip_prefix("sha256:")
+            .context("invalid preview digest")?;
+        Ok(LocationPreviewSnapshot {
+            storage_path: format!("resources/{hash}"),
+            content_sha256: hash.into(),
+            media_type: preview.media_type.into(),
+            byte_size: reference.byte_len(),
+        })
     }
 
     pub(in crate::studio::runtime) async fn location(
@@ -448,20 +514,30 @@ async fn prepare_source(
     let mut media_type = original_media_type;
     let mut dimensions = None;
     let mut normalized = None;
+    let mut image_preview = None;
     let mut bytes = Some(len);
     if let Some(format) = image {
         bytes = None;
-        if len <= MAX_IMAGE_BYTES {
+        let max_bytes = if matches!(input, ComposerAttachmentSource::LocalFile { .. })
+            && format == image::ImageFormat::Bmp
+            && is_uncompressed_bmp(&prefix)
+        {
+            MAX_UNCOMPRESSED_BMP_BYTES
+        } else {
+            MAX_IMAGE_BYTES
+        };
+        if len <= max_bytes {
             let bounded = original.read_bounded(len).await?;
             let media = media_type;
             let normalized_image =
                 tokio::task::spawn_blocking(move || normalize_image(format, media, bounded))
                     .await??;
             if let Some(image) = normalized_image {
-                media_type = image.media_type;
-                dimensions = Some(image.dimensions);
-                bytes = Some(image.bytes.len() as u64);
-                normalized = Some(image.bytes.into());
+                media_type = image.inline.media_type;
+                dimensions = Some(image.inline.dimensions);
+                bytes = Some(image.inline.bytes.len() as u64);
+                normalized = Some(image.inline.bytes);
+                image_preview = image.preview;
             }
         }
     }
@@ -483,32 +559,159 @@ async fn prepare_source(
         id,
         original,
         normalized,
+        image_preview,
         original_len: len,
         original_media_type,
         origin,
     })
 }
 
+fn is_uncompressed_bmp(prefix: &[u8]) -> bool {
+    // The DIB header starts at byte 14. The 12-byte core header has no
+    // compression field. Windows headers store BI_RGB or BI_BITFIELDS there
+    // for uncompressed pixels.
+    match prefix.get(14..18) {
+        Some([12, 0, 0, 0]) => prefix.len() >= 26,
+        Some([40 | 52 | 56 | 108 | 124, 0, 0, 0]) => {
+            matches!(prefix.get(30..34), Some([0 | 3, 0, 0, 0]))
+        }
+        _ => false,
+    }
+}
+
 fn normalize_image(
     format: image::ImageFormat,
     media_type: &'static str,
     bytes: Arc<[u8]>,
-) -> Result<Option<crate::studio::store::attachment::NormalizedImageAttachment>> {
-    let header = ImageReader::with_format(Cursor::new(&bytes), format).into_dimensions();
-    let Ok((width, height)) = header else {
+) -> Result<Option<PreparedImage>> {
+    let mut reader = ImageReader::with_format(Cursor::new(bytes.as_ref()), format);
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(MAX_DECODE_ALLOC);
+    reader.limits(limits.clone());
+    let Ok(mut decoder) = reader.into_decoder() else {
         return Ok(None);
     };
+    let (width, height) = decoder.dimensions();
     if width == 0 || height == 0 || u64::from(width) * u64::from(height) > MAX_DECODE_PIXELS {
         return Ok(None);
     }
-    let mut reader = ImageReader::with_format(Cursor::new(&bytes), format);
-    let mut limits = image::Limits::default();
-    limits.max_alloc = Some(192 * 1024 * 1024);
-    reader.limits(limits);
-    let Ok(image) = reader.decode() else {
+    // Match ImageReader::decode's accounting for the decoded output buffer before
+    // giving the decoder the rest of the allocation budget for its own work.
+    if limits.reserve(decoder.total_bytes()).is_err() || decoder.set_limits(limits).is_err() {
+        return Ok(None);
+    }
+    let Ok(image) = image::DynamicImage::from_decoder(decoder) else {
         return Ok(None);
     };
-    normalize_image_attachment(media_type, bytes.to_vec(), image).map(Some)
+    let inline = normalize_image_attachment(media_type, bytes, &image)?;
+    let preview = match prepare_image_preview_bytes(&inline, &image) {
+        Ok(preview) => Some(preview),
+        Err(error) => {
+            tracing::debug!(%error, "Image attachment presentation preview unavailable");
+            None
+        }
+    };
+    Ok(Some(PreparedImage { inline, preview }))
+}
+
+#[cfg(test)]
+#[test]
+fn image_signatures_are_recognized_independent_of_filename() {
+    for (prefix, expected) in [
+        (b"BM".as_slice(), "image/bmp"),
+        (b"\0\0\x01\0".as_slice(), "image/x-icon"),
+        (b"II\x2a\0".as_slice(), "image/tiff"),
+        (b"MM\0\x2a".as_slice(), "image/tiff"),
+    ] {
+        let (modality, media_type, format) = sniff("unknown.bin", prefix);
+        assert_eq!(modality, StudioAttachmentModality::Image, "{expected}");
+        assert_eq!(media_type, expected);
+        assert!(format.is_some());
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn composer_rejects_truncated_and_malformed_image_attachments() -> Result<()> {
+    use image::ImageFormat;
+
+    for (format, signature, malformed) in [
+        (
+            ImageFormat::Bmp,
+            b"BM".as_slice(),
+            b"BM\x12\0\0\0\0\0\0\0\x12\0\0\0\xff\xff\xff\xff".as_slice(),
+        ),
+        (
+            ImageFormat::Ico,
+            b"\0\0\x01\0".as_slice(),
+            b"\0\0\x01\0\x01\0\x10\x10\0\0\x01\0\x20\0\x40\0\0\0\xff\xff\xff\xff".as_slice(),
+        ),
+        (
+            ImageFormat::Tiff,
+            b"II\x2a\0".as_slice(),
+            b"II\x2a\0\xff\xff\xff\xff".as_slice(),
+        ),
+    ] {
+        for bytes in [signature, malformed] {
+            let (modality, media_type, detected) = sniff("unknown.bin", bytes);
+            assert_eq!(modality, StudioAttachmentModality::Image);
+            assert_eq!(detected, Some(format));
+            assert!(
+                normalize_image(format, media_type, bytes.into())?.is_none(),
+                "invalid {format:?} should produce neither inline bytes nor a preview"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn additional_image_formats_normalize_and_large_inputs_compress() -> Result<()> {
+    use image::{DynamicImage, ImageFormat, Rgb, RgbImage, Rgba, RgbaImage};
+
+    for (format, input_type) in [
+        (ImageFormat::Bmp, "image/bmp"),
+        (ImageFormat::Ico, "image/x-icon"),
+        (ImageFormat::Tiff, "image/tiff"),
+    ] {
+        let source = if format == ImageFormat::Ico {
+            DynamicImage::from(RgbaImage::from_pixel(24, 12, Rgba([30, 90, 170, 128])))
+        } else {
+            DynamicImage::from(RgbImage::from_pixel(24, 12, Rgb([30, 90, 170])))
+        };
+        let mut encoded = Cursor::new(Vec::new());
+        source.write_to(&mut encoded, format)?;
+        let (_, media_type, detected) = sniff("image.bin", encoded.get_ref());
+        assert_eq!(media_type, input_type);
+        assert_eq!(detected, Some(format));
+        let image = normalize_image(format, media_type, encoded.into_inner().into())?
+            .with_context(|| format!("valid {format:?} image should normalize"))?;
+        assert_eq!(image.inline.media_type, "image/png", "{format:?}");
+        assert_eq!(image::guess_format(&image.inline.bytes)?, ImageFormat::Png);
+        assert_eq!(
+            image::load_from_memory(&image.inline.bytes)?.to_rgba8(),
+            source.to_rgba8(),
+            "{format:?}"
+        );
+        let preview = image.preview.context("valid image should have a preview")?;
+        assert!(Arc::ptr_eq(&image.inline.bytes, &preview.bytes));
+    }
+
+    let mut encoded = Cursor::new(Vec::new());
+    DynamicImage::new_rgb8(2400, 1200).write_to(&mut encoded, ImageFormat::Bmp)?;
+    let image = normalize_image(ImageFormat::Bmp, "image/bmp", encoded.into_inner().into())?
+        .context("oversized image should compress")?;
+    assert_eq!(image.inline.media_type, "image/jpeg");
+    assert_eq!(image.inline.dimensions, (2000, 1000));
+    assert_eq!(image::guess_format(&image.inline.bytes)?, ImageFormat::Jpeg);
+    let preview = image
+        .preview
+        .context("oversized image should have a preview")?;
+    let decoded = image::load_from_memory(&preview.bytes)?;
+    assert_eq!((decoded.width(), decoded.height()), (1280, 640));
+    assert!(preview.bytes.len() <= 512 * 1024);
+    Ok(())
 }
 
 fn sniff(
@@ -525,6 +728,9 @@ fn sniff(
         Some(format @ image::ImageFormat::Jpeg) => Some((format, "image/jpeg")),
         Some(format @ image::ImageFormat::Gif) => Some((format, "image/gif")),
         Some(format @ image::ImageFormat::WebP) => Some((format, "image/webp")),
+        Some(format @ image::ImageFormat::Bmp) => Some((format, "image/bmp")),
+        Some(format @ image::ImageFormat::Ico) => Some((format, "image/x-icon")),
+        Some(format @ image::ImageFormat::Tiff) => Some((format, "image/tiff")),
         _ => None,
     };
     if let Some((format, media)) = image_type {

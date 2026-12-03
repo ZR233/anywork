@@ -60,7 +60,7 @@ const STATES: &[StaticWorkflowState] = &[
     StaticWorkflowState {
         id: "planning",
         title: "方案规划",
-        instructions: "核实目标与现状。存在影响方向的冲突时用 request_user_input 说明取舍并取得决定。用通俗语言写清目标、做法和验收方式，通过 plan_transition 提交计划。交互模式下等待批准；非交互或用户明确免确认时继续已授权工作。",
+        instructions: "核实目标与现状。存在影响方向的冲突时用 request_user_input 说明取舍并取得决定。用通俗语言写清目标、做法和验收方式，通过 plan_transition 提交计划。交互模式下等待批准。Native 的计划确认和普通提问分别单独通过 run_code 发起。交互登记后，宿主暂停该程序的执行期限和周期唤醒。ACP 使用宿主发现的 anywork_plan_transition 和 anywork_request_user_input。非交互或用户明确免确认时继续已授权工作。",
         completion_criteria: &[
             "目标、非目标、边界与验收标准清晰有据；若有设计冲突或未决取舍，已先通过 `request_user_input` 询问明确。",
             "已用 `plan_transition` 提交清楚可核验的计划且宿主 Plan 为 `approved`（非交互或显式免确认除外）。",

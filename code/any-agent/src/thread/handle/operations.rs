@@ -269,6 +269,7 @@ impl AgentHost {
             pending: Default::default(),
             executions: Default::default(),
             nested_replies: Default::default(),
+            interaction_generation: 0,
             nested_interactions: Default::default(),
             interaction_wakes: Default::default(),
             program_clocks: Default::default(),

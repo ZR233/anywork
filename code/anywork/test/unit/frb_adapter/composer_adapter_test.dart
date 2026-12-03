@@ -102,12 +102,13 @@ final class _Api implements RustLibApi {
     required String threadId,
   }) async => [
     const wire.BridgeAttachmentRecord(
-      id: 'file',
-      modality: wire.BridgeAttachmentModality.file,
-      mediaType: 'text/plain',
-      filename: 'file.txt',
+      id: 'image',
+      modality: wire.BridgeAttachmentModality.image,
+      mediaType: 'image/bmp',
+      filename: 'file.bmp',
       storage: wire.BridgeAttachmentStorage.location(
         domain: wire.BridgeAttachmentDomain.workspace,
+        hasPreview: true,
       ),
     ),
   ];
@@ -270,10 +271,9 @@ void main() {
       AcpAttachmentFallbackReason.budget,
     );
     final records = await transport.listThreadAttachmentRecords('thread');
-    expect(
-      (records.single.storage as LocationAttachmentStorage).domain,
-      AttachmentDomain.workspace,
-    );
+    final storage = records.single.storage as LocationAttachmentStorage;
+    expect(storage.domain, AttachmentDomain.workspace);
+    expect(storage.hasPreview, isTrue);
     expect(await transport.cancelComposerOperation('cancel-operation'), isTrue);
     expect(api.cancelled, 'cancel-operation');
     expect(await prepared.cancel(), isFalse);

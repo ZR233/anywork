@@ -47,6 +47,13 @@ pub enum PlanSkipReason {
     WaitTimedOut,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum WakePolicy {
+    #[default]
+    Wake,
+    Passive,
+}
+
 /// Complete tool data and the exact content selected for the original model delivery.
 ///
 /// The Thread supplies call identity and the tool-result role. Neither program values nor
@@ -55,6 +62,8 @@ pub enum PlanSkipReason {
 #[serde(rename_all = "camelCase")]
 pub struct ToolOutput {
     result: Arc<ToolResult<ContextContent>>,
+    #[serde(skip)]
+    wake_policy: WakePolicy,
     #[serde(default)]
     control: ToolControl,
     #[serde(default)]
@@ -74,6 +83,7 @@ impl ToolOutput {
     pub fn new(result: ToolResult<ContextContent>) -> Self {
         Self {
             result: Arc::new(result),
+            wake_policy: WakePolicy::default(),
             control: ToolControl::Continue,
             extension_mutations: Vec::new(),
             revealed_tools: Vec::new(),
@@ -81,6 +91,15 @@ impl ToolOutput {
             committed_external_effect: false,
             process_output_handoff: PendingProcessOutput::default(),
         }
+    }
+
+    pub(crate) fn passive(mut self) -> Self {
+        self.wake_policy = WakePolicy::Passive;
+        self
+    }
+
+    pub(crate) fn take_wake_policy(&mut self) -> WakePolicy {
+        std::mem::take(&mut self.wake_policy)
     }
 
     pub fn from_data(value: Value, content: Vec<ContextContent>) -> Self {

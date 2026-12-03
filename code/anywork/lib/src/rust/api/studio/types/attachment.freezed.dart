@@ -120,11 +120,11 @@ return location(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function()?  snapshot,TResult Function( BridgeAttachmentDomain domain)?  location,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function()?  snapshot,TResult Function( BridgeAttachmentDomain domain,  bool hasPreview)?  location,required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case BridgeAttachmentStorage_Snapshot() when snapshot != null:
 return snapshot();case BridgeAttachmentStorage_Location() when location != null:
-return location(_that.domain);case _:
+return location(_that.domain,_that.hasPreview);case _:
   return orElse();
 
 }
@@ -142,11 +142,11 @@ return location(_that.domain);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function()  snapshot,required TResult Function( BridgeAttachmentDomain domain)  location,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function()  snapshot,required TResult Function( BridgeAttachmentDomain domain,  bool hasPreview)  location,}) {final _that = this;
 switch (_that) {
 case BridgeAttachmentStorage_Snapshot():
 return snapshot();case BridgeAttachmentStorage_Location():
-return location(_that.domain);}
+return location(_that.domain,_that.hasPreview);}
 }
 /// A variant of `when` that fallback to returning `null`
 ///
@@ -160,11 +160,11 @@ return location(_that.domain);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function()?  snapshot,TResult? Function( BridgeAttachmentDomain domain)?  location,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function()?  snapshot,TResult? Function( BridgeAttachmentDomain domain,  bool hasPreview)?  location,}) {final _that = this;
 switch (_that) {
 case BridgeAttachmentStorage_Snapshot() when snapshot != null:
 return snapshot();case BridgeAttachmentStorage_Location() when location != null:
-return location(_that.domain);case _:
+return location(_that.domain,_that.hasPreview);case _:
   return null;
 
 }
@@ -208,10 +208,11 @@ String toString() {
 
 
 class BridgeAttachmentStorage_Location extends BridgeAttachmentStorage {
-  const BridgeAttachmentStorage_Location({required this.domain}): super._();
+  const BridgeAttachmentStorage_Location({required this.domain, required this.hasPreview}): super._();
 
 
  final  BridgeAttachmentDomain domain;
+ final  bool hasPreview;
 
 /// Create a copy of BridgeAttachmentStorage
 /// with the given fields replaced by the non-null parameter values.
@@ -223,18 +224,18 @@ $BridgeAttachmentStorage_LocationCopyWith<BridgeAttachmentStorage_Location> get 
 
 @override
 bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeAttachmentStorage_Location&&(identical(other.domain, domain) || other.domain == domain));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeAttachmentStorage_Location&&(identical(other.domain, domain) || other.domain == domain)&&(identical(other.hasPreview, hasPreview) || other.hasPreview == hasPreview));
 }
 
 
 @override
 int get hashCode {
-    return Object.hash(runtimeType,domain);
+    return Object.hash(runtimeType,domain,hasPreview);
 }
 
 @override
 String toString() {
-    return 'BridgeAttachmentStorage.location(domain: $domain)';
+    return 'BridgeAttachmentStorage.location(domain: $domain, hasPreview: $hasPreview)';
 }
 
 
@@ -245,7 +246,7 @@ abstract mixin class $BridgeAttachmentStorage_LocationCopyWith<$Res> implements 
   factory $BridgeAttachmentStorage_LocationCopyWith(BridgeAttachmentStorage_Location value, $Res Function(BridgeAttachmentStorage_Location) _then) = _$BridgeAttachmentStorage_LocationCopyWithImpl;
 @useResult
 $Res call({
- BridgeAttachmentDomain domain
+ BridgeAttachmentDomain domain, bool hasPreview
 });
 
 
@@ -262,10 +263,11 @@ class _$BridgeAttachmentStorage_LocationCopyWithImpl<$Res>
 
 /// Create a copy of BridgeAttachmentStorage
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') $Res call({Object? domain = null,}) {
+@pragma('vm:prefer-inline') $Res call({Object? domain = null,Object? hasPreview = null,}) {
   return _then(BridgeAttachmentStorage_Location(
 domain: null == domain ? _self.domain : domain // ignore: cast_nullable_to_non_nullable
-as BridgeAttachmentDomain,
+as BridgeAttachmentDomain,hasPreview: null == hasPreview ? _self.hasPreview : hasPreview // ignore: cast_nullable_to_non_nullable
+as bool,
   ));
 }
 

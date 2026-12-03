@@ -19,6 +19,7 @@ import 'package:anywork/src/features/conversation/composer/views/start_model_sel
 import 'package:anywork/src/features/status/session_selectors.dart';
 import 'package:anywork/src/shared/composer_action_button.dart';
 
+import '../../timeline/previews/message_attachment_previews.dart';
 import '../../timeline/previews/timeline_preview_fixtures.dart';
 
 @Preview(name: 'Composer / 可编辑纯输入', group: 'Composer', size: Size(760, 340))
@@ -37,7 +38,24 @@ Widget composerInputPreview() =>
 Widget composerAttachmentsPreview() => _composerPreviewHost(
   _PreviewInput(
     key: const ValueKey('native-attachments'),
-    attachments: TimelinePreviewFixtures.composerAttachments,
+    attachments: [
+      ...TimelinePreviewFixtures.composerAttachments,
+      AttachmentRef(
+        id: 'clipboard-bmp',
+        modality: AttachmentModalityView.image,
+        mediaType: 'image/bmp',
+        filename: 'bands.bmp',
+        previewBytes: attachmentPreviewBmp(),
+        source: AttachmentSource.bytes('bands.bmp', attachmentPreviewBmp()),
+      ),
+      const AttachmentRef(
+        id: 'remote-image',
+        modality: AttachmentModalityView.image,
+        mediaType: 'image/png',
+        filename: 'remote.png',
+        source: AttachmentSource.remoteUrl('https://example.com/remote.png'),
+      ),
+    ],
   ),
 );
 
