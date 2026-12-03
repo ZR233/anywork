@@ -536,6 +536,208 @@ async fn peer_turn(
 }
 
 #[tokio::test]
+async fn composer_archives_image_previews_independently_of_acp_delivery() -> Result<()> {
+    use crate::{
+        AcpAttachmentDelivery as Delivery, AcpAttachmentFallbackReason as Fallback,
+        AttachmentStorage, ComposerAttachmentSource,
+    };
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use image::{DynamicImage, ImageFormat, RgbImage};
+
+    fn textured_png(width: u32, height: u32) -> Result<Vec<u8>> {
+        let mut state = 123_456_u32;
+        let bytes = (0..width * height * 3)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                state as u8
+            })
+            .collect();
+        let pixels = RgbImage::from_raw(width, height, bytes).context("fixture dimensions")?;
+        let mut encoded = std::io::Cursor::new(Vec::new());
+        DynamicImage::from(pixels).write_to(&mut encoded, ImageFormat::Png)?;
+        Ok(encoded.into_inner())
+    }
+
+    let direct_png = textured_png(512, 512)?;
+    assert!(direct_png.len() > 512 * 1024 && direct_png.len() < 2 * 1024 * 1024);
+    let oversized_png = textured_png(1000, 800)?;
+    assert!(oversized_png.len() > 2 * 1024 * 1024);
+    let mut bmp = std::io::Cursor::new(Vec::new());
+    DynamicImage::new_rgb8(20, 10).write_to(&mut bmp, ImageFormat::Bmp)?;
+    let bmp = bmp.into_inner();
+
+    for (mode, expected) in [
+        (
+            "composer-submit",
+            vec![
+                (Delivery::Direct, None, "image"),
+                (Delivery::Direct, None, "image"),
+                (Delivery::LocationText, Some(Fallback::Budget), "text"),
+            ],
+        ),
+        (
+            "normal",
+            vec![
+                (
+                    Delivery::LocationLink,
+                    Some(Fallback::Unsupported),
+                    "resource_link",
+                ),
+                (Delivery::LocationText, Some(Fallback::Unsupported), "text"),
+            ],
+        ),
+    ] {
+        let fixture = Fixture::new(mode).await?;
+        let runtime = &fixture.runtime;
+        let outcome = async {
+            let mut open = fixture.open().await?;
+            Fixture::ready(&mut open).await?;
+            open.completion.wait().await?;
+            let target = open.target.clone();
+            let attachments = if mode == "composer-submit" {
+                let outside = fixture.home.path().join("oversized.png");
+                tokio::fs::write(&outside, &oversized_png).await?;
+                vec![
+                    ComposerAttachmentSource::Bytes {
+                        filename: "photo.png".into(),
+                        bytes: direct_png.clone().into(),
+                    },
+                    ComposerAttachmentSource::Bytes {
+                        filename: "icon.bmp".into(),
+                        bytes: bmp.clone().into(),
+                    },
+                    ComposerAttachmentSource::LocalFile {
+                        path: outside,
+                        security_bookmark: None,
+                    },
+                ]
+            } else {
+                let inside = std::path::Path::new(&fixture.workspace.path).join("image.bmp");
+                let outside = fixture.home.path().join("outside.bmp");
+                DynamicImage::new_rgb8(3000, 2400).save(&inside)?;
+                assert!(tokio::fs::metadata(&inside).await?.len() > 20 * 1024 * 1024);
+                tokio::fs::copy(&inside, &outside).await?;
+                [inside, outside]
+                    .into_iter()
+                    .map(|path| ComposerAttachmentSource::LocalFile {
+                        path,
+                        security_bookmark: None,
+                    })
+                    .collect()
+            };
+            let receipt = runtime
+                .acp_submit_composer(
+                    target.clone(),
+                    "image-previews".into(),
+                    "look".into(),
+                    attachments,
+                )
+                .await?;
+            let observer = open.observation.as_mut().context("ACP observation")?;
+            timeout(DEADLINE, async {
+                loop {
+                    if let AcpSessionEvent::Completed { completed } =
+                        observer.recv().await.context("ACP observation closed")?
+                    {
+                        ensure!(completed.run == receipt.run && completed.result.is_ok());
+                        return Ok::<_, anyhow::Error>(());
+                    }
+                }
+            })
+            .await??;
+            let logged =
+                tokio::fs::read_to_string(fixture.home.path().join("business-prompts.jsonl"))
+                    .await?;
+            let blocks: Vec<Value> = serde_json::from_str(logged.trim())?;
+            let blocks = &blocks[blocks.len() - expected.len()..];
+            assert_eq!(receipt.submitted_presentation.len(), expected.len());
+            let records = runtime
+                .list_thread_attachment_records(target.thread_id.clone())
+                .await?;
+            for ((part, block), (delivery, reason, kind)) in receipt
+                .submitted_presentation
+                .iter()
+                .zip(blocks)
+                .zip(expected)
+            {
+                assert_eq!(part.delivery, delivery);
+                assert_eq!(part.fallback_reason, reason);
+                assert_eq!(block["type"], kind);
+                let id = part
+                    .preview_attachment_id
+                    .as_ref()
+                    .context("missing image preview ID")?;
+                let record = records
+                    .iter()
+                    .find(|record| &record.id == id)
+                    .context("preview ID belongs to thread")?;
+                let bytes = runtime
+                    .read_thread_attachment(target.thread_id.clone(), id.clone())
+                    .await?;
+                let preview = image::load_from_memory(&bytes)?;
+                assert!(preview.width().max(preview.height()) <= 1280 && bytes.len() <= 512 * 1024);
+                if delivery == Delivery::Direct {
+                    let AttachmentStorage::Snapshot {
+                        content_sha256,
+                        byte_size,
+                        ..
+                    } = &record.storage
+                    else {
+                        anyhow::bail!("direct image must carry the preview snapshot");
+                    };
+                    assert_eq!(block["mimeType"], "image/png");
+                    let sent =
+                        STANDARD.decode(block["data"].as_str().context("inline image data")?)?;
+                    if part.slot == 0 {
+                        assert_eq!(sent, direct_png);
+                        assert_ne!(sent, bytes);
+                        let path = runtime
+                            .store
+                            .session_resources_dir(&target.thread_id)?
+                            .join(content_sha256);
+                        tokio::fs::OpenOptions::new()
+                            .write(true)
+                            .open(path)
+                            .await?
+                            .set_len(byte_size + 1)
+                            .await?;
+                        let error = runtime
+                            .read_thread_attachment(target.thread_id.clone(), id.clone())
+                            .await
+                            .expect_err("snapshot must reject a different on-disk length");
+                        assert!(matches!(
+                            error.downcast_ref::<any_agent::context::ResourceReadError>(),
+                            Some(any_agent::context::ResourceReadError::Integrity(_))
+                        ));
+                    } else {
+                        assert_eq!(image::guess_format(&sent)?, ImageFormat::Png);
+                        assert_eq!(sent, bytes);
+                    }
+                } else {
+                    let AttachmentStorage::Location {
+                        preview: Some(snapshot),
+                        ..
+                    } = &record.storage
+                    else {
+                        anyhow::bail!("location must carry the preview snapshot");
+                    };
+                    assert_eq!(snapshot.byte_size, bytes.len() as u64);
+                    assert!(block.get("data").is_none());
+                }
+            }
+            Ok::<_, anyhow::Error>(())
+        }
+        .await;
+        let shutdown = runtime.shutdown_runtime().await;
+        outcome?;
+        shutdown?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn composer_uses_one_position_block_and_preserves_the_user_title() -> Result<()> {
     use crate::{AcpAttachmentDelivery, AcpAttachmentFallbackReason, ComposerAttachmentSource};
 

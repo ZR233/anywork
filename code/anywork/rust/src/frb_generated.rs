@@ -13631,8 +13631,10 @@ impl SseDecode for crate::api::studio::types::attachment::BridgeAttachmentStorag
                     <crate::api::studio::types::attachment::BridgeAttachmentDomain>::sse_decode(
                         deserializer,
                     );
+                let mut var_hasPreview = <bool>::sse_decode(deserializer);
                 return crate::api::studio::types::attachment::BridgeAttachmentStorage::Location {
                     domain: var_domain,
+                    has_preview: var_hasPreview,
                 };
             }
             _ => {
@@ -34446,9 +34448,15 @@ impl flutter_rust_bridge::IntoDart
             crate::api::studio::types::attachment::BridgeAttachmentStorage::Snapshot => {
                 [0.into_dart()].into_dart()
             }
-            crate::api::studio::types::attachment::BridgeAttachmentStorage::Location { domain } => {
-                [1.into_dart(), domain.into_into_dart().into_dart()].into_dart()
-            }
+            crate::api::studio::types::attachment::BridgeAttachmentStorage::Location {
+                domain,
+                has_preview,
+            } => [
+                1.into_dart(),
+                domain.into_into_dart().into_dart(),
+                has_preview.into_into_dart().into_dart(),
+            ]
+            .into_dart(),
             _ => {
                 unimplemented!("");
             }
@@ -51410,11 +51418,15 @@ impl SseEncode for crate::api::studio::types::attachment::BridgeAttachmentStorag
             crate::api::studio::types::attachment::BridgeAttachmentStorage::Snapshot => {
                 <i32>::sse_encode(0, serializer);
             }
-            crate::api::studio::types::attachment::BridgeAttachmentStorage::Location { domain } => {
+            crate::api::studio::types::attachment::BridgeAttachmentStorage::Location {
+                domain,
+                has_preview,
+            } => {
                 <i32>::sse_encode(1, serializer);
                 <crate::api::studio::types::attachment::BridgeAttachmentDomain>::sse_encode(
                     domain, serializer,
                 );
+                <bool>::sse_encode(has_preview, serializer);
             }
             _ => {
                 unimplemented!("");

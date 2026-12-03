@@ -138,7 +138,7 @@ final class AttachmentRef {
   }
 }
 
-String clipboardImageFilename(Uint8List bytes) {
+String? _sniffImageExtension(Uint8List bytes) {
   bool starts(List<int> signature, [int offset = 0]) {
     if (bytes.length < offset + signature.length) return false;
     for (var i = 0; i < signature.length; i++) {
@@ -147,20 +147,39 @@ String clipboardImageFilename(Uint8List bytes) {
     return true;
   }
 
-  final extension = starts([137, 80, 78, 71, 13, 10, 26, 10])
-      ? 'png'
-      : starts([255, 216, 255])
-      ? 'jpg'
-      : starts([71, 73, 70, 56])
-      ? 'gif'
-      : starts([82, 73, 70, 70]) && starts([87, 69, 66, 80], 8)
-      ? 'webp'
-      : starts([66, 77])
-      ? 'bmp'
-      : starts([73, 73, 42, 0]) || starts([77, 77, 0, 42])
-      ? 'tiff'
-      : 'bin';
-  return 'clipboard-image.$extension';
+  if (starts([137, 80, 78, 71, 13, 10, 26, 10])) return 'png';
+  if (starts([255, 216, 255])) return 'jpg';
+  if (starts([71, 73, 70, 56, 55, 97]) || starts([71, 73, 70, 56, 57, 97])) {
+    return 'gif';
+  }
+  if (starts([82, 73, 70, 70]) && starts([87, 69, 66, 80], 8)) return 'webp';
+  if (starts([66, 77])) return 'bmp';
+  if (starts([0, 0, 1, 0])) return 'ico';
+  if (starts([73, 73, 42, 0]) || starts([77, 77, 0, 42])) return 'tiff';
+  return null;
+}
+
+String clipboardImageFilename(Uint8List bytes) =>
+    'clipboard-image.${_sniffImageExtension(bytes) ?? 'bin'}';
+
+/// Presentation hint for a borrowed source. Byte signatures take precedence
+/// when the caller already holds the bytes.
+String? attachmentImageMediaType(String filename, {Uint8List? bytes}) {
+  final dot = filename.lastIndexOf('.');
+  final suffix = dot == -1 ? '' : filename.substring(dot + 1).toLowerCase();
+  final extension =
+      (bytes == null ? null : _sniffImageExtension(bytes)) ?? suffix;
+  return switch (extension) {
+    'png' => 'image/png',
+    'jpg' || 'jpeg' => 'image/jpeg',
+    'gif' => 'image/gif',
+    'webp' => 'image/webp',
+    'bmp' => 'image/bmp',
+    'ico' => 'image/x-icon',
+    'tif' || 'tiff' => 'image/tiff',
+    'wbmp' => 'image/vnd.wap.wbmp',
+    _ => null,
+  };
 }
 
 final class StudioPromptInput {
@@ -199,8 +218,9 @@ final class SnapshotAttachmentStorage extends AttachmentStorage {
 }
 
 final class LocationAttachmentStorage extends AttachmentStorage {
-  const LocationAttachmentStorage(this.domain);
+  const LocationAttachmentStorage(this.domain, {this.hasPreview = false});
   final AttachmentDomain domain;
+  final bool hasPreview;
 }
 
 final class AttachmentRecordView {

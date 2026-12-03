@@ -1,81 +1,131 @@
 import 'dart:convert';
 
 import 'package:anywork_client/models.dart'
-    show
-        AcpSubmittedAttachment,
-        AcpAttachmentDelivery,
-        AcpAttachmentFallbackReason;
+    show AcpSubmittedAttachment, AcpAttachmentDelivery;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../app/theme/studio_tokens.dart';
 import '../../../../l10n/studio_l10n.dart';
+import '../../../../shared/draft_attachment_image.dart';
 import '../../../../shared/studio_chrome.dart';
+import '../../../../shared/widgets/attachment_display.dart';
+import '../../../../shared/widgets/attachment_lightbox.dart';
 import '../../timeline/widgets/timeline_activity_row.dart';
 import '../../timeline/widgets/timeline_markdown.dart';
 import '../state/acp_view_state.dart';
+
+const acpImageLightboxDecodeLimit = 2048;
 
 typedef AcpImageWidgetBuilder = Widget Function(
   String itemId,
   AcpImageBlockPresentation image,
 );
 
-typedef AcpSubmittedAttachmentWidgetBuilder = Widget Function(
-  String itemId,
-  AcpSubmittedAttachment attachment,
-  bool pending,
+typedef AcpUserImageBuilder = AttachmentImage Function(
+  String filename,
+  AcpImagePayload payload,
 );
 
-class AcpSubmittedAttachmentCard extends StatelessWidget {
-  const AcpSubmittedAttachmentCard({
+typedef AcpSubmittedImageBuilder = AttachmentImage Function(
+  AcpSubmittedAttachment attachment,
+  String previewId,
+);
+
+class AcpSubmittedAttachmentPill extends StatelessWidget {
+  const AcpSubmittedAttachmentPill({
     required this.attachment,
-    this.preview,
     this.pending = false,
     super.key,
   });
+
   final AcpSubmittedAttachment attachment;
-  final Widget? preview;
   final bool pending;
 
   @override
-  Widget build(BuildContext context) => Card(
-    child: Padding(
-      padding: const EdgeInsets.all(12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(attachment.filename),
-          Text(
-            pending
-                ? context.l10n.attachmentAwaitingReceipt
-                : attachment.delivery == AcpAttachmentDelivery.direct
-                ? attachment.previewAttachmentId == null
-                      ? context.l10n.attachmentSubmitted
-                      : context.l10n.attachmentSnapshot
-                : [
-                    context.l10n.attachmentLocation,
-                    if (attachment.domain case final domain?) domain.name,
-                  ].join(' · '),
-          ),
-          if (!pending && attachment.delivery != AcpAttachmentDelivery.direct)
-            if (attachment.location case final path?)
-              Text(path)
-            else
-              Text(context.l10n.attachmentLocationUnavailable),
-          if (attachment.fallbackReason case final reason?)
-            Text(switch (reason) {
-              AcpAttachmentFallbackReason.unsupported =>
-                context.l10n.attachmentFallbackUnsupported,
-              AcpAttachmentFallbackReason.unsafeInlineSource =>
-                context.l10n.attachmentFallbackUnsafe,
-              AcpAttachmentFallbackReason.budget =>
-                context.l10n.attachmentFallbackBudget,
-            }),
-          ?preview,
-        ],
+  Widget build(BuildContext context) => AttachmentFilePill(
+    filename: attachment.filename,
+    status:
+        !pending &&
+            attachment.delivery != AcpAttachmentDelivery.direct &&
+            attachment.location?.trim().isNotEmpty != true
+        ? context.l10n.attachmentLocationUnavailable
+        : null,
+  );
+}
+
+AttachmentImage? acpUserAttachmentImage(
+  AcpContentBlockPresentation block, {
+  required String id,
+  AcpUserImageBuilder? userImageBuilder,
+  AcpSubmittedImageBuilder? submittedImageBuilder,
+}) {
+  if (block case AcpSubmittedAttachmentBlockPresentation(
+    :final attachment,
+    :final pending,
+  )) {
+    if (attachment.previewAttachmentId case final previewId?) {
+      return submittedImageBuilder?.call(attachment, previewId) ??
+          AttachmentImage(filename: attachment.filename);
+    }
+    if (pending) {
+      final preview = localAttachmentImage(
+        previewBytes: attachment.previewBytes,
+        localPath: attachment.localPath,
+      );
+      if (preview != null ||
+          attachment.mediaType.toLowerCase().startsWith('image/')) {
+        return AttachmentImage(filename: attachment.filename, image: preview);
+      }
+    }
+    return null;
+  }
+  final payload = switch (block) {
+    AcpImageBlockPresentation(
+      :final cacheKey,
+      :final dataBase64,
+      :final mimeType,
+      :final uri,
+    ) =>
+      AcpImagePayload(
+        cacheKey: cacheKey,
+        dataBase64: dataBase64,
+        mimeType: mimeType,
+        uri: uri,
       ),
-    ),
+    AcpBlobResourceBlockPresentation(
+      :final uri,
+      :final mimeType,
+      :final imageDataBase64,
+    )
+        when mimeType != null && mimeType.toLowerCase().startsWith('image/') =>
+      AcpImagePayload(
+        cacheKey: id,
+        dataBase64: imageDataBase64 ?? '',
+        mimeType: mimeType,
+        uri: uri,
+      ),
+    _ => null,
+  };
+  if (payload == null) return null;
+  final uri = payload.uri == null ? null : Uri.tryParse(payload.uri!);
+  final filename = uri?.pathSegments.lastOrNull ?? payload.mimeType;
+  if (userImageBuilder != null) return userImageBuilder(filename, payload);
+  try {
+    final bytes = base64Decode(payload.dataBase64);
+    if (bytes.isNotEmpty) {
+      return AttachmentImage(
+        filename: filename,
+        image: MemoryImage(bytes),
+        lightboxDecodeLimit: acpImageLightboxDecodeLimit,
+      );
+    }
+  } on FormatException {
+    // The thumbnail reports the same compact failure as an image decode error.
+  }
+  return AttachmentImage(
+    filename: filename,
+    resolve: (content) => content(null, true),
   );
 }
 
@@ -98,7 +148,6 @@ class AcpContentBlockView extends StatelessWidget {
     this.isSafeLink = _defaultIsSafeLink,
     this.onOpenLink,
     this.imageBuilder,
-    this.attachmentBuilder,
     this.onOpenMarkdownResource,
     this.textStyle,
   });
@@ -108,7 +157,6 @@ class AcpContentBlockView extends StatelessWidget {
   final bool Function(String url) isSafeLink;
   final ValueChanged<String>? onOpenLink;
   final AcpImageWidgetBuilder? imageBuilder;
-  final AcpSubmittedAttachmentWidgetBuilder? attachmentBuilder;
   final void Function(String uri, String text)? onOpenMarkdownResource;
   final TextStyle? textStyle;
 
@@ -118,8 +166,7 @@ class AcpContentBlockView extends StatelessWidget {
       :final attachment,
       :final pending,
     ) =>
-      attachmentBuilder?.call(id, attachment, pending) ??
-          AcpSubmittedAttachmentCard(attachment: attachment, pending: pending),
+      AcpSubmittedAttachmentPill(attachment: attachment, pending: pending),
     AcpTextBlockPresentation(:final text) => TimelineMarkdown(
       id: id,
       text: text,
@@ -140,10 +187,7 @@ class AcpContentBlockView extends StatelessWidget {
         onOpen: () => onOpenLink?.call(url),
       ),
     ),
-    final AcpImageBlockPresentation image =>
-      imageBuilder != null
-          ? imageBuilder!(id, image)
-          : _FallbackImageFrame(image: image),
+    final AcpImageBlockPresentation image => _inlineImage(image),
     AcpAudioBlockPresentation(:final mimeType) => _AcpAudioCard(
       mimeType: mimeType,
     ),
@@ -178,6 +222,19 @@ class AcpContentBlockView extends StatelessWidget {
       ),
     AcpBlobResourceBlockPresentation(
       :final uri,
+      mimeType: final mimeType?,
+      imageDataBase64: final dataBase64?,
+    ) =>
+      _inlineImage(
+        AcpImageBlockPresentation(
+          cacheKey: id,
+          dataBase64: dataBase64,
+          mimeType: mimeType,
+          uri: uri,
+        ),
+      ),
+    AcpBlobResourceBlockPresentation(
+      :final uri,
       :final mimeType,
       :final byteCount,
     ) =>
@@ -192,6 +249,9 @@ class AcpContentBlockView extends StatelessWidget {
         canOpen: false,
       ),
   };
+
+  Widget _inlineImage(AcpImageBlockPresentation image) =>
+      imageBuilder?.call(id, image) ?? _FallbackImageFrame(image: image);
 }
 
 class _FallbackImageFrame extends StatelessWidget {
@@ -213,18 +273,29 @@ class _FallbackImageFrame extends StatelessWidget {
           ),
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 420, maxHeight: 300),
-            child: Image.memory(bytes, fit: BoxFit.contain),
+            child: Image(
+              image: ResizeImage(
+                MemoryImage(bytes),
+                width: 720,
+                height: 720,
+                policy: ResizeImagePolicy.fit,
+              ),
+              fit: BoxFit.contain,
+              errorBuilder: (_, _, _) => _failure(context),
+            ),
           ),
         ),
       );
     } on FormatException {
-      return StudioInlineMessage(
-        icon: Icons.broken_image_outlined,
-        message: context.l10n.timelineImageLoadFailed,
-        color: context.colors.error,
-      );
+      return _failure(context);
     }
   }
+
+  Widget _failure(BuildContext context) => StudioInlineMessage(
+    icon: Icons.broken_image_outlined,
+    message: context.l10n.timelineImageLoadFailed,
+    color: context.colors.error,
+  );
 }
 
 class _AcpAudioCard extends StatelessWidget {

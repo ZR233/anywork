@@ -1837,8 +1837,12 @@ class FrbStudioTransport
               const SnapshotAttachmentStorage(),
             frb_attachment_types.BridgeAttachmentStorage_Location(
               :final domain,
+              :final hasPreview,
             ) =>
-              LocationAttachmentStorage(AttachmentDomain.values[domain.index]),
+              LocationAttachmentStorage(
+                AttachmentDomain.values[domain.index],
+                hasPreview: hasPreview,
+              ),
           },
         ),
     ];

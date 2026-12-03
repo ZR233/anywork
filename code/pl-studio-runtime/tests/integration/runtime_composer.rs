@@ -2,6 +2,7 @@ use anyhow::{Context, Result};
 use pl_studio_runtime::{
     AttachmentDomain, AttachmentStorage, ComposerAttachmentSource, CreateThreadRequest,
     NewThreadModelRoute, StudioPromptInput, ThreadWorkspaceMode,
+    timeline::{ConversationEvent, TimelineItem, TimelinePatch},
 };
 
 use crate::support::{self, Environment};
@@ -20,8 +21,11 @@ async fn native_submission_retains_locations_for_files_the_model_cannot_accept()
     .await?;
     let outcome = async {
         let original = env.home.join("source.pdf");
+        let original_image = env.home.join("source.bmp");
         let body = b"%PDF-1.7\nfixture document";
         tokio::fs::write(&original, body).await?;
+        image::DynamicImage::new_rgb8(3000, 2400).save(&original_image)?;
+        assert!(tokio::fs::metadata(&original_image).await?.len() > 20 * 1024 * 1024);
         let response = env
             .runtime
             .create_thread_command(
@@ -39,6 +43,10 @@ async fn native_submission_retains_locations_for_files_the_model_cannot_accept()
                             ComposerAttachmentSource::Bytes {
                                 filename: "pasted.pdf".into(),
                                 bytes: body.as_slice().into(),
+                            },
+                            ComposerAttachmentSource::LocalFile {
+                                path: original_image.clone(),
+                                security_bookmark: None,
                             },
                         ],
                     },
@@ -62,14 +70,71 @@ async fn native_submission_retains_locations_for_files_the_model_cannot_accept()
             .runtime
             .list_thread_attachment_records(thread_id.clone())
             .await?;
-        assert_eq!(recorded.len(), 2);
+        assert_eq!(recorded.len(), 3);
         assert!(matches!(
             recorded[0].storage,
             AttachmentStorage::Location {
                 domain: AttachmentDomain::Host,
+                preview: None,
                 ..
             }
         ));
+        let AttachmentStorage::Location {
+            preview: Some(preview),
+            ..
+        } = &recorded[2].storage
+        else {
+            anyhow::bail!("text-only model should keep an image location with a preview");
+        };
+        assert_eq!(recorded[2].media_type, "image/bmp");
+        assert_eq!(preview.media_type, "image/jpeg");
+        let feed = env.runtime.open_conversation_feed(&thread_id, 64).await?;
+        let initial =
+            tokio::time::timeout(support::integration_test_deadline()?, feed.next_event()).await;
+        feed.close().await;
+        let Some(ConversationEvent::Timeline(TimelinePatch::Reset { items, .. })) = initial? else {
+            anyhow::bail!("expected the initial timeline");
+        };
+        let presentation = items
+            .iter()
+            .filter_map(|item| match item {
+                TimelineItem::UserMessage { attachments, .. } => Some(attachments),
+                _ => None,
+            })
+            .flatten()
+            .find(|attachment| attachment["id"].as_str() == Some(recorded[2].id.as_str()))
+            .context("image attachment in Native timeline")?;
+        assert_eq!(presentation["storage"]["kind"], "location");
+        assert_eq!(presentation["storage"]["hasPreview"], true);
+        let request = env
+            .root_provider
+            .recorded()
+            .into_iter()
+            .find(|request| request.accepted && request.body.to_string().contains(text))
+            .context("recorded model request")?;
+        let wire = request.body.to_string();
+        assert!(
+            wire.contains("source.bmp"),
+            "model must receive the image location"
+        );
+        assert!(
+            !wire.contains("input_image"),
+            "model request contains image bytes"
+        );
+        assert!(
+            !wire.contains(&preview.content_sha256),
+            "preview leaked into model context"
+        );
+
+        let preview_bytes = env
+            .runtime
+            .read_thread_attachment(thread_id.clone(), recorded[2].id.clone())
+            .await?;
+        assert_eq!(preview.byte_size, preview_bytes.len() as u64);
+        assert!(preview_bytes.len() <= 512 * 1024);
+        let decoded =
+            image::load_from_memory_with_format(&preview_bytes, image::ImageFormat::Jpeg)?;
+        assert_eq!((decoded.width(), decoded.height()), (1280, 1024));
         assert!(matches!(
             recorded[1].storage,
             AttachmentStorage::Location {
@@ -119,13 +184,17 @@ async fn native_submission_retains_locations_for_files_the_model_cannot_accept()
                 .await
                 .is_err()
         );
+        let error = env
+            .runtime
+            .read_thread_attachment(thread_id.clone(), recorded[0].id.clone())
+            .await
+            .expect_err("location without a preview must refuse byte reads");
         assert!(
-            env.runtime
-                .read_thread_attachment(thread_id.clone(), recorded[0].id.clone())
-                .await
-                .is_err()
+            error.to_string().contains("位置附件没有归档预览"),
+            "{error:#}"
         );
         tokio::fs::remove_file(original).await?;
+        tokio::fs::remove_file(original_image).await?;
         env.restart()
             .await
             .context("recover with a location whose file was removed")?;
@@ -138,9 +207,45 @@ async fn native_submission_retains_locations_for_files_the_model_cannot_accept()
         assert_eq!(unavailable.local_path, None);
         assert_eq!(
             env.runtime
-                .list_thread_attachment_records(thread_id)
+                .list_thread_attachment_records(thread_id.clone())
                 .await?,
             recorded
+        );
+        assert_eq!(
+            env.runtime
+                .read_thread_attachment(thread_id.clone(), recorded[2].id.clone())
+                .await?,
+            preview_bytes
+        );
+
+        let session = support::saved(&env.home, &thread_id).await?.root;
+        let catalog = session.join("attachments.toml");
+        let metadata = tokio::fs::read_to_string(&catalog).await?;
+        for path in [
+            "../outside.png".into(),
+            format!("resources/{}", "0".repeat(64)),
+        ] {
+            let tampered = metadata.replace(&preview.storage_path, &path);
+            assert_ne!(tampered, metadata);
+            tokio::fs::write(&catalog, tampered).await?;
+            assert!(
+                env.runtime
+                    .read_thread_attachment(thread_id.clone(), recorded[2].id.clone())
+                    .await
+                    .is_err()
+            );
+        }
+        tokio::fs::write(&catalog, metadata).await?;
+        tokio::fs::write(
+            session.join(&preview.storage_path),
+            vec![0_u8; preview_bytes.len()],
+        )
+        .await?;
+        assert!(
+            env.runtime
+                .read_thread_attachment(thread_id, recorded[2].id.clone())
+                .await
+                .is_err()
         );
         Ok(())
     }

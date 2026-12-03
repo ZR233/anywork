@@ -73,6 +73,7 @@ pub use error_mapping::{studio_error_from_anyhow, studio_error_from_anyhow_ref};
 pub use host_mcp_assets::HostMcpSource;
 pub use protocol::*;
 
+pub use studio::LocationPreviewSnapshot;
 pub(crate) use studio::StudioDatabaseError;
 pub use studio::{
     AttachmentRecord, AttachmentStorage, DisplayDownloadOutcome, DisplayDownloadRequest,

@@ -79,5 +79,6 @@ impl StudioRuntime {
         self.store
             .read_attachment_bytes(&thread_id, &attachment_id)
             .await
+            .map(|(bytes, _)| bytes)
     }
 }

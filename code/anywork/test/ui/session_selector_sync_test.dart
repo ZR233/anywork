@@ -4,7 +4,6 @@ import '../support/recording_demo_transport.dart'
 import '../support/chat_fixtures.dart';
 
 import 'dart:async';
-import 'dart:convert';
 
 import '../support/test_statistics_feed.dart';
 
@@ -18,6 +17,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:anywork/src/app/app_graph.dart';
+import 'package:anywork_previews/src/features/conversation/timeline/previews/message_attachment_previews.dart';
 import 'package:anywork/src/app/theme/material3_theme.dart';
 import 'package:anywork/src/presentation/providers/account_domains.dart';
 import 'package:anywork/src/presentation/providers/selection_store.dart';
@@ -346,7 +346,7 @@ void main() {
     await closeStartPageFixture(tester);
   });
 
-  testWidgets('图片粘贴进入本目标附件，保留文本和编辑焦点', (tester) async {
+  testWidgets('BMP 粘贴进入本目标附件，保留文本和编辑焦点', (tester) async {
     final workspaceId = container
         .read(selectionStoreProvider)
         .selectedProjectId!;
@@ -379,13 +379,7 @@ void main() {
     await tester.enterText(input, 'keep text');
     await tester.pump();
     await _pasteShortcut(tester);
-    reader.result.complete(
-      ClipboardAttachmentImage(
-        base64Decode(
-          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=',
-        ),
-      ),
-    );
+    reader.result.complete(ClipboardAttachmentImage(attachmentPreviewBmp()));
     await pumpClientUntil(
       tester,
       () => graph.client.drafts.attachments.state

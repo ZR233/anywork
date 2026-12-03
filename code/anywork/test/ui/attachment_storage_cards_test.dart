@@ -25,7 +25,7 @@ void main() {
         (tester) async {
           await tester.pumpWidget(
             _app(
-              AcpSubmittedAttachmentCard(
+              AcpSubmittedAttachmentPill(
                 attachment: AcpSubmittedAttachment(
                   slot: 0,
                   filename: 'location.txt',
@@ -37,13 +37,13 @@ void main() {
               ),
             ),
           );
-          expect(find.text('位置引用 · ${domain.name}'), findsOneWidget);
-          if (location == null) {
-            expect(find.text('未提供可打开路径'), findsOneWidget);
-          } else {
-            expect(find.text(location), findsOneWidget);
-            expect(find.text('未提供可打开路径'), findsNothing);
-          }
+          expect(find.text('location.txt'), findsOneWidget);
+          expect(find.text('位置引用 · ${domain.name}'), findsNothing);
+          expect(
+            find.byTooltip('未提供可打开路径'),
+            location == null ? findsOneWidget : findsNothing,
+          );
+          if (location != null) expect(find.text(location), findsNothing);
           expect(find.byType(IconButton), findsNothing);
         },
       );
@@ -83,51 +83,28 @@ void main() {
     );
   }
 
-  testWidgets(
-    'ACP compact attachment keeps pending, Snapshot and fallback presentation distinct',
-    (tester) async {
-      const snapshot = AcpSubmittedAttachment(
-        slot: 0,
-        filename: '回执原图.png',
-        mediaType: 'image/png',
-        delivery: AcpAttachmentDelivery.direct,
-        previewAttachmentId: 'preview',
-      );
-      await tester.pumpWidget(
-        _app(
-          const AcpSubmittedAttachmentCard(attachment: snapshot, pending: true),
+  test(
+    'Location preview marker is decoded and defaults to false for history',
+    () {
+      final attachments = chatAttachments([
+        for (final flag in [true, false, null])
+          {
+            'id': 'image-$flag',
+            'modality': 'image',
+            'mediaType': 'image/bmp',
+            'storage': {
+              'kind': 'location',
+              'domain': 'host',
+              'hasPreview': ?flag,
+            },
+          },
+      ]);
+      expect(
+        attachments.map(
+          (a) => (a.storage as LocationAttachmentStorage).hasPreview,
         ),
+        [true, false, false],
       );
-      expect(find.text('待确认'), findsOneWidget);
-      expect(find.text('回执原图.png'), findsOneWidget);
-      await tester.pumpWidget(
-        _app(
-          const AcpSubmittedAttachmentCard(
-            attachment: snapshot,
-            preview: Text('已归档预览'),
-          ),
-        ),
-      );
-      expect(find.text('待确认'), findsNothing);
-      expect(find.text('快照'), findsOneWidget);
-      expect(find.text('已归档预览'), findsOneWidget);
-      await tester.pumpWidget(
-        _app(
-          const AcpSubmittedAttachmentCard(
-            attachment: AcpSubmittedAttachment(
-              slot: 0,
-              filename: '回退文件.pdf',
-              mediaType: 'application/pdf',
-              delivery: AcpAttachmentDelivery.locationText,
-              fallbackReason: AcpAttachmentFallbackReason.budget,
-            ),
-          ),
-        ),
-      );
-      expect(find.text('位置引用'), findsOneWidget);
-      expect(find.text('回退文件.pdf'), findsOneWidget);
-      expect(find.text('超过直接接收预算'), findsOneWidget);
-      expect(find.text('已归档预览'), findsNothing);
     },
   );
 

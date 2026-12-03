@@ -412,7 +412,8 @@ async fn grouped_and_flat_v2_preserve_sqlite_families_and_share_resources() -> R
         assert_eq!(
             store
                 .read_attachment_bytes(THREAD, "kept-attachment-id")
-                .await?,
+                .await?
+                .0,
             BODY
         );
         assert_eq!(
@@ -898,7 +899,8 @@ async fn failed_shared_attachment_batch_keeps_tool_and_prior_attachment_resource
     assert_eq!(
         store
             .read_attachment_bytes(THREAD, "kept-attachment-id")
-            .await?,
+            .await?
+            .0,
         BODY
     );
     assert_eq!(std::fs::read_dir(session.resources_dir())?.count(), 1);

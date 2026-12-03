@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:anywork/src/app/app_graph.dart';
 import 'package:anywork/src/features/conversation/acp/acp_views.dart';
@@ -10,6 +11,10 @@ import 'package:anywork/src/features/conversation/acp/view_models/acp_configurat
 import 'package:anywork/src/features/conversation/acp/view_models/acp_plan_card_view_model.dart';
 import 'package:anywork/src/platform/clipboard_attachments.dart';
 import 'package:anywork/src/shared/composer_configuration_bar.dart';
+import 'package:anywork/src/shared/studio_driver_keys.dart';
+import 'package:anywork/src/shared/widgets/attachment_display.dart';
+import 'package:anywork_previews/src/features/conversation/timeline/previews/message_attachment_previews.dart';
+import 'package:anywork_previews/src/features/conversation/timeline/previews/timeline_preview_fixtures.dart';
 import 'package:anywork_client/acp_sessions.dart';
 import 'package:anywork_client/models.dart'
     show AttachmentRef, AttachmentModalityView, AttachmentSource;
@@ -33,6 +38,17 @@ final class _DelayedClipboardReader implements ClipboardAttachmentReader {
 
 final class _AttachmentTransport extends TestConversationTransport {
   final cancelledOperations = <String>[];
+  final previewReads = <(String, String)>[];
+
+  @override
+  Future<Uint8List> readThreadAttachment(
+    String threadId,
+    String attachmentId,
+  ) async {
+    previewReads.add((threadId, attachmentId));
+    return TimelinePreviewFixtures.imageBytes;
+  }
+
   @override
   Future<bool> cancelComposerOperation(String operationId) async {
     cancelledOperations.add(operationId);
@@ -194,7 +210,8 @@ void main() {
   });
 
   testWidgets('ACP 本地发送用原正文和附件回执接管同一用户气泡', (tester) async {
-    final harness = await AcpComponentHarness.create();
+    final transport = _AttachmentTransport();
+    final harness = await AcpComponentHarness.create(transport: transport);
     addTearDown(() => harness.close(tester));
     final gate = harness.port.composerResult = Completer<AcpComposerReceipt>();
     await tester.pumpWidget(
@@ -202,19 +219,48 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    final sending = harness.owner.submitComposer('operation', 'hi', const [
-      AttachmentRef(
+    final bitmap = attachmentPreviewBmp();
+    final directory = Directory.systemTemp.createTempSync('acp-pending-image');
+    addTearDown(() => directory.deleteSync(recursive: true));
+    final localImage = File.fromUri(directory.uri.resolve('location.bmp'))
+      ..writeAsBytesSync(bitmap);
+    final sending = harness.owner.submitComposer('operation', 'hi', [
+      const AttachmentRef(
         id: 'source',
         filename: '原始文件.pdf',
         mediaType: 'application/pdf',
         modality: AttachmentModalityView.file,
         source: AttachmentSource.localFile('/original.pdf'),
       ),
+      AttachmentRef(
+        id: 'direct',
+        filename: '直投.bmp',
+        mediaType: 'image/bmp',
+        modality: AttachmentModalityView.image,
+        source: const AttachmentSource.localFile('/direct.bmp'),
+        previewBytes: bitmap,
+      ),
+      AttachmentRef(
+        id: 'location',
+        filename: '位置.bmp',
+        mediaType: 'image/bmp',
+        modality: AttachmentModalityView.image,
+        source: AttachmentSource.localFile(localImage.path),
+      ),
     ]);
     await tester.pumpAndSettle();
     expect(find.text('hi'), findsOneWidget);
     expect(find.text('原始文件.pdf'), findsOneWidget);
-    expect(find.text('待确认'), findsOneWidget);
+    expect(find.byType(AttachmentThumbnail), findsNWidgets(2));
+    expect(find.byType(Image), findsNWidgets(2));
+    final pendingProviders = [
+      for (final image in tester.widgetList<Image>(find.byType(Image)))
+        (image.image as ResizeImage).imageProvider,
+    ];
+    expect(pendingProviders.first, isA<MemoryImage>());
+    expect(pendingProviders.last, FileImage(localImage));
+    expect(transport.previewReads, isEmpty);
+    expect(find.text('待确认'), findsNothing);
 
     const raw = AcpContentChunkView(
       content: AcpTextContentView(text: '[Studio Host State] 对端回显'),
@@ -251,6 +297,20 @@ void main() {
             delivery: AcpAttachmentDelivery.locationText,
             fallbackReason: AcpAttachmentFallbackReason.budget,
           ),
+          AcpSubmittedAttachment(
+            slot: 1,
+            filename: '直投.bmp',
+            mediaType: 'image/png',
+            delivery: AcpAttachmentDelivery.direct,
+            previewAttachmentId: 'direct-preview',
+          ),
+          AcpSubmittedAttachment(
+            slot: 2,
+            filename: '位置.bmp',
+            mediaType: 'image/bmp',
+            delivery: AcpAttachmentDelivery.locationLink,
+            previewAttachmentId: 'location-preview',
+          ),
         ],
       ),
     );
@@ -259,7 +319,27 @@ void main() {
     expect(find.text('hi'), findsOneWidget);
     expect(find.text('原始文件.pdf'), findsNothing);
     expect(find.text('回执文件.pdf'), findsOneWidget);
-    expect(find.text('位置引用'), findsOneWidget);
+    expect(find.text('位置引用'), findsNothing);
+    expect(find.text('直投.bmp'), findsNothing);
+    expect(find.text('位置.bmp'), findsNothing);
+    expect(transport.previewReads, [
+      ('thread', 'direct-preview'),
+      ('thread', 'location-preview'),
+    ]);
+    expect(find.byType(Image), findsNWidgets(2));
+    final locationThumbnail = find.byKey(
+      StudioDriverKeys.viewImageThumbnail('location-preview'),
+    );
+    expect(tester.getSize(locationThumbnail), const Size.square(112));
+    await tester.tap(locationThumbnail);
+    await tester.pumpAndSettle();
+    expect(find.text('位置.bmp'), findsOneWidget);
+    expect(find.text('2 / 2'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.pumpAndSettle();
+    expect(find.text('直投.bmp'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
     expect(find.text('待确认'), findsNothing);
   });
 
@@ -530,6 +610,15 @@ void main() {
     expect(find.textContaining('无法读取剪贴板。'), findsOneWidget);
     expect(draft.state.draft, '保留草稿');
     expect(draft.state.attachments, isEmpty);
+    final bmp = attachmentPreviewBmp();
+    reader.result = Completer<ClipboardAttachment?>();
+    await tester.showKeyboard(input);
+    await _pasteShortcut(tester);
+    reader.result.complete(ClipboardAttachmentImage(bmp));
+    await tester.pumpAndSettle();
+    expect(draft.state.attachments.single.previewBytes, bmp);
+    expect(draft.state.attachments.single.filename, endsWith('.bmp'));
+    expect(draft.state.draft, '保留草稿');
   });
 
   testWidgets('仅音频模型仍可添加图片和文件引用', (tester) async {

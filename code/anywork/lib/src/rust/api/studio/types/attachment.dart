@@ -70,6 +70,7 @@ sealed class BridgeAttachmentStorage with _$BridgeAttachmentStorage {
       BridgeAttachmentStorage_Snapshot;
   const factory BridgeAttachmentStorage.location({
     required BridgeAttachmentDomain domain,
+    required bool hasPreview,
   }) = BridgeAttachmentStorage_Location;
 }
 

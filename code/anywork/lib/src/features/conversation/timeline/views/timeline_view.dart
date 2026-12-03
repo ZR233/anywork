@@ -10,6 +10,9 @@ import '../../../../app/theme/studio_tokens.dart';
 import '../../../../domain/models/timeline_commands.dart';
 import '../../../../l10n/studio_l10n.dart';
 import '../../../../shared/studio_driver_keys.dart';
+import '../../../../shared/draft_attachment_image.dart';
+import '../../../../shared/widgets/attachment_display.dart';
+import '../../../../shared/widgets/attachment_lightbox.dart';
 import '../../composer/views/composer_submission_status.dart';
 import '../../../../shared/latest_scroll.dart';
 import '../state/chat_item_presentation.dart';
@@ -475,6 +478,26 @@ class _ComposerSubmissionCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final images = <AttachmentImage>[];
+    final files = <Widget>[];
+    for (final attachment in submission.attachments) {
+      final image = draftAttachmentImage(attachment);
+      if (image != null) {
+        images.add(
+          AttachmentImage(filename: attachment.filename, image: image),
+        );
+      } else {
+        files.add(
+          AttachmentFilePill(
+            filename: attachment.filename,
+            byteSize: attachment.byteSize,
+            icon: attachment.modality == AttachmentModalityView.image
+                ? Icons.link
+                : null,
+          ),
+        );
+      }
+    }
     return Align(
       alignment: AlignmentDirectional.centerEnd,
       child: Container(
@@ -499,30 +522,14 @@ class _ComposerSubmissionCard extends StatelessWidget {
                   submission.text,
                 ),
               ),
-            for (final attachment in submission.attachments)
+            if (submission.attachments.isNotEmpty)
               SelectionContainer.disabled(
                 child: Padding(
                   padding: const EdgeInsets.only(top: 6),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (attachment.previewBytes != null)
-                        Padding(
-                          padding: const EdgeInsetsDirectional.only(end: 8),
-                          child: Image.memory(
-                            attachment.previewBytes!,
-                            width: 36,
-                            height: 36,
-                            fit: BoxFit.cover,
-                          ),
-                        )
-                      else
-                        const Padding(
-                          padding: EdgeInsetsDirectional.only(end: 8),
-                          child: Icon(Icons.attach_file, size: 18),
-                        ),
-                      Flexible(child: Text(attachment.filename)),
-                    ],
+                  child: MessageAttachments(
+                    images: images,
+                    files: files,
+                    closeKey: StudioDriverKeys.timelineImageClose,
                   ),
                 ),
               ),

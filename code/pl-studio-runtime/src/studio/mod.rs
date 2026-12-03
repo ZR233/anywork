@@ -43,8 +43,8 @@ pub use product_event_bus::{
     ProductEventBus, ProductTopicReceiver, ProductTopicRecvError, ProductTopicTryRecvError,
 };
 pub use records::{
-    AttachmentRecord, AttachmentStorage, ThreadKind, ThreadRecord, ThreadVisibility,
-    WorkspaceRecord,
+    AttachmentRecord, AttachmentStorage, LocationPreviewSnapshot, ThreadKind, ThreadRecord,
+    ThreadVisibility, WorkspaceRecord,
 };
 pub use recovery_registry::StudioRecoveryRegistry;
 pub use recovery_registry::{

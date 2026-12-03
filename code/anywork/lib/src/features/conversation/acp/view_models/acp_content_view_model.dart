@@ -44,9 +44,9 @@ Future<AcpDecodedImagePresentation> acpDecodedImage(
   AcpImagePayload image,
 ) async {
   final bytes = base64Decode(image.dataBase64);
-  final codec = await ui.instantiateImageCodec(bytes);
+  final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
   try {
-    final frame = await codec.getNextFrame();
+    final descriptor = await ui.ImageDescriptor.encoded(buffer);
     try {
       return AcpDecodedImagePresentation(
         bytes: bytes,
@@ -55,15 +55,15 @@ Future<AcpDecodedImagePresentation> acpDecodedImage(
           modality: AttachmentModalityView.image,
           mediaType: image.mimeType,
           byteSize: bytes.length,
-          width: frame.image.width,
-          height: frame.image.height,
+          width: descriptor.width,
+          height: descriptor.height,
         ),
       );
     } finally {
-      frame.image.dispose();
+      descriptor.dispose();
     }
   } finally {
-    codec.dispose();
+    buffer.dispose();
   }
 }
 
@@ -121,6 +121,9 @@ AcpContentBlockPresentation mapAcpContentBlock(
       uri: uri,
       mimeType: mimeType,
       byteCount: _decodedBase64Length(blob),
+      imageDataBase64: mimeType?.toLowerCase().startsWith('image/') == true
+          ? blob
+          : null,
     ),
 };
 

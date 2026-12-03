@@ -1,12 +1,14 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:anywork_client/studio_client.dart'
     show AttachmentRef, AttachmentModalityView, ModelInputCapabilityView;
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../l10n/studio_l10n.dart';
+import '../../../../shared/draft_attachment_image.dart';
 import '../../../../shared/studio_driver_keys.dart';
+import '../../../../shared/widgets/attachment_display.dart';
+import '../../../../shared/widgets/attachment_lightbox.dart';
 import '../../../../shared/widgets/studio_menu_button.dart';
 
 class AttachmentMenu extends StatelessWidget {
@@ -73,98 +75,100 @@ class AttachmentReferenceRail extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return SizedBox(
-      key: StudioDriverKeys.attachmentDraftRail,
-      height: 72,
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        itemCount: attachments.length,
-        separatorBuilder: (_, _) => const SizedBox(width: 8),
-        itemBuilder: (context, index) {
-          final attachment = attachments[index];
-          return Container(
-            key: StudioDriverKeys.attachmentDraft(attachment.id),
-            width: 210,
-            padding: const EdgeInsets.all(7),
-            decoration: BoxDecoration(
-              color: Theme.of(context).colorScheme.surfaceContainerLow,
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: Row(
-              children: [
-                SizedBox.square(
-                  dimension: 48,
-                  child:
-                      attachment.modality == AttachmentModalityView.image &&
-                          attachment.previewBytes?.isNotEmpty == true
-                      ? ClipRRect(
-                          borderRadius: BorderRadius.circular(7),
-                          child: Image.memory(
-                            attachment.previewBytes!,
-                            cacheWidth: 96,
-                            fit: BoxFit.cover,
-                            errorBuilder: (_, _, _) =>
-                                const Icon(Icons.broken_image_outlined),
-                          ),
-                        )
-                      : attachment.modality == AttachmentModalityView.image &&
-                            attachment.localPath != null
-                      ? Image.file(
-                          File(attachment.localPath!),
-                          cacheWidth: 96,
-                          fit: BoxFit.cover,
-                          errorBuilder: (_, _, _) =>
-                              const Icon(Icons.broken_image_outlined),
-                        )
-                      : Icon(_attachmentIcon(attachment.modality)),
+    final images = <AttachmentImage>[];
+    final thumbnails = <Widget>[];
+    final files = <Widget>[];
+    for (final attachment in attachments) {
+      final key = StudioDriverKeys.attachmentDraft(attachment.id);
+      final removeKey = StudioDriverKeys.attachmentRemove(attachment.id);
+      final removeTooltip = context.l10n.composerAttachmentRemoveTooltip;
+      final onPressed = enabled ? () => onRemove(attachment.id) : null;
+      if (draftAttachmentImage(attachment) case final provider?) {
+        final index = images.length;
+        final entry = AttachmentImage(
+          filename: attachment.filename,
+          image: provider,
+        );
+        images.add(entry);
+        thumbnails.add(
+          Stack(
+            key: key,
+            children: [
+              AttachmentThumbnail(
+                entry: entry,
+                square: 60,
+                draft: true,
+                onOpen: () => showAttachmentLightbox(
+                  context,
+                  images: images,
+                  initialIndex: index,
+                  closeKey: StudioDriverKeys.timelineImageClose,
                 ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Text(
-                        attachment.filename,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      Text(
-                        attachment.byteSize > 0
-                            ? '${context.attachmentModalityLabel(attachment.modality)} · ${_formatBytes(attachment.byteSize)}'
-                            : context.attachmentModalityLabel(
-                                attachment.modality,
-                              ),
-                        key: StudioDriverKeys.attachmentModality(attachment.id),
-                        style: Theme.of(context).textTheme.labelSmall,
-                      ),
-                    ],
+              ),
+              PositionedDirectional(
+                top: 2,
+                end: 2,
+                child: IconButton.filled(
+                  key: removeKey,
+                  tooltip: removeTooltip,
+                  onPressed: onPressed,
+                  style: IconButton.styleFrom(
+                    minimumSize: const Size.square(20),
+                    maximumSize: const Size.square(20),
+                    padding: EdgeInsets.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    backgroundColor: Colors.black87,
+                    foregroundColor: Colors.white,
                   ),
+                  icon: const Icon(Icons.close, size: 14),
                 ),
-                IconButton(
-                  key: StudioDriverKeys.attachmentRemove(attachment.id),
-                  visualDensity: VisualDensity.compact,
-                  tooltip: context.l10n.composerAttachmentRemoveTooltip,
-                  onPressed: enabled ? () => onRemove(attachment.id) : null,
-                  icon: const Icon(Icons.close, size: 18),
-                ),
-              ],
-            ),
-          );
-        },
+              ),
+            ],
+          ),
+        );
+        continue;
+      }
+      files.add(
+        AttachmentFilePill(
+          key: key,
+          filename: attachment.filename,
+          byteSize: attachment.modality == AttachmentModalityView.image
+              ? null
+              : attachment.byteSize,
+          icon: switch (attachment.modality) {
+            AttachmentModalityView.image => Icons.link,
+            AttachmentModalityView.video => Icons.movie_outlined,
+            _ => null,
+          },
+          action: IconButton(
+            key: removeKey,
+            tooltip: removeTooltip,
+            onPressed: onPressed,
+            visualDensity: VisualDensity.compact,
+            constraints: const BoxConstraints.tightFor(width: 30, height: 30),
+            padding: EdgeInsets.zero,
+            icon: const Icon(Icons.close, size: 16),
+          ),
+        ),
+      );
+    }
+    return ConstrainedBox(
+      key: StudioDriverKeys.attachmentDraftRail,
+      constraints: const BoxConstraints(maxHeight: 148),
+      child: SingleChildScrollView(
+        primary: false,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (thumbnails.isNotEmpty)
+              Wrap(spacing: 8, runSpacing: 8, children: thumbnails),
+            if (thumbnails.isNotEmpty && files.isNotEmpty)
+              const SizedBox(height: 8),
+            if (files.isNotEmpty)
+              Wrap(spacing: 8, runSpacing: 8, children: files),
+          ],
+        ),
       ),
     );
   }
-}
-
-IconData _attachmentIcon(AttachmentModalityView modality) => switch (modality) {
-  AttachmentModalityView.image => Icons.image_outlined,
-  AttachmentModalityView.video => Icons.movie_outlined,
-  AttachmentModalityView.file => Icons.insert_drive_file_outlined,
-};
-
-String _formatBytes(int bytes) {
-  if (bytes < 1024) return '$bytes B';
-  if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
-  return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
 }

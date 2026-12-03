@@ -98,7 +98,10 @@ impl From<pl_studio_runtime::ThreadAttachmentLocation> for BridgeThreadAttachmen
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BridgeAttachmentStorage {
     Snapshot,
-    Location { domain: BridgeAttachmentDomain },
+    Location {
+        domain: BridgeAttachmentDomain,
+        has_preview: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -130,11 +133,14 @@ impl From<pl_studio_runtime::AttachmentRecord> for BridgeAttachmentRecord {
             height: value.height,
             storage: match value.storage {
                 AttachmentStorage::Snapshot { .. } => BridgeAttachmentStorage::Snapshot,
-                AttachmentStorage::Location { domain, .. } => BridgeAttachmentStorage::Location {
+                AttachmentStorage::Location {
+                    domain, preview, ..
+                } => BridgeAttachmentStorage::Location {
                     domain: match domain {
                         AttachmentDomain::Host => BridgeAttachmentDomain::Host,
                         AttachmentDomain::Workspace => BridgeAttachmentDomain::Workspace,
                     },
+                    has_preview: preview.is_some(),
                 },
             },
         }

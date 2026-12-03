@@ -122,7 +122,7 @@ Studio 数据根目录（默认 `~/.anywork/`）的目录结构如下：
 
 `<workspace-key>` 与 `<thread-key>` 分别为原稳定 Workspace ID 与 Thread ID 的 SHA-256 十六进制摘要，不使用显示名、路径或明文 ID。真实项目与无项目归属使用同一个 Workspace 类型、`workspaceId` 引用、路径解析和创建/恢复流程，`kind = project | standalone` 只决定产品语义，不产生平行存储实现。原稳定 ID 不重建；同路径不同归属及不同 SSH 身份继续隔离，重命名不移动目录。根、子和安全审查会话各自拥有独立目录。账号/查询摘要保持既有身份，不含可逆凭据。
 
-附件元数据由 `attachments.toml` 持有并显式区分两类变体：`Snapshot`（直投可靠快照，正文与工具资源共用 `resources/<sha256>` 内容寻址库，相同会话内相同字节只保留一份，损坏仍令恢复显式失败，不存在按临时策略删除可靠资源的入口）与 `Location`（位置引用提交事实，记录 `attachmentId`、`originKind`、`domain`、`filename`、`locatorId` 与 `lifetime`，外部大文件不复制进 `resources/`；剪贴板粘贴内容若回退位置则单次原子落盘至会话执行侧 `temp/uploads/`，具有显式会话临时寿命并在归档时清理）。版本化解码兼容旧 `attachments.toml` v2 与 `pl.studio.prompt` v1，不重写历史原件。用户技能不复制到上述树，系统技能缓存也不承担用户来源回退。
+附件元数据由 `attachments.toml` 持有并显式区分两类变体：`Snapshot`（直投可靠快照，正文与工具资源共用 `resources/<sha256>` 内容寻址库，相同会话内相同字节只保留一份，损坏仍令恢复显式失败，不存在按临时策略删除可靠资源的入口）与 `Location`（位置引用提交事实，记录 `attachmentId`、`originKind`、`domain`、`filename`、`locatorId`、`lifetime` 及可选的有界 UI 展示预览快照引用 `preview`；外部大文件原件不复制进 `resources/`，但有效图片可在发送准入阶段将归一化后的有界展示预览存入 `resources/<sha256>`，该预览仅供用户消息气泡直接渲染，绝不作为模型投递内容上传或放宽对任意位置路径的按需读取；剪贴板粘贴内容若回退位置则单次原子落盘至会话执行侧 `temp/uploads/`，具有显式会话临时寿命并在归档时清理）。版本化解码兼容旧 `attachments.toml` v2 与 `pl.studio.prompt` v1，不重写历史原件。用户技能不复制到上述树，系统技能缓存也不承担用户来源回退。
 
 会话数据库始终保存在宿主应用数据根目录下，绝不写入用户的本地或 SSH 项目工作区。进程启动前必须先取得 `~/.anywork/studio/runtime.lock` 的操作系统级跨进程文件独占锁；锁文件内记录的进程 PID、宿主类型与启动时间戳仅用于诊断展示，锁的实际所有权完全由操作系统文件锁裁决。
 
