@@ -133,7 +133,7 @@ impl AgentSlot {
             owner_epoch: owner_epoch.to_owned(),
             revision: self.revision,
             updated_at: now,
-            active: self.live.active().filter(|_| self.observed()).cloned(),
+            active: self.live.active().cloned(),
             last_completed: self.committed.last_completed.clone(),
             totals: self.committed.totals,
             cost: self.committed.cost.clone(),
@@ -343,7 +343,13 @@ impl AgentProjection {
             // 已知但尚无账本行，或删除通知尚未到达。读成功可恢复健康标记，保留最后已知材料。
             slot.refreshed = true;
             slot.health.read_failed = false;
-            self.publish(slot, agent, true);
+            if slot
+                .published
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.health != slot.health)
+            {
+                self.publish(slot, agent, true);
+            }
             return;
         }
         let mut overflow = false;
