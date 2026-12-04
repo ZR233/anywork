@@ -2856,6 +2856,74 @@ async fn work_page_keeps_typed_details_across_large_events_and_page_byte_limits(
 }
 
 #[tokio::test]
+async fn oversized_file_change_preserves_known_detail_and_original_body() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let store = HistoryStore::open(
+        &directory.path().join("history.sqlite"),
+        "large-file-change",
+        HistoryLimits::default(),
+    )
+    .await?;
+    let path = "src/main.rs";
+    let body = "file change body\n".repeat(6_000);
+    let mut event = make_text_event(
+        "file-event",
+        HistoryEventKind::ReasoningCompleted,
+        None,
+        &body,
+        "turn",
+        store.database_id(),
+    )?;
+    event.kind = HistoryEventKind::ItemRecorded;
+    let mut envelope = crate::history::decode_event_envelope(&event.to_record())?;
+    envelope.item_type = "file".into();
+    envelope.meta.entity_kind = HistoryEntityKind::FileChange;
+    let change = crate::ThreadFileItem::new(path.into(), Some("text/x-rust".into()), 1_000_500);
+    let mut details = serde_json::to_value(change)?;
+    details["action"] = "modified".into();
+    details["changeKind"] = "edit".into();
+    details["operation"] = "update".into();
+    details["kind"] = "fileChange".into();
+    envelope.data = details.clone();
+    envelope.data["legacyExtension"] = "x".repeat(1_100_000).into();
+    event.payload_json = serde_json::to_string(&envelope)?;
+    store.accept_batch(&[event]).await?;
+
+    let reader = store.reader();
+    let page =
+        super::TimelineDataLayer::load_work_group_members(&reader, None, None, None, 32).await?;
+    assert!(page.limited_members.is_empty());
+    let [
+        WorkGroupMember::FileChange {
+            summary,
+            bodies,
+            payload_json,
+            ..
+        },
+    ] = page.members.as_slice()
+    else {
+        anyhow::bail!("file change must remain a typed work member");
+    };
+    assert_eq!(summary, path);
+    assert_eq!(
+        serde_json::from_str::<EventPayloadEnvelope>(payload_json)?.data,
+        details
+    );
+    let [reference] = bodies.as_slice() else {
+        anyhow::bail!("file change lost its original body reference");
+    };
+    assert_eq!(reference.owner_event_id, "file-event");
+    assert_eq!(reference.body_key, "body");
+    let window = super::TimelineDataLayer::read_body_window(&reader, reference, 0, 65_536).await?;
+    assert_eq!(window.text.as_deref(), Some(&body[..65_536]));
+    assert_eq!(window.total_bytes, body.len() as u64);
+
+    reader.close().await;
+    store.close().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn limited_member_keeps_primary_bodies_and_does_not_block_later_members() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let store = HistoryStore::open(

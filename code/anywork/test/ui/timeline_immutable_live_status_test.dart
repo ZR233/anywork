@@ -298,7 +298,11 @@ void main() {
           revision: reset.revision,
         );
         feed.onLoadMembers = (_, _, cursor) async => switch (cursor) {
-          null => WorkGroupMemberPage(members: members, next: 'page-two'),
+          null => WorkGroupMemberPage(
+            members: members,
+            limitedMembers: [parent.id],
+            next: 'page-two',
+          ),
           'page-two' => WorkGroupMemberPage(
             members: [
               forwardingTool(callId: 'third', seq: 5, name: 'Page two tool'),
@@ -383,6 +387,10 @@ void main() {
     expect(find.text('Second operation · Completed'), findsOneWidget);
     expect(find.text('exec · Completed'), findsNothing);
     expect(feed.memberRequests, isEmpty);
+    final limitedNotice = find.text(
+      'Some work details exceed the display limit. Available content can still be opened.',
+    );
+    expect(limitedNotice, findsNothing);
 
     await tester.tap(
       find.byKey(const ValueKey('completion-run-header:work:2')),
@@ -398,6 +406,7 @@ void main() {
     expect(find.text('Second operation · Completed'), findsNWidgets(2));
     expect(find.text('exec · Completed'), findsNothing);
     expect(feed.memberRequests, [(afterSeq: 1, beforeSeq: 5, cursor: null)]);
+    expect(limitedNotice, findsOneWidget);
 
     final nextPage = find.byTooltip('Next page');
     await tester.ensureVisible(nextPage);
@@ -409,6 +418,7 @@ void main() {
       'next historical member page',
     );
     expect(find.text('Inspect project · Completed'), findsOneWidget);
+    expect(limitedNotice, findsNothing);
     expect(feed.memberRequests.last, (
       afterSeq: 1,
       beforeSeq: 5,
@@ -425,6 +435,7 @@ void main() {
       'previous historical member page',
     );
     expect(find.text('Page two tool · Completed'), findsNothing);
+    expect(limitedNotice, findsOneWidget);
     expect(feed.memberRequests.last, (afterSeq: 1, beforeSeq: 5, cursor: null));
 
     for (final scope in [

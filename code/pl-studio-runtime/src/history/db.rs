@@ -517,7 +517,8 @@ const WORK_DETAIL_PAYLOAD: &str = "
           FROM json_each(payload_json, '$.data')
           WHERE key IN ('invocation','state','userInput','wait','execution','identity',
                         'outcome','activation','name','summary','path','agentId','role',
-                        'taskSummary','task_summary','cancelRequested','startedAt','finishedAt')
+                        'taskSummary','task_summary','cancelRequested','startedAt','finishedAt',
+                        'mediaType','completedAt','action','changeKind','operation','kind')
         )))
       ELSE payload_json END
     ELSE '' END
