@@ -219,6 +219,7 @@ impl StudioRuntime {
                     title: None,
                     usage: None,
                     cancellation: Some(draft.cancellation.clone()),
+                    headless: true,
                 },
                 Some(open::InitialRoot {
                     draft: draft.clone(),
@@ -259,13 +260,8 @@ impl StudioRuntime {
             }
         };
         let opened = async {
-            let mut open = pending.observe().await?;
+            let open = pending.observe().await?;
             open.completion.wait().await?;
-            if let Some(observation) = open.observation.take() {
-                self.business_resources(&open.target)?
-                    .retain_observer(observation.observer)
-                    .await?;
-            }
             Ok::<_, anyhow::Error>((open, configured.await?))
         }
         .await;
@@ -325,6 +321,7 @@ impl StudioRuntime {
                 operation_id: operation_id.clone(),
                 text: input.text,
                 attachments: input.attachments,
+                expected_active_run: None,
             });
             tokio::pin!(submission);
             let result = tokio::select! {
@@ -361,15 +358,16 @@ impl StudioRuntime {
         result
     }
 
-    /// Takes the original observation of an already started ACP Thread.
+    /// Attach the display window of an already started ACP Thread.
     pub async fn take_started_acp_observation(
         &self,
         target: AcpSessionTarget,
     ) -> Result<AcpSessionObservation> {
         let resources = self.business_resources(&target)?;
-        let observer = resources
-            .take_observation()
-            .await
+        let (observer, _) = resources
+            .session()?
+            .attach_parked()
+            .map_err(projection::failure)?
             .context("ACP observation is already claimed")?;
         let active_skills = resources.observe_active_skills();
         Ok(AcpSessionObservation::new(
@@ -382,8 +380,46 @@ impl StudioRuntime {
     }
 
     pub async fn open_acp_session(&self, request: OpenAcpSessionRequest) -> Result<AcpSessionOpen> {
+        self.open_acp_session_with_observer(request, None).await
+    }
+
+    pub(crate) async fn recover_acp_session_for_session_tools(
+        &self,
+        row: &crate::SessionDirectoryRow,
+    ) -> Result<AcpSessionTarget> {
+        let AgentBackend::Acp { reference } = &row.backend else {
+            return Err(projection::failure(sdk::Error::Unsupported).into());
+        };
+        let definitions = self.config_runtime.read_acp_definitions();
+        let account = definitions
+            .definitions
+            .get(&reference.account_id)
+            .context("bound ACP account is missing")?;
+        let open = self
+            .open_acp_session_with_observer(
+                OpenAcpSessionRequest {
+                    account_id: reference.account_id.clone(),
+                    expected_connection_revision: account.connection_revision,
+                    workspace_id: row.workspace_id.clone(),
+                    thread_id: Some(row.thread_id.clone()),
+                    intent: AcpOpenIntent::Recover {
+                        session_id: reference.acp_session_id.clone(),
+                    },
+                },
+                Some(row),
+            )
+            .await?;
+        open.completion.wait().await?;
+        Ok(open.target)
+    }
+
+    async fn open_acp_session_with_observer(
+        &self,
+        request: OpenAcpSessionRequest,
+        recovery_member: Option<&crate::SessionDirectoryRow>,
+    ) -> Result<AcpSessionOpen> {
         loop {
-            match self.begin_acp_open(&request).await? {
+            match self.begin_acp_open(&request, recovery_member).await? {
                 OpenAttempt::Preparing(pending) => return pending.observe().await,
                 OpenAttempt::Resident(open) => return Ok(*open),
                 OpenAttempt::AwaitPreparation(completion) => completion.wait().await?,
@@ -403,7 +439,12 @@ impl StudioRuntime {
         }
     }
 
-    async fn begin_acp_open(&self, request: &OpenAcpSessionRequest) -> Result<OpenAttempt> {
+    async fn begin_acp_open(
+        &self,
+        request: &OpenAcpSessionRequest,
+        recovery_member: Option<&crate::SessionDirectoryRow>,
+    ) -> Result<OpenAttempt> {
+        let headless = recovery_member.is_some();
         let recovering = matches!(request.intent, AcpOpenIntent::Recover { .. });
         if recovering && request.thread_id.is_none() {
             return Err(projection::preparation("ACP recovery requires a product member").into());
@@ -453,13 +494,37 @@ impl StudioRuntime {
                 .directory_facts(&agent.thread_id)
                 .context("ACP product member is missing")?;
             let reference = validate_existing_member(request, &session, &agent)?;
+            if let Some(expected) = recovery_member {
+                ensure!(
+                    expected.thread_id == agent.thread_id
+                        && expected.agent_id == agent.agent_id
+                        && expected.session_id == session.session_id
+                        && matches!(&expected.backend, AgentBackend::Acp { reference: bound } if bound == reference),
+                    "ACP member association changed before recovery"
+                );
+            }
             owner.ensure_acp_recovery_admitted(&agent.thread_id)?;
             self.ensure_project_thread_admission_open(&project.id)?;
             let resident = owner.resident_acp(&agent.thread_id)?;
             if !recovering && let Some(acp) = &resident {
-                let observation = acp.take_observation().await;
+                let attached = match acp.session().map(sdk::Session::attach_parked) {
+                    Ok(Ok(attached)) => attached,
+                    Ok(Err(sdk::Error::NotReady)) | Err(_)
+                        if acp.opens_headless && acp.completion.result().is_none() =>
+                    {
+                        // A headless recovery in preparation has not yet made
+                        // its snapshot attachable. Retry against the same owner.
+                        return Ok(OpenAttempt::AwaitPreparation(acp.completion.clone()));
+                    }
+                    Ok(Err(sdk::Error::Closed | sdk::Error::NotReady)) | Err(_) => None,
+                    Ok(Err(error)) => return Err(projection::failure(error).into()),
+                };
+                let (observation, snapshot) = attached
+                    .map_or((None, None), |(observer, snapshot)| {
+                        (Some(observer), Some(snapshot))
+                    });
                 return Ok(OpenAttempt::Resident(Box::new(
-                    observe_resident(&session, &agent, acp, observation, None).await,
+                    observe_resident(&session, &agent, acp, observation, snapshot).await,
                 )));
             }
             let id = match &request.intent {
@@ -487,7 +552,7 @@ impl StudioRuntime {
                     .into());
                 }
                 if let Some(acp) = resident {
-                    return recover_resident(&session, &agent, owner, acp).await;
+                    return recover_resident(&session, &agent, owner, acp, headless).await;
                 }
             } else {
                 ensure!(
@@ -587,6 +652,7 @@ impl StudioRuntime {
             title,
             usage: None,
             cancellation: None,
+            headless,
         })?;
         Ok(OpenAttempt::Preparing(pending))
     }
@@ -659,6 +725,73 @@ impl StudioRuntime {
                     _ => sdk::Error::Stale,
                 })
             })
+    }
+
+    pub(crate) fn acp_history_page(
+        &self,
+        target: &AcpSessionTarget,
+        cut: Option<sdk::HistoryCut>,
+        before: Option<usize>,
+        limit: usize,
+    ) -> Result<sdk::HistoryPage, AcpBusinessFailure> {
+        self.business_resources(target)?
+            .session()
+            .map_err(|_| projection::failure(sdk::Error::NotReady))?
+            .history_page(cut, before, limit)
+            .map_err(projection::failure)
+    }
+
+    pub(crate) fn acp_history_entry(
+        &self,
+        target: &AcpSessionTarget,
+        cut: sdk::HistoryCut,
+        index: usize,
+    ) -> Result<sdk::HistoryEntry, AcpBusinessFailure> {
+        self.business_resources(target)?
+            .session()
+            .map_err(|_| projection::failure(sdk::Error::NotReady))?
+            .history_entry(cut, index)
+            .map_err(projection::failure)
+    }
+
+    pub(crate) fn acp_history_text(
+        &self,
+        target: &AcpSessionTarget,
+        cut: sdk::HistoryCut,
+        index: usize,
+        offset: usize,
+        max_bytes: usize,
+    ) -> Result<sdk::HistoryText, AcpBusinessFailure> {
+        self.business_resources(target)?
+            .session()
+            .map_err(|_| projection::failure(sdk::Error::NotReady))?
+            .history_text(cut, index, offset, max_bytes)
+            .map_err(projection::failure)
+    }
+
+    pub(crate) async fn acp_history_replay_incomplete(
+        &self,
+        target: &AcpSessionTarget,
+    ) -> Result<bool, AcpBusinessFailure> {
+        Ok(self
+            .business_resources(target)?
+            .session()
+            .map_err(|_| projection::failure(sdk::Error::NotReady))?
+            .snapshot()
+            .await
+            .map_err(projection::failure)?
+            .resumed_without_history)
+    }
+
+    pub(crate) fn acp_pending_permissions(
+        &self,
+        target: &AcpSessionTarget,
+    ) -> Result<Vec<sdk::PendingPermission>, AcpBusinessFailure> {
+        Ok(self
+            .business_resources(target)?
+            .session()
+            .map_err(|_| projection::failure(sdk::Error::NotReady))?
+            .pending_permissions())
     }
 
     pub async fn prompt_acp_session(
@@ -741,22 +874,9 @@ impl StudioRuntime {
         resources
             .ensure_input_ready()
             .map_err(projection::failure)?;
-        let (host_context, host_state) = workflow_host_context(&resources).await?;
-        resources
-            .session()
-            .map_err(|_| projection::failure(sdk::Error::NotReady))?
-            .replace_with_admission(
-                sdk::RunId {
-                    instance: run.instance,
-                    sequence: run.sequence,
-                },
-                content,
-                host_context,
-                resources.retain_host_state_on_admission(host_state),
-            )
+        submit_acp_prompt(&resources, AcpPrompt::Replace { content, run })
             .await
             .map(projection::run)
-            .map_err(projection::failure)
     }
     pub async fn interrupt_acp_session(
         &self,
@@ -842,17 +962,38 @@ impl StudioRuntime {
         id: AcpPermissionId,
         option: Option<PermissionOptionId>,
     ) -> Result<(), AcpBusinessFailure> {
-        let resources = self.business_resources(&target)?;
-        resources
-            .session()
-            .map_err(|_| projection::failure(sdk::Error::NotReady))?
-            .answer_permission(
-                sdk::PermissionId {
-                    instance: id.instance,
-                    sequence: id.sequence,
-                },
-                option,
-            )
+        self.answer_acp_permission_inner(
+            target,
+            sdk::PermissionId {
+                instance: id.instance,
+                sequence: id.sequence,
+            },
+            option,
+            None,
+        )
+        .await
+    }
+
+    pub(in crate::studio::runtime) async fn decide_acp_permission(
+        &self,
+        target: AcpSessionTarget,
+        id: sdk::PermissionId,
+        option: Option<PermissionOptionId>,
+        decision: super::PermissionDecision,
+    ) -> Result<(), AcpBusinessFailure> {
+        self.answer_acp_permission_inner(target, id, option, Some(decision))
+            .await
+    }
+
+    async fn answer_acp_permission_inner(
+        &self,
+        target: AcpSessionTarget,
+        id: sdk::PermissionId,
+        option: Option<PermissionOptionId>,
+        tool_decision: Option<super::PermissionDecision>,
+    ) -> Result<(), AcpBusinessFailure> {
+        self.business_resources(&target)?
+            .answer_permission(id, option, tool_decision)
             .await
             .map_err(projection::failure)
     }
@@ -1023,10 +1164,6 @@ async fn observe_resident(
     observation: Option<sdk::Observer>,
     reattached: Option<sdk::Snapshot>,
 ) -> AcpSessionOpen {
-    let active_run = reattached
-        .as_ref()
-        .and_then(|snapshot| snapshot.active_run)
-        .map(projection::run);
     let snapshot = match reattached {
         Some(snapshot) => Some(snapshot),
         None => match acp.session() {
@@ -1034,6 +1171,11 @@ async fn observe_resident(
             Err(_) => None,
         },
     };
+    let active_run = observation
+        .as_ref()
+        .and(snapshot.as_ref())
+        .and_then(|snapshot| snapshot.active_run)
+        .map(projection::run);
     let history_incomplete = snapshot
         .as_ref()
         .is_some_and(|snapshot| snapshot.resumed_without_history);
@@ -1066,6 +1208,7 @@ async fn recover_resident(
     agent: &AgentDirectoryRecord,
     owner: crate::thread_assembler::SessionRuntime,
     acp: Arc<AcpResources>,
+    headless: bool,
 ) -> Result<OpenAttempt> {
     let retire = || OpenAttempt::Retire {
         owner,
@@ -1086,15 +1229,21 @@ async fn recover_resident(
         }
         Err(error) => return Err(error),
     };
-    let original = acp.take_observation().await;
-    let (observer, reattached) = if sdk.has_observation() && publication.is_none() {
-        (original, None)
-    } else if publication.is_none() {
+    if publication.is_none() && (headless || !sdk.has_observation()) {
         return Ok(OpenAttempt::AwaitPreparation(acp.completion.clone()));
+    }
+    let (observer, reattached) = if publication.is_none() {
+        (None, None)
+    } else if headless {
+        match sdk.allow_headless_input() {
+            Ok(()) => (None, None),
+            Err(sdk::Error::Closed) => return Ok(retire()),
+            Err(error) => return Err(projection::failure(error).into()),
+        }
     } else {
         match sdk.reobserve() {
             Ok(Some((observer, snapshot))) => (Some(observer), Some(snapshot)),
-            Ok(None) => (original, None),
+            Ok(None) => (None, None),
             Err(sdk::Error::Closed) => return Ok(retire()),
             Err(error) => return Err(projection::failure(error).into()),
         }
@@ -1145,12 +1294,17 @@ async fn record_acp_prompt_title(
 
 pub(super) enum AcpPrompt {
     User(Vec<ContentBlock>),
+    Replace {
+        content: Vec<ContentBlock>,
+        run: AcpRunId,
+    },
     PreparedUser {
         content: Vec<ContentBlock>,
         host_context: Vec<ContentBlock>,
         host_state: Option<AcpLatestTurnHostState>,
         operation_id: String,
         admission: sdk::UserPromptAdmission,
+        expected_active_run: Option<AcpRunId>,
     },
     InteractionWakeup(Box<ContentBlock>),
 }
@@ -1162,37 +1316,64 @@ pub(super) async fn submit_acp_prompt(
     let session = resources
         .session()
         .map_err(|_| projection::failure(sdk::Error::NotReady))?;
-    let (content, (host_context, host_state), client_input_id, admission) = match prompt {
-        AcpPrompt::User(content) => (content, workflow_host_context(resources).await?, None, None),
-        AcpPrompt::PreparedUser {
-            content,
-            host_context,
-            host_state,
-            operation_id,
-            admission,
-        } => (
-            content,
-            (host_context, host_state),
-            Some(operation_id),
-            Some(admission),
-        ),
-        AcpPrompt::InteractionWakeup(content) => {
-            return session
-                .submit_host_prompt(vec![*content], &resources.cancellation)
-                .await
-                .map_err(projection::failure);
-        }
-    };
-    session
-        .submit_with_admission(
-            content,
-            host_context,
-            client_input_id,
-            admission,
-            resources.retain_host_state_on_admission(host_state),
-        )
-        .await
-        .map_err(projection::failure)
+    let (content, (host_context, host_state), client_input_id, admission, expected_run) =
+        match prompt {
+            AcpPrompt::User(content) => (
+                content,
+                workflow_host_context(resources).await?,
+                None,
+                None,
+                None,
+            ),
+            AcpPrompt::Replace { content, run } => (
+                content,
+                workflow_host_context(resources).await?,
+                None,
+                None,
+                Some(run),
+            ),
+            AcpPrompt::PreparedUser {
+                content,
+                host_context,
+                host_state,
+                operation_id,
+                admission,
+                expected_active_run,
+            } => (
+                content,
+                (host_context, host_state),
+                Some(operation_id),
+                Some(admission),
+                expected_active_run,
+            ),
+            AcpPrompt::InteractionWakeup(content) => {
+                return session
+                    .submit_host_prompt(vec![*content], &resources.cancellation)
+                    .await
+                    .map_err(projection::failure);
+            }
+        };
+    let admitted = resources.retain_host_state_on_admission(host_state);
+    if let Some(run) = expected_run {
+        let run = sdk::RunId {
+            instance: run.instance,
+            sequence: run.sequence,
+        };
+        session
+            .replace_with_admission(
+                run,
+                content,
+                host_context,
+                resources.replacement_options(run, client_input_id, admission),
+                admitted,
+            )
+            .await
+    } else {
+        session
+            .submit_with_admission(content, host_context, client_input_id, admission, admitted)
+            .await
+    }
+    .map_err(projection::failure)
 }
 
 fn target(

@@ -107,12 +107,12 @@ GUI 提供“创建并连接飞书应用”与“连接已有应用”两条首�
 
 每个机器人使用规范化的本地受管目录 `data/bots/<bot-id>/workspace/`，会话文件由共享工作区规则划分。可选关联项目仅控制哪些桌面根会话可在启用 `toolsEnabled` 时使用四项机器人工具。设置中的模型路由在每条消息开始执行时冻结，在途回合继续使用当时选定的路由。
 
-外部连接器会话挂载两类 Studio 产品级会话工具。
+外部连接器会话挂载一套跨后端统一的 Studio 产品级会话工具（共十项），对 Bot 保持完全一致的工具名称、参数契约与返回形态，不拆分 Native 与 ACP 专属工具或参数，由 Rust 运行时按目标会话后端透明分发。
 
-会话查询工具、桌面与 HTTP 使用独立 History/Current reader。`read_session_messages` 使用显式 `ChatScope`（Class/All 与可选真实 parent）和固定 `HistoryCut`，返回 `HistoryEventsPage`/`HistoryEventDetail`，正文沿 `HistoryEventBodyRef` 读取；不能把 Current atom 当历史。`get_session.recentExecution` 只返回该 cut 的 typed History head。Plan/交互通过 Current `CurrentPlanHead`／`CurrentCollectionRef` 读取。搜索沿 History original-event 索引按预算推进，不展开展示组，不扩大到未声明的推理、工具输出或敏感回答。
+Native 目标沿独立 History/Current reader 读取：`read_session_messages` 使用显式 `ChatScope`（Class/All 与可选真实 parent）和固定 `HistoryCut`，返回 `HistoryEventsPage`/`HistoryEventDetail`，正文沿 `HistoryEventBodyRef` 读取；不能把 Current atom 当历史；`get_session.recentExecution` 只返回该 cut 的 typed History head；Plan/交互通过 Current `CurrentPlanHead`／`CurrentCollectionRef` 读取；搜索沿 History original-event 索引按预算推进，不展开展示组，不扩大到未声明的推理、工具输出或敏感回答。ACP 目标由运行时分发至 `acp_business` 驻留快照、协议 `EntryPage`、宿主工作流/Plan 与协议权限状态，投影为同一套工具返回结构；冷态 ACP 仅返回目录元数据与可用性说明，不隐式拉起外部进程，也不以本地 SQLite 报错阻断查询。
 
-- **跨项目会话查询与代发工具**：包括 `list_sessions`、`get_session`、`search_session_messages`、`read_session_messages` 与 `send_session_message`。查询覆盖所有本地项目，目录与内容复用现有所有者；正文搜索支持中文并按有界游标分页接续，不将截断预览或局部扫描当作全量搜索结果，且只读查询不启动执行所有者。`send_session_message` 走标准用户输入受理链，通过稳定操作身份防止重复执行；附件仅允许引用来源会话已归档的可靠资源并导入目标会话，代发来源保持可见，不赋予系统级或审批级特权。系统不向模型提供创建、停止或归档会话的管理工具。
-- **跨会话待决交互决议工具**：包括 `read_session_interaction`、`approve_session_plan`、`revise_session_plan`、`answer_session_questions` 与 `decide_session_tool_approval`，供可信入站用户在飞书聊天中显式指示时，代为处理其他本地会话的待决交互（具体契约见 §27.7）。
+- **跨项目会话查询与代发工具**：包括 `list_sessions`、`get_session`、`search_session_messages`、`read_session_messages` 与 `send_session_message`。查询覆盖所有本地项目与 Native/ACP 两类会话（`list_sessions` 的 `running` / `attention` 过滤同时纳入 `acp_activity` 投影），目录与内容复用现有所有者；正文搜索支持中文并按有界游标分页接续，不将截断预览或局部扫描当作全量搜索结果，冷态 ACP 安全跳过并在覆盖说明中如实标注，且只读查询不启动执行所有者。`send_session_message` 走目标后端标准用户输入受理链，通过稳定操作身份防止重复执行；针对冷态 ACP 先按原绑定产品/账号/目录/远端会话 ID 自动恢复（绝不隐式新建），运行中 ACP 走 Composer 级单槽原子停止并发送（`replace`）；附件仅允许引用来源会话已归档的可靠资源并经统一通道导入目标会话，代发来源保持可见，不赋予系统级或审批级特权。系统不向模型提供创建、停止或归档会话的管理工具。
+- **跨会话待决交互决议工具**：包括 `read_session_interaction`、`approve_session_plan`、`revise_session_plan`、`answer_session_questions` 与 `decide_session_tool_approval`，供可信入站用户在飞书聊天中显式指示时，代为处理其他本地会话（含 Native 与 ACP）的待决交互（具体契约见 §27.7）。
 
 ## 27.4 入站授权与会话映射
 
@@ -183,12 +183,12 @@ GUI 提供“创建并连接飞书应用”与“连接已有应用”两条首�
 
 上述工具不提供扫码注册、凭据修改或远程授权管理能力，也不借用内部智能体协作消息通道发送；`send_bot_message` 属于外部写操作，不具备只读程序化调用（Programmatic）豁免资格。每个 `Thread` 持有独立的工具实例，底层物理机器人服务通过宿主能力安全共享。
 
-与之相对，**飞书连接器会话** 额外挂载十项跨项目 Studio 会话工具：
+与之相对，**飞书连接器会话** 额外挂载十项跨项目、跨后端统一的 Studio 会话工具（Bot 侧始终调用同一套工具与参数，运行时按目标会话后端分发至 Native 或 ACP）：
 
-1. **五项会话查询与消息提交工具**：`list_sessions`（目录分页）、`get_session`（状态读取）、`search_session_messages`（正文搜索）、`read_session_messages`（历史分页）与 `send_session_message`（消息提交）。单次列表或历史分页上限为 100 条；正文搜索单次最多扫描 32 个内容页或分块、返回最多 10 条命中，长正文按 32 KiB 分块读取，游标绑定查询条件并保留跨块匹配尾部（当返回 `complete=false` 时调用方须继续分页查询，不得提前报告无结果）。`send_session_message` 的幂等身份由调用方 `Thread`、`Turn`、工具调用 ID 与目标会话共同派生，附件参数仅接受来源 `Thread` 已归档的可靠附件 ID。
-2. **五项待决交互读取与决议工具**：`read_session_interaction`（读取单个待决交互全文）、`approve_session_plan`（批准计划）、`revise_session_plan`（要求修改计划）、`answer_session_questions`（回答提问）与 `decide_session_tool_approval`（裁决工具审批）。这些工具仅对其他非归档会话中仍处于待决状态的交互产生新决议，并与桌面端共用同一个 `resolve_interaction` 提交边界：
-   - `get_session` 的待决列表仅返回交互种类、用途、问题概要与选项摘要，完整正文须通过 `read_session_interaction` 按交互身份按需读取；
-   - 计划决议按计划确认问题构造 `Approve` 或 `Revise` 加必填反馈（遵循计划状态机长度上限）；普通提问将答案按问题 ID 映射至所选选项标签及／或自由文本；工具审批决议携带批准或拒绝及拒绝理由；
+1. **五项会话查询与消息提交工具**：`list_sessions`（目录分页，`running`/`attention` 过滤同时覆盖 Native 状态与 `acp_activity` 投影）、`get_session`（状态读取，热态 ACP 汇总驻留快照、宿主 Plan/工作流与待决交互，冷态 ACP 返回元数据与冷态说明）、`search_session_messages`（正文搜索，热态 ACP 扫描驻留 `EntryPage` 并合并命中，冷态 ACP 安全跳过且如实记录未扫描覆盖范围，不中断跨项目扫描）、`read_session_messages`（历史分页，热态 ACP 转换驻留 `EntryPage`，冷态 ACP 返回结构化不可读说明而非数据库错误）与 `send_session_message`（消息提交，冷态 ACP 先按原绑定自动 `recover_acp_session`，运行中 ACP 走 Composer 级单槽原子 `replace`）。单次列表或历史分页上限为 100 条；正文搜索单次最多扫描 32 个内容页或分块、返回最多 10 条命中，长正文按 32 KiB 分块读取，游标绑定查询条件并保留跨块匹配尾部（当返回 `complete=false` 时调用方须继续分页查询，不得提前报告无结果）。`send_session_message` 的幂等身份由调用方 `Thread`、`Turn`、工具调用 ID 与目标会话共同派生，附件参数仅接受来源 `Thread` 已归档的可靠附件 ID，ACP 目标经统一 `AcpChannel` 交付。
+2. **五项待决交互读取与决议工具**：`read_session_interaction`（读取单个待决交互全文）、`approve_session_plan`（批准计划）、`revise_session_plan`（要求修改计划）、`answer_session_questions`（回答提问）与 `decide_session_tool_approval`（裁决工具审批）。这些工具仅对其他非归档会话中仍处于待决状态的交互产生新决议，Native 目标走 `resolve_interaction`，ACP 目标由运行时按编码后的统一 `interaction_id` 分发至宿主交互（`answer_acp_host_interaction`）或协议权限（`answer_acp_permission`）：
+   - `get_session` 的待决列表将 Native 交互与 ACP 宿主交互／协议权限统一投影为同一概要结构（种类、用途、问题概要与选项摘要），完整正文须通过 `read_session_interaction` 按交互身份按需读取；
+   - 计划决议按计划确认问题构造 `Approve` 或 `Revise` 加必填反馈（遵循计划状态机长度上限）；普通提问将答案按问题 ID 映射至所选选项标签及／或自由文本；工具审批决议统一携带 `(approve, reason)`，不暴露 ACP 专属选项参数——针对 ACP 协议权限请求，运行时将 `approve=true` 严格映射至 `allow_once`（绝不静默升级为 `allow_always`），将 `approve=false` 映射至 `reject_once`（缺少拒绝选项时退回 `Cancelled`），对端无匹配选项时明确报错；
    - 决议操作身份由调用方 `Thread`、`Turn`、工具调用 ID 与目标交互身份共同派生；交互完成决议退出待决快照后，重复调用仍可依据统一交互事实核对归属、种类与原决定，相同决定幂等返回原终态，不同决定明确报冲突错误。
 
 ## 27.8 桌面界面（GUI）与客户端状态

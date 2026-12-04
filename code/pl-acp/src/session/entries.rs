@@ -13,6 +13,55 @@ pub enum EntryKind {
     Thought,
 }
 
+/// Stable entry category (independent of later tool call updates).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HistoryKind {
+    User,
+    Assistant,
+    Tool,
+    Other,
+}
+
+/// Instance-local history boundary. Only pass a cut returned by this Session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HistoryCut {
+    pub instance: u64,
+    pub through: usize,
+    pub entries: usize,
+}
+
+#[derive(Debug)]
+pub struct HistoryHead {
+    pub index: usize,
+    pub kind: HistoryKind,
+    /// Bounded preview of user/assistant text, excluding thoughts.
+    pub preview: String,
+}
+
+#[derive(Debug)]
+pub struct HistoryPage {
+    pub cut: HistoryCut,
+    pub entries: Vec<HistoryHead>,
+    /// Exclusive entry index for the next (older) page at this cut.
+    pub before: Option<usize>,
+}
+
+/// Ordered content from one resident entry, shared with the display model.
+#[derive(Debug)]
+pub enum HistoryEntry {
+    Message(Vec<(EntryKind, Arc<ContentChunk>)>),
+    /// Latest projection of a tool anchored within the cut.
+    Tool(Arc<ToolCall>),
+    Other(Arc<SessionUpdate>),
+}
+
+#[derive(Debug)]
+pub struct HistoryText {
+    pub text: String,
+    /// Next UTF-8 byte offset in concatenated user/assistant text.
+    pub next: Option<usize>,
+}
+
 /// A change at a stable, zero-based position in the current session instance.
 #[derive(Debug, Clone, PartialEq)]
 pub enum EntryChange {
@@ -128,6 +177,92 @@ pub(super) enum Item {
 }
 
 impl Thread {
+    pub(super) fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub(super) fn history_head(&self, index: usize, through: Position) -> HistoryHead {
+        let kind = match &self.entries[index] {
+            Entry::User { .. } => HistoryKind::User,
+            Entry::Assistant(_) => HistoryKind::Assistant,
+            Entry::Tool(_) => HistoryKind::Tool,
+            Entry::Other(_) => HistoryKind::Other,
+        };
+        HistoryHead {
+            index,
+            kind,
+            preview: self
+                .history_text(index, through, 0, 256)
+                .expect("zero is always a valid text offset")
+                .text,
+        }
+    }
+
+    pub(super) fn history_entry(&self, index: usize, through: Position) -> HistoryEntry {
+        let parts = match &self.entries[index] {
+            Entry::User { part, .. } => std::slice::from_ref(part),
+            Entry::Assistant(parts) => parts,
+            Entry::Tool(tool) => return HistoryEntry::Tool(tool.value.clone()),
+            Entry::Other(update) => return HistoryEntry::Other(update.value.clone()),
+        };
+        HistoryEntry::Message(
+            parts
+                .iter()
+                .flat_map(|part| {
+                    part.chunks
+                        .iter()
+                        .take_while(move |chunk| chunk.position < through)
+                        .map(|chunk| (part.kind, chunk.value.clone()))
+                })
+                .collect(),
+        )
+    }
+
+    pub(super) fn history_text(
+        &self,
+        index: usize,
+        through: Position,
+        offset: usize,
+        limit: usize,
+    ) -> Result<HistoryText, super::Error> {
+        let parts = match &self.entries[index] {
+            Entry::User { part, .. } => std::slice::from_ref(part),
+            Entry::Assistant(parts) => parts,
+            _ => &[],
+        };
+        let mut text = String::new();
+        let mut skip = offset;
+        for part in parts.iter().filter(|part| part.kind != EntryKind::Thought) {
+            for chunk in part
+                .chunks
+                .iter()
+                .take_while(|chunk| chunk.position < through)
+            {
+                let ContentBlock::Text(block) = &chunk.value.content else {
+                    continue;
+                };
+                if skip >= block.text.len() {
+                    skip -= block.text.len();
+                    continue;
+                }
+                let remaining = block.text.get(skip..).ok_or(super::Error::InvalidOption)?;
+                skip = 0;
+                let take = remaining.floor_char_boundary(limit.saturating_sub(text.len()));
+                text.push_str(&remaining[..take]);
+                if take < remaining.len() {
+                    return Ok(HistoryText {
+                        next: Some(offset + text.len()),
+                        text,
+                    });
+                }
+            }
+        }
+        if skip != 0 {
+            return Err(super::Error::InvalidOption);
+        }
+        Ok(HistoryText { text, next: None })
+    }
+
     pub(super) fn prompt(
         &mut self,
         position: Position,

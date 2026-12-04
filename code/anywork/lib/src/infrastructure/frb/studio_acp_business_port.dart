@@ -257,8 +257,15 @@ final class _FrbAcpPreparedComposer
       final attachments = await Future.wait(
         _request.attachments.map(_bridgeAttachment),
       );
+      final expectedRun = _request.expectedActiveRun;
       final receipt = await _acpBusinessCall(
-        () => handle.submit(text: _request.text, attachments: attachments),
+        () => handle.submitWithExpectedRun(
+          text: _request.text,
+          attachments: attachments,
+          expectedActiveRun: expectedRun == null
+              ? null
+              : acp_mapper.acpRunToFrb(expectedRun),
+        ),
         command: 'submitComposer',
       );
       return _acpComposerReceiptFromFrb(receipt);

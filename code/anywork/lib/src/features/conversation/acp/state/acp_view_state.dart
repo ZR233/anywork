@@ -415,7 +415,6 @@ enum AcpComposerBlockerKind {
   configPending,
   configError,
   sending,
-  running,
 }
 
 @freezed
@@ -424,6 +423,14 @@ abstract class AcpComposerBlocker with _$AcpComposerBlocker {
     required AcpComposerBlockerKind kind,
     String? detail,
   }) = _AcpComposerBlocker;
+}
+
+enum AcpComposerPrimaryActionKind {
+  stop,
+  sendAndContinue,
+  stopping,
+  continuing,
+  send,
 }
 
 @freezed
@@ -453,6 +460,27 @@ abstract class AcpComposerViewState with _$AcpComposerViewState {
 
   bool get hasSendableInput =>
       draftText.trim().isNotEmpty || attachments.isNotEmpty;
+
+  bool get canCancelPreparation =>
+      submitting &&
+      !isRunning &&
+      blocker?.kind != AcpComposerBlockerKind.sending;
+
+  AcpComposerPrimaryActionKind get primaryActionKind {
+    if (blocker?.kind == AcpComposerBlockerKind.sending) {
+      return AcpComposerPrimaryActionKind.continuing;
+    }
+    if (interrupting) return AcpComposerPrimaryActionKind.stopping;
+    if (submitting && !canCancelPreparation) {
+      return AcpComposerPrimaryActionKind.continuing;
+    }
+    if (canCancelPreparation || (isRunning && !hasSendableInput)) {
+      return AcpComposerPrimaryActionKind.stop;
+    }
+    return isRunning
+        ? AcpComposerPrimaryActionKind.sendAndContinue
+        : AcpComposerPrimaryActionKind.send;
+  }
 }
 
 enum AcpSessionStatusPhase {

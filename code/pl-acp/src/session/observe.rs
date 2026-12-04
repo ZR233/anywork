@@ -5,7 +5,10 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::sync::{OwnedSemaphorePermit, watch};
 use tokio_util::sync::CancellationToken;
 
-use super::entries::{Cursor, EntryChange, EntryKind, Item, Position, Thread};
+use super::entries::{
+    Cursor, EntryChange, EntryKind, HistoryCut, HistoryEntry, HistoryPage, HistoryText, Item,
+    Position, Thread,
+};
 use super::{Completed, Error, PermissionId, RunId, TimedTextPerformance, message_size, schema::*};
 
 const PAGE_ITEMS: usize = 32;
@@ -98,6 +101,9 @@ struct Feed {
     next: Position,
     cursor: Cursor,
     closed: bool,
+    /// An intentionally headless session still accepts host input. It has no
+    /// delivery cursor until an observer claims a fresh snapshot cut.
+    parked: bool,
     thread: Thread,
     deliveries: BTreeMap<Position, Delivery>,
     dirty_tools: HashMap<usize, Position>,
@@ -364,6 +370,7 @@ pub struct Observer {
     initialized: Option<Box<Event>>,
     replacement_completed: Option<Box<Completed>>,
     replacement_ready: Option<NewSessionResponse>,
+    replacement_host_run: Option<RunId>,
     replacement_controls: VecDeque<Arc<SessionNotification>>,
     ended: bool,
 }
@@ -377,6 +384,13 @@ impl Observer {
         }
         if let Some(initialized) = self.initialized.take() {
             return Some(*initialized);
+        }
+        if self.replacement_ready.is_none()
+            && let Some(run) = self.replacement_host_run.take()
+        {
+            // Ready establishes the snapshot cut. Restore the host origin of
+            // its active run before any live completion at or after the cut.
+            return Some(Event::HostPromptStarted(run));
         }
         loop {
             self.changed.borrow_and_update();
@@ -455,6 +469,13 @@ pub(super) fn channel() -> (Sender, Observer) {
     make_channel(Feed::default())
 }
 
+pub(super) fn parked() -> Sender {
+    make_sender(Feed {
+        parked: true,
+        ..Feed::default()
+    })
+}
+
 pub(super) fn probe_channel() -> (Sender, Observer) {
     make_channel(Feed {
         probe: Some(Probe::default()),
@@ -463,16 +484,99 @@ pub(super) fn probe_channel() -> (Sender, Observer) {
 }
 
 fn make_channel(feed: Feed) -> (Sender, Observer) {
-    let sender = Sender {
-        feed: Arc::new(Mutex::new(feed)),
-        changed: watch::channel(()).0,
-        lifetime: CancellationToken::new(),
-    };
+    let sender = make_sender(feed);
     let observer = sender.observer();
     (sender, observer)
 }
 
+fn make_sender(feed: Feed) -> Sender {
+    Sender {
+        feed: Arc::new(Mutex::new(feed)),
+        changed: watch::channel(()).0,
+        lifetime: CancellationToken::new(),
+    }
+}
+
 impl Sender {
+    fn history<T>(
+        &self,
+        instance: u64,
+        cut: Option<HistoryCut>,
+        read: impl FnOnce(HistoryCut, &Thread) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let feed = lock(&self.feed);
+        if feed.closed {
+            return Err(Error::Closed);
+        }
+        if feed.probe.is_some() {
+            return Err(Error::Unsupported);
+        }
+        let head = HistoryCut {
+            instance,
+            through: feed.next,
+            entries: feed.thread.len(),
+        };
+        let cut = cut.unwrap_or(head);
+        if cut.instance != instance || cut.through > head.through || cut.entries > head.entries {
+            return Err(Error::Stale);
+        }
+        read(cut, &feed.thread)
+    }
+
+    pub(super) fn history_page(
+        &self,
+        instance: u64,
+        cut: Option<HistoryCut>,
+        before: Option<usize>,
+        limit: usize,
+    ) -> Result<HistoryPage, Error> {
+        self.history(instance, cut, |cut, thread| {
+            let end = before.unwrap_or(cut.entries);
+            if end > cut.entries {
+                return Err(Error::Stale);
+            }
+            let start = end.saturating_sub(limit);
+            Ok(HistoryPage {
+                cut,
+                entries: (start..end)
+                    .rev()
+                    .map(|index| thread.history_head(index, cut.through))
+                    .collect(),
+                before: (start > 0).then_some(start),
+            })
+        })
+    }
+
+    pub(super) fn history_entry(
+        &self,
+        cut: HistoryCut,
+        instance: u64,
+        index: usize,
+    ) -> Result<HistoryEntry, Error> {
+        self.history(instance, Some(cut), |cut, thread| {
+            if index >= cut.entries {
+                return Err(Error::Stale);
+            }
+            Ok(thread.history_entry(index, cut.through))
+        })
+    }
+
+    pub(super) fn history_text(
+        &self,
+        cut: HistoryCut,
+        instance: u64,
+        index: usize,
+        offset: usize,
+        limit: usize,
+    ) -> Result<HistoryText, Error> {
+        self.history(instance, Some(cut), |cut, thread| {
+            if index >= cut.entries {
+                return Err(Error::Stale);
+            }
+            thread.history_text(index, cut.through, offset, limit)
+        })
+    }
+
     fn observer(&self) -> Observer {
         Observer {
             feed: self.feed.clone(),
@@ -481,6 +585,7 @@ impl Sender {
             initialized: None,
             replacement_completed: None,
             replacement_ready: None,
+            replacement_host_run: None,
             replacement_controls: VecDeque::new(),
             ended: false,
         }
@@ -491,9 +596,11 @@ impl Sender {
         initialized: Event,
         completed: Option<Completed>,
         ready: NewSessionResponse,
+        active_host_run: Option<RunId>,
     ) -> Observer {
         self.lifetime = CancellationToken::new();
         let mut feed = lock(&self.feed);
+        feed.parked = false;
         let end = feed.next;
         feed.cursor = Cursor::default();
         feed.freeze(end);
@@ -507,8 +614,20 @@ impl Sender {
         observer.initialized = Some(Box::new(initialized));
         observer.replacement_completed = completed.map(Box::new);
         observer.replacement_ready = Some(ready);
+        observer.replacement_host_run = active_host_run;
         observer.replacement_controls = controls.into_iter().map(|(_, update)| update).collect();
         observer
+    }
+
+    pub(super) fn is_parked(&self) -> bool {
+        lock(&self.feed).parked
+    }
+
+    /// Renew a lost delivery window for headless input without creating an
+    /// Observer or replaying its backlog.
+    pub(super) fn park_after_loss(&mut self) {
+        self.lifetime = CancellationToken::new();
+        lock(&self.feed).parked = true;
     }
 
     pub(super) fn close(&mut self) {
@@ -516,10 +635,8 @@ impl Sender {
         feed.closed = true;
         feed.plan = None;
         feed.commands = None;
-        let retired = self
-            .lifetime
-            .is_cancelled()
-            .then(|| std::mem::take(&mut feed.thread));
+        let retired =
+            (feed.parked || self.lifetime.is_cancelled()).then(|| std::mem::take(&mut feed.thread));
         drop(feed);
         self.changed.send_replace(());
         drop(retired);
@@ -576,7 +693,7 @@ impl Sender {
         projected: bool,
     ) {
         let mut feed = lock(&self.feed);
-        let attached = !self.lifetime.is_cancelled();
+        let attached = !feed.parked && !self.lifetime.is_cancelled();
         if let Some(probe) = &mut feed.probe {
             if !attached {
                 return;
@@ -615,6 +732,12 @@ impl Sender {
             return None;
         }
         let position = feed.position();
+        // Outstanding permission events are charged to the SDK's existing
+        // responder/observation budget and retired when answered or cancelled.
+        // They must remain deliverable if a desktop attaches before settlement.
+        if feed.parked && !matches!(event, Event::Permission { .. }) {
+            return Some(position);
+        }
         if matches!(event, Event::Ready(_)) {
             feed.freeze(position);
         }
@@ -652,6 +775,171 @@ mod tests {
         ToolCall::new("tool", title).raw_output(output)
     }
 
+    fn completion(run: RunId) -> Event {
+        Event::Completed(Completed {
+            run,
+            completion_sequence: run.sequence,
+            result: Ok(PromptResponse::new(StopReason::EndTurn)),
+            summary: String::new(),
+            truncated: false,
+            text_performance: None,
+            successful_prompt_window: None,
+        })
+    }
+
+    fn plan(index: usize) -> SessionUpdate {
+        SessionUpdate::Plan(Plan::new(vec![PlanEntry::new(
+            format!("plan-{index}"),
+            PlanEntryPriority::Medium,
+            PlanEntryStatus::Pending,
+        )]))
+    }
+
+    fn commands(index: usize) -> SessionUpdate {
+        SessionUpdate::AvailableCommandsUpdate(AvailableCommandsUpdate::new(vec![
+            AvailableCommand::new(format!("command-{index}"), "test command"),
+        ]))
+    }
+
+    #[tokio::test]
+    async fn slow_attached_observer_never_loses_run_start_or_completion() {
+        let (mut sender, mut observer) = channel();
+        sender
+            .send(Event::Ready(NewSessionResponse::new("session")), None)
+            .unwrap();
+        let run = RunId {
+            instance: 1,
+            sequence: 1,
+        };
+        let next = RunId { sequence: 2, ..run };
+        sender.send(Event::HostPromptStarted(run), None).unwrap();
+        assert!(matches!(observer.recv().await, Some(Event::Ready(_))));
+        assert!(matches!(observer.recv().await, Some(Event::HostPromptStarted(id)) if id == run));
+
+        sender.send(completion(run), None).unwrap();
+        sender.send(Event::HostPromptStarted(next), None).unwrap();
+        for index in 0..350 {
+            sender
+                .send(Event::ModeSet(format!("mode-{index}").into()), None)
+                .unwrap();
+            sender
+                .send(
+                    Event::Configured(SetSessionConfigOptionResponse::new(vec![])),
+                    None,
+                )
+                .unwrap();
+            sender.update(notification(plan(index)), None, false);
+        }
+        sender.send(completion(next), None).unwrap();
+        sender.close();
+        assert!(matches!(observer.recv().await, Some(Event::Completed(done)) if done.run == run));
+        assert!(matches!(observer.recv().await, Some(Event::HostPromptStarted(id)) if id == next));
+        for index in 0..350 {
+            assert!(
+                matches!(observer.recv().await, Some(Event::ModeSet(id)) if id == SessionModeId::new(format!("mode-{index}")))
+            );
+            assert!(matches!(observer.recv().await, Some(Event::Configured(_))));
+            assert!(
+                matches!(observer.recv().await, Some(Event::Update(value, _)) if value.update == plan(index))
+            );
+        }
+        assert!(matches!(observer.recv().await, Some(Event::Completed(done)) if done.run == next));
+        assert!(observer.recv().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn parked_feed_keeps_no_control_backlog_and_attaches_at_one_cut() {
+        let mut sender = parked();
+        let run = RunId {
+            instance: 1,
+            sequence: 1,
+        };
+        let active = RunId { sequence: 2, ..run };
+        let next = RunId { sequence: 3, ..run };
+        sender
+            .send(Event::Ready(NewSessionResponse::new("session")), None)
+            .unwrap();
+        let text = SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::Text(
+            TextContent::new("headless history"),
+        )));
+        sender.update(notification(text), None, false);
+        for index in 0..520 {
+            sender
+                .send(Event::ModeSet(format!("mode-{index}").into()), None)
+                .unwrap();
+            sender
+                .send(
+                    Event::Configured(SetSessionConfigOptionResponse::new(vec![])),
+                    None,
+                )
+                .unwrap();
+            sender.send(completion(run), None).unwrap();
+            sender.update(notification(plan(index)), None, false);
+            sender.update(notification(commands(index)), None, false);
+        }
+        assert!(lock(&sender.feed).deliveries.is_empty());
+        let id = PermissionId {
+            instance: 1,
+            sequence: 1,
+        };
+        let request = RequestPermissionRequest::new(
+            "session",
+            ToolCallUpdate::new("tool", ToolCallUpdateFields::new()),
+            vec![],
+        );
+        sender
+            .send(Event::Permission { id, request }, None)
+            .unwrap();
+        assert_eq!(lock(&sender.feed).deliveries.len(), 1);
+        let mut observer = sender.reobserve(
+            Event::Initialized {
+                capabilities: Box::default(),
+                server_info: None,
+            },
+            match completion(run) {
+                Event::Completed(done) => Some(done),
+                _ => unreachable!(),
+            },
+            NewSessionResponse::new("session").modes(SessionModeState::new("mode-519", vec![])),
+            Some(active),
+        );
+        sender.send(completion(active), None).unwrap();
+        sender.send(Event::HostPromptStarted(next), None).unwrap();
+        sender.send(completion(next), None).unwrap();
+        sender.close();
+        assert!(matches!(
+            observer.recv().await,
+            Some(Event::Initialized { .. })
+        ));
+        assert!(
+            matches!(observer.recv().await, Some(Event::EntryPage { changes }) if changes.len() == 1)
+        );
+        assert!(
+            matches!(observer.recv().await, Some(Event::Update(value, _)) if value.update == plan(519))
+        );
+        assert!(
+            matches!(observer.recv().await, Some(Event::Update(value, _)) if value.update == commands(519))
+        );
+        assert!(matches!(observer.recv().await, Some(Event::Completed(done)) if done.run == run));
+        assert!(
+            matches!(observer.recv().await, Some(Event::Ready(value)) if value.modes.as_ref().is_some_and(|modes| modes.current_mode_id == SessionModeId::new("mode-519")))
+        );
+        assert!(
+            matches!(observer.recv().await, Some(Event::HostPromptStarted(actual)) if actual == active)
+        );
+        assert!(
+            matches!(observer.recv().await, Some(Event::Permission { id: actual, .. }) if actual == id)
+        );
+        assert!(
+            matches!(observer.recv().await, Some(Event::Completed(done)) if done.run == active)
+        );
+        assert!(
+            matches!(observer.recv().await, Some(Event::HostPromptStarted(actual)) if actual == next)
+        );
+        assert!(matches!(observer.recv().await, Some(Event::Completed(done)) if done.run == next));
+        assert!(observer.recv().await.is_none());
+    }
+
     #[tokio::test]
     async fn replacing_a_tool_a_thousand_times_keeps_only_current_and_cut_payloads() {
         let (mut sender, observer) = channel();
@@ -683,6 +971,7 @@ mod tests {
             },
             None,
             NewSessionResponse::new("session"),
+            None,
         );
         for index in 0..1000 {
             sender.update(

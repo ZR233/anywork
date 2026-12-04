@@ -14,9 +14,20 @@ impl AcpResources {
 
     pub(crate) async fn close_with_purpose(&self, purpose: ClosePurpose) -> AcpCloseOutcome {
         self.cancel();
+        // A replacement releases the member operation gate while waiting for the
+        // SDK. Do not retire storage before its attachment publication settles.
+        let Ok(_publication) =
+            tokio::time::timeout_at(self.cleanup.deadline(), self.composer_publication.lock())
+                .await
+        else {
+            let mut outcome = self.outcome().await;
+            outcome.local_complete = false;
+            outcome
+                .driver_error
+                .get_or_insert_with(|| "ACP Composer publication remains pending".into());
+            return outcome;
+        };
         let _gate = self.association_gate.lock().await;
-        // Releases only the original observation; SDK cancellation settles pending permissions.
-        self.retained_observation.lock().await.take();
         let mut owned = self.owned.lock().await;
         self.close_unpublished_and_projections(&mut owned).await;
         let mut host_mcp = self.host_mcp.lock().await;

@@ -106,6 +106,9 @@ pub struct AcpSubmitComposerRequest {
     pub text: String,
     #[serde(default)]
     pub attachments: Vec<crate::ComposerAttachmentSource>,
+    /// The observed SDK run to stop before sending. Omitting it requests idle-only admission.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_active_run: Option<AcpRunId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
