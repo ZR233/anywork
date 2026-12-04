@@ -1,5 +1,4 @@
-import 'package:anywork_client/statistics.dart'
-    show BillingPolicy, OveragePolicy;
+import 'package:anywork_client/models.dart' show BillingPolicy, OveragePolicy;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/widget_previews.dart';
 

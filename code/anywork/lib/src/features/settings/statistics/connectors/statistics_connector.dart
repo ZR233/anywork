@@ -1,4 +1,4 @@
-import 'package:anywork_client/statistics_ports.dart' show UsageCostGroupBy;
+import 'package:anywork_client/models.dart' show UsageCostGroupBy;
 
 import '../../../../domain/models/cost_ledger.dart';
 import '../../../../presentation/providers/cost_ledger_provider.dart';

@@ -1,7 +1,7 @@
-import 'package:anywork_client/statistics.dart' show ModelPricingView;
+import 'package:anywork_client/models.dart' show ModelPricingView;
 import 'package:intl/intl.dart';
 
-import '../../../../shared/billing/cost_overview.dart';
+import '../../../../shared/billing/cost_format.dart';
 
 import 'package:material_ui/material_ui.dart';
 
@@ -369,10 +369,11 @@ class AccountModelPriceRow extends StatelessWidget {
                           AccountSelectableText(
                             prices[i].$2 == null || currency == null
                                 ? l10n.costUnknown
-                                : costMoneyLabel(
-                                    context,
+                                : formatCostAmount(
                                     currency!,
                                     prices[i].$2!,
+                                    locale: Localizations.localeOf(context)
+                                        .toLanguageTag(),
                                   ),
                             style: Theme.of(context).textTheme.titleLarge
                                 ?.copyWith(fontWeight: FontWeight.w700),

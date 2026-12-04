@@ -137,8 +137,6 @@ StatisticsRepository createStatisticsRepository({
 }) => StatisticsRepositoryImpl(feed: feed, owner: owner);
 
 /// Optional grouping of committed costs; names match the HTTP query.
-enum UsageCostGroupBy { agent, account, model, purpose, utcDay }
-
 /// Committed ledger read, separate from the performance observation feed.
 abstract interface class UsageCostQueryPort {
   /// Without IDs, selects the global scope. [agentId] requires [sessionId],

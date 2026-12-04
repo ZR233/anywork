@@ -5,7 +5,6 @@ import 'package:anywork/src/features/settings/statistics/widgets/cost_statistics
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/shared/billing/cost_overview.dart';
 import 'package:anywork_client/statistics.dart' hide AccountModelKey;
-import 'package:anywork_client/statistics_ports.dart' show UsageCostGroupBy;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 

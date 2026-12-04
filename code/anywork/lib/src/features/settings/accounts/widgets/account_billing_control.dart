@@ -1,4 +1,4 @@
-import 'package:anywork_client/statistics.dart';
+import 'package:anywork_client/models.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../l10n/studio_l10n.dart';

@@ -1,4 +1,4 @@
-import 'package:anywork_client/statistics.dart' show BillingPolicy;
+import 'package:anywork_client/models.dart' show BillingPolicy;
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../l10n/app_localizations.dart';

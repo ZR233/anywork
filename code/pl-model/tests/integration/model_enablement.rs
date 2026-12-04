@@ -894,9 +894,11 @@ fn official_catalogs_keep_vendor_identity_sources_and_exact_rates_separate() {
     assert!(tariffs > 0);
     assert_eq!(
         providers,
-        ["openai", "google", "deepseek", "xai", "zhipu", "xiaomi"]
-            .into_iter()
-            .map(str::to_owned)
-            .collect()
+        [
+            "openai", "google", "deepseek", "xai", "zhipu", "xiaomi", "minimax"
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
     );
 }

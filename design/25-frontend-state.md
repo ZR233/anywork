@@ -420,6 +420,8 @@ feed 的首帧是注册时同一 revision 的完整基线，之后只接纳更�
 
 ## 25.14 账号分域与可预览呈现
 
+账号和 ACP 的计费呈现通过 `anywork_client/models.dart` 复用不可变费用、费率及计费策略值。账号费率只依赖共享十进制格式化，统计分组维度随查询值公开，统计仓储和传输由既有业务所有者接入。
+
 账号重构采用分域 SDK 与功能优先的呈现架构：`Rust 既有所有者 → typed 端口 / adapter → 对应领域 Repository → 生成式 AsyncNotifier / Freezed ViewState → Connector → 纯 View`。这是账号及必要共享消费者的局部演进，不移植全应用架构或统计专用分页、读取作用域与 ACK 协议。
 
 仅依赖已有输入的显示转换归账号 `state` 纯 Dart 模块，不与 SDK 业务投影放在同一入口。Gemini 连接方式、官方地址分类与预设匹配由生产 ViewModel、交互预览和单元测试直接共享；转换保持精确协议判别、真实 URI host 校验及模板指导优先级，不修改原始输入，也不新增保存限制。预览不得为了纯转换导入业务 ViewModel 或保留复制算法、兼容转发。

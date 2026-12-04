@@ -1,4 +1,4 @@
-import 'package:anywork_client/statistics.dart'
+import 'package:anywork_client/models.dart'
     show BillingPolicy, ModelPricingView;
 import 'package:freezed_annotation/freezed_annotation.dart';
 

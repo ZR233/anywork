@@ -1,14 +1,11 @@
-import 'package:anywork_client/statistics.dart' show CostSummary;
-
-import '../../../../shared/billing/cost_overview.dart';
-
 import 'package:anywork_client/models.dart'
-    show formatTokenCount, tokenCountUnknown;
+    show CostSummary, formatTokenCount, tokenCountUnknown;
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../app/theme/studio_tokens.dart';
 import '../../../../l10n/app_localizations.dart';
 import '../../../../l10n/studio_l10n.dart';
+import '../../../../shared/billing/cost_overview.dart';
 import '../../../../shared/status_detail_panel.dart';
 import '../../../../shared/studio_chrome.dart';
 import '../../../../shared/studio_context_usage_ring.dart';

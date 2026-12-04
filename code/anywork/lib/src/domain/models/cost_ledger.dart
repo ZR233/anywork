@@ -1,5 +1,4 @@
 import 'package:anywork_client/statistics.dart';
-import 'package:anywork_client/statistics_ports.dart' show UsageCostGroupBy;
 
 /// The grouped product projection is returned atomically with its own totals.
 typedef CostLedgerGroup = ({String? id, int? utcDay, CostSummary costs});

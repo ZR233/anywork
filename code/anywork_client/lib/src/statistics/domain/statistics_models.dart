@@ -9,6 +9,9 @@ import '../agent/domain/agent_statistics_models.dart'
 export '../../models/usage_diagnostics.dart'
     show FirstOutputSource, UsageReportStatus, MetricAvailability;
 
+/// Grouping dimensions for a cost ledger query.
+enum UsageCostGroupBy { agent, account, model, purpose, utcDay }
+
 /// Owns its backing storage. Reusing this value never exposes a caller-owned mutable list.
 final class StatisticsMaterial<T> extends UnmodifiableListView<T> {
   StatisticsMaterial(Iterable<T> source) : super(List<T>.unmodifiable(source));

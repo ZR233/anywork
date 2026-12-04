@@ -64,8 +64,10 @@ export 'src/statistics/agent/domain/agent_statistics_models.dart'
         BillingKind,
         BillingPolicy,
         AccountTariff,
+        AccountTariffKind,
         AccountTariffDefinition,
         OveragePolicy,
+        OveragePolicyKind,
         ModelPricing,
         ModelPricingView,
         ModelPriceTierView,
@@ -74,3 +76,5 @@ export 'src/statistics/agent/domain/agent_statistics_models.dart'
         DailyPriceWindow,
         TariffSource,
         TariffSourceKind;
+
+export 'src/statistics/domain/statistics_models.dart' show UsageCostGroupBy;
