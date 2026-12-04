@@ -161,6 +161,22 @@ async fn freeze_batch(
         )
         .await?;
         events.extend(effect_events);
+        if inner.retain_inbox_originals {
+            for record in effect
+                .write
+                .effect
+                .inbox
+                .iter()
+                .filter(|record| !record.is_program_tick() && !record.is_task_completion())
+            {
+                events.push(crate::studio::history_delivery::inbox_event(
+                    history,
+                    effect.prepared.run_id,
+                    record,
+                    recorded_at,
+                )?);
+            }
+        }
     }
     let events: Arc<[HistoryEvent]> = events.into();
     lock_progress(inner)

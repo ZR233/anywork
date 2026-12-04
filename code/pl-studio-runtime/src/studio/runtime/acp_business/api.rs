@@ -381,12 +381,13 @@ impl StudioRuntime {
             .take_observation()
             .await
             .context("ACP observation is already claimed")?;
-        let (_, skill_updates) = resources.observe_active_skills();
+        let active_skills = resources.observe_active_skills();
         Ok(AcpSessionObservation::new(
             observer,
             resources.completion.clone(),
             resources.subscribe_workflow(),
-            skill_updates,
+            resources.program_owner.clone(),
+            active_skills,
         ))
     }
 
@@ -774,9 +775,7 @@ impl StudioRuntime {
     ) -> Result<(), AcpBusinessFailure> {
         let resources = self.business_resources(&target)?;
         resources
-            .session()
-            .map_err(|_| projection::failure(sdk::Error::NotReady))?
-            .interrupt(sdk::RunId {
+            .interrupt_run(sdk::RunId {
                 instance: run.instance,
                 sequence: run.sequence,
             })
@@ -946,7 +945,7 @@ impl StudioRuntime {
             .snapshot()
             .await
             .map(|snapshot| {
-                let (active_skills, _) = resources.observe_active_skills();
+                let active_skills = resources.observe_active_skills();
                 projection::snapshot(target, snapshot, workflow_state, active_skills)
             })
             .map_err(projection::failure)
@@ -1051,7 +1050,7 @@ async fn observe_resident(
     let info_snapshot = snapshot.as_ref().and_then(projection::info_snapshot);
     let workflow_updates = acp.subscribe_workflow();
     let workflow_state = acp.workflow_snapshot();
-    let (active_skills, skill_updates) = acp.observe_active_skills();
+    let active_skills = acp.observe_active_skills();
     AcpSessionOpen {
         target: target(session, agent, acp),
         observation: observation.map(|observer| {
@@ -1059,7 +1058,8 @@ async fn observe_resident(
                 observer,
                 acp.completion.clone(),
                 workflow_updates,
-                skill_updates,
+                acp.program_owner.clone(),
+                active_skills.clone(),
             )
         }),
         completion: acp.completion.clone(),

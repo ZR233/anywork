@@ -227,6 +227,43 @@ List<_RowRange> _indexRows(List<AcpConversationContentItem> content) {
 
   void flushProcess() {
     if (process.isEmpty) return;
+    final hasSharedProgram = process.any(
+      (position) => switch (content[position.entry]) {
+        AcpConversationToolItem(isHostExecution: true, :final fields) =>
+          fields.name == 'anywork_run_code',
+        _ => false,
+      },
+    );
+    if (hasSharedProgram) {
+      process.removeWhere((position) {
+        if (content[position.entry] case AcpConversationToolItem(
+          isHostExecution: false,
+          :final fields,
+          :final meta,
+        )) {
+          final identity = acpToolDisplayIdentity(
+            name: fields.name,
+            title: fields.title,
+            meta: meta,
+          );
+          // Host transport activity is still present in the original ACP
+          // entries. The matching work group presents the shared owner once.
+          final literal = identity.literalTitle;
+          final control =
+              identity.hostToolName ??
+              (literal?.startsWith('Run ') == true
+                  ? literal!.substring(4)
+                  : null);
+          return const {
+            'anywork_discover_tools',
+            'anywork_run_code',
+            'anywork_task',
+            'anywork_wait',
+          }.contains(control);
+        }
+        return false;
+      });
+    }
     rows.add((boundary: boundary, items: process, isMessage: false));
     process = [];
   }

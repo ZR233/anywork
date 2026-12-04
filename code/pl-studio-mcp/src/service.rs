@@ -99,7 +99,7 @@ fn pending_receipt(call_id: &str, receipt: Option<HostResult>) -> CallToolResult
             json!({
                 "taskId": call_id,
                 "status": PENDING_STATUS,
-                "message": "Execution is owned by this instance; observe with anywork_wait and anywork_get_tool_task."
+                "message": "Execution is owned by this instance. Query its original task through this MCP session."
             }),
             false,
         )
@@ -108,7 +108,7 @@ fn pending_receipt(call_id: &str, receipt: Option<HostResult>) -> CallToolResult
     let mut result = receipt.into_call_tool_result(Some(call_id));
     let query = json!({"taskId":call_id});
     result.content.push(ContentBlock::text(format!(
-        "Host call is pending. Query the original call with anywork_get_tool_task({query})."
+        "Host interaction is pending. Query its decision with anywork_interaction_status; host call {query}."
     )));
     result
 }
@@ -234,6 +234,9 @@ impl<B: HostTools> ServerHandler for HostMcpService<B> {
                 Ok(result.into_call_tool_result(Some(&call.call_id)).into())
             }
             HostCallState::Failed(error) => Err(call_protocol_error(error, &call.call_id)),
+            HostCallState::ExecutionFailed { original, .. } => {
+                Ok(original.into_call_tool_result(Some(&call.call_id)).into())
+            }
             HostCallState::Cancelled { partial_result } => {
                 Ok(cancelled_receipt(&call.call_id, partial_result).into())
             }
@@ -260,6 +263,24 @@ impl<B: HostTools> ServerHandler for HostMcpService<B> {
             HostCallState::Failed(error) => TaskPayload::Failed {
                 error: json_object(&call_protocol_error(error, &call.call_id))?,
             },
+            HostCallState::ExecutionFailed {
+                status,
+                code,
+                message,
+                original,
+            } => {
+                let result = original.into_call_tool_result(Some(&call.call_id));
+                meta = Some(MetaObject(JsonObject::from_iter([(
+                    "io.anywork/partialResult".into(),
+                    Value::Object(json_object(&result)?),
+                )])));
+                let mut error = ErrorData::internal_error(message, None);
+                error.data =
+                    Some(json!({"taskId":call.call_id, "taskStatus": status, "code":code}));
+                TaskPayload::Failed {
+                    error: json_object(&error)?,
+                }
+            }
             HostCallState::Cancelled { partial_result } => {
                 if let Some(partial) = partial_result {
                     let original = partial.into_call_tool_result(Some(&call.call_id));

@@ -28,6 +28,16 @@ pub enum DisplayDownloadOutcome {
     Stopped,
 }
 
+const PROGRAM_DISPLAY_PREFIX: &str = "program-";
+
+pub(super) fn program_display_id(call_id: &str) -> String {
+    use base64::Engine as _;
+    format!(
+        "{PROGRAM_DISPLAY_PREFIX}{}",
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(call_id)
+    )
+}
+
 impl StudioRuntime {
     fn ensure_acp_display_read_access(&self, thread_id: &str) -> Result<()> {
         let member = match self
@@ -55,14 +65,49 @@ impl StudioRuntime {
         display_id: String,
     ) -> Result<Option<String>> {
         self.ensure_acp_display_read_access(&thread_id)?;
-        let Some(receipt) = self
-            .store
-            .load_acp_file_display(&thread_id, &display_id)
+        self.acp_display_receipt(&thread_id, &display_id)
             .await?
-        else {
-            return Ok(None);
+            .map(|receipt| serde_json::to_string(&receipt).map_err(Into::into))
+            .transpose()
+    }
+
+    async fn acp_display_receipt(
+        &self,
+        thread_id: &str,
+        display_id: &str,
+    ) -> Result<Option<pl_tool::file_display::FileDisplayReceipt>> {
+        use base64::Engine as _;
+        let Some(encoded) = display_id.strip_prefix(PROGRAM_DISPLAY_PREFIX) else {
+            return self
+                .store
+                .load_acp_file_display(thread_id, display_id)
+                .await;
         };
-        Ok(Some(serde_json::to_string(&receipt)?))
+        ensure!(
+            encoded.len() <= 384,
+            "Invalid Program file display identity"
+        );
+        let call_id =
+            String::from_utf8(base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(encoded)?)?;
+        if let Some(session) = self.session_of(thread_id)
+            && let Some(resources) = session.resident_acp(thread_id)?
+            && let Some(owner) = resources.program_owner.get()
+            && let Some(delivery) =
+                owner.snapshot().deliveries.iter().find(|delivery| {
+                    delivery.call_id == call_id && delivery.tool_id == TOOL_SHOW_FILES
+                })
+        {
+            return saved_file_display_receipt(delivery.output.details()).map_err(Into::into);
+        }
+        let reader = self.store.open_history_reader(thread_id).await?;
+        let delivery = crate::studio::storage::tool_task::read_by_call(&reader, &call_id)
+            .await?
+            .and_then(|task| task.delivery)
+            .filter(|delivery| delivery.tool_id == TOOL_SHOW_FILES);
+        match delivery {
+            Some(delivery) => Ok(saved_file_display_receipt(delivery.output.details())?),
+            None => Ok(None),
+        }
     }
 
     /// Saves one published item to an already confirmed device-local destination.
@@ -136,8 +181,7 @@ impl StudioRuntime {
         if let Some(display_id) = item_id.strip_prefix("acp-display:") {
             self.ensure_acp_display_read_access(thread_id)?;
             let receipt = self
-                .store
-                .load_acp_file_display(thread_id, display_id)
+                .acp_display_receipt(thread_id, display_id)
                 .await?
                 .context("File display receipt is missing")?;
             let Some(FileDisplayResult::Deferred { target, .. }) =

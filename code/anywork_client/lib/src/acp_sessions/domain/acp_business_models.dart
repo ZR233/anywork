@@ -572,6 +572,13 @@ final class AcpWorkflowStateUpdatedEventView extends AcpSessionEventView {
   final AcpWorkflowStateView state;
 }
 
+final class AcpHostToolsUpdatedEventView extends AcpSessionEventView {
+  AcpHostToolsUpdatedEventView(Iterable<AcpToolCallView> calls)
+    : calls = List.unmodifiable(calls);
+
+  final List<AcpToolCallView> calls;
+}
+
 final class AcpActiveSkillsUpdatedEventView extends AcpSessionEventView {
   AcpActiveSkillsUpdatedEventView(Iterable<String> activeSkills)
     : activeSkills = List.unmodifiable(activeSkills);

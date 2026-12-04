@@ -147,6 +147,34 @@ impl AdmissionWatch {
 }
 
 impl Owner {
+    pub(super) fn stage_top_level_call(
+        &mut self,
+        plan: &crate::tool::opaque::ToolPlan,
+        call: crate::model::ModelToolCall,
+        turn_id: String,
+        context: crate::context::ContextSnapshot,
+        model_projection: Option<crate::context::OpaquePayload>,
+    ) -> Result<(), ThreadError> {
+        let executor = plan.get(&call.tool_id).ok_or(ThreadError::MissingCall)?;
+        self.pending.insert(
+            call.call_id.clone(),
+            PendingCall {
+                context,
+                model_projection,
+                turn_id,
+                call,
+                executor: executor.clone(),
+                parent_call_id: None,
+                nested_plan: executor.may_call_nested().then(|| Arc::new(plan.clone())),
+                discovery_plan: executor
+                    .may_discover_tools()
+                    .then(|| plan.discovery())
+                    .flatten(),
+            },
+        );
+        Ok(())
+    }
+
     pub(super) fn reserve_tool_output(&mut self, id: &str) -> Result<(), ToolStartError> {
         if self.state.lifecycle != ThreadLifecycle::Open {
             return Err(ThreadError::Closed.into());

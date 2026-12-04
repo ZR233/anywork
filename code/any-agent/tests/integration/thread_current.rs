@@ -103,6 +103,7 @@ fn task_record(id: &str, order: u64) -> task::TaskRecord {
         revision: 1,
         status: task::TaskStatus::Running,
         cancel_requested: false,
+        external_epoch: None,
         acknowledgement: None,
         started_sequence: Some(order),
     }

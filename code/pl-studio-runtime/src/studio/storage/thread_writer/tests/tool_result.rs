@@ -384,6 +384,7 @@ async fn cold_process_archive_repair_appends_only_resource_facts() -> Result<()>
                 revision: 1,
                 status: TaskStatus::Running,
                 cancel_requested: false,
+                external_epoch: None,
                 acknowledgement: None,
                 started_sequence: Some(started_sequence),
             })

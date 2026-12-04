@@ -24,6 +24,7 @@ pub mod current;
 pub mod events;
 mod execution;
 pub mod extensions;
+pub mod external;
 mod facts;
 pub mod history_sink;
 pub mod inbox;
@@ -44,7 +45,7 @@ pub use runtime_bundle::{
 };
 mod subscription;
 pub mod task;
-mod task_access;
+pub(crate) mod task_access;
 pub use task_access::{NestedToolDeclaration, ProcessObservation, ProcessWait, TaskAccess};
 mod nested;
 mod turn;

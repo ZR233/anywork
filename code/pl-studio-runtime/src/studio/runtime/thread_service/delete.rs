@@ -214,7 +214,6 @@ impl StudioRuntime {
                 member.host_removal_started = false;
                 if member.association_only {
                     member.execution_deleted = true;
-                    member.host_deleted = true;
                 } else if let PreparationBinding::Bound { identity } = &member.execution {
                     member.execution_deleted |= archive
                         .worktrees
@@ -235,7 +234,6 @@ impl StudioRuntime {
                 operation
                     .members
                     .iter()
-                    .filter(|member| !member.association_only)
                     .map(|member| &member.identity.thread_id)
                     .filter_map(|id| self.store.thread_persistence().shared_history(id))
                     .collect::<Vec<_>>()
@@ -243,7 +241,6 @@ impl StudioRuntime {
             for id in operation
                 .members
                 .iter()
-                .filter(|member| !member.association_only)
                 .map(|member| &member.identity.thread_id)
             {
                 self.thread_observations

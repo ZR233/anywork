@@ -108,6 +108,9 @@ pub struct TaskRecord {
     pub cancel_requested: bool,
     #[serde(default)]
     pub acknowledgement: Option<TaskAcknowledgement>,
+    /// Live External owner incarnation that admitted this task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_epoch: Option<super::current::RuntimeEpoch>,
     /// Owner-assigned start order of this task.
     ///
     /// The commit sequence of the task's own start fact, so concurrently dispatched calls carry a
@@ -177,6 +180,7 @@ impl Owner {
             status: TaskStatus::Running,
             cancel_requested: false,
             acknowledgement: None,
+            external_epoch: self.driver_mode.is_external().then_some(self.runtime_epoch),
             started_sequence: Some(started_order),
         };
         if self.state.tasks.contains_key(&record.id) {
@@ -185,7 +189,7 @@ impl Owner {
         self.current_task_start_ordinal = started_order;
         let id = record.id.clone();
         record_change(&mut self.state, record);
-        if admission.kind == TaskKind::Program {
+        if admission.kind == TaskKind::Program && !self.driver_mode.is_external() {
             self.acknowledge_task(&call.call.call_id)?;
         }
         // The task's own "running" row is part of what the call's reliable output ceiling funds, so

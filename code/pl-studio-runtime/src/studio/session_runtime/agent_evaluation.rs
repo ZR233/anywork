@@ -262,6 +262,7 @@ mod tests {
             revision: 3,
             status,
             cancel_requested: false,
+            external_epoch: None,
             acknowledgement: acknowledged.then(|| TaskAcknowledgement {
                 record_id: "task-receipt:1".into(),
                 context_revision: 12,

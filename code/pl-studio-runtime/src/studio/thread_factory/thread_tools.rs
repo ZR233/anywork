@@ -22,7 +22,7 @@ pub(in crate::studio) fn bind_native_transfer(
     authorization: any_agent::tool::opaque::ToolAuthorization,
 ) -> Result<(), ThreadAssemblyError> {
     crate::thread_assembler::host_workspace_tools::transfer(
-        &mut crate::thread_assembler::NativeWorkspaceSink(registrations),
+        &mut crate::thread_assembler::NativeWorkspaceSink::new(registrations),
         binding,
         authorization,
     )

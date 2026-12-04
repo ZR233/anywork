@@ -510,6 +510,14 @@ pub(crate) fn frame(v: p::AcpSessionFrame) -> R<BridgeAcpSessionFrame> {
                         state: Box::new(workflow_state(*state)),
                     }
                 }
+                p::AcpSessionEvent::HostToolsUpdated { calls } => {
+                    BridgeAcpSessionEvent::HostToolsUpdated {
+                        calls: calls
+                            .into_iter()
+                            .map(notification::tool_call)
+                            .collect::<R<_>>()?,
+                    }
+                }
                 p::AcpSessionEvent::ActiveSkillsUpdated { active_skills } => {
                     BridgeAcpSessionEvent::ActiveSkillsUpdated { active_skills }
                 }

@@ -68,16 +68,169 @@ impl Drop for ProcessBootstrapGuard {
     }
 }
 
-/// Thread-local task reads and explicitly granted controls for one running tool call.
 #[derive(Debug, Clone)]
-pub struct TaskAccess {
-    executor: crate::tool::opaque::ExecutionAuthority,
-    authorization: Option<crate::tool::opaque::ToolAuthorization>,
+pub(crate) struct TaskReader {
     snapshots: watch::Receiver<super::subscription::OwnerPublication>,
     effect_window: Arc<EffectWindow>,
     completed_tasks: Arc<RwLock<CompletedTaskLedger>>,
     storage: Option<Weak<dyn cold::ErasedStorage>>,
     thread_id: String,
+}
+
+impl TaskReader {
+    pub(super) fn new(owner: &Owner) -> Self {
+        Self {
+            snapshots: owner.publish.subscribe(),
+            effect_window: owner.effect_window.clone(),
+            completed_tasks: owner.completed_tasks.clone(),
+            storage: owner
+                .cold
+                .as_ref()
+                .map(|storage| Arc::downgrade(&storage.0)),
+            thread_id: owner.id.clone(),
+        }
+    }
+
+    pub(crate) fn list(&self) -> Vec<task::TaskRecord> {
+        self.snapshots.borrow().tasks.values().cloned().collect()
+    }
+
+    pub(crate) fn list_including_terminal(&self) -> Vec<task::TaskRecord> {
+        let snapshot = self.snapshots.borrow();
+        snapshot
+            .tasks
+            .values()
+            .chain(snapshot.terminal_tasks.iter())
+            .cloned()
+            .collect()
+    }
+
+    /// Reads immutable task metadata without consuming a message or result.
+    ///
+    /// # Errors
+    /// Rejects a task not owned by this Thread.
+    pub(crate) fn get(&self, id: &str) -> Result<task::TaskRecord, ThreadError> {
+        let snapshot = self.snapshots.borrow();
+        snapshot
+            .tasks
+            .get(id)
+            .or_else(|| {
+                snapshot
+                    .terminal_tasks
+                    .iter()
+                    .find(|record| record.id == id)
+            })
+            .cloned()
+            .ok_or_else(|| ThreadError::TaskNotFound { task_id: id.into() })
+    }
+
+    pub(crate) fn preview(&self, id: &str) -> String {
+        self.snapshots
+            .borrow()
+            .tool_progress
+            .get(id)
+            .map_or_else(String::new, super::background::preview_progress)
+    }
+
+    /// Observes an owned task until it stops accepting work. This is a read capability;
+    /// it neither controls the target nor consumes events or results.
+    fn completed(&self, id: &str) -> Option<cold::DurableToolTask> {
+        self.completed_tasks
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(id)
+    }
+
+    pub(crate) async fn durable<F: std::future::Future<Output = Result<(), ThreadError>>>(
+        &self,
+        id: &str,
+        cancellation: &CancellationToken,
+        validate: impl FnOnce() -> F,
+    ) -> Result<Option<cold::DurableToolTask>, ThreadError> {
+        let cached = self.completed(id);
+        if cached.as_ref().is_some_and(|fact| fact.delivery.is_some()) {
+            return Ok(cached);
+        }
+        {
+            let snapshot = self.snapshots.borrow();
+            if let Some(task) = snapshot
+                .tasks
+                .get(id)
+                .or_else(|| snapshot.tasks.values().find(|task| task.call_id == id))
+                && task.status.is_terminal()
+                && let Some(delivery) = snapshot
+                    .deliveries
+                    .iter()
+                    .find(|delivery| delivery.call_id == task.call_id)
+            {
+                return Ok(Some(cold::DurableToolTask {
+                    task: task.clone(),
+                    delivery: Some(delivery.clone()),
+                }));
+            }
+        }
+        if let Some(fact) = recent_effect_fact(&self.effect_window, |effect| {
+            let task = effect
+                .tasks
+                .iter()
+                .find(|task| task.status.is_terminal() && (task.id == id || task.call_id == id))?;
+            let delivery = effect
+                .deliveries
+                .iter()
+                .find(|delivery| delivery.call_id == task.call_id)?;
+            Some(cold::DurableToolTask {
+                task: task.clone(),
+                delivery: Some(delivery.clone()),
+            })
+        }) {
+            return Ok(Some(fact));
+        }
+        let Some(storage) = self.storage.as_ref().and_then(Weak::upgrade) else {
+            return Ok(cached);
+        };
+        let saved = tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => return Err(ThreadError::Cancelled),
+            read = storage.read_saved_tool_task(&self.thread_id, id) => read,
+        };
+        validate().await?;
+        let saved = saved.map_err(|error| ThreadError::Storage(Arc::new(error)))?;
+        if let Some(fact) = &saved {
+            let task = &fact.task;
+            if (task.id != id && task.call_id != id)
+                || task.id != format!("task:{}", task.call_id)
+                || !task.status.is_terminal()
+                || task.invocation.as_ref().is_some_and(|invocation| {
+                    invocation.call_id != task.call_id || invocation.tool_id != task.tool_id
+                })
+                || fact.delivery.as_ref().is_some_and(|delivery| {
+                    delivery.call_id != task.call_id
+                        || delivery.tool_id != task.tool_id
+                        || task.status != task::TaskStatus::from_outcome(&delivery.outcome)
+                        || match &delivery.target {
+                            ToolDeliveryTarget::Nested { parent_call_id } => {
+                                task.parent_call_id.as_ref() != Some(parent_call_id)
+                            }
+                            _ => {
+                                task.parent_call_id.is_some()
+                                    && task.kind != task::TaskKind::Process
+                            }
+                        }
+                })
+            {
+                return Err(ThreadError::InvalidIdentity);
+            }
+        }
+        Ok(saved.or(cached))
+    }
+}
+
+/// Thread-local task reads and explicitly granted controls for one running tool call.
+#[derive(Debug, Clone)]
+pub struct TaskAccess {
+    executor: crate::tool::opaque::ExecutionAuthority,
+    authorization: Option<crate::tool::opaque::ToolAuthorization>,
+    pub(crate) reader: TaskReader,
     cancellation: CancellationToken,
     commands: mpsc::WeakSender<handle::LoopEvent>,
     caller: String,
@@ -124,10 +277,10 @@ impl TaskAccess {
     }
 
     pub(crate) async fn wait_process_durable(&self, fence: u64) -> Result<(), ThreadError> {
-        if self.storage.is_none() {
+        if self.reader.storage.is_none() {
             return Ok(());
         }
-        let mut snapshots = self.snapshots.clone();
+        let mut snapshots = self.reader.snapshots.clone();
         loop {
             let (durable, failed) = {
                 let snapshot = snapshots.borrow_and_update();
@@ -234,7 +387,7 @@ impl TaskAccess {
 
     /// Waits for every admitted child to settle, even after the program was cancelled.
     pub async fn drain_nested(&self) -> Result<(), ThreadError> {
-        let mut snapshots = self.snapshots.clone();
+        let mut snapshots = self.reader.snapshots.clone();
         loop {
             if !snapshots.borrow_and_update().tasks.values().any(|task| {
                 matches!(&task.lifetime_owner, task::LifetimeOwner::Program(id) if id == &self.caller)
@@ -255,14 +408,7 @@ impl TaskAccess {
         Self {
             executor: executor.authority(),
             authorization: permissions.authorization,
-            snapshots: owner.publish.subscribe(),
-            effect_window: owner.effect_window.clone(),
-            completed_tasks: owner.completed_tasks.clone(),
-            storage: owner
-                .cold
-                .as_ref()
-                .map(|storage| Arc::downgrade(&storage.0)),
-            thread_id: owner.id.clone(),
+            reader: TaskReader::new(owner),
             cancellation,
             commands: owner.task_commands.clone(),
             caller: format!("task:{caller}"),
@@ -364,7 +510,7 @@ impl TaskAccess {
             .await
             .map_err(|_| ThreadError::Closed)?;
         let record = response.await.map_err(|_| ThreadError::Closed)??;
-        let mut snapshots = self.snapshots.clone();
+        let mut snapshots = self.reader.snapshots.clone();
         loop {
             if cancellation.is_cancelled() {
                 return Err(ThreadError::Cancelled);
@@ -410,7 +556,7 @@ impl TaskAccess {
         &self,
         update: crate::model::ToolProgressUpdate,
     ) -> Result<(), ThreadError> {
-        self.ensure_running(&self.snapshots.borrow())?;
+        self.ensure_running(&self.reader.snapshots.borrow())?;
         let commands = self.commands.upgrade().ok_or(ThreadError::Closed)?;
         let (reply, response) = oneshot::channel();
         commands
@@ -436,7 +582,7 @@ impl TaskAccess {
         &self,
         execution: crate::model::ToolExecutionMetadata,
     ) -> Result<(), ThreadError> {
-        self.ensure_running(&self.snapshots.borrow())?;
+        self.ensure_running(&self.reader.snapshots.borrow())?;
         let commands = self.commands.upgrade().ok_or(ThreadError::Closed)?;
         let (reply, response) = oneshot::channel();
         commands
@@ -466,7 +612,7 @@ impl TaskAccess {
         &self,
         fault: Arc<cold::OutputStorageFault>,
     ) -> Result<(), ThreadError> {
-        self.ensure_running(&self.snapshots.borrow())?;
+        self.ensure_running(&self.reader.snapshots.borrow())?;
         let commands = self.commands.upgrade().ok_or(ThreadError::Closed)?;
         let (reply, response) = oneshot::channel();
         commands
@@ -484,40 +630,14 @@ impl TaskAccess {
     /// Lists this Thread's immutable task metadata in stable task-identity order.
     /// Reading does not consume messages, authorize cancellation or keep the owner alive.
     pub fn list(&self) -> Vec<task::TaskRecord> {
-        self.snapshots.borrow().tasks.values().cloned().collect()
+        self.reader.list()
     }
-
-    /// Reads immutable task metadata without consuming a message or result.
-    ///
-    /// # Errors
-    /// Rejects a task not owned by this Thread.
     pub fn get(&self, id: &str) -> Result<task::TaskRecord, ThreadError> {
-        let snapshot = self.snapshots.borrow();
-        snapshot
-            .tasks
-            .get(id)
-            .or_else(|| {
-                snapshot
-                    .terminal_tasks
-                    .iter()
-                    .find(|record| record.id == id)
-            })
-            .cloned()
-            .ok_or_else(|| ThreadError::TaskNotFound { task_id: id.into() })
+        self.reader.get(id)
     }
 
-    pub(crate) fn preview(&self, id: &str) -> String {
-        self.snapshots
-            .borrow()
-            .tool_progress
-            .get(id)
-            .map_or_else(String::new, super::background::preview_progress)
-    }
-
-    /// Observes an owned task until it stops accepting work. This is a read capability;
-    /// it neither controls the target nor consumes events or results.
     pub async fn observe_task_stop(&self, id: &str) -> Result<(), ThreadError> {
-        let mut snapshots = self.snapshots.clone();
+        let mut snapshots = self.reader.snapshots.clone();
         loop {
             {
                 let snapshot = snapshots.borrow_and_update();
@@ -543,7 +663,7 @@ impl TaskAccess {
     /// # Errors
     /// Rejects unknown tasks or an inconsistent terminal result reference.
     pub fn result(&self, id: &str) -> Result<Option<ToolDelivery>, ThreadError> {
-        let snapshot = self.snapshots.borrow();
+        let snapshot = self.reader.snapshots.borrow();
         self.ensure_running(&snapshot)?;
         let task = snapshot
             .tasks
@@ -560,6 +680,7 @@ impl TaskAccess {
             return Ok(None);
         }
         if let Some(delivery) = self
+            .reader
             .completed(id)
             .filter(|fact| fact.task.id == id)
             .and_then(|fact| fact.delivery)
@@ -576,7 +697,7 @@ impl TaskAccess {
         {
             return Ok(Some(delivery.clone()));
         }
-        match recent_effect_fact(&self.effect_window, |effect| {
+        match recent_effect_fact(&self.reader.effect_window, |effect| {
             effect
                 .deliveries
                 .iter()
@@ -593,88 +714,9 @@ impl TaskAccess {
     /// A missing identity remains unknown. No execution or delivery is repeated.
     pub async fn durable(&self, id: &str) -> Result<Option<cold::DurableToolTask>, ThreadError> {
         self.validate_execution().await?;
-        let cached = self.completed(id);
-        if cached.as_ref().is_some_and(|fact| fact.delivery.is_some()) {
-            return Ok(cached);
-        }
-        {
-            let snapshot = self.snapshots.borrow();
-            if let Some(task) = snapshot
-                .tasks
-                .get(id)
-                .or_else(|| snapshot.tasks.values().find(|task| task.call_id == id))
-                && task.status.is_terminal()
-                && let Some(delivery) = snapshot
-                    .deliveries
-                    .iter()
-                    .find(|delivery| delivery.call_id == task.call_id)
-            {
-                return Ok(Some(cold::DurableToolTask {
-                    task: task.clone(),
-                    delivery: Some(delivery.clone()),
-                }));
-            }
-        }
-        if let Some(fact) = recent_effect_fact(&self.effect_window, |effect| {
-            let task = effect
-                .tasks
-                .iter()
-                .find(|task| task.status.is_terminal() && (task.id == id || task.call_id == id))?;
-            let delivery = effect
-                .deliveries
-                .iter()
-                .find(|delivery| delivery.call_id == task.call_id)?;
-            Some(cold::DurableToolTask {
-                task: task.clone(),
-                delivery: Some(delivery.clone()),
-            })
-        }) {
-            return Ok(Some(fact));
-        }
-        let Some(storage) = self.storage.as_ref().and_then(Weak::upgrade) else {
-            return Ok(cached);
-        };
-        let saved = tokio::select! {
-            biased;
-            _ = self.cancellation.cancelled() => return Err(ThreadError::Cancelled),
-            read = storage.read_saved_tool_task(&self.thread_id, id) => read,
-        };
-        self.validate_execution().await?;
-        let saved = saved.map_err(|error| ThreadError::Storage(Arc::new(error)))?;
-        if let Some(fact) = &saved {
-            let task = &fact.task;
-            if (task.id != id && task.call_id != id)
-                || task.id != format!("task:{}", task.call_id)
-                || !task.status.is_terminal()
-                || task.invocation.as_ref().is_some_and(|invocation| {
-                    invocation.call_id != task.call_id || invocation.tool_id != task.tool_id
-                })
-                || fact.delivery.as_ref().is_some_and(|delivery| {
-                    delivery.call_id != task.call_id
-                        || delivery.tool_id != task.tool_id
-                        || task.status != task::TaskStatus::from_outcome(&delivery.outcome)
-                        || match &delivery.target {
-                            ToolDeliveryTarget::Nested { parent_call_id } => {
-                                task.parent_call_id.as_ref() != Some(parent_call_id)
-                            }
-                            _ => {
-                                task.parent_call_id.is_some()
-                                    && task.kind != task::TaskKind::Process
-                            }
-                        }
-                })
-            {
-                return Err(ThreadError::InvalidIdentity);
-            }
-        }
-        Ok(saved.or(cached))
-    }
-
-    fn completed(&self, id: &str) -> Option<cold::DurableToolTask> {
-        self.completed_tasks
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(id)
+        self.reader
+            .durable(id, &self.cancellation, || self.validate_execution())
+            .await
     }
 
     /// Requests cancellation only while the granted caller task is still active.
@@ -811,13 +853,13 @@ impl TaskAccess {
             return Err(ThreadError::TaskNotAvailable);
         }
         self.validate_execution().await?;
-        let Some(storage) = self.storage.as_ref().and_then(Weak::upgrade) else {
+        let Some(storage) = self.reader.storage.as_ref().and_then(Weak::upgrade) else {
             return Ok(None);
         };
         let repair = tokio::select! {
             biased;
             _ = self.cancellation.cancelled() => return Err(ThreadError::Cancelled),
-            read = storage.read_saved_process_capture(&self.thread_id, &task.call_id, stream) => read,
+            read = storage.read_saved_process_capture(&self.reader.thread_id, &task.call_id, stream) => read,
         }.map_err(|error| ThreadError::Storage(Arc::new(error)))?;
         self.validate_execution().await?;
         self.authorize_process(&task.tool_id).await?;
@@ -901,7 +943,7 @@ impl TaskAccess {
             }
             Err(error) => return Err(error),
         };
-        let mut snapshots = self.snapshots.clone();
+        let mut snapshots = self.reader.snapshots.clone();
         loop {
             let (record, closed) = {
                 let snapshot = snapshots.borrow_and_update();
@@ -1133,7 +1175,7 @@ impl ProcessObservation {
             return Err(ThreadError::Cancelled);
         }
         self.access
-            .ensure_running(&self.access.snapshots.borrow())?;
+            .ensure_running(&self.access.reader.snapshots.borrow())?;
         if self
             .domain_authorization
             .as_ref()

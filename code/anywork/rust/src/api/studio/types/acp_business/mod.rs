@@ -534,6 +534,9 @@ pub enum BridgeAcpSessionEvent {
     WorkflowStateUpdated {
         state: Box<BridgeAcpWorkflowStateSnapshot>,
     },
+    HostToolsUpdated {
+        calls: Vec<BridgeAcpToolCall>,
+    },
     ActiveSkillsUpdated {
         active_skills: Vec<String>,
     },

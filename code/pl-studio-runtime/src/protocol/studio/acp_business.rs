@@ -430,6 +430,11 @@ pub enum AcpSessionEvent {
     WorkflowStateUpdated {
         state: Box<AcpWorkflowStateSnapshot>,
     },
+    /// Bounded current Host executions projected from the shared Core facts.
+    HostToolsUpdated {
+        #[schema(value_type = Vec<Object>)]
+        calls: Vec<acp_schema::ToolCall>,
+    },
     ActiveSkillsUpdated {
         active_skills: Vec<String>,
     },

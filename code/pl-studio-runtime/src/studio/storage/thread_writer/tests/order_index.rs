@@ -31,6 +31,7 @@ fn fresh_background_ack_reserves_identity_without_claiming_completion() -> Resul
         revision: 2,
         status: TaskStatus::Running,
         cancel_requested: false,
+        external_epoch: None,
         acknowledgement: Some(TaskAcknowledgement {
             record_id: "receipt".into(),
             context_revision: 4,

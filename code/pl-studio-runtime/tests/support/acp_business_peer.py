@@ -1,7 +1,10 @@
 
 import json, os, pathlib, subprocess, sys, time
 root = pathlib.Path(os.environ['ACP_FIXTURE_ROOT'])
-(root / 'pid').write_text(str(os.getpid()))
+pid = os.getpid()
+pid_file = root / f'pid-{pid}.tmp'
+pid_file.write_text(str(pid))
+pid_file.replace(root / 'pid')
 with (root / 'spawns').open('a') as log:
     log.write(str(os.getpid()) + '\n')
 (root / 'process-cwd').write_text(os.getcwd())

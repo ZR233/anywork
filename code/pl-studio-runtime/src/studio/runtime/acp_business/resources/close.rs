@@ -3,18 +3,22 @@
 use std::sync::atomic::Ordering;
 
 use super::{AcpCloseOutcome, AcpResources, HostMcp, Owned};
+use crate::thread_assembler::ClosePurpose;
 
 impl AcpResources {
     /// The join is borrowed in place throughout every await. Cancelling a waiter
     /// cannot take it from this owner; Pending keeps worker and usage for retry.
     pub(crate) async fn close(&self) -> AcpCloseOutcome {
+        self.close_with_purpose(ClosePurpose::Preserve).await
+    }
+
+    pub(crate) async fn close_with_purpose(&self, purpose: ClosePurpose) -> AcpCloseOutcome {
         self.cancel();
         let _gate = self.association_gate.lock().await;
         // Releases only the original observation; SDK cancellation settles pending permissions.
         self.retained_observation.lock().await.take();
         let mut owned = self.owned.lock().await;
         self.close_unpublished_and_projections(&mut owned).await;
-        self.start_workspace_close(&owned).await;
         let mut host_mcp = self.host_mcp.lock().await;
         self.close_host_transport(&mut owned, &mut host_mcp).await;
         self.join_driver_and_reports(&mut owned).await;
@@ -22,10 +26,36 @@ impl AcpResources {
         // the execution lease and its facts for the next close.
         let statistics_complete = self.end_statistics(&mut owned).await;
         self.join_interaction_wakeup(&mut owned).await;
-        let host_calls_complete = self.join_host_calls(&mut owned, &host_mcp).await;
+        let host_calls_complete = host_mcp.as_ref().is_none_or(HostMcp::protocol_closed);
         let persistence_complete =
             host_calls_complete && self.close_workflow_persistence(&mut owned).await;
-        let workspace_complete = self.join_workspace_close(&mut owned).await;
+        let program_complete = match host_mcp.as_ref() {
+            None => true,
+            Some(service) => {
+                match tokio::time::timeout_at(
+                    self.cleanup.deadline(),
+                    service.close_program(purpose),
+                )
+                .await
+                {
+                    Ok(Ok(())) => true,
+                    Ok(Err(error)) => {
+                        owned.driver_error.get_or_insert_with(|| error.to_string());
+                        false
+                    }
+                    Err(_) => {
+                        owned.driver_error.get_or_insert_with(|| {
+                            "ACP Program owner shutdown remains pending".into()
+                        });
+                        false
+                    }
+                }
+            }
+        };
+        if program_complete {
+            self.start_workspace_close(&owned).await;
+        }
+        let workspace_complete = program_complete && self.join_workspace_close(&mut owned).await;
         if workspace_complete && host_calls_complete {
             self.close_host_tools(&mut owned, &mut host_mcp).await;
         }
@@ -90,22 +120,6 @@ impl AcpResources {
             statistics.end_execution();
         }
         true
-    }
-
-    async fn join_host_calls(&self, owned: &mut Owned, host_mcp: &Option<HostMcp>) -> bool {
-        let Some(service) = host_mcp else {
-            return true;
-        };
-        if tokio::time::timeout_at(self.cleanup.deadline(), service.join_calls())
-            .await
-            .is_ok()
-        {
-            return true;
-        }
-        owned
-            .driver_error
-            .get_or_insert_with(|| "ACP Host MCP calls are still closing".into());
-        false
     }
 
     async fn close_workflow_persistence(&self, owned: &mut Owned) -> bool {

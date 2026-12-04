@@ -8,6 +8,9 @@ import 'package:anywork_client/acp_sessions.dart';
 const _separators = ['__', '_', ':', '/', '.', '-'];
 const _toolPrefix = 'anywork_';
 final _toolSuffix = RegExp(r'^[A-Za-z0-9_.-]+$');
+final _agyHostAlias = RegExp(
+  r'^mcp_anywork_[0-9a-f]{8}_(anywork_[A-Za-z0-9_.-]+)$',
+);
 
 bool _isToolName(String value) {
   if (!value.startsWith(_toolPrefix)) return false;
@@ -25,6 +28,8 @@ String? _stripSeparator(String value) {
 }
 
 String? _hostToolFromName(String value) {
+  final agy = _agyHostAlias.firstMatch(value);
+  if (agy != null && agy.end == value.length) return agy.group(1);
   var rest = value;
   if (rest.startsWith('mcp')) {
     final afterMcp = _stripSeparator(rest.substring('mcp'.length));
@@ -76,7 +81,7 @@ String? _hostToolFromName(String value) {
   );
 }
 
-final RegExp _acpDisplayIdPattern = RegExp(r'^[A-Za-z0-9_-]{1,128}$');
+final RegExp _acpDisplayIdPattern = RegExp(r'^[A-Za-z0-9_-]{1,392}$');
 
 String? _validDisplayId(Object? value) {
   if (value is! String) return null;

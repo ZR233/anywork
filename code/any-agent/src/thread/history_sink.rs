@@ -46,6 +46,17 @@ pub trait HistorySink: Send + Sync + fmt::Debug + 'static {
         std::future::ready(Ok(None))
     }
 
+    /// Reads the accepted Inbox original by owner epoch and sequence.
+    fn read_saved_inbox_message(
+        &self,
+        _thread_id: &str,
+        _epoch: super::current::RuntimeEpoch,
+        _sequence: u64,
+    ) -> impl Future<Output = Result<Option<super::inbox::InboxRecord>, ColdStoreError>> + Send
+    {
+        std::future::ready(Ok(None))
+    }
+
     /// Reads a committed descriptor supplement from the original terminal's History.
     /// Backends without supplemental capture support can still serve unmodified originals.
     fn read_saved_process_capture(
@@ -129,6 +140,14 @@ impl<T: HistorySink> super::cold::ErasedStorage for ErasedHistorySink<T> {
         id: &'a str,
     ) -> BoxFuture<'a, Result<Option<DurableToolTask>, ColdStoreError>> {
         Box::pin(self.0.read_saved_tool_task(thread, id))
+    }
+    fn read_saved_inbox_message<'a>(
+        &'a self,
+        thread: &'a str,
+        epoch: super::current::RuntimeEpoch,
+        sequence: u64,
+    ) -> BoxFuture<'a, Result<Option<super::inbox::InboxRecord>, ColdStoreError>> {
+        Box::pin(self.0.read_saved_inbox_message(thread, epoch, sequence))
     }
     fn read_saved_process_capture<'a>(
         &'a self,

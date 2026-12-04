@@ -504,7 +504,7 @@ impl SessionRuntime {
             (thread, acp)
         };
         if let Some(acp) = acp {
-            let outcome = acp.close().await;
+            let outcome = acp.close_with_purpose(purpose).await;
             if outcome.local_complete {
                 let mut state = self.0.state();
                 if state

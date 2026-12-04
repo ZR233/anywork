@@ -90,7 +90,13 @@ final class _AcpMessageEntryBuffer {
 
 /// The complete tool projection assigned to an entry by the session.
 final class AcpConversationToolItem extends AcpConversationContentItem {
-  const AcpConversationToolItem._(this.toolCallId, this.fields, this.meta);
+  const AcpConversationToolItem._(
+    this.toolCallId,
+    this.fields,
+    this.meta, {
+    this.isHostExecution = false,
+  });
+  final bool isHostExecution;
   final AcpToolCallId toolCallId;
   final AcpToolCallUpdateFieldsView fields;
   final AcpJsonObject? meta;
@@ -284,6 +290,10 @@ final class AcpConversationSession {
   bool? _hasObservation;
   AcpConversationHistory _history;
   final _content = _AcpContentBuffer<AcpConversationContentItem>();
+  final _hostTools =
+      <AcpToolCallId, ({int after, AcpConversationToolItem item})>{};
+  List<AcpConversationContentItem>? _mergedContent;
+  List<AcpConversationContentItem>? _mergedProviderEntries;
   final _messageEntries = <int, _AcpMessageEntryBuffer>{};
   List<AcpSessionConfigOptionView>? _configOptions;
   AcpSessionModeStateView? _modes;
@@ -605,6 +615,18 @@ final class AcpConversationSession {
         _permissions = const [];
       case AcpWorkflowStateUpdatedEventView(:final state):
         _acceptWorkflowState(state);
+      case AcpHostToolsUpdatedEventView(:final calls):
+        for (final call in calls) {
+          final previous = _hostTools[call.toolCallId];
+          _hostTools[call.toolCallId] = (
+            after: previous?.after ?? _content.length,
+            item: _toolItem(call, isHostExecution: true),
+          );
+        }
+        while (_hostTools.length > 256) {
+          _hostTools.remove(_hostTools.keys.first);
+        }
+        _mergedContent = null;
       case AcpActiveSkillsUpdatedEventView(:final activeSkills):
         _activeSkills = activeSkills;
       case AcpGapEventView(:final gap):
@@ -746,20 +768,7 @@ final class AcpConversationSession {
           message.append(change);
           writes[index] = message;
         case AcpToolEntryChangeView(:final call):
-          writes[index] = AcpConversationToolItem._(
-            call.toolCallId,
-            AcpToolCallUpdateFieldsView(
-              title: call.title,
-              name: call.name,
-              kind: call.kind,
-              status: call.status,
-              content: call.content,
-              locations: call.locations,
-              rawInput: call.rawInput,
-              rawOutput: call.rawOutput,
-            ),
-            call.meta,
-          );
+          writes[index] = _toolItem(call);
         case AcpOtherEntryChangeView(:final update):
           writes[index] = AcpConversationUpdateItem._(update);
       }
@@ -793,8 +802,49 @@ final class AcpConversationSession {
     return operation.snapshot(parts);
   }
 
+  static AcpConversationToolItem _toolItem(
+    AcpToolCallView call, {
+    bool isHostExecution = false,
+  }) => AcpConversationToolItem._(
+    call.toolCallId,
+    AcpToolCallUpdateFieldsView(
+      title: call.title,
+      name: call.name,
+      kind: call.kind,
+      status: call.status,
+      content: call.content,
+      locations: call.locations,
+      rawInput: call.rawInput,
+      rawOutput: call.rawOutput,
+    ),
+    call.meta,
+    isHostExecution: isHostExecution,
+  );
+
+  List<AcpConversationContentItem> _withHostTools(
+    List<AcpConversationContentItem> providerEntries,
+  ) {
+    if (_hostTools.isEmpty) return providerEntries;
+    if (identical(_mergedProviderEntries, providerEntries) &&
+        _mergedContent != null) {
+      return _mergedContent!;
+    }
+    final tools = _hostTools.values.iterator;
+    var hasTool = tools.moveNext();
+    final result = <AcpConversationContentItem>[];
+    for (var index = 0; index <= providerEntries.length; index++) {
+      while (hasTool && tools.current.after <= index) {
+        result.add(tools.current.item);
+        hasTool = tools.moveNext();
+      }
+      if (index < providerEntries.length) result.add(providerEntries[index]);
+    }
+    _mergedProviderEntries = providerEntries;
+    return _mergedContent = List.unmodifiable(result);
+  }
+
   List<AcpConversationContentItem> _snapshotContent() {
-    final entries = _content.snapshot();
+    final entries = _withHostTools(_content.snapshot());
     if (_provisionalComposer.isEmpty) return entries;
     final previous = _provisionalSnapshot;
     if (previous != null && identical(previous._entries, entries)) {

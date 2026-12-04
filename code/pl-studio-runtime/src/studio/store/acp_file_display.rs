@@ -3,7 +3,9 @@ use super::{StudioStore, object::studio_object};
 use any_agent::context::{ResourceReference, content_hash};
 use anyhow::{Result, bail, ensure};
 use pl_tool::file_display::{FileDisplayReceipt, FileDisplayResult, validate_file_display_receipt};
-use sea_orm::{ActiveModelTrait, ActiveValue::Set, ColumnTrait, EntityTrait, QueryFilter};
+#[cfg(test)]
+use sea_orm::{ActiveModelTrait, ActiveValue::Set};
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 
 const OWNER_KIND_THREAD: &str = "thread";
 const OBJECT_KIND_PREFIX: &str = "acpFileDisplay:";
@@ -44,6 +46,7 @@ fn decode_row(row: studio_object::Model) -> Result<FileDisplayReceipt> {
 }
 
 impl StudioStore {
+    #[cfg(test)]
     pub(in crate::studio) async fn save_acp_file_display(
         &self,
         thread_id: &str,

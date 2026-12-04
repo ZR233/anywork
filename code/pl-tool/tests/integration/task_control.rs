@@ -89,6 +89,7 @@ fn saved_original() -> DurableToolTask {
         cancel_requested: false,
         invocation: None,
         parent_call_id: None,
+        external_epoch: None,
         acknowledgement: None,
         started_sequence: Some(1),
     };

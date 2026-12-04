@@ -273,7 +273,7 @@ impl Owner {
         loop {
             self.wait_model_boundary(io, false).await?;
             if seed.retry_of.is_none() {
-                self.materialize_program_ticks()?;
+                self.prepare_inbox_delivery()?;
             }
             self.apply_pending_runtime_facts()
                 .map_err(|error| with_model_repair(seed.recovery_error.clone(), error))?;
@@ -769,7 +769,7 @@ impl Owner {
                         .iter()
                         .any(|record| record.input.id == *id && record.input.purpose.is_message())
                 });
-            self.state.consumed_messages = consumed_messages;
+            inbox::consume_through(&mut self.state, consumed_messages)?;
             // Actual submitted content supersedes owed work when its frozen batch is admitted.
             // Resume already consumed its one-shot token when reserving this execution.
             if ran_queued_work {
@@ -903,27 +903,13 @@ impl Owner {
                         .map(|call| call.call_id.clone())
                         .collect::<Vec<_>>();
                     for call in &output.tool_calls {
-                        if call.rejection.is_none()
-                            && let Some(executor) = plan.get(&call.tool_id)
-                        {
-                            self.pending.insert(
-                                call.call_id.clone(),
-                                PendingCall {
-                                    context: tool_context.clone(),
-                                    model_projection: tool_projection.clone(),
-                                    turn_id: input.turn_id.clone(),
-                                    call: call.clone(),
-                                    executor: executor.clone(),
-                                    parent_call_id: None,
-                                    nested_plan: executor
-                                        .may_call_nested()
-                                        .then(|| Arc::new(plan.clone())),
-                                    discovery_plan: if executor.may_discover_tools() {
-                                        plan.discovery()
-                                    } else {
-                                        None
-                                    },
-                                },
+                        if call.rejection.is_none() {
+                            let _ = self.stage_top_level_call(
+                                plan,
+                                call.clone(),
+                                input.turn_id.clone(),
+                                tool_context.clone(),
+                                tool_projection.clone(),
                             );
                         }
                     }
