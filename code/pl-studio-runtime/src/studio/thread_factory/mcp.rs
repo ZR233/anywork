@@ -1162,12 +1162,9 @@ impl StudioThreadFactory {
             result = async {
                 let _command = owner.command_lock.lock().await;
                 self.ensure_current_mcp_owner(owner)?;
-                let (_, changed) = self.services.config_runtime
+                self.services.config_runtime
                     .reload_thread_mcp_catalog(&owner.scope)
                     .map_err(|_| anyhow::anyhow!("failed to reload Thread MCP configuration"))?;
-                for snapshot in changed {
-                    self.services.product_events.emit_mcp_catalog(snapshot);
-                }
                 let resolved = self.reconcile_mcp_owner(owner).await?;
                 let discovery = owner.runtime.refresh_tools().await;
                 self.ensure_mcp_authorization(owner, &resolved.authorization)?;

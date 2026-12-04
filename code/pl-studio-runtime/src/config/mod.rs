@@ -18,6 +18,7 @@ pub mod mcp;
 pub mod mcp_document;
 pub mod mcp_resource;
 pub use fs_util::document_revision;
+pub(crate) use fs_util::read_optional_file;
 pub(crate) mod model_catalog;
 mod profiles_resource;
 mod runtime;

@@ -354,13 +354,7 @@ impl ConfigStore {
                 ));
             }
         };
-        self.commit_credentials(
-            &baseline,
-            config,
-            &super::credential_commit::CredentialIntents::default(),
-            &replace,
-        )?;
-        self.remember_bindings(config)
+        self.commit_against(&baseline, config, &Default::default(), &replace)
     }
 
     pub(super) fn commit_config(
@@ -382,16 +376,26 @@ impl ConfigStore {
         replace: &impl Fn(&Path, &[u8]) -> Result<()>,
     ) -> Result<()> {
         let baseline = super::credential_commit::Baseline::from_config(baseline)?;
-        self.commit_credentials(&baseline, candidate, intents, replace)?;
-        self.remember_bindings(candidate)
+        self.commit_against(&baseline, candidate, intents, replace)
     }
 
-    fn remember_bindings(&self, config: &StudioConfig) -> Result<()> {
+    fn commit_against(
+        &self,
+        baseline: &super::credential_commit::Baseline,
+        candidate: &StudioConfig,
+        intents: &super::credential_commit::CredentialIntents,
+        replace: &impl Fn(&Path, &[u8]) -> Result<()>,
+    ) -> Result<()> {
+        let committed = super::credential_commit::Baseline::from_config(candidate)?;
+        self.commit_credentials(baseline, candidate, intents, replace)?;
+        self.remember_bindings(committed)
+    }
+
+    fn remember_bindings(&self, bindings: super::credential_commit::Baseline) -> Result<()> {
         *self
             .observed
             .lock()
-            .map_err(|_| super::credential_commit::recovery_required())? =
-            Some(super::credential_commit::Baseline::from_config(config)?);
+            .map_err(|_| super::credential_commit::recovery_required())? = Some(bindings);
         Ok(())
     }
 
@@ -436,7 +440,7 @@ impl ConfigStore {
                 account.bearer_token = secret;
             }
         }
-        self.remember_bindings(config)
+        self.remember_bindings(super::credential_commit::Baseline::from_config(config)?)
     }
 }
 

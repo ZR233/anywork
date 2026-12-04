@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::{
     CreateMcpDocumentRequest, DeleteMcpDocumentRequest, McpCatalogEntry, McpCatalogSnapshot,
@@ -21,8 +21,8 @@ use tokio::sync::watch;
 
 use super::ConfigPaths;
 use super::fs_util::{
-    DirectoryError, DirectoryPresence, DocumentReadError, document_revision, ensure_regular_dir,
-    read_regular_file_bounded,
+    DirectoryError, DirectoryPresence, DocumentReadError, ensure_regular_dir, publish_revision,
+    read_document_revision, read_regular_file_bounded, write_document_revision,
 };
 use super::mcp::build_builtin_effective_config;
 use super::mcp_document::{McpFileSpecV1, McpFileV1};
@@ -102,15 +102,41 @@ struct ScopeResourceState {
     updates: Arc<watch::Sender<u64>>,
 }
 
+impl ScopeResourceState {
+    fn new(scan: ScopedMcpScan) -> Self {
+        let (updates, _) = watch::channel(1);
+        Self {
+            revision: 1,
+            scan,
+            authorization: any_agent::tool::opaque::ToolAuthorization::unique(),
+            updates: Arc::new(updates),
+        }
+    }
+
+    fn snapshot(&self, scope: &McpScope) -> McpCatalogSnapshot {
+        McpCatalogSnapshot {
+            scope: scope.clone(),
+            revision: self.revision,
+            entries: self.scan.entries.clone(),
+            diagnostics: self.scan.diagnostics.clone(),
+        }
+    }
+}
+
+#[cfg(test)]
 type ScopeScanner = dyn Fn(&ConfigPaths, &pl_model::config::AgentModelConfig, &McpScope) -> Result<ScopedMcpScan>
     + Send
     + Sync;
+
+type CatalogPublisher = dyn Fn(McpCatalogSnapshot) + Send + Sync;
 
 #[derive(Clone)]
 pub struct McpCatalogResource {
     scopes: Arc<Mutex<BTreeMap<McpScope, ScopeResourceState>>>,
     write_lock: Arc<Mutex<()>>,
-    scan: Arc<ScopeScanner>,
+    publisher: Arc<OnceLock<Box<CatalogPublisher>>>,
+    #[cfg(test)]
+    scan: Option<Arc<ScopeScanner>>,
 }
 
 impl Default for McpCatalogResource {
@@ -118,7 +144,9 @@ impl Default for McpCatalogResource {
         Self {
             scopes: Arc::default(),
             write_lock: Arc::default(),
-            scan: Arc::new(scan_scope_catalog),
+            publisher: Arc::default(),
+            #[cfg(test)]
+            scan: None,
         }
     }
 }
@@ -129,7 +157,8 @@ impl McpCatalogResource {
         Self {
             scopes: self.scopes.clone(),
             write_lock: self.write_lock.clone(),
-            scan,
+            publisher: self.publisher.clone(),
+            scan: Some(scan),
         }
     }
 
@@ -139,42 +168,22 @@ impl McpCatalogResource {
         resource
     }
 
+    pub(super) fn install_publisher(
+        &self,
+        publish: impl Fn(McpCatalogSnapshot) + Send + Sync + 'static,
+    ) -> Result<()> {
+        self.publisher.set(Box::new(publish)).map_err(|_| {
+            PureError::ConfigError("MCP catalog publisher is already installed".into())
+        })
+    }
+
     pub fn read_catalog(
         &self,
         paths: &ConfigPaths,
         models: &pl_model::config::AgentModelConfig,
         scope: &McpScope,
     ) -> Result<McpCatalogSnapshot> {
-        let mut guard = self
-            .scopes
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(state) = guard.get(scope) {
-            return Ok(McpCatalogSnapshot {
-                scope: scope.clone(),
-                revision: state.revision,
-                entries: state.scan.entries.clone(),
-                diagnostics: state.scan.diagnostics.clone(),
-            });
-        }
-        let scan = (self.scan)(paths, models, scope)?;
-        let (tx, _) = watch::channel(1);
-        let snapshot = McpCatalogSnapshot {
-            scope: scope.clone(),
-            revision: 1,
-            entries: scan.entries.clone(),
-            diagnostics: scan.diagnostics.clone(),
-        };
-        guard.insert(
-            scope.clone(),
-            ScopeResourceState {
-                revision: 1,
-                scan,
-                authorization: any_agent::tool::opaque::ToolAuthorization::unique(),
-                updates: Arc::new(tx),
-            },
-        );
-        Ok(snapshot)
+        self.with_scope(paths, models, scope, |state| state.snapshot(scope))
     }
 
     pub fn subscribe(
@@ -183,169 +192,201 @@ impl McpCatalogResource {
         models: &pl_model::config::AgentModelConfig,
         scope: &McpScope,
     ) -> Result<(McpCatalogSnapshot, watch::Receiver<u64>)> {
-        let mut guard = self
+        self.with_scope(paths, models, scope, |state| {
+            (state.snapshot(scope), state.updates.subscribe())
+        })
+    }
+
+    fn with_scope<T>(
+        &self,
+        paths: &ConfigPaths,
+        models: &pl_model::config::AgentModelConfig,
+        scope: &McpScope,
+        read: impl FnOnce(&ScopeResourceState) -> T,
+    ) -> Result<T> {
+        use std::collections::btree_map::Entry;
+        let mut scopes = self
             .scopes
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !guard.contains_key(scope) {
-            let scan = (self.scan)(paths, models, scope)?;
-            let (tx, _) = watch::channel(1);
-            guard.insert(
-                scope.clone(),
-                ScopeResourceState {
-                    revision: 1,
-                    scan,
-                    authorization: any_agent::tool::opaque::ToolAuthorization::unique(),
-                    updates: Arc::new(tx),
-                },
-            );
-        }
-        let state = guard.get(scope).expect("inserted scope state");
-        let snapshot = McpCatalogSnapshot {
-            scope: scope.clone(),
-            revision: state.revision,
-            entries: state.scan.entries.clone(),
-            diagnostics: state.scan.diagnostics.clone(),
+        let state = match scopes.entry(scope.clone()) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(ScopeResourceState::new(
+                self.scan_scope(paths, models, scope, &mut None)?,
+            )),
         };
-        let rx = state.updates.subscribe();
-        Ok((snapshot, rx))
+        Ok(read(state))
     }
 
-    /// Re-scans `scope` and returns `(snapshot, changed)`.
+    fn scan_scope(
+        &self,
+        paths: &ConfigPaths,
+        models: &pl_model::config::AgentModelConfig,
+        scope: &McpScope,
+        host: &mut Option<HostScanInternal>,
+    ) -> Result<ScopedMcpScan> {
+        #[cfg(test)]
+        if let Some(scan) = &self.scan {
+            return scan(paths, models, scope);
+        }
+        scan_with_host(paths, models, scope, host)
+    }
+
+    /// Rescans one scope. The Host scan invalidates affected inherited leases
+    /// even when their owners will publish updated scans separately.
     pub fn adopt_scan(
         &self,
         paths: &ConfigPaths,
         models: &pl_model::config::AgentModelConfig,
         scope: &McpScope,
     ) -> Result<(McpCatalogSnapshot, bool)> {
-        let scan = (self.scan)(paths, models, scope)?;
-        // Compare inherited scopes before taking the publication lock. Only their validity
-        // is revoked here; their original scan/notification owner still publishes new data.
-        let inherited = if matches!(scope, McpScope::Host) {
-            let scopes = self
-                .scopes
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .keys()
-                .filter(|candidate| !matches!(candidate, McpScope::Host))
-                .cloned()
-                .collect::<Vec<_>>();
-            scopes
-                .into_iter()
-                .map(|scope| {
-                    let effective =
-                        (self.scan)(paths, models, &scope).map(|scan| scan.effective_servers);
-                    (scope, effective)
-                })
-                .collect::<Vec<_>>()
-        } else {
-            Vec::new()
-        };
-        let mut guard = self
-            .scopes
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let host_changed = matches!(scope, McpScope::Host)
-            && guard
-                .get(scope)
-                .is_some_and(|state| state.scan.effective_servers != scan.effective_servers);
-        if host_changed {
-            for (inherited_scope, effective) in inherited {
-                if let Some(state) = guard.get(&inherited_scope)
-                    && !effective
-                        .as_ref()
-                        .is_ok_and(|servers| servers == &state.scan.effective_servers)
-                {
-                    state.authorization.revoke();
-                }
-            }
-        }
-        if let Some(state) = guard.get_mut(scope) {
-            if state.scan.effective_servers != scan.effective_servers
-                || !state.authorization.is_active()
-            {
-                state.authorization.revoke();
-                state.authorization = any_agent::tool::opaque::ToolAuthorization::unique();
-            }
-            let changed = state.scan != scan;
-            if changed {
-                state.revision = state.revision.saturating_add(1);
-                state.scan = scan;
-            }
-            let snapshot = McpCatalogSnapshot {
-                scope: scope.clone(),
-                revision: state.revision,
-                entries: state.scan.entries.clone(),
-                diagnostics: state.scan.diagnostics.clone(),
-            };
-            let updates = state.updates.clone();
-            let rev = state.revision;
-            drop(guard);
-            if changed {
-                updates.send_replace(rev);
-            }
-            Ok((snapshot, changed))
-        } else {
-            let (tx, _) = watch::channel(1);
-            let snapshot = McpCatalogSnapshot {
-                scope: scope.clone(),
-                revision: 1,
-                entries: scan.entries.clone(),
-                diagnostics: scan.diagnostics.clone(),
-            };
-            guard.insert(
-                scope.clone(),
-                ScopeResourceState {
-                    revision: 1,
-                    scan,
-                    authorization: any_agent::tool::opaque::ToolAuthorization::unique(),
-                    updates: Arc::new(tx),
-                },
-            );
-            Ok((snapshot, true))
-        }
+        let (snapshot, changed) = self.adopt_scopes(paths, models, scope, BTreeSet::new(), None)?;
+        Ok((snapshot, changed.contains(scope)))
     }
 
-    /// Adopts `scope` and, when it is `Host`, every tracked scope that inherits
-    /// from it (their effective servers can change without a local edit).
-    /// Returns the scope snapshot and every scope whose published scan changed,
-    /// starting with `scope` itself.
     pub fn adopt_scan_with_inheritance(
         &self,
         paths: &ConfigPaths,
         models: &pl_model::config::AgentModelConfig,
         scope: &McpScope,
     ) -> Result<(McpCatalogSnapshot, Vec<McpScope>)> {
-        let (snapshot, _) = self.adopt_scan(paths, models, scope)?;
-        let mut changed_scopes = vec![scope.clone()];
-        if matches!(scope, McpScope::Host) {
-            let inherited = self
-                .tracked_scopes()
-                .into_iter()
-                .filter(|tracked| !matches!(tracked, McpScope::Host))
-                .collect();
-            for changed in self.refresh_scopes(paths, models, inherited) {
-                if !changed_scopes.contains(&changed) {
-                    changed_scopes.push(changed);
-                }
-            }
-        }
-        Ok((snapshot, changed_scopes))
+        let scopes = if matches!(scope, McpScope::Host) {
+            self.tracked_scopes()
+        } else {
+            BTreeSet::new()
+        };
+        self.adopt_scopes(paths, models, scope, scopes, None)
     }
 
-    /// Re-scans `Host` and all currently tracked scopes (plus any provided scopes), returning all scopes whose scan changed.
+    /// Rescans Host and all tracked scopes with the same physical Host read.
     pub fn refresh_all_scopes(
         &self,
         paths: &ConfigPaths,
         models: &pl_model::config::AgentModelConfig,
-        extra_scopes: &[McpScope],
-    ) -> Vec<McpScope> {
-        let mut scopes = self.tracked_scopes();
-        scopes.insert(McpScope::Host);
-        for extra in extra_scopes {
-            scopes.insert(extra.clone());
+    ) {
+        let _ = self.adopt_scopes(paths, models, &McpScope::Host, self.tracked_scopes(), None);
+    }
+
+    pub(super) fn reload_thread_scope(
+        &self,
+        paths: &ConfigPaths,
+        models: &pl_model::config::AgentModelConfig,
+        scope: &McpScope,
+    ) -> Result<()> {
+        self.adopt_scopes(
+            paths,
+            models,
+            &McpScope::Host,
+            BTreeSet::from([scope.clone()]),
+            Some(scope),
+        )
+        .map(|_| ())
+    }
+
+    fn adopt_scopes(
+        &self,
+        paths: &ConfigPaths,
+        models: &pl_model::config::AgentModelConfig,
+        primary: &McpScope,
+        mut publish: BTreeSet<McpScope>,
+        required: Option<&McpScope>,
+    ) -> Result<(McpCatalogSnapshot, Vec<McpScope>)> {
+        let mut host = None;
+        let primary_scan = self.scan_scope(paths, models, primary, &mut host)?;
+        publish.remove(primary);
+        let mut inspect = publish.clone();
+        let host_changed = if matches!(primary, McpScope::Host) {
+            let scopes = self
+                .scopes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let changed = scopes.get(primary).is_some_and(|state| {
+                state.scan.effective_servers != primary_scan.effective_servers
+            });
+            if changed {
+                inspect.extend(scopes.keys().filter(|scope| *scope != primary).cloned());
+            }
+            changed
+        } else {
+            false
+        };
+        let scans = inspect
+            .into_iter()
+            .map(|scope| {
+                let result = self.scan_scope(paths, models, &scope, &mut host);
+                (scope, result)
+            })
+            .collect::<Vec<_>>();
+        let mut scopes = self
+            .scopes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut notifications = Vec::new();
+        let mut changed = Vec::new();
+        let mut adopt = |scopes: &mut BTreeMap<McpScope, ScopeResourceState>,
+                         scope: &McpScope,
+                         scan: ScopedMcpScan| {
+            use std::collections::btree_map::Entry;
+            match scopes.entry(scope.clone()) {
+                Entry::Vacant(entry) => {
+                    changed.push(scope.clone());
+                    entry.insert(ScopeResourceState::new(scan));
+                }
+                Entry::Occupied(entry) => {
+                    let state = entry.into_mut();
+                    if state.scan.effective_servers != scan.effective_servers
+                        || !state.authorization.is_active()
+                    {
+                        state.authorization.revoke();
+                        state.authorization = any_agent::tool::opaque::ToolAuthorization::unique();
+                    }
+                    if state.scan != scan {
+                        changed.push(scope.clone());
+                        state.revision = state.revision.saturating_add(1);
+                        state.scan = scan;
+                        notifications.push((state.updates.clone(), state.revision));
+                    }
+                }
+            }
+        };
+        adopt(&mut scopes, primary, primary_scan);
+        let snapshot = scopes[primary].snapshot(primary);
+        let mut scope_error = None;
+        for (scope, result) in scans {
+            match result {
+                Ok(scan) if publish.contains(&scope) => adopt(&mut scopes, &scope, scan),
+                result => {
+                    if host_changed
+                        && let Some(state) = scopes.get(&scope)
+                        && !result.as_ref().is_ok_and(|scan| {
+                            scan.effective_servers == state.scan.effective_servers
+                        })
+                    {
+                        state.authorization.revoke();
+                    }
+                    if required == Some(&scope) {
+                        scope_error = result.err();
+                    }
+                }
+            }
         }
-        self.refresh_scopes(paths, models, scopes)
+        let publication = self.publisher.get().map(|publish| {
+            let snapshots = changed
+                .iter()
+                .map(|scope| scopes[scope].snapshot(scope))
+                .collect::<Vec<_>>();
+            (publish, snapshots)
+        });
+        drop(scopes);
+        for (updates, revision) in notifications {
+            publish_revision(&updates, revision);
+        }
+        if let Some((publish, snapshots)) = publication {
+            for snapshot in snapshots {
+                publish(snapshot);
+            }
+        }
+        scope_error.map_or(Ok((snapshot, changed)), Err)
     }
 
     fn tracked_scopes(&self) -> BTreeSet<McpScope> {
@@ -357,40 +398,15 @@ impl McpCatalogResource {
             .collect()
     }
 
-    /// Re-scans each scope in order. A scope whose directory cannot be read keeps
-    /// its last published scan and is not reported as changed.
-    fn refresh_scopes(
-        &self,
-        paths: &ConfigPaths,
-        models: &pl_model::config::AgentModelConfig,
-        scopes: BTreeSet<McpScope>,
-    ) -> Vec<McpScope> {
-        let mut changed_scopes = Vec::new();
-        for scope in scopes {
-            if let Ok((_snapshot, changed)) = self.adopt_scan(paths, models, &scope)
-                && changed
-            {
-                changed_scopes.push(scope);
-            }
-        }
-        changed_scopes
-    }
-
     pub fn effective_servers_for_scope(
         &self,
         paths: &ConfigPaths,
         models: &pl_model::config::AgentModelConfig,
         scope: &McpScope,
     ) -> Result<BTreeMap<String, ScopedEffectiveMcpServer>> {
-        let _ = self.read_catalog(paths, models, scope)?;
-        let guard = self
-            .scopes
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        Ok(guard
-            .get(scope)
-            .map(|state| state.scan.effective_servers.clone())
-            .unwrap_or_default())
+        self.with_scope(paths, models, scope, |state| {
+            state.scan.effective_servers.clone()
+        })
     }
 
     pub(crate) fn configuration_authorization(
@@ -432,19 +448,14 @@ impl McpCatalogResource {
         host_base_cwd: &Path,
         remote_binding: Option<WorkspaceExecutionBinding>,
     ) -> Result<ResolvedThreadMcpSnapshot> {
-        self.read_catalog(paths, models, scope)?;
-        let (scoped, authorization, catalog_revision) = {
-            let guard = self
-                .scopes
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let state = guard.get(scope).expect("initialized MCP scope");
-            (
-                state.scan.effective_servers.clone(),
-                state.authorization.clone(),
-                state.revision,
-            )
-        };
+        let (scoped, authorization, catalog_revision) =
+            self.with_scope(paths, models, scope, |state| {
+                (
+                    state.scan.effective_servers.clone(),
+                    state.authorization.clone(),
+                    state.revision,
+                )
+            })?;
         let servers = resolve_scoped_servers_for_thread(
             scoped,
             scope,
@@ -468,8 +479,7 @@ impl McpCatalogResource {
             .ensure_user_configuration()
             .map_err(|error| McpDocumentError::ValidationFailed(error.to_string()))?;
         let path = resolve_document_path(paths, document)?;
-        let bytes = read_document_bytes(&path, document)?;
-        let revision = document_revision(&document.relative_path, &bytes);
+        let (bytes, revision) = read_document_bytes(&path, document)?;
         let raw_toml = String::from_utf8(bytes).map_err(|error| {
             McpDocumentError::ValidationFailed(format!(
                 "MCP document '{}' is not valid UTF-8: {error}",
@@ -567,10 +577,12 @@ impl McpCatalogResource {
             )));
         }
 
-        let canonical_bytes = request.raw_toml.as_bytes();
-        write_file_atomically(&target_path, canonical_bytes)
-            .map_err(|error| McpDocumentError::Io(error.to_string()))?;
-        let doc_rev = document_revision(&doc_ref.relative_path, canonical_bytes);
+        let doc_rev = write_document_revision(
+            &target_path,
+            &doc_ref.relative_path,
+            request.raw_toml.as_bytes(),
+        )
+        .map_err(|error| McpDocumentError::Io(error.to_string()))?;
         let (snapshot, changed_scopes) =
             self.adopt_scan_with_inheritance(paths, models, &request.scope)?;
         Ok((
@@ -602,14 +614,13 @@ impl McpCatalogResource {
             ));
         }
         let target_path = resolve_document_path(paths, &request.document)?;
-        let current_bytes = read_document_bytes(&target_path, &request.document)?;
-        let actual_revision = document_revision(&request.document.relative_path, &current_bytes);
-        if actual_revision != request.expected_revision {
-            return Err(McpDocumentError::Conflict(format!(
-                "MCP document '{}' revision conflict: expected {}, actual {actual_revision}",
-                request.document.relative_path, request.expected_revision
-            )));
-        }
+        let (current_bytes, actual_revision) =
+            read_document_bytes(&target_path, &request.document)?;
+        check_revision(
+            &request.document,
+            request.expected_revision,
+            actual_revision,
+        )?;
 
         let parsed = McpFileV1::parse_and_validate(&request.raw_toml, &request.document.scope)?;
         let filename = target_path
@@ -646,10 +657,12 @@ impl McpCatalogResource {
             }
         }
 
-        let canonical_bytes = request.raw_toml.as_bytes();
-        write_file_atomically(&target_path, canonical_bytes)
-            .map_err(|error| McpDocumentError::Io(error.to_string()))?;
-        let doc_rev = document_revision(&request.document.relative_path, canonical_bytes);
+        let doc_rev = write_document_revision(
+            &target_path,
+            &request.document.relative_path,
+            request.raw_toml.as_bytes(),
+        )
+        .map_err(|error| McpDocumentError::Io(error.to_string()))?;
         let (snapshot, changed_scopes) =
             self.adopt_scan_with_inheritance(paths, models, &request.document.scope)?;
         Ok((
@@ -678,16 +691,9 @@ impl McpCatalogResource {
         let target_path = resolve_document_path(paths, &request.document)?;
         // A symlink is removed without comparing its target's bytes; any other
         // entry must still match the revision the caller saw.
-        match read_regular_file_bounded(&target_path, MAX_MCP_DOCUMENT_BYTES as u64) {
-            Ok(current_bytes) => {
-                let actual_revision =
-                    document_revision(&request.document.relative_path, &current_bytes);
-                if actual_revision != request.expected_revision {
-                    return Err(McpDocumentError::Conflict(format!(
-                        "MCP document '{}' revision conflict: expected {}, actual {actual_revision}",
-                        request.document.relative_path, request.expected_revision
-                    )));
-                }
+        match read_revision(&target_path, &request.document) {
+            Ok((_, revision)) => {
+                check_revision(&request.document, request.expected_revision, revision)?
             }
             Err(DocumentReadError::Symlink) => {}
             Err(error) => return Err(read_document_error(error, &request.document)),
@@ -712,9 +718,29 @@ impl McpCatalogResource {
 fn read_document_bytes(
     path: &Path,
     document: &McpDocumentRef,
-) -> std::result::Result<Vec<u8>, McpDocumentError> {
-    read_regular_file_bounded(path, MAX_MCP_DOCUMENT_BYTES as u64)
-        .map_err(|error| read_document_error(error, document))
+) -> std::result::Result<(Vec<u8>, u64), McpDocumentError> {
+    read_revision(path, document).map_err(|error| read_document_error(error, document))
+}
+
+fn read_revision(
+    path: &Path,
+    document: &McpDocumentRef,
+) -> std::result::Result<(Vec<u8>, u64), DocumentReadError> {
+    read_document_revision(path, &document.relative_path, MAX_MCP_DOCUMENT_BYTES as u64)
+}
+
+fn check_revision(
+    document: &McpDocumentRef,
+    expected: u64,
+    actual: u64,
+) -> std::result::Result<(), McpDocumentError> {
+    if actual == expected {
+        return Ok(());
+    }
+    Err(McpDocumentError::Conflict(format!(
+        "MCP document '{}' revision conflict: expected {expected}, actual {actual}",
+        document.relative_path
+    )))
 }
 
 fn read_document_error(error: DocumentReadError, document: &McpDocumentRef) -> McpDocumentError {
@@ -909,6 +935,15 @@ pub fn scan_scope_catalog(
     models: &pl_model::config::AgentModelConfig,
     scope: &McpScope,
 ) -> Result<ScopedMcpScan> {
+    scan_with_host(paths, models, scope, &mut None)
+}
+
+fn scan_with_host(
+    paths: &ConfigPaths,
+    models: &pl_model::config::AgentModelConfig,
+    scope: &McpScope,
+    host: &mut Option<HostScanInternal>,
+) -> Result<ScopedMcpScan> {
     if !paths.reads_user_configuration() {
         return Ok(ScopedMcpScan {
             entries: Vec::new(),
@@ -917,24 +952,26 @@ pub fn scan_scope_catalog(
             document_revisions: BTreeMap::new(),
         });
     }
-    let host_scan = scan_host_directory(paths, models).unwrap_or_else(|error| {
-        let mut scan = HostScanInternal::default();
-        scan.diagnostics.push(scope_read_error(
-            &McpScope::Host,
-            "mcp/host",
-            format!("failed to read Host MCP directory: {error}"),
-        ));
-        scan
+    let host_scan = host.get_or_insert_with(|| {
+        scan_host_directory(paths, models).unwrap_or_else(|error| {
+            let mut scan = HostScanInternal::default();
+            scan.diagnostics.push(scope_read_error(
+                &McpScope::Host,
+                "mcp/host",
+                format!("failed to read Host MCP directory: {error}"),
+            ));
+            scan
+        })
     });
     match scope {
-        McpScope::Host => Ok(host_scan.into_scoped_scan()),
+        McpScope::Host => Ok(host_scan.scoped_scan()),
         McpScope::Ssh { ssh_alias } => {
             if ssh_alias.trim().is_empty() {
                 return Err(PureError::ConfigError(
                     "SSH alias must not be empty".to_owned(),
                 ));
             }
-            scan_ssh_directory_with_host(paths, models, ssh_alias, &host_scan)
+            scan_ssh_directory_with_host(paths, models, ssh_alias, host_scan)
         }
     }
 }
@@ -949,18 +986,87 @@ struct HostScanInternal {
 }
 
 impl HostScanInternal {
-    fn into_scoped_scan(self) -> ScopedMcpScan {
+    fn scoped_scan(&self) -> ScopedMcpScan {
         ScopedMcpScan {
-            entries: self.entries,
-            diagnostics: self.diagnostics,
-            effective_servers: self.effective_servers,
-            document_revisions: self.document_revisions,
+            entries: self.entries.clone(),
+            diagnostics: self.diagnostics.clone(),
+            effective_servers: self.effective_servers.clone(),
+            document_revisions: self.document_revisions.clone(),
         }
     }
 }
 
 fn is_ignored_temp_or_backup_name(name: &str) -> bool {
     name.starts_with('.') || name.ends_with(".bak") || name.ends_with(".tmp") || name.ends_with('~')
+}
+
+fn toml_files(entries: fs::ReadDir) -> std::io::Result<Vec<(String, PathBuf)>> {
+    let mut files = Vec::new();
+    for entry in entries {
+        let path = entry?.path();
+        if path.extension().and_then(|ext| ext.to_str()) == Some("toml")
+            && let Some(name) = path.file_name().and_then(|name| name.to_str())
+            && !is_ignored_temp_or_backup_name(name)
+        {
+            files.push((name.to_owned(), path));
+        }
+    }
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(files)
+}
+
+fn read_scanned_document(
+    path: &Path,
+    file_name: &str,
+    document: &McpDocumentRef,
+    identity: Option<&str>,
+    rejections: &mut ScanRejections,
+    revisions: &mut BTreeMap<String, u64>,
+) -> Option<String> {
+    let label = match document.scope {
+        McpScope::Host => "MCP",
+        McpScope::Ssh { .. } => "SSH MCP",
+    };
+    let (code, message) = match read_revision(path, document) {
+        Ok((bytes, revision)) => {
+            revisions.insert(document.relative_path.clone(), revision);
+            match String::from_utf8(bytes) {
+                Ok(raw) => return Some(raw),
+                Err(error) => (
+                    "invalid_utf8",
+                    format!(
+                        "{label} file '{file_name}' is not valid UTF-8: {}",
+                        error.utf8_error()
+                    ),
+                ),
+            }
+        }
+        Err(DocumentReadError::Symlink) => (
+            "symlink_rejected",
+            format!("{label} entry '{file_name}' must not be a symlink"),
+        ),
+        Err(DocumentReadError::NotRegularFile) => (
+            "invalid_document",
+            format!("{label} entry '{file_name}' is not a regular TOML file"),
+        ),
+        Err(DocumentReadError::TooLarge { .. }) => (
+            "document_too_large",
+            format!("{label} file '{file_name}' exceeds 1 MiB limit"),
+        ),
+        Err(DocumentReadError::NotFound(error) | DocumentReadError::Io(error)) => (
+            "io_error",
+            format!("failed to read {label} file '{file_name}': {error}"),
+        ),
+    };
+    let display_id = identity.map_or_else(|| file_stem(file_name), str::to_owned);
+    rejections.push(
+        document.clone(),
+        identity.map(str::to_owned),
+        display_id,
+        code,
+        message,
+    );
+    None
 }
 
 fn scan_host_directory(
@@ -984,22 +1090,7 @@ fn scan_host_directory(
         Err(DirectoryError::Io(error)) => return Err(error.into()),
     }
 
-    let dir_entries = fs::read_dir(&host_dir).map_err(PureError::from)?;
-
-    let mut file_names = Vec::new();
-    for entry in dir_entries {
-        let entry = entry.map_err(PureError::from)?;
-        let path = entry.path();
-        if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-            if is_ignored_temp_or_backup_name(name) {
-                continue;
-            }
-            if path.extension().and_then(|ext| ext.to_str()) == Some("toml") {
-                file_names.push((name.to_owned(), path));
-            }
-        }
-    }
-    file_names.sort_by(|a, b| a.0.cmp(&b.0));
+    let file_names = toml_files(fs::read_dir(&host_dir)?)?;
 
     let mut parsed_by_id: BTreeMap<String, Vec<(McpDocumentRef, McpFileV1)>> = BTreeMap::new();
     let mut rejections = ScanRejections::new(false);
@@ -1010,68 +1101,18 @@ fn scan_host_directory(
             scope: McpScope::Host,
             relative_path: format!("mcp/host/{file_name}"),
         };
-        let bytes = match read_regular_file_bounded(&path, MAX_MCP_DOCUMENT_BYTES as u64) {
-            Ok(bytes) => bytes,
-            Err(DocumentReadError::Symlink) => {
-                rejections.push(
-                    doc_ref,
-                    None,
-                    file_stem(&file_name),
-                    "symlink_rejected",
-                    format!("MCP entry '{file_name}' must not be a symlink"),
-                );
-                continue;
-            }
-            Err(DocumentReadError::NotRegularFile) => {
-                rejections.push(
-                    doc_ref,
-                    None,
-                    file_stem(&file_name),
-                    "invalid_document",
-                    format!("MCP entry '{file_name}' is not a regular TOML file"),
-                );
-                continue;
-            }
-            Err(DocumentReadError::TooLarge { .. }) => {
-                rejections.push(
-                    doc_ref,
-                    None,
-                    file_stem(&file_name),
-                    "document_too_large",
-                    format!("MCP file '{file_name}' exceeds 1 MiB limit"),
-                );
-                continue;
-            }
-            Err(DocumentReadError::NotFound(error) | DocumentReadError::Io(error)) => {
-                rejections.push(
-                    doc_ref,
-                    None,
-                    file_stem(&file_name),
-                    "io_error",
-                    format!("failed to read MCP file '{file_name}': {error}"),
-                );
-                continue;
-            }
-        };
-        document_revisions.insert(
-            doc_ref.relative_path.clone(),
-            document_revision(&doc_ref.relative_path, &bytes),
-        );
-        let raw_toml = match std::str::from_utf8(&bytes) {
-            Ok(content) => content,
-            Err(error) => {
-                rejections.push(
-                    doc_ref,
-                    None,
-                    file_stem(&file_name),
-                    "invalid_utf8",
-                    format!("MCP file '{file_name}' is not valid UTF-8: {error}"),
-                );
-                continue;
-            }
+        let Some(raw_toml) = read_scanned_document(
+            &path,
+            &file_name,
+            &doc_ref,
+            None,
+            &mut rejections,
+            &mut document_revisions,
+        ) else {
+            continue;
         };
 
-        match McpFileV1::parse_and_validate(raw_toml, &McpScope::Host) {
+        match McpFileV1::parse_and_validate(&raw_toml, &McpScope::Host) {
             Ok(doc) => {
                 parsed_by_id
                     .entry(doc.id.clone())
@@ -1079,7 +1120,7 @@ fn scan_host_directory(
                     .push((doc_ref, doc));
             }
             Err(error) => {
-                let peeked_id = McpFileV1::peek_id(raw_toml);
+                let peeked_id = McpFileV1::peek_id(&raw_toml);
                 let display_id = peeked_id.clone().unwrap_or_else(|| file_stem(&file_name));
                 rejections.push(
                     doc_ref,
@@ -1221,92 +1262,40 @@ fn scan_ssh_directory_with_host(
                 return Ok(rejections.into_scope_failure());
             }
         };
-        let mut raw_entries = Vec::new();
-        for entry in dir_entries {
-            let entry = match entry {
-                Ok(entry) => entry,
-                Err(error) => {
-                    rejections.push_scope_error(
-                        &scope,
-                        &scope_path,
-                        format!("failed to enumerate SSH MCP directory: {error}"),
-                    );
-                    return Ok(rejections.into_scope_failure());
-                }
-            };
-            let path = entry.path();
-            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                raw_entries.push((name.to_owned(), path));
+        let raw_entries = match toml_files(dir_entries) {
+            Ok(entries) => entries,
+            Err(error) => {
+                rejections.push_scope_error(
+                    &scope,
+                    &scope_path,
+                    format!("failed to enumerate SSH MCP directory: {error}"),
+                );
+                return Ok(rejections.into_scope_failure());
             }
-        }
-        raw_entries.sort_by(|a, b| a.0.cmp(&b.0));
+        };
 
         for (file_name, path) in raw_entries {
             let matched_host_id = canonical_to_host_id.get(&file_name).cloned();
             if let Some(host_id) = &matched_host_id {
-                // Any directory entry at `<canonical_mcp_filename(host_id)>` occupies the slot and blocks inheritance!
+                // Any shape occupying the canonical TOML slot blocks inheritance.
                 occupied_host_ids.insert(host_id.clone());
-            } else if is_ignored_temp_or_backup_name(&file_name) {
-                continue;
-            }
-
-            let is_toml = path.extension().and_then(|ext| ext.to_str()) == Some("toml");
-            // Only TOML files and occupied Host slots are ever reported.
-            if !is_toml && matched_host_id.is_none() {
-                continue;
             }
             let doc_ref = McpDocumentRef {
                 scope: scope.clone(),
                 relative_path: format!("mcp/ssh/{ssh_key}/{file_name}"),
             };
-            let slot_id = matched_host_id
-                .clone()
-                .unwrap_or_else(|| file_stem(&file_name));
-
-            let bytes = match read_regular_file_bounded(&path, MAX_MCP_DOCUMENT_BYTES as u64) {
-                Ok(bytes) => bytes,
-                Err(error) => {
-                    let (code, message) = match error {
-                        DocumentReadError::Symlink => (
-                            "symlink_rejected",
-                            format!("SSH MCP entry '{file_name}' must not be a symlink"),
-                        ),
-                        DocumentReadError::NotRegularFile => (
-                            "invalid_document",
-                            format!("SSH MCP entry '{file_name}' is not a regular TOML file"),
-                        ),
-                        DocumentReadError::TooLarge { .. } => (
-                            "document_too_large",
-                            format!("SSH MCP file '{file_name}' exceeds 1 MiB limit"),
-                        ),
-                        DocumentReadError::NotFound(io) | DocumentReadError::Io(io) => (
-                            "io_error",
-                            format!("failed to read SSH MCP file '{file_name}': {io}"),
-                        ),
-                    };
-                    rejections.push(doc_ref, matched_host_id, slot_id, code, message);
-                    continue;
-                }
-            };
-            document_revisions.insert(
-                doc_ref.relative_path.clone(),
-                document_revision(&doc_ref.relative_path, &bytes),
-            );
-            let raw_toml = match std::str::from_utf8(&bytes) {
-                Ok(content) => content,
-                Err(error) => {
-                    rejections.push(
-                        doc_ref,
-                        matched_host_id,
-                        slot_id,
-                        "invalid_utf8",
-                        format!("SSH MCP file '{file_name}' is not valid UTF-8: {error}"),
-                    );
-                    continue;
-                }
+            let Some(raw_toml) = read_scanned_document(
+                &path,
+                &file_name,
+                &doc_ref,
+                matched_host_id.as_deref(),
+                &mut rejections,
+                &mut document_revisions,
+            ) else {
+                continue;
             };
 
-            match McpFileV1::parse_and_validate(raw_toml, &scope) {
+            match McpFileV1::parse_and_validate(&raw_toml, &scope) {
                 Ok(doc) => {
                     let expected_filename = canonical_mcp_filename(&doc.id)?;
                     if file_name != expected_filename {
@@ -1380,7 +1369,7 @@ fn scan_ssh_directory_with_host(
                     }
                 }
                 Err(error) => {
-                    let peeked_id = McpFileV1::peek_id(raw_toml);
+                    let peeked_id = McpFileV1::peek_id(&raw_toml);
                     let display_id = matched_host_id
                         .clone()
                         .or(peeked_id.clone())
@@ -1774,14 +1763,13 @@ fn host_id_exists_in_other_file(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(McpDocumentError::Io(error.to_string())),
     };
-    for entry in entries {
-        let entry = entry.map_err(|e| McpDocumentError::Io(e.to_string()))?;
-        let path = entry.path();
-        if path == ignore_path || path.extension().and_then(|e| e.to_str()) != Some("toml") {
+    for (_, path) in toml_files(entries).map_err(|error| McpDocumentError::Io(error.to_string()))? {
+        if path == ignore_path {
             continue;
         }
-        if let Ok(raw) = fs::read_to_string(&path)
-            && McpFileV1::peek_id(&raw).as_deref() == Some(target_id)
+        if let Ok(bytes) = read_regular_file_bounded(&path, MAX_MCP_DOCUMENT_BYTES as u64)
+            && let Ok(raw) = std::str::from_utf8(&bytes)
+            && McpFileV1::peek_id(raw).as_deref() == Some(target_id)
         {
             return Ok(true);
         }
@@ -1792,7 +1780,7 @@ fn host_id_exists_in_other_file(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::StudioConfig;
+    use crate::config::{StudioConfig, document_revision};
 
     #[test]
     fn document_revisions_fit_desktop_integers_and_distinguish_edits() {
@@ -1802,6 +1790,67 @@ mod tests {
         assert!((1..=i64::MAX as u64).contains(&before));
         assert!((1..=i64::MAX as u64).contains(&after));
         assert_ne!(before, after);
+    }
+
+    #[test]
+    fn host_and_ssh_use_the_same_scan_and_publish_only_changed_scopes() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let paths = ConfigPaths::from_config_dir(directory.path());
+        let models = StudioConfig::default_config()?.models;
+        let resource = McpCatalogResource::new(&paths, &models);
+        let ssh = McpScope::Ssh {
+            ssh_alias: "fixture".into(),
+        };
+        let (_, mut ssh_updates) = resource.subscribe(&paths, &models, &ssh)?;
+        let publications = Arc::new(Mutex::new(Vec::new()));
+        resource.install_publisher({
+            let publications = publications.clone();
+            move |snapshot| {
+                publications
+                    .lock()
+                    .unwrap()
+                    .push((snapshot.scope, snapshot.revision))
+            }
+        })?;
+        let (receipt, changed) = resource.create_document(
+            &paths,
+            &models,
+            &CreateMcpDocumentRequest {
+                scope: McpScope::Host,
+                id: "shared".into(),
+                raw_toml: "schema_version = 1\nid = \"shared\"\nkind = \"server\"\ntransport = \"streamableHttp\"\nurl = \"https://example.com/mcp\"\n".into(),
+            },
+        ).unwrap();
+        assert_eq!(&changed, &[McpScope::Host, ssh.clone()]);
+        let ssh_revision = resource.read_catalog(&paths, &models, &ssh)?.revision;
+        assert_eq!(*ssh_updates.borrow_and_update(), ssh_revision);
+        assert_eq!(
+            *publications.lock().unwrap(),
+            [
+                (McpScope::Host, receipt.snapshot.revision),
+                (ssh.clone(), ssh_revision),
+            ]
+        );
+        let (_, changed) =
+            resource.adopt_scan_with_inheritance(&paths, &models, &McpScope::Host)?;
+        assert!(changed.is_empty());
+        assert_eq!(publications.lock().unwrap().len(), 2);
+        assert!(!ssh_updates.has_changed().unwrap());
+
+        let mut prepared_host = None;
+        let original = scan_with_host(&paths, &models, &McpScope::Host, &mut prepared_host)?;
+        let document = receipt.document.unwrap();
+        fs::remove_file(resolve_document_path(&paths, &document).unwrap())?;
+        let inherited = scan_with_host(&paths, &models, &ssh, &mut prepared_host)?;
+        assert!(original.effective_servers.contains_key("shared"));
+        assert!(inherited.effective_servers.contains_key("shared"));
+        assert!(
+            !scan_scope_catalog(&paths, &models, &ssh)?
+                .effective_servers
+                .contains_key("shared")
+        );
+        assert!(!ssh_updates.has_changed().unwrap());
+        Ok(())
     }
 
     #[test]

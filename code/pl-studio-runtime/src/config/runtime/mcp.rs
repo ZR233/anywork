@@ -13,6 +13,13 @@ type DocumentCommit =
     std::result::Result<(McpDocumentCommitReceipt, Vec<McpScope>), McpDocumentError>;
 
 impl ConfigRuntime {
+    pub(crate) fn install_mcp_catalog_publisher(
+        &self,
+        publish: impl Fn(McpCatalogSnapshot) + Send + Sync + 'static,
+    ) -> crate::Result<()> {
+        self.mcp_catalog.install_publisher(publish)
+    }
+
     /// 读取指定环境作用域的 MCP 配置目录快照。
     pub fn mcp_catalog_snapshot(
         &self,
@@ -186,56 +193,27 @@ impl ConfigRuntime {
         )?)
     }
 
-    /// Reload only a calling owner's effective scope, including the Host inheritance source.
-    /// Product events may be shared, but this operation does not command other Thread runtimes.
-    pub(crate) fn reload_thread_mcp_catalog(
-        &self,
-        scope: &McpScope,
-    ) -> ConfigRuntimeResult<(McpCatalogSnapshot, Vec<McpCatalogSnapshot>)> {
+    /// Reloads the calling owner's scope and its Host source without commanding other Thread runtimes.
+    pub(crate) fn reload_thread_mcp_catalog(&self, scope: &McpScope) -> ConfigRuntimeResult<()> {
         let _command = self
             .command_lock
             .lock()
             .map_err(|_| config_runtime_poisoned())?;
         let snapshot = self.read()?;
-        let mut changed = Vec::new();
-        if !matches!(scope, McpScope::Host) {
-            let (host, updated) = self.mcp_catalog.adopt_scan(
-                self.store.paths(),
-                &snapshot.config.models,
-                &McpScope::Host,
-            )?;
-            if updated {
-                changed.push(host);
-            }
-        }
-        let (catalog, updated) =
-            self.mcp_catalog
-                .adopt_scan(self.store.paths(), &snapshot.config.models, scope)?;
-        if updated {
-            changed.push(catalog.clone());
-        }
-        Ok((catalog, changed))
+        self.mcp_catalog
+            .reload_thread_scope(self.store.paths(), &snapshot.config.models, scope)?;
+        Ok(())
     }
 
-    /// 当模型账号/凭据发生变化时，重新扫描已加载作用域的 MCP 配置目录（更新内置 MCP 前置条件状态）。
-    pub fn refresh_mcp_catalogs_for_models(&self) -> ConfigRuntimeResult<Vec<McpCatalogSnapshot>> {
+    #[cfg(test)]
+    pub(super) fn refresh_mcp_catalogs_for_models(&self) -> ConfigRuntimeResult<()> {
         let _command = self
             .command_lock
             .lock()
             .map_err(|_| config_runtime_poisoned())?;
-        // Never republish a caller's earlier account/credential snapshot after a newer command.
         let snapshot = self.read()?;
-        let models = &snapshot.config.models;
-        let changed_scopes = self
-            .mcp_catalog
-            .refresh_all_scopes(self.store.paths(), models, &[]);
-        changed_scopes
-            .into_iter()
-            .map(|scope| {
-                self.mcp_catalog
-                    .read_catalog(self.store.paths(), models, &scope)
-            })
-            .collect::<crate::Result<Vec<_>>>()
-            .map_err(Into::into)
+        self.mcp_catalog
+            .refresh_all_scopes(self.store.paths(), &snapshot.config.models);
+        Ok(())
     }
 }

@@ -53,17 +53,16 @@ impl AgentProfilesResource {
         config: &StudioConfig,
         acp: &super::AcpDefinitionsSnapshot,
     ) -> Self {
-        Self::with_native_check(paths, config, acp, NativeProfileCheck::OnScan)
+        Self::with_catalog(
+            AgentProfileCatalog::discover_for_settings(paths, config, acp),
+            NativeProfileCheck::OnScan,
+        )
     }
 
-    pub(super) fn with_native_check(
-        paths: &ConfigPaths,
-        config: &StudioConfig,
-        acp: &super::AcpDefinitionsSnapshot,
+    pub(super) fn with_catalog(
+        catalog: AgentProfileCatalog,
         native_check: NativeProfileCheck,
     ) -> Self {
-        let catalog =
-            AgentProfileCatalog::discover_for_settings_with_check(paths, config, acp, native_check);
         Self {
             resource: WatchedResource::new(AgentProfilesSnapshot {
                 revision: 1,
@@ -97,6 +96,24 @@ impl AgentProfilesResource {
             acp,
             self.native_check,
         );
+        self.publish(catalog);
+    }
+
+    pub(super) fn adopt_validated(
+        &self,
+        profiles: Vec<crate::AgentProfile>,
+        config: &StudioConfig,
+        acp: &super::AcpDefinitionsSnapshot,
+    ) {
+        self.publish(AgentProfileCatalog::from_validated(
+            profiles,
+            config,
+            acp,
+            self.native_check,
+        ));
+    }
+
+    fn publish(&self, catalog: AgentProfileCatalog) {
         self.resource.publish(|state| {
             if state.catalog == catalog {
                 return false;

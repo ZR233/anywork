@@ -83,11 +83,6 @@ impl StudioRuntime {
         if changed_scopes.is_empty() {
             return;
         }
-        for scope in changed_scopes {
-            if let Ok(catalog) = self.config_runtime.mcp_catalog_snapshot(scope) {
-                self.agent_facility.product_events.emit_mcp_catalog(catalog);
-            }
-        }
         self.thread_factory
             .reconcile_open_threads_for_scopes(changed_scopes)
             .await;

@@ -156,18 +156,24 @@ impl ConfigRuntime {
             .lock()
             .map_err(|_| config_runtime_poisoned())?;
         let current = self.read()?;
-        let actual =
-            config::agent_profile::current_profile_revision(self.store.paths(), profile_id)?;
+        use config::agent_profile::{
+            current_user_profile, profile_revision, validate_user_agent_profile_id,
+            validate_user_profile, write_user_profile,
+        };
+        let paths = self.store.paths();
+        paths.ensure_user_configuration()?;
+        validate_user_agent_profile_id(profile_id)?;
+        let path = paths.agents_dir().join(format!("{profile_id}.toml"));
+        let existing = current_user_profile(&path, profile_id)?;
+        let actual = existing.as_ref().map(profile_revision).transpose()?;
         if expected_revision != actual.as_deref() {
             return Err(ConfigRuntimeError::ProfileConflict(profile_id.into()));
         }
-        let changed = config::save_user_agent_profile(
-            self.store.paths(),
-            profile_id,
-            profile,
-            &current.config,
-            &current.acp,
-        )?;
+        validate_user_profile(profile_id, profile, &current.config, &current.acp)?;
+        if existing.as_ref() == Some(profile) {
+            return Ok((current, false));
+        }
+        write_user_profile(&path, profile)?;
         let next = ConfigRuntimeSnapshot {
             revision: current.revision.saturating_add(1),
             updated_at: unix_seconds(),
@@ -186,7 +192,7 @@ impl ConfigRuntime {
             .adopt_scan(self.store.paths(), &next.config, &next.acp);
         // 同一 command 边界内同步通知身份 owner，随后才释放 command 锁。
         self.notify_settings_committed(&next);
-        Ok((next, changed))
+        Ok((next, true))
     }
 }
 
