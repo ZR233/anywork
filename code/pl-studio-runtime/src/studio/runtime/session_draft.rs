@@ -142,16 +142,30 @@ impl StudioRuntime {
 
     pub async fn get_or_create_session_draft(&self) -> Result<SessionDraft> {
         let paths = self.store.paths().clone();
+        let studio = self.clone();
         self.run_draft_command(async move {
+            let initial_paths = paths.clone();
+            let active = tokio::task::spawn_blocking(move || {
+                read_json::<DraftScope>(&initial_paths, &initial_paths.draft_scope_file()?)
+            })
+            .await??;
+            let active = match active {
+                Some(scope) if scope.reopening => {
+                    let request = scope
+                        .start
+                        .clone()
+                        .context("reopening draft lacks its original operation")?;
+                    let start = DraftStart::bind(paths.clone(), request)?;
+                    return studio.finish_reopening_local_draft(start, scope).await;
+                }
+                active => active,
+            };
             tokio::task::spawn_blocking(move || {
                 let scope = paths.draft_scope_file()?;
-                if let Some(active) = read_json::<DraftScope>(&paths, &scope)? {
+                if let Some(active) = active {
                     if !active.discarding {
-                        if let Some(request) = active.start.clone() {
+                        if let Some(request) = active.start {
                             let start = DraftStart::bind(paths.clone(), request.clone())?;
-                            if active.reopening {
-                                return start.finish_reopen(active);
-                            }
                             if start.is_settled()? {
                                 std::fs::remove_file(&scope)?;
                             } else {
@@ -461,16 +475,55 @@ impl StudioRuntime {
                 })
                 .await?;
             }
-            tokio::task::spawn_blocking(move || {
+            let scope = tokio::task::spawn_blocking(move || {
                 if !scope.reopening {
                     scope.reopening = true;
                     write_json(&paths, &paths.draft_scope_file()?, &scope)?;
                 }
-                start.finish_reopen(scope)
+                Ok::<_, anyhow::Error>(scope)
             })
-            .await?
+            .await??;
+            studio.finish_reopening_local_draft(start, scope).await
         })
         .await
+    }
+
+    async fn finish_reopening_local_draft(
+        &self,
+        start: DraftStart,
+        scope: DraftScope,
+    ) -> Result<SessionDraft> {
+        use crate::studio::worktree::worktree_lease::{WorkspaceEndpoint, WorkspaceIdentity};
+        let owner = scope.thread_id.as_str();
+        ensure!(
+            self.agent_facility
+                .product_events
+                .directory_facts(owner)
+                .is_none()
+                && self.agent_facility.worktrees.get(owner).is_none(),
+            "a published session or worktree owns the rejected attempt"
+        );
+        let start = std::sync::Arc::new(start);
+        let workspace = start
+            .update_preparation(DraftStart::prepared_workspace)
+            .await?;
+        if let Some(workspace) = workspace {
+            let identity = WorkspaceIdentity::canonical(WorkspaceEndpoint::Local, workspace)?;
+            self.agent_facility
+                .worktrees
+                .release_workspace_resources(owner, &identity)?;
+            self.store
+                .clear_rejected_workspace_identity(owner, &identity)
+                .await?;
+        } else {
+            ensure!(
+                self.store.workspace_identity(owner).await?.is_none(),
+                "draft recovery cannot verify its previous workspace identity"
+            );
+        }
+        start
+            .update_preparation(move |start| start.finish_reopen(scope))
+            .await
     }
 
     pub async fn discard_session_draft(

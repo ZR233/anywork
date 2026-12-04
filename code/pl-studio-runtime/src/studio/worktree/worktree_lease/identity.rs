@@ -174,6 +174,39 @@ impl crate::studio::StudioStore {
             .map(|saved| saved.identity),
         )
     }
+    /// Clears an unpublished attempt's exact physical binding after its usage has drained.
+    pub(in crate::studio) async fn clear_rejected_workspace_identity(
+        &self,
+        owner: &str,
+        expected: &WorkspaceIdentity,
+    ) -> Result<()> {
+        use crate::studio::store::object::{
+            PersistedStudioObject, decode_object, load_object_row, studio_object,
+        };
+        use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+
+        let Some(row) = load_object_row::<SavedWorkspaceIdentity>(self.database(), owner).await?
+        else {
+            return Ok(());
+        };
+        let hash = row.payload_hash.clone();
+        ensure!(
+            decode_object::<SavedWorkspaceIdentity>(row)?.identity == *expected,
+            "the rejected attempt's workspace identity changed"
+        );
+        let removed = studio_object::Entity::delete_many()
+            .filter(studio_object::Column::OwnerKind.eq(SavedWorkspaceIdentity::OWNER_KIND))
+            .filter(studio_object::Column::OwnerId.eq(owner))
+            .filter(studio_object::Column::ObjectKind.eq(SavedWorkspaceIdentity::OBJECT_KIND))
+            .filter(studio_object::Column::PayloadHash.eq(hash))
+            .exec(self.database())
+            .await?;
+        ensure!(
+            removed.rows_affected == 1,
+            "the rejected attempt's workspace identity changed"
+        );
+        Ok(())
+    }
     pub(in crate::studio) async fn bind_workspace_identity(
         &self,
         owner: &str,
