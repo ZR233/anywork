@@ -246,8 +246,8 @@ async fn ordinary_question_answer_resumes_the_original_program_and_turn() -> Res
                         }
                         TimelineItem::WorkGroup { after_boundary_seq, before_boundary_seq, .. } => {
                             let members = feed
-                                .load_work_group_members(after_boundary_seq, before_boundary_seq)
-                                .await?;
+                                .load_work_group_members(after_boundary_seq, before_boundary_seq, None, 32)
+                                .await?.members;
                             ensure!(
                                 !serde_json::to_string(&members)?
                                     .contains(GUI_QUESTION_HISTORY_TOKEN_ANSWER),
@@ -420,7 +420,10 @@ return {secret, ordinary}"#});
         pause.release();
         let terminal = support::terminal(&env.runtime, &id, Some(&input)).await?;
         ensure!(terminal.id == original.id && matches!(terminal.state, TurnState::Completed(_)));
-        let members = feed.load_work_group_members(None, None).await?;
+        let members = feed
+            .load_work_group_members(None, None, None, 32)
+            .await?
+            .members;
         ensure!(
             members.iter().any(|member| matches!(member,
                 WorkGroupMember::ToolCall { tool_name, status, .. }

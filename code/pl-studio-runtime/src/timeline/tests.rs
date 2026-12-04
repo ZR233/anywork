@@ -94,6 +94,17 @@ fn make_text_event(
     Ok(event)
 }
 
+pub(super) async fn open_test_feed(
+    thread_id: impl Into<String>,
+    reader: crate::history::HistoryReader,
+    bus: Option<super::MetaEventBus>,
+    meta: super::SessionMetaSnapshot,
+    limit: u32,
+) -> Result<super::ConversationFeed> {
+    let (_publisher, updates) = tokio::sync::watch::channel(bus);
+    super::ConversationFeed::open(thread_id, reader, updates, meta, limit).await
+}
+
 #[allow(clippy::too_many_arguments)]
 fn make_tool_event(
     event_id: &str,
@@ -519,8 +530,7 @@ async fn live_turns_use_committed_rows_and_match_the_reopened_timeline() -> Resu
 
     let meta = SessionMetaLayer::empty("thread-1").snapshot();
     let reader = HistoryStore::open_reader(&db_path, "thread-1", HistoryLimits::default()).await?;
-    let feed =
-        ConversationFeed::open_static("thread-1", reader, Some(bus.clone()), meta, 64).await?;
+    let feed = open_test_feed("thread-1", reader, Some(bus.clone()), meta, 64).await?;
 
     // Drain initial Reset + LiveStatus(Idle) + SessionMeta.
     let reset = feed.next_event().await.unwrap();
@@ -651,8 +661,9 @@ async fn live_turns_use_committed_rows_and_match_the_reopened_timeline() -> Resu
             before_boundary_seq,
             ..
         } => {
-            feed.load_work_group_members(*after_boundary_seq, *before_boundary_seq)
+            feed.load_work_group_members(*after_boundary_seq, *before_boundary_seq, None, 32)
                 .await?
+                .members
         }
         other => panic!("expected WorkGroup, got {other:?}"),
     };
@@ -670,7 +681,7 @@ async fn live_turns_use_committed_rows_and_match_the_reopened_timeline() -> Resu
     store.close().await?;
 
     let reopened = HistoryStore::open(&db_path, "thread-1", HistoryLimits::default()).await?;
-    let cold_feed = ConversationFeed::open_static(
+    let cold_feed = open_test_feed(
         "thread-1",
         reopened.reader(),
         None,
@@ -833,7 +844,7 @@ async fn load_older_preserves_page_seam_work_group_and_seals_bounded_ranges() ->
     bus.admit_history(vec![w2, b3]).await?;
     let mut layer = super::timeline_layer::TimelineDataLayer::new();
     let reader = store.reader();
-    let expected = match layer.load_initial_page(&reader, 64, false).await? {
+    let expected = match layer.load_initial_page(&reader, 64).await? {
         TimelinePatch::Reset { items, .. } => items,
         other => panic!("expected Reset, got {other:?}"),
     };
@@ -842,7 +853,7 @@ async fn load_older_preserves_page_seam_work_group_and_seals_bounded_ranges() ->
         ["msg:1", "work:2", "msg:3", "work:4", "msg:5"]
     );
     let mut paged = Vec::new();
-    let mut page = layer.load_initial_page(&reader, 1, false).await?;
+    let mut page = layer.load_initial_page(&reader, 1).await?;
     loop {
         let (mut items, cursor) = match page {
             TimelinePatch::Reset {
@@ -874,7 +885,7 @@ async fn load_older_preserves_page_seam_work_group_and_seals_bounded_ranges() ->
 
     // Cold open with limit = 1 boundary (gets [B3]), then load_older(1) (must get [B2, WorkGroup(W2)])!
     let reopened = HistoryStore::open(&db_path, "thread-pages", HistoryLimits::default()).await?;
-    let feed = ConversationFeed::open_static(
+    let feed = open_test_feed(
         "thread-pages",
         reopened.reader(),
         None,
@@ -968,7 +979,7 @@ async fn live_sealed_work_group_expands_without_leaking_next_turn_and_broadcasts
         any_agent::thread::current::RuntimeEpoch::new(),
     );
 
-    let feed1 = ConversationFeed::open_static(
+    let feed1 = open_test_feed(
         "thread-multi",
         store.reader(),
         Some(bus.clone()),
@@ -976,7 +987,7 @@ async fn live_sealed_work_group_expands_without_leaking_next_turn_and_broadcasts
         64,
     )
     .await?;
-    let feed2 = ConversationFeed::open_static(
+    let feed2 = open_test_feed(
         "thread-multi",
         store.reader(),
         Some(bus.clone()),
@@ -1098,8 +1109,9 @@ async fn live_sealed_work_group_expands_without_leaking_next_turn_and_broadcasts
         panic!("expected WorkGroup");
     };
     let members = feed1
-        .load_work_group_members(after_boundary_seq, before_boundary_seq)
-        .await?;
+        .load_work_group_members(after_boundary_seq, before_boundary_seq, None, 32)
+        .await?
+        .members;
     assert_eq!(members.len(), 1);
     assert!(
         matches!(&members[0], WorkGroupMember::ToolCall { call_id, .. } if call_id == "call-t1")
@@ -1151,7 +1163,7 @@ async fn live_sealed_work_group_expands_without_leaking_next_turn_and_broadcasts
         }
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    let feed3 = ConversationFeed::open_static(
+    let feed3 = open_test_feed(
         "thread-multi",
         store.reader(),
         Some(bus.clone()),
@@ -1376,8 +1388,9 @@ async fn cold_opened_feed_transitions_seamlessly_when_bus_attaches() -> Result<(
             }) = items.first()
         {
             let members = feed
-                .load_work_group_members(*after_boundary_seq, *before_boundary_seq)
-                .await?;
+                .load_work_group_members(*after_boundary_seq, *before_boundary_seq, None, 32)
+                .await?
+                .members;
             let Some(TimelineItem::AssistantText {
                 body_ref: Some(reference),
                 ..
@@ -1476,7 +1489,7 @@ async fn leading_work_before_first_boundary_is_materialized_with_no_more_older()
     store.flush().await?;
 
     let mut layer = super::timeline_layer::TimelineDataLayer::new();
-    let patch = layer.load_initial_page(&store.reader(), 64, false).await?;
+    let patch = layer.load_initial_page(&store.reader(), 64).await?;
     match patch {
         TimelinePatch::Reset {
             items,
@@ -1542,40 +1555,29 @@ async fn idle_and_restarted_tail_waits_for_boundary_with_or_without_prior_bounda
             )])
             .await?;
 
-        let mut layers = Vec::new();
-        let mut expected_initial = None;
-        for working in [false, true] {
-            let mut layer = super::timeline_layer::TimelineDataLayer::new();
-            let items = match layer.load_initial_page(&store.reader(), 1, working).await? {
-                TimelinePatch::Reset {
-                    items,
-                    has_more_older: false,
-                    older_cursor: None,
-                    ..
-                } => items,
-                other => panic!("unexpected tail page: {other:?}"),
-            };
-            assert_eq!(
-                items.len(),
-                usize::from(prior_boundary),
-                "tail must stay pending"
-            );
-            if let Some(expected) = &expected_initial {
-                assert_eq!(&items, expected, "live status must not change timeline");
-            } else {
-                expected_initial = Some(items);
-            }
-            layers.push(layer);
-        }
+        let mut layer = super::timeline_layer::TimelineDataLayer::new();
+        let expected_initial = match layer.load_initial_page(&store.reader(), 1).await? {
+            TimelinePatch::Reset {
+                items,
+                has_more_older: false,
+                older_cursor: None,
+                ..
+            } => items,
+            other => panic!("unexpected tail page: {other:?}"),
+        };
+        assert_eq!(
+            expected_initial.len(),
+            usize::from(prior_boundary),
+            "tail must stay pending"
+        );
         store.close().await?;
 
         let reopened = HistoryStore::open(&db_path, "tail", HistoryLimits::default()).await?;
         let mut cold = super::timeline_layer::TimelineDataLayer::new();
-        match cold.load_initial_page(&reopened.reader(), 1, false).await? {
-            TimelinePatch::Reset { items, .. } => assert_eq!(Some(items), expected_initial),
+        match cold.load_initial_page(&reopened.reader(), 1).await? {
+            TimelinePatch::Reset { items, .. } => assert_eq!(items, expected_initial),
             other => panic!("expected cold Reset, got {other:?}"),
         }
-        layers.push(cold);
 
         let mut work = make_tool_event(
             "w2",
@@ -1601,7 +1603,7 @@ async fn idle_and_restarted_tail_waits_for_boundary_with_or_without_prior_bounda
         work.seq = seqs[0];
         boundary.seq = seqs[1];
         let mut expected_append = None;
-        for mut layer in layers {
+        for mut layer in [layer, cold] {
             assert!(layer.on_history_record(&work.to_record(), None).is_empty());
             let appended = layer.on_history_record(&boundary.to_record(), None);
             assert!(

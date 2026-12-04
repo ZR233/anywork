@@ -37,15 +37,22 @@ final class FrbConversationFeedHandle
       );
 
   @override
-  Future<List<WorkGroupMember>> loadWorkGroupMembers({
+  Future<WorkGroupMemberPage> loadWorkGroupMembers({
     int? afterSeq,
     int? beforeSeq,
+    String? cursor,
+    int limit = 32,
   }) => _raw._guardedCall(
     () => _raw.handle.loadWorkGroupMembers(
       afterSeq: afterSeq == null ? null : BigInt.from(afterSeq),
       beforeSeq: beforeSeq == null ? null : BigInt.from(beforeSeq),
+      cursor: cursor,
+      limit: limit,
     ),
-    (members) => List.unmodifiable(members.map(_workGroupMemberFromFrb)),
+    (page) => WorkGroupMemberPage(
+      members: page.members.map(_workGroupMemberFromFrb),
+      next: page.next,
+    ),
   );
 
   @override

@@ -303,6 +303,111 @@ pub(super) async fn work_range_events(
     rows.into_iter().map(decode_row).collect()
 }
 
+// Schema 27 persists the same call and entity identities used by the presentation decoder.
+// Typed envelope fallbacks cover imported rows that omit the indexed optional columns.
+const WORK_MEMBER_ID: &str = "
+    CASE
+      WHEN payload_schema = 'anywork.event/1' AND
+           json_type(payload_json, '$.meta.entityId') = 'text' AND
+           json_extract(payload_json, '$.meta.entityKind') IN ('toolCall', 'interaction')
+      THEN 'call:' || coalesce(call_id,
+          json_extract(payload_json, '$.meta.tool.callId'),
+          entity_id, json_extract(payload_json, '$.meta.entityId'))
+      ELSE coalesce(entity_id,
+          CASE WHEN payload_schema = 'anywork.event/1' AND
+               json_type(payload_json, '$.meta.entityId') = 'text' AND
+               json_extract(payload_json, '$.meta.entityKind') IN
+                  ('reasoning', 'agent', 'fileChange', 'skill')
+               THEN json_extract(payload_json, '$.meta.entityId') END,
+          event_id)
+    END
+";
+
+pub(super) async fn work_member_anchors(
+    db: &impl ConnectionTrait,
+    lower: u64,
+    upper: u64,
+    after_member: u64,
+    limit: u32,
+) -> Result<Vec<(String, u64)>> {
+    let rows = db
+        .query_all_raw(statement(
+            &format!(
+                "SELECT {WORK_MEMBER_ID} AS member, min(seq) AS first_seq
+                  FROM history_events WHERE timeline_role=1 AND seq>? AND seq<=?
+                  GROUP BY member HAVING first_seq>? ORDER BY first_seq LIMIT ?"
+            ),
+            vec![
+                number(lower)?.into(),
+                number(upper)?.into(),
+                number(after_member)?.into(),
+                i64::from(limit).into(),
+            ],
+        ))
+        .await?;
+    rows.into_iter()
+        .map(|row| {
+            let sequence = row.try_get::<i64>("", "first_seq")?;
+            Ok((row.try_get("", "member")?, sequence as u64))
+        })
+        .collect()
+}
+
+pub(super) async fn prior_work_calls(
+    db: &impl ConnectionTrait,
+    call_ids: &[&str],
+    before: u64,
+) -> Result<Vec<Record>> {
+    if call_ids.is_empty() || before == 0 {
+        return Ok(Vec::new());
+    }
+    let rows = db
+        .query_all_raw(statement(
+            &format!(
+                "SELECT {D_COLUMNS} FROM json_each(?) AS requested
+                  JOIN history_events AS d ON d.seq = (
+                      SELECT seq FROM history_events
+                      WHERE call_id=requested.value AND seq<=? AND kind='tool_called'
+                      ORDER BY seq DESC LIMIT 1
+                  )"
+            ),
+            vec![
+                serde_json::to_string(call_ids)?.into(),
+                number(before)?.into(),
+            ],
+        ))
+        .await?;
+    rows.into_iter().map(decode_row).collect()
+}
+
+pub(super) async fn work_member_events(
+    db: &impl ConnectionTrait,
+    ids: &str,
+    after: u64,
+    upper: u64,
+    limit: u32,
+) -> Result<Vec<(String, Record)>> {
+    let rows = db
+        .query_all_raw(statement(
+            &format!(
+                "SELECT {COLUMNS}, {WORK_MEMBER_ID} AS member FROM history_events
+                  WHERE timeline_role=1 AND seq>? AND seq<=?
+                  AND ({WORK_MEMBER_ID}) IN (SELECT value FROM json_each(?))
+                  ORDER BY seq LIMIT ?"
+            ),
+            vec![
+                number(after)?.into(),
+                number(upper)?.into(),
+                ids.into(),
+                i64::from(limit).into(),
+            ],
+        ))
+        .await?;
+    rows.into_iter()
+        .map(|row| Ok((row.try_get("", "member")?, decode_row(row)?)))
+        .collect()
+}
+
 pub(super) async fn original_by_entity(
     db: &impl ConnectionTrait,
     entity: &str,

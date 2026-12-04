@@ -147,10 +147,12 @@ class TestConversationFeed implements ConversationFeedHandle {
     int limit = 50,
   }) async => TimelinePrependOlder(items: [], hasMoreOlder: false);
   @override
-  Future<List<WorkGroupMember>> loadWorkGroupMembers({
+  Future<WorkGroupMemberPage> loadWorkGroupMembers({
     int? afterSeq,
     int? beforeSeq,
-  }) async => const [];
+    String? cursor,
+    int limit = 32,
+  }) async => WorkGroupMemberPage(members: const []);
   @override
   Future<BodyWindow> readBodyWindow({
     required BodyRef reference,

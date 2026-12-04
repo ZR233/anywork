@@ -147,7 +147,6 @@ pub(super) fn kind(
     turn_id: &str,
     attempt: Option<&RequestAttempt>,
     active_tasks: &[&TaskRecord],
-    admitted: Option<&AdmittedActivity<'_>>,
 ) -> ThreadActivityKind {
     if matches!(
         &state.input_execution,
@@ -174,7 +173,7 @@ pub(super) fn kind(
     if let Some(attempt) = attempt
         && matches!(attempt.status, AttemptStatus::Running)
     {
-        let (response, reasoning) = has_stream_facts(state, attempt, admitted);
+        let (response, reasoning) = has_stream_facts(state, attempt);
         return if response {
             ThreadActivityKind::Responding
         } else if reasoning {

@@ -15,7 +15,6 @@ pub(super) fn summary(
     foreground_turn: Option<&str>,
     kind: ThreadActivityKind,
     tools: &ThreadActivityTools,
-    admitted: Option<&AdmittedActivity<'_>>,
 ) -> (String, bool) {
     let line = match kind {
         ThreadActivityKind::Thinking | ThreadActivityKind::Responding => {
@@ -27,7 +26,7 @@ pub(super) fn summary(
             } else {
                 ObservedStream::Reasoning
             };
-            let Some(line) = latest_stream_line(state, attempt, stream, admitted) else {
+            let Some(line) = latest_stream_line(state, attempt, stream) else {
                 return (String::new(), false);
             };
             // 有界尾部读取可能连行首一起截掉，此时摘要本身也如实标记为截断。
@@ -63,14 +62,13 @@ pub(super) fn summary(
 pub(super) fn latest_thinking_summary(
     state: &ThreadSnapshot,
     attempt: Option<&RequestAttempt>,
-    admitted: Option<&AdmittedActivity<'_>>,
 ) -> Option<String> {
     let attempt = attempt?;
     let progress = state
         .model_progress
         .as_ref()
         .filter(|progress| progress.attempt_id == attempt.attempt_id)?;
-    for part in activity_parts(&progress.progress, admitted).rev() {
+    for part in progress.progress.parts().iter().rev() {
         if part.is_empty() || observed_stream(part) != Some(ObservedStream::Summary) {
             continue;
         }
@@ -122,19 +120,15 @@ fn latest_stream_line(
     state: &ThreadSnapshot,
     attempt: &RequestAttempt,
     stream: ObservedStream,
-    admitted: Option<&AdmittedActivity<'_>>,
 ) -> Option<TailLine> {
     let Some(progress) = state
         .model_progress
         .as_ref()
         .filter(|progress| progress.attempt_id == attempt.attempt_id)
     else {
-        return admitted
-            .is_none()
-            .then(|| committed_stream_line(state, attempt, stream))
-            .flatten();
+        return committed_stream_line(state, attempt, stream);
     };
-    for part in activity_parts(&progress.progress, admitted).rev() {
+    for part in progress.progress.parts().iter().rev() {
         if part.is_empty() || observed_stream(part) != Some(stream) {
             continue;
         }
@@ -145,7 +139,7 @@ fn latest_stream_line(
     if stream != ObservedStream::Reasoning {
         return None;
     }
-    for part in activity_parts(&progress.progress, admitted).rev() {
+    for part in progress.progress.parts().iter().rev() {
         if part.is_empty() || observed_stream(part) != Some(ObservedStream::Summary) {
             continue;
         }
@@ -288,35 +282,7 @@ fn observed_stream(part: &ObservedPart) -> Option<ObservedStream> {
     })
 }
 
-#[cfg(test)]
-fn admitted_stream_facts(attempt: &RequestAttempt, view: &AdmittedActivity<'_>) -> (bool, bool) {
-    // Reliable admission owns activity, even before a bounded progress window has bytes.
-    let mut response = false;
-    let mut reasoning = false;
-    for atom in view.atoms.iter().filter(|atom| {
-        atom.attempt_id.as_deref() == Some(&attempt.attempt_id)
-            && atom.turn_id.as_deref() == Some(&attempt.turn_id)
-            && matches!(atom.lifecycle, crate::ChatAtomLifecycle::Active { .. })
-    }) {
-        response |= atom.kind == crate::ChatAtomKind::Text;
-        reasoning |= atom.kind == crate::ChatAtomKind::Reasoning;
-    }
-    (response, reasoning)
-}
-
-#[cfg(not(test))]
-fn admitted_stream_facts(_attempt: &RequestAttempt, _view: &AdmittedActivity<'_>) -> (bool, bool) {
-    (false, false)
-}
-
-pub(super) fn has_stream_facts(
-    state: &ThreadSnapshot,
-    attempt: &RequestAttempt,
-    admitted: Option<&AdmittedActivity<'_>>,
-) -> (bool, bool) {
-    if let Some(view) = admitted {
-        return admitted_stream_facts(attempt, view);
-    }
+pub(super) fn has_stream_facts(state: &ThreadSnapshot, attempt: &RequestAttempt) -> (bool, bool) {
     let Some(progress) = state
         .model_progress
         .as_ref()

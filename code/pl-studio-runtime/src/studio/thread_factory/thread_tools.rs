@@ -212,13 +212,6 @@ impl StudioThreadFactory {
         } = assembly;
         let search = crate::agent_host::tools::web_search(config, route)
             .map_err(|error| resource_error("bind web search", error))?;
-        let (workspace, lsp) = match workspace.lsp_runtime() {
-            Some(lsp) => (workspace, lsp),
-            None => {
-                let lsp = self.workspace_lsp_registry(project.ssh_alias.as_deref());
-                (workspace.with_lsp_runtime(Some(lsp.clone())), lsp)
-            }
-        };
         let root = workspace.root().to_owned();
         let remote = match &preparation {
             CatalogPreparation::Refresh { remote, .. } => remote.as_deref().cloned(),
@@ -272,6 +265,10 @@ impl StudioThreadFactory {
             .map_err(|error| {
                 super::errors::workspace_error("bind Thread execution workspace", error)
             })?;
+        let lsp_host = self
+            .lsp_host_binding(&execution)
+            .map_err(|error| resource_error("bind LSP executor", error))?;
+        let workspace = workspace.with_lsp_runtime(Some(lsp_host.registry.clone()));
         let project_fact = if workspace_unavailable.is_none() {
             super::session_files::prepare_bound_session_files(&workspace, &execution).await?;
             match &remote {
@@ -504,21 +501,18 @@ impl StudioThreadFactory {
             let lsp_started = std::time::Instant::now();
             tracing::debug!(target: "thread_preparation", thread_id, stage = "tools_lsp", "starting");
             let previous = match &preparation {
-                CatalogPreparation::Refresh { lsp_lease, .. } => {
-                    lsp_lease.clone().filter(|lease| !lease.is_closed())
-                }
+                CatalogPreparation::Refresh { lsp_lease, .. } => lsp_lease
+                    .clone()
+                    .filter(|lease| lsp_host.matches_lease(lease)),
                 CatalogPreparation::Initial => None,
             };
-            let host = self
-                .lsp_host_binding(&execution, remote.is_some())
-                .map_err(|error| resource_error("bind LSP executor", error))?;
             lsp_lease = if let Some(lease) = previous {
-                if let Err(error) = host.refresh(&lease).await {
+                if let Err(error) = lsp_host.refresh(&lease).await {
                     tracing::warn!(%error, thread_id, "LSP directory refresh failed");
                 }
                 Some(lease)
             } else {
-                match host.acquire(&lsp, &workspace).await {
+                match lsp_host.acquire().await {
                     Ok(lease) => Some(lease),
                     Err(error) => {
                         tracing::warn!(%error, thread_id, "LSP directory acquisition failed");
@@ -527,7 +521,7 @@ impl StudioThreadFactory {
                 }
             };
             let paths = pl_tool::lsp::LspPathBinding::new(workspace.clone(), execution.files());
-            tools = tools.with_lsp(lsp.clone(), paths).await?;
+            tools = tools.with_lsp(lsp_host.registry, paths).await?;
             tracing::debug!(target: "thread_preparation", thread_id, stage = "tools_lsp", elapsed_ms = lsp_started.elapsed().as_millis() as u64, "completed");
         }
         if thread_id == root_thread_id {

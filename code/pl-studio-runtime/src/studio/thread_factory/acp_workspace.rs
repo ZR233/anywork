@@ -252,8 +252,7 @@ impl StudioThreadFactory {
         };
         let lsp = if config.runtime.tool_capabilities.lsp {
             Some(std::sync::Arc::new(
-                self.prepare_acp_lsp(&workspace, &execution, project.ssh_alias.as_deref())
-                    .await?,
+                self.prepare_acp_lsp(&workspace, &execution).await?,
             ))
         } else {
             None

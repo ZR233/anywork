@@ -276,7 +276,8 @@ mod tests {
         .await?;
         let meta = metadata("full internal document", 5);
         let expected = serde_json::to_vec(&meta.plan)?;
-        let feed = ConversationFeed::open_static("details", store.reader(), None, meta, 1).await?;
+        let feed = crate::timeline::tests::open_test_feed("details", store.reader(), None, meta, 1)
+            .await?;
         let plan_head = feed.session_meta_snapshot().plan.unwrap();
         assert_eq!(plan_head.revision, 4);
         assert!(plan_head.document.is_none());

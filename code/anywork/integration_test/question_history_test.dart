@@ -743,7 +743,7 @@ Future<void> _expectParentProgramRedacted(
     final groups = observed.main.whereType<TimelineWorkGroup>().toList();
     programRows = [
       for (final group in groups)
-        for (final member in await lease.loadWorkGroupMembers(group))
+        for (final member in (await lease.loadWorkGroupMembers(group)).members)
           if (member is WorkGroupToolCall &&
               member.turnId == turnId &&
               member.toolName == 'run_code')

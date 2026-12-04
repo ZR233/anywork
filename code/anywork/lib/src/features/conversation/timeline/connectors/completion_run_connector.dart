@@ -41,9 +41,10 @@ class CompletionRunConnector extends StatefulWidget {
 class _MembersState extends State<CompletionRunConnector>
     implements TimelineGroupDisplay {
   VoidCallback? _unregister;
-  Future<List<WorkGroupMember>>? _load;
-  AsyncSnapshot<List<WorkGroupMember>> _snapshot =
-      const AsyncSnapshot.nothing();
+  final _previousCursors = <String?>[];
+  String? _cursor;
+  Future<WorkGroupMemberPage>? _load;
+  AsyncSnapshot<WorkGroupMemberPage> _snapshot = const AsyncSnapshot.nothing();
 
   @override
   TimelineWorkGroup? get group => widget.unit.body.feedGroup;
@@ -64,6 +65,8 @@ class _MembersState extends State<CompletionRunConnector>
     }
     final previous = oldWidget.unit.body.feedGroup;
     if (previous != group || !identical(oldWidget.content, widget.content)) {
+      _previousCursors.clear();
+      _cursor = null;
       _request();
     }
   }
@@ -71,7 +74,9 @@ class _MembersState extends State<CompletionRunConnector>
   void _request() {
     final group = this.group;
     _snapshot = const AsyncSnapshot.nothing();
-    _load = group == null ? null : widget.content.loadWorkGroupMembers(group);
+    _load = group == null
+        ? null
+        : widget.content.loadWorkGroupMembers(group, cursor: _cursor);
   }
 
   @override
@@ -91,10 +96,10 @@ class _MembersState extends State<CompletionRunConnector>
   Object? get error => _snapshot.error;
   @override
   Iterable<WorkGroupMember> get members =>
-      isCurrent ? _snapshot.data ?? const [] : const [];
+      isCurrent ? _snapshot.data?.members ?? const [] : const [];
 
   @override
-  Widget build(BuildContext context) => FutureBuilder<List<WorkGroupMember>>(
+  Widget build(BuildContext context) => FutureBuilder<WorkGroupMemberPage>(
     future: _load,
     builder: (context, snapshot) {
       _snapshot = snapshot;
@@ -108,8 +113,44 @@ class _MembersState extends State<CompletionRunConnector>
           child: Text(snapshot.error.toString()),
         );
       }
+      final page = snapshot.data;
+      if (page == null) return const SizedBox.shrink();
+      final next = page.next;
+      final localizations = MaterialLocalizations.of(context);
       return TimelineBodyReadIntent(
-        child: _members(snapshot.data ?? const <WorkGroupMember>[]),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _members(page.members),
+            if (_previousCursors.isNotEmpty || next != null)
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  IconButton(
+                    tooltip: localizations.previousPageTooltip,
+                    onPressed: _previousCursors.isEmpty
+                        ? null
+                        : () => setState(() {
+                            _cursor = _previousCursors.removeLast();
+                            _request();
+                          }),
+                    icon: const Icon(Icons.chevron_left),
+                  ),
+                  IconButton(
+                    tooltip: localizations.nextPageTooltip,
+                    onPressed: next == null
+                        ? null
+                        : () => setState(() {
+                            _previousCursors.add(_cursor);
+                            _cursor = next;
+                            _request();
+                          }),
+                    icon: const Icon(Icons.chevron_right),
+                  ),
+                ],
+              ),
+          ],
+        ),
       );
     },
   );

@@ -646,6 +646,16 @@ final class TimelineFallback extends TimelineItem {
   ]);
 }
 
+final class WorkGroupMemberPage {
+  WorkGroupMemberPage({
+    required Iterable<WorkGroupMember> members,
+    this.next,
+  }) : members = List.unmodifiable(members);
+
+  final List<WorkGroupMember> members;
+  final String? next;
+}
+
 sealed class WorkGroupMember {
   const WorkGroupMember({required this.id, required this.seq});
   final String id;

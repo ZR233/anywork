@@ -9,7 +9,7 @@ pub(in crate::studio) use errors::is_workspace_preparation_failure;
 mod execution_admission;
 mod execution_cleanup;
 mod lsp_binding;
-pub(in crate::studio) use lsp_binding::PreparedAcpLsp;
+pub(in crate::studio) use lsp_binding::{LspHostBinding, PreparedAcpLsp};
 pub(crate) mod mcp;
 mod mcp_reconnect_tool;
 mod mcp_refresh_tool;
@@ -41,8 +41,7 @@ use std::sync::Arc;
 pub(crate) struct LspProjectionBinding<'a> {
     pub incarnation: &'a Arc<()>,
     pub binding_id: Option<&'a str>,
-    pub endpoint: Option<&'a str>,
-    pub root: Option<&'a std::path::Path>,
+    pub lease: Option<&'a pl_lsp::runtime::LspWorkspaceLease>,
 }
 
 /// Existing service owners, shared by lease; no mutable Thread/session state lives here.
@@ -172,8 +171,7 @@ impl StudioThreadFactory {
             let LspProjectionBinding {
                 incarnation,
                 binding_id,
-                endpoint,
-                root,
+                lease: captured_lease,
             } = captured?;
             if !Arc::ptr_eq(&binding.incarnation, incarnation)
                 || binding.lsp_binding_id.as_deref() != binding_id
@@ -186,14 +184,9 @@ impl StudioThreadFactory {
                 && !binding.lifetime.target_invalidated()
                 && binding.authorization.is_active()
                 && !binding.lifetime.cancellation.is_cancelled()
-                && lease.is_some_and(|lease| {
-                    !lease.is_closed()
-                        && Some(lease.workspace_root()) == root
-                        && crate::studio::runtime::lsp::execution_endpoint(
-                            binding.project.ssh_alias.as_deref(),
-                        )
-                        .as_str()
-                            == endpoint.unwrap_or_default()
+                && binding.lsp_transport_active()
+                && lease.zip(captured_lease).is_some_and(|(lease, captured)| {
+                    !lease.is_closed() && lease.is_same_lease(captured)
                 });
             Some(commit(valid))
         })

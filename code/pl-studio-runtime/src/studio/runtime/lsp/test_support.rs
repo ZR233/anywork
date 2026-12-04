@@ -15,14 +15,13 @@ pub(in crate::studio::runtime) struct HeldWorkspaceSnapshot {
 }
 
 pub(in crate::studio::runtime) struct PausedWorkspaceSnapshots {
-    pub registry: LspRuntimeRegistry,
     pub server: &'static str,
     pub gate: Arc<Mutex<Option<HeldWorkspaceSnapshot>>>,
 }
 
 impl WorkspaceLspSnapshots for PausedWorkspaceSnapshots {
-    async fn read(&self, endpoint: &str, root: &Path) -> Vec<LspServerSnapshot> {
-        let snapshots = self.registry.read(endpoint, root).await;
+    async fn read(&self, registry: &LspRuntimeRegistry, root: &Path) -> Vec<LspServerSnapshot> {
+        let snapshots = registry.snapshots_for_workspace(root).await;
         if snapshots.iter().any(|server| server.id == self.server) {
             let gate = self.gate.lock().unwrap().take();
             if let Some(gate) = gate {

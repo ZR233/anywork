@@ -31,7 +31,7 @@ use pl_studio_runtime::{
     },
     timeline::{
         BodyRef, BodyWindow, ConversationFeed, LiveStatusSnapshot, SessionDetailKind,
-        SessionDetailWindow, SessionMetaSnapshot, TimelinePatch, WorkGroupMember,
+        SessionDetailWindow, SessionMetaSnapshot, TimelinePatch, WorkGroupMemberPage,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -1035,6 +1035,8 @@ pub(crate) struct FeedOlderRequest {
 pub(crate) struct FeedWorkGroupRequest {
     after_seq: Option<u64>,
     before_seq: Option<u64>,
+    cursor: Option<String>,
+    limit: Option<u32>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -1139,19 +1141,24 @@ pub(crate) async fn feed_older(
     operation_id = "thread.loadFeedWorkGroup",
     params(("thread_id" = String, Path), ("feed_id" = String, Path)),
     request_body = FeedWorkGroupRequest,
-    responses(StudioApiErrors, (status = 200, body = Vec<Object>)))]
+    responses(StudioApiErrors, (status = 200, body = Object)))]
 pub(crate) async fn feed_work_group(
     State(state): State<AppState>,
     Path((thread_id, feed_id)): Path<(String, String)>,
     ApiJson(request): ApiJson<FeedWorkGroupRequest>,
-) -> Result<Json<Vec<WorkGroupMember>>, ApiError> {
+) -> Result<Json<WorkGroupMemberPage>, ApiError> {
     let lease = state
         .timelines
         .borrow_by_id(&thread_id, &feed_id, &state.shutdown)?;
     Ok(Json(
         lease
             .feed()?
-            .load_work_group_members(request.after_seq, request.before_seq)
+            .load_work_group_members(
+                request.after_seq,
+                request.before_seq,
+                request.cursor,
+                request.limit.unwrap_or(32),
+            )
             .await?,
     ))
 }

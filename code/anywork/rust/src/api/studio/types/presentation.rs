@@ -228,6 +228,12 @@ pub struct BridgeToolExecutionMetadata {
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
+pub struct BridgeWorkGroupMemberPage {
+    pub members: Vec<BridgeWorkGroupMember>,
+    pub next: Option<String>,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
 pub enum BridgeWorkGroupMember {
     Reasoning {
         id: String,

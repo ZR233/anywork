@@ -307,6 +307,162 @@ impl HistoryReader {
         .await
     }
 
+    pub(crate) async fn work_member_page(
+        &self,
+        after_seq: Option<u64>,
+        before_seq: Option<u64>,
+        cursor: Option<String>,
+        demand: HistoryDemand,
+    ) -> Result<crate::timeline::WorkGroupMemberPage> {
+        use crate::timeline::{
+            WorkGroupMemberPage, decode_work_group_member,
+            member_decoder::fallback_work_group_member, merge_work_group_member,
+        };
+
+        let lower = after_seq.unwrap_or(0);
+        if before_seq.is_some_and(|before| before <= lower) {
+            return Err(HistoryError::InvalidDemand(
+                "invalid work group bounds".into(),
+            ));
+        }
+        self.run(move |reader| async move {
+            demand.validate()?;
+            let snapshot = reader.snapshot().await?;
+            let (cut, after_member) = match cursor {
+                None => (reader.inner.codec.cut(snapshot.head)?, lower),
+                Some(cursor) => match reader.inner.codec.decode(&cursor)? {
+                    Token::WorkMemberPage {
+                        cut,
+                        after_seq: saved_after,
+                        before_seq: saved_before,
+                        after_member,
+                    } if (saved_after, saved_before) == (after_seq, before_seq) => {
+                        (cut, after_member)
+                    }
+                    _ => return Err(HistoryError::InvalidCursor),
+                },
+            };
+            let through = reader.inner.codec.through(&cut)?;
+            if through > snapshot.head {
+                return Err(HistoryError::InvalidCursor);
+            }
+            let upper = before_seq.map_or(through, |before| (before - 1).min(through));
+            let mut anchors = db::work_member_anchors(
+                &snapshot.tx,
+                lower,
+                upper,
+                after_member,
+                demand.max_rows + 1,
+            )
+            .await?;
+            let has_more = anchors.len() > demand.max_rows as usize;
+            anchors.truncate(demand.max_rows as usize);
+            if anchors.is_empty() {
+                return Ok(WorkGroupMemberPage {
+                    members: Vec::new(),
+                    next: None,
+                });
+            }
+            let ids = anchors
+                .iter()
+                .map(|(id, _)| id.as_str())
+                .collect::<Vec<_>>();
+            let calls = ids
+                .iter()
+                .filter_map(|id| id.strip_prefix("call:"))
+                .collect::<Vec<_>>();
+            let ids = serde_json::to_string(&ids)?;
+            let mut prior = std::collections::HashMap::new();
+            for record in db::prior_work_calls(&snapshot.tx, &calls, lower).await? {
+                let record = public_event(&snapshot.tx, record.record).await?;
+                if let Some(member) = decode_work_group_member(&record) {
+                    prior.insert(member.id().to_owned(), member);
+                }
+            }
+            let decode = |record: &HistoryEventRecord| {
+                decode_work_group_member(record).unwrap_or_else(|| {
+                    fallback_work_group_member(record, "invalid or unhandled work member".into())
+                })
+            };
+            let mut folded = std::collections::HashMap::new();
+            let mut after = lower;
+            const DETAIL_BATCH: u32 = 64;
+            loop {
+                let records =
+                    db::work_member_events(&snapshot.tx, &ids, after, upper, DETAIL_BATCH).await?;
+                let finished_batch = records.len() < DETAIL_BATCH as usize;
+                for (id, record) in records {
+                    after = record.record.seq;
+                    let record = public_event(&snapshot.tx, record.record).await?;
+                    let member = decode(&record);
+                    match folded.entry(id) {
+                        std::collections::hash_map::Entry::Occupied(mut slot) => {
+                            merge_work_group_member(slot.get_mut(), member)
+                        }
+                        std::collections::hash_map::Entry::Vacant(slot) => {
+                            let member = if record.kind != HistoryEventKind::ToolCalled
+                                && let Some(mut previous) = prior.remove(slot.key())
+                            {
+                                merge_work_group_member(&mut previous, member);
+                                previous
+                            } else {
+                                member
+                            };
+                            slot.insert(member);
+                        }
+                    }
+                }
+                if finished_batch {
+                    break;
+                }
+            }
+
+            let count = anchors.len();
+            let mut page = WorkGroupMemberPage {
+                members: Vec::new(),
+                next: None,
+            };
+            let mut member_bytes = 0;
+            for (index, (id, seq)) in anchors.into_iter().enumerate() {
+                let member = folded.remove(&id).ok_or_else(|| {
+                    HistoryError::Integrity(
+                        "work group member has no events at its frozen cut".into(),
+                    )
+                })?;
+                let next = (index + 1 < count || has_more)
+                    .then(|| {
+                        reader.inner.codec.encode(Token::WorkMemberPage {
+                            cut: cut.clone(),
+                            after_seq,
+                            before_seq,
+                            after_member: seq,
+                        })
+                    })
+                    .transpose()?;
+                let added_bytes = serde_json::to_vec(&member)?.len() + usize::from(index > 0);
+                let overhead = serde_json::to_vec(&WorkGroupMemberPage {
+                    members: Vec::new(),
+                    next: next.clone(),
+                })?
+                .len();
+                if overhead + member_bytes + added_bytes > demand.max_bytes as usize {
+                    if page.members.is_empty() {
+                        return Err(HistoryError::InvalidDemand(
+                            "single work group member exceeds byte demand".into(),
+                        ));
+                    }
+                    break;
+                }
+                member_bytes += added_bytes;
+                page.members.push(member);
+                page.next = next;
+            }
+            snapshot.tx.commit().await?;
+            Ok(page)
+        })
+        .await
+    }
+
     pub async fn work_range_page(
         &self,
         after_seq: Option<u64>,

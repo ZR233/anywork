@@ -112,10 +112,12 @@ final class DemoConversationFeedHandle
   }) async => _resource.loadOlder(cursor, limit);
 
   @override
-  Future<List<WorkGroupMember>> loadWorkGroupMembers({
+  Future<WorkGroupMemberPage> loadWorkGroupMembers({
     int? afterSeq,
     int? beforeSeq,
-  }) async => _resource.loadMembers(afterSeq, beforeSeq);
+    String? cursor,
+    int limit = 32,
+  }) async => _resource.loadMembers(afterSeq, beforeSeq, cursor, limit);
 
   @override
   Future<BodyWindow> readBodyWindow({
@@ -247,16 +249,32 @@ final class _DemoConversationFeedResource implements ClientResource {
     );
   }
 
-  List<WorkGroupMember> loadMembers(int? afterSeq, int? beforeSeq) {
+  WorkGroupMemberPage loadMembers(
+    int? afterSeq,
+    int? beforeSeq,
+    String? cursor,
+    int limit,
+  ) {
     _checkOpen();
-    return List.unmodifiable([
+    final after = cursor == null ? afterSeq : int.tryParse(cursor);
+    if (cursor != null && (after == null || after < (afterSeq ?? 0))) {
+      throw _demoQueryFailure('Invalid Demo work group cursor');
+    }
+    final count = limit.clamp(1, 512);
+    final candidates = [
       for (final block in _history.displayBlocks)
         if (block.work)
           for (final member in block.members)
-            if ((afterSeq == null || member.seq > afterSeq) &&
+            if ((after == null || member.seq > after) &&
                 (beforeSeq == null || member.seq < beforeSeq))
-              _history.workMember(member.item, member.seq),
-    ]);
+              member,
+    ].take(count + 1).toList();
+    return WorkGroupMemberPage(
+      members: candidates.take(count).map(
+        (member) => _history.workMember(member.item, member.seq),
+      ),
+      next: candidates.length > count ? '${candidates[count - 1].seq}' : null,
+    );
   }
 
   BodyWindow readBody(BodyRef reference, int offset, int maxBytes) {

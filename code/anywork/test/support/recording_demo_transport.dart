@@ -194,14 +194,19 @@ final class RecordingConversationFeed implements ConversationFeedHandle {
   }
 
   @override
-  Future<List<WorkGroupMember>> loadWorkGroupMembers({
+  Future<WorkGroupMemberPage> loadWorkGroupMembers({
     int? afterSeq,
     int? beforeSeq,
+    String? cursor,
+    int limit = 32,
   }) async {
     _checkOpen();
     memberRequests.add((afterSeq: afterSeq, beforeSeq: beforeSeq));
-    return onLoadMembers?.call(afterSeq, beforeSeq) ??
-        inner.loadWorkGroupMembers(afterSeq: afterSeq, beforeSeq: beforeSeq);
+    final callback = onLoadMembers;
+    if (callback != null) {
+      return WorkGroupMemberPage(members: await callback(afterSeq, beforeSeq));
+    }
+    return inner.loadWorkGroupMembers(afterSeq: afterSeq, beforeSeq: beforeSeq, cursor: cursor, limit: limit);
   }
 
   @override

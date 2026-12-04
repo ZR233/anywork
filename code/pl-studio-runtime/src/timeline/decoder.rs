@@ -1,7 +1,7 @@
 //! Stateless decoders turning Schema 27 `HistoryEventRecord` rows into typed `TimelineItem`
 //! and folded `WorkGroupMember` presentation models with single-row Fallback resilience.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use crate::history::{
     HistoryBodyRole, HistoryEntityKind, HistoryEventKind, HistoryEventRecord, decode_event_envelope,
@@ -9,10 +9,18 @@ use crate::history::{
 use crate::{ChatSourceId, ThreadTextChannel};
 
 use super::member_decoder::{
-    decode_work_group_member, fallback_work_group_member, find_inline_text, find_primary_body_ref,
-    manifest_bodies, merge_work_group_member, outcome_label,
+    WorkGroupMemberHead, decode_work_group_member, fallback_work_group_member, find_inline_text,
+    find_primary_body_ref, manifest_bodies, merge_work_group_member, outcome_label,
+    work_group_member_head,
 };
-use super::models::{TimelineItem, TimelineItemId, WorkGroupMember, WorkGroupStatus};
+use super::models::{TimelineItem, TimelineItemId, WorkGroupStatus};
+#[cfg(test)]
+use super::{
+    member_decoder::{
+        decode_work_group_member, fallback_work_group_member, merge_work_group_member,
+    },
+    models::WorkGroupMember,
+};
 
 pub fn boundary_item_id(seq: u64) -> TimelineItemId {
     format!("msg:{seq}")
@@ -357,14 +365,22 @@ pub fn summarize_work_group(
 pub(super) struct WorkGroupSummary {
     first: Option<(u64, i64)>,
     last: (u64, i64),
-    members: WorkGroupMembers,
+    members: BTreeMap<String, (u64, WorkGroupMemberHead)>,
 }
 
 impl WorkGroupSummary {
     pub(super) fn push(&mut self, record: &HistoryEventRecord) {
         self.last = (record.seq, record.occurred_at.unwrap_or(record.recorded_at));
         self.first.get_or_insert(self.last);
-        self.members.push_decode(record, true);
+        let (id, member) = work_group_member_head(record);
+        match self.members.entry(id) {
+            std::collections::btree_map::Entry::Occupied(mut entry) => {
+                entry.get_mut().1.merge(member)
+            }
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert((record.seq, member));
+            }
+        }
     }
 
     pub(super) fn seal(
@@ -375,53 +391,46 @@ impl WorkGroupSummary {
     ) -> Option<TimelineItem> {
         let (first_seq, started_at) = self.first?;
         let (last_seq, finished_at) = self.last;
-        let members = self.members.items;
-        let member_count = u32::try_from(members.len()).unwrap_or(u32::MAX);
-        let mut tool_names = Vec::new();
+        let member_count = u32::try_from(self.members.len()).unwrap_or(u32::MAX);
+        let mut members: Vec<_> = self.members.into_values().collect();
+        members.sort_unstable_by_key(|(seq, _)| *seq);
+        let mut tool_names = HashSet::new();
+        let mut tool_preview = Vec::new();
         let mut has_failed = false;
         let mut has_cancelled = false;
-        let mut started_at_ms = Some(started_at);
-        let mut finished_at_ms = Some(finished_at);
+        let mut has_reasoning = false;
+        let mut started_at_ms = started_at;
+        let mut finished_at_ms = finished_at;
 
-        for member in &members {
+        for (_, member) in &members {
             match member {
-                WorkGroupMember::ToolCall {
-                    tool_name,
-                    status,
-                    started_at_ms: s,
-                    finished_at_ms: f,
-                    ..
+                WorkGroupMemberHead::Tool {
+                    name,
+                    failed,
+                    cancelled,
+                    start,
+                    end,
                 } => {
-                    if !tool_names.contains(tool_name) {
-                        tool_names.push(tool_name.clone());
+                    if tool_names.insert(name.as_str()) && tool_preview.len() < 3 {
+                        tool_preview.push(name.as_str());
                     }
-                    if status == "failed" || status == "denied" {
-                        has_failed = true;
-                    } else if status == "cancelled" || status == "interrupted" {
-                        has_cancelled = true;
-                    }
-                    if let Some(s) = s {
-                        started_at_ms = Some(started_at_ms.map_or(*s, |cur| cur.min(*s)));
-                    }
-                    if let Some(f) = f {
-                        finished_at_ms = Some(finished_at_ms.map_or(*f, |cur| cur.max(*f)));
+                    has_failed |= failed;
+                    has_cancelled |= cancelled;
+                    started_at_ms = started_at_ms.min(*start);
+                    if let Some(end) = end {
+                        finished_at_ms = finished_at_ms.max(*end);
                     }
                 }
-                WorkGroupMember::Reasoning { outcome, .. } => {
-                    if outcome == "failed" {
-                        has_failed = true;
-                    } else if outcome == "cancelled" {
-                        has_cancelled = true;
-                    }
+                WorkGroupMemberHead::Reasoning { failed, cancelled } => {
+                    has_reasoning = true;
+                    has_failed |= failed;
+                    has_cancelled |= cancelled;
                 }
-                WorkGroupMember::Agent { status, .. } => {
-                    if status == "failed" || status == "denied" {
-                        has_failed = true;
-                    } else if status == "cancelled" {
-                        has_cancelled = true;
-                    }
+                WorkGroupMemberHead::Agent { failed, cancelled } => {
+                    has_failed |= failed;
+                    has_cancelled |= cancelled;
                 }
-                _ => {}
+                WorkGroupMemberHead::Other => {}
             }
         }
 
@@ -436,16 +445,12 @@ impl WorkGroupSummary {
         };
 
         let summary = if !tool_names.is_empty() {
-            let preview: Vec<&str> = tool_names.iter().take(3).map(String::as_str).collect();
             if tool_names.len() > 3 {
-                format!("{} +{}", preview.join(", "), tool_names.len() - 3)
+                format!("{} +{}", tool_preview.join(", "), tool_names.len() - 3)
             } else {
-                preview.join(", ")
+                tool_preview.join(", ")
             }
-        } else if members
-            .iter()
-            .any(|m| matches!(m, WorkGroupMember::Reasoning { .. }))
-        {
+        } else if has_reasoning {
             "Reasoning".into()
         } else {
             format!("{member_count} work steps")
@@ -460,36 +465,36 @@ impl WorkGroupSummary {
             member_count,
             summary,
             status,
-            started_at_ms,
-            finished_at_ms,
+            started_at_ms: Some(started_at_ms),
+            finished_at_ms: Some(finished_at_ms),
         })
     }
 }
 
+#[cfg(test)]
 /// Folds work events by stable identity in discovery order.
 #[must_use]
 pub fn fold_work_group_members(events: Vec<HistoryEventRecord>) -> Vec<WorkGroupMember> {
     let mut folded = WorkGroupMembers::default();
     for record in events {
-        folded.push_decode(&record, false);
+        folded.push_decode(&record);
     }
     folded.items
 }
 
+#[cfg(test)]
 #[derive(Debug, Default)]
 struct WorkGroupMembers {
     positions: BTreeMap<String, usize>,
     items: Vec<WorkGroupMember>,
 }
 
+#[cfg(test)]
 impl WorkGroupMembers {
-    fn push_decode(&mut self, record: &HistoryEventRecord, summary_only: bool) {
-        let mut member = decode_work_group_member(record).unwrap_or_else(|| {
+    fn push_decode(&mut self, record: &HistoryEventRecord) {
+        let member = decode_work_group_member(record).unwrap_or_else(|| {
             fallback_work_group_member(record, "invalid or unhandled work member".into())
         });
-        if summary_only {
-            discard_work_group_details(&mut member);
-        }
         if let Some(&index) = self.positions.get(member.id()) {
             merge_work_group_member(&mut self.items[index], member);
         } else {
@@ -497,65 +502,5 @@ impl WorkGroupMembers {
                 .insert(member.id().to_owned(), self.items.len());
             self.items.push(member);
         }
-    }
-}
-
-/// A collapsed summary needs identity, kind, status, tool name and timestamps.
-fn discard_work_group_details(member: &mut WorkGroupMember) {
-    match member {
-        WorkGroupMember::ToolCall {
-            arguments,
-            result_preview,
-            payload_json,
-            bodies,
-            wait_json,
-            presentation_contract,
-            execution,
-            summary,
-            ..
-        } => {
-            *arguments = None;
-            *result_preview = None;
-            *payload_json = String::new();
-            *bodies = Vec::new();
-            *wait_json = None;
-            *presentation_contract = None;
-            *execution = None;
-            *summary = String::new();
-        }
-        WorkGroupMember::FileChange {
-            bodies,
-            payload_json,
-            summary,
-            ..
-        } => {
-            *bodies = Vec::new();
-            *payload_json = String::new();
-            *summary = String::new();
-        }
-        WorkGroupMember::Agent {
-            payload_json,
-            summary,
-            ..
-        }
-        | WorkGroupMember::Skill {
-            payload_json,
-            summary,
-            ..
-        } => {
-            *payload_json = String::new();
-            *summary = String::new();
-        }
-        WorkGroupMember::Reasoning {
-            text,
-            summary,
-            body_ref,
-            ..
-        } => {
-            *text = String::new();
-            *summary = String::new();
-            *body_ref = None;
-        }
-        WorkGroupMember::Fallback { .. } => {}
     }
 }

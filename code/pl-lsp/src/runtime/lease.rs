@@ -131,6 +131,18 @@ impl LspWorkspaceLease {
         Arc::ptr_eq(&self.0, &other.0)
     }
 
+    /// The immutable registry partition this directory user acquired.
+    pub fn registry(&self) -> &LspRuntimeRegistry {
+        &self.0.registry
+    }
+
+    /// Qualifies a retained user against the exact partition and canonical root.
+    pub fn is_bound_to(&self, registry: &LspRuntimeRegistry, root: &Path) -> bool {
+        !self.is_closed()
+            && Arc::ptr_eq(&self.0.registry.state, &registry.state)
+            && self.workspace_root() == root
+    }
+
     pub fn is_closed(&self) -> bool {
         self.0.closed.load(Ordering::Acquire)
             || self

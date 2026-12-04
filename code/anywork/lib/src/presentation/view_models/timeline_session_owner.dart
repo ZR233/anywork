@@ -138,13 +138,16 @@ final class TimelineDisplayLease implements TimelineUiControllers {
     return () => _groups.remove(display);
   }
 
-  Future<List<WorkGroupMember>> loadWorkGroupMembers(TimelineWorkGroup group) =>
-      _query(
-        (feed) => feed.loadWorkGroupMembers(
-          afterSeq: group.afterBoundarySeq,
-          beforeSeq: group.beforeBoundarySeq,
-        ),
-      );
+  Future<WorkGroupMemberPage> loadWorkGroupMembers(
+    TimelineWorkGroup group, {
+    String? cursor,
+  }) => _query(
+    (feed) => feed.loadWorkGroupMembers(
+      afterSeq: group.afterBoundarySeq,
+      beforeSeq: group.beforeBoundarySeq,
+      cursor: cursor,
+    ),
+  );
 
   Future<BodyWindow> readBodyWindow(
     BodyRef reference, {

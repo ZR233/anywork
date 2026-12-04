@@ -9,6 +9,13 @@ use crate::{
     ThreadStorageState, Turn, mode::ThreadModeId,
 };
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkGroupMemberPage {
+    pub members: Vec<WorkGroupMember>,
+    pub next: Option<String>,
+}
+
 pub type TimelineItemId = String;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

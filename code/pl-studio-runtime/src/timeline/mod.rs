@@ -15,9 +15,10 @@ pub mod timeline_layer;
 mod tests;
 
 pub use conversation_feed::{ConversationFeed, FeedCloseHandle, SessionMetaLayer};
+#[cfg(test)]
+pub(crate) use decoder::fold_work_group_members;
 pub use decoder::{
-    boundary_item_id, decode_boundary_item, fold_work_group_members, summarize_work_group,
-    work_group_item_id,
+    boundary_item_id, decode_boundary_item, summarize_work_group, work_group_item_id,
 };
 pub use live_status_layer::{
     LiveStatusDataLayer, STREAMING_TEXT_COALESCE_INTERVAL, latest_reasoning_summary_preview,

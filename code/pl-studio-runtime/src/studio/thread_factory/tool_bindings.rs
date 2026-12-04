@@ -36,6 +36,12 @@ pub(crate) struct ToolBinding {
 }
 
 impl ToolBinding {
+    pub(in crate::studio) fn lsp_transport_active(&self) -> bool {
+        self.remote
+            .as_ref()
+            .is_none_or(|remote| !remote.execution.executor().is_closed())
+    }
+
     pub(crate) fn guard_registration(
         &self,
         registration: any_agent::tool::opaque::Registration,
