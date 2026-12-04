@@ -164,6 +164,7 @@ class _ContextDetail extends StatelessWidget {
                         : context.l10n.statusCompactNow,
                   ),
                   style: TextButton.styleFrom(
+                    textStyle: context.text.labelLarge,
                     minimumSize: const Size(0, 32),
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     visualDensity: VisualDensity.standard,
@@ -287,7 +288,9 @@ class _ContextDetail extends StatelessWidget {
     final threadId = historyThreadId;
     if (pricing == null && call == null && threadId == null) return null;
     return Column(
+      mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: 6,
       children: [
         if (pricing != null)
           ThreadPricingDetails(
@@ -305,17 +308,17 @@ class _ContextDetail extends StatelessWidget {
 final _latestCallCostProvider = FutureProvider.autoDispose
     .family<UsageCosts?, String>((ref, threadId) async {
       final agent = ref.watch(agentKeyForThreadProvider(threadId));
-      final recordId = ref.watch(
+      if (agent == null) return null;
+      // 新的终态快照触发刷新，但历史读取不等待快照，也不要求两条读路径同一时刻可见。
+      ref.watch(
         agentStatisticsStateProvider(threadId)
             .select((state) => state?.snapshot?.lastCompleted?.recordId),
       );
-      if (agent == null || recordId == null) return null;
       final result = await ref
           .watch(agentStatisticsRepositoryProvider)
           .queryHistory(agent, HistoryQuery(limit: 1));
       if (result case AgentStatisticsFound<AgentStatisticsPage>(:final value)) {
-        final observation = value.items.firstOrNull?.observation;
-        if (observation?.recordId == recordId) return observation?.costs;
+        return value.items.firstOrNull?.observation.costs;
       }
       return null;
     });
@@ -336,7 +339,12 @@ class _LatestCallCost extends ConsumerWidget {
                   assessment: standard ? usage.standard : usage.actual,
                 ),
           loading: () => const LinearProgressIndicator(),
-          error: (_, _) => Text(context.l10n.costReadFailed),
+          error: (_, _) => Text(
+            context.l10n.costReadFailed,
+            style: context.text.bodySmall?.copyWith(
+              color: context.colors.error,
+            ),
+          ),
         );
   }
 }
@@ -347,6 +355,8 @@ class _SessionAccountCosts extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = context.l10n;
+    final text = context.text;
     final query = (
       sessionId: sessionId,
       startUtc: null,
@@ -366,10 +376,13 @@ class _SessionAccountCosts extends ConsumerWidget {
       child: ExpansionTile(
         key: const ValueKey('session-costs-by-account'),
         tilePadding: EdgeInsets.zero,
-        title: Text(context.l10n.costAccountTotals),
+        title: Text(l10n.costAccountTotals, style: text.labelMedium),
         children: [
           if (ledger.hasError)
-            Text(context.l10n.costReadFailed)
+            Text(
+              l10n.costReadFailed,
+              style: text.bodySmall?.copyWith(color: context.colors.error),
+            )
           else if (projection == null)
             const LinearProgressIndicator()
           else ...[
@@ -379,12 +392,13 @@ class _SessionAccountCosts extends ConsumerWidget {
               gap: projection.health.statisticsGap,
               readFailed: projection.health.readFailed,
             ))
-              Text(line),
-            if (projection.groups.isEmpty) Text(context.l10n.costNoRecords),
+              Text(line, style: text.bodySmall),
+            if (projection.groups.isEmpty)
+              Text(l10n.costNoRecords, style: text.bodySmall),
             for (final group in projection.groups)
               StatusDetailPanel(
                 title: group.id == null
-                    ? context.l10n.costUnattributed
+                    ? l10n.costUnattributed
                     : labels
                               .where((a) => a.identity.accountId == group.id)
                               .firstOrNull
@@ -399,7 +413,7 @@ class _SessionAccountCosts extends ConsumerWidget {
                     (a) => a.identity.accountId == group.id,
                   ))
                     if (account.billingPolicy case final policy?) ...[
-                      Text(context.l10n.costCurrentPolicy),
+                      Text(l10n.costCurrentPolicy, style: text.labelSmall),
                       BillingPolicySummary(
                         policy: policy,
                         explicit: account.billingPolicyOverride != null,

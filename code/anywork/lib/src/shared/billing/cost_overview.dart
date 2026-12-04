@@ -212,10 +212,13 @@ class ThreadPricingDetails extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
+    final text = Theme.of(context).textTheme;
     return Column(
+      mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: 2,
       children: [
-        Text(l10n.costThreadUsage),
+        Text(l10n.costThreadUsage, style: text.labelMedium),
         for (final (label, amounts) in [
           (l10n.costEstimated, summary.estimates),
           (l10n.costConfirmed, summary.confirmations),
@@ -224,6 +227,7 @@ class ThreadPricingDetails extends StatelessWidget {
           for (final money in amounts)
             Text(
               '$label: ${costMoneyLabel(context, money.currency, money.amount)}',
+              style: text.bodySmall,
             ),
         if (summary.estimates.isEmpty && summary.confirmations.isEmpty)
           Text(
@@ -232,15 +236,17 @@ class ThreadPricingDetails extends StatelessWidget {
                 : summary.zeroCalls > 0
                 ? l10n.costZero
                 : l10n.costNoRecords,
+            style: text.bodySmall,
           ),
         if (summary.incomplete || summary.unknownCalls > 0)
-          Text(l10n.costPartial),
+          Text(l10n.costPartial, style: text.bodySmall),
         if (summary.knownCalls + summary.zeroCalls + summary.unknownCalls > 0)
           Text(
             l10n.costCoverage(
               '${summary.knownCalls + summary.zeroCalls}',
               '${summary.knownCalls + summary.zeroCalls + summary.unknownCalls}',
             ),
+            style: text.bodySmall,
           ),
       ],
     );
@@ -256,6 +262,7 @@ class UsageCostDetails extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
+    final text = Theme.of(context).textTheme;
     final value = assessment.value;
     final tariff = assessment.tariffSnapshot;
     final breakdown = assessment.breakdown;
@@ -310,10 +317,12 @@ class UsageCostDetails extends StatelessWidget {
     final currency =
         tariff?.currency ?? value.amount?.currency ?? value.currency;
     return Column(
+      mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: 2,
       children: [
-        Text(l10n.costLatestCall),
-        Text([label, ?evidence, ?reason].join(' · ')),
+        Text(l10n.costLatestCall, style: text.labelMedium),
+        Text([label, ?evidence, ?reason].join(' · '), style: text.bodySmall),
         if (breakdown != null && currency != null)
           for (final (name, amount) in [
             (l10n.costInput, breakdown.input),
@@ -323,8 +332,12 @@ class UsageCostDetails extends StatelessWidget {
             (l10n.costCacheSavings, breakdown.cacheSavings),
           ])
             if (amount != null)
-              Text('$name: ${costMoneyLabel(context, currency, amount)}'),
-        if (tariff != null) Text(tariff.source.reference),
+              Text(
+                '$name: ${costMoneyLabel(context, currency, amount)}',
+                style: text.bodySmall,
+              ),
+        if (tariff != null)
+          Text(tariff.source.reference, style: text.bodySmall),
       ],
     );
   }

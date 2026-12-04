@@ -90,14 +90,19 @@ class StudioHoverDetail extends StatelessWidget {
           richMessage: WidgetSpan(
             child: MediaQuery(
               data: media,
-              child: Builder(
-                builder: (context) => ConstrainedBox(
-                  constraints: BoxConstraints(
-                    minWidth: contentWidth,
-                    maxWidth: contentWidth,
-                    maxHeight: availableHeight,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  minWidth: contentWidth,
+                  maxWidth: contentWidth,
+                  maxHeight: availableHeight,
+                ),
+                child: SingleChildScrollView(
+                  // 卡片不是反色提示条；详情正文与下方的卡片背景使用同一主题配色。
+                  child: DefaultTextStyle(
+                    style: (context.text.bodySmall ?? const TextStyle())
+                        .copyWith(color: colors.onSurface),
+                    child: Builder(builder: detailBuilder),
                   ),
-                  child: SingleChildScrollView(child: detailBuilder(context)),
                 ),
               ),
             ),
