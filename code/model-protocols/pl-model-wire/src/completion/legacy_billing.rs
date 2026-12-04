@@ -99,8 +99,23 @@ fn legacy_number<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Box<RawValue>, D::Error> {
     let raw = Box::<RawValue>::deserialize(deserializer)?;
-    serde_json::from_str::<serde_json::Number>(raw.get()).map_err(serde::de::Error::custom)?;
+    validate_number_token(raw.get()).map_err(serde::de::Error::custom)?;
     Ok(raw)
+}
+
+fn validate_number_token(token: &str) -> Result<(), serde_json::Error> {
+    use serde::de::{Error, IgnoredAny};
+
+    // Exclude whitespace and other JSON value types before asking serde_json to
+    // check the complete number grammar without converting it to a machine number.
+    if !matches!(token.as_bytes().first(), Some(b'-' | b'0'..=b'9'))
+        || !matches!(token.as_bytes().last(), Some(b'0'..=b'9'))
+    {
+        return Err(serde_json::Error::custom(
+            "expected a legacy JSON number token",
+        ));
+    }
+    serde_json::from_str::<IgnoredAny>(token).map(|_| ())
 }
 
 impl<'de> Deserialize<'de> for LegacyPricingOutcomeV1 {
@@ -170,5 +185,38 @@ impl<'de> Deserialize<'de> for LegacyInferenceBillingRecordV1 {
             accounting,
             metadata: fields,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_amount_preserves_number_lexemes_without_machine_range_limits() {
+        for token in [
+            "0",
+            "-0",
+            "-0.1234567890123456789012345678901234",
+            "1.23E+9999",
+            "9e-9999",
+        ] {
+            let json = format!(r#"{{"currency":"USD","amount":{token}}}"#);
+            let amount: LegacyCostAmountV1 = serde_json::from_str(&json).unwrap();
+            assert_eq!(amount.amount.get(), token);
+            assert_eq!(serde_json::to_string(&amount).unwrap(), json);
+        }
+    }
+
+    #[test]
+    fn legacy_amount_rejects_invalid_number_tokens() {
+        for token in [
+            "", " 1", "1 ", "01", "-01", "+1", ".1", "1.", "1e", "1e+", "1 2", "NaN", "null",
+            "true", r#""1""#, "[1]", "{}",
+        ] {
+            assert!(validate_number_token(token).is_err(), "accepted {token:?}");
+        }
+        let json = r#"{"currency":"USD","amount":"1.23"}"#;
+        assert!(serde_json::from_str::<LegacyCostAmountV1>(json).is_err());
     }
 }
