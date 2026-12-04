@@ -878,6 +878,8 @@
   "interactionQuestionProgress": "问题 {current}/{total}",
   "interactionAnsweredCount": "已答 {count} 题",
   "interactionQuestionTooltip": "问题 {index}",
+  "interactionCopyQuestion": "复制问题",
+  "timelineUserInputCopyReceipt": "复制问答",
   "interactionQuestionFallback": "问题",
   "interactionCustomAnswerLabel": "自定义回答",
   "interactionSecretHint": "输入敏感信息",

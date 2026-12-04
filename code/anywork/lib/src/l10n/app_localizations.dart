@@ -4419,6 +4419,18 @@ abstract class AppLocalizations {
   /// **'Question {index}'**
   String interactionQuestionTooltip(int index);
 
+  /// No description provided for @interactionCopyQuestion.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy question'**
+  String get interactionCopyQuestion;
+
+  /// No description provided for @timelineUserInputCopyReceipt.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy Q&A'**
+  String get timelineUserInputCopyReceipt;
+
   /// No description provided for @interactionQuestionFallback.
   ///
   /// In en, this message translates to:

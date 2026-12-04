@@ -110,6 +110,15 @@ void main() {
       await tester.enterText(notes, '风险提示单独成句。');
       expect(tester.widget<TextField>(notes).controller!.text, '风险提示单独成句。');
       expect(next.hitTestable(), findsOneWidget);
+      final l10n = AppLocalizations.of(tester.element(dock));
+      final firstDot = find.byTooltip(l10n.interactionQuestionTooltip(1));
+      await tester.ensureVisible(firstDot);
+      await tester.pumpAndSettle();
+      expect(tester.getSize(firstDot), const Size(24, 24));
+      // Hit the 24 × 24 target outside the visible 8 × 8 inactive dot.
+      await tester.tapAt(tester.getTopLeft(firstDot) + const Offset(2, 2));
+      await tester.pumpAndSettle();
+      expect(find.text('展示风格'), findsOneWidget);
       expect(tester.takeException(), isNull);
     } finally {
       await tester.pumpWidget(const SizedBox.shrink());

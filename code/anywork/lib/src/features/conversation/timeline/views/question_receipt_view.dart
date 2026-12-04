@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../app/theme/studio_tokens.dart';
 import '../../../../l10n/studio_l10n.dart';
+import '../../../../shared/studio_chrome.dart';
 import '../widgets/timeline_interaction_card.dart';
 
 /// One candidate option displayed inside an expanded user-question receipt.
@@ -21,6 +24,7 @@ final class TimelineQuestionReceiptEntry {
     this.options = const [],
     this.answers = const [],
     this.showNoAnswer = false,
+    this.copyText,
   });
 
   final bool redacted;
@@ -29,6 +33,7 @@ final class TimelineQuestionReceiptEntry {
   final List<TimelineQuestionOptionEntry> options;
   final List<Widget> answers;
   final bool showNoAnswer;
+  final FutureOr<String?> Function()? copyText;
 }
 
 /// Read-only user-input Q&A receipt using the unified timeline interaction card.
@@ -85,9 +90,28 @@ class TimelineQuestionReceiptView extends StatelessWidget {
           ? null
           : (context) {
               final entries = entriesBuilder(context);
-              return Column(
+              final publicEntries = entries.where((entry) => !entry.redacted);
+              final content = Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  if (publicEntries.isNotEmpty)
+                    Align(
+                      alignment: AlignmentDirectional.centerEnd,
+                      child: StudioCopyIconButton(
+                        tooltip: l10n.timelineUserInputCopyReceipt,
+                        copiedTooltip: l10n.agentInfoCopied,
+                        textBuilder: () async {
+                          final blocks = <String>[];
+                          for (final entry in publicEntries) {
+                            if (!context.mounted) return null;
+                            final text = await entry.copyText?.call();
+                            if (text == null) return null;
+                            if (text.isNotEmpty) blocks.add(text);
+                          }
+                          return blocks.join('\n\n');
+                        },
+                      ),
+                    ),
                   for (var i = 0; i < entries.length; i++) ...[
                     if (i > 0) ...[
                       const SizedBox(height: 12),
@@ -104,6 +128,9 @@ class TimelineQuestionReceiptView extends StatelessWidget {
                   ],
                 ],
               );
+              return SelectionContainer.maybeOf(context) == null
+                  ? SelectionArea(child: content)
+                  : content;
             },
     );
   }
@@ -121,7 +148,7 @@ class _QuestionEntryRow extends StatelessWidget {
     final statusColors = context.statusColors;
     final l10n = context.l10n;
 
-    return Row(
+    final row = Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Padding(
@@ -320,5 +347,6 @@ class _QuestionEntryRow extends StatelessWidget {
         ),
       ],
     );
+    return entry.redacted ? SelectionContainer.disabled(child: row) : row;
   }
 }

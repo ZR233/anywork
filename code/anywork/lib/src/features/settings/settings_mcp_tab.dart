@@ -8,6 +8,7 @@ import '../../domain/models/studio_models.dart';
 import '../../l10n/studio_l10n.dart';
 import '../../presentation/providers/client_provider.dart';
 import '../../shared/studio_driver_keys.dart';
+import '../../shared/studio_messages.dart';
 import 'settings_common.dart';
 import 'settings_scope.dart';
 import 'settings_views.dart';
@@ -154,8 +155,9 @@ class _McpTabState extends ConsumerState<McpTab> {
                     ),
                   ],
                   children: [
-                    Text(
+                    StudioDiagnosticText(
                       '${diagnostic.code}: ${diagnostic.message}',
+                      copyable: true,
                       style: context.text.bodySmall?.copyWith(
                         color: context.colors.error,
                       ),
@@ -441,9 +443,10 @@ class _McpCatalogRow extends StatelessWidget {
         ],
         if (entry.message case final message? when message.isNotEmpty) ...[
           const SizedBox(height: 8),
-          Text(
+          StudioDiagnosticText(
             message,
-            key: StudioDriverKeys.mcpServerError(entry.id),
+            textKey: StudioDriverKeys.mcpServerError(entry.id),
+            copyable: hasError,
             style: context.text.bodySmall?.copyWith(
               color: hasError
                   ? context.colors.error

@@ -1,0 +1,429 @@
+import 'dart:ui' show PointerDeviceKind;
+
+import 'package:anywork/src/app/theme/material3_theme.dart';
+import 'package:anywork/src/features/conversation/acp/state/acp_view_state.dart';
+import 'package:anywork/src/features/conversation/acp/widgets/acp_permission_dock.dart';
+import 'package:anywork/src/features/conversation/composer/state/composer_view_state.dart';
+import 'package:anywork/src/features/conversation/composer/views/composer_support_views.dart';
+import 'package:anywork/src/features/conversation/interactions/state/interaction_payload.dart';
+import 'package:anywork/src/features/conversation/interactions/views/tool_approval_view.dart';
+import 'package:anywork/src/features/conversation/interactions/widgets/interaction_widgets.dart';
+import 'package:anywork/src/features/conversation/timeline/connectors/plan_detail_connector.dart';
+import 'package:anywork/src/features/conversation/timeline/view_models/plan_document_view_model.dart';
+import 'package:anywork/src/features/settings/settings_lsp_tab.dart';
+import 'package:anywork/src/features/settings/settings_mcp_tab.dart';
+import 'package:anywork/src/features/settings/settings_views.dart';
+import 'package:anywork/src/l10n/app_localizations.dart';
+import 'package:anywork/src/shared/studio_code_block.dart';
+import 'package:anywork/src/shared/studio_driver_keys.dart';
+import 'package:anywork/src/shared/studio_messages.dart';
+import 'package:anywork_client/studio_client.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+void main() {
+  for (final language in [null, 'Dart']) {
+    testWidgets('code copies verbatim with language=$language', (tester) async {
+      final clipboard = _recordClipboard();
+      const code = '  final value = 42;\n  print(value);\n';
+      await tester.pumpWidget(
+        _app(StudioCodeBlock(text: code, language: language)),
+      );
+
+      final copy = find.byTooltip('Copy code');
+      await _tapCopy(tester, copy);
+      expect(clipboard, [code]);
+      expect(find.byTooltip('Copied!'), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 1500));
+      expect(copy, findsOneWidget);
+    });
+  }
+
+  testWidgets('code block lets its parent own the copy action', (tester) async {
+    await tester.pumpWidget(
+      _app(const StudioCodeBlock(text: 'code', showCopyButton: false)),
+    );
+
+    expect(find.byTooltip('Copy code'), findsNothing);
+    expect(find.text('code'), findsOneWidget);
+  });
+
+  testWidgets('danger notices select and copy, ordinary notices select only', (
+    tester,
+  ) async {
+    final clipboard = _recordClipboard();
+    const message = 'Service failed';
+    await tester.pumpWidget(
+      _app(
+        const SelectionArea(
+          child: StudioNotice(
+            icon: Icons.error_outline,
+            tone: StudioNoticeTone.danger,
+            title: 'Error',
+            message: message,
+          ),
+        ),
+      ),
+    );
+    expect(find.byType(SelectableRegion), findsOneWidget);
+    await _copySelection(tester, find.text(message));
+    await _tapCopy(tester, find.byTooltip('Copy'));
+    expect(clipboard, [message, 'Error\n$message']);
+
+    await tester.pumpWidget(
+      _app(const StudioNotice(icon: Icons.info_outline, message: message)),
+    );
+    expect(find.byTooltip('Copy'), findsNothing);
+    await _copySelection(tester, find.text(message));
+    expect(clipboard.last, message);
+  });
+
+  testWidgets('info chip text can be selected or copied as a whole', (
+    tester,
+  ) async {
+    final clipboard = _recordClipboard();
+    const path = '/workspace/repo';
+    await tester.pumpWidget(
+      _app(const InfoChip(icon: Icons.folder, label: path, copyable: true)),
+    );
+
+    await _copySelection(tester, find.text(path));
+    await _tapCopy(tester, find.byTooltip('Copy'));
+    expect(clipboard, [path, path]);
+  });
+
+  testWidgets('tool approval copies the directory and selects submit errors', (
+    tester,
+  ) async {
+    final clipboard = _recordClipboard();
+    final controller = TextEditingController();
+    addTearDown(controller.dispose);
+    const error = 'Approval failed';
+    const path = '/workspace/tool';
+    await tester.pumpWidget(
+      _app(
+        ToolApprovalView(
+          payload: const InteractionPayloadSnapshot(
+            rawBody: '',
+            summary: '',
+            toolName: 'tool',
+            formattedArguments: '',
+            workingDirectory: path,
+            questions: [],
+          ),
+          enabled: true,
+          error: error,
+          reasonController: controller,
+          onReasonChanged: (_) {},
+          onApprove: () {},
+          onDeny: () {},
+        ),
+      ),
+    );
+
+    await _tapCopy(tester, find.byTooltip('Copy'));
+    await _copySelection(tester, find.text(error));
+    expect(clipboard, [path, error]);
+  });
+
+  testWidgets('ACP permission keeps full paths copyable in a narrow dock', (
+    tester,
+  ) async {
+    final clipboard = _recordClipboard();
+    const path = '/workspace/my-long-directory/really-long/source/file.dart';
+    const error = 'Request expired';
+    await tester.pumpWidget(
+      _app(
+        SizedBox(
+          width: 300,
+          child: AcpPermissionDock(
+            state: const AcpPermissionDockViewState(
+              pendingCount: 2,
+              errorMessage: error,
+              activeRequest: AcpPermissionRequestPresentation(
+                id: 'permission',
+                title: 'Edit',
+                locations: [path],
+                options: [],
+              ),
+            ),
+            onSelectOption: (_, _) {},
+            onCancel: (_) {},
+          ),
+        ),
+      ),
+    );
+
+    await _tapCopy(tester, find.byTooltip('Copy'));
+    await _copySelection(tester, find.text(error));
+    await _copySelection(tester, find.text('Edit'));
+    expect(clipboard, [path, error, 'Edit']);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('plan load error selects and copies without replacing retry', (
+    tester,
+  ) async {
+    final clipboard = _recordClipboard();
+    const error = 'Invalid plan document';
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          planDocumentProvider('thread')
+              .overrideWith((ref) async => throw const FormatException(error)),
+        ],
+        child: _app(
+          const SizedBox(
+            height: 400,
+            child: PlanDetailConnector(threadId: 'thread', identity: 'plan'),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await _copySelection(tester, find.text(error));
+    await _tapCopy(tester, find.byTooltip('Copy'));
+    expect(clipboard, [error, error]);
+    expect(find.byKey(const ValueKey('plan-document-retry')), findsOneWidget);
+  });
+
+  testWidgets('stop failure stays selectable at its existing driver key', (
+    tester,
+  ) async {
+    final clipboard = _recordClipboard();
+    const error = 'Stop failed';
+    await tester.pumpWidget(
+      _app(
+        const InteractionStopView(
+          state: InteractionStopViewState(
+            executionId: null,
+            pending: false,
+            stopping: false,
+            failure: StudioFailure(
+              code: StudioFailureCode.conflict,
+              message: error,
+              retryable: true,
+              correlationId: '',
+            ),
+          ),
+          onStop: null,
+        ),
+      ),
+    );
+
+    await _copySelection(
+      tester,
+      find.byKey(const ValueKey('interaction-stop-failure')),
+    );
+    expect(clipboard, [error]);
+  });
+
+  testWidgets('MCP diagnostics select and copy; server error keeps its key', (
+    tester,
+  ) async {
+    final clipboard = _recordClipboard();
+    const configError = 'invalid-toml: Invalid table';
+    const serverError = 'Missing executable';
+    const info = 'Disabled by config';
+    const scope = HostMcpScope();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          settingsScopedMcpViewProvider(scope).overrideWithValue(
+            const SettingsMcpView(
+              scope: scope,
+              revision: 0,
+              sync: DomainSyncStatus.ready,
+              catalog: McpCatalogSnapshot(
+                diagnostics: [
+                  McpDocumentDiagnostic(
+                    document: McpDocumentRef(
+                      scope: scope,
+                      relativePath: 'mcp/invalid.toml',
+                    ),
+                    code: 'invalid-toml',
+                    message: 'Invalid table',
+                  ),
+                ],
+                entries: [
+                  McpCatalogEntry(
+                    id: 'broken',
+                    configStatus: McpConfigStatusKind.missingPrereq,
+                    effectiveSource: McpEffectiveSource.hostServer,
+                    message: serverError,
+                  ),
+                  McpCatalogEntry(
+                    id: 'disabled',
+                    configStatus: McpConfigStatusKind.disabled,
+                    effectiveSource: McpEffectiveSource.hostServer,
+                    message: info,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+        child: _app(const McpTab(tabIndex: 4)),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await _copySelection(tester, find.text(configError));
+    await _tapCopy(
+      tester,
+      find.descendant(
+        of: find.byKey(const ValueKey('mcp-diagnostic-mcp/invalid.toml')),
+        matching: find.byTooltip('Copy'),
+      ),
+    );
+    await _copySelection(
+      tester,
+      find.byKey(StudioDriverKeys.mcpServerError('broken')),
+    );
+    await _tapCopy(
+      tester,
+      find.descendant(
+        of: find.byKey(StudioDriverKeys.mcpServerRow('broken')),
+        matching: find.byTooltip('Copy'),
+      ),
+    );
+    await _copySelection(tester, find.text(info));
+    expect(
+      find.descendant(
+        of: find.byKey(StudioDriverKeys.mcpServerRow('disabled')),
+        matching: find.byTooltip('Copy'),
+      ),
+      findsNothing,
+    );
+    expect(clipboard, [
+      configError,
+      configError,
+      serverError,
+      serverError,
+      info,
+    ]);
+  });
+
+  testWidgets('LSP diagnostics select text and copy unavailable errors', (
+    tester,
+  ) async {
+    final clipboard = _recordClipboard();
+    await tester.binding.setSurfaceSize(const Size(1100, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    const error = 'Binary not found';
+    const activity = 'Indexing files';
+    const info = 'Waiting for handshake';
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          settingsLspViewProvider.overrideWithValue(
+            SettingsLspView(
+              workspaceId: null,
+              runtimeRevision: 0,
+              sync: DomainSyncStatus.ready,
+              runtime: LspStateSnapshot(
+                servers: const [
+                  LspServerStateView(
+                    id: 'broken',
+                    displayName: 'Broken server',
+                    configurationPath: '/config/broken.toml',
+                    phase: 'ready',
+                    state: LspUnavailableState(
+                      checkedAt: 0,
+                      code: 'missing',
+                      message: error,
+                      retryable: false,
+                    ),
+                  ),
+                  LspServerStateView(
+                    id: 'busy',
+                    displayName: 'Busy server',
+                    configurationPath: '/config/busy.toml',
+                    phase: 'ready',
+                    state: LspAvailableState(
+                      checkedAt: 0,
+                      diagnosticCount: 0,
+                      activity: LspIndexingActivity(message: activity),
+                    ),
+                  ),
+                  LspServerStateView(
+                    id: 'checking',
+                    displayName: 'Checking server',
+                    configurationPath: '/config/checking.toml',
+                    phase: 'initializing',
+                    state: LspCheckingState(message: info),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+        child: _app(const LspTab(tabIndex: 4)),
+      ),
+    );
+
+    await _copySelection(tester, find.text(error));
+    await _tapCopy(tester, find.byTooltip('Copy'));
+    await _copySelection(tester, find.text(activity));
+    await _copySelection(tester, find.text(info));
+    expect(clipboard, [error, error, activity, info]);
+    expect(find.byIcon(Icons.content_copy_rounded), findsNothing);
+  });
+}
+
+Widget _app(Widget child) => MaterialApp(
+  theme: pureStudioTheme(),
+  localizationsDelegates: AppLocalizations.localizationsDelegates,
+  supportedLocales: AppLocalizations.supportedLocales,
+  home: Scaffold(
+    body: Align(alignment: Alignment.topLeft, child: child),
+  ),
+);
+
+Future<void> _tapCopy(WidgetTester tester, Finder button) async {
+  expect(button, findsOneWidget);
+  await tester.ensureVisible(button);
+  await tester.tap(button);
+  await tester.pump();
+}
+
+Future<void> _copySelection(WidgetTester tester, Finder text) async {
+  expect(text, findsOneWidget);
+  await tester.ensureVisible(text);
+  await tester.pumpAndSettle();
+  final rect = tester.getRect(text);
+  final mouse = await tester.startGesture(
+    rect.centerLeft + const Offset(1, 0),
+    kind: PointerDeviceKind.mouse,
+  );
+  await mouse.moveTo(rect.centerRight - const Offset(1, 0));
+  await mouse.up();
+  await tester.pump();
+  tester
+      .state<SelectableRegionState>(
+        find.ancestor(of: text, matching: find.byType(SelectableRegion)).first,
+      )
+      .contextMenuButtonItems
+      .firstWhere((item) => item.type == ContextMenuButtonType.copy)
+      .onPressed!();
+  await tester.pump();
+}
+
+List<String> _recordClipboard() {
+  final clipboard = <String>[];
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+    if (call.method == 'Clipboard.setData') {
+      clipboard.add((call.arguments as Map)['text'] as String);
+    }
+    return null;
+  });
+  addTearDown(
+    () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+  );
+  return clipboard;
+}

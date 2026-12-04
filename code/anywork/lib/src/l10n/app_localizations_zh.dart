@@ -2330,6 +2330,12 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String get interactionCopyQuestion => '复制问题';
+
+  @override
+  String get timelineUserInputCopyReceipt => '复制问答';
+
+  @override
   String get interactionQuestionFallback => '问题';
 
   @override

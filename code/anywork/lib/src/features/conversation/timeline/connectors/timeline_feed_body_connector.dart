@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:anywork_client/models.dart';
 import 'package:flutter/services.dart';
@@ -47,6 +48,27 @@ class TimelineFeedContent extends InheritedWidget {
     readBodyWindow: readBodyWindow,
   );
 
+  /// Reads one fixed reference for an explicit copy action without advancing
+  /// the displayed window. The consumer may become inactive between reads.
+  Future<String?> readCompleteText(
+    BodyRef reference, {
+    required bool Function() isCurrent,
+  }) async {
+    final bytes = BytesBuilder();
+    while (isActive() && isCurrent()) {
+      final offset = bytes.length;
+      final window = await readBodyWindow(
+        reference,
+        offset: offset,
+        maxBytes: timelineBodyWindowMaxBytes,
+      );
+      if (!isActive() || !isCurrent()) return null;
+      bytes.add(_checkedWindowBytes(window, reference, offset));
+      if (window.eof) return utf8.decode(bytes.takeBytes());
+    }
+    return null;
+  }
+
   static TimelineFeedContent? of(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<TimelineFeedContent>();
 
@@ -54,6 +76,27 @@ class TimelineFeedContent extends InheritedWidget {
   bool updateShouldNotify(TimelineFeedContent oldWidget) =>
       !identical(identity, oldWidget.identity) ||
       generation != oldWidget.generation;
+}
+
+List<int> _checkedWindowBytes(
+  BodyWindow window,
+  BodyRef reference,
+  int offset,
+) {
+  final encoded = window.bytesBase64;
+  final bytes = encoded == null
+      ? utf8.encode(window.text ?? '')
+      : base64Decode(encoded);
+  if (window.offset != offset || (!window.eof && bytes.isEmpty)) {
+    throw StateError('Body window did not advance');
+  }
+  if (window.totalBytes != reference.byteLength ||
+      bytes.length > timelineBodyWindowMaxBytes ||
+      window.offset + bytes.length > window.totalBytes ||
+      window.eof != (window.offset + bytes.length == window.totalBytes)) {
+    throw StateError('Body window does not match its fixed reference');
+  }
+  return bytes;
 }
 
 class TimelineFeedBodyConnector extends StatefulWidget {
@@ -185,19 +228,7 @@ class _TimelineFeedBodyState extends State<TimelineFeedBodyConnector> {
         maxBytes: timelineBodyWindowMaxBytes,
       );
       if (!_active || request != _request) return;
-      final encoded = value.bytesBase64;
-      final bytes = encoded == null
-          ? utf8.encode(value.text ?? '')
-          : base64Decode(encoded);
-      if (value.offset != offset || (!value.eof && bytes.isEmpty)) {
-        throw StateError('Body window did not advance');
-      }
-      if (value.totalBytes != reference.byteLength ||
-          bytes.length > timelineBodyWindowMaxBytes ||
-          value.offset + bytes.length > value.totalBytes ||
-          value.eof != (value.offset + bytes.length == value.totalBytes)) {
-        throw StateError('Body window does not match its fixed reference');
-      }
+      final bytes = _checkedWindowBytes(value, reference, offset);
       setState(() {
         _window = value;
         _byteLength = bytes.length;

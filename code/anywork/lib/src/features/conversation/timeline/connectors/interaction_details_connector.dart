@@ -23,30 +23,16 @@ class ReadOnlyInteractionDetails extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (questions.any(
-            (question) => !question.isSecret && question.question.isNotEmpty,
-          ))
-            SelectableText(
-              questions
-                  .where((question) => !question.isSecret)
-                  .map((question) => question.question)
-                  .where((text) => text.isNotEmpty)
-                  .join('\n'),
-            ),
           for (final question in questions)
             if (question.isSecret)
-              Text(context.l10n.interactionDetailsSecretQuestionHidden)
+              SelectionContainer.disabled(
+                child: Text(
+                  context.l10n.interactionDetailsSecretQuestionHidden,
+                ),
+              )
             else
               QuestionStep(
-                // The selectable public prompt above owns this text. Reuse the
-                // existing option layout without duplicating the prompt.
-                question: UserQuestionView(
-                  id: question.id,
-                  header: question.header,
-                  question: '',
-                  isSecret: false,
-                  options: question.options,
-                ),
+                question: question,
                 questionKey: 'details:$id:${question.id}',
                 enabled: false,
               ),
@@ -66,7 +52,11 @@ class ReadOnlyInteractionDetails extends StatelessWidget {
           children: [
             InfoChip(icon: Icons.build_outlined, label: toolName),
             if (workingDirectory.isNotEmpty)
-              InfoChip(icon: Icons.folder_outlined, label: workingDirectory),
+              InfoChip(
+                icon: Icons.folder_outlined,
+                label: workingDirectory,
+                copyable: true,
+              ),
             InteractionCodeBlock(
               text: const JsonEncoder.withIndent('  ').convert(arguments),
             ),
