@@ -899,7 +899,13 @@ async fn load_older_preserves_page_seam_work_group_and_seals_bounded_ranges() ->
     assert!(matches!(&items0[0], TimelineItem::AssistantText { text, .. } if text == "third"));
 
     let mut cold_paged = items0;
-    let patch1 = feed.load_older(cursor0, 1).await?;
+    let patch1 = feed.load_older(cursor0.clone(), 1).await?;
+    let repeated = feed.load_older(cursor0, 1).await?;
+    let page_items = |patch: TimelinePatch| match patch {
+        TimelinePatch::PrependOlder { items, .. } => items,
+        other => panic!("expected PrependOlder, got {other:?}"),
+    };
+    assert_eq!(page_items(repeated), page_items(patch1.clone()));
     match patch1 {
         TimelinePatch::PrependOlder {
             mut items,
@@ -1510,26 +1516,31 @@ async fn idle_and_restarted_tail_waits_for_boundary_with_or_without_prior_bounda
                 )?])
                 .await?;
         }
-        let first_work = store
-            .accept_batch(&[
+        // One long-running call receives revisions spanning several read pages. The next
+        // boundary must seal one stable member for it, regardless of the feed's opening cut.
+        let updates = (0..270)
+            .map(|index| {
                 make_tool_event(
-                    "w1",
+                    &format!("w1-{index}"),
                     "call-1",
                     "shell",
-                    HistoryEventKind::ToolCompleted,
+                    HistoryEventKind::ToolCalled,
                     "{}",
-                    Some("one"),
+                    None,
                     "turn-1",
                     &db_id,
-                )?,
-                HistoryEvent::new(
-                    "ended",
-                    HistoryEventKind::TurnEnded,
-                    HistoryTimelineRole::Hidden,
-                    1_000_200,
-                ),
-            ])
-            .await?[0];
+                )
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let first_work = store.accept_batch(&updates).await?[0];
+        store
+            .accept_batch(&[HistoryEvent::new(
+                "ended",
+                HistoryEventKind::TurnEnded,
+                HistoryTimelineRole::Hidden,
+                1_000_200,
+            )])
+            .await?;
 
         let mut layers = Vec::new();
         let mut expected_initial = None;
@@ -1593,6 +1604,11 @@ async fn idle_and_restarted_tail_waits_for_boundary_with_or_without_prior_bounda
         for mut layer in layers {
             assert!(layer.on_history_record(&work.to_record(), None).is_empty());
             let appended = layer.on_history_record(&boundary.to_record(), None);
+            assert!(
+                layer
+                    .on_history_record(&boundary.to_record(), None)
+                    .is_empty()
+            );
             match &appended[..] {
                 [ConversationEvent::Timeline(TimelinePatch::Append { items })] => {
                     assert_eq!(items.len(), 2);

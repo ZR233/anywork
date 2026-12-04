@@ -4383,7 +4383,8 @@ mod migration_tests {
                     1,
                     &database_id,
                     None,
-                )?;
+                )?
+                .to_legacy_draft(&database_id)?;
                 let append_seq = u64::try_from(index)
                     .ok()
                     .and_then(|offset| offset.checked_add(1))

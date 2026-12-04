@@ -656,9 +656,12 @@ async fn real_prompt_and_saved_stream_are_independent_from_the_later_immutable_h
             .await?;
         let before_deltas = archive.head().await?;
         tracing::debug!(target: "conversation_work", probe = "pure_deltas_begin");
+        let released = std::time::Instant::now();
         stage.release();
         reached(&terminal_stage).await?;
         wait_for_streaming_text(&feed, &streamed_prefix).await?;
+        tracing::debug!(target: "conversation_work",
+            stream_to_live_us = released.elapsed().as_micros() as u64);
         env.runtime.synchronize_thread_observation(&id).await?;
         tracing::debug!(target: "conversation_work", probe = "pure_deltas_end");
         ensure!(
@@ -666,6 +669,7 @@ async fn real_prompt_and_saved_stream_are_independent_from_the_later_immutable_h
             "pure stream deltas entered immutable History"
         );
         archive.close().await;
+        let released = std::time::Instant::now();
         terminal_stage.release();
         let terminal_item = loop {
             match feed.next_event().await {
@@ -681,6 +685,8 @@ async fn real_prompt_and_saved_stream_are_independent_from_the_later_immutable_h
                 None => anyhow::bail!("ConversationFeed ended before assistant item committed"),
             }
         };
+        tracing::debug!(target: "conversation_work",
+            terminal_to_timeline_us = released.elapsed().as_micros() as u64);
         let TimelineItem::AssistantText {
             body_ref,
             text: inline_or_head,
@@ -781,7 +787,10 @@ async fn real_prompt_and_saved_stream_are_independent_from_the_later_immutable_h
             Ok(())
         })
         .await?;
+        let opening = std::time::Instant::now();
         let cold = env.runtime.open_conversation_feed(&id, 64).await?;
+        tracing::debug!(target: "conversation_work",
+            cold_feed_open_us = opening.elapsed().as_micros() as u64);
         let cold_meta = cold.session_meta_snapshot();
         ensure!(
             cold_meta.owner_epoch == owner_epoch

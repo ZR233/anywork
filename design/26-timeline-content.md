@@ -34,7 +34,7 @@ flowchart TD
 - **`timeline_role = 1`（`Work`，折叠工作项）**：工具生命周期（`tool_called` / `tool_waiting_approval` / `tool_backgrounded` / `tool_cancel_requested` / `tool_completed`）、推理终态（`reasoning_completed`）、子智能体终态（`agent_completed`）与等待/技能/文件过程事件。不直接推送给主时间线。
 - **`timeline_role = 0`（`Hidden`，内部审计与控制）**：`run_*`、`turn_*`、`source_*`、`parent_report_recorded`、`review_delivery_recorded`、`input_consumed`、`input_discarded` 等事件不进入主时间线，也不触发封组。旧历史中的 `step_preempted` 及其非终局 `Commentary` 正文沿用原读取规则。
 
-工作组稳定身份使用组内**第一条工作事件的单调序号 `work:<first_work_seq>`**，边界事件使用 `msg:<seq>`。实时和历史都以接下来的 `Boundary` 封组。最新边界之后尚未封口的工作保留为待封组事件，重开或重启时继续等待下一条边界。分页接缝按同一边界归属分组。
+工作组稳定身份使用组内**第一条工作事件的单调序号 `work:<first_work_seq>`**，边界事件使用 `msg:<seq>`。实时和历史都以接下来的 `Boundary` 封组。最新边界之后尚未封口的工作保留为待封组摘要，重开或重启时继续等待下一条边界。分页接缝按同一边界归属分组。
 
 ## 26.3 双状态机与天然封组时序
 
@@ -105,6 +105,8 @@ stateDiagram-v2
     Accumulating --> Accumulating : 后续 Work 事件 -> 继续折叠进 pending_work (不推送)
     Accumulating --> Clean : 任意 Boundary 事件 -> 先封组 Append [WorkGroup, Boundary], 清空 pending_work
 ```
+
+冷打开和实时追加使用相同的折叠规则。冷读逐页扫描可见边界涉及的工作区间，每页请求预算为 256 条、1 MiB，处理后释放该页原始事件。封组前只保留首尾序号、时间和每个独立成员的摘要所需字段，内存随该区间的独立成员数变化。折叠摘要释放参数、内联正文和正文引用。界面通过展开接口请求成员详情，通过正文窗口读取大正文分块。封组后释放摘要。旧页固定原查询上界，分页交界使用游标记录的后继边界。同一游标重复读取返回同一组范围。新材料从已提交行序号之后补入。
 
 ### 26.3.3 已提交时间线与瞬态状态
 

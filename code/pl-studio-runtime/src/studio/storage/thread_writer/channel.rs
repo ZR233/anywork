@@ -906,6 +906,7 @@ impl HistoryChannel {
     /// this channel already admitted can be handed over — the projection owner reads its work from
     /// this same queue — so an unknown or already durable sequence is refused rather than stored in a
     /// second, unordered slot. Returns whether the batch was attached.
+    #[cfg(any(test, feature = "benchmarks"))]
     pub(in crate::studio) fn prepare(&self, prepared: Arc<PreparedEffect>) -> bool {
         self.accept_prepared(None, prepared).is_ok()
     }

@@ -10,7 +10,7 @@ use crate::history::{
     HistoryTimelineEntry, HistoryTimelinePage, HistoryTimelineRole,
 };
 
-use super::decoder::{decode_boundary_item, fold_work_group_members, summarize_work_group};
+use super::decoder::{WorkGroupSummary, decode_boundary_item, fold_work_group_members};
 use super::models::{
     BodyRef, BodyWindow, ConversationEvent, TimelineItem, TimelinePatch, WorkGroupMember,
 };
@@ -31,9 +31,8 @@ fn demand(max_rows: u32) -> HistoryDemand {
 pub struct TimelineDataLayer {
     cut: Option<HistoryCut>,
     cut_seq: u64,
-    oldest_boundary_seq: Option<u64>,
     last_boundary_seq: Option<u64>,
-    pending_work: Vec<HistoryEventRecord>,
+    pending_work: WorkGroupSummary,
     revision: u64,
 }
 
@@ -49,9 +48,8 @@ impl TimelineDataLayer {
         Self {
             cut: None,
             cut_seq: 0,
-            oldest_boundary_seq: None,
             last_boundary_seq: None,
-            pending_work: Vec::new(),
+            pending_work: WorkGroupSummary::default(),
             revision: 0,
         }
     }
@@ -79,12 +77,11 @@ impl TimelineDataLayer {
     ) -> Result<TimelinePatch> {
         let (cut, through) = reader.capture_position().await?;
         let page = reader.timeline_page(Some(cut), None, demand(limit)).await?;
-        let (items, oldest_boundary, last_boundary, trailing_work) =
-            materialize_page_items(reader, &page, None, None, true).await?;
+        let (items, last_boundary, trailing_work) =
+            materialize_page_items(reader, &page, None, true).await?;
 
         self.cut = Some(page.cut.clone());
         self.cut_seq = through;
-        self.oldest_boundary_seq = oldest_boundary;
         self.last_boundary_seq = last_boundary;
         self.pending_work = trailing_work;
         self.revision += 1;
@@ -98,25 +95,17 @@ impl TimelineDataLayer {
     }
 
     /// Loads an older page (`< cursor`) without disturbing the live subscription frontier,
-    /// preserving any `WorkGroup` that sits between this page's newest boundary and the
-    /// previously loaded oldest boundary.
+    /// preserving the `WorkGroup` that ends at the later boundary recorded in the cursor.
     pub async fn load_older(
         &mut self,
         reader: &HistoryReader,
         cursor: String,
         limit: u32,
     ) -> Result<TimelinePatch> {
-        let page = reader
-            .timeline_page(self.cut.clone(), Some(cursor), demand(limit))
+        let (page, next_boundary) = reader
+            .timeline_page_with_boundary(self.cut.clone(), Some(cursor), demand(limit))
             .await?;
-        let (items, oldest_boundary, _, _) =
-            materialize_page_items(reader, &page, None, self.oldest_boundary_seq, false).await?;
-        if let Some(oldest) = oldest_boundary {
-            self.oldest_boundary_seq = Some(match self.oldest_boundary_seq {
-                Some(prev) => prev.min(oldest),
-                None => oldest,
-            });
-        }
+        let (items, _, _) = materialize_page_items(reader, &page, next_boundary, false).await?;
         Ok(TimelinePatch::PrependOlder {
             items,
             has_more_older: page.next.is_some(),
@@ -132,7 +121,11 @@ impl TimelineDataLayer {
         after_seq: Option<u64>,
         before_seq: Option<u64>,
     ) -> Result<Vec<WorkGroupMember>> {
-        let mut records = fetch_all_work_range(reader, None, after_seq, before_seq).await?;
+        let mut records = Vec::new();
+        fold_work_range(reader, None, after_seq, before_seq, |events| {
+            records.extend(events)
+        })
+        .await?;
         // Backfill arguments/contract for tools whose `ToolCalled` started before `after_seq`.
         if let Some(after) = after_seq {
             let mut missing_call_ids = Vec::new();
@@ -189,13 +182,14 @@ impl TimelineDataLayer {
                 clamped,
             )
             .await?;
-        let text = String::from_utf8(window.bytes.clone()).ok();
-        let bytes_base64 = if text.is_none() {
-            Some(base64::engine::general_purpose::STANDARD.encode(&window.bytes))
-        } else {
-            None
-        };
         let eof = window.offset.saturating_add(window.bytes.len() as u64) >= window.total_length;
+        let (text, bytes_base64) = match String::from_utf8(window.bytes) {
+            Ok(text) => (Some(text), None),
+            Err(error) => (
+                None,
+                Some(base64::engine::general_purpose::STANDARD.encode(error.as_bytes())),
+            ),
+        };
         Ok(BodyWindow {
             offset: window.offset,
             text,
@@ -220,7 +214,7 @@ impl TimelineDataLayer {
 
         match record.timeline_role {
             HistoryTimelineRole::Work => {
-                self.pending_work.push(record.clone());
+                self.pending_work.push(record);
             }
             HistoryTimelineRole::Boundary => {
                 let mut appended = Vec::new();
@@ -250,115 +244,94 @@ impl TimelineDataLayer {
 
     fn seal_pending(&mut self, before_boundary_seq: u64) -> Option<TimelineItem> {
         let after_seq = self.last_boundary_seq;
-        let work = std::mem::take(&mut self.pending_work);
-        summarize_work_group(&work, after_seq, Some(before_boundary_seq), false)
+        std::mem::take(&mut self.pending_work).seal(after_seq, Some(before_boundary_seq), false)
     }
 }
 
-async fn fetch_all_work_range(
+async fn fold_work_range(
     reader: &HistoryReader,
     cut: Option<&HistoryCut>,
     after_seq: Option<u64>,
     before_seq: Option<u64>,
-) -> Result<Vec<HistoryEventRecord>> {
-    let mut events = Vec::new();
+    mut consume: impl FnMut(Vec<HistoryEventRecord>),
+) -> Result<()> {
     let mut cursor = None;
     loop {
         let page = reader
             .work_range_page(after_seq, before_seq, cut.cloned(), cursor, demand(256))
             .await?;
-        events.extend(page.events);
+        consume(page.events);
         match page.next {
             Some(next) => cursor = Some(next),
-            None => break,
+            None => return Ok(()),
         }
     }
-    Ok(events)
+}
+
+async fn read_work_summary(
+    reader: &HistoryReader,
+    cut: &HistoryCut,
+    after_seq: Option<u64>,
+    before_seq: Option<u64>,
+) -> Result<WorkGroupSummary> {
+    let mut summary = WorkGroupSummary::default();
+    fold_work_range(reader, Some(cut), after_seq, before_seq, |events| {
+        for event in events {
+            summary.push(&event);
+        }
+    })
+    .await?;
+    Ok(summary)
 }
 
 async fn materialize_page_items(
     reader: &HistoryReader,
     page: &HistoryTimelinePage,
-    prior_boundary_seq: Option<u64>,
     next_page_boundary_seq: Option<u64>,
     is_latest_page: bool,
-) -> Result<(
-    Vec<TimelineItem>,
-    Option<u64>,
-    Option<u64>,
-    Vec<HistoryEventRecord>,
-)> {
-    let mut entries_asc: Vec<&HistoryTimelineEntry> = page.entries.iter().collect();
-    entries_asc.sort_by_key(|e| e.event.seq);
+) -> Result<(Vec<TimelineItem>, Option<u64>, WorkGroupSummary)> {
+    let mut entries: Vec<&HistoryTimelineEntry> = page.entries.iter().collect();
+    entries.sort_by_key(|entry| entry.event.seq);
 
-    let mut items = Vec::with_capacity(entries_asc.len() * 2);
-
-    if entries_asc.is_empty() {
-        if page.has_folded_before_oldest {
-            let work = fetch_all_work_range(
-                reader,
-                Some(&page.cut),
-                prior_boundary_seq,
-                next_page_boundary_seq,
-            )
-            .await?;
-            if !work.is_empty() {
-                if is_latest_page {
-                    return Ok((items, None, prior_boundary_seq, work));
-                }
-                if let Some(before_seq) = next_page_boundary_seq
-                    && let Some(group) =
-                        summarize_work_group(&work, prior_boundary_seq, Some(before_seq), false)
-                {
-                    items.push(group);
-                }
-            }
-        }
-        return Ok((items, None, prior_boundary_seq, Vec::new()));
-    }
-
+    let mut items = Vec::with_capacity(entries.len() * 2);
+    let mut trailing_work = WorkGroupSummary::default();
     if page.has_folded_before_oldest && page.next.is_none() {
-        let first_seq = entries_asc[0].event.seq;
-        let work = fetch_all_work_range(reader, Some(&page.cut), None, Some(first_seq)).await?;
-        if let Some(group) = summarize_work_group(&work, None, Some(first_seq), false) {
+        let before = entries
+            .first()
+            .map(|entry| entry.event.seq)
+            .or(next_page_boundary_seq);
+        let work = read_work_summary(reader, &page.cut, None, before).await?;
+        if before.is_none() && is_latest_page {
+            trailing_work = work;
+        } else if let Some(before) = before
+            && let Some(group) = work.seal(None, Some(before), false)
+        {
             items.push(group);
         }
     }
 
-    let mut trailing_work = Vec::new();
-    for (idx, entry) in entries_asc.iter().enumerate() {
+    for (idx, entry) in entries.iter().enumerate() {
         items.push(decode_boundary_item(&entry.event));
-        let next_boundary_seq = entries_asc
-            .get(idx + 1)
-            .map(|next| next.event.seq)
-            .or_else(|| {
-                (!is_latest_page)
-                    .then_some(next_page_boundary_seq)
-                    .flatten()
-            });
         if entry.has_folded_after {
-            let work = fetch_all_work_range(
-                reader,
-                Some(&page.cut),
-                Some(entry.event.seq),
-                next_boundary_seq,
-            )
-            .await?;
-            if !work.is_empty() {
-                if let Some(next_seq) = next_boundary_seq {
-                    if let Some(group) =
-                        summarize_work_group(&work, Some(entry.event.seq), Some(next_seq), false)
-                    {
-                        items.push(group);
-                    }
-                } else if is_latest_page {
-                    trailing_work = work;
+            let after = Some(entry.event.seq);
+            let before = entries
+                .get(idx + 1)
+                .map(|next| next.event.seq)
+                .or(next_page_boundary_seq);
+            let work = read_work_summary(reader, &page.cut, after, before).await?;
+            if let Some(before) = before {
+                if let Some(group) = work.seal(after, Some(before), false) {
+                    items.push(group);
                 }
+            } else if is_latest_page {
+                trailing_work = work;
             }
         }
     }
 
-    let oldest_boundary = entries_asc.first().map(|e| e.event.seq);
-    let last_boundary = entries_asc.last().map(|e| e.event.seq);
-    Ok((items, oldest_boundary, last_boundary, trailing_work))
+    Ok((
+        items,
+        entries.last().map(|entry| entry.event.seq),
+        trailing_work,
+    ))
 }

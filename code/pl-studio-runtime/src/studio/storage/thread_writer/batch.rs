@@ -12,25 +12,17 @@ pub(crate) mod events;
 
 use events::{millis, run_event};
 
-/// Local acknowledgement of one durable append-only history cut.
-pub(in crate::studio) struct CommittedBatch {
-    database_id: String,
-}
-
-impl CommittedBatch {
-    pub(in crate::studio) fn database_id(&self) -> &str {
-        &self.database_id
-    }
-}
-
 const WINDOW: Duration = Duration::from_millis(20);
 const MAX_EFFECTS: usize = 64;
 const MAX_BYTES: u64 = 1024 * 1024;
 
+// In transaction order: storage-generated events and slices shared with observation.
+type EventSegments = Arc<[Arc<[HistoryEvent]>]>;
+
 #[derive(Debug)]
 pub(super) struct FrozenBatch {
     count: usize,
-    events: Option<Arc<[HistoryEvent]>>,
+    events: Option<EventSegments>,
 }
 
 pub(super) struct Effect {
@@ -130,7 +122,7 @@ async fn freeze_batch(
     inner: &Inner,
     history: &HistoryStore,
     effects: &[Effect],
-) -> Result<Arc<[HistoryEvent]>> {
+) -> Result<EventSegments> {
     let previous = lock_progress(inner)
         .in_flight
         .as_ref()
@@ -148,7 +140,7 @@ async fn freeze_batch(
         let run = effect.prepared.run_id.to_string();
         let recorded_at = millis(effect.prepared.committed_at)?;
         if runs.insert(run.clone()) {
-            events.push(run_event(&run, recorded_at)?);
+            events.push(Arc::from([run_event(&run, recorded_at)?]));
         }
         let effect_events = events::prepare_effect_events(
             history,
@@ -160,8 +152,14 @@ async fn freeze_batch(
             &events,
         )
         .await?;
-        events.extend(effect_events);
+        if !effect_events.is_empty() {
+            events.push(Arc::from(effect_events));
+        }
+        if !effect.prepared.history_events.is_empty() {
+            events.push(effect.prepared.history_events.clone());
+        }
         if inner.retain_inbox_originals {
+            let mut originals = Vec::new();
             for record in effect
                 .write
                 .effect
@@ -169,16 +167,19 @@ async fn freeze_batch(
                 .iter()
                 .filter(|record| !record.is_program_tick() && !record.is_task_completion())
             {
-                events.push(crate::studio::history_delivery::inbox_event(
+                originals.push(crate::studio::history_delivery::inbox_event(
                     history,
                     effect.prepared.run_id,
                     record,
                     recorded_at,
                 )?);
             }
+            if !originals.is_empty() {
+                events.push(Arc::from(originals));
+            }
         }
     }
-    let events: Arc<[HistoryEvent]> = events.into();
+    let events: EventSegments = events.into();
     lock_progress(inner)
         .in_flight
         .as_mut()
@@ -256,7 +257,7 @@ async fn validate_capture_repairs(
     validated
 }
 
-pub(super) async fn persist(inner: &Inner, effects: &[Effect]) -> Result<HistoryStore> {
+pub(super) async fn persist(inner: &Inner, effects: &[Effect]) -> Result<()> {
     ensure!(!effects.is_empty(), "cannot persist an empty history batch");
     let started = Instant::now();
     ensure!(
@@ -273,12 +274,11 @@ pub(super) async fn persist(inner: &Inner, effects: &[Effect]) -> Result<History
     }
 
     let history = inner.history.clone();
-    let database_id = history.database_id().to_owned();
     let database_started = Instant::now();
     lock_progress(inner).enter_stage(Some(HistoryStage::SqlCommit), database_started);
     let committed: Result<()> = async {
         let events = freeze_batch(inner, &history, effects).await?;
-        history.accept_batch(&events).await?;
+        history.accept_segments(&events).await?;
         Ok(())
     }
     .await;
@@ -310,19 +310,6 @@ pub(super) async fn persist(inner: &Inner, effects: &[Effect]) -> Result<History
         return Err(error);
     }
 
-    let confirmation_started = Instant::now();
-    if let Some(desktop) = &inner.desktop {
-        desktop
-            .conversation
-            .confirm_committed(&CommittedBatch { database_id })?;
-    }
-    inner
-        .channel
-        .order_index
-        .confirm_saved(effects.last().expect("nonempty batch").sequence);
-    let mut progress = lock_progress(inner);
-    progress.in_flight_bytes = 0;
-    report(inner, &progress);
     tracing::debug!(
         target: "conversation_work",
         thread_id = inner.thread_id,
@@ -331,9 +318,8 @@ pub(super) async fn persist(inner: &Inner, effects: &[Effect]) -> Result<History
         last_effect = effects.last().expect("nonempty batch").sequence,
         prepared_elapsed_us = database_started.duration_since(started).as_micros() as u64,
         database_elapsed_us,
-        confirmation_elapsed_us = confirmation_started.elapsed().as_micros() as u64,
         success = true,
         "append-only history batch"
     );
-    Ok(history)
+    Ok(())
 }

@@ -5,7 +5,6 @@ use super::storage::{
     state::StateStore,
     thread_writer::{HistoryChannel, ThreadStorageBinding},
 };
-use super::thread_projection::PreparedEffect;
 use crate::history::HistoryStore;
 use futures::{
     FutureExt,
@@ -31,10 +30,14 @@ pub(crate) struct ConversationStore {
     state: tokio::sync::Mutex<StateStore>,
     persistence: super::storage::coordinator::ThreadPersistenceCoordinator,
     retained: Mutex<Option<RetainedProjection>>,
-    mutation: Mutex<()>,
-    database_id: std::sync::OnceLock<String>,
-    execution: Mutex<(usize, Option<usize>)>,
-    channel: Mutex<std::sync::Weak<HistoryChannel>>,
+    execution: Mutex<ExecutionBinding>,
+}
+
+#[derive(Default)]
+struct ExecutionBinding {
+    incarnation: usize,
+    active: bool,
+    channel: std::sync::Weak<HistoryChannel>,
 }
 
 impl std::fmt::Debug for ConversationStore {
@@ -127,10 +130,7 @@ impl ConversationStore {
             state: tokio::sync::Mutex::new(state),
             persistence,
             retained: Mutex::new(None),
-            mutation: Mutex::new(()),
-            database_id: std::sync::OnceLock::new(),
-            execution: Mutex::new((0, None)),
-            channel: Mutex::new(std::sync::Weak::new()),
+            execution: Mutex::new(ExecutionBinding::default()),
         }))
     }
 
@@ -275,15 +275,18 @@ impl ConversationStore {
     pub(in crate::studio) fn admit_prepared(
         &self,
         binding: &ThreadStorageBinding,
-        channel: &HistoryChannel,
         retained: &mut RetainedProjection,
-    ) -> anyhow::Result<Arc<PreparedEffect>> {
-        let admission_started = std::time::Instant::now();
-        let _mutation = self
-            .mutation
+    ) -> anyhow::Result<()> {
+        let execution = self
+            .execution
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let locked = std::time::Instant::now();
+        anyhow::ensure!(
+            std::ptr::eq(self, binding.conversation.as_ref())
+                && execution.active
+                && execution.incarnation == binding.incarnation,
+            "stale conversation execution binding"
+        );
         anyhow::ensure!(
             matches!(
                 *self
@@ -294,152 +297,61 @@ impl ConversationStore {
             ),
             "conversation is not ready for admission"
         );
-        anyhow::ensure!(
-            std::ptr::eq(self, binding.conversation.as_ref())
-                && std::ptr::eq(channel, binding.channel.as_ref())
-                && self
-                    .execution
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .1
-                    == Some(binding.incarnation),
-            "stale conversation execution binding"
-        );
         let pending = retained
             .pending
             .as_mut()
             .ok_or_else(|| anyhow::anyhow!("no retained handoff"))?;
-        anyhow::ensure!(
-            pending.write.effect.thread_id == self.history.thread_id()
-                && pending.prepared.sequence == pending.write.effect.sequence,
-            "prepared effect does not match the accepted original"
-        );
-        if pending.admitted {
-            return Ok(pending.prepared.clone());
+        if !pending.admitted {
+            binding
+                .channel
+                .accept_prepared(Some(&pending.write), pending.prepared.clone())?;
+            pending.admitted = true;
         }
-        let prepared = pending.prepared.clone();
-        let previous_retention = super::storage::thread_writer::ProjectionRetention {
-            resident_bytes: retained
-                .projection
-                .retained_bytes()
-                .saturating_add(pending.extra_retained_bytes()),
-            pending: Some(super::storage::thread_writer::PendingProjectionRetention {
-                sequence: pending.prepared.sequence,
-                prepared_bytes: pending.prepared.retained_bytes(),
-            }),
-        };
-        let handoff = (|| {
-            channel.set_projection_retention(
-                super::storage::thread_writer::ProjectionRetention {
-                    resident_bytes: retained
-                        .projection
-                        .retained_bytes()
-                        .saturating_add(pending.extra_retained_bytes()),
-                    pending: Some(super::storage::thread_writer::PendingProjectionRetention {
-                        sequence: prepared.sequence,
-                        prepared_bytes: prepared.retained_bytes(),
-                    }),
-                },
-            )?;
-            channel.accept_prepared(Some(&pending.write), prepared.clone())
-        })();
-        if let Err(error) = handoff {
-            // The independent Current publication is already visible. Only this archive
-            // admission failed; retain its exact original and restore the archive charge.
-            return match channel.set_projection_retention(previous_retention) {
-                Ok(()) => Err(error),
-                Err(retention) => {
-                    Err(error.context(format!("restoring retained projection budget: {retention}")))
-                }
-            };
-        }
-        for event in prepared
-            .history_events
-            .iter()
-            .filter(|event| event.original.is_some())
-        {
-            channel.order_index().mark_completion(&event.event_id, true);
-        }
-        pending.prepared = prepared.clone();
-        pending.admitted = true;
-        tracing::debug!(target: "conversation_work", current_revision = prepared.sequence,
-            admission_wait_us = locked.duration_since(admission_started).as_micros() as u64,
-            admission_locked_us = locked.elapsed().as_micros() as u64,
-            history_events = prepared.history_events.len(),
-            prepared_bytes = prepared.retained_bytes(),
-            queued_bytes = channel.subscribe().borrow().queued_bytes,
-            "conversation memory admission");
-        Ok(prepared)
+        Ok(())
     }
 
-    pub(crate) async fn attach_execution(
-        &self,
-        binding: &ThreadStorageBinding,
-    ) -> anyhow::Result<()> {
+    pub(in crate::studio) fn validate_history(&self, history: &HistoryStore) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.history.thread_id() == history.thread_id()
+                && self.history.database_id() == history.database_id(),
+            crate::chat::ChatError::StaleContent
+        );
+        Ok(())
+    }
+
+    pub(crate) fn attach_execution(&self, binding: &ThreadStorageBinding) -> anyhow::Result<()> {
         anyhow::ensure!(
             std::ptr::eq(self, binding.conversation.as_ref()),
             "binding belongs to another conversation"
         );
-        let database = self.history.database_id().to_owned();
-        anyhow::ensure!(
-            self.database_id
-                .get()
-                .is_none_or(|current| current == &database),
-            crate::chat::ChatError::StaleContent
-        );
-        self.database_id.get_or_init(|| database);
-        let _mutation = self
-            .mutation
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut execution = self
             .execution
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         anyhow::ensure!(
-            execution.1 == Some(binding.incarnation)
-                || (execution.1.is_none() && binding.incarnation > execution.0),
+            if execution.active {
+                execution.incarnation == binding.incarnation
+            } else {
+                binding.incarnation > execution.incarnation
+            },
             "execution binding is stale or another execution is attached"
         );
-        *execution = (binding.incarnation, Some(binding.incarnation));
-        *self
-            .channel
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::downgrade(&binding.channel);
+        *execution = ExecutionBinding {
+            incarnation: binding.incarnation,
+            active: true,
+            channel: Arc::downgrade(&binding.channel),
+        };
         Ok(())
     }
 
     pub(crate) fn detach_execution(&self, binding: &ThreadStorageBinding) {
-        let _mutation = self
-            .mutation
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut execution = self
             .execution
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if execution.1 == Some(binding.incarnation) {
-            execution.1 = None;
+        if execution.incarnation == binding.incarnation {
+            execution.active = false;
         }
-    }
-
-    pub(in crate::studio) fn confirm_committed(
-        &self,
-        committed: &super::storage::thread_writer::CommittedBatch,
-    ) -> anyhow::Result<()> {
-        let _mutation = self
-            .mutation
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        anyhow::ensure!(
-            self.database_id
-                .get()
-                .is_none_or(|database| database == committed.database_id()),
-            "committed database identity differs"
-        );
-        self.database_id
-            .get_or_init(|| committed.database_id().to_owned());
-        Ok(())
     }
 }
 
@@ -453,9 +365,10 @@ impl Drop for ConversationStore {
                 .take(),
         );
         if let Some(channel) = self
-            .channel
+            .execution
             .get_mut()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .channel
             .upgrade()
         {
             channel.release_projection_retention();

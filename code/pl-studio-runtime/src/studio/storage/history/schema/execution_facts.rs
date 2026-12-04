@@ -377,18 +377,21 @@ async fn old_items(db: &impl ConnectionTrait) -> Result<()> {
                             &item, effect, &database, None,
                         )
                     {
-                        let expected: serde_json::Value = serde_json::from_slice(&draft.payload)?;
+                        let expected = &draft.payload;
                         covered = exact_shape
                             && expected["type"] == value["type"]
                             && expected["data"] == value["data"]
                             && draft.contents.len() == original.contents.len()
-                            && draft.contents.iter().all(|(key, expected)| {
-                                original.contents.get(key).is_some_and(|actual| {
-                                    expected.descriptor.byte_length == actual.descriptor.byte_length
-                                        && expected.descriptor.media_type
-                                            == actual.descriptor.media_type
-                                        && expected.data == actual.data
-                                })
+                            && draft.contents.iter().all(|expected| {
+                                original.contents.get(&expected.descriptor.key).is_some_and(
+                                    |actual| {
+                                        expected.descriptor.byte_length
+                                            == actual.descriptor.byte_length
+                                            && expected.descriptor.media_type
+                                                == actual.descriptor.media_type
+                                            && expected.data == actual.data
+                                    },
+                                )
                             });
                         if let ExecutionShape::Tool(tool) = item.state() {
                             // Plan completions intentionally carry the document, not the invocation.

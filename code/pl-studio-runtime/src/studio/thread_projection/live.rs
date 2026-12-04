@@ -10,7 +10,7 @@
 //! Current streaming nor restart reads or replays History into a new runtime epoch.
 
 use super::ProjectionError;
-use crate::chat::ChatDraft;
+use crate::studio::runtime::chat_item::CompletionDraft;
 use crate::studio::storage::thread_writer::RuntimeOrderIndex;
 use crate::{ExecutionItem, ExecutionShape};
 use any_agent::thread::{ThreadEffectBatch, ThreadSnapshot, current::RuntimeEpoch};
@@ -263,7 +263,7 @@ impl LiveProjection {
         Ok(prepared)
     }
 
-    fn mark_completed_drafts(&self, drafts: &[ChatDraft]) {
+    fn mark_completed_drafts(&self, drafts: &[CompletionDraft]) {
         if let Ok(index) = self.placement.order_index_of() {
             for draft in drafts {
                 index.mark_completion(&draft.item_id, true);

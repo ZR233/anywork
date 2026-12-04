@@ -363,6 +363,9 @@ impl ThreadStorageSink {
             desktop.is_some() != standalone.is_some(),
             "history must have exactly one projection owner"
         );
+        if let Some((desktop, _)) = &desktop {
+            desktop.conversation.validate_history(&history)?;
+        }
         let projection = standalone
             .as_ref()
             .map(|setup| super::projection::bind(&history, &channel, setup.epoch))
@@ -608,17 +611,21 @@ pub(super) async fn step(inner: &Inner) -> Result<Step> {
 
 fn acknowledge_batch(inner: &Inner, selected: &[batch::Effect]) -> Result<()> {
     let mut progress = lock_progress(inner);
-    let index = inner.channel.order_index.lock_state();
-    let mut released_bytes = 0_u64;
-    for candidate in selected {
-        ensure!(
-            progress
+    ensure!(
+        progress.effects.len() >= selected.len()
+            && progress
                 .effects
-                .front()
-                .is_some_and(|head| head.sequence == candidate.sequence),
-            "history queue head changed before acknowledgement"
-        );
-        let committed = progress.effects.pop_front().expect("checked queue head");
+                .iter()
+                .zip(selected)
+                .all(|(head, written)| {
+                    head.sequence == written.sequence && Arc::ptr_eq(&head.write, &written.write)
+                }),
+        "history queue prefix changed before acknowledgement"
+    );
+    let mut index = inner.channel.order_index.lock_state();
+    let mut released_bytes = 0_u64;
+    for _ in selected {
+        let committed = progress.effects.pop_front().expect("checked queue prefix");
         let bytes = committed.bytes;
         let prepared_bytes = committed.prepared_bytes;
         progress.release_saved_at(committed.write.effect.committed_at);
@@ -629,7 +636,12 @@ fn acknowledge_batch(inner: &Inner, selected: &[batch::Effect]) -> Result<()> {
             .saturating_add(PENDING_AGE_METADATA_BYTES);
         progress.durable = committed.sequence;
     }
+    inner
+        .channel
+        .order_index
+        .confirm_saved_locked(&mut index, progress.durable);
     progress.in_flight = None;
+    progress.in_flight_bytes = 0;
     // Advancing the queue head is progress even when the next head has the same stage.
     progress.stage = None;
     progress.last_progress_at = None;

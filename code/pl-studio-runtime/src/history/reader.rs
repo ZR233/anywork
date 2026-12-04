@@ -147,6 +147,18 @@ impl HistoryReader {
         cursor: Option<String>,
         demand: HistoryDemand,
     ) -> Result<HistoryTimelinePage> {
+        self.timeline_page_with_boundary(cut, cursor, demand)
+            .await
+            .map(|(page, _)| page)
+    }
+
+    /// Returns the later boundary from the validated cursor alongside its page.
+    pub(crate) async fn timeline_page_with_boundary(
+        &self,
+        cut: Option<HistoryCut>,
+        cursor: Option<String>,
+        demand: HistoryDemand,
+    ) -> Result<(HistoryTimelinePage, Option<u64>)> {
         self.run(move |reader| async move {
             demand.validate()?;
             let snapshot = reader.snapshot().await?;
@@ -182,6 +194,7 @@ impl HistoryReader {
                     (saved, through, through, None)
                 };
 
+            let page_upper_boundary = upper_boundary_seq;
             let max_rows = demand.max_rows as usize;
             let mut entries: Vec<HistoryTimelineEntry> = Vec::new();
             let mut examined: u64 = 0;
@@ -289,7 +302,7 @@ impl HistoryReader {
                 through,
                 "history timeline page read"
             );
-            Ok(page)
+            Ok((page, page_upper_boundary))
         })
         .await
     }
