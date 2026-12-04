@@ -881,16 +881,17 @@ fn decode_body(row: QueryResult) -> Result<Body> {
 }
 
 pub(super) async fn body(db: &impl ConnectionTrait, id: &str) -> Result<Option<Body>> {
-    let result = db
-        .query_one_raw(statement(
-            "SELECT b.body_id,b.owner_event_id,b.ordinal,b.body_key,b.role,b.byte_length,b.media_type,b.digest \
-             FROM history_bodies b JOIN history_events e ON e.event_id=b.owner_event_id \
-             WHERE b.body_id=?",
-            vec![id.into()],
-        ))
-        .await?
-        .map(decode_body)
-        .transpose()?;
+    // Import prepares bodies before publishing their event rows.
+    query_body(db, id, "").await
+}
+
+pub(super) async fn owned_body(db: &impl ConnectionTrait, id: &str) -> Result<Option<Body>> {
+    let result = query_body(
+        db,
+        id,
+        "AND EXISTS (SELECT 1 FROM history_events e WHERE e.event_id=b.owner_event_id)",
+    )
+    .await?;
     let bytes = result.as_ref().map_or(0, |body| {
         body.id.len()
             + body.owner.len()
@@ -908,6 +909,23 @@ pub(super) async fn body(db: &impl ConnectionTrait, id: &str) -> Result<Option<B
         "history body identity read"
     );
     Ok(result)
+}
+
+async fn query_body(
+    db: &impl ConnectionTrait,
+    id: &str,
+    owner_check: &str,
+) -> Result<Option<Body>> {
+    db.query_one_raw(statement(
+        &format!(
+            "SELECT b.body_id,b.owner_event_id,b.ordinal,b.body_key,b.role,b.byte_length,b.media_type,b.digest \
+             FROM history_bodies b WHERE b.body_id=? {owner_check}"
+        ),
+        vec![id.into()],
+    ))
+    .await?
+    .map(decode_body)
+    .transpose()
 }
 
 pub(super) async fn bodies(

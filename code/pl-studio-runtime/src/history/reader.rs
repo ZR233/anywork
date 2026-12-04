@@ -1266,7 +1266,7 @@ impl HistoryReader {
         }
         self.run(move |reader| async move {
             let tx = reader.store.reader.begin().await?;
-            let body = db::body(&tx, &reference.body_id)
+            let body = db::owned_body(&tx, &reference.body_id)
                 .await?
                 .ok_or_else(|| HistoryError::NotFound(reference.body_id.clone()))?;
             validate_body_ref(&reference, &body)?;
@@ -1289,7 +1289,7 @@ impl HistoryReader {
         }
         self.run(move |reader| async move {
             let tx = reader.store.reader.begin().await?;
-            let body = db::body(&tx, &reference.body_id)
+            let body = db::owned_body(&tx, &reference.body_id)
                 .await?
                 .ok_or_else(|| HistoryError::NotFound(reference.body_id.clone()))?;
             validate_body_ref(&reference, &body)?;

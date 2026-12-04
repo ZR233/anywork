@@ -606,9 +606,8 @@ impl AcpWorkflowPlanOwner {
             .collect())
     }
 
-    /// Projects the same decision as the author tool at read time. Only this live owner
-    /// can supply secret answers. A missing ID can be reported using the registry's own
-    /// record of whether a call once existed.
+    /// Reads the same accepted decision as the author tool from the session's registry.
+    /// The registry also records whether a missing ID previously existed.
     pub(in crate::studio::runtime) async fn query_interaction_receipt(
         &self,
         id: &str,

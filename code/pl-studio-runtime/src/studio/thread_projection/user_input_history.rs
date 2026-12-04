@@ -544,7 +544,7 @@ fn unverifiable_plan_facts_fail_instead_of_faking_an_approval() -> Result<()> {
     Ok(())
 }
 
-/// 跳过的题不伪造成“已回答但隐藏”：空答案列表只是没有作答，只有真正提供的敏感答案才脱敏。
+/// 跳过的题没有作答，空答案列表不生成答案记录。
 #[test]
 fn skipped_questions_are_not_published_as_answers() -> Result<()> {
     let fixture = question_fixture();
