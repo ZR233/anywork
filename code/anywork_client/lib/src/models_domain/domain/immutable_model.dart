@@ -34,7 +34,6 @@ AccountModelView immutableModelDescriptor(AccountModelView model) =>
       ]),
       outputModalities: List.unmodifiable(model.outputModalities),
       capabilities: List.unmodifiable(model.capabilities),
-      priceTiers: List.unmodifiable(model.priceTiers),
       supportedConnectionModes: List.unmodifiable(
         model.supportedConnectionModes,
       ),

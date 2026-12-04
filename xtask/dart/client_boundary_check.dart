@@ -711,8 +711,10 @@ final class _BoundaryVisitor extends RecursiveAstVisitor<void> {
           _isAccountPresentation(resolved) ||
           resolved.startsWith('code/anywork/lib/src/l10n/') ||
           resolved.startsWith('code/anywork/lib/src/app/theme/') ||
-          resolved.startsWith(_sharedWidgetsRoot);
-      if (_isBusinessOrPlatformUri(uri) ||
+          resolved.startsWith(_sharedWidgetsRoot) ||
+          resolved == 'code/anywork/lib/src/shared/billing/cost_format.dart';
+      if ((_isBusinessOrPlatformUri(uri) &&
+              uri != 'package:anywork_client/models.dart') ||
           (appDependency && !pureAppDependency)) {
         report(
           literal.offset,

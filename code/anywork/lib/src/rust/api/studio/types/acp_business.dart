@@ -520,7 +520,8 @@ class BridgeAcpConfigureRequest {
 }
 
 class BridgeAcpCostSnapshot {
-  final double amount;
+  /// Unclassified peer diagnostic; not an amount in the product ledger.
+  final String amount;
   final String currency;
   final PlatformInt64 updatedAt;
 

@@ -4,6 +4,7 @@
 // ignore_for_file: invalid_use_of_internal_member, unused_import, unnecessary_import
 
 import '../../../frb_generated.dart';
+import 'cost.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
@@ -14,7 +15,7 @@ import 'thread_stream.dart';
 import 'thread_stream/item.dart';
 part 'presentation.freezed.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 class BridgeBodyRef {
   final String databaseId;
@@ -689,6 +690,49 @@ class BridgeUsageContextSummary {
           latestCall == other.latestCall;
 }
 
+class BridgeUsageCostSummary {
+  final bool incomplete;
+  final BigInt knownCalls;
+  final BigInt unknownCalls;
+  final BigInt zeroCalls;
+  final List<BridgeMoney> estimates;
+  final List<BridgeMoney> confirmations;
+  final List<BridgeMoney> cacheSavings;
+
+  const BridgeUsageCostSummary({
+    required this.incomplete,
+    required this.knownCalls,
+    required this.unknownCalls,
+    required this.zeroCalls,
+    required this.estimates,
+    required this.confirmations,
+    required this.cacheSavings,
+  });
+
+  @override
+  int get hashCode =>
+      incomplete.hashCode ^
+      knownCalls.hashCode ^
+      unknownCalls.hashCode ^
+      zeroCalls.hashCode ^
+      estimates.hashCode ^
+      confirmations.hashCode ^
+      cacheSavings.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BridgeUsageCostSummary &&
+          runtimeType == other.runtimeType &&
+          incomplete == other.incomplete &&
+          knownCalls == other.knownCalls &&
+          unknownCalls == other.unknownCalls &&
+          zeroCalls == other.zeroCalls &&
+          estimates == other.estimates &&
+          confirmations == other.confirmations &&
+          cacheSavings == other.cacheSavings;
+}
+
 class BridgeUsageDiagnostics {
   final BigInt incompleteCalls;
   final BigInt missingCalls;
@@ -785,30 +829,24 @@ class BridgeUsageObservation {
 }
 
 class BridgeUsagePricingSummary {
-  final bool incomplete;
-  final List<BridgeRuntimeCostAmount> estimatedCosts;
-  final List<BridgeRuntimeCostAmount> estimatedCacheSavings;
+  final BridgeUsageCostSummary standard;
+  final BridgeUsageCostSummary actual;
 
   const BridgeUsagePricingSummary({
-    required this.incomplete,
-    required this.estimatedCosts,
-    required this.estimatedCacheSavings,
+    required this.standard,
+    required this.actual,
   });
 
   @override
-  int get hashCode =>
-      incomplete.hashCode ^
-      estimatedCosts.hashCode ^
-      estimatedCacheSavings.hashCode;
+  int get hashCode => standard.hashCode ^ actual.hashCode;
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
       other is BridgeUsagePricingSummary &&
           runtimeType == other.runtimeType &&
-          incomplete == other.incomplete &&
-          estimatedCosts == other.estimatedCosts &&
-          estimatedCacheSavings == other.estimatedCacheSavings;
+          standard == other.standard &&
+          actual == other.actual;
 }
 
 class BridgeUsageSource {

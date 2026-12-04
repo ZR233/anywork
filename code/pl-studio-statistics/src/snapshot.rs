@@ -1,12 +1,15 @@
 //! Agent-scoped read model: one absolute latest-value snapshot per agent and the history
 //! query contract. The types only carry data; every fold lives in [`crate::reducer`].
 
+use pl_model_types::model::{CostKind, Currency, Decimal, UsageCosts, decimal_string};
 use serde::{Deserialize, Serialize};
 
 use crate::agent::AgentKey;
 use crate::feed::StatisticsError;
 use crate::input::{
-    Evidence, ObservationUnit, Outcome, Source, StatisticsPhase, TerminalObservation, UsageCounters,
+    AcpCostInterval, AcpCostObservation, AcpRemoteSession, CostCoverageUnit, Evidence,
+    ObservationUnit, Outcome, ReportedCostKind, Source, StatisticsPhase, TerminalObservation,
+    UsageCounters,
 };
 use crate::models::UsageReportStatus;
 use crate::reducer::LiveRate;
@@ -34,13 +37,12 @@ pub struct AgentStatisticsSnapshot {
     pub context: Option<ContextStatistics>,
     pub last_completed: Option<CompletedStatistics>,
     pub totals: AgentUsageTotals,
-    pub cost: AgentCostSummary,
+    pub costs: CostSummary,
     pub health: StatisticsHealth,
 }
 
 impl AgentStatisticsSnapshot {
-    /// The snapshot of an agent that exists but has no statistics: everything is unknown and
-    /// nothing is reported as zero consumption.
+    /// Snapshot of an agent without statistics. Costs are empty, not unknown or zero.
     pub fn empty(agent: AgentKey, owner_epoch: impl Into<String>, updated_at: i64) -> Self {
         Self {
             agent,
@@ -51,7 +53,7 @@ impl AgentStatisticsSnapshot {
             context: None,
             last_completed: None,
             totals: AgentUsageTotals::default(),
-            cost: AgentCostSummary::default(),
+            costs: CostSummary::default(),
             health: StatisticsHealth::default(),
         }
     }
@@ -104,6 +106,7 @@ pub struct CompletedStatistics {
     /// `None` when the total response time was not measured.
     pub response_millis: Option<u64>,
     pub usage: UsageCounters,
+    pub costs: UsageCosts,
     pub usage_status: UsageReportStatus,
     pub evidence: Evidence,
 }
@@ -191,34 +194,181 @@ pub struct AgentUsageTotals {
     pub known_internal_api_calls: KnownCounter,
 }
 
-/// Known cost of one agent, grouped by currency.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+/// Both independent cost dimensions over the same selection of statistics.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct AgentCostSummary {
-    /// One entry per currency, ordered by currency code; amounts are never summed across currencies.
-    pub currencies: Vec<CurrencyCost>,
-    /// Terminals without any cost information (currency included); every displayed total is
-    /// therefore a known part while this is non-zero.
-    pub observations_without_cost: u64,
+pub struct CostSummary {
+    pub standard: CostTotals,
+    pub actual: CostTotals,
 }
 
-/// Cost known in one currency.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+impl CostSummary {
+    pub const fn get(&self, kind: CostKind) -> &CostTotals {
+        match kind {
+            CostKind::Standard => &self.standard,
+            CostKind::Actual => &self.actual,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct CurrencyCost {
-    pub currency: String,
-    /// Native price estimates plus declared no-charge zeros; `None` when no Native call
-    /// reported either.
-    pub native_estimated: Option<f64>,
-    /// ACP peer-reported cost attributed to this agent (reported minus baseline).
-    pub reported_acp_attributed: Option<f64>,
-    /// ACP peer-reported lifetime cost of the remote sessions; display only, never added.
-    pub reported_acp_lifetime: Option<f64>,
-    /// `native_estimated + reported_acp_attributed` over the known parts; `None` when neither
-    /// is known.
-    pub known_attributed_total: Option<f64>,
-    /// `Partial` as soon as one observation of this currency carried no amount.
-    pub completeness: Completeness,
+pub struct CostTotals {
+    /// Currency order is stable; no conversions or inferred currency for zero.
+    pub amounts: Vec<CurrencyTotal>,
+    pub coverage: CostCoverage,
+    pub completeness: CostCompleteness,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CurrencyTotal {
+    pub currency: Currency,
+    #[serde(with = "decimal_string")]
+    pub known_amount: Decimal,
+    /// Unconfirmed amounts, including estimates and classified but unconfirmed peer reports.
+    #[serde(default, with = "decimal_string::option")]
+    pub estimated_amount: Option<Decimal>,
+    #[serde(default, with = "decimal_string::option")]
+    pub confirmed_amount: Option<Decimal>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CostCompleteness {
+    #[default]
+    Empty,
+    CompleteZero,
+    Complete,
+    Partial,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CostCoverage {
+    /// Effective physical attempt/prompt records only; never the denominator of a cross-unit ratio.
+    pub known_nonzero_records: u64,
+    pub zero_cost_records: u64,
+    pub unknown_records: u64,
+    pub native_attempts: CostRecordCoverage,
+    pub acp_prompts: CostRecordCoverage,
+    /// Scopes settled by cumulative reports are not represented as prompt amounts.
+    pub session_reports: Vec<AcpCostScopeCoverage>,
+    /// At least one amount could not be represented exactly.
+    pub arithmetic_gap: bool,
+    /// A rejected terminal or measurement left its original effective cost in place.
+    pub record_conflict: bool,
+}
+
+impl CostCoverage {
+    /// Cumulative report coverage is interval-based; see `session_reports` instead of record counts.
+    pub const fn records(&self, unit: CostCoverageUnit) -> Option<&CostRecordCoverage> {
+        match unit {
+            CostCoverageUnit::NativeAttempt => Some(&self.native_attempts),
+            CostCoverageUnit::AcpPrompt => Some(&self.acp_prompts),
+            CostCoverageUnit::SessionCumulativeReport => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CostRecordCoverage {
+    pub known_nonzero_records: u64,
+    pub zero_cost_records: u64,
+    pub unknown_records: u64,
+    pub estimated_records: u64,
+    pub confirmed_records: u64,
+    /// Counted in neither known nor unknown: use `session_reports` for this scope's amount.
+    pub covered_by_session_report: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpCostScopeCoverage {
+    pub session: AcpRemoteSession,
+    pub currency: Currency,
+    pub kind: ReportedCostKind,
+    pub covered_scope: Option<AcpCostInterval>,
+    pub unresolved_scope: Vec<AcpCostGap>,
+    /// Effective report-time movements, or the first explicitly covered zero. No call count.
+    pub estimated_reports: u64,
+    pub confirmed_reports: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AcpCostGap {
+    Unclassified,
+    UnspecifiedCoverage,
+    AmbiguousOverlap,
+    AdoptedPrefix,
+    CurrencyChanged,
+    StaleExecution,
+    OutOfOrder,
+    Regression,
+    Conflict,
+    Arithmetic,
+}
+
+/// Attributed movement of the cumulative counter, at report time.
+/// Only selected movements are effective contributions; diagnostic movements are not totals.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpCostDelta {
+    pub observed_at: i64,
+    #[serde(with = "decimal_string")]
+    pub amount: Decimal,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpCostStreamSnapshot {
+    pub agent: AgentKey,
+    /// Last accepted report (including remote lifetime); never used directly as a total.
+    pub report: AcpCostObservation,
+    #[serde(with = "decimal_string")]
+    pub baseline: Decimal,
+    pub deltas: Vec<AcpCostDelta>,
+    pub gaps: Vec<AcpCostGap>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentCostSnapshot {
+    pub agent: AgentKey,
+    pub revision: u64,
+    pub costs: CostSummary,
+    pub health: StatisticsHealth,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "camelCase")]
+pub enum CostGroupKey {
+    Agent(AgentKey),
+    Account(String),
+    Model(String),
+    Purpose(String),
+    /// UTC day index since the Unix epoch, derived from settlement/report time.
+    Day(i64),
+    Unattributed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CostGroup {
+    pub key: CostGroupKey,
+    pub costs: CostSummary,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CostProjection {
+    pub revision: u64,
+    pub costs: CostSummary,
+    pub groups: Vec<CostGroup>,
+    pub health: StatisticsHealth,
 }
 
 /// Why a part of the agent's statistics is missing or incomplete.
@@ -351,6 +501,11 @@ pub struct AgentStatisticsRecord {
 }
 
 impl AgentStatisticsRecord {
+    /// Dual assessments of this record, regardless of its role in wider aggregates.
+    pub fn cost_summary(&self) -> CostSummary {
+        CostSummary::from_terminal(&self.observation)
+    }
+
     /// The keyset position that follows this record.
     pub fn cursor(&self) -> HistoryCursor {
         HistoryCursor {

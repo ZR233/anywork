@@ -830,10 +830,7 @@ async fn cold_current_upgrades_assistant_pairing_before_the_next_loopback_reques
     use any_agent::{
         context::{ContextContent, ContextRecord, ContextSnapshot, ContextSource, OpaquePayload},
         model::{ModelFactory, ModelRequest, ModelToolDeclaration, ToolCallMode},
-        thread::{
-            UsageCost,
-            current::{RuntimeEpoch, ThreadCurrent},
-        },
+        thread::current::{RuntimeEpoch, ThreadCurrent},
     };
     use pl_model::{
         model::{ModelDefinition, ModelTransportProfile},
@@ -991,11 +988,7 @@ async fn cold_current_upgrades_assistant_pairing_before_the_next_loopback_reques
             .state
             .usage_summary
             .pricing
-            .estimated_costs
-            .push(UsageCost {
-                currency: "USD".into(),
-                amount: 0.25,
-            });
+            .add_costs(&crate::test_support::estimated_usd("0.25"));
         let bytes = serde_json::to_vec(&saved)?;
         tokio::fs::write(paths.current_file(), &bytes).await?;
         let loaded =
@@ -1006,8 +999,10 @@ async fn cold_current_upgrades_assistant_pairing_before_the_next_loopback_reques
         assert_eq!(tokio::fs::read(paths.current_file()).await?, bytes);
         assert_eq!(loaded.state.usage_summary.totals.inference_count, 4);
         assert_eq!(
-            loaded.state.usage_summary.pricing.estimated_costs[0].amount,
-            0.25
+            loaded.state.usage_summary.pricing.standard.estimated_costs[0]
+                .amount
+                .to_string(),
+            "0.25"
         );
         let mut records = loaded.state.context.records.to_vec();
         assert_eq!(records[1].tool_calls[0].call_id, canonical);
@@ -1099,7 +1094,7 @@ async fn manual_compaction_records_a_call_without_a_turn() -> Result<()> {
         },
     };
     use pl_model::{
-        model::{ModelDefinition, ModelPricing, ModelTransportProfile, TokenPriceTier},
+        model::{ModelDefinition, ModelTransportProfile},
         runtime::{ThreadCompactionOptions, ThreadCompactionStrategy, ThreadModel},
     };
     use pl_provider_fixture::{FixtureServer, Protocol, Reply, Step, responses_text};
@@ -1162,16 +1157,15 @@ async fn manual_compaction_records_a_call_without_a_turn() -> Result<()> {
         .extra
         .binding
         .set_transport(ModelTransportProfile::responses_http());
-    model.extra.pricing = ModelPricing::published(
-        "USD",
-        vec![TokenPriceTier::flat(2.0, 8.0, Some(1.0), None)],
-        "https://example.test/prices",
-    );
     let runtime = pl_model::runtime::new_with_account_id(
         "manual",
         pl_model_openai::endpoint::endpoint(Some(provider.base_url())),
         model,
-    )?;
+    )?
+    .with_billing_context(crate::test_support::loopback_billing_context(
+        "manual",
+        "manual-model",
+    )?);
     let model = ThreadModel::new(runtime, None);
     let id = "manual-compaction-without-turn";
     let fixture = Fixture::new(id).await?;

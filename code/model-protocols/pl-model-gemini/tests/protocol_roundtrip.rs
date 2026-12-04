@@ -345,6 +345,7 @@ fn request_encodes_multimodal_inline_data_and_coalesces_parallel_tool_results() 
     }
 
     let resp = CompletionResponse {
+        legacy_accounting: None,
         response_id: Some("r1".into()),
         settlements: Vec::new(),
         content: None,
@@ -989,6 +990,7 @@ fn rejects_gemini_argument_fragments_in_public_replay() {
     let model = bundled_definition().unwrap().models.remove(0);
     let endpoint = endpoint::vertex_endpoint(None);
     let mut response = CompletionResponse {
+        legacy_accounting: None,
         response_id: None,
         settlements: Vec::new(),
         content: None,
@@ -1131,6 +1133,7 @@ fn rejects_cross_owner_thought_signature_replay_and_invalid_model_path() {
     let ep = endpoint::vertex_endpoint(None);
     let mut req = CompletionRequest::builder().build();
     let resp = CompletionResponse {
+        legacy_accounting: None,
         response_id: None,
         settlements: Vec::new(),
         content: Some("ok".into()),
@@ -1200,6 +1203,7 @@ fn tool_media_after_function_response_uses_separate_user_turn() {
         },
     });
     let resp = CompletionResponse {
+        legacy_accounting: None,
         response_id: Some("resp-media-1".into()),
         settlements: Vec::new(),
         content: None,

@@ -26,8 +26,10 @@ export 'src/models/account_models.dart'
         ModelModalityView,
         ModelContextView,
         ModelContextUnavailable,
-        ModelContextAdjustment,
-        ModelPriceTierView;
+        ModelContextAdjustment;
 export 'src/models/model_catalog.dart';
 export 'src/models/delegation_models.dart'
     show DelegationModelDetail, DelegationModelKey;
+
+export 'src/statistics/agent/domain/agent_statistics_models.dart'
+    show ModelPricingView, ModelPriceTierView;

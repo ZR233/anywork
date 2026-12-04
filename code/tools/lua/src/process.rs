@@ -1,4 +1,4 @@
-use super::ToolHost;
+use super::{ToolHost, json_to_lua};
 use futures::future::BoxFuture;
 use mlua::{Function, Lua, LuaSerdeExt, MultiValue, Value};
 use serde::Deserialize;
@@ -279,7 +279,7 @@ pub(crate) fn install<H: ToolHost>(
                     // proc observes an existing task, not a new nested invocation. There is
                     // no forwarding candidate here unless the owner can prove another receipt
                     // covers the program's return value.
-                    let value = lua.to_value(&value)?;
+                    let value = json_to_lua(&lua, &value)?;
                     // The private slot belongs to this exact Lua call frame (including
                     // parallel coroutines). Installing the real value can fail before receipt.
                     slot.raw_set(1, value)?;

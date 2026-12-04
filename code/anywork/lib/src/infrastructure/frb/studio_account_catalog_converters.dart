@@ -119,9 +119,12 @@ AccountDomainFrame _accountFrameFromFrb(
             billingKind: account.billingKind == null
                 ? null
                 : _billingKindFromFrb(account.billingKind!),
-            billingKindOverride: account.billingKindOverride == null
+            billingPolicy: account.billingPolicy == null
                 ? null
-                : _billingKindFromFrb(account.billingKindOverride!),
+                : billingPolicyFromFrb(account.billingPolicy!),
+            billingPolicyOverride: account.billingPolicyOverride == null
+                ? null
+                : billingPolicyFromFrb(account.billingPolicyOverride!),
             credentialReady: account.credentialReady,
             usageQueryRevision: account.usageQueryRevision?.toInt(),
             acpEnabled: account.acpEnabled,
@@ -429,7 +432,9 @@ AccountCatalogView accountCatalogFromFrb(
           modelCatalogId: template.modelCatalogId,
           protocol: template.protocol,
           suggestedModelId: template.suggestedModelId,
-          defaultBillingKind: _billingKindFromFrb(template.defaultBillingKind),
+          defaultBillingPolicy: billingPolicyFromFrb(
+            template.defaultBillingPolicy,
+          ),
           supportsModelDiscovery: template.supportsModelDiscovery,
           supportsUsageQuery: template.supportsUsageQuery,
           hostedWebSearch:
@@ -467,7 +472,6 @@ AccountModelView accountModelFromCatalog(frb.BridgeModelDescriptor model) {
   ];
   final reasoning = model.reasoning;
   final serviceTiers = model.serviceTiers;
-  final pricing = model.pricing;
   return AccountModelView(
     modelId: model.modelId,
     serviceTiers: serviceTiers == null
@@ -530,19 +534,10 @@ AccountModelView accountModelFromCatalog(frb.BridgeModelDescriptor model) {
     reasoningEfforts: reasoning?.candidates ?? const [],
     reasoningLabel: reasoning?.label ?? '',
     defaultReasoningEffort: reasoning?.defaultCandidate ?? '',
-    currency: pricing?.currency ?? '',
-    priceSource: pricing?.source ?? '',
-    priceVerifiedAt: pricing?.verifiedAt.toInt(),
-    priceTiers: [
-      for (final tier in pricing?.tiers ?? <frb.BridgeModelPriceTier>[])
-        ModelPriceTierView(
-          label: tier.label,
-          input: tier.inputPerMtok,
-          output: tier.outputPerMtok,
-          cacheRead: tier.cacheReadPerMtok,
-          cacheWrite: tier.cacheWritePerMtok,
-        ),
-    ],
+    standardPricing: _modelPricingFromFrb(model.standardPricing),
+    accountPricing: _modelPricingFromFrb(model.accountPricing),
+    billingPolicy: billingPolicyFromFrb(model.billingPolicy),
+    billingPolicyExplicit: model.billingPolicyExplicit,
     wireApi: model.transport.protocol,
     supportedConnectionModes: [
       for (final mode in model.transport.connectionModes) mode.id,
@@ -585,3 +580,23 @@ ModelInputCapabilityView _modelInputCapabilityFromFrb(
   maxHeight: capability.maxHeight,
   mediaTypes: capability.mediaTypes,
 );
+
+ModelPricingView? _modelPricingFromFrb(frb.BridgeModelPricing? pricing) =>
+    pricing == null
+    ? null
+    : ModelPricingView(
+        currency: pricing.currency,
+        source: pricing.source,
+        verifiedAt: pricing.verifiedAt.toInt(),
+        tiers: [
+          for (final tier in pricing.tiers)
+            ModelPriceTierView(
+              label: tier.label,
+              serviceTier: tier.serviceTier,
+              inputPerMtok: tier.inputPerMtok,
+              outputPerMtok: tier.outputPerMtok,
+              cacheReadPerMtok: tier.cacheReadPerMtok,
+              cacheWritePerMtok: tier.cacheWritePerMtok,
+            ),
+        ],
+      );

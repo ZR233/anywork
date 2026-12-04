@@ -1,3 +1,5 @@
+import 'frb_billing_converters.dart';
+
 import 'package:anywork_client/statistics.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
@@ -57,17 +59,9 @@ AgentStatisticsSnapshot agentSnapshotFromFrb(
       ? null
       : completedStatisticsFromFrb(value.lastCompleted!),
   totals: usageTotalsFromFrb(value.totals),
-  cost: costSummaryFromFrb(value.cost),
+  costs: costSummaryFromFrb(value.costs),
   health: healthFromFrb(value.health),
 );
-
-AgentCostSummary costSummaryFromFrb(frb.BridgeAgentCostSummary value) =>
-    AgentCostSummary(
-      currencies: [
-        for (final entry in value.currencies) currencyCostFromFrb(entry),
-      ],
-      observationsWithoutCost: value.observationsWithoutCost.toInt(),
-    );
 
 AgentStatisticsPage agentPageFromFrb(frb.BridgeAgentStatisticsPage value) =>
     AgentStatisticsPage(
@@ -160,15 +154,6 @@ StatisticsHealth healthFromFrb(frb.BridgeStatisticsHealth value) =>
       measurementUnavailable: value.measurementUnavailable,
     );
 
-CurrencyCost currencyCostFromFrb(frb.BridgeCurrencyCost value) => CurrencyCost(
-  currency: value.currency,
-  nativeEstimated: value.nativeEstimated,
-  reportedAcpAttributed: value.reportedAcpAttributed,
-  reportedAcpLifetime: value.reportedAcpLifetime,
-  knownAttributedTotal: value.knownAttributedTotal,
-  completeness: completenessFromFrb(value.completeness),
-);
-
 TerminalObservation terminalObservationFromFrb(
   frb.BridgeTerminalObservation value,
 ) => TerminalObservation(
@@ -199,21 +184,8 @@ TerminalObservation terminalObservationFromFrb(
   ),
   usageStatus: usageReportStatusFromFrb(value.usageStatus),
   evidence: evidenceFromFrb(value.evidence),
-  cost: value.cost == null
-      ? null
-      : CostObservation(
-          amount: value.cost!.amount,
-          currency: value.cost!.currency,
-          source: switch (value.cost!.source) {
-            frb.BridgeStatisticsCostSource.priceEstimate =>
-              CostSource.priceEstimate,
-            frb.BridgeStatisticsCostSource.noCharge => CostSource.noCharge,
-            frb.BridgeStatisticsCostSource.unpriced => CostSource.unpriced,
-            frb.BridgeStatisticsCostSource.disabled => CostSource.disabled,
-            frb.BridgeStatisticsCostSource.legacyUnknown =>
-              CostSource.legacyUnknown,
-          },
-        ),
+  costs: usageCostsFromFrb(value.costs),
+  acpCostScope: acpPromptCostScopeFromFrb(value.acpCostScope),
 );
 
 TokenCounters tokenCountersFromFrb(frb.BridgeTokenCounters value) =>

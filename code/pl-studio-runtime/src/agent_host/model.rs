@@ -13,7 +13,7 @@ pub(crate) fn configured_model(
     // The key has the existing model-binding identity domain. It never enters model context/logs.
     let mut identity = serde_json::json!({
         "account": route.account_id, "endpoint": route.endpoint, "model": route.model.base.slug,
-        "effort": route.effort, "pricing": route.pricing_mode, "contextPolicy": route.context,
+        "effort": route.effort, "billingContext": route.billing_context, "contextPolicy": route.context,
         "modelDefinition": route.model, "compaction": config.runtime.openai_compaction_mode,
     });
     if let Some(service_tier) = &route.service_tier {

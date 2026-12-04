@@ -58,7 +58,7 @@ void main() {
       protocol: template.protocol,
       baseUrl: template.baseUrl,
       secret: const AccountSecretCommand.clear(),
-      initialBillingKind: BillingKind.noCharge,
+      initialBillingPolicy: const BillingPolicy.noCharge(),
     );
     await graph.accounts.create(create);
     await graph.accounts.state.waitFor(
@@ -66,7 +66,7 @@ void main() {
     );
     AccountSummary current() => graph.accounts.state.value.account(identity)!;
     expect(current().billingKind, BillingKind.noCharge);
-    expect(current().billingKindOverride, BillingKind.noCharge);
+    expect(current().billingPolicyOverride?.kind, BillingKind.noCharge);
     await graph.accounts.patch(
       const PatchAccountCommand(
         identity: identity,
@@ -75,13 +75,13 @@ void main() {
       ),
     );
     expect(current().billingKind, BillingKind.noCharge);
-    expect(current().billingKindOverride, BillingKind.noCharge);
-    await graph.accounts.setBillingKind(identity, null);
+    expect(current().billingPolicyOverride?.kind, BillingKind.noCharge);
+    await graph.accounts.setBillingPolicy(identity, null);
     await graph.accounts.state.waitFor(
-      (value) => value.account(identity)?.billingKindOverride == null,
+      (value) => value.account(identity)?.billingPolicyOverride == null,
     );
     expect(current().billingKind, BillingKind.unknown);
-    expect(current().billingKindOverride, isNull);
+    expect(current().billingPolicyOverride, isNull);
     // Ordinary patches cannot carry any billing snapshot to replay a stale override.
     await graph.accounts.patch(
       const PatchAccountCommand(
@@ -90,16 +90,19 @@ void main() {
       ),
     );
     expect(current().billingKind, BillingKind.unknown);
-    expect(current().billingKindOverride, isNull);
-    await graph.accounts.setBillingKind(identity, BillingKind.subscription);
+    expect(current().billingPolicyOverride, isNull);
+    await graph.accounts.setBillingPolicy(
+      identity,
+      const BillingPolicy.subscription(OveragePolicy.included()),
+    );
     await graph.accounts.state.waitFor(
       (value) =>
-          value.account(identity)?.billingKindOverride ==
+          value.account(identity)?.billingPolicyOverride?.kind ==
           BillingKind.subscription,
     );
     await graph.accounts.patch(const PatchAccountCommand(identity: identity));
     expect(current().billingKind, BillingKind.subscription);
-    expect(current().billingKindOverride, BillingKind.subscription);
+    expect(current().billingPolicyOverride?.kind, BillingKind.subscription);
     await graph.accounts.remove(identity);
     await graph.accounts.state.waitFor(
       (value) => value.account(identity) == null,
@@ -118,11 +121,14 @@ void main() {
       (value) => value.account(identity) != null,
     );
     expect(current().billingKind, BillingKind.unknown);
-    expect(current().billingKindOverride, isNull);
-    await graph.accounts.setBillingKind(identity, BillingKind.noCharge);
-    await graph.accounts.setBillingKind(identity, null);
+    expect(current().billingPolicyOverride, isNull);
+    await graph.accounts.setBillingPolicy(
+      identity,
+      const BillingPolicy.noCharge(),
+    );
+    await graph.accounts.setBillingPolicy(identity, null);
     await graph.accounts.state.waitFor(
-      (value) => value.account(identity)?.billingKindOverride == null,
+      (value) => value.account(identity)?.billingPolicyOverride == null,
     );
     expect(current().billingKind, BillingKind.unknown);
   });
@@ -161,18 +167,21 @@ void main() {
     expect(operation.isPending, isFalse);
     expect(operation.error, isNull);
     expect(operation.observed, isTrue);
-    await graph.accounts.setBillingKind(identity, BillingKind.noCharge);
+    await graph.accounts.setBillingPolicy(
+      identity,
+      const BillingPolicy.noCharge(),
+    );
     expect(
-      graph.accounts.state.value.account(identity)!.billingKindOverride,
+      graph.accounts.state.value.account(identity)!.billingPolicyOverride?.kind,
       BillingKind.noCharge,
     );
     expect(
       graph.accounts.state.value.account(identity)!.billingKind,
       BillingKind.noCharge,
     );
-    await graph.accounts.setBillingKind(identity, null);
+    await graph.accounts.setBillingPolicy(identity, null);
     expect(
-      graph.accounts.state.value.account(identity)!.billingKindOverride,
+      graph.accounts.state.value.account(identity)!.billingPolicyOverride?.kind,
       isNull,
     );
     await graph.accounts.patch(

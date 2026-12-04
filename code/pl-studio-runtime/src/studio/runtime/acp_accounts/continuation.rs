@@ -191,6 +191,7 @@ with open(sys.argv[1], 'a', buffering=1) as log:
         })
         .await?;
         let definition = crate::config::AcpServiceDefinition {
+            billing_policy: None,
             id: "generic".into(),
             display_name: "Generic".into(),
             enabled: true,
@@ -210,6 +211,7 @@ with open(sys.argv[1], 'a', buffering=1) as log:
             operation_id: "save-generic".into(),
             expected_document_revision: None,
             account: crate::AcpAccountUpdate {
+                billing_policy: None,
                 account_id: definition.id,
                 name: definition.display_name,
                 template: None,

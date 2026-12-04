@@ -1,7 +1,7 @@
 //! Bounded admission, backpressure and producer cancellation for one run.
 use super::types::{
-    BuildInfoV3, ExecutionErrorV3, ExecutionLifecycleExportV3, MAX_QUEUED_BATCHES,
-    MAX_QUEUED_METADATA_BYTES, TraceSummaryV3,
+    BuildInfoV4, ExecutionErrorV4, ExecutionLifecycleExportV4, MAX_QUEUED_BATCHES,
+    MAX_QUEUED_METADATA_BYTES, TraceSummaryV4,
 };
 use crate::history::{HistoryCut, HistoryReader};
 use crate::studio::storage::calls::CallsStore;
@@ -14,7 +14,7 @@ use tokio_util::sync::CancellationToken;
 /// Commands queued onto the single background writer task.
 pub enum ExportCommand {
     RunStarted {
-        build: BuildInfoV3,
+        build: BuildInfoV4,
         manifest_sha256: String,
     },
     AgentRegistered {
@@ -47,7 +47,7 @@ pub enum ExportCommand {
 pub(in crate::studio) struct LiveHandoff {
     pub(super) thread_id: String,
     pub(super) effect_seq: u64,
-    pub(super) lifecycle: Arc<[ExecutionLifecycleExportV3]>,
+    pub(super) lifecycle: Arc<[ExecutionLifecycleExportV4]>,
     pub(super) history: HistoryReader,
     pub(super) history_cut: HistoryCut,
     pub(super) history_seq: u64,
@@ -59,20 +59,20 @@ pub struct FinalizeWriterOutcome {
     pub trace_complete: bool,
     pub usage_complete: bool,
     pub cost_complete: bool,
-    pub trace: TraceSummaryV3,
-    pub usage: Option<super::types::UsageExportV3>,
-    pub failure: Option<ExecutionErrorV3>,
+    pub trace: TraceSummaryV4,
+    pub usage: Option<super::types::UsageExportV4>,
+    pub failure: Option<ExecutionErrorV4>,
 }
 
 pub(super) const EVENTS_REL_PATH: &str = "events.jsonl";
 
 impl FinalizeWriterOutcome {
-    pub(super) fn failed(error: ExecutionErrorV3) -> Self {
+    pub(super) fn failed(error: ExecutionErrorV4) -> Self {
         Self {
             trace_complete: false,
             usage_complete: false,
             cost_complete: false,
-            trace: TraceSummaryV3 {
+            trace: TraceSummaryV4 {
                 events_path: EVENTS_REL_PATH.to_owned(),
                 events_sha256: None,
                 event_count: 0,
@@ -97,7 +97,7 @@ struct QueueState {
     queued_batches: usize,
     queued_bytes: usize,
     admission_closed: bool,
-    fatal_error: Option<ExecutionErrorV3>,
+    fatal_error: Option<ExecutionErrorV4>,
     writer_exited: bool,
 }
 
@@ -122,9 +122,9 @@ impl BoundedExportQueue {
         &self,
         cmd: ExportCommand,
         metadata_bytes: usize,
-    ) -> Result<(), Box<ExecutionErrorV3>> {
+    ) -> Result<(), Box<ExecutionErrorV4>> {
         if metadata_bytes > MAX_QUEUED_METADATA_BYTES {
-            let err = ExecutionErrorV3::export(
+            let err = ExecutionErrorV4::export(
                 "exportBatchTooLarge",
                 format!(
                     "export metadata batch ({metadata_bytes} bytes) exceeds 16 MiB admission bound"
@@ -144,7 +144,7 @@ impl BoundedExportQueue {
                     return Err(Box::new(fatal.clone()));
                 }
                 if guard.admission_closed || guard.writer_exited {
-                    return Err(Box::new(ExecutionErrorV3::export(
+                    return Err(Box::new(ExecutionErrorV4::export(
                         "exportAdmissionClosed",
                         "run exporter admission gate is closed",
                     )));
@@ -177,7 +177,7 @@ impl BoundedExportQueue {
         agent_ok: bool,
         flush_ok: bool,
         pending_after: Option<usize>,
-    ) -> Result<tokio::sync::oneshot::Receiver<FinalizeWriterOutcome>, Box<ExecutionErrorV3>> {
+    ) -> Result<tokio::sync::oneshot::Receiver<FinalizeWriterOutcome>, Box<ExecutionErrorV4>> {
         let (tx, rx) = tokio::sync::oneshot::channel();
         {
             let mut guard = self
@@ -186,7 +186,7 @@ impl BoundedExportQueue {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if guard.writer_exited {
                 return Err(Box::new(guard.fatal_error.clone().unwrap_or(
-                    ExecutionErrorV3::export(
+                    ExecutionErrorV4::export(
                         "exportWriterStopped",
                         "exporter writer task exited before finalization",
                     ),
@@ -208,11 +208,11 @@ impl BoundedExportQueue {
         Ok(rx)
     }
 
-    pub fn close_admission(&self, reason: ExecutionErrorV3) {
+    pub fn close_admission(&self, reason: ExecutionErrorV4) {
         self.fail_permanently(reason);
     }
 
-    pub fn fail_permanently(&self, err: ExecutionErrorV3) {
+    pub fn fail_permanently(&self, err: ExecutionErrorV4) {
         let mut guard = self
             .state
             .lock()
@@ -227,7 +227,7 @@ impl BoundedExportQueue {
         self.run_cancel.cancel();
     }
 
-    pub fn fatal_error(&self) -> Option<ExecutionErrorV3> {
+    pub fn fatal_error(&self) -> Option<ExecutionErrorV4> {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

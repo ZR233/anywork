@@ -80,13 +80,13 @@ mod tool_refresh;
 pub use directory_observation::{ThreadMetadataObservation, ThreadsObservation};
 pub use product_subscription::StudioProductTopicSubscription;
 pub use run_export::{
-    BuildInfoV3, ChatItemHeaderExportV3, CompletionCursorV3, ConfigInputEntryV3, EventBodyV3,
-    EventSourceV3, EventV3, ExecutionErrorStage, ExecutionErrorV3, ExecutionLifecycleExportV3,
-    ExecutionOutcome, ExportSchemaV3, ExportedBlobV3, ExportedContentV3,
-    ExportedHistoryEventHeaderV3, ModelUsageExportV3, RESULT_SCHEMA_VERSION, ResultOutcome,
-    ResultV3, RunExportOptions, RunExportReport, RunExporter, RunInvocationV3, RunManifestV3,
-    SealedMemberCutV3, SkillSearchManifestV3, ThreadUsageExportV3, TimingReportV3, TraceSummaryV3,
-    UsageCoverage, UsageExportV3, UsageKnownTotalsV3, UsageMetricKey, UsageTotalsV3,
+    BuildInfoV4, ChatItemHeaderExportV4, CompletionCursorV4, ConfigInputEntryV4, EventBodyV4,
+    EventSourceV4, EventV4, ExecutionErrorStage, ExecutionErrorV4, ExecutionLifecycleExportV4,
+    ExecutionOutcome, ExportSchemaV4, ExportedBlobV4, ExportedContentV4,
+    ExportedHistoryEventHeaderV4, ModelUsageExportV4, RESULT_SCHEMA_VERSION, ResultOutcome,
+    ResultV4, RunExportOptions, RunExportReport, RunExporter, RunInvocationV4, RunManifestV4,
+    SealedMemberCutV4, SkillSearchManifestV4, ThreadUsageExportV4, TimingReportV4, TraceSummaryV4,
+    UsageCoverage, UsageExportV4, UsageKnownTotalsV4, UsageMetricKey, UsageTotalsV4,
     format_utc_rfc3339 as format_export_utc_rfc3339, sha256_hex as export_sha256_hex,
     validate_output_dir_preflight as validate_export_output_dir_preflight,
 };

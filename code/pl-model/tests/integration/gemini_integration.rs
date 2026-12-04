@@ -13,7 +13,7 @@ use pl_model::{
         builtin_account_catalog,
     },
     model::{
-        DEFAULT_FALLBACK_AUTO_COMPACT_LIMIT, PricingOutcome, bundled_model_definition,
+        CostValue, DEFAULT_FALLBACK_AUTO_COMPACT_LIMIT, bundled_model_definition,
         bundled_selection_guide,
     },
     protocol::{
@@ -74,10 +74,10 @@ fn builtin_catalog_includes_and_validates_vertex_ai_and_gemini() {
             assert_eq!(m.context.context_window, Some(1_048_576));
             assert_eq!(m.context.auto_compact_limit, Some(512_000));
             let pricing = m
-                .pricing
+                .standard_pricing
                 .as_ref()
                 .expect("gemini 4 pricing must be populated");
-            assert_eq!(pricing.currency, "USD");
+            assert_eq!(pricing.currency.as_str(), "USD");
             assert!(bundled_selection_guide(catalog_id, &m.model_id).is_some());
         }
         assert!(bundled_selection_guide(catalog_id, "gemini-3.7-flash").is_none());
@@ -407,8 +407,8 @@ async fn runtime_replays_single_gemini_tool_with_empty_id_over_mock_http() {
     assert_eq!(resp1.accounting.usage.reasoning_tokens, Some(6));
     assert_eq!(resp1.accounting.usage.cache_read_tokens, Some(0));
     assert!(matches!(
-        resp1.accounting.pricing,
-        PricingOutcome::Estimated { .. }
+        resp1.accounting.costs.standard.value,
+        CostValue::Known { .. }
     ));
 
     let isolation = pl_model::runtime::binding_cache_namespace("acct-vertex", runtime.endpoint());
@@ -526,6 +526,21 @@ async fn runtime_recovers_malformed_gemini_response_without_replaying_failed_out
         .map(|payload| serde_json::from_str(payload.content()).unwrap())
         .collect();
     assert_eq!(settlements.len(), 2);
+    assert_ne!(
+        settlements[0].billing.inference_id,
+        settlements[1].billing.inference_id
+    );
+    for receipt in &settlements {
+        assert!(receipt.billing.billing_context.is_some());
+        assert_eq!(
+            receipt.billing.accounting.request_started_at,
+            Some(receipt.billing.billing_context.as_ref().unwrap().started_at)
+        );
+        assert!(matches!(
+            receipt.billing.accounting.costs.actual.value,
+            CostValue::Unknown { .. }
+        ));
+    }
     assert_eq!(
         settlements[0].billing.accounting.usage.output_tokens,
         Some(10)
@@ -535,9 +550,28 @@ async fn runtime_recovers_malformed_gemini_response_without_replaying_failed_out
         settlements[0].billing.accounting.usage.total_tokens,
         Some(22)
     );
-    assert!((response.accounting.estimated_costs()[0].amount - 0.0000405).abs() < 1e-12);
-    assert!(
-        (settlements[0].billing.accounting.estimated_costs()[0].amount - 0.000093).abs() < 1e-12
+    assert_eq!(
+        response
+            .accounting
+            .costs
+            .standard
+            .breakdown
+            .as_ref()
+            .unwrap()
+            .total,
+        pl_model::model::parse_decimal("0.0000405").unwrap()
+    );
+    assert_eq!(
+        settlements[0]
+            .billing
+            .accounting
+            .costs
+            .standard
+            .breakdown
+            .as_ref()
+            .unwrap()
+            .total,
+        pl_model::model::parse_decimal("0.000093").unwrap()
     );
     let restored: pl_model::model::InferenceAccounting =
         serde_json::from_value(serde_json::to_value(&response.accounting).unwrap()).unwrap();
@@ -603,6 +637,29 @@ async fn malformed_gemini_recovery_respects_retry_budget_and_cancellation() {
             .map(|payload| serde_json::from_str(payload.content()).unwrap())
             .collect();
         assert_eq!(settlements.len(), attempts);
+        let ids: std::collections::BTreeSet<_> = settlements
+            .iter()
+            .map(|receipt| &receipt.billing.inference_id)
+            .collect();
+        assert_eq!(ids.len(), attempts);
+        for receipt in &settlements {
+            assert_eq!(
+                receipt
+                    .billing
+                    .accounting
+                    .costs
+                    .standard
+                    .breakdown
+                    .as_ref()
+                    .unwrap()
+                    .total,
+                pl_model::model::parse_decimal("0.000093").unwrap()
+            ); // (12*1.5 + (4+6)*7.5)/1M
+            assert!(matches!(
+                receipt.billing.accounting.costs.actual.value,
+                CostValue::Unknown { .. }
+            ));
+        }
         assert_eq!(
             settlements
                 .iter()
@@ -1186,5 +1243,95 @@ async fn gemini_online_discovery_applies_256k_fallback_only_for_unbundled_models
             .context
             .auto_compact_limit,
         Some(DEFAULT_FALLBACK_AUTO_COMPACT_LIMIT)
+    );
+}
+
+#[tokio::test]
+async fn a_started_request_keeps_its_tariff_and_policy_when_account_catalog_changes() {
+    use pl_model::config::{AgentRoleId, ModelRouteConfig};
+    use pl_model::model::{BillingPolicy, ModelDefinition, ZeroCostReason};
+    use std::sync::{Arc, Mutex};
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/v1beta", listener.local_addr().unwrap());
+    let server = tokio::spawn(serve_gemini_sse(
+        listener,
+        vec![vec![json!({
+            "candidates":[{"content":{"role":"model","parts":[{"text":"done"}]},"finishReason":"STOP"}],
+            "usageMetadata":{"promptTokenCount":1000,"candidatesTokenCount":200,"thoughtsTokenCount":300,"totalTokenCount":1500}
+        })]],
+    ));
+    let mut endpoint = gemini_api_endpoint(Some(base));
+    endpoint.bearer_token = Some("gcp-secret".into());
+    let mut account = AccountConfig::from_bundled_catalog(
+        endpoint.clone(),
+        ModelCatalogId::new("gemini").unwrap(),
+        vec![],
+    );
+    account.billing_policy = Some(BillingPolicy::NoCharge);
+    let shared = Arc::new(Mutex::new(account));
+    let account_id = AccountId::new("frozen").unwrap();
+    let role = AgentRoleId::new("main").unwrap();
+    let selector = ModelRouteConfig {
+        account_id: account_id.clone(),
+        model_id: "gemini-4-hydrogen".into(),
+        effort: None,
+    };
+    let resolve = || {
+        AgentModelConfig {
+            accounts: [(account_id.clone(), shared.lock().unwrap().clone())].into(),
+            routes: Default::default(),
+        }
+        .resolve_route(role.clone(), &selector)
+        .unwrap()
+    };
+    let route = resolve();
+    let original_tariff = route.billing_context.standard_tariff.clone().unwrap();
+    let runtime = pl_model::runtime::from_route(&route).unwrap();
+    let changed = shared.clone();
+    let context =
+        ModelInvocationContext::new(Default::default()).with_stream_observer(move |_, _| {
+            let mut model = ModelDefinition::compatible("gemini-4-hydrogen");
+            model.base.context_window = Some(64000);
+            model.base.max_context_window = Some(64000);
+            let mut account = AccountConfig::from_explicit_models(endpoint.clone(), vec![model]);
+            account.billing_policy = Some(BillingPolicy::Unknown);
+            *changed.lock().unwrap() = account;
+        });
+    let response = tokio::time::timeout(
+        Duration::from_secs(5),
+        runtime.complete(CompletionRequest::builder().build(), context),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let CostValue::Known { amount, .. } = &response.accounting.costs.standard.value else {
+        panic!("frozen official tariff lost")
+    };
+    assert_eq!(
+        amount.amount,
+        pl_model::model::parse_decimal("0.00525").unwrap()
+    );
+    assert!(matches!(
+        response.accounting.costs.actual.value,
+        CostValue::Zero {
+            reason: ZeroCostReason::NoCharge,
+            ..
+        }
+    ));
+    let receipt: pl_model::runtime::ModelSubAttemptReceipt =
+        serde_json::from_str(response.settlements[0].content()).unwrap();
+    let frozen = receipt.billing.billing_context.as_ref().unwrap();
+    assert_eq!(frozen.standard_tariff.as_ref(), Some(&original_tariff));
+    assert_eq!(frozen.billing_policy, BillingPolicy::NoCharge);
+    let newer = resolve();
+    assert_eq!(newer.billing_context.billing_policy, BillingPolicy::Unknown);
+    assert!(newer.billing_context.standard_tariff.is_none());
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), server)
+            .await
+            .unwrap()
+            .unwrap()
+            .len(),
+        1
     );
 }

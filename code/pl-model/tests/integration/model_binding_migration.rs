@@ -24,7 +24,7 @@ fn timing_provenance_upgrades_only_at_the_producer_boundary() {
         (
             "pl.model.failure",
             4,
-            7,
+            8,
             json!({
                 "binding": binding, "accounting": legacy_accounting()
             }),
@@ -32,7 +32,7 @@ fn timing_provenance_upgrades_only_at_the_producer_boundary() {
         (
             "pl.model.compaction",
             3,
-            4,
+            5,
             json!({
                 "binding": binding,
                 "item": {"type":"compaction","encryptedContent":"opaque-old-material"}
@@ -217,7 +217,7 @@ fn legacy_prepared_request_keeps_frozen_source_and_identity() {
     // A migrated record re-serializes as current prepared-request v3 and reads back unchanged.
     let reread_payload = OpaquePayload::new(
         "pl.model.prepared-request",
-        3,
+        4,
         json!({
             "binding": {
                 "accountId": receipt.binding.account_id,
@@ -257,7 +257,7 @@ fn current_prepared_request_is_read_without_legacy_fields() {
         model_request_receipt(&current(&legacy_request_payload(1))).expect("legacy migrates");
     let current = OpaquePayload::new(
         "pl.model.prepared-request",
-        3,
+        4,
         json!({
             "binding": {
                 "accountId": migrated.binding.account_id,
@@ -340,8 +340,8 @@ fn legacy_assistant_frame_migrates_its_binding() {
     assert_eq!(receipt.binding.isolation, "binding:stable-namespace");
     assert_eq!(receipt.response.model, "deepseek-v4-pro");
     assert_eq!(
-        receipt.response.accounting.pricing,
-        pl_model::model::PricingOutcome::Disabled
+        receipt.response.legacy_accounting.as_ref().unwrap().pricing,
+        pl_model::completion::legacy_billing::LegacyPricingOutcomeV1::Disabled
     );
     let mut frame = json!({"receipt": &receipt, "bindings": [], "compatibilityFamily": null});
     for version in [3, 4] {
@@ -358,6 +358,11 @@ fn legacy_assistant_frame_migrates_its_binding() {
         let decoded = model_response_receipt(&historical).unwrap().unwrap();
         assert_eq!(decoded.response.accounting, receipt.response.accounting);
     }
+    frame["receipt"]["response"]
+        .as_object_mut()
+        .unwrap()
+        .remove("legacyAccounting");
+    frame["receipt"]["response"]["accounting"] = legacy_accounting();
     frame["receipt"]["response"]["accounting"]["pricing"] = json!({"kind":"noCharge"});
     for version in [3, 4] {
         let mut current = output.clone();
@@ -386,8 +391,15 @@ fn legacy_assistant_frame_migrates_its_binding() {
             );
         } else {
             assert_eq!(
-                decoded.unwrap().unwrap().response.accounting.pricing,
-                pl_model::model::PricingOutcome::NoCharge
+                decoded
+                    .unwrap()
+                    .unwrap()
+                    .response
+                    .legacy_accounting
+                    .as_ref()
+                    .unwrap()
+                    .pricing,
+                pl_model::completion::legacy_billing::LegacyPricingOutcomeV1::NoCharge
             );
         }
     }
@@ -454,8 +466,8 @@ fn legacy_failure_receipts_migrate_and_unknown_versions_fail_closed() {
     assert_eq!(receipt.binding.isolation, "binding:stable-namespace");
     assert_eq!(receipt.message, "transport failed");
     assert_eq!(
-        receipt.accounting.pricing,
-        pl_model::model::PricingOutcome::Disabled
+        receipt.legacy_accounting.as_ref().unwrap().pricing,
+        pl_model::completion::legacy_billing::LegacyPricingOutcomeV1::Disabled
     );
     let mut current = serde_json::to_value(&receipt).unwrap();
     for version in [3, 4, 5, 6] {
@@ -523,6 +535,8 @@ fn legacy_failure_receipts_migrate_and_unknown_versions_fail_closed() {
         assert_eq!(encoded["retry"]["retryAfterMs"], 45_000);
         assert!(encoded["retry"].get("retry_after_ms").is_none());
     }
+    current.as_object_mut().unwrap().remove("legacyAccounting");
+    current["accounting"] = legacy_accounting();
     current["accounting"]["pricing"] = json!({"kind":"noCharge"});
     for version in [3, 4, 5, 6] {
         let mut frozen = pl_model_types::model::ModelError {
@@ -547,8 +561,14 @@ fn legacy_failure_receipts_migrate_and_unknown_versions_fail_closed() {
             );
         } else {
             assert_eq!(
-                decoded.unwrap().unwrap().accounting.pricing,
-                pl_model::model::PricingOutcome::NoCharge
+                decoded
+                    .unwrap()
+                    .unwrap()
+                    .legacy_accounting
+                    .as_ref()
+                    .unwrap()
+                    .pricing,
+                pl_model::completion::legacy_billing::LegacyPricingOutcomeV1::NoCharge
             );
         }
     }
@@ -618,7 +638,14 @@ fn producer_migration_preserves_opaque_material_precision_and_is_idempotent() {
             .content()
             .contains("123456789012345678901234567890.123456789")
     );
-    assert_eq!(current["receipt"]["response"], raw["receipt"]["response"]);
+    assert_eq!(
+        current["receipt"]["response"]["legacyAccounting"],
+        raw["receipt"]["response"]["accounting"]
+    );
+    let mut retained = current["receipt"]["response"].clone();
+    retained.as_object_mut().unwrap().remove("legacyAccounting");
+    retained["accounting"] = raw["receipt"]["response"]["accounting"].clone();
+    assert_eq!(retained, raw["receipt"]["response"]);
     assert_eq!(
         current["receipt"]["binding"]["futureBinding"],
         json!([vendor])
@@ -644,7 +671,7 @@ fn producer_migration_preserves_opaque_material_precision_and_is_idempotent() {
         std::slice::from_ref(&binding),
     )
     .unwrap();
-    assert_eq!(identity_upgrade.payload.version(), 7);
+    assert_eq!(identity_upgrade.payload.version(), 8);
     assert!(
         identity_upgrade
             .payload

@@ -6,6 +6,7 @@ import pytest
 from harbor.utils.env import resolve_env_vars
 
 from anywork_harbor.benchmark import atomic_json, digest_object, job_config, run_plan
+from anywork_harbor.costs import summarize_costs
 from anywork_harbor.errors import ERROR_POLICY
 from anywork_harbor.render_profile import load_profile, render_profile
 from anywork_harbor.summarize import aggregate, paired_bootstrap, purpose_usage, quantile
@@ -52,6 +53,17 @@ def test_report_denominators_unknown_cost_and_no_success():
             "timedOut": True,
         },
     ]
+    for record, amount in zip(records, ("2", "3", "0.5")):
+        dimension = {
+            "incomplete": not record["costComplete"],
+            "knownCalls": 1,
+            "zeroCalls": 0,
+            "unknownCalls": int(not record["costComplete"]),
+            "estimatedCosts": [{"currency": "USD", "amount": amount}],
+            "confirmedCosts": [],
+            "cacheSavings": [],
+        }
+        record["costs"] = summarize_costs({"standard": dimension})
     summary = aggregate(plan, records)
     assert (summary["planned"], summary["scheduled"], summary["valid"], summary["invalid"]) == (
         4,
@@ -61,7 +73,7 @@ def test_report_denominators_unknown_cost_and_no_success():
     )
     assert summary["validRewardMean"] == 0.5
     assert summary["deliveryRate"] == 1 / 3
-    assert summary["knownCostUsdLowerBound"] == 5.5
+    assert summary["knownCostUsd"] == "5.5"
     assert summary["costUsd"] is None
     assert summary["costPerSuccess"] is None
     assert summary["latency"]["agentWallMs"] == {"n": 1, "p50": 10, "p95": 10}
@@ -162,3 +174,34 @@ def test_corrupt_harbor_result_is_retained_as_unknown_cost(tmp_path):
     assert not record["rewardValid"]
     assert record["costUsd"] is None
     assert record["invalidReason"] == ["unreadableTrialArtifacts"]
+
+
+async def test_budget_stop_uses_exact_standard_decimal_not_actual(tmp_path, monkeypatch):
+    plan = {"schemaVersion": 1, "slots": [{"slotId": "next"}], "costStopUsd": "0.3"}
+    plan["hash"] = digest_object(plan)
+    monkeypatch.setattr("anywork_harbor.benchmark.validate_plan", lambda path: plan)
+    output = tmp_path / "run"
+    output.mkdir()
+    atomic_json(
+        output / "checkpoint.json",
+        {
+            "planHash": plan["hash"],
+            "slots": {
+                str(i): {
+                    "status": "terminal",
+                    "costComplete": True,
+                    "costUsd": amount,
+                    "actualCostUsd": "0",
+                }
+                for i, amount in enumerate(("0.1", "0.2"))
+            },
+        },
+    )
+    await run_plan(
+        argparse.Namespace(
+            plan=tmp_path / "plan.json", output=output, cost_stop_usd="0.3", wall_budget_sec=None
+        )
+    )
+    checkpoint = json.loads((output / "checkpoint.json").read_text())
+    assert checkpoint["stopReason"] == "costStopReached"
+    assert "next" not in checkpoint["slots"]

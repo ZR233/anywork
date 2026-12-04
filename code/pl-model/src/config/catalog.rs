@@ -540,6 +540,7 @@ fn account_template_descriptor(
         model_catalog_id: template.model_catalog.to_string(),
         protocol: template.account.protocol.as_str().to_string(),
         default_billing_kind: template.account.billing_kind()?,
+        default_billing_policy: template.account.billing_policy()?,
         supports_model_discovery: catalog.discovery.is_some(),
         supports_usage_query: None,
         suggested_model_id: template.suggested_model_id.clone(),
@@ -599,7 +600,18 @@ pub fn model_descriptor(entry: &AccountModelEntry) -> ModelDescriptor {
             default: parameter.default_candidate(None),
             candidates: parameter.candidates.clone(),
         });
-    let pricing = model.extra.pricing.catalog_pricing();
+    let standard_pricing = model.extra.standard_tariff.as_ref().and_then(|tariff| {
+        tariff
+            .pricing
+            .catalog_pricing(&tariff.source)
+            .ok()
+            .flatten()
+    });
+    let account_pricing = model
+        .extra
+        .account_pricing_source
+        .as_ref()
+        .and_then(|source| model.extra.pricing.catalog_pricing(source).ok().flatten());
     ModelDescriptor {
         model_id: model.base.slug.clone(),
         type_support: vec![entry.type_support(crate::model::ModelType::Text)],
@@ -681,7 +693,10 @@ pub fn model_descriptor(entry: &AccountModelEntry) -> ModelDescriptor {
                     })
                     .collect(),
             }),
-        pricing,
+        billing_policy: entry.billing_policy.clone(),
+        billing_policy_explicit: entry.billing_policy_explicit,
+        standard_pricing,
+        account_pricing,
     }
 }
 

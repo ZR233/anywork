@@ -1,10 +1,12 @@
+import '../../statistics/agent/domain/agent_statistics_models.dart'
+    show BillingPolicy;
+
 import 'dart:async';
 
 import '../../../accounts_ports.dart';
 import '../../commands/mutation_board.dart';
 import '../../contracts/stamps.dart';
 import '../../lifecycle/client_resource.dart';
-import '../../models/delegation_models.dart';
 import '../../models/failure_models.dart';
 import '../../observation/latest_value.dart';
 import '../../models/account_models.dart'
@@ -407,15 +409,15 @@ final class AccountsRepositoryImpl implements AccountsRepository {
         ),
       );
   @override
-  Future<OperationState> setBillingKind(
+  Future<OperationState> setBillingPolicy(
     NativeAccountIdentity identity,
-    BillingKind? kind,
+    BillingPolicy? policy,
   ) => mutations.run(
     key: 'account:billing:${identity.accountId}',
     targets: _targets(identity, summaries: true),
-    request: (_, operation) => port.setAccountBillingKind(
+    request: (_, operation) => port.setAccountBillingPolicy(
       identity.accountId,
-      kind,
+      policy,
       operationId: operation,
     ),
   );

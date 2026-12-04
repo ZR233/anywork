@@ -86,7 +86,7 @@ def source_home(tmp_path, archive):
     with sqlite3.connect(data / "calls/calls.sqlite") as db:
         db.executescript(
             "CREATE TABLE calls_meta(id,schema_version,pending_cleanup);"
-            "INSERT INTO calls_meta VALUES(1,9,0);"
+            "INSERT INTO calls_meta VALUES(1,14,0);"
             "CREATE TABLE performance_samples(account_id,model_id);"
             "INSERT INTO performance_samples VALUES('fixture','vendor/harbor-fixture');"
         )

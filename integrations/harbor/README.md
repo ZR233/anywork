@@ -1,6 +1,6 @@
 # 本地 Harbor 评测
 
-本包使用生产 `anywk exec`，由 Harbor 安装式智能体适配器负责私有目录、取消、原生产物校验、ATIF 与统计转换。Harbor 固定在 `06d0e86a8cfbac213548e0caec533afc5d81ff31`（0.25.0），依赖由 `uv.lock` 冻结。只消费原生导出版本 3，不实现模型循环或第二套账本。
+本包使用生产 `anywk exec`，由 Harbor 安装式智能体适配器负责私有目录、取消、原生产物校验、ATIF 与统计转换。Harbor 固定在 `06d0e86a8cfbac213548e0caec533afc5d81ff31`（0.25.0），依赖由 `uv.lock` 冻结。只消费原生 Run Export v4（`schemaVersion = 4`），拒绝旧版与未来版，不实现模型循环或第二套账本。
 
 **Harbor 安装在本地 Linux 宿主，不加入项目 Docker 构建镜像，也不在持续集成运行 Harbor。** 本地任务仍使用 Harbor 官方 Docker 环境。需要 Python 3.12 以上、uv、可运行 Linux amd64 容器的 Docker；下载正式 Debian 包还需 `dpkg-deb`。真实模型调用仅发生于明确执行 `run` 后。开发回归和完整基准需要运行者自己的原生账号配置及环境变量凭据；本仓库不提供或自动读取个人凭据。
 
@@ -86,9 +86,9 @@ uv run --project integrations/harbor anywk-bench run \
   --cost-stop-usd 20 --wall-budget-sec 18000
 ```
 
-版本号必须选实际包含 CLI 的已发布版本，上例的版本号不是发布承诺。凭据变量必须由所选原生账号的 `bearer_token_env` 声明，只保存变量名。A 组外部执行框架还需其官方支持的凭据变量；模型必须确实相同。基线费用沿用其原始记录，不按当前目录重新计价，比较前须核对价格口径。
+版本号必须选实际包含 CLI 的已发布版本，上例的版本号不是发布承诺。凭据变量必须由所选原生账号的 `bearer_token_env` 声明，只保存变量名。A 组外部执行框架还需其官方支持的凭据变量；模型必须确实相同。基线单费用保留在 `baselineReportedCostUsd`，不按当前目录重新计价。其类别未经证明时 Standard/Actual 均未知，不进入主费用指标，也会触发未知费用停止投放。
 
-原生输入要求 `schema_version=33`、API 账号、`catalog.source="explicit"` 及完整模型能力/连接/上下文/价格；拒绝内联凭据和凭据头。渲染器关闭 MCP、网络搜索和自动技能学习。B 将两种 mode 和已有角色路由统一到同一账号/模型/effort，并检查实际全树账单；C/D 使用相同自动委派配置和候选池。关闭隐式用户技能，显式外部技能用重复 `--skill-dir` 冻结上传；不接受未冻结的 `skills.external_dirs`。
+原生输入要求 `schema_version=36`、API 账号、`catalog.source="explicit"` 及冻结的模型能力/连接/上下文/价格；显式模型使用 `base.slug` 标识与 `extra` 绑定，拒绝旧平铺 `model_id`。拒绝内联凭据和凭据头。账号实际计费使用 `billing_policy`：省略保持自动推断；`{ kind = "unknown" }` 为显式覆盖；订阅必须指定 `overage`（`included`、`unknown` 或带 `value` 的 `metered`），不能由订阅认证推断免费。渲染器原样保留这些区别，不写回推断结果。渲染器关闭 MCP、网络搜索和自动技能学习。B 将两种 mode 和已有角色路由统一到同一账号/模型/effort，并检查实际全树账单；C/D 使用相同自动委派配置和候选池。关闭隐式用户技能，显式外部技能用重复 `--skill-dir` 冻结上传；不接受未冻结的 `skills.external_dirs`。
 
 `dev` 固定取 `terminal-bench/terminal-bench@4.0.0` 按任务标识排序的前十项，默认每任务三次、智能体超时 1800 秒，仅供开发观察。完整基准使用 `--suite full --task-manifest integrations/harbor/manifests/full.json`，默认每任务五次，保留官方任务资源和超时；不得将修改过的任务或开发子集称为官方完整成绩。完整基准需自行提供能长时运行的 Linux Docker 宿主，不安排 GitHub 工作流、定时任务或自动付费执行。
 
@@ -113,7 +113,16 @@ uv run --project integrations/harbor anywk-freeze-history-seed \
 
 ## 结果口径与错误边界
 
-`summary.json`、`trials.csv`、`report.md` 保留全部已调度尝试及复现计划。有效 reward 平均分只以可信有效样本为分母；成功交付率以全部已调度尝试为分母。验证器奖励决定任务通过，不以 CLI 退出 0 替代。未知用量和费用保持 null，已知小计只作下界；费用包含失败与取消，存在未知值时总费用和成功一次的完整费用保持未知，无成功样本时费用不适用。
+`summary.json`、`trials.csv`、`report.md` 保留全部已调度尝试及复现计划。有效 reward 平均分只以可信有效样本为分母；成功交付率以全部已调度尝试为分母。验证器奖励决定任务通过，不以 CLI 退出 0 替代。未知用量和费用保持 null，已知小计不是完整账单或必然下界；费用包含失败与取消，存在未知值时总费用和成功一次的完整费用保持未知，无成功样本时费用不适用。
+
+### 双维费用与精度
+
+- Harbor/ATIF 的 `cost_usd`、`total_cost_usd`、`AgentContext.cost_usd`、模型级费用，以及报告 `costUsd`、`costPerSuccess` 和 `--cost-stop-usd` 全部明确映射 **Standard**。Actual 不相加、不作为 Standard 的回退；报告独立输出 `actualCostUsd`、`actualCostComplete`、`knownActualCostUsd`。
+- `summary.json` 当前为 `schemaVersion = 2`。逐次报告和聚合的 `costs.standard` / `costs.actual` 保存分币种 `amounts`、覆盖 `coverage` 和完整性 `completeness`；逐次 `nativeSummary` 原样保留 v4 的 `incomplete`、`knownCalls`、`zeroCalls`、`unknownCalls`、`estimatedCosts`、`confirmedCosts`、`cacheSavings`。`estimatedCosts` 只在每个维度内有效，不是旧单费用别名。冻结 `billingContext` 保留在轨迹原账单与按用途调用明细，标准费率与实际政策不重算。
+- 费用只从 v4 `usage.costs` 和调用 `accounting.costs` 消费。金额按 `Decimal` 精确汇总，JSON/CSV 使用无指数、无冗余尾零的规范字符串；不按 token 计价、不换汇、不跨币种合并。成功一次费用为报告均值，循环小数最多 50 位有效数字。
+- 多币种仍分别上报已知金额，但包含非 USD 时完整 USD 指标为 null。Unknown、缺维度、空记录为 null；仅显式零记录可为 `"0"`，即使没有币种。两维完整性独立，不能用整体 `costComplete=false` 隐去已经完整的另一维；整体值另存 `exportCostComplete`。
+- 固定 Harbor 0.25.0/ATIF 的费用字段类型强制为 number，因此仅在最终 API 赋值边界转为 float，不对其累加；精确双维字符串始终保留在 `metadata.costs`、轨迹 `extra` 和原生账单内。超出 number 范围或下溢到零时 API 指标为 null，精确报告不受影响。
+- fixture 模型没有可信的官方标准费率，模板 `billing_policy.kind="noCharge"` 只证明 Actual=0，不能证明 Standard=0。因此合成 smoke 的 Standard 未知会停止后续自动投放；不为凑预算指标伪造官方价格。
 
 有多个奖励键时在任务清单声明 `rewardKeys` 并显式传 `--reward-key`；未声明而运行时才发现多个键时，该样本记为歧义无效，不能静默挑选。
 

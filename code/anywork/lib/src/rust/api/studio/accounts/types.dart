@@ -7,6 +7,7 @@ import '../../../frb_generated.dart';
 import '../types/acp.dart';
 import '../types/acp_detection.dart';
 import '../types/acp_install.dart';
+import '../types/billing.dart';
 import '../types/chatgpt_auth.dart';
 import '../types/command.dart';
 import '../types/delegation.dart';
@@ -283,7 +284,8 @@ class BridgeAccountSummary {
   final BridgeChatGptAccountInfo? chatgptAccount;
   final bool isDefault;
   final BridgeBillingKind? billingKind;
-  final BridgeBillingKind? billingKindOverride;
+  final BridgeBillingPolicy? billingPolicy;
+  final BridgeBillingPolicy? billingPolicyOverride;
   final bool? credentialReady;
   final BigInt? usageQueryRevision;
 
@@ -303,7 +305,8 @@ class BridgeAccountSummary {
     this.chatgptAccount,
     required this.isDefault,
     this.billingKind,
-    this.billingKindOverride,
+    this.billingPolicy,
+    this.billingPolicyOverride,
     this.credentialReady,
     this.usageQueryRevision,
     this.acpEnabled,
@@ -321,7 +324,8 @@ class BridgeAccountSummary {
       chatgptAccount.hashCode ^
       isDefault.hashCode ^
       billingKind.hashCode ^
-      billingKindOverride.hashCode ^
+      billingPolicy.hashCode ^
+      billingPolicyOverride.hashCode ^
       credentialReady.hashCode ^
       usageQueryRevision.hashCode ^
       acpEnabled.hashCode ^
@@ -341,7 +345,8 @@ class BridgeAccountSummary {
           chatgptAccount == other.chatgptAccount &&
           isDefault == other.isDefault &&
           billingKind == other.billingKind &&
-          billingKindOverride == other.billingKindOverride &&
+          billingPolicy == other.billingPolicy &&
+          billingPolicyOverride == other.billingPolicyOverride &&
           credentialReady == other.credentialReady &&
           usageQueryRevision == other.usageQueryRevision &&
           acpEnabled == other.acpEnabled &&

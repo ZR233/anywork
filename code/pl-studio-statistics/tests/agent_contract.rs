@@ -2,14 +2,14 @@ use std::collections::HashSet;
 
 use pl_protocol::FirstOutputSource;
 use pl_studio_statistics::{
-    AcpCostObservation, AcpMeasurement, AgentCostSummary, AgentExecutionKey, AgentId, AgentKey,
-    AgentStatisticsRecord, AgentStatisticsSnapshot, AgentUsageTotals, Completeness,
-    CostObservation, CostSource, DEFAULT_HISTORY_LIMIT, Evidence, HistoryCursor, HistoryQuery,
-    MAX_HISTORY_LIMIT, MeasurementWindow, ObservationUnit, Outcome, PerformancePopulation,
-    RunCorrelation, SessionId, Source, StatisticsAdmissionError, StatisticsError,
-    StatisticsGapKind, StatisticsHealth, StatisticsInput, StatisticsPhase, StatisticsRecordKind,
-    TerminalObservation, ThreadId, TimingObservation, UsageCounters, UsageReportStatus,
-    performance_population, terminal_throughput_sample,
+    AcpMeasurement, AgentExecutionKey, AgentId, AgentKey, AgentStatisticsRecord,
+    AgentStatisticsSnapshot, AgentUsageTotals, Completeness, CostAssessment, CostCompleteness,
+    CostEvidence, CostValue, Currency, DEFAULT_HISTORY_LIMIT, Decimal, Evidence, HistoryCursor,
+    HistoryQuery, MAX_HISTORY_LIMIT, MeasurementWindow, Money, ObservationUnit, Outcome,
+    PerformancePopulation, RunCorrelation, SessionId, Source, StatisticsAdmissionError,
+    StatisticsError, StatisticsGapKind, StatisticsHealth, StatisticsInput, StatisticsPhase,
+    StatisticsRecordKind, TerminalObservation, ThreadId, TimingObservation, UsageCosts,
+    UsageCounters, UsageReportStatus, performance_population, terminal_throughput_sample,
 };
 
 fn agent_key() -> AgentKey {
@@ -51,7 +51,8 @@ fn acp_prompt(record_id: &str) -> TerminalObservation {
         },
         usage_status: UsageReportStatus::Missing,
         evidence: Evidence::Estimated,
-        cost: None,
+        costs: UsageCosts::default(),
+        acp_cost_scope: None,
     }
 }
 
@@ -71,6 +72,7 @@ fn measurement(record_id: &str, account_id: &str) -> AcpMeasurement {
         response_millis: 1_000,
         calls: 3,
         reported_model: Some("gemini-4-neon".into()),
+        costs: None,
     }
 }
 
@@ -121,7 +123,11 @@ fn empty_snapshot_reports_unknown_instead_of_zero_consumption() {
         snapshot.totals.measured.output_tokens.completeness,
         Completeness::Unknown
     );
-    assert!(snapshot.cost.currencies.is_empty());
+    assert_eq!(
+        snapshot.costs.standard.completeness,
+        CostCompleteness::Empty
+    );
+    assert_eq!(snapshot.costs.actual.completeness, CostCompleteness::Empty);
     assert_eq!(snapshot.health, StatisticsHealth::default());
     assert!(snapshot.active.is_none() && snapshot.last_completed.is_none());
 
@@ -154,95 +160,23 @@ fn invalid_facts_are_rejected_before_admission() {
     );
     assert_eq!(StatisticsInput::ExecutionEnded.validate(), Ok(()));
 
-    for (cost, reason) in [
-        (
-            CostObservation {
-                amount: Some(-0.1),
-                currency: "USD".into(),
-                source: CostSource::PriceEstimate,
+    let mut negative = acp_prompt("acp:7:3");
+    negative.costs.actual = CostAssessment {
+        value: CostValue::Known {
+            amount: Money {
+                currency: Currency::new("USD").unwrap(),
+                amount: Decimal::NEGATIVE_ONE,
             },
-            "cost amount must be finite and non-negative",
-        ),
-        (
-            CostObservation {
-                amount: Some(f64::NAN),
-                currency: "USD".into(),
-                source: CostSource::PriceEstimate,
-            },
-            "cost amount must be finite and non-negative",
-        ),
-        (
-            CostObservation {
-                amount: Some(f64::INFINITY),
-                currency: "USD".into(),
-                source: CostSource::PriceEstimate,
-            },
-            "cost amount must be finite and non-negative",
-        ),
-        (
-            CostObservation {
-                amount: Some(0.0),
-                currency: "USD".into(),
-                source: CostSource::Unpriced,
-            },
-            "an unpriced cost cannot carry an amount",
-        ),
-        (
-            CostObservation {
-                amount: None,
-                currency: "USD".into(),
-                source: CostSource::PriceEstimate,
-            },
-            "a priced cost source requires an amount",
-        ),
-        (
-            CostObservation {
-                amount: None,
-                currency: " ".into(),
-                source: CostSource::Unpriced,
-            },
-            "cost currency is empty",
-        ),
-    ] {
-        assert_eq!(
-            StatisticsInput::Terminal(Box::new(TerminalObservation {
-                cost: Some(cost),
-                ..acp_prompt("acp:7:3")
-            }))
-            .validate(),
-            Err(StatisticsAdmissionError::Invalid { reason })
-        );
-    }
-    for source in [
-        CostSource::PriceEstimate,
-        CostSource::NoCharge,
-        CostSource::LegacyUnknown,
-    ] {
-        assert_eq!(
-            CostObservation {
-                amount: Some(0.0),
-                currency: "USD".into(),
-                source,
-            }
-            .validate(),
-            Ok(())
-        );
-    }
-    for source in [
-        CostSource::Unpriced,
-        CostSource::Disabled,
-        CostSource::LegacyUnknown,
-    ] {
-        assert_eq!(
-            CostObservation {
-                amount: None,
-                currency: "USD".into(),
-                source,
-            }
-            .validate(),
-            Ok(())
-        );
-    }
+            evidence: CostEvidence::ProviderConfirmed,
+        },
+        ..CostAssessment::default()
+    };
+    assert_eq!(
+        negative.validate(),
+        Err(StatisticsAdmissionError::Invalid {
+            reason: "cost amount must be non-negative",
+        })
+    );
 
     let mut zero_window = measurement("acp:7:3", "account");
     zero_window.response_millis = 0;
@@ -252,25 +186,6 @@ fn invalid_facts_are_rejected_before_admission() {
             reason: "measurement response time must be positive",
         })
     );
-
-    for reported_amount in [-1.0, f64::NAN, f64::INFINITY] {
-        assert_eq!(
-            StatisticsInput::AcpCost(AcpCostObservation {
-                account_id: "account".into(),
-                external_session_id: "remote".into(),
-                currency: "USD".into(),
-                reported_amount,
-                first_report: false,
-                instance_id: "instance".into(),
-                source_sequence: 2,
-                observed_at: 1_700_000_000,
-            })
-            .validate(),
-            Err(StatisticsAdmissionError::Invalid {
-                reason: "reported cost amount must be finite and non-negative",
-            })
-        );
-    }
 
     let mut over_full_context = pl_studio_statistics::LiveObservation {
         instance_id: "instance".into(),
@@ -337,7 +252,7 @@ fn measurement_upgrades_only_its_own_terminal_as_one_group() {
     assert_eq!(upgraded.reported_model.as_deref(), Some("gemini-4-neon"));
     assert_eq!(upgraded.sent_model, estimate.sent_model);
     assert_eq!(upgraded.correlation, estimate.correlation);
-    assert_eq!(upgraded.cost, None);
+    assert_eq!(upgraded.costs, estimate.costs);
     assert_eq!(
         performance_population(&upgraded),
         Some(PerformancePopulation::Measured)
@@ -364,66 +279,6 @@ fn measurement_upgrades_only_its_own_terminal_as_one_group() {
             reason: "measurement account differs from the terminal",
         })
     );
-}
-
-#[test]
-fn cost_keeps_currencies_apart_and_lifetime_out_of_the_total() {
-    let mut summary = AgentCostSummary::default();
-    for amount in [0.25, 0.5] {
-        summary
-            .record_terminal(Some(&CostObservation {
-                amount: Some(amount),
-                currency: "USD".into(),
-                source: CostSource::PriceEstimate,
-            }))
-            .unwrap();
-    }
-    summary
-        .record_terminal(Some(&CostObservation {
-            amount: Some(1.0),
-            currency: "EUR".into(),
-            source: CostSource::PriceEstimate,
-        }))
-        .unwrap();
-    summary
-        .record_terminal(Some(&CostObservation {
-            amount: None,
-            currency: "EUR".into(),
-            source: CostSource::Unpriced,
-        }))
-        .unwrap();
-    summary
-        .record_terminal(Some(&CostObservation {
-            amount: Some(0.0),
-            currency: "JPY".into(),
-            source: CostSource::NoCharge,
-        }))
-        .unwrap();
-    summary.record_acp_attributed("USD", 0.35, 99.0).unwrap();
-    summary.record_terminal(None).unwrap();
-
-    let currencies: Vec<_> = summary
-        .currencies
-        .iter()
-        .map(|entry| entry.currency.as_str())
-        .collect();
-    assert_eq!(currencies, ["EUR", "JPY", "USD"], "sorted, never merged");
-    let usd = &summary.currencies[2];
-    assert_eq!(usd.native_estimated, Some(0.75));
-    assert_eq!(usd.reported_acp_attributed, Some(0.35));
-    assert_eq!(usd.reported_acp_lifetime, Some(99.0));
-    assert!((usd.known_attributed_total.unwrap() - 1.1).abs() < 1e-9);
-    assert_eq!(usd.completeness, Completeness::Complete);
-    let eur = &summary.currencies[0];
-    assert_eq!(eur.known_attributed_total, Some(1.0));
-    assert_eq!(eur.completeness, Completeness::Partial);
-    let jpy = &summary.currencies[1];
-    assert_eq!(jpy.native_estimated, Some(0.0), "no charge is a real zero");
-    assert_eq!(jpy.completeness, Completeness::Complete);
-    assert_eq!(summary.observations_without_cost, 1);
-
-    summary.mark_partial("JPY");
-    assert_eq!(summary.currencies[1].completeness, Completeness::Partial);
 }
 
 #[test]
@@ -461,6 +316,14 @@ fn history_query_is_keyset_only_and_bounded() {
         kind: StatisticsRecordKind::Native,
         observation: acp_prompt("acp:7:3"),
     };
+    assert_eq!(
+        record.cost_summary().standard.completeness,
+        CostCompleteness::Unknown
+    );
+    assert_eq!(
+        record.cost_summary().actual.completeness,
+        CostCompleteness::Unknown
+    );
     let cursor = record.cursor();
     assert_eq!(
         cursor,
@@ -583,10 +446,6 @@ fn statistics_enums_keep_their_stable_camel_case_labels() {
         "legacyUnknown"
     );
     assert_eq!(
-        serde_json::to_value(CostSource::PriceEstimate).unwrap(),
-        "priceEstimate"
-    );
-    assert_eq!(
         serde_json::to_value(StatisticsInput::ExecutionEnded).unwrap(),
         "executionEnded"
     );
@@ -614,6 +473,14 @@ fn statistics_enums_keep_their_stable_camel_case_labels() {
     let terminal =
         serde_json::to_value(StatisticsInput::Terminal(Box::new(acp_prompt("acp:7:3")))).unwrap();
     assert_eq!(terminal["terminal"]["recordId"], "acp:7:3");
+    assert_eq!(
+        terminal["terminal"]["costs"]["standard"]["value"]["kind"],
+        "unknown"
+    );
+    assert_eq!(
+        terminal["terminal"]["costs"]["actual"]["value"]["kind"],
+        "unknown"
+    );
     assert_eq!(terminal["terminal"]["correlation"]["runId"], "run-3");
     assert_eq!(
         serde_json::from_value::<StatisticsInput>(terminal).unwrap(),

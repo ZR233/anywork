@@ -298,7 +298,8 @@ fn run() -> Result<()> {
     let mut artifacts = Artifacts::create(&artifact_root)?;
     let lockfile = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.lock");
     artifacts.record(json!({
-        "kind": "run", "contractVersion": 1, "metadata": metadata,
+        "kind": "run", "contractVersion": 2, "metadata": metadata,
+        "costContract": "standard/actual decimal; same case IDs and fixture scale",
         "lockfileSha256": hex::encode(Sha256::digest(std::fs::read(lockfile)?)),
         "seed": SEED, "tokioWorkerThreads": TOKIO_WORKER_THREADS, "blockingThreads": BLOCKING_THREADS,
         "os": std::env::consts::OS, "architecture": std::env::consts::ARCH,

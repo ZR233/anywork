@@ -72,13 +72,23 @@ struct Definition {
 impl Definition {
     fn instantiate(&self, family: &ModelFamily) -> ModelDefinition {
         let pricing = if self.tiers.is_empty() {
-            ModelPricing::Unknown
+            None
         } else {
-            ModelPricing::published(
-                "CNY",
-                self.tiers.to_vec(),
-                "https://open.bigmodel.cn/pricing",
-            )
+            Some(pl_model_wire::model::StandardTariff {
+                model_identity: pl_model_wire::model::CanonicalModelId::new("zhipu", self.id)
+                    .expect("catalog identity"),
+                pricing: ModelPricing::rates(
+                    pl_model_wire::model::Currency::new("CNY").expect("catalog currency"),
+                    self.tiers.to_vec(),
+                ),
+                source: pl_model_wire::model::TariffSource {
+                    kind: pl_model_wire::model::TariffSourceKind::Official,
+                    reference: "https://open.bigmodel.cn/pricing".into(),
+                    verified_at: 1_788_566_400,
+                    service_tier: None,
+                    version: None,
+                },
+            })
         };
         family.instantiate(ModelInstanceSpec {
             model_id: self.id,
@@ -92,38 +102,23 @@ impl Definition {
     }
 }
 
-const fn context_tiers(short: TokenPriceTier, long: TokenPriceTier) -> [TokenPriceTier; 2] {
-    const THRESHOLD: u64 = 32_000;
-    [
-        TokenPriceTier {
-            input_until: Some(THRESHOLD),
-            ..short
-        },
-        TokenPriceTier {
-            input_from: THRESHOLD,
-            ..long
-        },
-    ]
+const fn context_tiers(mut short: TokenPriceTier, mut long: TokenPriceTier) -> [TokenPriceTier; 2] {
+    short.input_until = Some(32_000);
+    long.input_from = 32_000;
+    [short, long]
 }
 
 const fn context_output_tiers(
-    short: TokenPriceTier,
-    medium: TokenPriceTier,
-    long: TokenPriceTier,
+    mut short: TokenPriceTier,
+    mut medium: TokenPriceTier,
+    mut long: TokenPriceTier,
 ) -> [TokenPriceTier; 3] {
-    let [short, long] = context_tiers(short, long);
-    [
-        TokenPriceTier {
-            output_until: Some(200),
-            ..short
-        },
-        TokenPriceTier {
-            input_until: short.input_until,
-            output_from: 200,
-            ..medium
-        },
-        long,
-    ]
+    short.input_until = Some(32_000);
+    short.output_until = Some(200);
+    medium.input_until = Some(32_000);
+    medium.output_from = 200;
+    long.input_from = 32_000;
+    [short, medium, long]
 }
 
 pub fn models() -> Vec<ModelDefinition> {

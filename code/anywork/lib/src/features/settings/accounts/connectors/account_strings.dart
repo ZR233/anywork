@@ -26,7 +26,6 @@ AccountStrings accountStrings(AppLocalizations l10n) => AccountStrings({
   'chatGptOpenLinkFailed': l10n.accountsChatGptOpenLinkFailed,
   'chatGptOpenUsageFailed': l10n.accountsChatGptOpenUsageFailed,
   'setDefaultOnCreate': l10n.accountsSetDefaultOnCreate,
-  'setDefaultOnCreateHint': l10n.accountsSetDefaultOnCreateHint,
   'createdDefaultIncomplete': l10n.accountsCreatedDefaultIncomplete,
   'unknownTemplate': l10n.settingsAccountTemplateUnavailable,
   'notFound': l10n.accountsTargetMissing,

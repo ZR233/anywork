@@ -182,10 +182,11 @@ AccountSettingsView _accountSettingsFromFrb(
     modelCatalog: catalog == null
         ? const ModelCatalogStatusView()
         : _modelCatalogStatusFromFrb(catalog.modelCatalog),
-    billingKind: _billingKindFromFrb(value.billingKind),
-    billingKindOverride: value.billingKindOverride == null
+    billingPolicy: billingPolicyFromFrb(value.billingPolicy),
+    inferredBillingPolicy: billingPolicyFromFrb(value.inferredBillingPolicy),
+    billingPolicyOverride: value.billingPolicyOverride == null
         ? null
-        : _billingKindFromFrb(value.billingKindOverride!),
+        : billingPolicyFromFrb(value.billingPolicyOverride!),
     modelEnabledOverrides: Map.unmodifiable(value.modelEnabledOverrides),
     id: value.accountId,
     templateId: value.templateId,

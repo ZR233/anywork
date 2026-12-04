@@ -2,7 +2,6 @@ import 'package:anywork_client/models.dart';
 import 'package:anywork_client/model_directory.dart';
 import 'package:anywork_client/statistics.dart' show StatisticsEvidence;
 import 'package:anywork_client/studio_client.dart' show ModelRouteQueries;
-import 'package:flutter/foundation.dart' show listEquals;
 
 /// Context values are split from the Thread runtime so the context
 /// ring/detail does not rebuild for a throughput-only runtime update.
@@ -15,7 +14,6 @@ class StudioContextProjection {
     required this.maxContextWindow,
     required this.autoCompactLimit,
     required this.totalTokens,
-    required this.costLabel,
     required this.promptTokens,
     required this.completionTokens,
     required this.cachedPromptTokens,
@@ -23,9 +21,8 @@ class StudioContextProjection {
     required this.reasoningTokens,
     required this.inferenceCount,
     required this.cacheUsage,
-    required this.estimatedCosts,
-    required this.estimatedCacheSavings,
-    required this.hasUnpricedUsage,
+    this.costs = CostSummary.empty,
+    this.pricing,
     required this.hasIncompleteUsage,
     this.usageDiagnostics = const ThreadUsageDiagnostics.empty(),
   });
@@ -36,6 +33,7 @@ class StudioContextProjection {
     required ThreadModelRouteView? modelRoute,
     required List<ModelSelectionAccount> accounts,
     required bool isBusy,
+    UsagePricingSummary? pricing,
   }) {
     final live = runtime.liveUsage;
     final route = modelRoute;
@@ -58,7 +56,6 @@ class StudioContextProjection {
           ? runtime.autoCompactLimit
           : currentModel.context.autoCompactLimit,
       totalTokens: runtime.totalTokens,
-      costLabel: runtime.costLabel,
       promptTokens: runtime.promptTokens,
       completionTokens: runtime.completionTokens,
       cachedPromptTokens: runtime.cachedPromptTokens,
@@ -66,9 +63,8 @@ class StudioContextProjection {
       reasoningTokens: runtime.reasoningTokens,
       inferenceCount: runtime.inferenceCount,
       cacheUsage: runtime.cacheUsage,
-      estimatedCosts: runtime.estimatedCosts,
-      estimatedCacheSavings: runtime.estimatedCacheSavings,
-      hasUnpricedUsage: runtime.hasUnpricedUsage,
+      costs: runtime.costs,
+      pricing: pricing,
       hasIncompleteUsage: runtime.hasIncompleteUsage,
       usageDiagnostics: runtime.usageDiagnostics,
     );
@@ -85,7 +81,6 @@ class StudioContextProjection {
   /// 最终生效的自动压缩阈值，上下文进度的分母；未知为 `null`。
   final int? autoCompactLimit;
   final int totalTokens;
-  final String costLabel;
   final int promptTokens;
   final int completionTokens;
   final int cachedPromptTokens;
@@ -93,9 +88,8 @@ class StudioContextProjection {
   final int reasoningTokens;
   final int inferenceCount;
   final CacheUsageView cacheUsage;
-  final List<RuntimeCostView> estimatedCosts;
-  final List<RuntimeCostView> estimatedCacheSavings;
-  final bool hasUnpricedUsage;
+  final CostSummary costs;
+  final UsagePricingSummary? pricing;
   final bool hasIncompleteUsage;
   final ThreadUsageDiagnostics usageDiagnostics;
 
@@ -113,7 +107,6 @@ class StudioContextProjection {
             maxContextWindow == other.maxContextWindow &&
             autoCompactLimit == other.autoCompactLimit &&
             totalTokens == other.totalTokens &&
-            costLabel == other.costLabel &&
             promptTokens == other.promptTokens &&
             completionTokens == other.completionTokens &&
             cachedPromptTokens == other.cachedPromptTokens &&
@@ -121,9 +114,8 @@ class StudioContextProjection {
             reasoningTokens == other.reasoningTokens &&
             inferenceCount == other.inferenceCount &&
             cacheUsage == other.cacheUsage &&
-            listEquals(estimatedCosts, other.estimatedCosts) &&
-            listEquals(estimatedCacheSavings, other.estimatedCacheSavings) &&
-            hasUnpricedUsage == other.hasUnpricedUsage &&
+            costs == other.costs &&
+            pricing == other.pricing &&
             hasIncompleteUsage == other.hasIncompleteUsage &&
             usageDiagnostics == other.usageDiagnostics;
   }
@@ -137,7 +129,6 @@ class StudioContextProjection {
     maxContextWindow,
     autoCompactLimit,
     totalTokens,
-    costLabel,
     promptTokens,
     completionTokens,
     cachedPromptTokens,
@@ -145,9 +136,8 @@ class StudioContextProjection {
     reasoningTokens,
     inferenceCount,
     cacheUsage,
-    Object.hashAll(estimatedCosts),
-    Object.hashAll(estimatedCacheSavings),
-    hasUnpricedUsage,
+    costs,
+    pricing,
     hasIncompleteUsage,
     usageDiagnostics,
   );

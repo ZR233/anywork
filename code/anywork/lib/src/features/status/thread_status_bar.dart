@@ -1,3 +1,5 @@
+import '../../presentation/providers/agent_statistics_providers.dart';
+
 import 'dart:async';
 
 import 'package:anywork_client/statistics.dart' show StatisticsEvidence;
@@ -241,6 +243,8 @@ class _ContextUsageConnector extends ConsumerWidget {
     final compacting = command.pending;
     return ContextUsageReadout(
       projection: projection,
+      sessionId: ref.watch(agentKeyForThreadProvider(threadId))?.sessionId,
+      historyThreadId: threadId,
       compacting: compacting,
       compactionFailed: command.error != null,
       onCompact: busy || compacting || !projection.hasUsage

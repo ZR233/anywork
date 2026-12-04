@@ -94,10 +94,14 @@ async fn restored_v2_multi_record_instructions_are_normalized_once() -> Result<(
         "migration fixture",
         "http://127.0.0.1:0",
     );
+    let account_id = AccountId::new("migration-account")?;
     let route = ResolvedModelRoute {
-        pricing_mode: Default::default(),
+        billing_context: crate::test_support::unknown_billing_context(
+            &account_id,
+            &model_info.base.slug,
+        ),
         role: crate::config::root_agent_route_id(),
-        account_id: AccountId::new("migration-account")?,
+        account_id,
         endpoint,
         context: model_info
             .resolve_context(None, pl_model::model::AutoCompactDefaultPolicy::Bundled),

@@ -45,7 +45,10 @@ pub struct AccountSummary {
     pub chatgpt_account: Option<crate::ChatGptAccountInfo>,
     pub is_default: bool,
     pub billing_kind: Option<crate::BillingKind>,
-    pub billing_kind_override: Option<crate::BillingKind>,
+    #[schema(value_type = Option<Object>)]
+    pub billing_policy: Option<crate::BillingPolicy>,
+    #[schema(value_type = Option<Object>)]
+    pub billing_policy_override: Option<crate::BillingPolicy>,
     pub credential_ready: Option<bool>,
     pub usage_query_revision: Option<u64>,
     /// Configured ACP availability only; not evidence of connection or authentication.

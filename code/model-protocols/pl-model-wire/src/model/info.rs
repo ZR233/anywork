@@ -30,7 +30,12 @@ pub struct ModelExtras {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_output_tokens: Option<u64>,
     #[serde(skip_serializing_if = "is_default")]
+    /// Account-specific rate candidate; never an official standard tariff.
     pub pricing: super::ModelPricing,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub standard_tariff: Option<super::StandardTariff>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_pricing_source: Option<super::TariffSource>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub parameters: Vec<ModelParameter>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -559,6 +564,15 @@ impl ModelDefinition {
                 model: self.base.slug.clone(),
                 protocol: self.extra.binding.transport.protocol,
             });
+        }
+        if let Some(tariff) = &self.extra.standard_tariff {
+            tariff
+                .pricing
+                .validate()
+                .map_err(|source| ModelProfileError::InvalidPricing {
+                    model: self.base.slug.clone(),
+                    source,
+                })?;
         }
         self.extra
             .pricing

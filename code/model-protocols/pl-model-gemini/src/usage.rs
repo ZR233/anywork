@@ -73,7 +73,7 @@ impl GeminiUsageMetadata {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pl_model_types::model::{PricingMode, PricingOutcome};
+    use pl_model_types::model::*;
 
     #[test]
     fn empty_metadata_with_only_traffic_type_yields_none() {
@@ -149,25 +149,35 @@ mod tests {
             }"#,
         )
         .unwrap();
-        let miss_accounting = hydrogen.extra.pricing.account(
-            miss.to_usage_report().unwrap(),
-            PricingMode::Catalog,
-            0,
-        );
-        let PricingOutcome::Estimated {
-            cost,
-            cache_savings,
-        } = miss_accounting.pricing
-        else {
-            panic!(
-                "expected estimated cost on cache miss, got {:?}",
-                miss_accounting.pricing
-            );
+        let tariff = hydrogen.extra.standard_tariff.clone().unwrap();
+        let ctx = BillingContext {
+            account_id: pl_model_types::config::AccountId::new("test").unwrap(),
+            account_model_id: None,
+            model_identity: tariff.model_identity.clone(),
+            started_at: 0,
+            service_tier: None,
+            standard_tariff: Some(tariff),
+            billing_policy: BillingPolicy::Metered {
+                tariff: AccountTariff::Standard,
+            },
         };
-        assert_eq!(cost.currency, "USD");
-        // (1000 * 1.50 + 500 * 7.50) / 1_000_000 = 0.00525
-        assert!((cost.amount - 0.00525).abs() < 1e-12);
-        assert_eq!(cache_savings.unwrap().amount, 0.0);
+        let miss_accounting =
+            account_usage(miss.to_usage_report().unwrap(), &ctx, &ChargeEvidence::None);
+        let CostValue::Known { amount, .. } = &miss_accounting.costs.standard.value else {
+            panic!("expected priced miss")
+        };
+        assert_eq!(amount.currency.as_str(), "USD");
+        assert_eq!(amount.amount, parse_decimal("0.00525").unwrap());
+        assert_eq!(
+            miss_accounting
+                .costs
+                .standard
+                .breakdown
+                .as_ref()
+                .unwrap()
+                .cache_savings,
+            Some(Decimal::ZERO)
+        );
 
         let hit: GeminiUsageMetadata = serde_json::from_str(
             r#"{
@@ -180,23 +190,20 @@ mod tests {
         )
         .unwrap();
         let hit_accounting =
-            hydrogen
-                .extra
-                .pricing
-                .account(hit.to_usage_report().unwrap(), PricingMode::Catalog, 0);
-        let PricingOutcome::Estimated {
-            cost,
-            cache_savings,
-        } = hit_accounting.pricing
-        else {
-            panic!(
-                "expected estimated cost on cache hit, got {:?}",
-                hit_accounting.pricing
-            );
+            account_usage(hit.to_usage_report().unwrap(), &ctx, &ChargeEvidence::None);
+        let CostValue::Known { amount, .. } = &hit_accounting.costs.standard.value else {
+            panic!("expected priced hit")
         };
-        // (4000 * 1.50 + 6000 * 0.075 + 200 * 7.50) / 1_000_000 = 0.00795
-        assert!((cost.amount - 0.00795).abs() < 1e-12);
-        // 6000 * (1.50 - 0.075) / 1_000_000 = 0.00855
-        assert!((cache_savings.unwrap().amount - 0.00855).abs() < 1e-12);
+        assert_eq!(amount.amount, parse_decimal("0.00795").unwrap());
+        assert_eq!(
+            hit_accounting
+                .costs
+                .standard
+                .breakdown
+                .as_ref()
+                .unwrap()
+                .cache_savings,
+            Some(parse_decimal("0.00855").unwrap())
+        );
     }
 }

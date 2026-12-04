@@ -113,7 +113,7 @@ impl StudioRuntime {
                             name,
                             base_url,
                             secret: request.secret,
-                            initial_billing_kind: None,
+                            initial_billing_policy: None,
                             custom_models,
                             model_connection_modes: account
                                 .connection_overrides()

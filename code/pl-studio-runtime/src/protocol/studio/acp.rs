@@ -42,6 +42,9 @@ pub struct AcpAccountSettings {
     pub name: String,
     pub template: Option<AcpProvider>,
     pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<Object>)]
+    pub billing_policy: Option<crate::BillingPolicy>,
     pub command: Option<String>,
     pub args: Vec<String>,
     pub env: std::collections::BTreeMap<String, String>,
@@ -90,6 +93,20 @@ pub struct AcpAccountUpdate {
     pub env: std::collections::BTreeMap<String, String>,
     #[serde(default = "enabled_by_default")]
     pub enabled: bool,
+    /// Omission preserves the saved policy; null clears it; an object sets it.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "billing_policy_intent"
+    )]
+    #[schema(value_type = Option<Object>, nullable = true)]
+    pub billing_policy: Option<crate::BillingPolicyIntent>,
+}
+
+fn billing_policy_intent<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<crate::BillingPolicyIntent>, D::Error> {
+    crate::BillingPolicyIntent::deserialize(deserializer).map(Some)
 }
 
 fn enabled_by_default() -> bool {
@@ -587,5 +604,43 @@ mod tests {
         let mut unknown_field = serde_json::to_value(&busy).expect("serialize busy account");
         unknown_field["activeOperation"]["unexpected"] = serde_json::json!(1);
         assert!(serde_json::from_value::<AcpAuthAccount>(unknown_field).is_err());
+    }
+}
+
+#[cfg(test)]
+mod billing_tests {
+    use super::*;
+
+    #[test]
+    fn account_update_distinguishes_omission_clear_and_explicit_unknown() -> anyhow::Result<()> {
+        let mut wire = serde_json::json!({"accountId":"peer","name":"Peer","command":"peer"});
+        let omitted: AcpAccountUpdate = serde_json::from_value(wire.clone())?;
+        assert!(omitted.billing_policy.is_none());
+        assert!(
+            serde_json::to_value(&omitted)?
+                .get("billingPolicy")
+                .is_none()
+        );
+
+        wire["billingPolicy"] = serde_json::Value::Null;
+        let cleared: AcpAccountUpdate = serde_json::from_value(wire.clone())?;
+        assert_eq!(
+            cleared.billing_policy,
+            Some(crate::BillingPolicyIntent::clear())
+        );
+        assert_eq!(
+            serde_json::to_value(&cleared)?.get("billingPolicy"),
+            Some(&serde_json::Value::Null)
+        );
+
+        wire["billingPolicy"] = serde_json::to_value(crate::BillingPolicy::Unknown)?;
+        let set: AcpAccountUpdate = serde_json::from_value(wire)?;
+        assert_eq!(
+            set.billing_policy,
+            Some(crate::BillingPolicyIntent::set(
+                crate::BillingPolicy::Unknown
+            ))
+        );
+        Ok(())
     }
 }

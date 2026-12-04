@@ -38,6 +38,8 @@ pub struct AcpServiceDefinition {
     pub enabled: bool,
     pub launch: AcpLaunch,
     pub env: BTreeMap<String, String>,
+    /// Explicit actual-charge policy. Absence makes no claim about coverage.
+    pub billing_policy: Option<crate::BillingPolicy>,
 }
 
 impl std::fmt::Debug for AcpServiceDefinition {
@@ -67,6 +69,8 @@ struct Document {
     template: Option<AcpProvider>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     env: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    billing_policy: Option<crate::BillingPolicy>,
 }
 
 const fn enabled() -> bool {
@@ -111,6 +115,7 @@ impl AcpServiceDefinition {
             enabled: true,
             launch: AcpLaunch::Template(template),
             env: BTreeMap::new(),
+            billing_policy: None,
         }
     }
 
@@ -179,6 +184,7 @@ impl AcpServiceDefinition {
             enabled: document.enabled,
             launch,
             env: document.env,
+            billing_policy: document.billing_policy,
         };
         definition.validate()?;
         Ok(definition)
@@ -201,6 +207,7 @@ impl AcpServiceDefinition {
             args,
             template,
             env: self.env.clone(),
+            billing_policy: self.billing_policy.clone(),
         })
         .map_err(|_| invalid("could not encode ACP definition"))
     }

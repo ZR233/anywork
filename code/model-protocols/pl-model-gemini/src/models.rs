@@ -54,7 +54,14 @@ const MODELS: &[Definition] = &[
         auto_compact_token_limit: DEFAULT_AUTO_COMPACT_TOKEN_LIMIT,
         thinking_levels: LEVEL_EXTENDED,
         default_thinking_level: "high",
-        pricing: TokenPriceTier::flat(1.50, 7.50, Some(0.075), None),
+        pricing: TokenPriceTier::flat(
+            pl_model_wire::model::Decimal::from_parts(150, 0, 0, false, 2),
+            pl_model_wire::model::Decimal::from_parts(750, 0, 0, false, 2),
+            Some(pl_model_wire::model::Decimal::from_parts(
+                75, 0, 0, false, 3,
+            )),
+            None,
+        ),
     },
     Definition {
         id: "gemini-4-neon",
@@ -65,7 +72,14 @@ const MODELS: &[Definition] = &[
         auto_compact_token_limit: DEFAULT_AUTO_COMPACT_TOKEN_LIMIT,
         thinking_levels: LEVEL_EXTENDED,
         default_thinking_level: "high",
-        pricing: TokenPriceTier::flat(3.00, 15.00, Some(0.15), None),
+        pricing: TokenPriceTier::flat(
+            pl_model_wire::model::Decimal::from_parts(300, 0, 0, false, 2),
+            pl_model_wire::model::Decimal::from_parts(1500, 0, 0, false, 2),
+            Some(pl_model_wire::model::Decimal::from_parts(
+                15, 0, 0, false, 2,
+            )),
+            None,
+        ),
     },
     Definition {
         id: "gemini-4-argon",
@@ -78,7 +92,14 @@ const MODELS: &[Definition] = &[
         thinking_levels: LEVEL_STANDARD,
         default_thinking_level: "medium",
         // Published introductory rate through 2026-11-30; standard rate starts 2026-12-01.
-        pricing: TokenPriceTier::flat(2.00, 10.00, Some(0.10), None),
+        pricing: TokenPriceTier::flat(
+            pl_model_wire::model::Decimal::from_parts(200, 0, 0, false, 2),
+            pl_model_wire::model::Decimal::from_parts(1000, 0, 0, false, 2),
+            Some(pl_model_wire::model::Decimal::from_parts(
+                10, 0, 0, false, 2,
+            )),
+            None,
+        ),
     },
     Definition {
         id: "gemini-4-carbon",
@@ -91,18 +112,34 @@ const MODELS: &[Definition] = &[
         thinking_levels: LEVEL_STANDARD,
         default_thinking_level: "medium",
         // Published introductory rate through 2026-11-30; standard rate starts 2026-12-01.
-        pricing: TokenPriceTier::flat(2.00, 10.00, Some(0.10), None),
+        pricing: TokenPriceTier::flat(
+            pl_model_wire::model::Decimal::from_parts(200, 0, 0, false, 2),
+            pl_model_wire::model::Decimal::from_parts(1000, 0, 0, false, 2),
+            Some(pl_model_wire::model::Decimal::from_parts(
+                10, 0, 0, false, 2,
+            )),
+            None,
+        ),
     },
 ];
 
 impl Definition {
     fn instantiate(&self, family: &ModelFamily) -> ModelDefinition {
-        let pricing = ModelPricing::published_at(
-            "USD",
-            vec![self.pricing.clone()],
-            PRICING_SOURCE,
-            VERIFIED_AT,
-        );
+        let pricing = Some(pl_model_wire::model::StandardTariff {
+            model_identity: pl_model_wire::model::CanonicalModelId::new("google", self.id)
+                .expect("catalog identity"),
+            pricing: ModelPricing::rates(
+                pl_model_wire::model::Currency::new("USD").expect("catalog currency"),
+                vec![self.pricing.clone()],
+            ),
+            source: pl_model_wire::model::TariffSource {
+                kind: pl_model_wire::model::TariffSourceKind::Official,
+                reference: PRICING_SOURCE.into(),
+                verified_at: VERIFIED_AT,
+                service_tier: None,
+                version: None,
+            },
+        });
         let mut model = family.instantiate(ModelInstanceSpec {
             model_id: self.id,
             display_name: self.name,
@@ -263,33 +300,33 @@ mod tests {
                 "gemini-4-hydrogen",
                 &["low", "medium", "high", "xhigh"][..],
                 "high",
-                1.50,
-                7.50,
-                0.075,
+                pl_model_wire::model::parse_decimal("1.50").unwrap(),
+                pl_model_wire::model::parse_decimal("7.50").unwrap(),
+                pl_model_wire::model::parse_decimal("0.075").unwrap(),
             ),
             (
                 "gemini-4-neon",
                 &["low", "medium", "high", "xhigh"][..],
                 "high",
-                3.00,
-                15.00,
-                0.15,
+                pl_model_wire::model::parse_decimal("3.00").unwrap(),
+                pl_model_wire::model::parse_decimal("15.00").unwrap(),
+                pl_model_wire::model::parse_decimal("0.15").unwrap(),
             ),
             (
                 "gemini-4-argon",
                 &["low", "medium", "high"][..],
                 "medium",
-                2.00,
-                10.00,
-                0.10,
+                pl_model_wire::model::parse_decimal("2.00").unwrap(),
+                pl_model_wire::model::parse_decimal("10.00").unwrap(),
+                pl_model_wire::model::parse_decimal("0.10").unwrap(),
             ),
             (
                 "gemini-4-carbon",
                 &["low", "medium", "high"][..],
                 "medium",
-                2.00,
-                10.00,
-                0.10,
+                pl_model_wire::model::parse_decimal("2.00").unwrap(),
+                pl_model_wire::model::parse_decimal("10.00").unwrap(),
+                pl_model_wire::model::parse_decimal("0.10").unwrap(),
             ),
         ];
 
@@ -342,20 +379,21 @@ mod tests {
                 assert!(wire.remove.is_empty());
             }
 
+            let tariff = model.extra.standard_tariff.as_ref().unwrap();
+            assert_eq!(tariff.model_identity.provider_id(), "google");
+            assert_eq!(tariff.model_identity.model_id(), slug);
             let ModelPricing::Rates {
                 currency,
                 tiers,
                 weekly_adjustment,
-                source,
-                verified_at,
-            } = &model.extra.pricing
+            } = &tariff.pricing
             else {
                 panic!("expected published USD pricing for {slug}");
             };
-            assert_eq!(currency, "USD");
+            assert_eq!(currency.as_str(), "USD");
             assert!(weekly_adjustment.is_none());
-            assert_eq!(source, PRICING_SOURCE);
-            assert_eq!(*verified_at, VERIFIED_AT);
+            assert_eq!(tariff.source.reference, PRICING_SOURCE);
+            assert_eq!(tariff.source.verified_at, VERIFIED_AT);
             assert_eq!(tiers.len(), 1);
             let tier = &tiers[0];
             assert_eq!(tier.input_from, 0);

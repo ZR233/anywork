@@ -5,15 +5,16 @@ use serde::{Deserialize, Serialize};
 use version_migrate::{IntoDomain, Versioned};
 
 use super::VERSION_KEY;
-use crate::config::document_wire::{MainWire, ModelDeclaration34};
+use crate::config::document_wire::MainWire;
 use crate::toml_schema;
+use pl_model::config::AccountConfig;
 
 const ENTITY: &str = "studio-config";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Versioned)]
-#[versioned(version = "35.0.0")]
+#[versioned(version = "36.0.0")]
 #[serde(transparent)]
-pub(in crate::config) struct MainDocument(pub(in crate::config) MainWire<ModelDeclaration34>);
+pub(in crate::config) struct MainDocument(pub(in crate::config) MainWire<AccountConfig>);
 
 impl IntoDomain<MainDocument> for MainDocument {
     fn into_domain(self) -> Self {
@@ -84,12 +85,12 @@ mod tests {
         let config = crate::config::StudioConfig::default_config()?;
         let encoded = MainDocument::from_config(&config)?.encode()?;
         let original: toml::Table = toml::from_str(&encoded)?;
-        assert_eq!(original[VERSION_KEY].as_integer(), Some(35));
+        assert_eq!(original[VERSION_KEY].as_integer(), Some(36));
         assert_eq!(
             decode_main(Path::new("current.toml"), &encoded)?.into_config()?,
             config
         );
-        for version in (18..35).chain([0, -1, 36]) {
+        for version in (18..36).chain([0, -1, 37]) {
             let mut table = original.clone();
             table.insert(VERSION_KEY.into(), version.into());
             assert!(
@@ -100,7 +101,7 @@ mod tests {
         let mut table = original.clone();
         table.remove(VERSION_KEY);
         assert!(decode_main(Path::new("missing.toml"), &toml::to_string(&table)?).is_err());
-        table.insert(VERSION_KEY.into(), "35.0.0".into());
+        table.insert(VERSION_KEY.into(), "36.0.0".into());
         assert!(decode_main(Path::new("semver.toml"), &toml::to_string(&table)?).is_err());
         let mut table = original;
         table.insert("unknown_current_field".into(), true.into());

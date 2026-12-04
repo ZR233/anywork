@@ -1,7 +1,10 @@
 use pl_model::{
     PureError,
     config::{AccountId, AgentRoleId, ResolvedModelRoute},
-    model::{AutoCompactDefaultPolicy, ModelDefinition, ModelTransportProfile, PricingMode},
+    model::{
+        AccountTariff, AutoCompactDefaultPolicy, BillingContext, BillingPolicy, CanonicalModelId,
+        ModelDefinition, ModelTransportProfile,
+    },
     protocol::providers::openai,
     runtime::{ThreadModel, from_route},
 };
@@ -68,14 +71,43 @@ impl ModelTarget {
                 "OpenAI API key cannot be empty".into(),
             ));
         }
-        let mut model = ModelDefinition::compatible(model_id);
+        let mut model = pl_model::model::bundled_model_definition("openai")
+            .map_err(|error| PureError::ConfigError(error.to_string()))?
+            .models
+            .into_iter()
+            .find(|model| model.base.slug == *model_id)
+            .unwrap_or_else(|| ModelDefinition::compatible(model_id));
         model
             .extra
             .binding
             .set_transport(ModelTransportProfile::responses_http());
         let context = model.resolve_context(None, AutoCompactDefaultPolicy::Bundled);
         Ok(ResolvedModelRoute {
-            pricing_mode: PricingMode::Catalog,
+            billing_context: BillingContext {
+                account_id: AccountId::new("openai")?,
+                account_model_id: None,
+                model_identity: model
+                    .extra
+                    .standard_tariff
+                    .as_ref()
+                    .map(|tariff| tariff.model_identity.clone())
+                    .unwrap_or(
+                        CanonicalModelId::new("unresolved", model.base.slug.clone())
+                            .map_err(|error| PureError::ConfigError(error.to_string()))?,
+                    ),
+                started_at: 0,
+                service_tier: None,
+                standard_tariff: model.extra.standard_tariff.clone(),
+                billing_policy: if endpoint.base_url.trim_end_matches('/')
+                    == "https://api.openai.com/v1"
+                {
+                    BillingPolicy::Metered {
+                        tariff: AccountTariff::Standard,
+                    }
+                } else {
+                    BillingPolicy::Unknown
+                },
+            },
             role: AgentRoleId::new("agent")?,
             account_id: AccountId::new("openai")?,
             endpoint: endpoint.as_ref().clone(),

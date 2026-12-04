@@ -10,7 +10,10 @@ use pl_model::{
         AccountConfig, AccountId, AccountModelCatalogConfig, AgentModelConfig, AgentRoleId,
         BillingKind, ModelRouteConfig, ResolvedModelRoute, builtin_account_catalog,
     },
-    model::{ModelModality, PricingMode, PricingOutcome, UnpricedReason, UsageReport},
+    model::{
+        AccountTariff, BillingPolicy, ChargeEvidence, CostUnknownReason, CostValue, ModelModality,
+        ModelPricing, UsageReport, account_usage, parse_decimal,
+    },
     protocol::{
         FileUploadCapability,
         discovery::{ModelCatalogQuery, ModelCatalogQueryResult},
@@ -176,7 +179,7 @@ fn wrong_minimax_key_fails_endpoint_and_frozen_route_but_missing_key_is_repairab
             assert_eq!(route.endpoint.bearer_token.as_deref(), Some(key));
         }
         account.bearer_token = Some(wrong.into());
-        account.billing_kind = Some(BillingKind::NoCharge);
+        account.billing_policy = Some(BillingPolicy::NoCharge);
         for error in [
             account.to_endpoint().unwrap_err(),
             resolve_fixture(account.clone()).unwrap_err(),
@@ -373,7 +376,7 @@ fn minimax_templates_publish_four_distinct_identities_with_two_shared_catalogs()
             .unwrap();
         assert_eq!(entry.account.bearer_token_env.as_deref(), Some(env));
         assert!(
-            entry.account.billing_kind.is_none(),
+            entry.account.billing_policy.is_none(),
             "default is not a persisted override"
         );
     }
@@ -409,43 +412,38 @@ fn minimax_subscription_keeps_reference_rates_but_does_not_estimate_call_cost() 
             .find(|entry| entry.model.base.slug == M4)
             .unwrap()
             .model;
-        assert_eq!(
-            m4.extra.pricing.catalog_pricing().unwrap().currency,
-            currency
-        );
-        for (overridden_kind, effective_kind) in [
-            (None, BillingKind::Subscription),
-            (Some(BillingKind::Unknown), BillingKind::Unknown),
+        let ModelPricing::Rates {
+            currency: standard_currency,
+            ..
+        } = &m4.extra.standard_tariff.as_ref().unwrap().pricing
+        else {
+            panic!("expected the published regional rates");
+        };
+        assert_eq!(standard_currency.as_str(), currency);
+        for (override_policy, reason) in [
+            (None, CostUnknownReason::UnknownQuotaConsumption),
+            (
+                Some(BillingPolicy::Unknown),
+                CostUnknownReason::UnknownBillingPolicy,
+            ),
         ] {
-            account.billing_kind = overridden_kind;
-            assert_eq!(account.billing_kind().unwrap(), effective_kind);
+            account.billing_policy = override_policy;
             let route = resolve_fixture(account.clone()).unwrap();
-            assert_eq!(route.pricing_mode, PricingMode::Catalog);
-            let accounting =
-                route
-                    .model
-                    .extra
-                    .pricing
-                    .account(usage(), route.pricing_mode, 1_796_342_400);
-            assert_eq!(
-                accounting.pricing,
-                PricingOutcome::Unpriced {
-                    reason: UnpricedReason::MissingPrice
-                },
-                "{id} with {overridden_kind:?}"
-            );
+            let costs = account_usage(usage(), &route.billing_context, &ChargeEvidence::None).costs;
+            assert!(matches!(costs.standard.value, CostValue::Known { .. }));
+            assert_eq!(costs.actual.value, CostValue::Unknown { reason }, "{id}");
         }
 
-        account.billing_kind = Some(BillingKind::Metered);
+        account.billing_policy = Some(BillingPolicy::Metered {
+            tariff: AccountTariff::Standard,
+        });
         let route = resolve_fixture(account.clone()).unwrap();
         assert!(matches!(
-            route
-                .model
-                .extra
-                .pricing
-                .account(usage(), route.pricing_mode, 1_796_342_400)
-                .pricing,
-            PricingOutcome::Estimated { .. }
+            account_usage(usage(), &route.billing_context, &ChargeEvidence::None)
+                .costs
+                .actual
+                .value,
+            CostValue::Known { .. }
         ));
 
         account.base_url = "https://gateway.example.invalid/v1".into();
@@ -459,7 +457,7 @@ fn minimax_subscription_keeps_reference_rates_but_does_not_estimate_call_cost() 
             route.endpoint.service_capabilities.files,
             FileUploadCapability::NONE
         );
-        assert!(route.model.extra.pricing.catalog_pricing().is_none());
+        assert!(route.model.extra.standard_tariff.is_none());
     }
 }
 
@@ -468,8 +466,8 @@ async fn official_templates_keep_separate_prices_and_discovery_only_adds_declare
     tokio::time::timeout(Duration::from_secs(10), async {
         let registry = builtin_account_catalog().unwrap();
         for (region, official_base, currency, prices) in [
-            ("minimax", "https://api.minimax.io/v1", "USD", [(0.80,3.10,0.05),(0.15,0.60,0.015)]),
-            ("minimax-cn", "https://api.minimax.cn/v1", "CNY", [(5.0,20.0,0.30),(1.0,4.0,0.10)]),
+            ("minimax", "https://api.minimax.io/v1", "USD", [("0.80","3.10","0.05"),("0.15","0.60","0.015")]),
+            ("minimax-cn", "https://api.minimax.cn/v1", "CNY", [("5.0","20.0","0.30"),("1.0","4.0","0.10")]),
         ] {
             let template = registry.templates.iter().find(|t| t.id.as_str() == region).unwrap();
             let mut account = template.account.clone();
@@ -480,13 +478,17 @@ async fn official_templates_keep_separate_prices_and_discovery_only_adds_declare
                 let model = &bundled.iter().find(|entry| entry.model.base.slug == id).unwrap().model;
                 assert_eq!(model.base.context_window, Some(1_000_000));
                 assert_eq!(model.extra.max_output_tokens, Some(output));
-                let rates = model.extra.pricing.catalog_pricing().unwrap();
-                assert_eq!(rates.currency, currency);
+                let tariff = model.extra.standard_tariff.as_ref().unwrap();
+                let ModelPricing::Rates { currency: rate_currency, tiers, .. } = &tariff.pricing
+                else {
+                    panic!("expected published rates");
+                };
+                assert_eq!(rate_currency.as_str(), currency);
                 let host = if currency == "USD" { "platform.minimax.io" } else { "platform.minimax.cn" };
-                assert_eq!(rates.source, format!("https://{host}/docs/pricing/overview.md"));
-                assert_eq!(rates.verified_at, 1_796_342_400);
-                let tier = &rates.tiers[0];
-                assert_eq!((tier.input_per_mtok,tier.output_per_mtok,tier.cache_read_per_mtok,tier.cache_write_per_mtok), (input_rate,output_rate,Some(read_rate),None));
+                assert_eq!(tariff.source.reference, format!("https://{host}/docs/pricing/overview.md"));
+                assert_eq!(tariff.source.verified_at, 1_796_342_400);
+                let tier = &tiers[0];
+                assert_eq!((tier.input_per_mtok,tier.output_per_mtok,tier.cache_read_per_mtok,tier.cache_write_per_mtok), (parse_decimal(input_rate).unwrap(), parse_decimal(output_rate).unwrap(), Some(parse_decimal(read_rate).unwrap()), None));
             }
 
             // Updating the host revokes the official rates and upload; it does not silently
@@ -494,7 +496,7 @@ async fn official_templates_keep_separate_prices_and_discovery_only_adds_declare
             let other = if region == "minimax" { "https://api.minimax.cn/v1" } else { "https://api.minimax.io/v1" };
             account.base_url = other.into();
             assert_eq!(account.service_capabilities().unwrap().files, FileUploadCapability::NONE);
-            assert!(account.effective_catalog(None).unwrap().iter().all(|entry| entry.model.extra.pricing.catalog_pricing().is_none()));
+            assert!(account.effective_catalog(None).unwrap().iter().all(|entry| entry.model.extra.standard_tariff.is_none()));
 
             let server = Loopback::new().await;
             account.base_url = server.base();
@@ -517,16 +519,19 @@ async fn official_templates_keep_separate_prices_and_discovery_only_adds_declare
             assert_eq!(m4.base.context_window, Some(1_000_000));
             assert_eq!(m4.extra.max_output_tokens, Some(262_144));
             assert!(m4.extra.capabilities.supports_input_modality(ModelModality::Video));
-            assert!(m4.extra.pricing.catalog_pricing().is_none());
+            assert!(m4.extra.standard_tariff.is_none());
             let old = &effective.iter().find(|entry| entry.model.base.slug == M3).unwrap().model;
             assert!(!old.extra.capabilities.reasoning);
             assert!(!old.extra.capabilities.supports_input_modality(ModelModality::Video));
-            assert!(old.extra.pricing.catalog_pricing().is_none());
+            assert!(old.extra.standard_tariff.is_none());
 
             account.base_url = official_base.into();
             let restored = account.effective_catalog(None).unwrap();
             let m4 = &restored.iter().find(|entry| entry.model.base.slug == M4).unwrap().model;
-            assert_eq!(m4.extra.pricing.catalog_pricing().unwrap().currency, currency);
+            assert_eq!(
+                m4.extra.standard_tariff,
+                bundled.iter().find(|entry| entry.model.base.slug == M4).unwrap().model.extra.standard_tariff
+            );
         }
     }).await.unwrap();
 }
@@ -574,9 +579,12 @@ async fn chat_replays_reasoning_and_real_tool_id_and_accounts_for_cached_input_o
         assert_eq!(first.accounting.usage.input_tokens, Some(1000));
         assert_eq!(first.accounting.usage.cache_read_tokens, Some(800));
         assert_eq!(first.accounting.usage.cache_write_tokens, None);
-        let PricingOutcome::Estimated { cost, .. } = &first.accounting.pricing else { panic!("expected priced usage") };
-        assert_eq!(cost.currency, "USD");
-        assert!((cost.amount - 0.00082).abs() < 1e-12, "{cost:?}");
+        let CostValue::Known { amount, .. } = &first.accounting.costs.standard.value else {
+            panic!("expected priced standard usage");
+        };
+        assert_eq!(amount.currency.as_str(), "USD");
+        assert_eq!(amount.amount, parse_decimal("0.00082").unwrap());
+        assert!(matches!(first.accounting.costs.actual.value, CostValue::Unknown { .. }));
 
         let mut input = vec![prompt.into()];
         input.extend(first.replay.as_ref().unwrap().semantic_input(&first).unwrap());

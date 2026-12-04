@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::mode::ThreadModeId;
-use crate::{InteractionRequest, McpHealthSnapshot, RuntimeCostAmount, TodoListSnapshot, Turn};
+use crate::{InteractionRequest, McpHealthSnapshot, TodoListSnapshot, Turn};
 
 pub const THREAD_SCHEMA_VERSION: u32 = 18;
 
@@ -308,12 +308,10 @@ pub struct ThreadRuntimeUsage {
     pub total_tokens: u64,
     #[serde(default)]
     pub cache_usage: CacheUsageSummary,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub estimated_costs: Vec<RuntimeCostAmount>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub estimated_cache_savings: Vec<RuntimeCostAmount>,
     #[serde(default)]
-    pub has_unpriced_usage: bool,
+    /// Monetary snapshot of committed thread usage; amounts use decimal strings.
+    /// Source-quality record counts cannot be recovered from cumulative thread snapshots.
+    pub costs: pl_studio_statistics::CostSummary,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_generation: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

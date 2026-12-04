@@ -8,7 +8,10 @@ import 'support/agent_statistics_fake_port.dart';
 /// Wire shape produced by the Rust contract (serde camelCase, explicit nulls).
 const _snapshotJson = '''
 {
-  "agent": {"sessionId": "session-1", "agentId": "agent-1"},
+  "agent": {
+    "sessionId": "session-1",
+    "agentId": "agent-1"
+  },
   "ownerEpoch": "owner-epoch-1",
   "revision": 7,
   "updatedAt": 1700000000,
@@ -52,43 +55,65 @@ const _snapshotJson = '''
   },
   "totals": {
     "measured": {
-      "inputTokens": {"known": 1000, "completeness": "complete"},
-      "outputTokens": {"known": 120, "completeness": "partial"},
-      "cacheReadTokens": {"known": 0, "completeness": "unknown"},
-      "cacheWriteTokens": {"known": 0, "completeness": "complete"},
-      "reasoningTokens": {"known": 0, "completeness": "unknown"}
-    },
-    "estimated": {
-      "inputTokens": {"known": 0, "completeness": "unknown"},
-      "outputTokens": {"known": 80, "completeness": "partial"},
-      "cacheReadTokens": {"known": 0, "completeness": "unknown"},
-      "cacheWriteTokens": {"known": 0, "completeness": "unknown"},
-      "reasoningTokens": {"known": 0, "completeness": "unknown"}
-    },
-    "nativeApiAttempts": {"succeeded": 3, "failed": 1, "cancelled": 0, "unknown": 0},
-    "acpPrompts": {"succeeded": 2, "failed": 0, "cancelled": 1, "unknown": 0},
-    "knownInternalApiCalls": {"known": 3, "completeness": "partial"}
-  },
-  "cost": {
-    "currencies": [
-      {
-        "currency": "USD",
-        "nativeEstimated": 0.5,
-        "reportedAcpAttributed": 0.15,
-        "reportedAcpLifetime": 0.35,
-        "knownAttributedTotal": 0.65,
+      "inputTokens": {
+        "known": 1000,
+        "completeness": "complete"
+      },
+      "outputTokens": {
+        "known": 120,
         "completeness": "partial"
       },
-      {
-        "currency": "EUR",
-        "nativeEstimated": null,
-        "reportedAcpAttributed": 1.25,
-        "reportedAcpLifetime": 2.0,
-        "knownAttributedTotal": 1.25,
+      "cacheReadTokens": {
+        "known": 0,
+        "completeness": "unknown"
+      },
+      "cacheWriteTokens": {
+        "known": 0,
         "completeness": "complete"
+      },
+      "reasoningTokens": {
+        "known": 0,
+        "completeness": "unknown"
       }
-    ],
-    "observationsWithoutCost": 2
+    },
+    "estimated": {
+      "inputTokens": {
+        "known": 0,
+        "completeness": "unknown"
+      },
+      "outputTokens": {
+        "known": 80,
+        "completeness": "partial"
+      },
+      "cacheReadTokens": {
+        "known": 0,
+        "completeness": "unknown"
+      },
+      "cacheWriteTokens": {
+        "known": 0,
+        "completeness": "unknown"
+      },
+      "reasoningTokens": {
+        "known": 0,
+        "completeness": "unknown"
+      }
+    },
+    "nativeApiAttempts": {
+      "succeeded": 3,
+      "failed": 1,
+      "cancelled": 0,
+      "unknown": 0
+    },
+    "acpPrompts": {
+      "succeeded": 2,
+      "failed": 0,
+      "cancelled": 1,
+      "unknown": 0
+    },
+    "knownInternalApiCalls": {
+      "known": 3,
+      "completeness": "partial"
+    }
   },
   "health": {
     "liveGap": true,
@@ -96,6 +121,77 @@ const _snapshotJson = '''
     "statisticsGap": false,
     "readFailed": false,
     "measurementUnavailable": true
+  },
+  "costs": {
+    "standard": {
+      "amounts": [
+        {
+          "currency": "USD",
+          "knownAmount": "0.50000000000000000001",
+          "estimatedAmount": "0.50000000000000000001",
+          "confirmedAmount": null
+        },
+        {
+          "currency": "EUR",
+          "knownAmount": "1.25",
+          "estimatedAmount": null,
+          "confirmedAmount": "1.25"
+        }
+      ],
+      "completeness": "partial",
+      "coverage": {
+        "knownNonzeroRecords": 2,
+        "zeroCostRecords": 0,
+        "unknownRecords": 2,
+        "nativeAttempts": {
+          "knownNonzeroRecords": 2,
+          "zeroCostRecords": 0,
+          "unknownRecords": 2,
+          "estimatedRecords": 0,
+          "confirmedRecords": 0,
+          "coveredBySessionReport": 0
+        },
+        "acpPrompts": {
+          "knownNonzeroRecords": 0,
+          "zeroCostRecords": 0,
+          "unknownRecords": 0,
+          "estimatedRecords": 0,
+          "confirmedRecords": 0,
+          "coveredBySessionReport": 0
+        },
+        "sessionReports": [],
+        "arithmeticGap": false,
+        "recordConflict": false
+      }
+    },
+    "actual": {
+      "amounts": [],
+      "completeness": "completeZero",
+      "coverage": {
+        "knownNonzeroRecords": 0,
+        "zeroCostRecords": 4,
+        "unknownRecords": 0,
+        "nativeAttempts": {
+          "knownNonzeroRecords": 0,
+          "zeroCostRecords": 4,
+          "unknownRecords": 0,
+          "estimatedRecords": 0,
+          "confirmedRecords": 0,
+          "coveredBySessionReport": 0
+        },
+        "acpPrompts": {
+          "knownNonzeroRecords": 0,
+          "zeroCostRecords": 0,
+          "unknownRecords": 0,
+          "estimatedRecords": 0,
+          "confirmedRecords": 0,
+          "coveredBySessionReport": 0
+        },
+        "sessionReports": [],
+        "arithmeticGap": false,
+        "recordConflict": false
+      }
+    }
   }
 }
 ''';
@@ -103,7 +199,10 @@ const _snapshotJson = '''
 /// Rust `AgentStatisticsSnapshot::empty` serialized with explicit nulls.
 const _emptySnapshotJson = '''
 {
-  "agent": {"sessionId": "session-1", "agentId": "agent-1"},
+  "agent": {
+    "sessionId": "session-1",
+    "agentId": "agent-1"
+  },
   "ownerEpoch": "owner-epoch-1",
   "revision": 0,
   "updatedAt": 1700000000,
@@ -112,30 +211,130 @@ const _emptySnapshotJson = '''
   "lastCompleted": null,
   "totals": {
     "measured": {
-      "inputTokens": {"known": 0, "completeness": "unknown"},
-      "outputTokens": {"known": 0, "completeness": "unknown"},
-      "cacheReadTokens": {"known": 0, "completeness": "unknown"},
-      "cacheWriteTokens": {"known": 0, "completeness": "unknown"},
-      "reasoningTokens": {"known": 0, "completeness": "unknown"}
+      "inputTokens": {
+        "known": 0,
+        "completeness": "unknown"
+      },
+      "outputTokens": {
+        "known": 0,
+        "completeness": "unknown"
+      },
+      "cacheReadTokens": {
+        "known": 0,
+        "completeness": "unknown"
+      },
+      "cacheWriteTokens": {
+        "known": 0,
+        "completeness": "unknown"
+      },
+      "reasoningTokens": {
+        "known": 0,
+        "completeness": "unknown"
+      }
     },
     "estimated": {
-      "inputTokens": {"known": 0, "completeness": "unknown"},
-      "outputTokens": {"known": 0, "completeness": "unknown"},
-      "cacheReadTokens": {"known": 0, "completeness": "unknown"},
-      "cacheWriteTokens": {"known": 0, "completeness": "unknown"},
-      "reasoningTokens": {"known": 0, "completeness": "unknown"}
+      "inputTokens": {
+        "known": 0,
+        "completeness": "unknown"
+      },
+      "outputTokens": {
+        "known": 0,
+        "completeness": "unknown"
+      },
+      "cacheReadTokens": {
+        "known": 0,
+        "completeness": "unknown"
+      },
+      "cacheWriteTokens": {
+        "known": 0,
+        "completeness": "unknown"
+      },
+      "reasoningTokens": {
+        "known": 0,
+        "completeness": "unknown"
+      }
     },
-    "nativeApiAttempts": {"succeeded": 0, "failed": 0, "cancelled": 0, "unknown": 0},
-    "acpPrompts": {"succeeded": 0, "failed": 0, "cancelled": 0, "unknown": 0},
-    "knownInternalApiCalls": {"known": 0, "completeness": "unknown"}
+    "nativeApiAttempts": {
+      "succeeded": 0,
+      "failed": 0,
+      "cancelled": 0,
+      "unknown": 0
+    },
+    "acpPrompts": {
+      "succeeded": 0,
+      "failed": 0,
+      "cancelled": 0,
+      "unknown": 0
+    },
+    "knownInternalApiCalls": {
+      "known": 0,
+      "completeness": "unknown"
+    }
   },
-  "cost": {"currencies": [], "observationsWithoutCost": 0},
   "health": {
     "liveGap": false,
     "statisticsPending": false,
     "statisticsGap": false,
     "readFailed": false,
     "measurementUnavailable": false
+  },
+  "costs": {
+    "standard": {
+      "amounts": [],
+      "completeness": "empty",
+      "coverage": {
+        "knownNonzeroRecords": 0,
+        "zeroCostRecords": 0,
+        "unknownRecords": 0,
+        "nativeAttempts": {
+          "knownNonzeroRecords": 0,
+          "zeroCostRecords": 0,
+          "unknownRecords": 0,
+          "estimatedRecords": 0,
+          "confirmedRecords": 0,
+          "coveredBySessionReport": 0
+        },
+        "acpPrompts": {
+          "knownNonzeroRecords": 0,
+          "zeroCostRecords": 0,
+          "unknownRecords": 0,
+          "estimatedRecords": 0,
+          "confirmedRecords": 0,
+          "coveredBySessionReport": 0
+        },
+        "sessionReports": [],
+        "arithmeticGap": false,
+        "recordConflict": false
+      }
+    },
+    "actual": {
+      "amounts": [],
+      "completeness": "empty",
+      "coverage": {
+        "knownNonzeroRecords": 0,
+        "zeroCostRecords": 0,
+        "unknownRecords": 0,
+        "nativeAttempts": {
+          "knownNonzeroRecords": 0,
+          "zeroCostRecords": 0,
+          "unknownRecords": 0,
+          "estimatedRecords": 0,
+          "confirmedRecords": 0,
+          "coveredBySessionReport": 0
+        },
+        "acpPrompts": {
+          "knownNonzeroRecords": 0,
+          "zeroCostRecords": 0,
+          "unknownRecords": 0,
+          "estimatedRecords": 0,
+          "confirmedRecords": 0,
+          "coveredBySessionReport": 0
+        },
+        "sessionReports": [],
+        "arithmeticGap": false,
+        "recordConflict": false
+      }
+    }
   }
 }
 ''';
@@ -180,7 +379,8 @@ const _pageJson = '''
         },
         "usageStatus": "legacyUnknown",
         "evidence": "unknown",
-        "cost": null
+        "costs": {"standard": {"value": {"kind": "unknown", "reason": "missingUsage"}, "tariffSnapshot": null, "breakdown": null}, "actual": {"value": {"kind": "unknown", "reason": "missingUsage"}, "tariffSnapshot": null, "breakdown": null}},
+        "acpCostScope": null
       }
     },
     {
@@ -218,7 +418,8 @@ const _pageJson = '''
         },
         "usageStatus": "partial",
         "evidence": "measured",
-        "cost": null
+        "costs": {"standard": {"value": {"kind": "unknown", "reason": "missingUsage"}, "tariffSnapshot": null, "breakdown": null}, "actual": {"value": {"kind": "unknown", "reason": "missingUsage"}, "tariffSnapshot": null, "breakdown": null}},
+        "acpCostScope": null
       }
     }
   ],
@@ -350,18 +551,13 @@ void main() {
       expect(snapshot.totals.acpPrompts.cancelled, 1);
       expect(snapshot.totals.knownInternalApiCalls.knownOrNull, 3);
 
-      expect(snapshot.cost.currencies, hasLength(2));
-      final usd = snapshot.cost.currencies.first;
-      expect(usd.currency, 'USD');
-      expect(usd.nativeEstimated, 0.5);
-      expect(usd.reportedAcpAttributed, 0.15);
-      expect(usd.reportedAcpLifetime, 0.35);
-      expect(usd.knownAttributedTotal, 0.65);
-      expect(usd.completeness, StatisticsCompleteness.partial);
-      final eur = snapshot.cost.currencies[1];
-      expect(eur.nativeEstimated, isNull);
-      expect(eur.knownAttributedTotal, 1.25);
-      expect(snapshot.cost.observationsWithoutCost, 2);
+      final standard = snapshot.costs.standard;
+      expect(standard.amounts.map((row) => row.currency), ['USD', 'EUR']);
+      expect(standard.amounts.first.knownAmount, '0.50000000000000000001');
+      expect(standard.amounts[1].confirmedAmount, '1.25');
+      expect(standard.coverage.unknownRecords, 2);
+      expect(snapshot.costs.actual.amounts, isEmpty);
+      expect(snapshot.costs.actual.completeness, CostCompleteness.completeZero);
 
       expect(snapshot.health.liveGap, isTrue);
       expect(snapshot.health.statisticsPending, isFalse);
@@ -409,14 +605,14 @@ void main() {
           'totals.measured.inputTokens.known',
         ),
         (
-          ['cost', 'currencies', 0, 'nativeEstimated'],
+          ['costs', 'standard', 'amounts', 0, 'knownAmount'],
           -0.5,
-          'cost.currencies[0].nativeEstimated',
+          'costs.standard.amounts[0].knownAmount',
         ),
         (
-          ['cost', 'currencies', 1, 'currency'],
+          ['costs', 'standard', 'amounts', 1, 'currency'],
           ' ',
-          'cost.currencies[1].currency',
+          'costs.standard.amounts[1].currency',
         ),
         (['agent', 'agentId'], '', 'agent.agentId'),
         (['active', 'instanceId'], '', 'active.instanceId'),
@@ -424,7 +620,11 @@ void main() {
         (['health', 'liveGap'], 'true', 'health.liveGap'),
         (['health', 'liveGap'], 1, 'health.liveGap'),
         (['totals'], <Object?>[], 'totals'),
-        (['cost', 'currencies'], {'currency': 'USD'}, 'cost.currencies'),
+        (
+          ['costs', 'standard', 'amounts'],
+          {'currency': 'USD'},
+          'costs.standard.amounts',
+        ),
         (['active', 'contextUsedTokens'], -1, 'active.contextUsedTokens'),
         (
           ['active', 'liveRate', 'tokensPerSecond'],
@@ -505,9 +705,9 @@ void main() {
           'totals.measured.inputTokens.total',
         ),
         (
-          ['cost', 'currencies', 0, 'currencyCode'],
+          ['costs', 'standard', 'amounts', 0, 'currencyCode'],
           'USD',
-          'cost.currencies[0].currencyCode',
+          'costs.standard.amounts[0].currencyCode',
         ),
         (['health', 'admissionFailed'], true, 'health.admissionFailed'),
         (
@@ -543,13 +743,13 @@ void main() {
     test('rejects duplicate currencies', () {
       final json = _decode(_snapshotJson);
       final duplicated = _changed(
-        _changed(json, ['cost', 'currencies', 1, 'currency'], 'USD'),
-        ['cost', 'currencies', 1, 'nativeEstimated'],
-        0.5,
+        _changed(json, ['costs', 'standard', 'amounts', 1, 'currency'], 'USD'),
+        ['costs', 'standard', 'amounts', 1, 'knownAmount'],
+        '0.5',
       );
       expect(
-        () => AgentCostSummary.fromJson(duplicated['cost']),
-        _formatError('currencies'),
+        () => CostSummary.fromJson(duplicated['costs']),
+        _formatError('standard.amounts'),
       );
     });
 
@@ -563,8 +763,8 @@ void main() {
       expect(empty.totals.measured.inputTokens.knownOrNull, isNull);
       expect(empty.totals.estimated.outputTokens.knownOrNull, isNull);
       expect(empty.totals.knownInternalApiCalls.isKnown, isFalse);
-      expect(empty.cost.currencies, isEmpty);
-      expect(empty.cost.observationsWithoutCost, 0);
+      expect(empty.costs.standard.amounts, isEmpty);
+      expect(empty.costs.standard.completeness, CostCompleteness.empty);
       expect(empty.health, const StatisticsHealth());
       expect(empty.revision, 0);
       expect(
@@ -671,7 +871,7 @@ void main() {
           StatisticsSource.agYLog.name,
           StatisticsEvidence.unknown.name,
           ObservationUnit.apiAttempt.name,
-          CostSource.noCharge.name,
+          ZeroCostReason.noCharge.name,
         ],
         ['agYLog', 'unknown', 'apiAttempt', 'noCharge'],
       );
@@ -740,7 +940,10 @@ void main() {
         );
         expect(page.items[1].observation.callCount, 3);
         expect(page.items[1].observation.correlation.runId, 'run-2');
-        expect(page.items[1].observation.cost, isNull);
+        expect(
+          page.items[1].observation.costs.actual.value.unknownReason,
+          CostUnknownReason.missingUsage,
+        );
         expect(page.nextCursor, page.items.last.cursor);
         expect(page.nextCursor!.recordedAt, 1700000050);
         expect(page.nextCursor!.kind, StatisticsRecordKind.acp);
@@ -778,37 +981,38 @@ void main() {
           ),
           _formatError('items[0].observation.timing.firstOutputSource'),
         );
-        // A Native row with a priced cost decodes amount, currency and source.
-        final priced = _changed(
+        final zero = _changed(
           json,
-          ['items', 0, 'observation', 'cost'],
-          {'amount': 0, 'currency': 'USD', 'source': 'noCharge'},
+          ['items', 0, 'observation', 'costs', 'actual', 'value'],
+          {
+            'kind': 'zero',
+            'reason': 'noCharge',
+            'evidence': 'billingPolicy',
+            'currency': null,
+          },
         );
-        final cost = AgentStatisticsPage.fromJson(priced)
-            .items[0]
+        final costs = AgentStatisticsPage.fromJson(zero)
+            .items
+            .first
             .observation
-            .cost!;
-        expect(cost.amount, 0.0);
-        expect(cost.source, CostSource.noCharge);
+            .costs;
+        expect(costs.standard.value.kind, CostValueKind.unknown);
+        expect(costs.actual.value.kind, CostValueKind.zero);
+        expect(costs.actual.value.currency, isNull);
+        expect(costs.actual.value.zeroReason, ZeroCostReason.noCharge);
         expect(
           () => AgentStatisticsPage.fromJson(
-            _changed(
-              json,
-              ['items', 0, 'observation', 'cost'],
-              {'amount': null, 'currency': 'USD', 'source': 'priceEstimate'},
-            ),
+            _changed(zero, [
+              'items',
+              0,
+              'observation',
+              'costs',
+              'actual',
+              'value',
+              'amount',
+            ], 0),
           ),
-          _formatError('items[0].observation.cost.amount'),
-        );
-        expect(
-          () => AgentStatisticsPage.fromJson(
-            _changed(
-              json,
-              ['items', 0, 'observation', 'cost'],
-              {'amount': 0, 'currency': 'USD', 'source': 'unpriced'},
-            ),
-          ),
-          _formatError('items[0].observation.cost.amount'),
+          _formatError('items[0].observation.costs.actual.value.amount'),
         );
       },
     );

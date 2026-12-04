@@ -50,7 +50,7 @@ enum Delivery {
         ("rootThreadId" = Option<String>, Query, description = "SessionCosts topic 的根会话作用域"),
         ("hostThreadId" = Option<String>, Query, description = "ChildInteractions topic 的宿主会话作用域")
     ),
-    responses(StudioApiErrors, (status = 200, description = "Product topic event stream", body = String, content_type = "text/event-stream"))
+    responses(StudioApiErrors, (status = 200, description = "Product topic event stream; sessionCosts carries StudioSessionCostSnapshot", body = String, content_type = "text/event-stream"))
 )]
 pub(crate) async fn product_events(
     State(state): State<AppState>,

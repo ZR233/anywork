@@ -27,16 +27,10 @@ const shellEmptyRuntime = ThreadRuntimeView(
   contextTokens: 0,
   contextWindow: 0,
   totalTokens: 0,
-  costLabel: '',
   activeSkills: [],
   activeMcpServers: [],
   activeLspServers: [],
 );
-
-@riverpod
-SessionCostView? shellSessionCost(Ref ref, String rootThreadId) {
-  return ref.watch(sessionCostsStoreProvider(rootThreadId)).value?.cost;
-}
 
 /// 启动结果来自 Client；目录传输失败保留已有界面，选择没有 canonical 水位。
 class ShellStartupView {
@@ -301,7 +295,7 @@ HeaderView headerView(Ref ref) {
     runtime: runtime,
     sessionCost: sessionId == null
         ? null
-        : ref.watch(shellSessionCostProvider(sessionId)),
+        : ref.watch(sessionCostsStoreProvider(sessionId)).value?.cost,
     pendingInteractions: pending,
   );
 }

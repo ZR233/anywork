@@ -5,6 +5,7 @@
 
 import '../../../frb_generated.dart';
 import 'acp.dart';
+import 'billing.dart';
 import 'chatgpt_auth.dart';
 import 'delegation.dart';
 
@@ -25,7 +26,7 @@ class AccountInput {
   final AccountSecretInput secret;
 
   /// Initial override for account creation only; existing accounts use the narrow command.
-  final BridgeBillingKind? initialBillingKind;
+  final BridgeBillingPolicy? initialBillingPolicy;
   final List<AccountModelInput> customModels;
   final List<AccountModelConnectionInput> modelConnectionModes;
   final List<AccountModelAutoCompactInput> modelAutoCompactLimits;
@@ -38,7 +39,7 @@ class AccountInput {
     required this.name,
     required this.baseUrl,
     required this.secret,
-    this.initialBillingKind,
+    this.initialBillingPolicy,
     required this.customModels,
     required this.modelConnectionModes,
     required this.modelAutoCompactLimits,
@@ -53,7 +54,7 @@ class AccountInput {
       name.hashCode ^
       baseUrl.hashCode ^
       secret.hashCode ^
-      initialBillingKind.hashCode ^
+      initialBillingPolicy.hashCode ^
       customModels.hashCode ^
       modelConnectionModes.hashCode ^
       modelAutoCompactLimits.hashCode;
@@ -70,7 +71,7 @@ class AccountInput {
           name == other.name &&
           baseUrl == other.baseUrl &&
           secret == other.secret &&
-          initialBillingKind == other.initialBillingKind &&
+          initialBillingPolicy == other.initialBillingPolicy &&
           customModels == other.customModels &&
           modelConnectionModes == other.modelConnectionModes &&
           modelAutoCompactLimits == other.modelAutoCompactLimits;
@@ -218,7 +219,9 @@ class BridgeAccountSettingsDto {
   final BridgeAccountAuthenticationMethod authentication;
   final BridgeChatGptAccountInfo? chatgptAccount;
   final BridgeBillingKind billingKind;
-  final BridgeBillingKind? billingKindOverride;
+  final BridgeBillingPolicy billingPolicy;
+  final BridgeBillingPolicy inferredBillingPolicy;
+  final BridgeBillingPolicy? billingPolicyOverride;
   final Map<String, bool> modelEnabledOverrides;
   final String accountId;
 
@@ -250,7 +253,9 @@ class BridgeAccountSettingsDto {
     required this.authentication,
     this.chatgptAccount,
     required this.billingKind,
-    this.billingKindOverride,
+    required this.billingPolicy,
+    required this.inferredBillingPolicy,
+    this.billingPolicyOverride,
     required this.modelEnabledOverrides,
     required this.accountId,
     this.templateId,
@@ -278,7 +283,9 @@ class BridgeAccountSettingsDto {
       authentication.hashCode ^
       chatgptAccount.hashCode ^
       billingKind.hashCode ^
-      billingKindOverride.hashCode ^
+      billingPolicy.hashCode ^
+      inferredBillingPolicy.hashCode ^
+      billingPolicyOverride.hashCode ^
       modelEnabledOverrides.hashCode ^
       accountId.hashCode ^
       templateId.hashCode ^
@@ -308,7 +315,9 @@ class BridgeAccountSettingsDto {
           authentication == other.authentication &&
           chatgptAccount == other.chatgptAccount &&
           billingKind == other.billingKind &&
-          billingKindOverride == other.billingKindOverride &&
+          billingPolicy == other.billingPolicy &&
+          inferredBillingPolicy == other.inferredBillingPolicy &&
+          billingPolicyOverride == other.billingPolicyOverride &&
           modelEnabledOverrides == other.modelEnabledOverrides &&
           accountId == other.accountId &&
           templateId == other.templateId &&
@@ -343,7 +352,7 @@ class BridgeAccountTemplateDescriptor {
 
   /// 模板默认的厂商协议；与 ProtocolKind 的 wire 值一致。
   final String protocol;
-  final BridgeBillingKind defaultBillingKind;
+  final BridgeBillingPolicy defaultBillingPolicy;
   final bool supportsModelDiscovery;
   final bool? supportsUsageQuery;
   final String suggestedModelId;
@@ -359,7 +368,7 @@ class BridgeAccountTemplateDescriptor {
     this.credentialEnv,
     required this.modelCatalogId,
     required this.protocol,
-    required this.defaultBillingKind,
+    required this.defaultBillingPolicy,
     required this.supportsModelDiscovery,
     this.supportsUsageQuery,
     required this.suggestedModelId,
@@ -377,7 +386,7 @@ class BridgeAccountTemplateDescriptor {
       credentialEnv.hashCode ^
       modelCatalogId.hashCode ^
       protocol.hashCode ^
-      defaultBillingKind.hashCode ^
+      defaultBillingPolicy.hashCode ^
       supportsModelDiscovery.hashCode ^
       supportsUsageQuery.hashCode ^
       suggestedModelId.hashCode ^
@@ -397,7 +406,7 @@ class BridgeAccountTemplateDescriptor {
           credentialEnv == other.credentialEnv &&
           modelCatalogId == other.modelCatalogId &&
           protocol == other.protocol &&
-          defaultBillingKind == other.defaultBillingKind &&
+          defaultBillingPolicy == other.defaultBillingPolicy &&
           supportsModelDiscovery == other.supportsModelDiscovery &&
           supportsUsageQuery == other.supportsUsageQuery &&
           suggestedModelId == other.suggestedModelId &&
@@ -917,7 +926,10 @@ class BridgeModelDescriptor {
   final BridgeModelCapabilities capabilities;
   final BridgeModelReasoningDescriptor? reasoning;
   final BridgeModelServiceTierParameterDescriptor? serviceTiers;
-  final BridgeModelPricing? pricing;
+  final BridgeModelPricing? standardPricing;
+  final BridgeModelPricing? accountPricing;
+  final BridgeBillingPolicy billingPolicy;
+  final bool billingPolicyExplicit;
 
   const BridgeModelDescriptor({
     required this.modelId,
@@ -934,7 +946,10 @@ class BridgeModelDescriptor {
     required this.capabilities,
     this.reasoning,
     this.serviceTiers,
-    this.pricing,
+    this.standardPricing,
+    this.accountPricing,
+    required this.billingPolicy,
+    required this.billingPolicyExplicit,
   });
 
   @override
@@ -953,7 +968,10 @@ class BridgeModelDescriptor {
       capabilities.hashCode ^
       reasoning.hashCode ^
       serviceTiers.hashCode ^
-      pricing.hashCode;
+      standardPricing.hashCode ^
+      accountPricing.hashCode ^
+      billingPolicy.hashCode ^
+      billingPolicyExplicit.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -974,7 +992,10 @@ class BridgeModelDescriptor {
           capabilities == other.capabilities &&
           reasoning == other.reasoning &&
           serviceTiers == other.serviceTiers &&
-          pricing == other.pricing;
+          standardPricing == other.standardPricing &&
+          accountPricing == other.accountPricing &&
+          billingPolicy == other.billingPolicy &&
+          billingPolicyExplicit == other.billingPolicyExplicit;
 }
 
 class BridgeModelInputCapability {
@@ -1033,13 +1054,15 @@ enum BridgeModelOrigin { bundled, online, manual }
 
 class BridgeModelPriceTier {
   final String label;
-  final double inputPerMtok;
-  final double outputPerMtok;
-  final double? cacheReadPerMtok;
-  final double? cacheWritePerMtok;
+  final String? serviceTier;
+  final String inputPerMtok;
+  final String outputPerMtok;
+  final String? cacheReadPerMtok;
+  final String? cacheWritePerMtok;
 
   const BridgeModelPriceTier({
     required this.label,
+    this.serviceTier,
     required this.inputPerMtok,
     required this.outputPerMtok,
     this.cacheReadPerMtok,
@@ -1049,6 +1072,7 @@ class BridgeModelPriceTier {
   @override
   int get hashCode =>
       label.hashCode ^
+      serviceTier.hashCode ^
       inputPerMtok.hashCode ^
       outputPerMtok.hashCode ^
       cacheReadPerMtok.hashCode ^
@@ -1060,6 +1084,7 @@ class BridgeModelPriceTier {
       other is BridgeModelPriceTier &&
           runtimeType == other.runtimeType &&
           label == other.label &&
+          serviceTier == other.serviceTier &&
           inputPerMtok == other.inputPerMtok &&
           outputPerMtok == other.outputPerMtok &&
           cacheReadPerMtok == other.cacheReadPerMtok &&

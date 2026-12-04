@@ -67,13 +67,39 @@ pub(crate) fn account_model_catalog(
     account: &pl_model::config::AccountConfig,
     model_catalog: crate::StudioModelCatalogStatus,
 ) -> Result<StudioAccountModelCatalog> {
+    use pl_model::model::{TariffSource, TariffSourceKind};
+
+    let catalog = account.effective_catalog(None)?;
+    let mut effective_models = Vec::with_capacity(catalog.len());
+    for entry in &catalog {
+        let mut descriptor = pl_model::config::model_descriptor(entry);
+        // Stage 2 assigns a generic source while applying sparse account
+        // overrides. The persisted source is evidence about that same price,
+        // not an official tariff or a substitute for the resulting rate table.
+        let override_source = account
+            .model_overrides()
+            .iter()
+            .find(|model| {
+                model.base.slug == entry.model.base.slug && model.extra.contains_key("pricing")
+            })
+            .and_then(|model| model.extra.get("account_pricing_source"));
+        if let Some(source) = override_source {
+            let source: TariffSource = serde_json::from_value(source.clone())?;
+            if source.kind == TariffSourceKind::AccountConfiguration {
+                descriptor.account_pricing = entry
+                    .model
+                    .extra
+                    .pricing
+                    .catalog_pricing(&source)
+                    .ok()
+                    .flatten();
+            }
+        }
+        effective_models.push(descriptor);
+    }
     Ok(StudioAccountModelCatalog {
         account_id: account_id.to_owned(),
-        effective_models: account
-            .effective_catalog(None)?
-            .iter()
-            .map(pl_model::config::model_descriptor)
-            .collect(),
+        effective_models,
         model_catalog,
     })
 }
@@ -335,7 +361,9 @@ pub(crate) fn account_settings(
         authentication: account.authentication,
         chatgpt_account: account.chatgpt_account.clone(),
         billing_kind: account.billing_kind()?,
-        billing_kind_override: account.billing_kind,
+        billing_policy: account.billing_policy()?,
+        inferred_billing_policy: account.inferred_billing_policy()?,
+        billing_policy_override: account.billing_policy.clone(),
         model_enabled_overrides: account.model_enabled_overrides().clone(),
         account_id: id.to_string(),
         template_id: account.template_id().map(ToString::to_string),
@@ -393,4 +421,93 @@ pub(crate) fn account_settings(
             .collect(),
         catalog_id,
     })
+}
+
+#[cfg(test)]
+mod billing_catalog_tests {
+    use super::*;
+    use crate::config::{ConfigPaths, ConfigStore, StudioConfig};
+    use pl_model::config::AccountId;
+    use pl_model::model::Decimal;
+
+    #[test]
+    fn v35_account_override_source_and_exact_price_survive_v36_restart_and_catalog_projection()
+    -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let paths = ConfigPaths::from_config_dir(temp.path());
+        let store = ConfigStore::new(paths.clone());
+        const EXACT_RATE: &str = "0.1234567890123456789012345678";
+        store.save(&StudioConfig::default_config()?)?;
+        let config_path = paths.config_file();
+        let mut historical: toml::Value = toml::from_str(&std::fs::read_to_string(config_path)?)?;
+        historical["schema_version"] = 35.into();
+        historical["models"]["accounts"]["deepseek"]["catalog"]
+            .as_table_mut()
+            .context("bundled DeepSeek fixture")?
+            .insert(
+                "additional_models".into(),
+                toml::Value::Array(vec![toml::from_str(
+                    r#"
+[base]
+slug = "deepseek-flash"
+[extra.pricing]
+kind = "rates"
+currency = "EUR"
+source = "account contract 2026-11"
+verifiedAt = 1800
+[[extra.pricing.tiers]]
+inputFrom = 0
+outputFrom = 0
+inputPerMtok = "exact v35 rate"
+outputPerMtok = 3
+"#,
+                )?]),
+            );
+        // A v35 numeric token must reach migration before any f64 decoding.
+        let historical = toml::to_string(&historical)?;
+        assert_eq!(historical.matches("\"exact v35 rate\"").count(), 1);
+        let historical = historical.replace("\"exact v35 rate\"", EXACT_RATE);
+        std::fs::write(config_path, historical)?;
+        let migrated = store.load_for_startup()?;
+        assert_eq!(migrated.schema_version, 36);
+        let current = std::fs::read(config_path)?;
+        let reopened = ConfigStore::new(paths.clone()).load_for_startup()?;
+        assert_eq!(std::fs::read(config_path)?, current);
+        let account = &reopened.models.accounts[&AccountId::new("deepseek")?];
+        let catalog = account_model_catalog(
+            "deepseek",
+            account,
+            crate::StudioModelCatalogStatus {
+                query_generation: 0,
+                operation_id: None,
+                supported: true,
+                source: crate::StudioModelCatalogSource::Default,
+                probing: false,
+                last_success_at: None,
+                checked_at: None,
+                error: None,
+                cache_warning: None,
+            },
+        )?;
+        let model = catalog
+            .effective_models
+            .iter()
+            .find(|model| model.model_id == "deepseek-flash")
+            .context("configured model in public catalog")?;
+        let quote = model.account_pricing.as_ref().context("account quote")?;
+        assert_eq!(quote.currency.as_str(), "EUR");
+        assert_eq!(quote.source, "account contract 2026-11");
+        assert_eq!(quote.verified_at, 1800);
+        assert_eq!(
+            quote.tiers[0].input_per_mtok,
+            Decimal::from_str_exact(EXACT_RATE)?
+        );
+        let standard = model
+            .standard_pricing
+            .as_ref()
+            .context("independent official quote")?;
+        assert_ne!(standard.source, quote.source);
+        assert_ne!(standard.currency, quote.currency);
+        Ok(())
+    }
 }

@@ -140,7 +140,7 @@ pub(super) fn account_edit(
         name: input.name,
         base_url: Some(input.base_url),
         bearer_token,
-        initial_billing_kind: input.initial_billing_kind,
+        initial_billing_policy: input.initial_billing_policy.clone(),
         custom_models: input
             .custom_models
             .into_iter()

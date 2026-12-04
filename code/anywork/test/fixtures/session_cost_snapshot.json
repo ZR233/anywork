@@ -3,12 +3,149 @@
   "purposeCosts": [
     {
       "purpose": "main",
-      "estimatedCosts": [{"currency": "USD", "amount": 0.25}],
-      "hasUnpricedUsage": false
+      "costs": {
+        "standard": {
+          "completeness": "complete",
+          "amounts": [
+            {
+              "currency": "USD",
+              "knownAmount": "0.25",
+              "estimatedAmount": "0.25",
+              "confirmedAmount": null
+            }
+          ],
+          "coverage": {
+            "knownNonzeroRecords": 1,
+            "zeroCostRecords": 0,
+            "unknownRecords": 0,
+            "nativeAttempts": {
+              "knownNonzeroRecords": 1,
+              "zeroCostRecords": 0,
+              "unknownRecords": 0,
+              "estimatedRecords": 1,
+              "confirmedRecords": 0,
+              "coveredBySessionReport": 0
+            },
+            "acpPrompts": {
+              "knownNonzeroRecords": 0,
+              "zeroCostRecords": 0,
+              "unknownRecords": 0,
+              "estimatedRecords": 0,
+              "confirmedRecords": 0,
+              "coveredBySessionReport": 0
+            },
+            "sessionReports": [],
+            "arithmeticGap": false,
+            "recordConflict": false
+          }
+        },
+        "actual": {
+          "completeness": "unknown",
+          "amounts": [],
+          "coverage": {
+            "knownNonzeroRecords": 0,
+            "zeroCostRecords": 0,
+            "unknownRecords": 1,
+            "nativeAttempts": {
+              "knownNonzeroRecords": 0,
+              "zeroCostRecords": 0,
+              "unknownRecords": 1,
+              "estimatedRecords": 0,
+              "confirmedRecords": 0,
+              "coveredBySessionReport": 0
+            },
+            "acpPrompts": {
+              "knownNonzeroRecords": 0,
+              "zeroCostRecords": 0,
+              "unknownRecords": 0,
+              "estimatedRecords": 0,
+              "confirmedRecords": 0,
+              "coveredBySessionReport": 0
+            },
+            "sessionReports": [],
+            "arithmeticGap": false,
+            "recordConflict": false
+          }
+        }
+      }
     }
   ],
-  "estimatedCosts": [{"currency": "USD", "amount": 0.25}],
-  "knownAttributedCosts": [{"currency": "USD", "amount": 0.4}],
-  "hasUnpricedUsage": false,
-  "hasIncompleteUsage": true
+  "costs": {
+    "standard": {
+      "completeness": "complete",
+      "amounts": [
+        {
+          "currency": "EUR",
+          "knownAmount": "0.0000000000000000000000000001",
+          "estimatedAmount": "0.0000000000000000000000000001",
+          "confirmedAmount": null
+        },
+        {
+          "currency": "USD",
+          "knownAmount": "0.25",
+          "estimatedAmount": "0.25",
+          "confirmedAmount": null
+        }
+      ],
+      "coverage": {
+        "knownNonzeroRecords": 2,
+        "zeroCostRecords": 0,
+        "unknownRecords": 0,
+        "nativeAttempts": {
+          "knownNonzeroRecords": 2,
+          "zeroCostRecords": 0,
+          "unknownRecords": 0,
+          "estimatedRecords": 2,
+          "confirmedRecords": 0,
+          "coveredBySessionReport": 0
+        },
+        "acpPrompts": {
+          "knownNonzeroRecords": 0,
+          "zeroCostRecords": 0,
+          "unknownRecords": 0,
+          "estimatedRecords": 0,
+          "confirmedRecords": 0,
+          "coveredBySessionReport": 0
+        },
+        "sessionReports": [],
+        "arithmeticGap": false,
+        "recordConflict": false
+      }
+    },
+    "actual": {
+      "completeness": "partial",
+      "amounts": [
+        {
+          "currency": "USD",
+          "knownAmount": "0.4",
+          "estimatedAmount": null,
+          "confirmedAmount": "0.4"
+        }
+      ],
+      "coverage": {
+        "knownNonzeroRecords": 2,
+        "zeroCostRecords": 0,
+        "unknownRecords": 1,
+        "nativeAttempts": {
+          "knownNonzeroRecords": 2,
+          "zeroCostRecords": 0,
+          "unknownRecords": 0,
+          "estimatedRecords": 0,
+          "confirmedRecords": 2,
+          "coveredBySessionReport": 0
+        },
+        "acpPrompts": {
+          "knownNonzeroRecords": 0,
+          "zeroCostRecords": 0,
+          "unknownRecords": 1,
+          "estimatedRecords": 0,
+          "confirmedRecords": 0,
+          "coveredBySessionReport": 0
+        },
+        "sessionReports": [],
+        "arithmeticGap": false,
+        "recordConflict": false
+      }
+    }
+  }
 }

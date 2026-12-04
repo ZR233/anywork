@@ -2,6 +2,7 @@ use super::{
     Binding, CallFailure, ExecContext, ExecError, ExecOutput, ExecTool, ProcessCall, ProcessError,
     ProcessOutput, ReadEncoding, ResultProjection, ToolHost, ValidatedRunCodeInput,
 };
+use mlua::{Lua, LuaSerdeExt};
 use pl_agent_tool::{InputFormat, Tool};
 use serde_json::{Value, json};
 use std::{
@@ -13,6 +14,62 @@ use std::{
     time::Duration,
 };
 use tokio_util::sync::CancellationToken;
+
+#[test]
+fn json_number_conversion_preserves_lua_numbers_and_container_semantics() {
+    let lua = Lua::new();
+    let input = json!({
+        "zero": 0,
+        "negative": -17,
+        "large": 9_007_199_254_740_991_i64,
+        "unsigned": u64::MAX,
+        "fraction": 1.25,
+        "nested": {"writtenBytes": 11, "code": 0, "nextCursor": 42},
+        "items": [0, -2, 3.5],
+        "emptyArray": [],
+        "emptyObject": {},
+        "null": null
+    });
+    lua.globals()
+        .set("v", super::json_to_lua(&lua, &input).unwrap())
+        .unwrap();
+    let json_api = lua.create_table().unwrap();
+    json_api.set("null", lua.null()).unwrap();
+    json_api
+        .set(
+            "encode",
+            lua.create_function(|lua, value: mlua::Value| {
+                let value: serde_json::Value = lua.from_value(value)?;
+                serde_json::to_string(&value).map_err(mlua::Error::external)
+            })
+            .unwrap(),
+        )
+        .unwrap();
+    lua.globals().set("json", json_api).unwrap();
+    lua.load(
+        r#"
+        for _, n in ipairs({v.zero, v.negative, v.large, v.unsigned, v.fraction,
+                            v.nested.writtenBytes, v.nested.code, v.nested.nextCursor,
+                            v.items[1], v.items[2], v.items[3]}) do
+            assert(type(n) == "number")
+        end
+        assert(v.zero == 0 and v.zero + 3 == 3)
+        assert(v.negative == -17 and v.negative * 2 == -34)
+        assert(v.large == 9007199254740991)
+        assert(v.unsigned > 0 and v.fraction == 1.25)
+        assert(v.nested.writtenBytes == 11 and v.nested.code == 0 and v.nested.nextCursor == 42)
+        assert(v.emptyArray ~= json.null and v.emptyObject ~= json.null and v.null == json.null)
+        assert(json.encode(v.emptyArray) == "[]")
+        assert(json.encode(v.emptyObject) == "{}")
+    "#,
+    )
+    .exec()
+    .unwrap();
+    let roundtrip: serde_json::Value = lua.from_value(lua.globals().get("v").unwrap()).unwrap();
+    assert_eq!(roundtrip["nested"]["writtenBytes"], 11);
+    assert_eq!(roundtrip["emptyArray"], json!([]));
+    assert_eq!(roundtrip["emptyObject"], json!({}));
+}
 
 #[test]
 fn submission_schema_exposes_only_strict_input_and_the_async_receipt() {

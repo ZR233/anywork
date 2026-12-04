@@ -134,7 +134,7 @@ final class AcpSessionInfoUpdateView extends AcpSessionUpdateView {
 
 final class AcpCostView {
   const AcpCostView({required this.amount, required this.currency, this.meta});
-  final double amount;
+  final String amount;
   final String currency;
   final AcpJsonObject? meta;
 }

@@ -1,3 +1,5 @@
+import '../../../billing/previews/billing_preview_fixtures.dart';
+
 import 'package:anywork/src/app/theme/material3_theme.dart';
 import 'package:anywork/src/app/theme/studio_tokens.dart';
 import 'package:anywork/src/features/conversation/acp/acp_views.dart';
@@ -48,10 +50,7 @@ final _liveContextDetail = AcpContextDetailViewState(
   updatedAt: DateTime(2026, 11, 23, 10, 42, 18),
 );
 
-const _retainedCostDetail = (
-  currencies: [(currency: 'USD', attributed: 0.15, reported: 0.35)],
-  incomplete: true,
-);
+final _retainedCostDetail = previewAcpCosts('0.15');
 
 final _sessionDetail = AcpSessionDetailViewState(
   phase: AcpSessionStatusPhase.completed,

@@ -782,10 +782,14 @@ async fn account_catalog_resolves_own_fields_prices_and_wire_without_cross_accou
     .await;
     let mut local = cached_model("shared", pl_model::protocol::providers::openai::ID);
     local.base.display_name = "Manual A".into();
-    local.extra.pricing = ModelPricing::published(
-        "USD",
-        vec![pl_model::model::TokenPriceTier::flat(1.0, 4.0, None, None)],
-        "local-a",
+    local.extra.pricing = ModelPricing::rates(
+        pl_model::model::Currency::new("USD").unwrap(),
+        vec![pl_model::model::TokenPriceTier::flat(
+            pl_model::model::parse_decimal("1.0").unwrap(),
+            pl_model::model::parse_decimal("4.0").unwrap(),
+            None,
+            None,
+        )],
     );
     local.extra.max_output_tokens = Some(256);
     let mut first = AccountConfig::from_bundled_catalog(
@@ -797,10 +801,14 @@ async fn account_catalog_resolves_own_fields_prices_and_wire_without_cross_accou
     accept_observation(&mut first, a, 1);
     accept_observation(&mut second, b, 2);
     let mut explicit = ModelDefinition::compatible("shared");
-    explicit.extra.pricing = ModelPricing::published(
-        "CNY",
-        vec![pl_model::model::TokenPriceTier::flat(3.0, 6.0, None, None)],
-        "local-c",
+    explicit.extra.pricing = ModelPricing::rates(
+        pl_model::model::Currency::new("CNY").unwrap(),
+        vec![pl_model::model::TokenPriceTier::flat(
+            pl_model::model::parse_decimal("3.0").unwrap(),
+            pl_model::model::parse_decimal("6.0").unwrap(),
+            None,
+            None,
+        )],
     );
     let mut config = AgentModelConfig::default();
     for (id, provider) in [
@@ -885,10 +893,19 @@ async fn account_catalog_resolves_own_fields_prices_and_wire_without_cross_accou
     else {
         panic!("online price missing")
     };
-    assert_eq!(currency, "USD");
-    assert_eq!(tiers[0].input_per_mtok, 2.0);
-    assert_eq!(tiers[0].output_per_mtok, 10.0);
-    assert_eq!(tiers[0].cache_read_per_mtok, Some(0.5));
+    assert_eq!(currency.as_str(), "USD");
+    assert_eq!(
+        tiers[0].input_per_mtok,
+        pl_model::model::parse_decimal("2.0").unwrap()
+    );
+    assert_eq!(
+        tiers[0].output_per_mtok,
+        pl_model::model::parse_decimal("10.0").unwrap()
+    );
+    assert_eq!(
+        tiers[0].cache_read_per_mtok,
+        Some(pl_model::model::parse_decimal("0.5").unwrap())
+    );
     // A fully explicit account resolves only its own declaration.
     let third_route = route("third", None);
     assert_eq!(third_route.model.base.display_name, "shared");
@@ -1134,11 +1151,14 @@ async fn later_success_wins_inside_the_observing_account_only() {
 
 #[tokio::test]
 async fn recognized_invalid_prices_fail_and_unsupported_prices_keep_local_rates() {
-    let price = ModelPricing::published_at(
-        "USD",
-        vec![pl_model::model::TokenPriceTier::flat(1.0, 2.0, None, None)],
-        "model catalog",
-        123,
+    let price = ModelPricing::rates(
+        pl_model::model::Currency::new("USD").unwrap(),
+        vec![pl_model::model::TokenPriceTier::flat(
+            pl_model::model::parse_decimal("1.0").unwrap(),
+            pl_model::model::parse_decimal("2.0").unwrap(),
+            None,
+            None,
+        )],
     );
     let models = discover(
         json!({"models":[{"slug":"priced","pricing":price}]}),
@@ -1244,7 +1264,7 @@ async fn current_endpoint_prefix_query_auth_and_safe_identity_are_used() {
         Some(pl_model::model::DEFAULT_FALLBACK_AUTO_COMPACT_LIMIT)
     );
     assert_eq!(descriptor.max_output_tokens, None);
-    assert_eq!(descriptor.pricing, None);
+    assert_eq!(descriptor.standard_pricing, None);
     assert_eq!(descriptor.reasoning, None);
     for change in 0..4 {
         let mut changed = config.clone();
@@ -1418,7 +1438,7 @@ fn server_url_for_identity() -> &'static str {
 
 #[tokio::test]
 async fn rich_envelopes_drive_real_inference_wire_and_unknown_pricing_preserves_usage() {
-    use pl_model::model::{PricingOutcome, UnpricedReason};
+    use pl_model::model::{CostUnknownReason, CostValue};
     use pl_model::{
         completion::{
             AttachmentInput, AttachmentModality, AttachmentSource, CompletionRequest, ContentPart,
@@ -1485,7 +1505,7 @@ async fn rich_envelopes_drive_real_inference_wire_and_unknown_pricing_preserves_
                 .auto_compact_limit,
             Some(expected_limit)
         );
-        assert_eq!(descriptor.pricing, None);
+        assert_eq!(descriptor.standard_pricing, None);
         let reasoning = descriptor.reasoning.unwrap();
         assert_eq!(reasoning.candidates, ["gentle", "new-ultra"]);
         assert_eq!(reasoning.default.as_deref(), Some("new-ultra"));
@@ -1567,24 +1587,44 @@ async fn rich_envelopes_drive_real_inference_wire_and_unknown_pricing_preserves_
             .unwrap();
         assert_eq!(response.content.as_deref(), Some("answer"));
         assert_eq!(
-            response.accounting.pricing,
-            PricingOutcome::Unpriced {
-                reason: UnpricedReason::MissingPrice
+            response.accounting.costs.standard.value,
+            CostValue::Unknown {
+                reason: CostUnknownReason::MissingPrice
             }
         );
         assert!(response.accounting.usage.input_tokens.is_some());
         assert!(response.accounting.usage.output_tokens.is_some());
         let no_charge = runtime
-            .with_pricing_mode(pl_model::model::PricingMode::NoCharge)
+            .with_billing_policy(pl_model::model::BillingPolicy::NoCharge)
             .complete(request, ModelInvocationContext::new(Default::default()))
             .await
             .unwrap();
-        assert_eq!(no_charge.accounting.pricing, PricingOutcome::NoCharge);
+        assert!(matches!(
+            no_charge.accounting.costs.actual.value,
+            CostValue::Zero {
+                reason: pl_model::model::ZeroCostReason::NoCharge,
+                ..
+            }
+        ));
+        assert_eq!(
+            no_charge.accounting.costs.standard,
+            response.accounting.costs.standard
+        );
         assert_eq!(no_charge.accounting.usage, response.accounting.usage);
-        assert!(no_charge.accounting.price_snapshot.is_none());
-        assert!(no_charge.accounting.estimated_costs().is_empty());
-        assert!(no_charge.accounting.estimated_cache_savings().is_empty());
-        assert!(!no_charge.accounting.has_unpriced_usage());
+        assert!(
+            no_charge
+                .accounting
+                .costs
+                .standard
+                .tariff_snapshot
+                .is_none()
+        );
+        assert!(no_charge.accounting.costs.actual.breakdown.is_none());
+        assert!(no_charge.accounting.costs.actual.tariff_snapshot.is_none());
+        assert!(matches!(
+            no_charge.accounting.costs.standard.value,
+            CostValue::Unknown { .. }
+        ));
         let records = fixture.finish().await.unwrap();
         if effort_path == "reasoning" {
             assert_eq!(records[0].body[effort_path]["effort"], "new-ultra");
@@ -1673,10 +1713,19 @@ async fn vendor_typed_catalog_boundaries_do_not_leak_envelopes_fields_or_prices(
     else {
         panic!("xAI native token price must be a token rate")
     };
-    assert_eq!(currency, "USD");
-    assert_eq!(tiers[0].input_per_mtok, 2.0);
-    assert_eq!(tiers[0].output_per_mtok, 10.0);
-    assert_eq!(tiers[0].cache_read_per_mtok, Some(0.5));
+    assert_eq!(currency.as_str(), "USD");
+    assert_eq!(
+        tiers[0].input_per_mtok,
+        pl_model::model::parse_decimal("2.0").unwrap()
+    );
+    assert_eq!(
+        tiers[0].output_per_mtok,
+        pl_model::model::parse_decimal("10.0").unwrap()
+    );
+    assert_eq!(
+        tiers[0].cache_read_per_mtok,
+        Some(pl_model::model::parse_decimal("0.5").unwrap())
+    );
 
     // OpenAI 不套用 xAI 字段，也不因此产生价格或窗口声明。
     let openai = discover(
@@ -2085,8 +2134,11 @@ async fn online_declarations_override_builtin_metadata_across_successful_polls()
         .unwrap();
     assert_eq!(entry.origin, pl_model::config::AccountModelOrigin::Online);
     // 价格仍只按本地精确 ID 关联。
-    assert_eq!(entry.model.extra.pricing, builtin.extra.pricing);
-    assert_ne!(entry.model.extra.pricing, ModelPricing::Unknown);
+    assert_eq!(
+        entry.model.extra.standard_tariff,
+        builtin.extra.standard_tariff
+    );
+    assert!(entry.model.extra.standard_tariff.is_some());
     let descriptor = model_descriptor(entry);
     assert_eq!(descriptor.context_window, Some(2_000_000));
     assert_eq!(descriptor.max_context_window, Some(2_000_000));
@@ -2308,8 +2360,11 @@ async fn captured_deepseek_inventory_decodes_metadata_and_keeps_local_pricing() 
             .iter()
             .find(|model| model.base.slug == model_id)
             .unwrap();
-        assert_eq!(entry.model.extra.pricing, local.extra.pricing);
-        assert_ne!(entry.model.extra.pricing, ModelPricing::Unknown);
+        assert_eq!(
+            entry.model.extra.standard_tariff,
+            local.extra.standard_tariff
+        );
+        assert!(entry.model.extra.standard_tariff.is_some());
     }
 }
 
@@ -2404,8 +2459,11 @@ async fn deepseek_online_reasoning_closure_drops_thinking_body_and_narrows_inher
         flash_entry.origin,
         pl_model::config::AccountModelOrigin::Online
     );
-    assert_eq!(flash_entry.model.extra.pricing, builtin.extra.pricing);
-    assert_ne!(flash_entry.model.extra.pricing, ModelPricing::Unknown);
+    assert_eq!(
+        flash_entry.model.extra.standard_tariff,
+        builtin.extra.standard_tariff
+    );
+    assert!(flash_entry.model.extra.standard_tariff.is_some());
     assert!(!flash_entry.model.extra.capabilities.reasoning);
     assert!(flash_entry.model.effort_parameter().is_none());
     let descriptor = model_descriptor(flash_entry);
@@ -2995,10 +3053,14 @@ async fn conditional_304_requires_same_identity_success_and_returns_etag() {
     );
     let mut corrupt = cache.clone();
     let mut priced = cached_model("cached-price", pl_model::protocol::providers::openai::ID);
-    priced.extra.pricing = ModelPricing::published(
-        "USD",
-        vec![pl_model::model::TokenPriceTier::flat(-1.0, 2.0, None, None)],
-        "https://synthetic.invalid/pricing",
+    priced.extra.pricing = ModelPricing::rates(
+        pl_model::model::Currency::new("USD").unwrap(),
+        vec![pl_model::model::TokenPriceTier::flat(
+            -pl_model::model::parse_decimal("1.0").unwrap(),
+            pl_model::model::parse_decimal("2.0").unwrap(),
+            None,
+            None,
+        )],
     );
     corrupt.models.push(priced);
     assert_eq!(

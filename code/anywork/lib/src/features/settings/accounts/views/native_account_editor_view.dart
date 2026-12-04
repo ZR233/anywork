@@ -1,3 +1,4 @@
+import 'package:anywork_client/models.dart' show BillingPolicy;
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../l10n/app_localizations.dart';
@@ -40,7 +41,7 @@ class NativeAccountEditorView extends StatelessWidget {
   final NativeAccountEditorPresentation value;
   final void Function(NativeAccountField field, String raw) onFieldChanged;
   final ValueChanged<AccountTemplateKey> onTemplateChanged;
-  final ValueChanged<AccountBilling> onBillingChanged;
+  final ValueChanged<BillingPolicy> onBillingChanged;
   final VoidCallback onResetBilling;
   final VoidCallback onAddModel;
   final void Function(String editorKey, ManualModelField field, String raw)
@@ -149,7 +150,6 @@ class NativeAccountEditorView extends StatelessWidget {
                   value: value.billing,
                   onChanged: onBillingChanged,
                   onReset: onResetBilling,
-                  layout: AccountBillingControlLayout.field,
                 ),
               ),
               if (value.showSetDefaultOnCreate) ...[
@@ -159,7 +159,6 @@ class NativeAccountEditorView extends StatelessWidget {
                   child: SwitchListTile(
                     key: const ValueKey('account-set-default-on-create'),
                     title: Text(l10n.accountsSetDefaultOnCreate),
-                    subtitle: Text(l10n.accountsSetDefaultOnCreateHint),
                     value: value.setDefaultOnCreate,
                     onChanged: value.saving
                         ? null
@@ -309,11 +308,6 @@ class _ChatGptConnection extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          l10n.accountsChatGptConnectionHint,
-          style: Theme.of(context).textTheme.bodyMedium,
-        ),
-        const SizedBox(height: 12),
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [

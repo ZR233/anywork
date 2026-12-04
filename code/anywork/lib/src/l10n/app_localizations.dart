@@ -386,14 +386,8 @@ abstract class AppLocalizations {
   /// No description provided for @accountsSetDefaultOnCreate.
   ///
   /// In en, this message translates to:
-  /// **'Set as default after creation'**
+  /// **'Set as default model for new chats in Auto mode'**
   String get accountsSetDefaultOnCreate;
-
-  /// No description provided for @accountsSetDefaultOnCreateHint.
-  ///
-  /// In en, this message translates to:
-  /// **'Update the default model for new chats in Simple mode. Other modes and existing chats are unchanged.'**
-  String get accountsSetDefaultOnCreateHint;
 
   /// No description provided for @accountsCreatedDefaultIncomplete.
   ///
@@ -418,12 +412,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Search for a template, then review its connection settings. Changing templates is handled before replacing your edits.'**
   String get accountsTemplatesHint;
-
-  /// No description provided for @accountsListHint.
-  ///
-  /// In en, this message translates to:
-  /// **'Manage model services and integrations, and review current balances and quotas.'**
-  String get accountsListHint;
 
   /// No description provided for @accountsTemplateNativeGroup.
   ///
@@ -592,12 +580,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Override'**
   String get accountsOverride;
-
-  /// No description provided for @accountsBillingDisclaimer.
-  ///
-  /// In en, this message translates to:
-  /// **'Billing settings only control this app’s cost estimates. No charge does not mean the provider is free. A subscription does not guarantee quota or exclude additional charges.'**
-  String get accountsBillingDisclaimer;
 
   /// No description provided for @accountsSource.
   ///
@@ -2879,12 +2861,6 @@ abstract class AppLocalizations {
   /// **'Output'**
   String get statusOutputTokensLabel;
 
-  /// No description provided for @statusCostEstimateLabel.
-  ///
-  /// In en, this message translates to:
-  /// **'Estimated cost'**
-  String get statusCostEstimateLabel;
-
   /// No description provided for @statusUsageIncompleteLabel.
   ///
   /// In en, this message translates to:
@@ -2932,18 +2908,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Inferences'**
   String get statusInferenceCountLabel;
-
-  /// No description provided for @statusCacheSavingsLabel.
-  ///
-  /// In en, this message translates to:
-  /// **'Cache savings'**
-  String get statusCacheSavingsLabel;
-
-  /// No description provided for @statusUnpricedUsageLabel.
-  ///
-  /// In en, this message translates to:
-  /// **'Unpriced'**
-  String get statusUnpricedUsageLabel;
 
   /// No description provided for @sessionAllAgentsCostTooltip.
   ///
@@ -10647,23 +10611,11 @@ abstract class AppLocalizations {
   /// **'Unknown'**
   String get settingsBillingUnknown;
 
-  /// No description provided for @settingsBillingEffective.
-  ///
-  /// In en, this message translates to:
-  /// **'Effective category'**
-  String get settingsBillingEffective;
-
   /// No description provided for @settingsBillingOverride.
   ///
   /// In en, this message translates to:
   /// **'Explicit override'**
   String get settingsBillingOverride;
-
-  /// No description provided for @settingsBillingHint.
-  ///
-  /// In en, this message translates to:
-  /// **'No charge applies only to future calls; other categories estimate costs from available prices and usage. Subscription does not confirm an active plan, remaining quota or zero cost. Model reference prices are preserved.'**
-  String get settingsBillingHint;
 
   /// No description provided for @settingsModelDetails.
   ///
@@ -11234,12 +11186,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'ChatGPT subscription'**
   String get accountsAuthChatGpt;
-
-  /// No description provided for @accountsChatGptConnectionHint.
-  ///
-  /// In en, this message translates to:
-  /// **'Connect ChatGPT through OpenAI\'s official browser sign-in.'**
-  String get accountsChatGptConnectionHint;
 
   /// No description provided for @accountsChatGptLogin.
   ///
@@ -14265,24 +14211,6 @@ abstract class AppLocalizations {
   /// **'Session cost'**
   String get acpMetricCostTitle;
 
-  /// No description provided for @acpMetricCostSubtitle.
-  ///
-  /// In en, this message translates to:
-  /// **'Peer-reported lifetime total'**
-  String get acpMetricCostSubtitle;
-
-  /// No description provided for @acpCostAttributedLabel.
-  ///
-  /// In en, this message translates to:
-  /// **'Attributed to this agent'**
-  String get acpCostAttributedLabel;
-
-  /// No description provided for @acpCostKnownPart.
-  ///
-  /// In en, this message translates to:
-  /// **'Known {amount}'**
-  String acpCostKnownPart(String amount);
-
   /// No description provided for @acpMetricTurnsTitle.
   ///
   /// In en, this message translates to:
@@ -16352,6 +16280,396 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Copied!'**
   String get markdownCodeCopied;
+
+  /// No description provided for @costStandard.
+  ///
+  /// In en, this message translates to:
+  /// **'Standard Cost'**
+  String get costStandard;
+
+  /// No description provided for @costActual.
+  ///
+  /// In en, this message translates to:
+  /// **'Actual Cost'**
+  String get costActual;
+
+  /// No description provided for @costUnknown.
+  ///
+  /// In en, this message translates to:
+  /// **'Unknown'**
+  String get costUnknown;
+
+  /// No description provided for @costNoRecords.
+  ///
+  /// In en, this message translates to:
+  /// **'No records'**
+  String get costNoRecords;
+
+  /// No description provided for @costPartial.
+  ///
+  /// In en, this message translates to:
+  /// **'Partial coverage'**
+  String get costPartial;
+
+  /// No description provided for @costEstimated.
+  ///
+  /// In en, this message translates to:
+  /// **'Estimated'**
+  String get costEstimated;
+
+  /// No description provided for @costConfirmed.
+  ///
+  /// In en, this message translates to:
+  /// **'Confirmed'**
+  String get costConfirmed;
+
+  /// No description provided for @costReportGap.
+  ///
+  /// In en, this message translates to:
+  /// **'Unresolved cumulative report'**
+  String get costReportGap;
+
+  /// No description provided for @costArithmeticGap.
+  ///
+  /// In en, this message translates to:
+  /// **'Amount cannot be fully calculated'**
+  String get costArithmeticGap;
+
+  /// No description provided for @costConflict.
+  ///
+  /// In en, this message translates to:
+  /// **'Conflicting records'**
+  String get costConflict;
+
+  /// No description provided for @costPending.
+  ///
+  /// In en, this message translates to:
+  /// **'Ledger update pending'**
+  String get costPending;
+
+  /// No description provided for @costLedgerGap.
+  ///
+  /// In en, this message translates to:
+  /// **'Ledger records missing'**
+  String get costLedgerGap;
+
+  /// No description provided for @costReadFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Unable to read cost ledger'**
+  String get costReadFailed;
+
+  /// No description provided for @costNativeAttempts.
+  ///
+  /// In en, this message translates to:
+  /// **'API attempts'**
+  String get costNativeAttempts;
+
+  /// No description provided for @costAcpPrompts.
+  ///
+  /// In en, this message translates to:
+  /// **'ACP prompts'**
+  String get costAcpPrompts;
+
+  /// No description provided for @costCoverage.
+  ///
+  /// In en, this message translates to:
+  /// **'{known}/{total} priced'**
+  String costCoverage(String known, String total);
+
+  /// No description provided for @costCoveredByReport.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} covered by cumulative reports'**
+  String costCoveredByReport(String count);
+
+  /// No description provided for @costZero.
+  ///
+  /// In en, this message translates to:
+  /// **'0'**
+  String get costZero;
+
+  /// No description provided for @costStatistics.
+  ///
+  /// In en, this message translates to:
+  /// **'Cost statistics'**
+  String get costStatistics;
+
+  /// No description provided for @costGroupAgent.
+  ///
+  /// In en, this message translates to:
+  /// **'Agent'**
+  String get costGroupAgent;
+
+  /// No description provided for @costGroupAccount.
+  ///
+  /// In en, this message translates to:
+  /// **'Account'**
+  String get costGroupAccount;
+
+  /// No description provided for @costGroupModel.
+  ///
+  /// In en, this message translates to:
+  /// **'Model'**
+  String get costGroupModel;
+
+  /// No description provided for @costGroupPurpose.
+  ///
+  /// In en, this message translates to:
+  /// **'Purpose'**
+  String get costGroupPurpose;
+
+  /// No description provided for @costGroupDay.
+  ///
+  /// In en, this message translates to:
+  /// **'UTC day'**
+  String get costGroupDay;
+
+  /// No description provided for @costUnattributed.
+  ///
+  /// In en, this message translates to:
+  /// **'Unattributed cumulative reports'**
+  String get costUnattributed;
+
+  /// No description provided for @costGroupBy.
+  ///
+  /// In en, this message translates to:
+  /// **'Group by'**
+  String get costGroupBy;
+
+  /// No description provided for @costAllTime.
+  ///
+  /// In en, this message translates to:
+  /// **'All time'**
+  String get costAllTime;
+
+  /// No description provided for @costLastWeek.
+  ///
+  /// In en, this message translates to:
+  /// **'Last 7 days'**
+  String get costLastWeek;
+
+  /// No description provided for @costAccountTotals.
+  ///
+  /// In en, this message translates to:
+  /// **'Session costs by account'**
+  String get costAccountTotals;
+
+  /// No description provided for @costThreadUsage.
+  ///
+  /// In en, this message translates to:
+  /// **'Thread usage pricing'**
+  String get costThreadUsage;
+
+  /// No description provided for @costLatestCall.
+  ///
+  /// In en, this message translates to:
+  /// **'Latest completed call'**
+  String get costLatestCall;
+
+  /// No description provided for @costInput.
+  ///
+  /// In en, this message translates to:
+  /// **'Input'**
+  String get costInput;
+
+  /// No description provided for @costOutput.
+  ///
+  /// In en, this message translates to:
+  /// **'Output'**
+  String get costOutput;
+
+  /// No description provided for @costCacheRead.
+  ///
+  /// In en, this message translates to:
+  /// **'Cache read'**
+  String get costCacheRead;
+
+  /// No description provided for @costCacheWrite.
+  ///
+  /// In en, this message translates to:
+  /// **'Cache write'**
+  String get costCacheWrite;
+
+  /// No description provided for @costCacheSavings.
+  ///
+  /// In en, this message translates to:
+  /// **'Cache savings (reference)'**
+  String get costCacheSavings;
+
+  /// No description provided for @costOfficialRates.
+  ///
+  /// In en, this message translates to:
+  /// **'Official catalog rates'**
+  String get costOfficialRates;
+
+  /// No description provided for @costAccountRates.
+  ///
+  /// In en, this message translates to:
+  /// **'Account rates'**
+  String get costAccountRates;
+
+  /// No description provided for @costTariffUnknown.
+  ///
+  /// In en, this message translates to:
+  /// **'No known tariff'**
+  String get costTariffUnknown;
+
+  /// No description provided for @costTariffStandard.
+  ///
+  /// In en, this message translates to:
+  /// **'Estimate using the standard tariff'**
+  String get costTariffStandard;
+
+  /// No description provided for @costTariffCustom.
+  ///
+  /// In en, this message translates to:
+  /// **'Configured account tariff'**
+  String get costTariffCustom;
+
+  /// No description provided for @costOverage.
+  ///
+  /// In en, this message translates to:
+  /// **'Subscription overage'**
+  String get costOverage;
+
+  /// No description provided for @costOverageUnknown.
+  ///
+  /// In en, this message translates to:
+  /// **'Unknown'**
+  String get costOverageUnknown;
+
+  /// No description provided for @costOverageIncluded.
+  ///
+  /// In en, this message translates to:
+  /// **'No additional charge (included)'**
+  String get costOverageIncluded;
+
+  /// No description provided for @costOverageMetered.
+  ///
+  /// In en, this message translates to:
+  /// **'Pay as you go'**
+  String get costOverageMetered;
+
+  /// No description provided for @costCurrentPolicy.
+  ///
+  /// In en, this message translates to:
+  /// **'Current actual billing policy'**
+  String get costCurrentPolicy;
+
+  /// No description provided for @costReasonMissingUsage.
+  ///
+  /// In en, this message translates to:
+  /// **'Missing usage'**
+  String get costReasonMissingUsage;
+
+  /// No description provided for @costReasonMissingPrice.
+  ///
+  /// In en, this message translates to:
+  /// **'Missing price'**
+  String get costReasonMissingPrice;
+
+  /// No description provided for @costReasonMissingCacheUsage.
+  ///
+  /// In en, this message translates to:
+  /// **'Missing cache usage'**
+  String get costReasonMissingCacheUsage;
+
+  /// No description provided for @costReasonInvalidUsage.
+  ///
+  /// In en, this message translates to:
+  /// **'Invalid usage'**
+  String get costReasonInvalidUsage;
+
+  /// No description provided for @costReasonUnknownModel.
+  ///
+  /// In en, this message translates to:
+  /// **'Unknown model'**
+  String get costReasonUnknownModel;
+
+  /// No description provided for @costReasonUnknownBillingPolicy.
+  ///
+  /// In en, this message translates to:
+  /// **'Unknown billing policy'**
+  String get costReasonUnknownBillingPolicy;
+
+  /// No description provided for @costReasonUnknownQuotaConsumption.
+  ///
+  /// In en, this message translates to:
+  /// **'Unknown quota consumption'**
+  String get costReasonUnknownQuotaConsumption;
+
+  /// No description provided for @costReasonAmbiguousProviderReport.
+  ///
+  /// In en, this message translates to:
+  /// **'Ambiguous provider report'**
+  String get costReasonAmbiguousProviderReport;
+
+  /// No description provided for @costReasonLegacyUnknown.
+  ///
+  /// In en, this message translates to:
+  /// **'Unknown historical cost'**
+  String get costReasonLegacyUnknown;
+
+  /// No description provided for @costReasonDisabled.
+  ///
+  /// In en, this message translates to:
+  /// **'Pricing disabled'**
+  String get costReasonDisabled;
+
+  /// No description provided for @costReasonArithmeticOverflow.
+  ///
+  /// In en, this message translates to:
+  /// **'Amount exceeds calculation limits'**
+  String get costReasonArithmeticOverflow;
+
+  /// No description provided for @costReasonUnsupportedServiceTier.
+  ///
+  /// In en, this message translates to:
+  /// **'Unsupported service tier'**
+  String get costReasonUnsupportedServiceTier;
+
+  /// No description provided for @costReasonFreeQuota.
+  ///
+  /// In en, this message translates to:
+  /// **'Within free quota'**
+  String get costReasonFreeQuota;
+
+  /// No description provided for @costReasonNoCharge.
+  ///
+  /// In en, this message translates to:
+  /// **'No charge'**
+  String get costReasonNoCharge;
+
+  /// No description provided for @costReasonZeroRate.
+  ///
+  /// In en, this message translates to:
+  /// **'Zero rate'**
+  String get costReasonZeroRate;
+
+  /// No description provided for @costReasonNoBillableUsage.
+  ///
+  /// In en, this message translates to:
+  /// **'No billable usage'**
+  String get costReasonNoBillableUsage;
+
+  /// No description provided for @costEvidenceProviderReported.
+  ///
+  /// In en, this message translates to:
+  /// **'Provider-reported estimate'**
+  String get costEvidenceProviderReported;
+
+  /// No description provided for @costEvidencePolicy.
+  ///
+  /// In en, this message translates to:
+  /// **'Billing policy'**
+  String get costEvidencePolicy;
+
+  /// No description provided for @costEvidenceLegacy.
+  ///
+  /// In en, this message translates to:
+  /// **'Historical estimate'**
+  String get costEvidenceLegacy;
 }
 
 class _AppLocalizationsDelegate

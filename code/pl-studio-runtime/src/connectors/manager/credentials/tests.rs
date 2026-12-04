@@ -101,7 +101,7 @@ fn nested_confirmation_snapshot(config: &BotConfigFile, source: u32) -> serde_js
 }
 
 fn write_nested_confirmation(dir: &Path, value: &serde_json::Value) -> Vec<u8> {
-    let table = toml::Value::try_from(value).unwrap();
+    let table = crate::test_support::fixture_toml(value).unwrap();
     let bytes = toml::to_string_pretty(&table).unwrap().into_bytes();
     std::fs::write(dir.join("config.toml"), &bytes).unwrap();
     bytes

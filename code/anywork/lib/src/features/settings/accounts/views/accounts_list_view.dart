@@ -47,23 +47,11 @@ class AccountsListView extends StatelessWidget {
     final scheme = theme.colorScheme;
     final semantic = theme.extension<StudioSemanticColors>();
 
-    final heading = Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          l10n.settingsAccountsTitle,
-          style: theme.textTheme.headlineMedium?.copyWith(
-            fontWeight: FontWeight.w700,
-          ),
-        ),
-        const SizedBox(height: 6),
-        Text(
-          l10n.accountsListHint,
-          style: theme.textTheme.bodyMedium?.copyWith(
-            color: scheme.onSurfaceVariant,
-          ),
-        ),
-      ],
+    final heading = Text(
+      l10n.settingsAccountsTitle,
+      style: theme.textTheme.headlineMedium?.copyWith(
+        fontWeight: FontWeight.w700,
+      ),
     );
 
     final actions = Wrap(

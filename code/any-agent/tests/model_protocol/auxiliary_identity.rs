@@ -9,7 +9,7 @@ use any_agent::thread::context_preparation::{
     ContextPreparation, ContextPreparationHook, ContextPreparationRequest, ContextPreparer,
 };
 use any_agent::thread::{ApiCallEventSink, ModelStepLimit, TurnInput};
-use pl_model::model::{InferenceAccounting, PricingOutcome, UsageReport};
+use pl_model::model::{InferenceAccounting, UsageReport};
 use pl_model::runtime::{model_sub_attempt_id, model_sub_attempt_receipt};
 use serde_json::json;
 
@@ -39,13 +39,19 @@ fn settlement(turn_id: &str, attempt_id: &str, tokens: u64) -> OpaquePayload {
                     total_tokens: Some(tokens),
                     ..Default::default()
                 },
-                pricing: PricingOutcome::NoCharge,
+                costs: pl_model::model::UsageCosts {
+                    standard: Default::default(),
+                    actual: pl_model::model::CostAssessment {
+                        value: pl_model::model::CostValue::Zero { currency: None, reason: pl_model::model::ZeroCostReason::NoCharge, evidence: pl_model::model::CostEvidence::BillingPolicy },
+                        tariff_snapshot: None, breakdown: None,
+                    },
+                },
                 ..Default::default()
             },
             "recordedAt": 1
         }
     });
-    OpaquePayload::new("pl.model.sub-attempt-settlement", 2, payload.to_string()).unwrap()
+    OpaquePayload::new("pl.model.sub-attempt-settlement", 3, payload.to_string()).unwrap()
 }
 
 #[derive(Debug, Default)]
@@ -177,5 +183,11 @@ async fn compaction_settlements_require_their_owner_assigned_attempt() {
         second_receipt.billing.inference_id
     );
     assert_eq!(thread.snapshot().usage_summary.totals.total_tokens, 11);
+    let pricing = &thread.snapshot().usage_summary.pricing;
+    assert_eq!(pricing.actual.zero_calls, 2);
+    assert_eq!(pricing.actual.unknown_calls, 2); // two main calls have no model receipts
+    assert_eq!(pricing.standard.unknown_calls, 4); // main and both compactions
+    assert!(pricing.actual.estimated_costs.is_empty());
+    assert!(pricing.standard.estimated_costs.is_empty());
     thread.close().await.unwrap();
 }

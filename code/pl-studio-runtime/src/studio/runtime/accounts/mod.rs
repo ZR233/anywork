@@ -162,6 +162,7 @@ mod tests {
             template_disabled.encode()?,
         )?;
         let generic_enabled = crate::config::AcpServiceDefinition {
+            billing_policy: None,
             id: "generic-enabled".into(),
             display_name: "agy".into(),
             enabled: true,

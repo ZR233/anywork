@@ -11,8 +11,7 @@ use pl_studio_statistics::{
 };
 
 use crate::studio::storage::calls::{
-    AcpCostFact, AcpCostSessionOrigin, AcpEstimateSample, AcpMeasuredIdentity, AcpMeasurementFact,
-    AcpTerminalFact,
+    AcpCostFact, AcpEstimateSample, AcpMeasuredIdentity, AcpMeasurementFact, AcpTerminalFact,
 };
 
 use super::{native::call_agent_key, sink::Lease};
@@ -122,11 +121,7 @@ pub(super) fn measurement_fact(
     })
 }
 
-/// 对端累计费用 → 最新状态事实。
-///
-/// `first_report` 表示该报告来自加载或接管的远端会话；写入器只在对应币种无先前状态时建立基线：
-/// 此时该金额成为 baseline，之前的费用留给对端；本次新建的远端会话从不置位，
-/// 全部报告归本 Agent。本地已有状态时 writer 忽略该判定，继续同一累计流。
+/// Copy the admitted source and lease to the calls writer without interpreting money.
 pub(super) fn cost_fact(
     lease: &Lease,
     observation: &AcpCostObservation,
@@ -136,24 +131,12 @@ pub(super) fn cost_fact(
             reason: "cost report belongs to another execution instance",
         });
     }
-    let source_sequence = i64::try_from(observation.source_sequence).map_err(|_| {
-        StatisticsAdmissionError::Invalid {
-            reason: "cost report sequence exceeds SQLite range",
-        }
+    i64::try_from(observation.source_sequence).map_err(|_| StatisticsAdmissionError::Invalid {
+        reason: "cost report sequence exceeds SQLite range",
     })?;
     Ok(AcpCostFact {
         agent: call_agent_key(&lease.execution().agent)?,
-        instance_id: observation.instance_id.clone(),
-        account_id: observation.account_id.clone(),
-        external_session_id: observation.external_session_id.clone(),
-        currency: observation.currency.clone(),
-        reported_amount: observation.reported_amount,
-        source_sequence,
-        observed_at: observation.observed_at,
-        session_origin: if observation.first_report {
-            AcpCostSessionOrigin::Adopted
-        } else {
-            AcpCostSessionOrigin::Fresh
-        },
+        thread_id: lease.execution().thread_id.as_str().to_owned(),
+        observation: observation.clone(),
     })
 }

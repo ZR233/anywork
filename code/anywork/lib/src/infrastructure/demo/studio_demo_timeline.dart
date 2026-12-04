@@ -456,9 +456,7 @@ SessionMetaSnapshot _demoSessionMeta(
     inferenceCount: runtime.inferenceCount,
     totalTokens: runtime.totalTokens,
     cacheUsage: cache,
-    estimatedCosts: runtime.estimatedCosts,
-    estimatedCacheSavings: runtime.estimatedCacheSavings,
-    hasUnpricedUsage: runtime.hasUnpricedUsage,
+    costs: runtime.costs,
     promptGeneration: runtime.promptGeneration,
     promptCachePolicy: runtime.promptCachePolicy,
     prefixChangedReason: ConversationPromptPrefixChangedReason.values
@@ -536,11 +534,31 @@ SessionMetaSnapshot _demoSessionMeta(
         legacyIncomplete: runtime.hasIncompleteUsage,
         countsOverflowed: diagnostics.countsOverflowed,
       ),
-      pricing: SessionUsagePricing(
-        incomplete: runtime.hasUnpricedUsage,
-        estimatedCosts: runtime.estimatedCosts,
-        estimatedCacheSavings: runtime.estimatedCacheSavings,
-      ),
+      pricing: thread.id == 'thread-main'
+          ? const UsagePricingSummary(
+              standard: UsageCostSummary(
+                incomplete: false,
+                knownCalls: 2,
+                unknownCalls: 0,
+                zeroCalls: 0,
+                estimates: [
+                  Money(currency: 'CNY', amount: '0.14'),
+                  Money(currency: 'USD', amount: '0.02'),
+                ],
+                confirmations: [],
+                cacheSavings: [Money(currency: 'CNY', amount: '0.05')],
+              ),
+              actual: UsageCostSummary(
+                incomplete: false,
+                knownCalls: 0,
+                unknownCalls: 0,
+                zeroCalls: 2,
+                estimates: [],
+                confirmations: [],
+                cacheSavings: [],
+              ),
+            )
+          : UsagePricingSummary.empty,
     ),
     contextMetrics: runtimeUsage,
     modelRoute: workspace.modelRoute,
