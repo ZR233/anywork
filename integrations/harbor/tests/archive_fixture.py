@@ -8,7 +8,7 @@ from anywork_harbor.artifacts import sha256
 
 
 def write_archive(root: Path, destination: Path):
-    golden = root / "code/pl-studio-runtime/tests/fixtures/run-export/v3"
+    golden = root / "code/pl-studio-runtime/tests/fixtures/run-export/v4"
     destination.mkdir()
     (destination / "contents").mkdir()
     manifest = json.loads((golden / "run.json").read_text())
@@ -71,7 +71,7 @@ def write_archive(root: Path, destination: Path):
             attemptId=inference,
             callId=tool["callId"] if tool else None,
             toolName=tool["name"] if tool else None,
-            timelineRole="work" if tool else "divider",
+            timelineRole="work" if tool else "boundary",
             kind="toolCompleted" if tool else "textCompleted",
         )
         header["original"].update(
@@ -156,6 +156,15 @@ def write_archive(root: Path, destination: Path):
                     "accountId": "fixture",
                     "modelId": "vendor/golden-model",
                     "recordedAt": 1763046000010,
+                    "billingContext": {
+                        "accountId": "fixture",
+                        "accountModelId": "vendor/golden-model",
+                        "modelIdentity": {"providerId": "vendor", "modelId": "golden-model"},
+                        "startedAt": 1763046000000,
+                        "serviceTier": None,
+                        "standardTariff": None,
+                        "billingPolicy": {"kind": "subscription", "overage": {"kind": "included"}},
+                    },
                     "purpose": "title" if thread == "thread-root" else "main",
                     "accounting": {
                         "usage": {
@@ -166,12 +175,27 @@ def write_archive(root: Path, destination: Path):
                             "reasoningTokens": 0,
                             "totalTokens": input_tokens + output_tokens,
                         },
-                        "pricing": {
-                            "kind": "estimated",
-                            "cost": {"amount": amount, "currency": "USD"},
-                            "cacheSavings": None,
+                        "costs": {
+                            "standard": {
+                                "value": {
+                                    "kind": "known",
+                                    "amount": {"amount": amount, "currency": "USD"},
+                                    "evidence": "officialTariff",
+                                },
+                                "tariffSnapshot": None,
+                                "breakdown": None,
+                            },
+                            "actual": {
+                                "value": {
+                                    "kind": "zero",
+                                    "currency": None,
+                                    "reason": "subscriptionIncluded",
+                                    "evidence": "billingPolicy",
+                                },
+                                "tariffSnapshot": None,
+                                "breakdown": None,
+                            },
                         },
-                        "priceSnapshot": None,
                         "requestStartedAt": None,
                     },
                 },
@@ -192,12 +216,12 @@ def write_archive(root: Path, destination: Path):
     add("agentRegistered", root_member, "thread-root")
     completion("thread-root", 1, "spawn", "", {"callId": "call-spawn-1", "name": "spawn_agent"})
     add("agentRegistered", child_member, "thread-child-1")
-    bill("thread-child-1", 40, 10, 0.002)
+    bill("thread-child-1", 40, 10, "0.002")
     completion(
         "thread-child-1", 1, "child-tool", "A" * 1024, {"callId": "call-child", "name": "inspect"}
     )
     completion("thread-root", 2, "root-final", result["finalText"])
-    bill("thread-root", 100, 25, 0.005)
+    bill("thread-root", 100, 25, "0.005")
     cuts = []
     for entry in (child_member, root_member):
         thread = entry["threadId"]

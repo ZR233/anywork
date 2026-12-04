@@ -113,8 +113,7 @@ def validate_current(current: dict, thread_id: str) -> None:
             or not model_call["sourceTurnId"]
             or not model_call["sourceAttemptId"]
             or not isinstance(model_call["phase"], dict)
-            or model_call["phase"].get("kind")
-            not in ("preparing", "streaming", "applied")
+            or model_call["phase"].get("kind") not in ("preparing", "streaming", "applied")
         ):
             raise ValueError("种子 Current modelCall 身份或阶段无效")
 
@@ -131,6 +130,8 @@ def validate_seed(
         raise ValueError("种子根目录无效")
     seed = read_json(safe_file(directory, "seed.json"))
     digest = seed.pop("seedHash")
+    if seed.get("configSchemaVersion") != 36:
+        raise ValueError("种子主配置版本不是当前 v36")
     if seed.get("schemaVersion") != 1 or digest != sha256(
         json.dumps(seed, sort_keys=True).encode()
     ):
@@ -199,9 +200,7 @@ def _inspect_data_unchecked(data: Path) -> dict:
             ):
                 raise ValueError("种子产品数据库格式与当前构建不匹配")
             if path.name == "history.sqlite":
-                session_record = tomllib.loads(
-                    safe_file(path.parent, "session.toml").read_text()
-                )
+                session_record = tomllib.loads(safe_file(path.parent, "session.toml").read_text())
                 meta = db.execute(
                     "SELECT schema_version,database_id,thread_id "
                     "FROM history_store_meta WHERE singleton=1"
@@ -223,7 +222,7 @@ def _inspect_data_unchecked(data: Path) -> dict:
                 row = db.execute(
                     "SELECT schema_version,pending_cleanup FROM calls_meta WHERE id=1"
                 ).fetchone()
-                if row != (9, 0):
+                if row != (14, 0):
                     raise ValueError("种子调用数据库格式或清理状态无效")
             tables = {
                 row[0] for row in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")
@@ -330,7 +329,7 @@ def freeze(home: Path, artifacts: Path, development_manifest: Path, output: Path
         seed = {
             "schemaVersion": 1,
             "build": run.manifest["build"],
-            "configSchemaVersion": 33,
+            "configSchemaVersion": 36,
             "developmentTaskIds": ids,
             "developmentManifestSha256": sha256(development_manifest.read_bytes()),
             "catalogHash": catalog_identity(load_profile(home / "config.toml")),
