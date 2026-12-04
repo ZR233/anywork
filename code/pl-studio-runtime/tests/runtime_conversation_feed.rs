@@ -15,7 +15,7 @@ use pl_studio_runtime::{
     timeline::{ConversationEvent, LiveStatusPhase, TimelineItem, TimelinePatch},
 };
 use std::collections::HashSet;
-use support::{Environment, prompt_step, reached};
+use support::{Environment, prompt_step};
 use tokio_util::sync::CancellationToken;
 
 #[tokio::test]
@@ -231,6 +231,7 @@ fn output_shape(history: &PublicHistory) -> (usize, u64) {
 #[tokio::test]
 async fn closing_current_joins_metadata_and_body_watches_then_reopens_the_live_owner() -> Result<()>
 {
+    let deadline = support::integration_test_deadline()?;
     let stage = ReplyStage::new();
     let mut frames =
         pl_provider_fixture::responses_text("close-retry response", "close-retry", support::MODEL);
@@ -244,26 +245,32 @@ async fn closing_current_joins_metadata_and_body_watches_then_reopens_the_live_o
         vec![],
     )
     .await?;
-    let result = async {
+    let mut waiting_for = "starting the worktree thread";
+    let result = tokio::time::timeout(deadline, async {
         let thread = env
             .start(ThreadWorkspaceMode::Worktree, "close-retry")
             .await?;
         let id = &thread.thread.id;
+        waiting_for = "opening the initial ConversationFeed";
         let feed = env.runtime.open_conversation_feed(id, 64).await?;
+        waiting_for = "receiving the initial timeline reset";
         ensure!(matches!(
             feed.next_event().await,
             Some(ConversationEvent::Timeline(TimelinePatch::Reset { .. }))
         ));
-        reached(&stage).await?;
-        let mut streamed_text = String::new();
-        while streamed_text.is_empty() {
+        waiting_for = "reaching the provider reply stage";
+        stage.wait_reached().await;
+        waiting_for = "observing non-empty StreamingText before releasing the provider";
+        // Reopening is checked against current state, not a historical status update.
+        while !matches!(
+            feed.live_status_snapshot().phase,
+            LiveStatusPhase::StreamingText { text, .. } if !text.is_empty()
+        ) {
             match feed.next_event().await {
-                Some(ConversationEvent::LiveStatus(ls)) => {
-                    if let LiveStatusPhase::StreamingText { text, .. } = ls.phase
-                        && !text.is_empty()
-                    {
-                        streamed_text = text;
-                    }
+                Some(ConversationEvent::ResyncRequired { reason }) => {
+                    anyhow::bail!(
+                        "ConversationFeed required resync before StreamingText: {reason}"
+                    );
                 }
                 Some(_) => {}
                 None => anyhow::bail!("ConversationFeed ended before the response stream appeared"),
@@ -272,7 +279,9 @@ async fn closing_current_joins_metadata_and_body_watches_then_reopens_the_live_o
         let owner = feed.session_meta_snapshot().owner_epoch;
         ensure!(!owner.is_empty());
 
+        waiting_for = "closing the initial ConversationFeed";
         feed.close().await;
+        waiting_for = "checking the closed ConversationFeed";
         ensure!(
             feed.next_event().await.is_none(),
             "event stream survived ConversationFeed close"
@@ -282,6 +291,7 @@ async fn closing_current_joins_metadata_and_body_watches_then_reopens_the_live_o
             "closed ConversationFeed remained readable"
         );
 
+        waiting_for = "reopening the live ConversationFeed";
         let reopened = env.runtime.open_conversation_feed(id, 64).await?;
         let meta = reopened.session_meta_snapshot();
         ensure!(
@@ -297,18 +307,28 @@ async fn closing_current_joins_metadata_and_body_watches_then_reopens_the_live_o
         );
 
         stage.release();
+        waiting_for = "observing the terminal turn after releasing the provider";
         let terminal = support::completed_prompt(&env.runtime, id, "close-retry").await?;
         ensure!(terminal.thread_id.as_str() == id);
+        waiting_for = "closing the reopened ConversationFeed";
         reopened.close().await;
         ensure!(
             env.root_provider.recorded().len() == 1,
             "Current close/retry made another provider request"
         );
         Ok(())
-    }
-    .await;
+    })
+    .await
+    .with_context(|| format!("timed out while {waiting_for}"))
+    .and_then(|result| result);
     stage.release();
-    env.finish(result).await
+    let failure = result.as_ref().err().map(|error| format!("{error:#}"));
+    tokio::time::timeout(deadline, env.finish(result))
+        .await
+        .with_context(|| match failure {
+            Some(failure) => format!("fixture cleanup timed out after test failure: {failure}"),
+            None => "fixture cleanup timed out".into(),
+        })?
 }
 
 #[tokio::test]
