@@ -621,7 +621,7 @@ async fn absent_standalone_reservation_can_be_edited_and_discarded() -> Result<(
 async fn native_reconciles_first_attachment_after_losing_the_journal_receipt() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let home = temp.path().join("studio");
-    let _provider = configure(&home).await?;
+    let provider = configure(&home).await?;
     let runtime = StudioRuntime::initialize(options(&home)).await?;
     let workspace = temp.path().join("workspace");
     std::fs::create_dir(&workspace)?;
@@ -676,7 +676,29 @@ async fn native_reconciles_first_attachment_after_losing_the_journal_receipt() -
     assert_eq!(std::fs::read(original)?, body);
     assert_eq!(
         runtime
-            .read_session_draft_attachment(request.thread_id, attachment)
+            .read_session_draft_attachment(request.thread_id.clone(), attachment.clone())
+            .await?,
+        body
+    );
+    runtime.shutdown_runtime().await?;
+    let calls_before_retry = provider.recorded().len();
+    let mut unknown = request;
+    unknown.operation_id = "dispatch-without-acceptance".into();
+    let journal_path = start.target.join("first-input.json");
+    let mut journal =
+        read_json::<Journal>(&start.paths, &journal_path)?.context("first input journal")?;
+    journal.state = DraftStartState::InputDispatching;
+    journal.request = unknown.clone();
+    write_json(&start.paths, &journal_path, &journal)?;
+    let runtime = StudioRuntime::initialize(options(&home)).await?;
+    assert!(matches!(
+        runtime.submit_session_draft(unknown.clone(), None).await?,
+        DraftStartState::InputDispatching
+    ));
+    assert_eq!(provider.recorded().len(), calls_before_retry);
+    assert_eq!(
+        runtime
+            .read_session_draft_attachment(unknown.thread_id, attachment)
             .await?,
         body
     );

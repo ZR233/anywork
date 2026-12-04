@@ -424,3 +424,36 @@ async fn outer_shutdown_stage_reuses_late_completion_and_keeps_other_stages_inde
     runtime.shutdown_runtime().await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn exit_retains_the_instance_lock_until_the_original_writer_confirms() -> Result<()> {
+    use super::stages::run_stage_owned;
+    use crate::studio::runtime_lock::RuntimeLock;
+    use crate::{StudioHostKind, StudioShutdownOutcome};
+
+    let path = tempfile::tempdir()?;
+    let runtime = runtime_with_fresh_observer(path.path()).await?;
+    let lock_path = runtime.store.paths().runtime_lock();
+    let (release, held) = oneshot::channel();
+    let waiting = run_stage_owned(
+        runtime.clone(),
+        ShutdownBudget::unbounded(),
+        stage_order::PERSISTENCE,
+        "persistence",
+        Some(Duration::ZERO),
+        |runtime| async move {
+            held.await?;
+            runtime.flush_persistence().await
+        },
+    )
+    .await;
+    assert!(matches!(waiting.status, StageStatus::TimedOut));
+
+    let report = runtime.shutdown_runtime_for_exit(100, Vec::new()).await;
+    assert_eq!(report.outcome, StudioShutdownOutcome::Degraded);
+    assert!(RuntimeLock::acquire(&lock_path, StudioHostKind::Test).is_err());
+    release.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(15), runtime.shutdown_runtime()).await??;
+    let _new_owner = RuntimeLock::acquire(&lock_path, StudioHostKind::Test)?;
+    Ok(())
+}

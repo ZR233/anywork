@@ -30,5 +30,7 @@ pub use reader::HistoryReader;
 pub use store::{HistoryStore, HistoryStoreShare};
 pub(crate) use types::milliseconds_from_seconds;
 pub use types::*;
+#[cfg(test)]
 pub(crate) use upgrade::requires_history_upgrade;
+pub(crate) use upgrade::{HistoryMaintenance, history_maintenance};
 pub use upgrade::{UpgradeReport, UpgradeStatus, upgrade_history};
