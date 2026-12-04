@@ -282,6 +282,19 @@ async fn native_and_acp_assemblies_share_the_canonical_directory_and_release_ind
         .await?;
     assert!(result.result.contains("fixture hover"));
     acp.lease.close().await?;
+    let probe = acp
+        .registry
+        .snapshots_for_workspace(acp.paths.workspace_root())
+        .await;
+    assert!(probe.iter().any(|server| server.id == "fixture"
+        && server.phase == pl_lsp::runtime::LspLifecyclePhase::Stopped));
+    env.runtime.archive_project(&env.project_id).await?;
+    assert!(
+        acp.registry
+            .snapshots_for_workspace(acp.paths.workspace_root())
+            .await
+            .is_empty()
+    );
     env.shutdown().await
 }
 

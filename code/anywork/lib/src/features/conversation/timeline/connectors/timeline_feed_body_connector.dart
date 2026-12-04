@@ -90,7 +90,8 @@ List<int> _checkedWindowBytes(
   if (window.offset != offset || (!window.eof && bytes.isEmpty)) {
     throw StateError('Body window did not advance');
   }
-  if (window.totalBytes != reference.byteLength ||
+  if ((reference.eventPayloadToken == null &&
+          window.totalBytes != reference.byteLength) ||
       bytes.length > timelineBodyWindowMaxBytes ||
       window.offset + bytes.length > window.totalBytes ||
       window.eof != (window.offset + bytes.length == window.totalBytes)) {

@@ -23,6 +23,7 @@ final class BodyRef {
     required this.byteLength,
     this.mediaType,
     this.inlineText,
+    this.eventPayloadToken,
   });
   final String databaseId;
   final String bodyId;
@@ -32,6 +33,7 @@ final class BodyRef {
   final int byteLength;
   final String? mediaType;
   final String? inlineText;
+  final String? eventPayloadToken;
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -43,7 +45,8 @@ final class BodyRef {
           role == other.role &&
           byteLength == other.byteLength &&
           mediaType == other.mediaType &&
-          inlineText == other.inlineText;
+          inlineText == other.inlineText &&
+          eventPayloadToken == other.eventPayloadToken;
   @override
   int get hashCode => Object.hashAll([
     BodyRef,
@@ -55,6 +58,7 @@ final class BodyRef {
     byteLength,
     mediaType,
     inlineText,
+    eventPayloadToken,
   ]);
 }
 
@@ -903,11 +907,13 @@ final class WorkGroupFallback extends WorkGroupMember {
     required this.eventKind,
     required this.reason,
     this.occurredAtMs,
+    this.detailRef,
   });
   final String eventId;
   final String eventKind;
   final String reason;
   final int? occurredAtMs;
+  final BodyRef? detailRef;
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -917,7 +923,8 @@ final class WorkGroupFallback extends WorkGroupMember {
           eventId == other.eventId &&
           eventKind == other.eventKind &&
           reason == other.reason &&
-          occurredAtMs == other.occurredAtMs;
+          occurredAtMs == other.occurredAtMs &&
+          detailRef == other.detailRef;
   @override
   int get hashCode => Object.hashAll([
     WorkGroupFallback,
@@ -927,6 +934,7 @@ final class WorkGroupFallback extends WorkGroupMember {
     eventKind,
     reason,
     occurredAtMs,
+    detailRef,
   ]);
 }
 

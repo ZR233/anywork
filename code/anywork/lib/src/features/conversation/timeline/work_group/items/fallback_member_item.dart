@@ -1,6 +1,7 @@
 import 'package:anywork_client/models.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../connectors/timeline_feed_body_connector.dart';
 import '../../tools/support/tool_detail_panel.dart';
 import '../../tools/support/tool_detail_values.dart';
 import '../../widgets/timeline_activity_row.dart';
@@ -66,6 +67,16 @@ class FallbackWorkGroupMemberItem extends WorkGroupMemberAdapter {
           TimelineToolDetailPanel(
             children: [TimelineToolSemanticBody(values: details)],
           ),
+          if (member.detailRef case final reference?)
+            TimelineFeedBodyConnector(
+              itemId: member.id,
+              reference: reference,
+              label: l10n.timelineReasoningContent,
+              disclosed: true,
+              showCopy: true,
+              bodyBuilder: (text) => SelectableText(text),
+              witness: (_, child) => child,
+            ),
         ],
       ),
     );

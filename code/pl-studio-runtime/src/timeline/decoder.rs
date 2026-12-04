@@ -369,9 +369,18 @@ pub(crate) struct WorkGroupSummary {
 
 impl WorkGroupSummary {
     pub(crate) fn push(&mut self, record: &HistoryEventRecord) {
+        let (id, member) = work_group_member_head(record, None);
+        self.push_head(record, id, member);
+    }
+
+    pub(crate) fn push_history(&mut self, record: &HistoryEventRecord, id: String) {
+        let (id, member) = work_group_member_head(record, Some(id));
+        self.push_head(record, id, member);
+    }
+
+    fn push_head(&mut self, record: &HistoryEventRecord, id: String, member: WorkGroupMemberHead) {
         self.last = (record.seq, record.occurred_at.unwrap_or(record.recorded_at));
         self.first.get_or_insert(self.last);
-        let (id, member) = work_group_member_head(record);
         match self.members.entry(id) {
             std::collections::btree_map::Entry::Occupied(mut entry) => {
                 entry.get_mut().1.merge(member)
@@ -391,17 +400,15 @@ impl WorkGroupSummary {
         let (first_seq, started_at) = self.first?;
         let (last_seq, finished_at) = self.last;
         let member_count = u32::try_from(self.members.len()).unwrap_or(u32::MAX);
-        let mut members: Vec<_> = self.members.into_values().collect();
-        members.sort_unstable_by_key(|(seq, _)| *seq);
         let mut tool_names = HashSet::new();
-        let mut tool_preview = Vec::new();
+        let mut tool_preview: Vec<(u64, &str)> = Vec::new();
         let mut has_failed = false;
         let mut has_cancelled = false;
         let mut has_reasoning = false;
         let mut started_at_ms = started_at;
         let mut finished_at_ms = finished_at;
 
-        for (_, member) in &members {
+        for (seq, member) in self.members.values() {
             match member {
                 WorkGroupMemberHead::Tool {
                     name,
@@ -410,9 +417,15 @@ impl WorkGroupSummary {
                     start,
                     end,
                 } => {
-                    if tool_names.insert(name.as_str()) && tool_preview.len() < 3 {
-                        tool_preview.push(name.as_str());
+                    tool_names.insert(name.as_str());
+                    if let Some(existing) = tool_preview.iter_mut().find(|(_, tool)| *tool == name)
+                    {
+                        existing.0 = existing.0.min(*seq);
+                    } else if tool_preview.len() < 3 || tool_preview[2].0 > *seq {
+                        tool_preview.push((*seq, name));
                     }
+                    tool_preview.sort_unstable_by_key(|(seq, _)| *seq);
+                    tool_preview.truncate(3);
                     has_failed |= failed;
                     has_cancelled |= cancelled;
                     started_at_ms = started_at_ms.min(*start);
@@ -429,7 +442,7 @@ impl WorkGroupSummary {
                     has_failed |= failed;
                     has_cancelled |= cancelled;
                 }
-                WorkGroupMemberHead::Other => {}
+                WorkGroupMemberHead::Other | WorkGroupMemberHead::Invalid => {}
             }
         }
 
@@ -445,9 +458,21 @@ impl WorkGroupSummary {
 
         let summary = if !tool_names.is_empty() {
             if tool_names.len() > 3 {
-                format!("{} +{}", tool_preview.join(", "), tool_names.len() - 3)
+                format!(
+                    "{} +{}",
+                    tool_preview
+                        .iter()
+                        .map(|(_, name)| *name)
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    tool_names.len() - 3
+                )
             } else {
-                tool_preview.join(", ")
+                tool_preview
+                    .iter()
+                    .map(|(_, name)| *name)
+                    .collect::<Vec<_>>()
+                    .join(", ")
             }
         } else if has_reasoning {
             "Reasoning".into()
@@ -492,7 +517,14 @@ struct WorkGroupMembers {
 impl WorkGroupMembers {
     fn push_decode(&mut self, record: &HistoryEventRecord) {
         let member = decode_work_group_member(record).unwrap_or_else(|| {
-            fallback_work_group_member(record, "invalid or unhandled work member".into())
+            fallback_work_group_member(
+                record,
+                record
+                    .entity_id
+                    .clone()
+                    .unwrap_or_else(|| record.event_id.clone()),
+                "invalid or unhandled work member".into(),
+            )
         });
         if let Some(&index) = self.positions.get(member.id()) {
             merge_work_group_member(&mut self.items[index], member);

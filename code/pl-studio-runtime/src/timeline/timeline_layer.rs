@@ -133,20 +133,34 @@ impl TimelineDataLayer {
         max_bytes: u32,
     ) -> Result<BodyWindow> {
         let clamped = max_bytes.clamp(1, BODY_CHUNK_READ_BYTES);
-        let window = reader
-            .read_body(
-                crate::history::HistoryEventBodyRef {
-                    database_id: body_ref.database_id.clone(),
-                    body_id: body_ref.body_id.clone(),
-                    owner_event_id: body_ref.owner_event_id.clone(),
-                    body_key: body_ref.body_key.clone(),
-                    byte_start: 0,
-                    byte_length: body_ref.byte_length,
-                },
-                offset,
-                clamped,
-            )
-            .await?;
+        let window = if let Some(token) = &body_ref.event_payload_token {
+            if body_ref.database_id != reader.database_id() {
+                return Err(crate::history::HistoryError::InvalidCursor.into());
+            }
+            reader
+                .read_work_payload_window(
+                    token.clone(),
+                    body_ref.owner_event_id.clone(),
+                    offset,
+                    clamped,
+                )
+                .await?
+        } else {
+            reader
+                .read_body(
+                    crate::history::HistoryEventBodyRef {
+                        database_id: body_ref.database_id.clone(),
+                        body_id: body_ref.body_id.clone(),
+                        owner_event_id: body_ref.owner_event_id.clone(),
+                        body_key: body_ref.body_key.clone(),
+                        byte_start: 0,
+                        byte_length: body_ref.byte_length,
+                    },
+                    offset,
+                    clamped,
+                )
+                .await?
+        };
         let eof = window.offset.saturating_add(window.bytes.len() as u64) >= window.total_length;
         let (text, bytes_base64) = match String::from_utf8(window.bytes) {
             Ok(text) => (Some(text), None),
@@ -170,6 +184,7 @@ impl TimelineDataLayer {
         &mut self,
         record: &HistoryEventRecord,
         input_id: Option<&str>,
+        member_id: Option<String>,
     ) -> Vec<ConversationEvent> {
         if record.seq <= self.cut_seq {
             return Vec::new();
@@ -179,7 +194,11 @@ impl TimelineDataLayer {
 
         match record.timeline_role {
             HistoryTimelineRole::Work => {
-                self.pending_work.push(record);
+                if let Some(member_id) = member_id {
+                    self.pending_work.push_history(record, member_id);
+                } else {
+                    self.pending_work.push(record);
+                }
             }
             HistoryTimelineRole::Boundary => {
                 let mut appended = Vec::new();

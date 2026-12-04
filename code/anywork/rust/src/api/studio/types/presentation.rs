@@ -73,6 +73,7 @@ pub struct BridgeBodyRef {
     pub byte_length: u64,
     pub media_type: Option<String>,
     pub inline_text: Option<String>,
+    pub event_payload_token: Option<String>,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -296,6 +297,7 @@ pub enum BridgeWorkGroupMember {
         event_id: String,
         event_kind: String,
         reason: String,
+        detail_ref: Option<BridgeBodyRef>,
         occurred_at_ms: Option<i64>,
     },
 }

@@ -39,7 +39,7 @@ impl StudioThreadFactory {
         })
     }
 
-    /// Fails only when the executor cannot address the workspace root.
+    /// Resolves the root and registry of the current executor generation.
     pub(in crate::studio) fn lsp_host_binding(
         &self,
         execution: &WorkspaceExecutionBinding,
@@ -50,7 +50,7 @@ impl StudioThreadFactory {
             registry: self
                 .services
                 .lsp_runtime
-                .execution_scope(&format!("executor:{}", execution.executor().id())),
+                .execution_scope_for(execution.executor())?,
             root: execution.root().into(),
             host: Some(Arc::new(host)),
             defaults: (execution.executor().is_local()

@@ -37,6 +37,14 @@ impl ToolBodyVisibility {
         }
     }
 
+    pub(crate) fn shows_manifest(self, entry: &crate::history::HistoryBodyManifestEntry) -> bool {
+        !self.hides(&entry.key)
+            && entry
+                .reference
+                .as_ref()
+                .is_none_or(|reference| !self.hides(&reference.body_key))
+    }
+
     pub(crate) fn public_record(
         self,
         mut record: HistoryEventRecord,
@@ -137,17 +145,17 @@ pub(crate) fn tool_completion(record: &HistoryEventRecord) -> Result<ToolComplet
             // transparent forwarding. The children own their individual public results.
             if payload["meta"]["presentationContract"] == pl_tool::lua::PRESENTATION_CONTRACT
                 && state["kind"] == "succeeded"
-                && let Some(parent) = record.call_id.as_deref()
                 && let Some(ids) = state["output"]["forwardedCallIds"].as_array()
                 && !ids.is_empty()
             {
                 let mut unique = BTreeSet::new();
                 let mut calls = Vec::with_capacity(ids.len());
                 for id in ids {
-                    let Some(id) = id
-                        .as_str()
-                        .filter(|id| !id.is_empty() && *id != parent && unique.insert(*id))
-                    else {
+                    let Some(id) = id.as_str().filter(|id| {
+                        !id.is_empty()
+                            && Some(*id) != record.call_id.as_deref()
+                            && unique.insert(*id)
+                    }) else {
                         return Ok(ToolCompletion::Other);
                     };
                     calls.push(id.to_owned());

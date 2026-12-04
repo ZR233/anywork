@@ -7,11 +7,12 @@ use crate::catalog::LspUserServerConfig;
 use crate::client::LspClient;
 use crate::host::LspHostBackend;
 use crate::query::{LspDiagnostic, LspQuery, LspQueryResult};
+use pl_remote_helper::{Executor, ExecutorId};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::{Mutex, RwLock, broadcast};
-use tokio_util::sync::CancellationToken;
+use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 /// A join handle is retained until the task has actually finished, even if a
 /// shutdown caller is cancelled while awaiting it.
@@ -36,19 +37,19 @@ pub struct LspRuntimeRegistry {
     scopes: std::sync::Weak<std::sync::Mutex<ExecutionScopes>>,
     _scope_owner: Option<Arc<std::sync::Mutex<ExecutionScopes>>>,
     pub(super) is_global: bool,
-}
-
-#[derive(Clone, Default)]
-struct ExecutionPartition {
-    state: Arc<Mutex<LspRuntimeState>>,
-    lifecycle: Arc<RwLock<()>>,
-    directories: super::lease::DirectoryLeases,
+    execution: Option<(ExecutorId, CancellationToken)>,
 }
 
 #[derive(Default)]
 struct ExecutionScopes {
-    partitions: BTreeMap<String, ExecutionPartition>,
-    closed: bool,
+    partitions: HashMap<ExecutorId, LspRuntimeRegistry>,
+    stop: CancellationToken,
+    observers: TaskTracker,
+}
+impl Drop for ExecutionScopes {
+    fn drop(&mut self) {
+        self.stop.cancel();
+    }
 }
 impl std::fmt::Debug for LspRuntimeRegistry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -72,48 +73,62 @@ impl LspRuntimeRegistry {
             scopes: Arc::downgrade(&scopes),
             _scope_owner: Some(scopes),
             is_global: true,
+            execution: None,
         }
     }
-    /// Stable endpoint view. Partitions retain state, never registry views, so
-    /// the global owner and its endpoint views do not form an ownership cycle.
-    pub fn execution_scope(&self, endpoint: &str) -> Self {
-        let Some(owner) = self.scopes.upgrade() else {
-            return Self {
-                state: Arc::new(Mutex::new(LspRuntimeState {
-                    closed: true,
-                    ..Default::default()
-                })),
-                lifecycle: Default::default(),
-                updates: self.updates.clone(),
-                directories: Default::default(),
-                scopes: self.scopes.clone(),
-                _scope_owner: None,
-                is_global: false,
-            };
-        };
+    /// A partition belongs to one concrete executor generation.
+    pub fn execution_scope_for(&self, executor: &Executor) -> LspResult<Self> {
+        let stopped = || LspRuntimeError::Unavailable("LSP execution scope is stopped".into());
+        let owner = self.scopes.upgrade().ok_or_else(stopped)?;
         let mut scopes = owner.lock().expect("LSP execution scopes are not poisoned");
-        let closed = scopes.closed;
-        let partition = scopes
-            .partitions
-            .entry(endpoint.to_owned())
-            .or_insert_with(|| ExecutionPartition {
-                state: Arc::new(Mutex::new(LspRuntimeState {
-                    closed,
-                    ..Default::default()
-                })),
-                lifecycle: Default::default(),
-                directories: Default::default(),
-            })
-            .clone();
-        Self {
-            state: partition.state,
-            lifecycle: partition.lifecycle,
-            directories: partition.directories,
+        if scopes.stop.is_cancelled() || executor.is_closed() {
+            return Err(stopped());
+        }
+        let id = executor.id();
+        if let Some(partition) = scopes.partitions.get(&id) {
+            return Ok(partition.clone());
+        }
+        let closing = executor.closing_signal();
+        let partition = Self {
+            state: Default::default(),
+            lifecycle: Default::default(),
+            directories: Default::default(),
             updates: self.updates.clone(),
             scopes: self.scopes.clone(),
             _scope_owner: None,
             is_global: false,
-        }
+            execution: Some((id, closing.clone())),
+        };
+        scopes.partitions.insert(id, partition.clone());
+
+        let owner = self.scopes.clone();
+        let stop = scopes.stop.clone();
+        scopes.observers.spawn(async move {
+            tokio::select! {
+                () = stop.cancelled() => return,
+                () = closing.cancelled() => {}
+            }
+            let partition = owner.upgrade().and_then(|owner| {
+                owner
+                    .lock()
+                    .expect("LSP execution scopes are not poisoned")
+                    .partitions
+                    .get(&id)
+                    .cloned()
+            });
+            if let Some(partition) = partition
+                && let Err(error) = partition.shutdown_partition(true).await
+            {
+                tracing::warn!(%id, %error, "LSP execution partition reclamation failed");
+            }
+        });
+        Ok(partition)
+    }
+
+    pub(super) fn execution_closed(&self) -> bool {
+        self.execution
+            .as_ref()
+            .is_some_and(|(_, signal)| signal.is_cancelled())
     }
 
     pub(super) fn partition_views(&self) -> Vec<Self> {
@@ -125,20 +140,46 @@ impl LspRuntimeRegistry {
             let owner = self
                 .scopes
                 .upgrade()
-                .expect("global LSP registry retains scope ownership");
-            let scopes = owner.lock().expect("LSP execution scopes are not poisoned");
-            views.extend(scopes.partitions.values().map(|partition| Self {
-                state: partition.state.clone(),
-                lifecycle: partition.lifecycle.clone(),
-                directories: partition.directories.clone(),
-                updates: self.updates.clone(),
-                scopes: self.scopes.clone(),
-                _scope_owner: None,
-                is_global: false,
-            }));
+                .expect("global registry owns execution scopes");
+            views.extend(
+                owner
+                    .lock()
+                    .expect("LSP execution scopes are not poisoned")
+                    .partitions
+                    .values()
+                    .cloned(),
+            );
         }
         views
     }
+    /// Remove the explicit probe result when its project is archived.
+    pub async fn forget_workspace_probe(&self, executor: &Executor, root: &std::path::Path) {
+        let partition = self.scopes.upgrade().and_then(|owner| {
+            owner
+                .lock()
+                .expect("LSP execution scopes are not poisoned")
+                .partitions
+                .get(&executor.id())
+                .cloned()
+        });
+        if let Some(partition) = partition {
+            let _lifecycle = partition.lifecycle.write().await;
+            let registered = partition
+                .directories
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains_key(root);
+            let mut state = partition.state.lock().await;
+            if let Some(workspace) = state.workspaces.get_mut(root) {
+                workspace.probe = None;
+                if !registered && !workspace.configured {
+                    state.workspaces.remove(root);
+                }
+                partition.emit_update();
+            }
+        }
+    }
+
     pub fn subscribe(&self) -> broadcast::Receiver<()> {
         self.updates.subscribe()
     }
@@ -148,16 +189,23 @@ impl LspRuntimeRegistry {
     }
     pub async fn shutdown(&self) -> LspResult<()> {
         if !self.is_global {
-            return self.shutdown_partition().await;
+            return self.shutdown_partition(false).await;
         }
-        self.scopes
-            .upgrade()
-            .expect("global LSP registry retains scope ownership")
-            .lock()
-            .expect("LSP execution scopes are not poisoned")
-            .closed = true;
+        let observers = {
+            let owner = self
+                .scopes
+                .upgrade()
+                .expect("global registry owns execution scopes");
+            let scopes = owner.lock().expect("LSP execution scopes are not poisoned");
+            scopes.stop.cancel();
+            scopes.observers.close();
+            scopes.observers.clone()
+        };
+        observers.wait().await;
         let views = self.partition_views();
-        let outcomes = futures::future::join_all(views.iter().map(Self::shutdown_partition)).await;
+        let outcomes =
+            futures::future::join_all(views.iter().map(|view| view.shutdown_partition(false)))
+                .await;
         let failures: Vec<_> = outcomes
             .into_iter()
             .filter_map(Result::err)
@@ -170,10 +218,13 @@ impl LspRuntimeRegistry {
         }
     }
 
-    async fn shutdown_partition(&self) -> LspResult<()> {
+    async fn shutdown_partition(&self, observed_close: bool) -> LspResult<()> {
         let _guard = self.lifecycle.write().await;
         let roots = {
             let mut state = self.state.lock().await;
+            if let Some(error) = state.retirement_error.take() {
+                return Err(LspRuntimeError::Unavailable(error));
+            }
             state.closed = true;
             for workspace in state.workspaces.values_mut() {
                 workspace.scan_cancel.cancel();
@@ -201,14 +252,33 @@ impl LspRuntimeRegistry {
             .filter_map(Result::err)
             .map(|error| error.to_string()),
         );
-        self.emit_update();
         if failures.is_empty() {
+            self.state.lock().await.workspaces.clear();
+            self.directories
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clear();
+            if let Some((id, _)) = &self.execution
+                && let Some(owner) = self.scopes.upgrade()
+            {
+                let mut scopes = owner.lock().expect("LSP execution scopes are not poisoned");
+                if scopes
+                    .partitions
+                    .get(id)
+                    .is_some_and(|entry| Arc::ptr_eq(&entry.state, &self.state))
+                {
+                    scopes.partitions.remove(id);
+                }
+            }
+            self.emit_update();
             Ok(())
         } else {
-            Err(LspRuntimeError::Unavailable(format!(
-                "LSP shutdown failed: {}",
-                failures.join("; ")
-            )))
+            let error = format!("LSP shutdown failed: {}", failures.join("; "));
+            if observed_close {
+                self.state.lock().await.retirement_error = Some(error.clone());
+            }
+            self.emit_update();
+            Err(LspRuntimeError::Unavailable(error))
         }
     }
     pub(crate) fn emit_update(&self) {
@@ -222,6 +292,7 @@ pub(super) fn workspace_key(root: &std::path::Path) -> PathBuf {
 pub(super) struct LspRuntimeState {
     pub workspaces: BTreeMap<PathBuf, LspWorkspaceState>,
     pub closed: bool,
+    retirement_error: Option<String>,
 }
 #[derive(Default)]
 pub(super) struct LspWorkspaceState {
@@ -239,6 +310,7 @@ pub(super) struct LspWorkspaceState {
     pub member_generation: u64,
     pub scan_cancel: CancellationToken,
     pub errors: Vec<LspServerSnapshot>,
+    pub probe: Option<Vec<LspServerSnapshot>>,
     pub retiring: BTreeMap<String, (ManagedTask, Arc<LspClient>)>,
 }
 pub(super) struct LspRuntimeServerState {
@@ -306,5 +378,89 @@ impl LspRuntimeServerState {
             last_error: None,
             last_error_at: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn executor_retirement_discards_old_partitions_and_keeps_independent_users()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let registry = LspRuntimeRegistry::new();
+        let executor = Executor::local()?;
+        let root = std::path::Path::new(&executor.target_info().initial_directory);
+        let active = registry.execution_scope_for(&executor)?;
+        let native = active.acquire_workspace(root, None, None).await?;
+        let acp = registry
+            .execution_scope_for(&executor)?
+            .acquire_workspace(root, None, None)
+            .await?;
+        native.close().await?;
+        assert!(!acp.is_closed());
+
+        let mut updated = registry.subscribe();
+        for _ in 0..51 {
+            let old_executor = Executor::local()?;
+            let old = registry.execution_scope_for(&old_executor)?;
+            let old_lease = old.acquire_workspace(root, None, None).await?;
+            assert!(!old_lease.is_bound_to(&active, root));
+            old_executor.close().await?;
+            assert!(old_lease.is_closed());
+            assert!(registry.execution_scope_for(&old_executor).is_err());
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while registry.partition_views().len() != 2 {
+                    let _ = updated.recv().await;
+                }
+            })
+            .await?;
+            old_lease.close().await?;
+            assert!(!acp.is_closed());
+        }
+
+        let (closed, reclaimed) = tokio::join!(executor.close(), registry.shutdown());
+        closed?;
+        reclaimed?;
+        assert!(acp.is_closed());
+        assert_eq!(registry.partition_views().len(), 1);
+        Ok(())
+    }
+    #[tokio::test]
+    async fn failed_executor_retirement_is_reported_and_retried()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let registry = LspRuntimeRegistry::new();
+        let executor = Executor::local()?;
+        let root = std::path::Path::new(&executor.target_info().initial_directory);
+        let partition = registry.execution_scope_for(&executor)?;
+        let _lease = partition.acquire_workspace(root, None, None).await?;
+        let failed = tokio::spawn(async { panic!("injected LSP worker failure") });
+        partition
+            .state
+            .lock()
+            .await
+            .workspaces
+            .get_mut(root)
+            .unwrap()
+            .tasks
+            .push(Arc::new(Mutex::new(Some(failed))));
+        let mut updates = registry.subscribe();
+        executor.close().await?;
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while partition.state.lock().await.retirement_error.is_none() {
+                let _ = updates.recv().await;
+            }
+        })
+        .await?;
+        assert_eq!(registry.partition_views().len(), 2);
+        let failure = registry
+            .shutdown()
+            .await
+            .expect_err("report the observed cleanup failure");
+        assert!(failure.to_string().contains("injected LSP worker failure"));
+        assert_eq!(registry.partition_views().len(), 2);
+        registry.shutdown().await?;
+        assert_eq!(registry.partition_views().len(), 1);
+        Ok(())
     }
 }

@@ -3181,7 +3181,7 @@ return fallback(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( String id,  BigInt seq,  String text,  String summary,  BridgeBodyRef? bodyRef,  String outcome,  PlatformInt64? startedAtMs,  PlatformInt64? finishedAtMs)?  reasoning,TResult Function( String id,  BigInt seq,  String callId,  String? turnId,  String toolName,  String? presentationContract,  BridgeToolExecutionMetadata? execution,  String status,  String summary,  String? arguments,  String? resultPreview,  String payloadJson,  List<BridgeBodyRef> bodies,  String? waitJson,  PlatformInt64? startedAtMs,  PlatformInt64? finishedAtMs)?  toolCall,TResult Function( String id,  BigInt seq,  String agentId,  String name,  String status,  String summary,  String payloadJson,  PlatformInt64? startedAtMs,  PlatformInt64? finishedAtMs)?  agent,TResult Function( String id,  BigInt seq,  String summary,  String payloadJson,  List<BridgeBodyRef> bodies,  PlatformInt64? occurredAtMs)?  fileChange,TResult Function( String id,  BigInt seq,  String name,  String summary,  String payloadJson,  PlatformInt64? occurredAtMs)?  skill,TResult Function( String id,  BigInt seq,  String eventId,  String eventKind,  String reason,  PlatformInt64? occurredAtMs)?  fallback,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( String id,  BigInt seq,  String text,  String summary,  BridgeBodyRef? bodyRef,  String outcome,  PlatformInt64? startedAtMs,  PlatformInt64? finishedAtMs)?  reasoning,TResult Function( String id,  BigInt seq,  String callId,  String? turnId,  String toolName,  String? presentationContract,  BridgeToolExecutionMetadata? execution,  String status,  String summary,  String? arguments,  String? resultPreview,  String payloadJson,  List<BridgeBodyRef> bodies,  String? waitJson,  PlatformInt64? startedAtMs,  PlatformInt64? finishedAtMs)?  toolCall,TResult Function( String id,  BigInt seq,  String agentId,  String name,  String status,  String summary,  String payloadJson,  PlatformInt64? startedAtMs,  PlatformInt64? finishedAtMs)?  agent,TResult Function( String id,  BigInt seq,  String summary,  String payloadJson,  List<BridgeBodyRef> bodies,  PlatformInt64? occurredAtMs)?  fileChange,TResult Function( String id,  BigInt seq,  String name,  String summary,  String payloadJson,  PlatformInt64? occurredAtMs)?  skill,TResult Function( String id,  BigInt seq,  String eventId,  String eventKind,  String reason,  BridgeBodyRef? detailRef,  PlatformInt64? occurredAtMs)?  fallback,required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case BridgeWorkGroupMember_Reasoning() when reasoning != null:
 return reasoning(_that.id,_that.seq,_that.text,_that.summary,_that.bodyRef,_that.outcome,_that.startedAtMs,_that.finishedAtMs);case BridgeWorkGroupMember_ToolCall() when toolCall != null:
@@ -3189,7 +3189,7 @@ return toolCall(_that.id,_that.seq,_that.callId,_that.turnId,_that.toolName,_tha
 return agent(_that.id,_that.seq,_that.agentId,_that.name,_that.status,_that.summary,_that.payloadJson,_that.startedAtMs,_that.finishedAtMs);case BridgeWorkGroupMember_FileChange() when fileChange != null:
 return fileChange(_that.id,_that.seq,_that.summary,_that.payloadJson,_that.bodies,_that.occurredAtMs);case BridgeWorkGroupMember_Skill() when skill != null:
 return skill(_that.id,_that.seq,_that.name,_that.summary,_that.payloadJson,_that.occurredAtMs);case BridgeWorkGroupMember_Fallback() when fallback != null:
-return fallback(_that.id,_that.seq,_that.eventId,_that.eventKind,_that.reason,_that.occurredAtMs);case _:
+return fallback(_that.id,_that.seq,_that.eventId,_that.eventKind,_that.reason,_that.detailRef,_that.occurredAtMs);case _:
   return orElse();
 
 }
@@ -3207,7 +3207,7 @@ return fallback(_that.id,_that.seq,_that.eventId,_that.eventKind,_that.reason,_t
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( String id,  BigInt seq,  String text,  String summary,  BridgeBodyRef? bodyRef,  String outcome,  PlatformInt64? startedAtMs,  PlatformInt64? finishedAtMs)  reasoning,required TResult Function( String id,  BigInt seq,  String callId,  String? turnId,  String toolName,  String? presentationContract,  BridgeToolExecutionMetadata? execution,  String status,  String summary,  String? arguments,  String? resultPreview,  String payloadJson,  List<BridgeBodyRef> bodies,  String? waitJson,  PlatformInt64? startedAtMs,  PlatformInt64? finishedAtMs)  toolCall,required TResult Function( String id,  BigInt seq,  String agentId,  String name,  String status,  String summary,  String payloadJson,  PlatformInt64? startedAtMs,  PlatformInt64? finishedAtMs)  agent,required TResult Function( String id,  BigInt seq,  String summary,  String payloadJson,  List<BridgeBodyRef> bodies,  PlatformInt64? occurredAtMs)  fileChange,required TResult Function( String id,  BigInt seq,  String name,  String summary,  String payloadJson,  PlatformInt64? occurredAtMs)  skill,required TResult Function( String id,  BigInt seq,  String eventId,  String eventKind,  String reason,  PlatformInt64? occurredAtMs)  fallback,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( String id,  BigInt seq,  String text,  String summary,  BridgeBodyRef? bodyRef,  String outcome,  PlatformInt64? startedAtMs,  PlatformInt64? finishedAtMs)  reasoning,required TResult Function( String id,  BigInt seq,  String callId,  String? turnId,  String toolName,  String? presentationContract,  BridgeToolExecutionMetadata? execution,  String status,  String summary,  String? arguments,  String? resultPreview,  String payloadJson,  List<BridgeBodyRef> bodies,  String? waitJson,  PlatformInt64? startedAtMs,  PlatformInt64? finishedAtMs)  toolCall,required TResult Function( String id,  BigInt seq,  String agentId,  String name,  String status,  String summary,  String payloadJson,  PlatformInt64? startedAtMs,  PlatformInt64? finishedAtMs)  agent,required TResult Function( String id,  BigInt seq,  String summary,  String payloadJson,  List<BridgeBodyRef> bodies,  PlatformInt64? occurredAtMs)  fileChange,required TResult Function( String id,  BigInt seq,  String name,  String summary,  String payloadJson,  PlatformInt64? occurredAtMs)  skill,required TResult Function( String id,  BigInt seq,  String eventId,  String eventKind,  String reason,  BridgeBodyRef? detailRef,  PlatformInt64? occurredAtMs)  fallback,}) {final _that = this;
 switch (_that) {
 case BridgeWorkGroupMember_Reasoning():
 return reasoning(_that.id,_that.seq,_that.text,_that.summary,_that.bodyRef,_that.outcome,_that.startedAtMs,_that.finishedAtMs);case BridgeWorkGroupMember_ToolCall():
@@ -3215,7 +3215,7 @@ return toolCall(_that.id,_that.seq,_that.callId,_that.turnId,_that.toolName,_tha
 return agent(_that.id,_that.seq,_that.agentId,_that.name,_that.status,_that.summary,_that.payloadJson,_that.startedAtMs,_that.finishedAtMs);case BridgeWorkGroupMember_FileChange():
 return fileChange(_that.id,_that.seq,_that.summary,_that.payloadJson,_that.bodies,_that.occurredAtMs);case BridgeWorkGroupMember_Skill():
 return skill(_that.id,_that.seq,_that.name,_that.summary,_that.payloadJson,_that.occurredAtMs);case BridgeWorkGroupMember_Fallback():
-return fallback(_that.id,_that.seq,_that.eventId,_that.eventKind,_that.reason,_that.occurredAtMs);}
+return fallback(_that.id,_that.seq,_that.eventId,_that.eventKind,_that.reason,_that.detailRef,_that.occurredAtMs);}
 }
 /// A variant of `when` that fallback to returning `null`
 ///
@@ -3229,7 +3229,7 @@ return fallback(_that.id,_that.seq,_that.eventId,_that.eventKind,_that.reason,_t
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( String id,  BigInt seq,  String text,  String summary,  BridgeBodyRef? bodyRef,  String outcome,  PlatformInt64? startedAtMs,  PlatformInt64? finishedAtMs)?  reasoning,TResult? Function( String id,  BigInt seq,  String callId,  String? turnId,  String toolName,  String? presentationContract,  BridgeToolExecutionMetadata? execution,  String status,  String summary,  String? arguments,  String? resultPreview,  String payloadJson,  List<BridgeBodyRef> bodies,  String? waitJson,  PlatformInt64? startedAtMs,  PlatformInt64? finishedAtMs)?  toolCall,TResult? Function( String id,  BigInt seq,  String agentId,  String name,  String status,  String summary,  String payloadJson,  PlatformInt64? startedAtMs,  PlatformInt64? finishedAtMs)?  agent,TResult? Function( String id,  BigInt seq,  String summary,  String payloadJson,  List<BridgeBodyRef> bodies,  PlatformInt64? occurredAtMs)?  fileChange,TResult? Function( String id,  BigInt seq,  String name,  String summary,  String payloadJson,  PlatformInt64? occurredAtMs)?  skill,TResult? Function( String id,  BigInt seq,  String eventId,  String eventKind,  String reason,  PlatformInt64? occurredAtMs)?  fallback,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( String id,  BigInt seq,  String text,  String summary,  BridgeBodyRef? bodyRef,  String outcome,  PlatformInt64? startedAtMs,  PlatformInt64? finishedAtMs)?  reasoning,TResult? Function( String id,  BigInt seq,  String callId,  String? turnId,  String toolName,  String? presentationContract,  BridgeToolExecutionMetadata? execution,  String status,  String summary,  String? arguments,  String? resultPreview,  String payloadJson,  List<BridgeBodyRef> bodies,  String? waitJson,  PlatformInt64? startedAtMs,  PlatformInt64? finishedAtMs)?  toolCall,TResult? Function( String id,  BigInt seq,  String agentId,  String name,  String status,  String summary,  String payloadJson,  PlatformInt64? startedAtMs,  PlatformInt64? finishedAtMs)?  agent,TResult? Function( String id,  BigInt seq,  String summary,  String payloadJson,  List<BridgeBodyRef> bodies,  PlatformInt64? occurredAtMs)?  fileChange,TResult? Function( String id,  BigInt seq,  String name,  String summary,  String payloadJson,  PlatformInt64? occurredAtMs)?  skill,TResult? Function( String id,  BigInt seq,  String eventId,  String eventKind,  String reason,  BridgeBodyRef? detailRef,  PlatformInt64? occurredAtMs)?  fallback,}) {final _that = this;
 switch (_that) {
 case BridgeWorkGroupMember_Reasoning() when reasoning != null:
 return reasoning(_that.id,_that.seq,_that.text,_that.summary,_that.bodyRef,_that.outcome,_that.startedAtMs,_that.finishedAtMs);case BridgeWorkGroupMember_ToolCall() when toolCall != null:
@@ -3237,7 +3237,7 @@ return toolCall(_that.id,_that.seq,_that.callId,_that.turnId,_that.toolName,_tha
 return agent(_that.id,_that.seq,_that.agentId,_that.name,_that.status,_that.summary,_that.payloadJson,_that.startedAtMs,_that.finishedAtMs);case BridgeWorkGroupMember_FileChange() when fileChange != null:
 return fileChange(_that.id,_that.seq,_that.summary,_that.payloadJson,_that.bodies,_that.occurredAtMs);case BridgeWorkGroupMember_Skill() when skill != null:
 return skill(_that.id,_that.seq,_that.name,_that.summary,_that.payloadJson,_that.occurredAtMs);case BridgeWorkGroupMember_Fallback() when fallback != null:
-return fallback(_that.id,_that.seq,_that.eventId,_that.eventKind,_that.reason,_that.occurredAtMs);case _:
+return fallback(_that.id,_that.seq,_that.eventId,_that.eventKind,_that.reason,_that.detailRef,_that.occurredAtMs);case _:
   return null;
 
 }
@@ -3681,7 +3681,7 @@ as PlatformInt64?,
 
 
 class BridgeWorkGroupMember_Fallback extends BridgeWorkGroupMember {
-  const BridgeWorkGroupMember_Fallback({required this.id, required this.seq, required this.eventId, required this.eventKind, required this.reason, this.occurredAtMs}): super._();
+  const BridgeWorkGroupMember_Fallback({required this.id, required this.seq, required this.eventId, required this.eventKind, required this.reason, this.detailRef, this.occurredAtMs}): super._();
 
 
 @override final  String id;
@@ -3689,6 +3689,7 @@ class BridgeWorkGroupMember_Fallback extends BridgeWorkGroupMember {
  final  String eventId;
  final  String eventKind;
  final  String reason;
+ final  BridgeBodyRef? detailRef;
  final  PlatformInt64? occurredAtMs;
 
 /// Create a copy of BridgeWorkGroupMember
@@ -3701,18 +3702,18 @@ $BridgeWorkGroupMember_FallbackCopyWith<BridgeWorkGroupMember_Fallback> get copy
 
 @override
 bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeWorkGroupMember_Fallback&&(identical(other.id, id) || other.id == id)&&(identical(other.seq, seq) || other.seq == seq)&&(identical(other.eventId, eventId) || other.eventId == eventId)&&(identical(other.eventKind, eventKind) || other.eventKind == eventKind)&&(identical(other.reason, reason) || other.reason == reason)&&(identical(other.occurredAtMs, occurredAtMs) || other.occurredAtMs == occurredAtMs));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeWorkGroupMember_Fallback&&(identical(other.id, id) || other.id == id)&&(identical(other.seq, seq) || other.seq == seq)&&(identical(other.eventId, eventId) || other.eventId == eventId)&&(identical(other.eventKind, eventKind) || other.eventKind == eventKind)&&(identical(other.reason, reason) || other.reason == reason)&&(identical(other.detailRef, detailRef) || other.detailRef == detailRef)&&(identical(other.occurredAtMs, occurredAtMs) || other.occurredAtMs == occurredAtMs));
 }
 
 
 @override
 int get hashCode {
-    return Object.hash(runtimeType,id,seq,eventId,eventKind,reason,occurredAtMs);
+    return Object.hash(runtimeType,id,seq,eventId,eventKind,reason,detailRef,occurredAtMs);
 }
 
 @override
 String toString() {
-    return 'BridgeWorkGroupMember.fallback(id: $id, seq: $seq, eventId: $eventId, eventKind: $eventKind, reason: $reason, occurredAtMs: $occurredAtMs)';
+    return 'BridgeWorkGroupMember.fallback(id: $id, seq: $seq, eventId: $eventId, eventKind: $eventKind, reason: $reason, detailRef: $detailRef, occurredAtMs: $occurredAtMs)';
 }
 
 
@@ -3723,7 +3724,7 @@ abstract mixin class $BridgeWorkGroupMember_FallbackCopyWith<$Res> implements $B
   factory $BridgeWorkGroupMember_FallbackCopyWith(BridgeWorkGroupMember_Fallback value, $Res Function(BridgeWorkGroupMember_Fallback) _then) = _$BridgeWorkGroupMember_FallbackCopyWithImpl;
 @override @useResult
 $Res call({
- String id, BigInt seq, String eventId, String eventKind, String reason, PlatformInt64? occurredAtMs
+ String id, BigInt seq, String eventId, String eventKind, String reason, BridgeBodyRef? detailRef, PlatformInt64? occurredAtMs
 });
 
 
@@ -3740,14 +3741,15 @@ class _$BridgeWorkGroupMember_FallbackCopyWithImpl<$Res>
 
 /// Create a copy of BridgeWorkGroupMember
 /// with the given fields replaced by the non-null parameter values.
-@override @pragma('vm:prefer-inline') $Res call({Object? id = null,Object? seq = null,Object? eventId = null,Object? eventKind = null,Object? reason = null,Object? occurredAtMs = freezed,}) {
+@override @pragma('vm:prefer-inline') $Res call({Object? id = null,Object? seq = null,Object? eventId = null,Object? eventKind = null,Object? reason = null,Object? detailRef = freezed,Object? occurredAtMs = freezed,}) {
   return _then(BridgeWorkGroupMember_Fallback(
 id: null == id ? _self.id : id // ignore: cast_nullable_to_non_nullable
 as String,seq: null == seq ? _self.seq : seq // ignore: cast_nullable_to_non_nullable
 as BigInt,eventId: null == eventId ? _self.eventId : eventId // ignore: cast_nullable_to_non_nullable
 as String,eventKind: null == eventKind ? _self.eventKind : eventKind // ignore: cast_nullable_to_non_nullable
 as String,reason: null == reason ? _self.reason : reason // ignore: cast_nullable_to_non_nullable
-as String,occurredAtMs: freezed == occurredAtMs ? _self.occurredAtMs : occurredAtMs // ignore: cast_nullable_to_non_nullable
+as String,detailRef: freezed == detailRef ? _self.detailRef : detailRef // ignore: cast_nullable_to_non_nullable
+as BridgeBodyRef?,occurredAtMs: freezed == occurredAtMs ? _self.occurredAtMs : occurredAtMs // ignore: cast_nullable_to_non_nullable
 as PlatformInt64?,
   ));
 }

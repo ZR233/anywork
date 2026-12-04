@@ -115,11 +115,11 @@ impl StudioRuntime {
     }
 
     pub async fn probe_lsp_server(&self, workspace_id: &str) -> Result<()> {
+        let _command = self.external_runtimes.lsp_state.command().await;
         let project = self.project_record(workspace_id).await?;
         let binding = self
             .project_lsp_binding(&project, LspOperation::Probe)
             .await?;
-        let _command = self.external_runtimes.lsp_state.command().await;
         self.external_runtimes
             .lsp_state
             .begin(LspOperation::Probe)
@@ -130,7 +130,11 @@ impl StudioRuntime {
                 .registry
                 .retry_workspace_configuration(&binding.root)
                 .await;
-            let initialized = lease.wait_initialized().await;
+            let initialized = async {
+                lease.wait_initialized().await?;
+                lease.retain_probe_result().await
+            }
+            .await;
             let closed = lease.close().await;
             initialized?;
             closed
@@ -219,7 +223,32 @@ impl StudioRuntime {
         project: &crate::studio::WorkspaceRecord,
         operation: LspOperation,
     ) -> Result<crate::studio::thread_factory::LspHostBinding> {
-        let execution = match &project.ssh_alias {
+        let execution = self.project_lsp_execution(project, operation).await?;
+        self.thread_factory.lsp_host_binding(&execution)
+    }
+
+    pub(in crate::studio::runtime) async fn forget_project_lsp_probe(
+        &self,
+        project: &crate::studio::WorkspaceRecord,
+    ) {
+        let _command = self.external_runtimes.lsp_state.command().await;
+        if let Ok(execution) = self
+            .project_lsp_execution(project, LspOperation::Reset)
+            .await
+        {
+            self.external_runtimes
+                .lsp
+                .forget_workspace_probe(execution.executor(), Path::new(execution.root()))
+                .await;
+        }
+    }
+
+    async fn project_lsp_execution(
+        &self,
+        project: &crate::studio::WorkspaceRecord,
+        operation: LspOperation,
+    ) -> Result<WorkspaceExecutionBinding> {
+        Ok(match &project.ssh_alias {
             Some(alias) if matches!(operation, LspOperation::Reset) => {
                 self.ssh_manager
                     .active_workspace_binding(alias, project.path.clone())
@@ -242,7 +271,6 @@ impl StudioRuntime {
                     &identity.root,
                 )?
             }
-        };
-        self.thread_factory.lsp_host_binding(&execution)
+        })
     }
 }

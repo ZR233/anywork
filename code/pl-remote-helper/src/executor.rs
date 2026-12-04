@@ -246,6 +246,11 @@ impl Executor {
         self.inner.closing.cancelled().await;
     }
 
+    /// Observes this executor's closing signal without retaining the connection.
+    pub fn closing_signal(&self) -> CancellationToken {
+        self.inner.closing.child_token()
+    }
+
     pub fn is_closed(&self) -> bool {
         self.inner.closing.is_cancelled()
     }

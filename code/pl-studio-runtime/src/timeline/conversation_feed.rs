@@ -438,10 +438,10 @@ async fn drain_committed(inner: &FeedInner, through: u64) -> Result<bool> {
         anyhow::ensure!(
             records
                 .first()
-                .is_some_and(|record| record.seq == after + 1),
+                .is_some_and(|(record, _)| record.seq == after + 1),
             "committed history is missing a row after sequence {after}"
         );
-        for record in records {
+        for (record, member_id) in records {
             anyhow::ensure!(
                 record.seq == timeline.cut_seq() + 1,
                 "committed history has a gap before sequence {}",
@@ -451,7 +451,12 @@ async fn drain_committed(inner: &FeedInner, through: u64) -> Result<bool> {
                 Some(crate::ChatSourceId::Input { input_id }) => Some(input_id.as_str()),
                 _ => None,
             };
-            if !emit_events(inner, timeline.on_history_record(&record, input_id)).await {
+            if !emit_events(
+                inner,
+                timeline.on_history_record(&record, input_id, Some(member_id)),
+            )
+            .await
+            {
                 return Ok(false);
             }
         }

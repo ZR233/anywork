@@ -24,6 +24,7 @@ pub(super) fn manifest_to_body_ref(
             byte_length: entry.byte_length,
             media_type: entry.media_type.clone(),
             inline_text: entry.inline_text.clone(),
+            event_payload_token: None,
         });
     }
     None
@@ -109,16 +110,18 @@ fn non_empty_str(value: Option<&serde_json::Value>) -> Option<&str> {
 }
 
 #[must_use]
-pub fn fallback_work_group_member(record: &HistoryEventRecord, reason: String) -> WorkGroupMember {
+pub fn fallback_work_group_member(
+    record: &HistoryEventRecord,
+    id: String,
+    reason: String,
+) -> WorkGroupMember {
     WorkGroupMember::Fallback {
-        id: record
-            .entity_id
-            .clone()
-            .unwrap_or_else(|| record.event_id.clone()),
+        id,
         seq: record.seq,
         event_id: record.event_id.clone(),
         event_kind: record.kind.as_str().to_owned(),
         reason,
+        detail_ref: None,
         occurred_at_ms: record.occurred_at.or(Some(record.recorded_at)),
     }
 }
@@ -396,6 +399,20 @@ fn agent_status(
     }
 }
 
+fn work_kind_matches(record: &HistoryEventRecord, kind: &HistoryEntityKind) -> bool {
+    !matches!(
+        record.kind,
+        HistoryEventKind::ToolCalled
+            | HistoryEventKind::ToolWaitingApproval
+            | HistoryEventKind::ToolBackgrounded
+            | HistoryEventKind::ToolCancelRequested
+            | HistoryEventKind::ToolCompleted
+    ) || matches!(
+        kind,
+        HistoryEntityKind::ToolCall | HistoryEntityKind::Interaction
+    )
+}
+
 #[derive(Debug)]
 pub(super) enum WorkGroupMemberHead {
     Tool {
@@ -414,10 +431,14 @@ pub(super) enum WorkGroupMemberHead {
         cancelled: bool,
     },
     Other,
+    Invalid,
 }
 
 impl WorkGroupMemberHead {
     pub(super) fn merge(&mut self, mut next: Self) {
+        if matches!(next, Self::Invalid) {
+            return;
+        }
         if let (
             Self::Tool {
                 name, start, end, ..
@@ -439,32 +460,51 @@ impl WorkGroupMemberHead {
 }
 
 // Read display state without deserializing the body manifest or constructing detail DTOs.
-pub(super) fn work_group_member_head(record: &HistoryEventRecord) -> (String, WorkGroupMemberHead) {
+pub(super) fn work_group_member_head(
+    record: &HistoryEventRecord,
+    member_id: Option<String>,
+) -> (String, WorkGroupMemberHead) {
     #[derive(serde::Deserialize)]
     struct HeadEnvelope {
+        #[serde(rename = "contract")]
+        _contract: String,
+        #[serde(rename = "type")]
+        _item_type: String,
         meta: HistoryEventMeta,
         data: serde_json::Value,
     }
     use WorkGroupMemberHead as Head;
     let fallback = || {
         (
-            record
-                .entity_id
+            member_id
                 .clone()
+                .or_else(|| record.entity_id.clone())
                 .unwrap_or_else(|| record.event_id.clone()),
-            Head::Other,
+            Head::Invalid,
         )
     };
     if record.payload_schema != "anywork.event/1" {
         return fallback();
     }
-    let Ok(HeadEnvelope { meta, data }) = serde_json::from_str(&record.payload_json) else {
+    let Ok(HeadEnvelope { meta, data, .. }) = serde_json::from_str(&record.payload_json) else {
         return fallback();
     };
-    let entity = record.entity_id.as_deref().unwrap_or(&meta.entity_id);
+    if member_id.is_some() && !work_kind_matches(record, &meta.entity_kind) {
+        return fallback();
+    }
+    let entity = member_id
+        .as_deref()
+        .or(record.entity_id.as_deref())
+        .unwrap_or(&meta.entity_id);
     match meta.entity_kind {
         HistoryEntityKind::ToolCall | HistoryEntityKind::Interaction => {
-            let (call, name) = tool_identity(record, &meta, entity);
+            let (call, name) = tool_identity(record, &meta, &meta.entity_id);
+            if member_id
+                .as_deref()
+                .is_some_and(|id| id.strip_prefix("call:") != Some(call))
+            {
+                return fallback();
+            }
             let status = tool_status(&record.kind, &meta.state, &data);
             (
                 format!("call:{call}"),
@@ -511,38 +551,59 @@ pub(super) fn work_group_member_head(record: &HistoryEventRecord) -> (String, Wo
 /// has no valid `anywork.event/1` envelope or represents a non-member entity kind.
 #[must_use]
 pub fn decode_work_group_member(record: &HistoryEventRecord) -> Option<WorkGroupMember> {
+    decode_member(record, &decode_event_envelope(record).ok()?, None)
+}
+
+pub(crate) fn decode_history_work_member(
+    record: &HistoryEventRecord,
+    envelope: &EventPayloadEnvelope,
+    id: &str,
+) -> Option<WorkGroupMember> {
+    decode_member(record, envelope, Some(id))
+}
+
+fn decode_member(
+    record: &HistoryEventRecord,
+    envelope: &EventPayloadEnvelope,
+    member_id: Option<&str>,
+) -> Option<WorkGroupMember> {
+    if member_id.is_some() && !work_kind_matches(record, &envelope.meta.entity_kind) {
+        return None;
+    }
     let occurred_at_ms = record.occurred_at.or(Some(record.recorded_at));
-    let envelope = decode_event_envelope(record).ok()?;
-    let entity_id = record
-        .entity_id
-        .clone()
+    let entity_id = member_id
+        .map(str::to_owned)
+        .or_else(|| record.entity_id.clone())
         .unwrap_or_else(|| envelope.meta.entity_id.clone());
 
     match envelope.meta.entity_kind {
         HistoryEntityKind::Reasoning => Some(decode_reasoning_member(
             record,
-            &envelope,
+            envelope,
             entity_id,
             occurred_at_ms,
         )),
-        HistoryEntityKind::ToolCall | HistoryEntityKind::Interaction => Some(
-            decode_tool_call_member(record, &envelope, entity_id, occurred_at_ms),
-        ),
+        HistoryEntityKind::ToolCall | HistoryEntityKind::Interaction => {
+            let member = decode_tool_call_member(record, envelope, entity_id, occurred_at_ms);
+            member_id
+                .is_none_or(|id| id == member.id())
+                .then_some(member)
+        }
         HistoryEntityKind::Agent => Some(decode_agent_member(
             record,
-            &envelope,
+            envelope,
             entity_id,
             occurred_at_ms,
         )),
         HistoryEntityKind::FileChange => Some(decode_file_change_member(
             record,
-            &envelope,
+            envelope,
             entity_id,
             occurred_at_ms,
         )),
         HistoryEntityKind::Skill => Some(decode_skill_member(
             record,
-            &envelope,
+            envelope,
             entity_id,
             occurred_at_ms,
         )),
@@ -553,6 +614,11 @@ pub fn decode_work_group_member(record: &HistoryEventRecord) -> Option<WorkGroup
 /// Merges an incoming `WorkGroupMember` update into an existing folded member entry,
 /// preserving initial discovery fields (`started_at_ms`, `arguments`, `bodies`, etc.).
 pub fn merge_work_group_member(existing: &mut WorkGroupMember, incoming: WorkGroupMember) {
+    if matches!(incoming, WorkGroupMember::Fallback { .. })
+        && !matches!(existing, WorkGroupMember::Fallback { .. })
+    {
+        return;
+    }
     match (existing, incoming) {
         (
             WorkGroupMember::ToolCall {

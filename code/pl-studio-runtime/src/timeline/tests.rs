@@ -1604,11 +1604,15 @@ async fn idle_and_restarted_tail_waits_for_boundary_with_or_without_prior_bounda
         boundary.seq = seqs[1];
         let mut expected_append = None;
         for mut layer in [layer, cold] {
-            assert!(layer.on_history_record(&work.to_record(), None).is_empty());
-            let appended = layer.on_history_record(&boundary.to_record(), None);
             assert!(
                 layer
-                    .on_history_record(&boundary.to_record(), None)
+                    .on_history_record(&work.to_record(), None, None)
+                    .is_empty()
+            );
+            let appended = layer.on_history_record(&boundary.to_record(), None, None);
+            assert!(
+                layer
+                    .on_history_record(&boundary.to_record(), None, None)
                     .is_empty()
             );
             match &appended[..] {
@@ -1648,7 +1652,11 @@ async fn live_work_ignores_hidden_events_until_boundary() -> Result<()> {
         "db-1",
     )?;
     work1.seq = 10;
-    assert!(layer.on_history_record(&work1.to_record(), None).is_empty());
+    assert!(
+        layer
+            .on_history_record(&work1.to_record(), None, None)
+            .is_empty()
+    );
 
     let mut ended = HistoryEvent::new(
         "ended",
@@ -1657,7 +1665,11 @@ async fn live_work_ignores_hidden_events_until_boundary() -> Result<()> {
         1_000_200,
     );
     ended.seq = 11;
-    assert!(layer.on_history_record(&ended.to_record(), None).is_empty());
+    assert!(
+        layer
+            .on_history_record(&ended.to_record(), None, None)
+            .is_empty()
+    );
 
     let mut work2 = make_tool_event(
         "ev-w2",
@@ -1670,7 +1682,11 @@ async fn live_work_ignores_hidden_events_until_boundary() -> Result<()> {
         "db-1",
     )?;
     work2.seq = 12;
-    assert!(layer.on_history_record(&work2.to_record(), None).is_empty());
+    assert!(
+        layer
+            .on_history_record(&work2.to_record(), None, None)
+            .is_empty()
+    );
 
     let mut boundary = make_text_event(
         "ev-b2",
@@ -1681,7 +1697,7 @@ async fn live_work_ignores_hidden_events_until_boundary() -> Result<()> {
         "db-1",
     )?;
     boundary.seq = 15;
-    let seal2 = layer.on_history_record(&boundary.to_record(), None);
+    let seal2 = layer.on_history_record(&boundary.to_record(), None, None);
     assert_eq!(seal2.len(), 1);
     match &seal2[0] {
         ConversationEvent::Timeline(TimelinePatch::Append { items }) => {
@@ -2504,18 +2520,18 @@ async fn work_members_page_by_first_occurrence_at_one_cut_with_batched_cross_gro
     let path = temp.path().join("members.sqlite");
     let store = HistoryStore::open(&path, "thread", HistoryLimits::default()).await?;
     let db = store.database_id();
-    store
-        .accept_batch(&[make_tool_event(
-            "cross-start",
-            "cross",
-            "shell",
-            HistoryEventKind::ToolCalled,
-            "original-arguments",
-            None,
-            "turn",
-            db,
-        )?])
-        .await?;
+    let mut original = make_tool_event(
+        "cross-start",
+        "cross",
+        "shell",
+        HistoryEventKind::ToolCalled,
+        "original-arguments",
+        None,
+        "turn",
+        db,
+    )?;
+    original.call_id = None;
+    store.accept_batch(&[original]).await?;
     let older = (0..40)
         .map(|index| {
             let mut event = HistoryEvent::new(
@@ -2666,5 +2682,171 @@ async fn work_members_page_by_first_occurrence_at_one_cut_with_batched_cross_gro
         elapsed.as_millis()
     );
     reopened.close().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn work_page_defers_oversized_payload_and_resumes_at_last_delivered_member() -> Result<()> {
+    use crate::history::HistoryDemand;
+    let temp = tempfile::tempdir()?;
+    let store = HistoryStore::open(
+        &temp.path().join("history.sqlite"),
+        "deferred-work",
+        HistoryLimits::default(),
+    )
+    .await?;
+    let large = "中".repeat(370_000);
+    let inline = "a".repeat(256 * 1024);
+    let mut events = Vec::new();
+    for (index, text) in std::iter::once(large.as_str())
+        .chain(std::iter::repeat_n(inline.as_str(), 12))
+        .enumerate()
+    {
+        let id = format!("work-{index}");
+        let mut event = make_tool_event(
+            &id,
+            &id,
+            "shell",
+            HistoryEventKind::ToolCompleted,
+            "{}",
+            Some("ok"),
+            "turn",
+            store.database_id(),
+        )?;
+        let mut envelope: EventPayloadEnvelope = serde_json::from_str(&event.payload_json)?;
+        envelope.data["legacyInline"] = text.into();
+        event.payload_json = serde_json::to_string(&envelope)?;
+        events.push(event);
+    }
+    store.accept_batch(&events).await?;
+    let reader = store.reader();
+    let demand = HistoryDemand {
+        max_rows: 512,
+        max_bytes: 1024 * 1024,
+    };
+    let first = reader.work_member_page(None, None, None, demand).await?;
+    let Some(WorkGroupMember::Fallback {
+        id,
+        detail_ref: Some(reference),
+        ..
+    }) = first.members.first()
+    else {
+        anyhow::bail!("expected a deferred first member");
+    };
+    assert_eq!(id, "call:work-0");
+    assert!(first.members.len() < events.len());
+    assert!(serde_json::to_vec(&first)?.len() <= demand.max_bytes as usize);
+    let mut payload = String::new();
+    let mut offset = 0;
+    loop {
+        let chunk =
+            super::TimelineDataLayer::read_body_window(&reader, reference, offset, 64 * 1024)
+                .await?;
+        let text = chunk.text.expect("UTF-8 is preserved across windows");
+        offset += text.len() as u64;
+        payload.push_str(&text);
+        if chunk.eof {
+            break;
+        }
+    }
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&payload)?["data"]["legacyInline"],
+        large
+    );
+    assert!(
+        super::TimelineDataLayer::read_body_window(&store.reader(), reference, 0, 65536)
+            .await
+            .is_err()
+    );
+
+    let mut ids = first
+        .members
+        .iter()
+        .map(|member| member.id().to_owned())
+        .collect::<Vec<_>>();
+    let mut cursor = first.next;
+    while cursor.is_some() {
+        let page = reader.work_member_page(None, None, cursor, demand).await?;
+        assert!(serde_json::to_vec(&page)?.len() <= demand.max_bytes as usize);
+        ids.extend(page.members.iter().map(|member| member.id().to_owned()));
+        cursor = page.next;
+    }
+    assert_eq!(
+        ids,
+        (0..events.len())
+            .map(|i| format!("call:work-{i}"))
+            .collect::<Vec<_>>()
+    );
+    reader.close().await;
+    store.close().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn work_history_keeps_the_indexed_identity_and_valid_state_after_an_invalid_revision()
+-> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let store = HistoryStore::open(
+        &temp.path().join("history.sqlite"),
+        "work-identities",
+        HistoryLimits::default(),
+    )
+    .await?;
+    let mut valid = make_tool_event(
+        "original",
+        "indexed",
+        "shell",
+        HistoryEventKind::ToolCompleted,
+        "{}",
+        Some("failed"),
+        "turn",
+        store.database_id(),
+    )?;
+    let mut envelope: EventPayloadEnvelope = serde_json::from_str(&valid.payload_json)?;
+    envelope.meta.tool.as_mut().unwrap().call_id = "conflicting-payload-id".into();
+    envelope.data["state"]["kind"] = "failed".into();
+    valid.payload_json = serde_json::to_string(&envelope)?;
+    let mut invalid = valid.clone();
+    invalid.event_id = "invalid-revision".into();
+    invalid.bodies.clear();
+    invalid.payload_json = serde_json::json!({
+        "contract": "anywork.event/1",
+        "type": "tool",
+        "meta": {"entityId": "ignored", "entityKind": "toolCall"}
+    })
+    .to_string();
+    let mut orphan = invalid.clone();
+    orphan.event_id = "invalid-original".into();
+    orphan.call_id = None;
+    orphan.entity_id = None;
+    orphan.payload_json = "{}".into();
+    let through = store.accept_batch(&[valid, invalid, orphan]).await?[2];
+    let reader = store.reader();
+    let cut = reader.capture().await?;
+    let cold = reader
+        .work_summary(cut, None, None)
+        .await?
+        .seal(None, Some(through + 1), false);
+    let mut committed = super::decoder::WorkGroupSummary::default();
+    for (row, member_id) in reader.committed_events_after(0, through, 32).await? {
+        committed.push_history(&row, member_id);
+    }
+    assert_eq!(cold, committed.seal(None, Some(through + 1), false));
+    assert!(matches!(
+        cold,
+        Some(TimelineItem::WorkGroup {
+            member_count: 2,
+            status: super::WorkGroupStatus::Failed,
+            ..
+        })
+    ));
+    let page =
+        super::TimelineDataLayer::load_work_group_members(&reader, None, None, None, 32).await?;
+    assert!(matches!(page.members.as_slice(), [
+        WorkGroupMember::ToolCall { id, status, .. },
+        WorkGroupMember::Fallback { id: orphan_id, detail_ref: None, .. },
+    ] if id == "call:indexed" && status == "failed" && orphan_id == "invalid-original"));
+    reader.close().await;
+    store.close().await?;
     Ok(())
 }
