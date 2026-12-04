@@ -1,40 +1,59 @@
-//! Provider-independent, data-driven token pricing. No network or wall clock reads.
+//! Provider-independent rate tables. The same evaluator prices both billing dimensions.
 
 use serde::{Deserialize, Serialize};
 
-use super::{
-    InferenceAccounting, ModelPriceTierDto, ModelPricingDto, ModelPricingSnapshot, PricingMode,
-    PricingOutcome, RuntimeCostAmount, UnpricedReason, UsageReport,
+use super::accounting::{
+    CostAssessment, CostBreakdown, CostEvidence, CostUnknownReason, CostValue, UsageReport,
+    ZeroCostReason,
 };
+use super::billing::{BillingContext, TariffSnapshot, TariffSource};
+use super::money::{
+    Currency, Decimal, checked_add_decimal, checked_product, checked_sub_decimal, decimal_string,
+};
+
 pub use crate::usage::UsageStatus;
 
-/// One rate table selected by the complete request's input and output lengths.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// One rate table selected by service tier and the physical request's full input/output lengths.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TokenPriceTier {
+    /// `None` matches only the request's unnamed/default service tier.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub service_tier: Option<String>,
     pub input_from: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub input_until: Option<u64>,
     pub output_from: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output_until: Option<u64>,
-    pub input_per_mtok: f64,
-    pub output_per_mtok: f64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub cache_read_per_mtok: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub cache_write_per_mtok: Option<f64>,
+    #[serde(with = "decimal_string")]
+    pub input_per_mtok: Decimal,
+    #[serde(with = "decimal_string")]
+    pub output_per_mtok: Decimal,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "decimal_string::option"
+    )]
+    pub cache_read_per_mtok: Option<Decimal>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "decimal_string::option"
+    )]
+    pub cache_write_per_mtok: Option<Decimal>,
 }
 
 impl TokenPriceTier {
-    /// A rate table applying to all request lengths.
+    /// A rate table applying to all request lengths at the unnamed service tier.
     pub const fn flat(
-        input: f64,
-        output: f64,
-        cache_read: Option<f64>,
-        cache_write: Option<f64>,
+        input: Decimal,
+        output: Decimal,
+        cache_read: Option<Decimal>,
+        cache_write: Option<Decimal>,
     ) -> Self {
         Self {
+            service_tier: None,
             input_from: 0,
             input_until: None,
             output_from: 0,
@@ -46,11 +65,27 @@ impl TokenPriceTier {
         }
     }
 
-    fn applies(&self, input: u64, output: u64) -> bool {
-        input >= self.input_from
-            && self.input_until.is_none_or(|end| input < end)
-            && output >= self.output_from
-            && self.output_until.is_none_or(|end| output < end)
+    pub fn with_service_tier(mut self, service_tier: impl Into<String>) -> Self {
+        self.service_tier = Some(service_tier.into());
+        self
+    }
+
+    fn applies(&self, physical: &UsageReport) -> bool {
+        fn in_range(tokens: Option<u64>, from: u64, until: Option<u64>) -> bool {
+            tokens.map_or(from == 0 && until.is_none(), |count| {
+                count >= from && until.is_none_or(|end| count < end)
+            })
+        }
+        in_range(physical.input_tokens, self.input_from, self.input_until)
+            && in_range(physical.output_tokens, self.output_from, self.output_until)
+    }
+
+    fn overlaps(&self, other: &Self) -> bool {
+        self.service_tier == other.service_tier
+            && self.input_until.is_none_or(|end| other.input_from < end)
+            && other.input_until.is_none_or(|end| self.input_from < end)
+            && self.output_until.is_none_or(|end| other.output_from < end)
+            && other.output_until.is_none_or(|end| self.output_from < end)
     }
 }
 
@@ -62,20 +97,21 @@ pub struct DailyPriceWindow {
     pub end_minute: u16,
 }
 
-/// One weekly adjustment, sufficient for the current peak/off-peak schedules.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// An adjustment applied at the frozen request start, never at completion or read time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WeeklyPriceAdjustment {
     pub utc_offset_minutes: i16,
     /// ISO weekdays: Monday = 1, Sunday = 7.
     pub weekdays: Vec<u8>,
     pub windows: Vec<DailyPriceWindow>,
-    pub multiplier: f64,
+    #[serde(with = "decimal_string")]
+    pub multiplier: Decimal,
 }
 
 impl WeeklyPriceAdjustment {
-    fn multiplier_at(&self, request_started_at: i64) -> f64 {
-        let local = i128::from(request_started_at) + i128::from(self.utc_offset_minutes) * 60;
+    fn multiplier_at(&self, at: i64) -> Decimal {
+        let local = i128::from(at) + i128::from(self.utc_offset_minutes) * 60;
         let day = local.div_euclid(86_400);
         // 1970-01-01 was Thursday. Euclidean division also supports pre-epoch timestamps.
         let weekday = (day + 3).rem_euclid(7) as u8 + 1;
@@ -88,13 +124,58 @@ impl WeeklyPriceAdjustment {
         {
             self.multiplier
         } else {
-            1.0
+            Decimal::ONE
         }
+    }
+
+    fn is_valid(&self) -> bool {
+        self.utc_offset_minutes.unsigned_abs() <= 840
+            && !self.weekdays.is_empty()
+            && self.weekdays.iter().all(|day| (1..=7).contains(day))
+            && self.multiplier > Decimal::ZERO
+            && !self.windows.is_empty()
+            && self.windows.iter().enumerate().all(|(index, window)| {
+                window.start_minute < window.end_minute
+                    && window.end_minute <= 1440
+                    && self.windows[..index].iter().all(|previous| {
+                        previous.end_minute <= window.start_minute
+                            || window.end_minute <= previous.start_minute
+                    })
+            })
+    }
+
+    fn display_schedule(&self) -> String {
+        let windows = self
+            .windows
+            .iter()
+            .map(|window| {
+                format!(
+                    "{:02}:{:02}–{:02}:{:02}",
+                    window.start_minute / 60,
+                    window.start_minute % 60,
+                    window.end_minute / 60,
+                    window.end_minute % 60,
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sign = if self.utc_offset_minutes < 0 {
+            '-'
+        } else {
+            '+'
+        };
+        let offset = self.utc_offset_minutes.unsigned_abs();
+        format!(
+            "weekdays {:?}, {windows}, UTC{sign}{}:{:02}",
+            self.weekdays,
+            offset / 60,
+            offset % 60
+        )
     }
 }
 
-/// Current catalog prices. An unknown price never means a free model.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+/// Provenance-free numerical rates. Unknown prices never imply a free model.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
@@ -104,36 +185,90 @@ pub enum ModelPricing {
     #[default]
     Unknown,
     Rates {
-        currency: String,
+        currency: Currency,
         tiers: Vec<TokenPriceTier>,
         weekly_adjustment: Option<WeeklyPriceAdjustment>,
-        source: String,
-        verified_at: i64,
     },
 }
 
-/// Invalid declarative prices are rejected before a request is sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum PricingError {
-    #[error("price table needs a currency and at least one tariff")]
+    #[error("price table needs at least one tariff")]
     EmptyTable,
-    #[error("token prices must be finite and non-negative")]
+    #[error("token prices must be non-negative")]
     InvalidRate,
     #[error("price tier intervals must be non-empty")]
     InvalidInterval,
     #[error("price tiers overlap")]
     OverlappingTiers,
+    #[error("service tier must be non-empty, without leading or trailing whitespace")]
+    InvalidServiceTier,
     #[error("weekly price adjustment has invalid weekdays, times, offset or multiplier")]
     InvalidSchedule,
 }
 
+/// Display projection of all applicable price bands, per million tokens.
+#[derive(
+    schemars::JsonSchema, Debug, Clone, Serialize, Deserialize, PartialEq, Eq, utoipa::ToSchema,
+)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelPricingDto {
+    #[schemars(with = "String")]
+    #[schema(value_type = String)]
+    pub currency: Currency,
+    pub tiers: Vec<ModelPriceTierDto>,
+    pub source: String,
+    pub verified_at: i64,
+}
+
+/// A display row with already-adjusted exact rates; consumers only format these strings.
+#[derive(
+    schemars::JsonSchema, Debug, Clone, Serialize, Deserialize, PartialEq, Eq, utoipa::ToSchema,
+)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelPriceTierDto {
+    pub label: String,
+    pub service_tier: Option<String>,
+    #[serde(with = "decimal_string")]
+    #[schemars(with = "String")]
+    #[schema(value_type = String)]
+    pub input_per_mtok: Decimal,
+    #[serde(with = "decimal_string")]
+    #[schemars(with = "String")]
+    #[schema(value_type = String)]
+    pub output_per_mtok: Decimal,
+    #[serde(default, with = "decimal_string::option")]
+    #[schemars(with = "Option<String>")]
+    #[schema(value_type = Option<String>)]
+    pub cache_read_per_mtok: Option<Decimal>,
+    #[serde(default, with = "decimal_string::option")]
+    #[schemars(with = "Option<String>")]
+    #[schema(value_type = Option<String>)]
+    pub cache_write_per_mtok: Option<Decimal>,
+}
+
 impl ModelPricing {
-    /// Validates the tariff definition independently of provider transport.
-    /// # Errors
-    /// Returns invalid prices, intervals or weekly schedules.
+    pub fn rates(currency: Currency, tiers: Vec<TokenPriceTier>) -> Self {
+        Self::Rates {
+            currency,
+            tiers,
+            weekly_adjustment: None,
+        }
+    }
+
+    pub fn with_weekly_adjustment(mut self, adjustment: WeeklyPriceAdjustment) -> Self {
+        if let Self::Rates {
+            weekly_adjustment, ..
+        } = &mut self
+        {
+            *weekly_adjustment = Some(adjustment);
+        }
+        self
+    }
+
+    /// Rejects invalid supplied tables; uncovered length bands are allowed and price as unknown.
     pub fn validate(&self) -> Result<(), PricingError> {
         let Self::Rates {
-            currency,
             tiers,
             weekly_adjustment,
             ..
@@ -141,7 +276,7 @@ impl ModelPricing {
         else {
             return Ok(());
         };
-        if currency.trim().is_empty() || tiers.is_empty() {
+        if tiers.is_empty() {
             return Err(PricingError::EmptyTable);
         }
         for (index, tier) in tiers.iter().enumerate() {
@@ -153,93 +288,63 @@ impl ModelPricing {
             ]
             .into_iter()
             .flatten()
-            .any(|rate| !rate.is_finite() || rate < 0.0)
+            .any(|rate| rate < Decimal::ZERO)
             {
                 return Err(PricingError::InvalidRate);
+            }
+            if tier
+                .service_tier
+                .as_deref()
+                .is_some_and(|tier| tier.is_empty() || tier.trim() != tier)
+            {
+                return Err(PricingError::InvalidServiceTier);
             }
             if tier.input_until.is_some_and(|end| end <= tier.input_from)
                 || tier.output_until.is_some_and(|end| end <= tier.output_from)
             {
                 return Err(PricingError::InvalidInterval);
             }
-            for other in &tiers[..index] {
-                let input_overlap = tier.input_until.is_none_or(|end| other.input_from < end)
-                    && other.input_until.is_none_or(|end| tier.input_from < end);
-                let output_overlap = tier.output_until.is_none_or(|end| other.output_from < end)
-                    && other.output_until.is_none_or(|end| tier.output_from < end);
-                if input_overlap && output_overlap {
-                    return Err(PricingError::OverlappingTiers);
-                }
+            if tiers[..index].iter().any(|other| tier.overlaps(other)) {
+                return Err(PricingError::OverlappingTiers);
             }
         }
-        if let Some(rule) = weekly_adjustment
-            && (rule.utc_offset_minutes.unsigned_abs() > 840
-                || rule.weekdays.is_empty()
-                || rule.weekdays.iter().any(|day| !(1..=7).contains(day))
-                || rule.windows.is_empty()
-                || rule.windows.iter().any(|window| {
-                    window.start_minute >= window.end_minute || window.end_minute > 1440
-                })
-                || !rule.multiplier.is_finite()
-                || rule.multiplier <= 0.0)
+        if weekly_adjustment
+            .as_ref()
+            .is_some_and(|rule| !rule.is_valid())
         {
             return Err(PricingError::InvalidSchedule);
         }
         Ok(())
     }
 
-    /// Declares an official rate table checked on 2026-09-05 (UTC).
-    pub fn published(currency: &str, tiers: Vec<TokenPriceTier>, source: &str) -> Self {
-        Self::published_at(currency, tiers, source, 1_788_566_400)
-    }
-
-    /// Declares an official rate table with an explicit verification timestamp.
-    pub fn published_at(
-        currency: &str,
-        tiers: Vec<TokenPriceTier>,
-        source: &str,
-        verified_at: i64,
-    ) -> Self {
-        Self::Rates {
-            currency: currency.to_owned(),
-            tiers,
-            weekly_adjustment: None,
-            source: source.to_owned(),
-            verified_at,
-        }
-    }
-
-    /// Adds a weekly adjustment to a known rate table.
-    pub fn with_weekly_adjustment(mut self, adjustment: WeeklyPriceAdjustment) -> Self {
-        if let Self::Rates {
-            weekly_adjustment, ..
-        } = &mut self
-        {
-            *weekly_adjustment = Some(adjustment);
-        }
-        self
-    }
-
-    /// Projects every price band, including scheduled rates, for catalog consumers.
-    pub fn catalog_pricing(&self) -> Option<ModelPricingDto> {
+    /// Projects all price bands within the source scope, including scheduled rates.
+    pub fn catalog_pricing(
+        &self,
+        source: &TariffSource,
+    ) -> Result<Option<ModelPricingDto>, CostUnknownReason> {
+        self.validate()
+            .map_err(|_| CostUnknownReason::MissingPrice)?;
         let Self::Rates {
             currency,
             tiers,
             weekly_adjustment,
-            source,
-            verified_at,
         } = self
         else {
-            return None;
+            return Ok(None);
         };
         let mut rows = Vec::new();
-        for tier in tiers {
+        for tier in tiers.iter().filter(|tier| {
+            source
+                .service_tier
+                .as_ref()
+                .is_none_or(|scope| tier.service_tier.as_ref() == Some(scope))
+        }) {
             let input_end = tier
                 .input_until
-                .map_or_else(|| "∞".to_owned(), |end| end.to_string());
+                .map_or_else(|| "∞".into(), |end| end.to_string());
             let output_end = tier
                 .output_until
-                .map_or_else(|| "∞".to_owned(), |end| end.to_string());
+                .map_or_else(|| "∞".into(), |end| end.to_string());
             let label = format!(
                 "input [{}, {input_end}), output [{}, {output_end})",
                 tier.input_from, tier.output_from
@@ -250,181 +355,209 @@ impl ModelPricing {
                 } else {
                     label.clone()
                 },
+                service_tier: tier.service_tier.clone(),
                 input_per_mtok: tier.input_per_mtok,
                 output_per_mtok: tier.output_per_mtok,
                 cache_read_per_mtok: tier.cache_read_per_mtok,
                 cache_write_per_mtok: tier.cache_write_per_mtok,
             });
             if let Some(rule) = weekly_adjustment {
-                let windows = rule
-                    .windows
-                    .iter()
-                    .map(|window| {
-                        format!(
-                            "{:02}:{:02}–{:02}:{:02}",
-                            window.start_minute / 60,
-                            window.start_minute % 60,
-                            window.end_minute / 60,
-                            window.end_minute % 60
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", ");
+                let scale = |rate| exact(checked_product([rate, rule.multiplier], 0));
                 rows.push(ModelPriceTierDto {
-                    label: format!(
-                        "{label}; weekdays {:?}, {windows}, UTC{:+}:{:02}",
-                        rule.weekdays,
-                        rule.utc_offset_minutes / 60,
-                        rule.utc_offset_minutes.unsigned_abs() % 60
-                    ),
-                    input_per_mtok: tier.input_per_mtok * rule.multiplier,
-                    output_per_mtok: tier.output_per_mtok * rule.multiplier,
-                    cache_read_per_mtok: tier
-                        .cache_read_per_mtok
-                        .map(|rate| rate * rule.multiplier),
-                    cache_write_per_mtok: tier
-                        .cache_write_per_mtok
-                        .map(|rate| rate * rule.multiplier),
+                    label: format!("{label}; {}", rule.display_schedule()),
+                    service_tier: tier.service_tier.clone(),
+                    input_per_mtok: scale(tier.input_per_mtok)?,
+                    output_per_mtok: scale(tier.output_per_mtok)?,
+                    cache_read_per_mtok: tier.cache_read_per_mtok.map(scale).transpose()?,
+                    cache_write_per_mtok: tier.cache_write_per_mtok.map(scale).transpose()?,
                 });
             }
         }
-        Some(ModelPricingDto {
+        if rows.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(ModelPricingDto {
             currency: currency.clone(),
             tiers: rows,
-            source: source.clone(),
-            verified_at: *verified_at,
-        })
+            source: source.reference.clone(),
+            verified_at: source.verified_at,
+        }))
     }
 
-    /// Estimates the entire invocation using a caller-supplied request timestamp.
-    /// Missing classification produces an explicit unpriced result, never guessed zeros.
-    pub fn account(
+    pub(super) fn assess(
         &self,
-        usage: UsageReport,
-        mode: PricingMode,
-        request_started_at: i64,
-    ) -> InferenceAccounting {
-        let mut accounting = InferenceAccounting {
-            usage,
-            request_started_at: Some(request_started_at),
-            ..Default::default()
+        charged: &UsageReport,
+        physical: &UsageReport,
+        ctx: &BillingContext,
+        source: &TariffSource,
+        evidence: CostEvidence,
+    ) -> CostAssessment {
+        let matched = self.select(charged, physical, ctx, source);
+        let (currency, tier, schedule) = match matched {
+            Ok(band) => band,
+            Err(reason) => return CostAssessment::unknown(reason),
         };
-        if mode == PricingMode::NoCharge {
-            accounting.pricing = PricingOutcome::NoCharge;
-            return accounting;
-        }
-        let result = self.estimate(&accounting.usage, request_started_at);
-        match result {
-            Ok((snapshot, cost, savings)) => {
-                accounting.price_snapshot = Some(snapshot);
-                accounting.pricing = PricingOutcome::Estimated {
-                    cost,
-                    cache_savings: savings,
-                };
+        let multiplier = schedule.map_or(Decimal::ONE, |rule| rule.multiplier_at(ctx.started_at));
+        let snapshot = TariffSnapshot::new(ctx, currency, source, tier, schedule, multiplier);
+        let (value, breakdown) = match price(charged, tier, multiplier) {
+            Ok((mut breakdown, zero_reason)) => {
+                let value =
+                    CostValue::from_amount(currency, breakdown.total, zero_reason, evidence);
+                if let CostValue::Known { amount, .. } = &value {
+                    breakdown.total = amount.amount;
+                }
+                (value, Some(breakdown))
             }
-            Err(reason) => accounting.pricing = PricingOutcome::Unpriced { reason },
+            Err(reason) => (CostValue::Unknown { reason }, None),
+        };
+        CostAssessment {
+            value,
+            tariff_snapshot: Some(snapshot),
+            breakdown,
         }
-        accounting
     }
 
-    fn estimate(
+    fn select(
         &self,
-        usage: &UsageReport,
-        at: i64,
-    ) -> Result<
-        (
-            ModelPricingSnapshot,
-            RuntimeCostAmount,
-            Option<RuntimeCostAmount>,
-        ),
-        UnpricedReason,
-    > {
-        match super::usage::analyze(usage).status {
-            UsageStatus::Invalid => return Err(UnpricedReason::InvalidUsage),
-            UsageStatus::Missing | UsageStatus::Partial | UsageStatus::LegacyUnknown => {
-                return Err(UnpricedReason::MissingUsage);
-            }
-            UsageStatus::Reported => {}
+        charged: &UsageReport,
+        physical: &UsageReport,
+        ctx: &BillingContext,
+        source: &TariffSource,
+    ) -> Result<(&Currency, &TokenPriceTier, Option<&WeeklyPriceAdjustment>), CostUnknownReason>
+    {
+        validate_usage(charged)?;
+        if !std::ptr::eq(charged, physical)
+            && super::usage::analyze(physical).status == UsageStatus::Invalid
+        {
+            return Err(CostUnknownReason::InvalidUsage);
         }
+        self.validate()
+            .map_err(|_| CostUnknownReason::MissingPrice)?;
         let Self::Rates {
             currency,
             tiers,
             weekly_adjustment,
-            ..
         } = self
         else {
-            return Err(UnpricedReason::MissingPrice);
+            return Err(CostUnknownReason::MissingPrice);
         };
-        let input = usage.input_tokens.ok_or(UnpricedReason::MissingUsage)?;
-        let output = usage.output_tokens.ok_or(UnpricedReason::MissingUsage)?;
-        let mut matching = tiers.iter().filter(|tier| tier.applies(input, output));
-        let tier = matching.next().ok_or(UnpricedReason::MissingPrice)?;
-        if matching.next().is_some() {
-            return Err(UnpricedReason::MissingPrice);
+        if source.reference.trim().is_empty() {
+            return Err(CostUnknownReason::MissingPrice);
         }
-        let multiplier = weekly_adjustment
+        if source
+            .service_tier
             .as_ref()
-            .map_or(1.0, |rule| rule.multiplier_at(at));
-        let snapshot = ModelPricingSnapshot {
-            currency: Some(currency.clone()),
-            input_per_mtok: Some(tier.input_per_mtok * multiplier),
-            output_per_mtok: Some(tier.output_per_mtok * multiplier),
-            cache_read_per_mtok: tier.cache_read_per_mtok.map(|rate| rate * multiplier),
-            cache_write_per_mtok: tier.cache_write_per_mtok.map(|rate| rate * multiplier),
-        };
-        let read = match usage.cache_read_tokens {
-            Some(read) => read,
-            None if tier
-                .cache_read_per_mtok
-                .is_some_and(|rate| rate != tier.input_per_mtok)
-                && input > 0 =>
-            {
-                return Err(UnpricedReason::MissingCacheUsage);
-            }
-            None => 0,
-        };
-        // An absent write price means this provider does not charge a separate write category.
-        let write = match (tier.cache_write_per_mtok, usage.cache_write_tokens) {
-            (Some(_), Some(write)) => write,
-            (Some(_), None) if input > read => return Err(UnpricedReason::MissingCacheUsage),
-            (None, Some(write)) if write > 0 => return Err(UnpricedReason::MissingPrice),
-            _ => 0,
-        };
-        let ordinary = input
-            .checked_sub(read)
-            .and_then(|value| value.checked_sub(write))
-            .ok_or(UnpricedReason::InvalidUsage)?;
-        let read_price = if read > 0 {
-            tier.cache_read_per_mtok
-                .ok_or(UnpricedReason::MissingPrice)?
-        } else {
-            tier.cache_read_per_mtok.unwrap_or(tier.input_per_mtok)
-        };
-        let amount = (ordinary as f64 * tier.input_per_mtok
-            + read as f64 * read_price
-            + write as f64 * tier.cache_write_per_mtok.unwrap_or(0.0)
-            + output as f64 * tier.output_per_mtok)
-            * multiplier
-            / 1_000_000.0;
-        if !amount.is_finite() || amount < 0.0 {
-            return Err(UnpricedReason::MissingPrice);
+            .is_some_and(|scope| ctx.service_tier.as_ref() != Some(scope))
+        {
+            return Err(CostUnknownReason::UnsupportedServiceTier);
         }
-        let savings = usage.cache_read_tokens.map(|read| RuntimeCostAmount {
-            currency: currency.clone(),
-            amount: (read as f64 * (tier.input_per_mtok - read_price)
-                - write as f64
-                    * (tier.cache_write_per_mtok.unwrap_or(tier.input_per_mtok)
-                        - tier.input_per_mtok))
-                * multiplier
-                / 1_000_000.0,
-        });
-        Ok((
-            snapshot,
-            RuntimeCostAmount {
-                currency: currency.clone(),
-                amount,
-            },
-            savings,
-        ))
+        let mut service_tiers = tiers
+            .iter()
+            .filter(|tier| tier.service_tier == ctx.service_tier)
+            .peekable();
+        if service_tiers.peek().is_none() {
+            return Err(CostUnknownReason::UnsupportedServiceTier);
+        }
+        let tier = service_tiers
+            .find(|tier| tier.applies(physical))
+            .ok_or_else(|| {
+                if physical.input_tokens.is_none() || physical.output_tokens.is_none() {
+                    CostUnknownReason::MissingUsage
+                } else {
+                    CostUnknownReason::MissingPrice
+                }
+            })?;
+        Ok((currency, tier, weekly_adjustment.as_ref()))
     }
+}
+
+pub(super) fn validate_usage(usage: &UsageReport) -> Result<(), CostUnknownReason> {
+    match super::usage::analyze(usage).status {
+        UsageStatus::Invalid => Err(CostUnknownReason::InvalidUsage),
+        UsageStatus::Reported => Ok(()),
+        UsageStatus::Missing | UsageStatus::Partial | UsageStatus::LegacyUnknown => {
+            Err(CostUnknownReason::MissingUsage)
+        }
+    }
+}
+
+fn exact<T>(value: Option<T>) -> Result<T, CostUnknownReason> {
+    value.ok_or(CostUnknownReason::ArithmeticOverflow)
+}
+
+fn price(
+    usage: &UsageReport,
+    tier: &TokenPriceTier,
+    multiplier: Decimal,
+) -> Result<(CostBreakdown, ZeroCostReason), CostUnknownReason> {
+    let input = usage.input_tokens.ok_or(CostUnknownReason::MissingUsage)?;
+    let output = usage.output_tokens.ok_or(CostUnknownReason::MissingUsage)?;
+    let read_known =
+        usage.cache_read_tokens.is_some() || usage.cache_write_tokens == Some(input) || input == 0;
+    if !read_known
+        && tier
+            .cache_read_per_mtok
+            .is_some_and(|rate| rate != tier.input_per_mtok)
+    {
+        return Err(CostUnknownReason::MissingCacheUsage);
+    }
+    let read = usage.cache_read_tokens.unwrap_or(0);
+    let write_known = usage.cache_write_tokens.is_some() || read == input;
+    if !write_known && tier.cache_write_per_mtok.is_some() {
+        return Err(CostUnknownReason::MissingCacheUsage);
+    }
+    let write = usage.cache_write_tokens.unwrap_or(0);
+    let ordinary = input
+        .checked_sub(read)
+        .and_then(|left| left.checked_sub(write))
+        .ok_or(CostUnknownReason::InvalidUsage)?;
+    let cache_rate = |tokens, rate: Option<Decimal>| {
+        if tokens == 0 {
+            Ok(Decimal::ZERO)
+        } else {
+            rate.ok_or(CostUnknownReason::MissingPrice)
+        }
+    };
+    let read_rate = cache_rate(read, tier.cache_read_per_mtok)?;
+    let write_rate = cache_rate(write, tier.cache_write_per_mtok)?;
+    let charge = |tokens: u64, rate| {
+        exact(checked_product(
+            [Decimal::from(tokens), rate, multiplier],
+            6,
+        ))
+    };
+    let input_cost = charge(ordinary, tier.input_per_mtok)?;
+    let output_cost = charge(output, tier.output_per_mtok)?;
+    let read_cost = charge(read, read_rate)?;
+    let write_cost = charge(write, write_rate)?;
+    let total = exact(
+        [output_cost, read_cost, write_cost]
+            .into_iter()
+            .try_fold(input_cost, checked_add_decimal),
+    )?;
+    let savings = if usage.cache_read_tokens.is_some() || usage.cache_write_tokens.is_some() {
+        let ordinary_cached = charge(
+            read.checked_add(write)
+                .ok_or(CostUnknownReason::InvalidUsage)?,
+            tier.input_per_mtok,
+        )?;
+        let billed_cache = exact(checked_add_decimal(read_cost, write_cost))?;
+        Some(exact(checked_sub_decimal(ordinary_cached, billed_cache))?)
+    } else {
+        None
+    };
+    let breakdown = CostBreakdown {
+        input: (read_known && write_known).then_some(input_cost),
+        output: output_cost,
+        cache_read: read_known.then_some(read_cost),
+        cache_write: write_known.then_some(write_cost),
+        total,
+        cache_savings: savings,
+    };
+    let zero_reason = if input == 0 && output == 0 {
+        ZeroCostReason::NoBillableUsage
+    } else {
+        ZeroCostReason::ZeroRate
+    };
+    Ok((breakdown, zero_reason))
 }

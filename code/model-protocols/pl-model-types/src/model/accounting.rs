@@ -1,63 +1,9 @@
-//! 模型目录价格展示、调用时价格快照与单次推理计费结果。
+//! The provider-reported usage and immutable monetary outcomes for a physical invocation.
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::BillingKind;
-
-/// Display projection of all applicable catalog price bands, per million tokens.
-#[derive(
-    schemars::JsonSchema, Debug, Clone, Serialize, Deserialize, PartialEq, utoipa::ToSchema,
-)]
-#[serde(rename_all = "camelCase")]
-pub struct ModelPricingDto {
-    pub currency: String,
-    pub tiers: Vec<ModelPriceTierDto>,
-    pub source: String,
-    pub verified_at: i64,
-}
-
-/// A complete display row; clients format these rates without calculating multipliers.
-#[derive(
-    schemars::JsonSchema, Debug, Clone, Serialize, Deserialize, PartialEq, utoipa::ToSchema,
-)]
-#[serde(rename_all = "camelCase")]
-pub struct ModelPriceTierDto {
-    pub label: String,
-    pub input_per_mtok: f64,
-    pub output_per_mtok: f64,
-    pub cache_read_per_mtok: Option<f64>,
-    pub cache_write_per_mtok: Option<f64>,
-}
-
-/// 模型调用发生时使用的价格快照。
-///
-/// 历史账单只能使用该快照重建，不能按当前 catalog 价格重新计算。
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct ModelPricingSnapshot {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub currency: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub input_per_mtok: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub output_per_mtok: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cache_read_per_mtok: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cache_write_per_mtok: Option<f64>,
-}
-
-/// Estimated runtime cost in a single currency.
-///
-/// Costs are local estimates derived from configured per-million-token prices.
-/// Different currencies must remain separate and are never converted or summed
-/// together.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct RuntimeCostAmount {
-    pub currency: String,
-    pub amount: f64,
-}
+use super::billing::TariffSnapshot;
+use super::money::{Currency, Decimal, Money, decimal_string, round_cost};
 
 /// Provider-reported counters. Absence means unknown, not zero.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,100 +17,180 @@ pub struct UsageReport {
     pub total_tokens: Option<u64>,
 }
 
-/// Why a complete monetary estimate cannot be produced.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum UnpricedReason {
+pub enum CostKind {
+    Standard,
+    Actual,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CostEvidence {
+    OfficialTariff,
+    AccountTariff,
+    BillingPolicy,
+    ProviderReported,
+    ProviderConfirmed,
+    LegacyEstimate,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ZeroCostReason {
+    SubscriptionIncluded,
+    FreeQuota,
+    NoCharge,
+    ZeroRate,
+    NoBillableUsage,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CostUnknownReason {
     MissingUsage,
-    InvalidUsage,
     MissingPrice,
     MissingCacheUsage,
+    InvalidUsage,
+    UnknownModel,
+    UnknownBillingPolicy,
+    UnknownQuotaConsumption,
+    AmbiguousProviderReport,
+    LegacyUnknown,
+    Disabled,
+    ArithmeticOverflow,
     UnsupportedServiceTier,
 }
 
-/// Monetary estimates are independent of whether tokens were reported.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
     rename_all_fields = "camelCase"
 )]
-pub enum PricingOutcome {
-    /// Historical requests whose monetary estimation was disabled, not a free call.
-    Disabled,
-    /// Frozen account declaration; no monetary contribution or invented tariff.
-    NoCharge,
-    Unpriced {
-        reason: UnpricedReason,
+pub enum CostValue {
+    Known {
+        amount: Money,
+        evidence: CostEvidence,
     },
-    Estimated {
-        cost: RuntimeCostAmount,
-        cache_savings: Option<RuntimeCostAmount>,
+    Zero {
+        currency: Option<Currency>,
+        reason: ZeroCostReason,
+        evidence: CostEvidence,
+    },
+    Unknown {
+        reason: CostUnknownReason,
     },
 }
 
-impl Default for PricingOutcome {
-    fn default() -> Self {
-        Self::Unpriced {
-            reason: UnpricedReason::MissingUsage,
+impl CostValue {
+    pub(super) fn from_amount(
+        currency: &Currency,
+        exact_amount: Decimal,
+        zero_reason: ZeroCostReason,
+        evidence: CostEvidence,
+    ) -> Self {
+        if exact_amount.is_zero() {
+            Self::Zero {
+                currency: Some(currency.clone()),
+                reason: zero_reason,
+                evidence,
+            }
+        } else {
+            Self::Known {
+                amount: Money {
+                    currency: currency.clone(),
+                    amount: round_cost(exact_amount),
+                },
+                evidence,
+            }
         }
     }
 }
 
-/// Canonical final accounting, retained even when an invocation fails.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+/// Exact charges for observed categories. `None` is an unreported split, not a zero charge.
+/// `total` is the rounded assessment amount; `cache_savings` is an exact counterfactual, never
+/// an extra charge. Exact components may retain more scale than the rounded total.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CostBreakdown {
+    #[serde(default, with = "decimal_string::option")]
+    pub input: Option<Decimal>,
+    #[serde(with = "decimal_string")]
+    pub output: Decimal,
+    #[serde(default, with = "decimal_string::option")]
+    pub cache_read: Option<Decimal>,
+    #[serde(default, with = "decimal_string::option")]
+    pub cache_write: Option<Decimal>,
+    #[serde(with = "decimal_string")]
+    pub total: Decimal,
+    #[serde(default, with = "decimal_string::option")]
+    pub cache_savings: Option<Decimal>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CostAssessment {
+    pub value: CostValue,
+    pub tariff_snapshot: Option<TariffSnapshot>,
+    pub breakdown: Option<CostBreakdown>,
+}
+
+impl CostAssessment {
+    pub const fn unknown(reason: CostUnknownReason) -> Self {
+        Self {
+            value: CostValue::Unknown { reason },
+            tariff_snapshot: None,
+            breakdown: None,
+        }
+    }
+
+    pub(super) fn from_evidence(value: CostValue) -> Self {
+        Self {
+            value,
+            tariff_snapshot: None,
+            breakdown: None,
+        }
+    }
+
+    pub(super) fn with_evidence(mut self, replacement: CostEvidence) -> Self {
+        match &mut self.value {
+            CostValue::Known { evidence, .. } | CostValue::Zero { evidence, .. } => {
+                *evidence = replacement;
+            }
+            CostValue::Unknown { .. } => {}
+        }
+        self
+    }
+}
+
+impl Default for CostAssessment {
+    fn default() -> Self {
+        Self::unknown(CostUnknownReason::MissingUsage)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageCosts {
+    pub standard: CostAssessment,
+    pub actual: CostAssessment,
+}
+
+impl UsageCosts {
+    pub fn get(&self, kind: CostKind) -> &CostAssessment {
+        match kind {
+            CostKind::Standard => &self.standard,
+            CostKind::Actual => &self.actual,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InferenceAccounting {
     pub usage: UsageReport,
-    pub pricing: PricingOutcome,
-    pub price_snapshot: Option<ModelPricingSnapshot>,
+    pub costs: UsageCosts,
+    /// `None` is reserved for historical records whose request start is not known.
     pub request_started_at: Option<i64>,
-}
-
-impl InferenceAccounting {
-    /// Frozen monetary contribution; no-charge, historical disabled and unknown are not zero rates.
-    pub fn estimated_costs(&self) -> Vec<RuntimeCostAmount> {
-        match &self.pricing {
-            PricingOutcome::Estimated { cost, .. } => vec![cost.clone()],
-            PricingOutcome::NoCharge
-            | PricingOutcome::Disabled
-            | PricingOutcome::Unpriced { .. } => Vec::new(),
-        }
-    }
-
-    /// Frozen cache savings, when the input breakdown and rates were available.
-    pub fn estimated_cache_savings(&self) -> Vec<RuntimeCostAmount> {
-        match &self.pricing {
-            PricingOutcome::Estimated { cache_savings, .. } => {
-                cache_savings.iter().cloned().collect()
-            }
-            PricingOutcome::NoCharge
-            | PricingOutcome::Disabled
-            | PricingOutcome::Unpriced { .. } => Vec::new(),
-        }
-    }
-
-    pub fn has_unpriced_usage(&self) -> bool {
-        matches!(self.pricing, PricingOutcome::Unpriced { .. })
-    }
-}
-
-/// Current request policy derived from the account category and frozen for each invocation.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum PricingMode {
-    #[default]
-    Catalog,
-    NoCharge,
-}
-
-impl From<BillingKind> for PricingMode {
-    fn from(kind: BillingKind) -> Self {
-        match kind {
-            BillingKind::NoCharge => Self::NoCharge,
-            BillingKind::Metered | BillingKind::Subscription | BillingKind::Unknown => {
-                Self::Catalog
-            }
-        }
-    }
 }

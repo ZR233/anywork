@@ -14,7 +14,11 @@ tokio-util = { workspace = true }
 pl-protocol = { workspace = true }
 serde = { workspace = true, features = ["rc"] }
 serde_json = { workspace = true }
+rust_decimal = { workspace = true }
 schemars = { workspace = true }
 utoipa = { workspace = true }
 thiserror = { workspace = true }
 reqwest = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
