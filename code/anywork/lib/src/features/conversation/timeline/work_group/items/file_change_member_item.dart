@@ -1,3 +1,5 @@
+import '../../widgets/timeline_expandable_item.dart';
+
 import 'dart:convert';
 
 import 'package:anywork_client/models.dart';
@@ -54,20 +56,18 @@ class FileChangeMemberItem extends WorkGroupMemberAdapter {
       else
         ...bodyWidgets,
       if (parsed.formattedJson != null && parsed.formattedJson != '{}')
-        TimelineActivityTileTheme(
-          child: TimelineActivityDisclosure(
-            titleBuilder: (_, expanded) => TimelineActivityRow(
-              icon: Icons.data_object_outlined,
-              label: l10n.timelineOutcomeRawRecord,
-              expanded: expanded,
-            ),
-            children: [
-              StudioCodeBlock(
-                text: parsed.formattedJson!,
-                horizontalScroll: false,
-              ),
-            ],
+        TimelineExpandableItem(
+          titleBuilder: (_, expanded) => TimelineActivityRow(
+            icon: Icons.data_object_outlined,
+            label: l10n.timelineOutcomeRawRecord,
+            expanded: expanded,
           ),
+          children: [
+            StudioCodeBlock(
+              text: parsed.formattedJson!,
+              horizontalScroll: false,
+            ),
+          ],
         ),
     ];
     final expandable = expandedChildren.isNotEmpty;
@@ -80,18 +80,16 @@ class FileChangeMemberItem extends WorkGroupMemberAdapter {
       );
     }
 
-    return TimelineActivityTileTheme(
-      child: TimelineActivityDisclosure(
-        initiallyExpanded: context.initiallyExpanded,
-        onExpansionChanged: context.onExpansionChanged,
-        titleBuilder: (_, expanded) => TimelineActivityRow(
-          icon: Icons.description_outlined,
-          label: label,
-          expanded: expanded,
-          expandable: true,
-        ),
-        children: expandedChildren,
+    return TimelineExpandableItem(
+      initiallyExpanded: context.initiallyExpanded,
+      onExpansionChanged: context.onExpansionChanged,
+      titleBuilder: (_, expanded) => TimelineActivityRow(
+        icon: Icons.description_outlined,
+        label: label,
+        expanded: expanded,
+        expandable: true,
       ),
+      children: expandedChildren,
     );
   }
 

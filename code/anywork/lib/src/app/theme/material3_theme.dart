@@ -242,7 +242,7 @@ ThemeData _createStudioTheme({String? fontFamily}) {
     extensions: [
       siameseSemanticColors,
       GptMarkdownThemeData(
-        brightness: Brightness.light,
+        brightness: scheme.brightness,
         highlightColor: scheme.primaryContainer,
         // Typography.black only supplies paint styles, not heading geometry.
         // Keep the renderer's Material heading metrics and inherit our fonts.
@@ -250,13 +250,21 @@ ThemeData _createStudioTheme({String? fontFamily}) {
         linkColor: scheme.primary,
         linkHoverColor: scheme.onPrimaryContainer,
         styleSheet: GptMarkdownStyleSheet(
-          codeBlock: CodeBlockStyle(
-            backgroundColor: const Color(0xFFFAFAFB),
-            textColor: const Color(0xFF2B2F36),
-            borderColor: scheme.outlineVariant,
-          ),
+          codeBlock: studioMarkdownCodeBlockStyle(scheme),
         ),
       ),
     ],
   );
 }
+
+/// Shared code palette also follows dark themes composed from the Studio base.
+CodeBlockStyle studioMarkdownCodeBlockStyle(ColorScheme scheme) =>
+    CodeBlockStyle(
+      backgroundColor: scheme.brightness == Brightness.dark
+          ? scheme.surfaceContainerLow
+          : const Color(0xFFFAFAFB),
+      textColor: scheme.brightness == Brightness.dark
+          ? scheme.onSurface
+          : const Color(0xFF2B2F36),
+      borderColor: scheme.outlineVariant,
+    );

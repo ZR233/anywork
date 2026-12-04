@@ -47,6 +47,7 @@ String? _hostToolFromName(String value) {
   required String? name,
   required String? title,
   required AcpJsonObject? meta,
+  bool isHostExecution = false,
 }) {
   const unchanged = (hostToolName: null, literalTitle: null);
   final flag = meta?.values['is_mcp_tool_call'];
@@ -69,7 +70,12 @@ String? _hostToolFromName(String value) {
     }
     return (hostToolName: tool.value, literalTitle: null);
   }
-  if (hasName) return (hostToolName: fromName, literalTitle: null);
+  if (hasName) {
+    final hostName = isHostExecution && _isToolName(name.trim())
+        ? name.trim()
+        : fromName;
+    return (hostToolName: hostName, literalTitle: null);
+  }
   if (title == null) return unchanged;
   // agy emits "Run <programmatic name>". Do not search within arbitrary prose
   // or infer Native styling from a title, even when its spelling is familiar.
@@ -153,12 +159,14 @@ String? _extractDisplayIdFromAcpJson(AcpJsonValue? value) {
 String? extractAcpFileDisplayId(
   AcpToolCallUpdateFieldsView fields, {
   AcpJsonObject? meta,
+  bool isHostExecution = false,
 }) {
   if (fields.status != AcpToolCallStatusView.completed) return null;
   final identity = acpToolDisplayIdentity(
     name: fields.name,
     title: fields.title,
     meta: meta,
+    isHostExecution: isHostExecution,
   );
   final isShowFiles =
       identity.hostToolName == 'anywork_show_files' ||

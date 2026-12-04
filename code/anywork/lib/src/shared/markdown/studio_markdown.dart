@@ -2,6 +2,7 @@ import 'package:gpt_markdown/gpt_markdown.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/theme/studio_tokens.dart';
+import '../../app/theme/material3_theme.dart';
 import '../../l10n/app_localizations.dart';
 import 'studio_markdown_policy.dart';
 import 'studio_markdown_variant.dart';
@@ -123,15 +124,16 @@ class StudioMarkdown extends StatelessWidget {
         imageBuilder: (context, url, _, _) =>
             effectiveImageBuilder(context, url),
         styleSheet: GptMarkdownStyleSheet(
-          codeBlock: CodeBlockStyle(
-            fontSize:
-                style?.fontSize ??
-                (variant == StudioMarkdownVariant.compact
-                    ? textStyle?.fontSize
-                    : null),
-            copyLabel: l10n?.markdownCopyCode,
-            copiedLabel: l10n?.markdownCodeCopied,
-          ),
+          codeBlock: studioMarkdownCodeBlockStyle(Theme.of(context).colorScheme)
+              .copyWith(
+                fontSize:
+                    style?.fontSize ??
+                    (variant == StudioMarkdownVariant.compact
+                        ? textStyle?.fontSize
+                        : null),
+                copyLabel: l10n?.markdownCopyCode,
+                copiedLabel: l10n?.markdownCodeCopied,
+              ),
           table: TableStyle(
             overflow: TableOverflow.wrap,
             borderColor: context.colors.outlineVariant,

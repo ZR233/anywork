@@ -13,6 +13,7 @@ import '../../support/structured_tool_adapter.dart';
 import '../../support/tool_detail_values.dart';
 import '../../tool_item_adapter.dart';
 import 'acp_tool_details_scope.dart';
+import '../command/run_code_tool_item.dart';
 
 /// Mapping from ACP protocol `ToolKind` strings to uniform icons and
 /// localized category labels.
@@ -110,7 +111,14 @@ class AcpToolItem extends TimelineToolItemAdapter {
     final kind = _resolveKind(scope, item);
     final kindLabel = acpToolKindLocalizedLabel(l10n, kind);
     final style = _hostStyle(item);
-    final label = item.name.trim().isNotEmpty
+    final isRunCode = style is RunCodeToolItem;
+    final label = isRunCode
+        ? runCodeRowLabel(
+            l10n,
+            item.statusString,
+            decodeRunCodeArguments(item.arguments).code ?? '',
+          )
+        : item.name.trim().isNotEmpty
         ? displayName(l10n, item)
         : (kindLabel ?? l10n.acpToolKindOther);
 
@@ -121,7 +129,9 @@ class AcpToolItem extends TimelineToolItemAdapter {
     final isIssue = item.statusString == 'failed';
 
     final String? meta;
-    if (isIssue) {
+    if (isRunCode) {
+      meta = null;
+    } else if (isIssue) {
       meta = kindLabel == null
           ? l10n.toolStatusFailed
           : '$kindLabel · ${l10n.toolStatusFailed}';
@@ -189,7 +199,8 @@ class AcpToolItem extends TimelineToolItemAdapter {
     final contentBlocks =
         scope?.contentBlocksBuilder?.call(buildContext) ?? const <Widget>[];
     final hasArguments = item.arguments.trim().isNotEmpty;
-    final isCodePayload = hasCodeExecutionPayload(item.arguments);
+    final isRunCode = _hostStyle(item) is RunCodeToolItem;
+    final isCodePayload = isRunCode || hasCodeExecutionPayload(item.arguments);
     final decodedOutput = isCodePayload
         ? decodeRunCodeOutput(item.output)
         : null;
@@ -257,49 +268,41 @@ class AcpToolItem extends TimelineToolItemAdapter {
             const SizedBox(height: 8),
           contentBlocks[i],
         ],
-        if (hasArguments) ...[
+        if (isCodePayload && (hasArguments || hasOutput)) ...[
           if (locations.isNotEmpty ||
               terminals.isNotEmpty ||
               diffs.isNotEmpty ||
               contentBlocks.isNotEmpty)
             const SizedBox(height: 8),
-          if (isCodePayload)
-            RunCodeDetailBody(
-              arguments: item.arguments,
-              showOutput: false,
-              includeError: false,
-              codeBackgroundColor: nestedCardColor,
-              outputBackgroundColor: nestedCardColor,
-            )
-          else
+          RunCodeDetailBody(arguments: item.arguments, output: item.output),
+        ] else ...[
+          if (hasArguments) ...[
+            if (locations.isNotEmpty ||
+                terminals.isNotEmpty ||
+                diffs.isNotEmpty ||
+                contentBlocks.isNotEmpty)
+              const SizedBox(height: 8),
             StudioCodeBlock(
               text: item.arguments,
               language: l10n.timelineToolArguments,
               horizontalScroll: false,
               backgroundColor: nestedCardColor,
             ),
-        ],
-        if (hasOutput) ...[
-          if (locations.isNotEmpty ||
-              terminals.isNotEmpty ||
-              diffs.isNotEmpty ||
-              contentBlocks.isNotEmpty ||
-              hasArguments)
-            const SizedBox(height: 8),
-          if (isCodePayload)
-            RunCodeDetailBody(
-              output: item.output,
-              showCode: false,
-              codeBackgroundColor: nestedCardColor,
-              outputBackgroundColor: nestedCardColor,
-            )
-          else
+          ],
+          if (hasOutput) ...[
+            if (hasArguments ||
+                locations.isNotEmpty ||
+                terminals.isNotEmpty ||
+                diffs.isNotEmpty ||
+                contentBlocks.isNotEmpty)
+              const SizedBox(height: 8),
             StudioCodeBlock(
               text: item.output,
               language: l10n.timelineToolOutput,
               horizontalScroll: false,
               backgroundColor: nestedCardColor,
             ),
+          ],
         ],
       ],
     );

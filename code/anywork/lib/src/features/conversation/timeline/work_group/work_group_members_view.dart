@@ -2,6 +2,7 @@ import 'package:anywork_client/models.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../state/chat_item_presentation.dart';
+import '../widgets/timeline_expanded_items.dart';
 import 'work_group_member_view.dart';
 import 'work_group_presentation.dart';
 
@@ -36,19 +37,19 @@ class WorkGroupMembersView extends StatelessWidget {
   Widget build(BuildContext context) {
     final rows = workGroupPresentation(members);
     if (isLive) {
-      return _LiveWorkGroupMembersList(
-        rows: rows,
-        now: now,
-        bodyBuilder: bodyBuilder,
-        attachmentBuilder: attachmentBuilder,
-        isDisplayActive: isDisplayActive,
-        monotonicMicros: monotonicMicros,
-        onContentLayout: onContentLayout,
+      return TimelineExpandedItems(
+        child: _LiveWorkGroupMembersList(
+          rows: rows,
+          now: now,
+          bodyBuilder: bodyBuilder,
+          attachmentBuilder: attachmentBuilder,
+          isDisplayActive: isDisplayActive,
+          monotonicMicros: monotonicMicros,
+          onContentLayout: onContentLayout,
+        ),
       );
     }
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+    return TimelineExpandedItems.list(
       children: [
         for (final row in rows)
           WorkGroupMemberView(
