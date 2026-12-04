@@ -24,6 +24,12 @@ use super::{
 struct ReaderState {
     closed: bool,
     source: Option<Arc<Inner>>,
+    work_members: Option<Arc<WorkMemberIndex>>,
+}
+
+struct WorkMemberIndex {
+    range: (u64, u64),
+    anchors: Vec<db::WorkMemberAnchor>,
 }
 
 struct ReaderInner {
@@ -61,6 +67,7 @@ impl HistoryReader {
                 state: Mutex::new(ReaderState {
                     closed: false,
                     source: Some(store),
+                    work_members: None,
                 }),
             }),
         }
@@ -382,31 +389,54 @@ impl HistoryReader {
                 return Err(HistoryError::InvalidCursor);
             }
             let upper = before_seq.map_or(through, |before| (before - 1).min(through));
-            let mut anchors = db::work_member_anchors(
-                &snapshot.tx,
-                lower,
-                upper,
-                after_member,
-                demand.max_rows + 1,
-            )
-            .await?;
-            let has_more = anchors.len() > demand.max_rows as usize;
-            anchors.truncate(demand.max_rows as usize);
+            let range = (lower, upper);
+            let index = reader
+                .inner
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .work_members
+                .as_ref()
+                .filter(|index| index.range == range)
+                .cloned();
+            let index = match index {
+                Some(index) => index,
+                None => {
+                    let index = Arc::new(WorkMemberIndex {
+                        range,
+                        anchors: db::work_member_anchors(&snapshot.tx, lower, upper).await?,
+                    });
+                    let mut state = reader
+                        .inner
+                        .state
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if !state.closed {
+                        state.work_members = Some(index.clone());
+                    }
+                    index
+                }
+            };
+            let start = index
+                .anchors
+                .partition_point(|anchor| anchor.seq <= after_member);
+            let end = start
+                .saturating_add(demand.max_rows as usize)
+                .min(index.anchors.len());
+            let anchors = &index.anchors[start..end];
+            let has_more = end < index.anchors.len();
             if anchors.is_empty() {
                 return Ok(WorkGroupMemberPage {
                     members: Vec::new(),
                     next: None,
                 });
             }
-            let ids = anchors
+            let calls = anchors
                 .iter()
-                .map(|(id, _)| id.as_str())
+                .filter_map(|anchor| anchor.id.strip_prefix("call:"))
                 .collect::<Vec<_>>();
-            let calls = ids
-                .iter()
-                .filter_map(|id| id.strip_prefix("call:"))
-                .collect::<Vec<_>>();
-            let ids = serde_json::to_string(&ids)?;
+            let ids = serde_json::to_string(anchors)?;
+            let fallback = anchors.iter().any(|anchor| anchor.fallback);
             let mut prior = std::collections::HashMap::new();
             for record in db::prior_work_calls(&snapshot.tx, &calls, lower).await? {
                 let record = public_event(&snapshot.tx, record.record).await?;
@@ -423,8 +453,15 @@ impl HistoryReader {
             let mut after = lower;
             const DETAIL_BATCH: u32 = 64;
             loop {
-                let records =
-                    db::work_member_events(&snapshot.tx, &ids, after, upper, DETAIL_BATCH).await?;
+                let records = db::work_member_events(
+                    &snapshot.tx,
+                    &ids,
+                    fallback,
+                    after,
+                    upper,
+                    DETAIL_BATCH,
+                )
+                .await?;
                 let finished_batch = records.len() < DETAIL_BATCH as usize;
                 for (id, record) in records {
                     after = record.record.seq;
@@ -458,8 +495,8 @@ impl HistoryReader {
                 next: None,
             };
             let mut member_bytes = 0;
-            for (index, (id, seq)) in anchors.into_iter().enumerate() {
-                let member = folded.remove(&id).ok_or_else(|| {
+            for (index, anchor) in anchors.iter().enumerate() {
+                let member = folded.remove(&anchor.id).ok_or_else(|| {
                     HistoryError::Integrity(
                         "work group member has no events at its frozen cut".into(),
                     )
@@ -470,7 +507,7 @@ impl HistoryReader {
                             cut: cut.clone(),
                             after_seq,
                             before_seq,
-                            after_member: seq,
+                            after_member: anchor.seq,
                         })
                     })
                     .transpose()?;
@@ -1318,6 +1355,7 @@ impl HistoryReader {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             reader.closed = true;
+            reader.work_members = None;
         }
         self.inner.cancel.cancel();
         self.inner.tasks.close();

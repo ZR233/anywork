@@ -2572,14 +2572,17 @@ async fn work_members_page_by_first_occurrence_at_one_cut_with_batched_cross_gro
         }
     }
     let body = "large reasoning body ".repeat(8_000);
-    batch.push(make_text_event(
+    let mut reasoning = make_text_event(
         "reasoning",
         HistoryEventKind::ReasoningCompleted,
         None,
         &body,
         "turn",
         db,
-    )?);
+    )?;
+    // Imported rows can lack the indexed entity column while preserving their envelope identity.
+    reasoning.entity_id = None;
+    batch.push(reasoning);
     store.accept_batch(&batch).await?;
     let reader = store.reader();
     let started = std::time::Instant::now();

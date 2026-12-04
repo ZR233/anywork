@@ -323,32 +323,53 @@ const WORK_MEMBER_ID: &str = "
     END
 ";
 
+#[derive(serde::Serialize)]
+pub(super) struct WorkMemberAnchor {
+    pub id: String,
+    pub seq: u64,
+    call: bool,
+    entity: bool,
+    event: bool,
+    pub fallback: bool,
+}
+
 pub(super) async fn work_member_anchors(
     db: &impl ConnectionTrait,
     lower: u64,
     upper: u64,
-    after_member: u64,
-    limit: u32,
-) -> Result<Vec<(String, u64)>> {
+) -> Result<Vec<WorkMemberAnchor>> {
     let rows = db
         .query_all_raw(statement(
             &format!(
-                "SELECT {WORK_MEMBER_ID} AS member, min(seq) AS first_seq
-                  FROM history_events WHERE timeline_role=1 AND seq>? AND seq<=?
-                  GROUP BY member HAVING first_seq>? ORDER BY first_seq LIMIT ?"
+                "WITH work AS (
+                    SELECT seq, call_id, entity_id, event_id, {WORK_MEMBER_ID} AS member
+                    FROM history_events WHERE timeline_role=1 AND seq>? AND seq<=?
+                 ), indexed AS (
+                    SELECT seq, member,
+                           coalesce(member = 'call:' || call_id, 0) AS by_call,
+                           coalesce(member = entity_id, 0) AS by_entity,
+                           member = event_id AS by_event
+                    FROM work
+                 )
+                 SELECT member, min(seq) AS first_seq, max(by_call) AS by_call,
+                        max(by_entity) AS by_entity, max(by_event) AS by_event,
+                        max(NOT (by_call OR by_entity OR by_event)) AS fallback
+                 FROM indexed GROUP BY member ORDER BY first_seq"
             ),
-            vec![
-                number(lower)?.into(),
-                number(upper)?.into(),
-                number(after_member)?.into(),
-                i64::from(limit).into(),
-            ],
+            vec![number(lower)?.into(), number(upper)?.into()],
         ))
         .await?;
     rows.into_iter()
         .map(|row| {
             let sequence = row.try_get::<i64>("", "first_seq")?;
-            Ok((row.try_get("", "member")?, sequence as u64))
+            Ok(WorkMemberAnchor {
+                id: row.try_get("", "member")?,
+                seq: sequence as u64,
+                call: row.try_get::<i64>("", "by_call")? != 0,
+                entity: row.try_get::<i64>("", "by_entity")? != 0,
+                event: row.try_get::<i64>("", "by_event")? != 0,
+                fallback: row.try_get::<i64>("", "fallback")? != 0,
+            })
         })
         .collect()
 }
@@ -383,22 +404,53 @@ pub(super) async fn prior_work_calls(
 pub(super) async fn work_member_events(
     db: &impl ConnectionTrait,
     ids: &str,
+    fallback: bool,
     after: u64,
     upper: u64,
     limit: u32,
 ) -> Result<Vec<(String, Record)>> {
+    // Historical imports can omit an indexed column. Search the normalized identity
+    // for those members, while canonical rows use the existing SQLite indexes.
+    let fallback_query = if fallback {
+        format!(
+            "UNION SELECT seq FROM history_events
+             WHERE timeline_role=1 AND seq>?2 AND seq<=?3
+             AND ({WORK_MEMBER_ID}) IN (SELECT id FROM requested WHERE fallback)"
+        )
+    } else {
+        String::new()
+    };
     let rows = db
         .query_all_raw(statement(
             &format!(
-                "SELECT {COLUMNS}, {WORK_MEMBER_ID} AS member FROM history_events
-                  WHERE timeline_role=1 AND seq>? AND seq<=?
-                  AND ({WORK_MEMBER_ID}) IN (SELECT value FROM json_each(?))
-                  ORDER BY seq LIMIT ?"
+                "WITH requested AS (
+                    SELECT json_extract(value, '$.id') AS id,
+                           json_extract(value, '$.call') AS by_call,
+                           json_extract(value, '$.entity') AS by_entity,
+                           json_extract(value, '$.event') AS by_event,
+                           json_extract(value, '$.fallback') AS fallback
+                    FROM json_each(?1)
+                ), selected AS (
+                    SELECT d.seq FROM requested r
+                    JOIN history_events d ON d.call_id=substr(r.id, 6)
+                    WHERE r.by_call AND d.timeline_role=1 AND d.seq>?2 AND d.seq<=?3
+                    UNION SELECT d.seq FROM requested r
+                    JOIN history_events d ON d.entity_id=r.id
+                    WHERE r.by_entity AND d.timeline_role=1 AND d.seq>?2 AND d.seq<=?3
+                    UNION SELECT d.seq FROM requested r
+                    JOIN history_events d ON d.event_id=r.id
+                    WHERE r.by_event AND d.timeline_role=1 AND d.seq>?2 AND d.seq<=?3
+                    {fallback_query}
+                )
+                SELECT {D_COLUMNS}, {WORK_MEMBER_ID} AS member FROM selected
+                JOIN history_events d ON d.seq=selected.seq
+                WHERE ({WORK_MEMBER_ID}) IN (SELECT id FROM requested)
+                ORDER BY d.seq LIMIT ?4"
             ),
             vec![
+                ids.into(),
                 number(after)?.into(),
                 number(upper)?.into(),
-                ids.into(),
                 i64::from(limit).into(),
             ],
         ))
