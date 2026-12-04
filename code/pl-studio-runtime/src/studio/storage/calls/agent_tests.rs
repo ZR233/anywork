@@ -1043,6 +1043,367 @@ async fn flush_cached(store: &CallsStore, cache: &mut AgentCostCache) -> Result<
 }
 
 #[tokio::test]
+async fn global_rollup_keeps_agent_addition_order_at_decimal_capacity() -> Result<()> {
+    use pl_studio_statistics::{CostGroupBy, CostQuery, Decimal};
+    let temp = tempfile::tempdir()?;
+    let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
+    let base = "79228162514264337593543950334";
+    for (session, id, amount) in [
+        ("a", "base", base),
+        ("b", "first", "0.5"),
+        ("b", "second", "0.5"),
+    ] {
+        let mut receipt = native_receipt(id, 10, 0.0)?;
+        receipt.billing.accounting.costs = crate::test_support::estimated_usd(amount);
+        store
+            .native_call_sink_for_agent(
+                session,
+                id,
+                None,
+                Some(CallIdentity::new(agent(session, id)?, "instance")?),
+            )
+            .publish(receipt_event(receipt)?);
+    }
+    assert!(
+        flush_cached(&store, &mut AgentCostCache::default())
+            .await?
+            .failures
+            .is_empty()
+    );
+    let rollups = store.session_cost_rollups().await?;
+    assert_eq!(
+        rollups[1].costs.standard.amounts[0].known_amount,
+        Decimal::ONE
+    );
+    let expected = Decimal::from_str_exact(base)?;
+    for group_by in [None, Some(CostGroupBy::Purpose)] {
+        let projection = store
+            .read_cost_query(&CostQuery {
+                group_by,
+                ..Default::default()
+            })
+            .await?;
+        assert_eq!(projection.costs.standard.amounts[0].known_amount, expected);
+        assert!(projection.costs.standard.coverage.arithmetic_gap);
+        if group_by.is_some() {
+            assert_eq!(projection.groups[0].costs, projection.costs);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn agent_summary_batches_more_rows_than_one_sqlite_chunk() -> Result<()> {
+    use pl_studio_statistics::Decimal;
+    let temp = tempfile::tempdir()?;
+    let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
+    let agent = agent("session", "agent")?;
+    let sink = store.native_call_sink_for_agent(
+        "session",
+        "thread",
+        None,
+        Some(CallIdentity::new(agent.clone(), "instance")?),
+    );
+    // Three material rows per purpose, plus the three ungrouped rows.
+    for idx in 0..40 {
+        let mut receipt = native_receipt(&format!("call-{idx}"), 10, 0.25)?;
+        receipt.billing.purpose = Some(format!("purpose-{idx}"));
+        sink.publish(receipt_event(receipt)?);
+    }
+    assert!(
+        flush_cached(&store, &mut AgentCostCache::default())
+            .await?
+            .failures
+            .is_empty()
+    );
+    assert_cold_cost_summary(&store.writer.db, &agent).await?;
+    let rows = store.session_cost_rollups().await?;
+    assert_eq!(rows[0].purpose_costs.len(), 40);
+    assert_eq!(
+        rows[0].costs.standard.amounts[0].known_amount,
+        Decimal::from(10)
+    );
+    Ok(())
+}
+
+async fn assert_cold_session_rollup(store: &CallsStore, session: &str) -> Result<()> {
+    use pl_studio_statistics::{CostGroupBy, CostGroupKey, CostQuery, CostScope};
+    let session = pl_protocol::SessionId::new(session)?;
+    // Session-scoped queries still cold-replay each agent or unbound root from the ledger.
+    let cold = store
+        .read_cost_query(&CostQuery {
+            scope: CostScope::Session(&session),
+            group_by: Some(CostGroupBy::Purpose),
+            ..Default::default()
+        })
+        .await?;
+    let rollup = store
+        .session_cost_rollups()
+        .await?
+        .into_iter()
+        .find(|row| row.root_thread_id == session.as_str());
+    if cold.groups.is_empty() && cold.costs == Default::default() {
+        assert!(
+            rollup.is_none(),
+            "empty session {session} still has a rollup"
+        );
+    } else {
+        let rollup = rollup.context("nonempty session has no materialized rollup")?;
+        assert_eq!(rollup.costs, cold.costs);
+        let groups = cold
+            .groups
+            .into_iter()
+            .map(|group| {
+                let purpose = match group.key {
+                    CostGroupKey::Purpose(name) => Some(name),
+                    CostGroupKey::Unattributed => None,
+                    other => panic!("unexpected grouping: {other:?}"),
+                };
+                (purpose, group.costs)
+            })
+            .collect::<BTreeMap<_, _>>();
+        assert!(
+            rollup
+                .purpose_costs
+                .windows(2)
+                .all(|w| w[0].purpose < w[1].purpose)
+        );
+        assert_eq!(
+            rollup
+                .purpose_costs
+                .into_iter()
+                .map(|row| (row.purpose, row.costs))
+                .collect::<BTreeMap<_, _>>(),
+            groups
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn session_rollups_are_exact_through_multiple_agents_backfill_and_deletion() -> Result<()> {
+    use pl_studio_statistics::{CostGroupBy, CostQuery, CostScope, Decimal};
+    let temp = tempfile::tempdir()?;
+    let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
+    let alpha = agent("session", "alpha")?;
+    let beta = agent("session", "beta")?;
+    let sink = |thread, agent| {
+        Ok::<_, anyhow::Error>(store.native_call_sink_for_agent(
+            "session",
+            thread,
+            None,
+            Some(CallIdentity::new(agent, "instance")?),
+        ))
+    };
+    let mut cache = AgentCostCache::default();
+    let precise = "0.1234567890123456789012345678";
+    let mut receipt = native_receipt("precise", 10, 0.125)?;
+    receipt.billing.accounting.costs = crate::test_support::estimated_usd(precise);
+    sink("alpha-thread", alpha.clone())?.publish(receipt_event(receipt)?);
+    assert!(flush_cached(&store, &mut cache).await?.failures.is_empty());
+    assert_cold_session_rollup(&store, "session").await?;
+    let first = store.session_cost_rollups().await?;
+    assert_eq!(first.len(), 1);
+    assert_eq!(
+        first[0].costs.standard.amounts[0].known_amount,
+        Decimal::from_str_exact(precise)?
+    );
+
+    let mut other = native_receipt("beta", 10, 0.25)?;
+    other.billing.purpose = Some("review".into());
+    sink("beta-thread", beta.clone())?.publish(receipt_event(other)?);
+    store
+        .native_call_sink("unbound", "legacy", None)
+        .publish(native_event("legacy", 10, 0.5)?);
+    assert!(flush_cached(&store, &mut cache).await?.failures.is_empty());
+    assert_cold_session_rollup(&store, "session").await?;
+    assert_cold_session_rollup(&store, "unbound").await?;
+    let before = store
+        .read_cost_query(&CostQuery {
+            scope: CostScope::Global,
+            group_by: Some(CostGroupBy::Purpose),
+            ..Default::default()
+        })
+        .await?;
+    assert_eq!(
+        before.costs.standard.amounts[0].known_amount,
+        Decimal::from_str_exact("0.8734567890123456789012345678")?
+    );
+    assert_eq!(before.groups.len(), 2);
+
+    assert!(
+        store
+            .backfill_agent_identity(&[ThreadAgentMapping::new("legacy", beta.clone())?])
+            .await?
+            > 0
+    );
+    assert_cold_session_rollup(&store, "session").await?;
+    assert_cold_session_rollup(&store, "unbound").await?;
+    let after = store
+        .read_cost_query(&CostQuery {
+            scope: CostScope::Global,
+            group_by: Some(CostGroupBy::Purpose),
+            ..Default::default()
+        })
+        .await?;
+    assert_eq!(after.costs, before.costs);
+    assert_eq!(after.groups, before.groups);
+    assert_eq!(
+        store.read_cost_query(&CostQuery::default()).await?.costs,
+        after.costs
+    );
+
+    advance_processed(&store.writer, store.admitted_ticket());
+    store.delete_threads(&["legacy".into()]).await?;
+    assert_cold_session_rollup(&store, "session").await?;
+    assert_eq!(
+        store.session_cost_rollups().await?[0]
+            .costs
+            .standard
+            .amounts[0]
+            .known_amount,
+        Decimal::from_str_exact("0.3734567890123456789012345678")?
+    );
+    store
+        .delete_threads_and_agents(&["beta-thread".into()], &[beta])
+        .await?;
+    assert_eq!(store.session_cost_rollups().await?, first);
+    store
+        .delete_threads_and_agents(&["alpha-thread".into()], &[alpha])
+        .await?;
+    assert!(store.session_cost_rollups().await?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn v13_and_original_v14_materialize_rollups_without_rewriting_agent_summary() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("calls.sqlite");
+    schema::seed_version_for_test(&path, 13, "").await?;
+    let db = raw_database(&path).await?;
+    for (id, amount, session, agent) in [
+        ("one", 0.25, Some("session"), Some("alpha")),
+        ("two", 0.5, Some("session"), Some("beta")),
+        ("three", 0.125, None, None),
+    ] {
+        let receipt = native_receipt(id, 10, amount)?;
+        let payload = receipt_event(receipt.clone())?.payload;
+        db.execute_raw(statement(
+            "INSERT INTO api_call_ledger(kind,inference_id,root_thread_id,thread_id,recorded_at,
+                        content_hash,billing_json,session_id,agent_id)
+             VALUES('native',?,'unbound',?,100,'hash',?,?,?)",
+            vec![
+                receipt.billing.inference_id.into(),
+                id.into(),
+                serde_json::to_string(&payload)?.into(),
+                session.into(),
+                agent.into(),
+            ],
+        ))
+        .await?;
+    }
+    db.close().await?;
+
+    let store = CallsStore::prepare(&path).await?;
+    let db = &store.writer.db;
+    assert_eq!(
+        scalar(db, "SELECT quote(schema_version) FROM calls_meta")
+            .await?
+            .as_deref(),
+        Some("14")
+    );
+    assert_cold_session_rollup(&store, "session").await?;
+    assert_cold_session_rollup(&store, "unbound").await?;
+    let migrated = store.session_cost_rollups().await?;
+    assert_eq!(migrated.len(), 2);
+    let summary = summary::read_material(db, None).await?;
+    store.close().await?;
+    drop(store);
+
+    let db = raw_database(&path).await?;
+    db.execute_unprepared("DROP TABLE session_cost_rollups; PRAGMA user_version=1")
+        .await?;
+    db.close().await?;
+    let reopened = CallsStore::prepare(&path).await?;
+    assert_eq!(reopened.session_cost_rollups().await?, migrated);
+    assert_eq!(
+        summary::read_material(&reopened.writer.db, None).await?,
+        summary
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn unbound_billing_reuses_only_committed_and_current_cost_seeds() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
+    let db = &store.writer.db;
+    let key = CallAgentKey::unbound("root");
+    let admit = |id, thread| -> Result<_> {
+        store.admit_billing(
+            "root",
+            thread,
+            &native_receipt(id, 10, 0.25)?.billing,
+            CallStatus::Committed,
+            CallRetention::Turn,
+        )
+    };
+    let mut cache = AgentCostCache::default();
+    admit("first", "remove")?;
+    assert!(flush_cached(&store, &mut cache).await?.failures.is_empty());
+    assert!(cache.contains(&key));
+    admit("second", "keep")?;
+    assert!(flush_cached(&store, &mut cache).await?.failures.is_empty());
+    assert_eq!(cache.hits, 1);
+    assert_cold_cost_summary(db, &key).await?;
+    assert_cold_session_rollup(&store, "root").await?;
+    let committed = store.session_cost_rollups().await?;
+    let revision = summary::projection_revision(db).await?;
+
+    db.execute_unprepared(
+        "CREATE TABLE parent(id INTEGER PRIMARY KEY);
+         CREATE TABLE probe(parent INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);
+         CREATE TRIGGER reject_rollup_commit AFTER INSERT ON session_cost_rollups BEGIN
+             INSERT INTO probe VALUES(1);
+         END;",
+    )
+    .await?;
+    admit("third", "keep")?;
+    let error = flush_cached(&store, &mut cache)
+        .await
+        .err()
+        .context("expected commit failure")?;
+    assert!(format!("{error:#}").contains("FOREIGN KEY constraint failed"));
+    assert_eq!(cache.hits, 2);
+    assert!(!cache.contains(&key));
+    assert_eq!(summary::projection_revision(db).await?, revision);
+    assert_eq!(store.session_cost_rollups().await?, committed);
+    assert_cold_cost_summary(db, &key).await?;
+
+    db.execute_unprepared("DROP TRIGGER reject_rollup_commit")
+        .await?;
+    admit("third", "keep")?;
+    assert!(flush_cached(&store, &mut cache).await?.failures.is_empty());
+    assert_eq!(cache.hits, 2, "rolled back seed must not be reused");
+    assert_cold_cost_summary(db, &key).await?;
+    advance_processed(&store.writer, store.admitted_ticket());
+    let before_delete = summary::projection_revision(db).await?;
+    store.delete_threads(&["remove".into()]).await?;
+    assert!(summary::projection_revision(db).await? > before_delete);
+    assert_cold_session_rollup(&store, "root").await?;
+    admit("fourth", "keep")?;
+    assert!(flush_cached(&store, &mut cache).await?.failures.is_empty());
+    assert_eq!(
+        cache.hits, 2,
+        "unbound-only deletion must invalidate the old seed"
+    );
+    assert!(cache.contains(&key));
+    assert_cold_cost_summary(db, &key).await?;
+    assert_cold_session_rollup(&store, "root").await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn incremental_agent_costs_match_cold_replay_across_batches_and_rollback() -> Result<()> {
     use pl_model::model::{CostEvidence, CostValue, Currency, ZeroCostReason};
     use pl_studio_statistics::{AcpCostCoverageScope, AcpCostInterval};

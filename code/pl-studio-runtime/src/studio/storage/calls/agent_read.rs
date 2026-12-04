@@ -140,7 +140,7 @@ pub(super) async fn read_agent_cost_rollups(
     db: &impl ConnectionTrait,
     agent: &CallAgentKey,
 ) -> Result<pl_studio_statistics::CostSummary> {
-    Ok(summary::read_material(db, Some(agent))
+    Ok(summary::read_agent_material(db, agent)
         .await?
         .remove(&(
             agent.session_id.clone(),
@@ -184,7 +184,15 @@ impl AgentCostState {
     }
 
     pub(super) async fn load(db: &impl ConnectionTrait, agent: &CallAgentKey) -> Result<Self> {
-        let mut state = Self::load_reports(db, agent).await?;
+        let mut state = if agent.agent_id.is_empty() {
+            // This synthetic lease never appears as an Agent DTO or in identity columns.
+            Self::new(pl_studio_statistics::AgentKey {
+                session_id: pl_protocol::SessionId::new(&agent.session_id)?,
+                agent_id: pl_protocol::AgentId::new("unattributed-calls")?,
+            })
+        } else {
+            Self::load_reports(db, agent).await?
+        };
         apply_ledger_terminals(db, agent, &mut state).await?;
         Ok(state)
     }
@@ -224,7 +232,7 @@ impl AgentCostState {
             .apply(&execution, StatisticsInput::AcpCost(report))
     }
 
-    fn apply_terminal(&mut self, terminal: TerminalObservation) -> Result<()> {
+    pub(super) fn apply_terminal(&mut self, terminal: TerminalObservation) -> Result<()> {
         use pl_studio_statistics::{AgentExecutionKey, StatisticsInput};
         if self.execution.is_none() {
             let lease = AgentExecutionKey {
@@ -247,18 +255,17 @@ impl AgentCostState {
 
     /// Only called for an INSERT that really added a row. Reuse the cold
     /// decoder so raw historical billing and effective observations agree.
-    pub(super) async fn append_ledger(
+    pub(super) async fn append_acp_terminal(
         &mut self,
         db: &impl ConnectionTrait,
-        kind: &str,
         id: &str,
     ) -> Result<()> {
         let row = db
             .query_one_raw(statement(
                 "SELECT recorded_at,kind,inference_id,run_id,instance_id,billing_json,
                     COALESCE(effective_observation_json,observation_json) AS observation_json
-                 FROM api_call_ledger WHERE kind=? AND inference_id=?",
-                vec![kind.into(), id.into()],
+                 FROM api_call_ledger WHERE kind='acp' AND inference_id=?",
+                vec![id.into()],
             ))
             .await?
             .context("inserted ledger terminal is missing")?;
@@ -273,19 +280,7 @@ pub(super) async fn unbound_cost_reducer(
     pl_studio_statistics::AgentKey,
     pl_studio_statistics::CostReducer,
 )> {
-    // The synthetic Agent only exists inside this reducer. The materialized
-    // key uses an empty Agent component and never appears as an Agent DTO.
-    let key = pl_studio_statistics::AgentKey {
-        session_id: pl_protocol::SessionId::new(root)?,
-        agent_id: pl_protocol::AgentId::new("unattributed-calls")?,
-    };
-    let material_key = CallAgentKey {
-        session_id: root.into(),
-        agent_id: String::new(),
-    };
-    let mut state = AgentCostState::new(key);
-    apply_ledger_terminals(db, &material_key, &mut state).await?;
-    Ok((state.key, state.reducer))
+    agent_cost_reducer(db, &CallAgentKey::unbound(root)).await
 }
 
 async fn apply_ledger_terminals(
@@ -586,11 +581,18 @@ pub(super) fn native_terminal(
         return legacy_native_terminal(payload, inference_id, run_id, recorded_at);
     }
     let receipt = pl_model::runtime::model_saved_sub_attempt_receipt(payload)?;
-    let billing = &receipt.billing;
     ensure!(
-        billing.inference_id == inference_id,
+        receipt.billing.inference_id == inference_id,
         "ledger receipt identity {inference_id} does not match its payload"
     );
+    Ok(native_receipt_terminal(&receipt, run_id))
+}
+
+pub(super) fn native_receipt_terminal(
+    receipt: &pl_model::runtime::ModelSubAttemptReceipt,
+    run_id: Option<String>,
+) -> TerminalObservation {
+    let billing = &receipt.billing;
     let (sent_model, reported_model) = match &billing.model_observation {
         Some(observation) => (
             Some(observation.sent_model.clone()),
@@ -607,8 +609,8 @@ pub(super) fn native_terminal(
     {
         costs.standard = CostAssessment::unknown(CostUnknownReason::UnknownModel);
     }
-    Ok(TerminalObservation {
-        record_id: inference_id.to_owned(),
+    TerminalObservation {
+        record_id: billing.inference_id.clone(),
         unit: ObservationUnit::ApiAttempt,
         source: Source::NativeApi,
         outcome: attempt_outcome(billing.attempt.as_ref()),
@@ -634,7 +636,7 @@ pub(super) fn native_terminal(
         evidence: Evidence::Measured,
         costs,
         acp_cost_scope: None,
-    })
+    }
 }
 
 fn legacy_native_terminal(
@@ -722,7 +724,7 @@ fn timing_observation(timing: Option<crate::InferenceTiming>) -> TimingObservati
 
 /// 无法解码的旧账本行：身份与入库时间保留，其余事实全部未知；用量状态沿用旧行的
 /// `legacyUnknown` 口径，永远不进入性能或费用统计。
-fn legacy_unknown_terminal(
+pub(super) fn legacy_unknown_terminal(
     record_id: String,
     run_id: Option<String>,
     recorded_at: i64,

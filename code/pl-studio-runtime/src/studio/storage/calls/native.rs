@@ -151,12 +151,11 @@ async fn read_thread_usage(
 pub(super) async fn add_thread_usage(
     tx: &DatabaseTransaction,
     thread_id: &str,
-    billing: &any_agent::context::OpaquePayload,
+    receipt: &pl_model::runtime::ModelSubAttemptReceipt,
     identity: Option<&CallIdentity>,
 ) -> Result<()> {
-    let receipt = pl_model::runtime::model_saved_sub_attempt_receipt(billing)?;
     let mut summary = read_thread_usage(tx, thread_id).await?;
-    fold_receipt(&mut summary, thread_id, &receipt);
+    fold_receipt(&mut summary, thread_id, receipt);
     tx.execute_raw(statement(
         "INSERT INTO call_usage_totals(thread_id,summary_json,session_id,agent_id) VALUES(?,?,?,?)
          ON CONFLICT(thread_id) DO UPDATE SET summary_json=excluded.summary_json,
@@ -230,7 +229,9 @@ impl NativeCall {
         self.receipt.payload.content().len()
     }
 
-    pub(super) fn prepare(&self) -> Result<PreparedRecord> {
+    pub(super) fn prepare(
+        &self,
+    ) -> Result<(PreparedRecord, pl_model::runtime::ModelSubAttemptReceipt)> {
         use pl_model::completion::InferenceAttemptOutcome;
 
         let receipt = pl_model::runtime::model_sub_attempt_receipt(&self.receipt)?;
@@ -260,12 +261,13 @@ impl NativeCall {
             &receipt.billing,
             status,
         );
-        record.turn_id = receipt.turn_id;
-        Ok(PreparedRecord::native(
+        record.turn_id.clone_from(&receipt.turn_id);
+        let prepared = PreparedRecord::native(
             record,
             self.receipt.payload.clone(),
             self.run_id.clone(),
             self.identity.clone(),
-        ))
+        );
+        Ok((prepared, receipt))
     }
 }

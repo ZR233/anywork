@@ -136,7 +136,7 @@ pub(super) async fn initialize(db: &DatabaseConnection, root_dir: &Path) -> Resu
         ));
     }
     finish_summary_maintenance(db).await.map_err(|error| {
-        crate::studio::startup::migration_error("calls", "service tier maintenance", error)
+        crate::studio::startup::migration_error("calls", "summary maintenance", error)
     })?;
     retry_pending_cleanup(db, root_dir).await.map_err(|error| {
         crate::studio::startup::migration_error("calls", "legacy blob cleanup", error)
@@ -254,7 +254,12 @@ async fn admitted_version(db: &DatabaseConnection) -> Result<Option<i64>> {
             }
         }
         if version >= 14 {
+            let maintenance = summary_maintenance_revision(db).await?;
             for table in dual_costs::TABLES {
+                if *table == dual_costs::SESSION_ROLLUPS_TABLE && maintenance < 2 {
+                    // The original v14 layout did not yet contain this derived table.
+                    continue;
+                }
                 ensure!(
                     manager.has_table(table).await?,
                     "current billing table {table} is missing; existing data preserved"
@@ -958,23 +963,41 @@ async fn backfill_requested_service_tier(db: &impl ConnectionTrait) -> Result<()
 
 async fn finish_summary_maintenance(db: &DatabaseConnection) -> Result<()> {
     // Calls schema versions are tracked in calls_meta. The SQLite header marks
-    // this maintenance for files whose v10 migration had already run.
-    let tx = db.begin().await?;
-    let revision: i64 = tx
+    // one-time maintenance for files that already committed the numbered migration.
+    let tx = db
+        .begin_with_options(TransactionOptions {
+            sqlite_transaction_mode: Some(SqliteTransactionMode::Immediate),
+            ..Default::default()
+        })
+        .await?;
+    let revision = summary_maintenance_revision(&tx).await?;
+    if revision == 0 {
+        backfill_requested_service_tier(&tx).await?;
+    }
+    if revision < 2 {
+        if !SchemaManager::new(&tx)
+            .has_table(dual_costs::SESSION_ROLLUPS_TABLE)
+            .await?
+        {
+            dual_costs::introduce_session_rollups(&tx).await?;
+        }
+        tx.execute_unprepared("PRAGMA user_version=2").await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+async fn summary_maintenance_revision(db: &impl ConnectionTrait) -> Result<i64> {
+    let revision: i64 = db
         .query_one_raw(statement("PRAGMA user_version", vec![]))
         .await?
         .context("calls maintenance revision missing")?
         .try_get("", "user_version")?;
-    match revision {
-        0 => {
-            backfill_requested_service_tier(&tx).await?;
-            tx.execute_unprepared("PRAGMA user_version=1").await?;
-        }
-        1 => {}
-        _ => bail!("unsupported calls maintenance revision {revision}"),
-    }
-    tx.commit().await?;
-    Ok(())
+    ensure!(
+        (0..=2).contains(&revision),
+        "unsupported calls maintenance revision {revision}"
+    );
+    Ok(revision)
 }
 
 struct SummaryHashSource {
@@ -2799,15 +2822,13 @@ mod storage_fault_tests {
         let mut next = record;
         next.root_thread_id = Some(next.thread_id.clone());
         next.call_id = "new-sample".into();
-        let tx = store.writer.db.begin().await?;
-        apply_billing(
-            &tx,
-            &PreparedRecord::new(next)?,
-            #[cfg(feature = "benchmarks")]
-            &store.writer.observation,
+        let mut processed = store.subscribe_processed_ticket();
+        let ticket = store.admit_billing_record(next)?;
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            processed.wait_for(|done| *done >= ticket),
         )
-        .await?;
-        tx.commit().await?;
+        .await??;
         assert_eq!(
             store
                 .read_statistics(

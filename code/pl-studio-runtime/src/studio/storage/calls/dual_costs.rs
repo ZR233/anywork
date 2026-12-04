@@ -3,6 +3,8 @@
 use super::*;
 use pl_studio_statistics::{CostAssessment, CostKind, CostUnknownReason, CostValue, UsageCosts};
 
+pub(super) const SESSION_ROLLUPS_TABLE: &str = "session_cost_rollups";
+
 pub(super) const TABLES: &[&str] = &[
     "tariff_snapshots",
     "cost_assessments",
@@ -12,6 +14,7 @@ pub(super) const TABLES: &[&str] = &[
     "acp_cost_deltas",
     "legacy_call_usage_summary",
     "call_usage_summary",
+    SESSION_ROLLUPS_TABLE,
 ];
 
 pub(super) async fn introduce(db: &impl ConnectionTrait) -> Result<()> {
@@ -130,7 +133,10 @@ pub(super) async fn introduce(db: &impl ConnectionTrait) -> Result<()> {
     {
         let session_id: String = row.try_get("", "session_id")?;
         let agent_id: String = row.try_get("", "agent_id")?;
-        super::summary::refresh_agent_costs(db, &CallAgentKey::new(session_id, agent_id)?).await?;
+        let agent = CallAgentKey::new(session_id, agent_id)?;
+        let (key, reducer) = agent_read::agent_cost_reducer(db, &agent).await?;
+        summary::refresh_agent_material(db, &agent, &key, &reducer).await?;
+        summary::advance_projection_revision(db).await?;
     }
     for row in db
         .query_all_raw(statement(
@@ -141,9 +147,24 @@ pub(super) async fn introduce(db: &impl ConnectionTrait) -> Result<()> {
         .await?
     {
         let root: String = row.try_get("", "root_thread_id")?;
-        super::summary::refresh_unbound_costs(db, &root).await?;
+        let agent = CallAgentKey::unbound(&root);
+        let (key, reducer) = agent_read::unbound_cost_reducer(db, &root).await?;
+        summary::refresh_agent_material(db, &agent, &key, &reducer).await?;
     }
-    Ok(())
+    introduce_session_rollups(db).await
+}
+
+/// The table is derived from committed agent material; creation and population
+/// must run inside the migration or startup maintenance transaction.
+pub(super) async fn introduce_session_rollups(db: &impl ConnectionTrait) -> Result<()> {
+    db.execute_unprepared(
+        "CREATE TABLE session_cost_rollups (
+            session_id TEXT PRIMARY KEY NOT NULL,
+            rollup_json TEXT NOT NULL
+        ) WITHOUT ROWID;",
+    )
+    .await?;
+    summary::backfill_session_rollups(db).await
 }
 
 fn legacy_unknown() -> UsageCosts {
@@ -226,6 +247,7 @@ pub(super) async fn record(
     evidence_revision: i64,
     costs: &UsageCosts,
 ) -> Result<()> {
+    let mut rows = Vec::with_capacity(24);
     for kind in [CostKind::Standard, CostKind::Actual] {
         let dimension = match kind {
             CostKind::Standard => "standard",
@@ -271,47 +293,35 @@ pub(super) async fn record(
             }
             CostValue::Unknown { .. } => ("unknown", None, None),
         };
-        db.execute_raw(statement(
-            "INSERT INTO cost_assessments(ledger_kind,inference_id,cost_kind,evidence_revision,
-                        value_status,currency,amount_decimal,evidence,reason,tariff_snapshot_id,
-                        breakdown_json,assessment_json)
-             VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-            vec![
-                ledger_kind.into(),
-                id.into(),
-                dimension.into(),
-                evidence_revision.into(),
-                status.into(),
-                currency.into(),
-                amount.into(),
-                value["evidence"].as_str().into(),
-                value["reason"].as_str().into(),
-                snapshot_id.into(),
-                assessment
-                    .breakdown
-                    .as_ref()
-                    .map(serde_json::to_string)
-                    .transpose()?
-                    .into(),
-                serde_json::to_string(assessment)?.into(),
-            ],
-        ))
-        .await?;
+        rows.extend([
+            ledger_kind.into(),
+            id.into(),
+            dimension.into(),
+            evidence_revision.into(),
+            status.into(),
+            currency.into(),
+            amount.into(),
+            value["evidence"].as_str().into(),
+            value["reason"].as_str().into(),
+            snapshot_id.into(),
+            assessment
+                .breakdown
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()?
+                .into(),
+            serde_json::to_string(assessment)?.into(),
+        ]);
     }
+    db.execute_raw(statement(
+        "INSERT INTO cost_assessments(ledger_kind,inference_id,cost_kind,evidence_revision,
+                    value_status,currency,amount_decimal,evidence,reason,tariff_snapshot_id,
+                    breakdown_json,assessment_json)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?,?),(?,?,?,?,?,?,?,?,?,?,?,?)",
+        rows,
+    ))
+    .await?;
     Ok(())
-}
-
-pub(super) async fn record_native(
-    db: &impl ConnectionTrait,
-    id: &str,
-    payload: Option<&any_agent::context::OpaquePayload>,
-    recorded_at: i64,
-) -> Result<()> {
-    let costs = match payload {
-        Some(payload) => super::agent_read::native_terminal(payload, id, None, recorded_at)?.costs,
-        None => legacy_unknown(),
-    };
-    record(db, "native", id, 0, &costs).await
 }
 
 #[cfg(test)]

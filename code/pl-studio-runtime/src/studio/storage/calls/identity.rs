@@ -13,6 +13,14 @@ pub(crate) struct CallAgentKey {
 }
 
 impl CallAgentKey {
+    /// Internal projection key for native ledger rows whose identity is still NULL.
+    pub(super) fn unbound(root: &str) -> Self {
+        Self {
+            session_id: root.to_owned(),
+            agent_id: String::new(),
+        }
+    }
+
     /// 空身份不是"未知"的合法表达：未知用 `None` 表示。
     pub(crate) fn new(session_id: impl Into<String>, agent_id: impl Into<String>) -> Result<Self> {
         let key = Self {

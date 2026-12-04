@@ -6,7 +6,7 @@
 //! 不会无限膨胀。段尾半条记录（进程在写入中途退出）在打开时回退到最后一个换行。
 //!
 //! `calls.sqlite` 通过调用账本（`api_call_ledger`）的唯一主键，与累计费用摘要
-//! （`call_usage_summary`）和有界性能样本（`performance_samples`）一起提交。
+//! （`call_usage_summary`、`session_cost_rollups`）和有界性能样本（`performance_samples`）一起提交。
 //! 滚动日志索引（`call_log_index`）由独立诊断任务维护。
 //!
 //! 统计写入器在提交后尽力交付诊断正文，诊断文件错误独立记录。统计队列满或写入失败
@@ -149,14 +149,16 @@ impl CallRetention {
 }
 
 /// 单个 root 会话的费用聚合投影（由调用库摘要聚合得到）。
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct SessionCostRollup {
     pub(crate) root_thread_id: String,
     pub(crate) costs: pl_studio_statistics::CostSummary,
     pub(crate) purpose_costs: Vec<PurposeCostRollup>,
+    /// Finest normalized scale of any constituent Agent amount before folding.
+    highest_input_scale: u32,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct PurposeCostRollup {
     pub(crate) purpose: Option<String>,
     pub(crate) costs: pl_studio_statistics::CostSummary,

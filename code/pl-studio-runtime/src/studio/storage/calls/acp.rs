@@ -643,6 +643,13 @@ pub(super) async fn delete_cost_state(
         }
     }
     if !agents.is_empty() {
+        for session in agents
+            .iter()
+            .map(|agent| agent.session_id.as_str())
+            .collect::<BTreeSet<_>>()
+        {
+            summary::refresh_session_rollup(db, session).await?;
+        }
         summary::advance_projection_revision(db).await?;
     }
     Ok(())
