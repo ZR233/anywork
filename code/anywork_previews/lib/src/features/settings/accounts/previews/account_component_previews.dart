@@ -1418,7 +1418,6 @@ Widget accountEditorScaffoldPreview() => accountPreviewHost(
           onChanged: (field, raw) => record('${field.name}: $raw'),
           billingControl: AccountBillingControl(
             value: AccountPreviewFixtures.billing,
-            layout: AccountBillingControlLayout.field,
             onChanged: (billing) => record('billing: ${billing.kind.name}'),
             onReset: () => record('restore automatic'),
           ),
@@ -1450,7 +1449,6 @@ Widget accountBillingControlFieldPreview() => accountPreviewHost(
           OveragePolicy.unknown(),
         ),
       ),
-      layout: AccountBillingControlLayout.field,
       onChanged: (billing) => record('billing intent: ${billing.kind.name}'),
       onReset: () => record('restore automatic intent'),
     ),
