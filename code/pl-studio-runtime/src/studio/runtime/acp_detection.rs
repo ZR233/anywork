@@ -15,12 +15,12 @@ use crate::{
     AcpLocalDetectionState, CancelAcpLocalDetectionRequest, StartAcpLocalDetectionRequest,
     StudioError, StudioErrorCode,
 };
-use anyhow::Result;
+use anyhow::{Context, Result};
 use futures::{FutureExt, future::BoxFuture};
 use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::sync::CancellationToken;
 
-use super::acp_ops::{RetainedJoin, RetainedPoll, RetainedTask};
+use super::acp_ops::AcpTaskSlot;
 use super::acp_worker::{AcpWorker, PROCESS_CLEANUP_LIMIT, Reclaim};
 use crate::config::AcpServiceDefinition;
 use crate::studio::{ProductEventBus, StudioStore};
@@ -76,7 +76,7 @@ struct Operation {
     id: String,
     cancel: CancellationToken,
     deadline: tokio::time::Instant,
-    join: RetainedTask<()>,
+    join: AcpTaskSlot,
     resources: AsyncMutex<Resources>,
     resources_released: AtomicBool,
 }
@@ -136,14 +136,13 @@ impl AcpLocalDetectionRuntime {
         // Completion of the domain state alone is not evidence of task termination.
         let existing = admission.slot().operation.clone();
         if let Some(operation) = existing {
-            match operation.join.poll_finished() {
-                RetainedPoll::Pending => return Err(busy()),
-                RetainedPoll::Observed(outcome) => {
-                    if outcome.is_err() {
-                        admission.assign(failed(AcpLocalDetectionFailureKind::Cleanup));
-                    }
+            if let Some(task) = operation.join.completion() {
+                let Some(outcome) = task.try_join() else {
+                    return Err(busy());
+                };
+                if outcome.is_err() && operation.join.claim_observation() {
+                    admission.assign(failed(AcpLocalDetectionFailureKind::Cleanup));
                 }
-                RetainedPoll::Idle => {}
             }
             if !operation.resources_released.load(Ordering::Acquire) {
                 return Err(busy());
@@ -155,7 +154,7 @@ impl AcpLocalDetectionRuntime {
             id: request.operation_id,
             cancel: CancellationToken::new(),
             deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(10),
-            join: RetainedTask::empty(),
+            join: AcpTaskSlot::default(),
             resources: AsyncMutex::new(Resources::default()),
             resources_released: AtomicBool::new(false),
         });
@@ -227,18 +226,27 @@ impl AcpLocalDetectionRuntime {
             return Ok(());
         };
         let deadline = tokio::time::Instant::now() + PROCESS_CLEANUP_LIMIT;
-        let joined = operation.join.join_until(deadline).await;
-        if matches!(joined, RetainedJoin::TimedOut) {
-            anyhow::bail!("本机检测任务仍在收束，保留原 owner 待重试");
-        }
+        let joined = if let Some(task) = operation.join.completion() {
+            let Some(joined) = task.join_until(deadline).await else {
+                anyhow::bail!("本机检测任务仍在收束，保留原 owner 待重试");
+            };
+            Some(joined)
+        } else {
+            None
+        };
         // Even a panicked task leaves its physical worker in Operation.resources.
         let cleaned = (self.inner.services.reclaim)(&operation).await;
-        // Report a join failure when it is first observed. Retrying still has to prove
-        // resource cleanup, even when the original handle has already been consumed.
-        if matches!(joined, RetainedJoin::Observed(Err(_))) || !cleaned {
+        let first_join_failure = joined
+            .and_then(Result::err)
+            .filter(|_| operation.join.claim_observation());
+        if first_join_failure.is_some() || !cleaned {
             self.inner
                 .finish(&operation, failed(AcpLocalDetectionFailureKind::Cleanup));
-            anyhow::bail!("本机检测资源收束失败，请重试关闭");
+            let message = "本机检测资源收束失败，请重试关闭";
+            if let Some(error) = first_join_failure {
+                return Err(error).context(message);
+            }
+            anyhow::bail!(message);
         }
         Ok(())
     }
@@ -641,16 +649,13 @@ sys.stderr.flush()
         async fn terminal(&self) -> State {
             timeout(Duration::from_secs(18), async {
                 let operation = self.operation();
-                match operation.join.join().await {
-                    RetainedJoin::Observed(result) => {
-                        result.expect("the original detection owner finishes");
-                    }
-                    RetainedJoin::Settled(Ok(())) | RetainedJoin::Absent => {}
-                    RetainedJoin::Settled(Err(error)) => {
-                        panic!("the original detection owner finishes: {error}")
-                    }
-                    RetainedJoin::TimedOut => unreachable!("unbounded join has no deadline"),
-                }
+                operation
+                    .join
+                    .completion()
+                    .expect("detection supervisor is installed")
+                    .join()
+                    .await
+                    .expect("the original detection owner finishes");
                 let state = self.runtime.read_acp_local_detection_state().state;
                 assert!(!matches!(state, State::Checking | State::Cancelling));
                 state
@@ -672,7 +677,10 @@ sys.stderr.flush()
                 StudioErrorCode::RuntimeStopped
             );
             let operation = self.operation();
-            assert!(operation.join.slot_is_empty().await, "join must be reaped");
+            assert!(
+                operation.join.completion().unwrap().try_join().is_some(),
+                "supervisor must be joined"
+            );
             let resources = operation.resources.lock().await;
             assert!(resources.worker.is_none());
             assert!(resources.directory.is_none());
@@ -987,7 +995,7 @@ sys.stderr.flush()
             .await
             .is_err()
         );
-        assert_eq!(operation.join.running_handle_retained(), Some(true));
+        assert!(!operation.join.completion().unwrap().is_finished());
         let resources = operation.resources.lock().await;
         assert!(resources.worker.is_some());
         assert!(resources.directory.as_ref().unwrap().is_dir());
@@ -1006,20 +1014,33 @@ sys.stderr.flush()
         let handle = tokio::spawn(std::future::pending::<()>());
         handle.abort();
         let detection = &fixture.runtime.acp_detection;
-        detection.inner.lock().operation = Some(Arc::new(Operation {
+        let slot = AcpTaskSlot::default();
+        slot.install(handle);
+        let operation = Arc::new(Operation {
             id: "aborted-probe".into(),
             cancel: CancellationToken::new(),
             deadline: tokio::time::Instant::now(),
-            join: RetainedTask::running(handle),
+            join: slot,
             resources: AsyncMutex::new(Resources {
                 worker: None,
                 directory: Some(directory.clone()),
             }),
             resources_released: AtomicBool::new(false),
-        }));
-        assert!(detection.close().await.is_err());
+        });
+        detection.inner.lock().operation = Some(Arc::clone(&operation));
+        let first = detection.close().await.unwrap_err();
+        let join_error = first.downcast_ref::<Arc<tokio::task::JoinError>>().unwrap();
+        assert!(join_error.is_cancelled());
         assert!(!directory.exists());
         detection.close().await?;
+        let original = operation
+            .join
+            .completion()
+            .unwrap()
+            .join()
+            .await
+            .unwrap_err();
+        assert!(Arc::ptr_eq(join_error, &original));
         fixture.finish().await;
         Ok(())
     }

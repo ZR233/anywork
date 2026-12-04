@@ -2,7 +2,7 @@
 //!
 //! 受理与取消都是同步命令：只在 owner 锁内更新命令台账/准入事实并 spawn supervisor，绝不等待
 //! 网络、文件或发布。任务登记、关闭准入、取消裁决、发布准入、终态与占用释放共用同一把锁。
-//! 监督任务被单独观测：JoinError（panic）会清槽并发布可观察失败，不会让 busy 永久悬挂
+//! 监督任务被单独观测：JoinError 与业务失败、资源清理分别确认
 //! （见 design/28 §28.6）。
 
 use std::sync::Arc;
@@ -13,9 +13,10 @@ use crate::{
     StartAcpInstallRequest, StudioErrorCode,
 };
 use anyhow::Result;
+use pl_lifecycle::TaskCompletion;
 use tokio_util::sync::CancellationToken;
 
-use super::super::acp_ops::{LedgerCheck, LedgerError, RetainedJoin, RetainedTask};
+use super::super::acp_ops::{AcpTaskSlot, LedgerCheck, LedgerError};
 use super::mapping::{command_error, ensure_operation_id, failure, failure_command_error};
 use super::operation::{self, JOIN_BUDGET};
 use super::prepare;
@@ -120,7 +121,7 @@ impl AcpInstallRuntime {
             target: target.to_string(),
             generation,
             cancel: CancellationToken::new(),
-            join: RetainedTask::empty(),
+            join: AcpTaskSlot::default(),
             supervisor_joined: std::sync::atomic::AtomicBool::new(false),
             resources: std::sync::Mutex::new(super::registry::OperationResources::default()),
         });
@@ -263,7 +264,7 @@ impl AcpInstallRuntime {
             }
             if let Some(existing) = registry.check_tasks.get(&provider)
                 && !existing.cancel.is_cancelled()
-                && !existing.join.finished()
+                && !existing.join.is_finished()
                 && (existing.allow_remote || !allow_remote)
             {
                 return;
@@ -323,7 +324,7 @@ impl AcpInstallRuntime {
                 .is_some_and(|existing| {
                     existing.allow_remote
                         && !existing.cancel.is_cancelled()
-                        && !existing.join.finished()
+                        && !existing.join.is_finished()
                 });
         if already_checking_remote {
             let snapshot = registry.snapshot();
@@ -380,7 +381,7 @@ impl AcpInstallRuntime {
         self.signal_cancel();
         let deadline = tokio::time::Instant::now() + JOIN_BUDGET;
         let mut issues: Vec<String> = Vec::new();
-        let check_tasks: Vec<(AcpProvider, u64, Arc<RetainedTask<()>>)> = {
+        let check_tasks: Vec<(AcpProvider, u64, Arc<TaskCompletion<()>>)> = {
             let registry = self.inner.lock();
             registry
                 .check_tasks
@@ -391,7 +392,7 @@ impl AcpInstallRuntime {
         for (provider, generation, join) in check_tasks {
             // 超时只丢掉这个 waiter。句柄留在原 CheckTask 里，已观察的 JoinError 不会变成没有句柄。
             match join.join_until(deadline).await {
-                RetainedJoin::Observed(Ok(())) | RetainedJoin::Settled(Ok(())) => {
+                Some(joined) => {
                     let mut registry = self.inner.lock();
                     if registry
                         .check_tasks
@@ -400,25 +401,14 @@ impl AcpInstallRuntime {
                     {
                         registry.check_tasks.remove(&provider);
                     }
-                }
-                RetainedJoin::Observed(Err(_)) | RetainedJoin::Settled(Err(_)) => {
-                    let mut registry = self.inner.lock();
-                    if registry
-                        .check_tasks
-                        .get(&provider)
-                        .is_some_and(|task| task.generation == generation)
-                    {
-                        registry.check_tasks.remove(&provider);
+                    if joined.is_err() {
+                        issues.push(format!(
+                            "ACP update check task for {} terminated without a clean join",
+                            provider.as_str()
+                        ));
                     }
-                    issues.push(format!(
-                        "ACP update check task for {} terminated without a clean join",
-                        provider.as_str()
-                    ));
                 }
-                RetainedJoin::Absent => {
-                    // 从未安装句柄才是 Absent。超时和 JoinError 不会落到这里。
-                }
-                RetainedJoin::TimedOut => {
+                None => {
                     issues.push(format!(
                         "ACP update check task for {} did not finish within the shutdown budget",
                         provider.as_str()
@@ -439,20 +429,43 @@ impl AcpInstallRuntime {
             std::collections::BTreeSet::new();
         for operation in operations {
             let provider = operation.provider;
-            match operation.join.join_until(deadline).await {
-                RetainedJoin::Observed(Ok(())) => {
-                    // 真实 await 到终态：这里才允许发布 joined 事实；槽已在观察后清空。
-                    operation.mark_supervisor_joined();
-                    self.inner.remove_retired(&operation.operation_id);
+            let Some(task) = operation.join.completion() else {
+                // A missing handle cannot authorize cleanup.
+                skip_residue.insert(provider);
+                issues.push(format!(
+                    "ACP install supervisor {} is neither joined nor confirmed finished",
+                    operation.operation_id
+                ));
+                continue;
+            };
+            let Some(joined) = task.join_until(deadline).await else {
+                skip_residue.insert(provider);
+                issues.push(format!(
+                    "ACP install operation {} did not finish within the shutdown budget",
+                    operation.operation_id
+                ));
+                continue;
+            };
+
+            if !operation.claim_supervisor_join() {
+                // A previous closer owns the first report. A retained residue
+                // still needs real cleanup; join alone is not that proof.
+                if self.inner.has_residue(provider) {
+                    continue;
                 }
-                RetainedJoin::Observed(Err(error)) => {
-                    // JoinError 是句柄终态，但"业务终态 + 资源收束"都还没确认。这里**不做** cleanup
-                    // await：先把清理责任与业务 typed 失败一起登记为残留（同一 owner 提交），随后
-                    // 由下面的统一残留阶段收束。这样并发关闭或预算取消都不会看到"joined 但既无
-                    // residue、也无 cleanup"的缝。终态已先记住再清槽，不能在清槽前用 `?`。
-                    operation.mark_supervisor_joined();
+                skip_residue.insert(provider);
+                issues.push(format!(
+                    "ACP install supervisor {} is joined but its closure is not confirmed",
+                    operation.operation_id
+                ));
+                continue;
+            }
+            match joined {
+                Ok(_) => self.inner.remove_retired(&operation.operation_id),
+                Err(error) => {
+                    // Preserve cleanup ownership and the typed business failure
+                    // before any further await. The residue stage handles cleanup.
                     if self.inner.has_residue(provider) {
-                        // 已有资源保管：由残留阶段在当前预算内再试。
                         continue;
                     }
                     let business = if error.is_panic() {
@@ -464,8 +477,6 @@ impl AcpInstallRuntime {
                             true,
                         )
                     };
-                    // `cleanup_failure` 初值为业务失败的 typed 摘要；清理真正失败时由
-                    // `note_residue_failure` 刷新为 ResourceClose/Close。
                     self.inner.hold_residue(
                         provider,
                         ResidueHold {
@@ -476,82 +487,30 @@ impl AcpInstallRuntime {
                         },
                     );
                 }
-                RetainedJoin::Settled(_) => {
-                    // 上一轮已经观察到终态并清槽。这不是没有句柄，也不能再轮询同一 JoinHandle。
-                    operation.mark_supervisor_joined();
-                    if self.inner.has_residue(provider) {
-                        continue;
-                    }
-                    skip_residue.insert(provider);
-                    issues.push(format!(
-                        "ACP install supervisor {} is joined but its closure is not confirmed",
-                        operation.operation_id
-                    ));
-                }
-                RetainedJoin::Absent => {
-                    // 句柄不在 owner 手里：只有**确实 joined 过**（由关闭 owner 置位）才算正常结束；
-                    // 否则是状态未知，fail-closed 并跳过本轮残留收束，保留责任给下一轮。
-                    if operation.supervisor_joined() {
-                        // 句柄已 joined，但该 operation 仍挂在活动 slot 上：说明业务终态/清理责任
-                        // 尚未在这一轮之外被确认（可能是并发关闭正在收尾）。存在资源保管则交给残留
-                        // 阶段；否则如实报非 Clean，绝不因为"joined"就判整个关闭完成。
-                        if self.inner.has_residue(provider) {
-                            continue;
-                        }
-                        skip_residue.insert(provider);
-                        issues.push(format!(
-                            "ACP install supervisor {} is joined but its closure is not confirmed",
-                            operation.operation_id
-                        ));
-                        continue;
-                    }
-                    skip_residue.insert(provider);
-                    issues.push(format!(
-                        "ACP install supervisor {} is neither joined nor confirmed finished",
-                        operation.operation_id
-                    ));
-                }
-                RetainedJoin::TimedOut => {
-                    // 预算内未收束：句柄仍在 owner 槽里；本轮不做该 provider 的残留收束与
-                    // 终态释放，责任留给下一轮。
-                    skip_residue.insert(provider);
-                    issues.push(format!(
-                        "ACP install operation {} did not finish within the shutdown budget",
-                        operation.operation_id
-                    ));
-                }
             }
         }
-        // 已结束业务操作的 supervisor 句柄：退休登记是它们唯一的 task owner，这里逐个真实 join。
-        // 业务终态早已发布，因此这一步只确认 task 收束，不再改业务状态。
+        // The business terminal state was already published. Only confirm task
+        // termination here; never publish the operation outcome again.
         for operation in self.inner.retired_operations() {
-            let operation_id = operation.operation_id.clone();
-            match operation.join.join_until(deadline).await {
-                RetainedJoin::Observed(Ok(())) | RetainedJoin::Settled(_) => {}
-                RetainedJoin::Observed(Err(_)) => {
-                    // 终态已发布但 task 异常结束：不吞，如实报告非 Clean。
-                    issues.push(format!(
-                        "ACP install retired supervisor {operation_id} terminated without a clean join"
-                    ));
-                }
-                RetainedJoin::Absent => {
-                    if !operation.supervisor_joined() {
-                        issues.push(format!(
-                            "ACP install retired supervisor {operation_id} is neither joined nor confirmed finished"
-                        ));
-                        continue;
-                    }
-                }
-                RetainedJoin::TimedOut => {
-                    // 句柄留在退休登记里，下一次关闭继续等同一个 owner。
-                    issues.push(format!(
-                        "ACP install retired supervisor {operation_id} did not finish within the shutdown budget"
-                    ));
-                    continue;
-                }
+            let operation_id = &operation.operation_id;
+            let Some(task) = operation.join.completion() else {
+                issues.push(format!(
+                    "ACP install retired supervisor {operation_id} is neither joined nor confirmed finished"
+                ));
+                continue;
+            };
+            let Some(joined) = task.join_until(deadline).await else {
+                issues.push(format!(
+                    "ACP install retired supervisor {operation_id} did not finish within the shutdown budget"
+                ));
+                continue;
+            };
+            if operation.claim_supervisor_join() && joined.is_err() {
+                issues.push(format!(
+                    "ACP install retired supervisor {operation_id} terminated without a clean join"
+                ));
             }
-            operation.mark_supervisor_joined();
-            self.inner.remove_retired(&operation_id);
+            self.inner.remove_retired(operation_id);
         }
 
         // 清理未收束的残留：owner 仍持有真实 Operation（含未删除的暂存与资产锁）。这里在本 stage 的
@@ -670,13 +629,13 @@ fn spawn_check_task(
             generation,
             allow_remote,
             cancel,
-            join: Arc::new(RetainedTask::running(handle)),
+            join: Arc::new(TaskCompletion::from_join_handle(handle)),
         },
     );
     snapshot
 }
 
-/// 观测 supervisor 的 JoinError：panic/取消都是句柄终态，必须清槽并发布可观察失败。
+/// 收束安装 worker：异常退出时，先确认清理或登记残留，再发布相应状态。
 async fn supervise(
     inner: Arc<AcpInstallInner>,
     operation: Arc<Operation>,

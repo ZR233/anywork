@@ -12,7 +12,7 @@ use crate::{
 };
 use anyhow::Result;
 
-use super::super::acp_ops::{LedgerCheck, RetainedJoin, RetainedTask};
+use super::super::acp_ops::{AcpTaskSlot, LedgerCheck};
 use super::super::acp_worker::PROCESS_CLEANUP_LIMIT;
 use super::mapping::{acp_error, ensure_operation_id, ledger_rejection};
 use super::operation::{self, OperationPlan};
@@ -386,19 +386,19 @@ impl AcpAccountRuntime {
             futures::future::join_all(operations.into_iter().map(|operation| async move {
                 // 超时和取消只丢掉这个 waiter。句柄留在 owner 槽里，已观察的 join 错误
                 // 不会在重试时变成“没有句柄”。
-                match operation.join.join_until(deadline).await {
-                    RetainedJoin::Observed(Ok(())) | RetainedJoin::Settled(Ok(())) => None,
-                    RetainedJoin::Observed(Err(_)) | RetainedJoin::Settled(Err(_)) => {
-                        Some(format!(
-                            "ACP auth operation {} ended without a clean join",
-                            operation.operation_id
-                        ))
-                    }
-                    RetainedJoin::Absent => Some(format!(
+                let Some(task) = operation.join.completion() else {
+                    return Some(format!(
                         "ACP auth operation {} has no join handle",
                         operation.operation_id
+                    ));
+                };
+                match task.join_until(deadline).await {
+                    Some(Ok(_)) => None,
+                    Some(Err(_)) => Some(format!(
+                        "ACP auth operation {} ended without a clean join",
+                        operation.operation_id
                     )),
-                    RetainedJoin::TimedOut => Some(format!(
+                    None => Some(format!(
                         "ACP auth operation {} did not finish within the shutdown budget",
                         operation.operation_id
                     )),
@@ -703,7 +703,7 @@ impl AcpAccountInner {
             cancel: tokio_util::sync::CancellationToken::new(),
             cancel_requested: AtomicBool::new(false),
             authentication,
-            join: RetainedTask::empty(),
+            join: AcpTaskSlot::default(),
         });
         let initial = super::mapping::initial_state(&request.action, &request.operation_id);
         {
@@ -808,7 +808,7 @@ mod tests {
             cancel: CancellationToken::new(),
             cancel_requested: AtomicBool::new(false),
             authentication: sender,
-            join: RetainedTask::empty(),
+            join: AcpTaskSlot::default(),
         }));
         slot.state = AcpAuthState::Checking {
             operation_id: "flow".into(),

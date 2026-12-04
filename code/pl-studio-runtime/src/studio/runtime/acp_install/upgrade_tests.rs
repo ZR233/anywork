@@ -621,3 +621,81 @@ async fn background_check_cancels_and_joins_cleanly_on_shutdown() -> Result<()> 
     stop_mock_server(server_handle).await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn install_close_retries_residue_without_republishing_the_failed_supervisor() -> Result<()> {
+    use super::paths::ManagedRoot;
+    use super::registry::{Operation, OperationResources, Slot, begin_stage};
+    use crate::AcpInstallStage;
+    use crate::studio::runtime::acp_ops::AcpTaskSlot;
+
+    let (_home, runtime) = test_runtime(|_| Ok(())).await?;
+    let owner = &runtime.acp_install;
+    let stage = AcpInstallStage::Close;
+    let root = ManagedRoot::open(
+        runtime.store.paths().home(),
+        runtime.store.acp_servers_root(),
+        stage,
+    )
+    .expect("fixture managed root");
+    let staging = root
+        .ensure_dir(&["staging", "retry-owner"], stage)
+        .expect("fixture staging");
+    std::fs::write(staging.join("owned"), b"temporary fixture data")?;
+    let operation = {
+        let provider = AcpProvider::Antigravity;
+        let mut registry = owner.inner.lock();
+        let operation = Arc::new(Operation {
+            operation_id: "failed-supervisor".into(),
+            provider,
+            target: "test-target".into(),
+            generation: registry.mint_generation(),
+            cancel: CancellationToken::new(),
+            join: AcpTaskSlot::default(),
+            supervisor_joined: false.into(),
+            resources: Mutex::new(OperationResources {
+                staging: Some(staging.clone()),
+                ..Default::default()
+            }),
+        });
+        operation.join.install(tokio::spawn(async {
+            panic!("injected install supervisor failure")
+        }));
+        let slot = registry.slots.entry(provider).or_insert_with(Slot::idle);
+        slot.operation = Some(Arc::clone(&operation));
+        slot.busy = true;
+        operation
+    };
+    let held_stage =
+        begin_stage(&operation, stage).expect("hold the stage while the first closer tries");
+    let first = owner.cancel_and_join().await.unwrap_err();
+    assert!(
+        first.to_string().contains("is not confirmed reclaimed"),
+        "{first:#}"
+    );
+    assert!(staging.is_dir());
+    assert!(Arc::ptr_eq(
+        &operation,
+        &owner
+            .inner
+            .residue_operation(operation.provider)
+            .expect("original residue owner"),
+    ));
+    let completion = operation.join.completion().unwrap();
+    let error = completion.join().await.unwrap_err();
+    assert!(error.is_panic());
+
+    drop(held_stage);
+    owner.cancel_and_join().await?;
+    assert!(!staging.exists());
+    assert!(!owner.inner.has_residue(operation.provider));
+    let terminal = owner.read_state();
+    assert!(matches!(
+        terminal.state_of(operation.provider),
+        AcpInstallState::Failed { failure, .. } if failure.code == AcpInstallFailureCode::Io
+    ));
+    owner.cancel_and_join().await?;
+    assert_eq!(owner.read_state().revision, terminal.revision);
+    assert!(Arc::ptr_eq(&error, &completion.join().await.unwrap_err()));
+    runtime.shutdown_runtime().await.map(|_| ())
+}

@@ -1,25 +1,24 @@
 //! Generation-keyed ownership for retained background tasks.
 //!
-//! The registry keeps every spawned handle until a waiter observes its terminal
-//! poll. Replacing the active generation cancels the previous token but does not
-//! drop its handle. Close cancels admission and still joins the original tasks.
+//! Replacing the active generation keeps the previous task registered by ID.
+//! The admitting owner signals replacement; closing signals every generation
+//! and returns the original completions to the caller.
 
 use std::borrow::Borrow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use tokio::task::JoinHandle;
+use pl_lifecycle::TaskCompletion;
+use tokio::task::{JoinError, JoinHandle};
 use tokio_util::sync::CancellationToken;
 
-use super::acp_ops::RetainedTask;
-
-pub(super) struct Registered<P, T> {
+pub(super) struct Registered<P, T: Send + Sync + 'static> {
     pub payload: P,
     pub cancel: CancellationToken,
-    pub task: Arc<RetainedTask<T>>,
+    pub task: Arc<TaskCompletion<T>>,
 }
 
-impl<P, T> std::ops::Deref for Registered<P, T> {
+impl<P, T: Send + Sync + 'static> std::ops::Deref for Registered<P, T> {
     type Target = P;
 
     fn deref(&self) -> &P {
@@ -27,20 +26,20 @@ impl<P, T> std::ops::Deref for Registered<P, T> {
     }
 }
 
-impl<P, T> std::ops::DerefMut for Registered<P, T> {
+impl<P, T: Send + Sync + 'static> std::ops::DerefMut for Registered<P, T> {
     fn deref_mut(&mut self) -> &mut P {
         &mut self.payload
     }
 }
 
-pub(super) struct RetainedTaskRegistry<K, P, T = anyhow::Result<()>> {
+pub(super) struct RetainedTaskRegistry<K, P, T: Send + Sync + 'static = anyhow::Result<()>> {
     closing: bool,
     next_id: u64,
     active: BTreeMap<K, u64>,
     by_id: BTreeMap<u64, Registered<P, T>>,
 }
 
-impl<K, P, T> Default for RetainedTaskRegistry<K, P, T> {
+impl<K, P, T: Send + Sync + 'static> Default for RetainedTaskRegistry<K, P, T> {
     fn default() -> Self {
         Self {
             closing: false,
@@ -51,7 +50,7 @@ impl<K, P, T> Default for RetainedTaskRegistry<K, P, T> {
     }
 }
 
-impl<K, P, T> RetainedTaskRegistry<K, P, T>
+impl<K, P, T: Send + Sync + 'static> RetainedTaskRegistry<K, P, T>
 where
     K: Clone + Ord,
 {
@@ -107,12 +106,12 @@ where
     pub(super) fn finished_ids(&self) -> Vec<u64> {
         self.by_id
             .iter()
-            .filter(|(_, registered)| registered.task.finished())
+            .filter(|(_, registered)| registered.task.is_finished())
             .map(|(id, _)| *id)
             .collect()
     }
 
-    pub(super) fn task(&self, id: u64) -> Option<Arc<RetainedTask<T>>> {
+    pub(super) fn task(&self, id: u64) -> Option<Arc<TaskCompletion<T>>> {
         self.by_id
             .get(&id)
             .map(|registered| Arc::clone(&registered.task))
@@ -122,9 +121,12 @@ where
         self.by_id.get(&id).map(|registered| &registered.payload)
     }
 
-    pub(super) fn remove(&mut self, id: u64) {
-        self.by_id.remove(&id);
+    pub(super) fn remove(&mut self, id: u64) -> bool {
+        if self.by_id.remove(&id).is_none() {
+            return false;
+        }
         self.active.retain(|_, active| *active != id);
+        true
     }
 
     pub(super) fn clear(&mut self) {
@@ -132,8 +134,8 @@ where
         self.by_id.clear();
     }
 
-    /// Mark closed and cancel every token. Handles stay in their slots.
-    pub(super) fn begin_close(&mut self) -> Vec<Arc<RetainedTask<T>>> {
+    /// Mark closed and cancel every token without removing any generation.
+    pub(super) fn begin_close(&mut self) -> Vec<Arc<TaskCompletion<T>>> {
         self.closing = true;
         for registered in self.by_id.values() {
             registered.cancel.cancel();
@@ -145,6 +147,9 @@ where
     }
 
     pub(super) fn allocate_id(&mut self) -> Option<u64> {
+        if self.closing {
+            return None;
+        }
         let id = self.next_id.checked_add(1)?;
         self.next_id = id;
         Some(id)
@@ -159,97 +164,199 @@ where
         payload: P,
         cancel: CancellationToken,
         handle: JoinHandle<T>,
-    ) -> Arc<RetainedTask<T>> {
-        let task = Arc::new(RetainedTask::running(handle));
-        self.retain_task(id, key, payload, cancel, Arc::clone(&task));
-        task
-    }
-
-    /// Store a prebuilt slot. Tests use an empty slot; production uses [`Self::retain`].
-    pub(super) fn retain_task(
-        &mut self,
-        id: u64,
-        key: K,
-        payload: P,
-        cancel: CancellationToken,
-        task: Arc<RetainedTask<T>>,
-    ) {
+    ) -> Arc<TaskCompletion<T>> {
+        assert!(!self.closing, "task admission is closed");
+        assert!(
+            !self.by_id.contains_key(&id),
+            "task ID is already registered"
+        );
+        let task = Arc::new(TaskCompletion::from_join_handle(handle));
         self.by_id.insert(
             id,
             Registered {
                 payload,
                 cancel,
-                task,
+                task: Arc::clone(&task),
             },
         );
         self.active.insert(key, id);
+        task
     }
+}
+
+/// Adapt the two result layers to the runtime's error boundary without
+/// consuming the shared output or flattening its original cause to a string.
+pub(super) fn business_task_result(
+    joined: Result<Arc<anyhow::Result<()>>, Arc<JoinError>>,
+) -> anyhow::Result<()> {
+    #[derive(Debug)]
+    struct BusinessTaskError(Arc<anyhow::Result<()>>);
+
+    impl BusinessTaskError {
+        fn original(&self) -> &anyhow::Error {
+            self.0.as_ref().as_ref().expect_err("business task failed")
+        }
+    }
+
+    impl std::fmt::Display for BusinessTaskError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            std::fmt::Display::fmt(self.original(), f)
+        }
+    }
+
+    impl std::error::Error for BusinessTaskError {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            Some(self.original().as_ref())
+        }
+    }
+
+    let outcome = joined?;
+    if outcome.is_err() {
+        return Err(BusinessTaskError(outcome).into());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::studio::runtime::acp_ops::RetainedJoin;
     use std::time::Duration;
+    use tokio::sync::oneshot;
 
     #[tokio::test]
-    async fn replacement_retains_the_previous_handle_until_it_is_observed() {
-        let mut registry = RetainedTaskRegistry::<&'static str, u64, ()>::default();
-        let first_id = registry.allocate_id().expect("id");
-        let first = registry.retain(
-            first_id,
-            "account",
-            1,
-            CancellationToken::new(),
-            tokio::spawn(async {}),
-        );
-        let previous = registry.get("account").expect("active").cancel.clone();
-        previous.cancel();
-        let second_id = registry.allocate_id().expect("id");
-        registry.retain(
-            second_id,
-            "account",
-            2,
-            CancellationToken::new(),
-            tokio::spawn(std::future::pending()),
-        );
-        assert!(previous.is_cancelled());
-        assert_eq!(registry.len(), 2);
-        assert!(matches!(first.join().await, RetainedJoin::Observed(Ok(()))));
-        let finished = registry.finished_ids();
-        assert_eq!(finished.len(), 1);
-        registry.remove(finished[0]);
+    async fn old_generations_are_retired_by_id_even_when_the_same_key_returns_to_a() {
+        let mut registry = RetainedTaskRegistry::<&str, &str, &str>::default();
+        let [a, b, latest] = ["A", "B", "A"].map(|payload| {
+            if let Some(previous) = registry.get("account") {
+                previous.cancel.cancel();
+            }
+            let id = registry.allocate_id().expect("id");
+            let (release, held) = oneshot::channel();
+            let cancel = CancellationToken::new();
+            let completion = registry.retain(
+                id,
+                "account",
+                payload,
+                cancel.clone(),
+                tokio::spawn(async move {
+                    held.await.expect("release original worker");
+                    payload
+                }),
+            );
+            (id, cancel, completion, release)
+        });
+        let (a_id, a_cancel, a, release_a) = a;
+        let (b_id, b_cancel, b, release_b) = b;
+        let (latest_id, latest_cancel, latest, release_latest) = latest;
+        assert!(a_cancel.is_cancelled() && b_cancel.is_cancelled());
+        assert!(!latest_cancel.is_cancelled());
+        assert_eq!(registry.len(), 3);
+
+        release_b.send(()).unwrap();
+        assert_eq!(*b.join().await.unwrap(), "B");
+        assert_eq!(registry.finished_ids(), vec![b_id]);
+        assert!(registry.remove(b_id));
+        release_a.send(()).unwrap();
+        assert_eq!(*a.join().await.unwrap(), "A");
+        assert_eq!(registry.finished_ids(), vec![a_id]);
+        assert!(registry.remove(a_id));
+        assert!(!registry.remove(a_id));
         assert_eq!(registry.len(), 1);
-        assert_eq!(registry.get("account").map(|entry| entry.payload), Some(2));
-        assert_eq!(
-            registry
-                .get("account")
-                .and_then(|entry| entry.task.running_handle_retained()),
-            Some(true)
-        );
+        assert!(Arc::ptr_eq(&registry.get("account").unwrap().task, &latest));
+        assert_eq!(registry.payload(latest_id), Some(&"A"));
+        assert_eq!(registry.begin_close().len(), 1);
+        assert!(latest_cancel.is_cancelled());
+        release_latest.send(()).unwrap();
+        assert_eq!(*latest.join().await.unwrap(), "A");
     }
 
     #[tokio::test]
-    async fn close_cancels_without_dropping_a_timed_out_handle() {
+    async fn close_fences_admission_and_keeps_every_generation_after_timeout() {
         let mut registry = RetainedTaskRegistry::<u64, (), ()>::default();
-        let id = registry.allocate_id().expect("id");
-        registry.retain(
+        let releases = [(); 2].map(|()| {
+            let id = registry.allocate_id().expect("id");
+            let (release, held) = oneshot::channel();
+            let cancel = CancellationToken::new();
+            registry.retain(
+                id,
+                1,
+                (),
+                cancel.clone(),
+                tokio::spawn(async move { held.await.expect("release worker") }),
+            );
+            (cancel, release)
+        });
+        let closing = registry.begin_close();
+        assert!(registry.is_closing());
+        assert!(registry.allocate_id().is_none());
+        assert_eq!(closing.len(), 2);
+        assert!(
+            closing[0]
+                .join_until(tokio::time::Instant::now())
+                .await
+                .is_none()
+        );
+        assert_eq!(registry.len(), 2);
+        let retry = registry.begin_close();
+        assert_eq!(retry.len(), 2);
+        for ((original, retry), (cancel, release)) in closing.iter().zip(retry).zip(releases) {
+            assert!(cancel.is_cancelled());
+            assert!(Arc::ptr_eq(original, &retry));
+            release.send(()).unwrap();
+            retry
+                .join_until(tokio::time::Instant::now() + Duration::from_secs(2))
+                .await
+                .expect("retry joins the original worker")
+                .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn request_and_close_read_the_same_business_failure() {
+        #[derive(Debug, thiserror::Error)]
+        #[error("sentinel business failure {0}")]
+        struct Failure(u32);
+
+        let mut registry = RetainedTaskRegistry::<u64, ()>::default();
+        let id = registry.allocate_id().unwrap();
+        let (release, held) = oneshot::channel();
+        let request = registry.retain(
             id,
             1,
             (),
             CancellationToken::new(),
-            tokio::spawn(std::future::pending()),
+            tokio::spawn(async move {
+                held.await.unwrap();
+                Err(Failure(729).into())
+            }),
         );
-        let tasks = registry.begin_close();
-        assert!(registry.is_closing());
-        assert!(registry.get(&1).unwrap().cancel.is_cancelled());
-        let deadline = tokio::time::Instant::now() + Duration::from_millis(30);
-        assert!(matches!(
-            tasks[0].join_until(deadline).await,
-            RetainedJoin::TimedOut
-        ));
-        assert_eq!(tasks[0].running_handle_retained(), Some(true));
-        assert_eq!(registry.len(), 1);
+        let shutdown = registry.begin_close().pop().unwrap();
+        release.send(()).unwrap();
+        let (first, second) = tokio::join!(request.join(), shutdown.join());
+        let first = first.unwrap();
+        let second = second.unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(
+            second
+                .as_ref()
+                .as_ref()
+                .unwrap_err()
+                .downcast_ref::<Failure>()
+                .unwrap()
+                .0,
+            729
+        );
+        for outcome in [first, second] {
+            let error = business_task_result(Ok(outcome)).unwrap_err();
+            assert_eq!(
+                error
+                    .chain()
+                    .find_map(|cause| cause.downcast_ref::<Failure>())
+                    .unwrap()
+                    .0,
+                729
+            );
+        }
     }
 
     #[test]

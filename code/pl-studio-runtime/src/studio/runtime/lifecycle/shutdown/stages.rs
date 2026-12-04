@@ -1,6 +1,5 @@
 //! Owned stage waits, shared deadline and retained service completions.
 
-use futures::FutureExt;
 use futures::stream::StreamExt;
 
 use crate::StudioPendingPersistence;
@@ -11,6 +10,7 @@ use crate::studio::runtime::observation_lifecycle::{
 use anyhow::Result;
 use futures::future::BoxFuture;
 use futures::stream::FuturesUnordered;
+use pl_lifecycle::TaskCompletion;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -92,7 +92,7 @@ enum StagePolicy {
     Bounded(Duration),
     /// 真实等待，不设本地墙钟上限（严格路径的存储 / Thread / writer 收束）。
     Unbounded,
-    /// 预算已耗尽：取消已广播，跳过等待但保留 owner/handle。
+    /// 预算已耗尽：取消已广播，跳过等待但不 abort 原任务。
     Skipped,
 }
 
@@ -104,21 +104,19 @@ pub(crate) enum ServiceStopFailure {
     Failed(#[source] anyhow::Error),
     /// owned 关闭任务 panic / 被取消。
     #[error(transparent)]
-    Panicked(tokio::task::JoinError),
+    Panicked(Arc<tokio::task::JoinError>),
 }
 
 /// 外部服务关闭的共享完成句柄。
 ///
 /// 关闭任务在 runtime 中只启动一次并常驻于 `ServiceStopSlot`；重复严格关闭 / 重试只再次观测
 /// 同一个共享 completion，不重启 stop，也不因等待超时而丢失 owner 或句柄。底层 owned task 与
-/// completion 都由 slot 常驻持有，运行时会持续 poll 到结束。
-type ServiceStopCompletion = futures::future::Shared<
-    futures::future::BoxFuture<'static, Result<(), Arc<ServiceStopFailure>>>,
->;
+/// completion 都由 slot 常驻持有；原任务继续运行，等待者负责观测并缓存其结果。
+/// 保留 `ServiceStopFailure` 作为 join 的错误接口，供启动失败清理直接转成 anyhow 错误。
 
 #[derive(Clone)]
 pub(crate) struct ServiceStopJob {
-    completion: ServiceStopCompletion,
+    completion: Arc<TaskCompletion<Result<(), Arc<ServiceStopFailure>>>>,
 }
 
 impl ServiceStopJob {
@@ -126,22 +124,22 @@ impl ServiceStopJob {
     where
         Fut: std::future::Future<Output = anyhow::Result<()>> + Send + 'static,
     {
-        let handle = tokio::spawn(future);
-        let completion = async move {
-            match handle.await {
-                Ok(Ok(())) => Ok(()),
-                Ok(Err(error)) => Err(Arc::new(ServiceStopFailure::Failed(error))),
-                Err(join) => Err(Arc::new(ServiceStopFailure::Panicked(join))),
-            }
+        let handle = tokio::spawn(async move {
+            future
+                .await
+                .map_err(|error| Arc::new(ServiceStopFailure::Failed(error)))
+        });
+        Self {
+            completion: Arc::new(TaskCompletion::from_join_handle(handle)),
         }
-        .boxed()
-        .shared();
-        Self { completion }
     }
 
     /// 观测关闭结果；多个调用者共享同一 completion，超时只放弃等待。
     pub(crate) async fn join(&self) -> Result<(), Arc<ServiceStopFailure>> {
-        self.completion.clone().await
+        match self.completion.join().await {
+            Ok(result) => result.as_ref().clone(),
+            Err(join) => Err(Arc::new(ServiceStopFailure::Panicked(join))),
+        }
     }
 }
 
@@ -185,7 +183,7 @@ pub(super) enum StageStatus {
     Panicked(tokio::task::JoinError),
     /// 外部服务关闭任务确认失败。
     ServiceFailure(Arc<ServiceStopFailure>),
-    /// 阶段未在上限内收束；只放弃等待，owner/handle 仍被保留。
+    /// 阶段未在上限内收束；是否保留 owner/handle 取决于具体阶段。
     TimedOut,
     /// 共享预算已耗尽，取消已广播但未 join。
     Skipped,
@@ -222,8 +220,8 @@ pub(super) async fn drain_stage_branches(
 ///
 /// 独立阶段各自调用一次，`FuturesUnordered` 会并发 poll 全部阶段，因此它们的 owned task 在几乎
 /// 同一时刻启动，并共享同一首次绝对期限的剩余预算——不会出现先 join 一小部分、用它们的等待
-/// 耗尽后续阶段预算的串行缺陷。超时 / 预算耗尽只放弃等待，绝不 abort / drop 在途的存储、writer
-/// 或 JoinHandle 所有者。
+/// 耗尽后续阶段预算的串行缺陷。超时 / 预算耗尽不会 abort 原任务，但会丢弃此处的外层
+/// JoinHandle（detach），其迟到结果无法再由本阶段观测；内部资源的保留与重试由各领域负责。
 pub(super) async fn run_stage_owned<Fut>(
     runtime: StudioRuntime,
     budget: ShutdownBudget,
@@ -375,5 +373,76 @@ async fn wait_stage(
             .await
             .unwrap_or(StageStatus::TimedOut),
         StagePolicy::Unbounded => wait.await,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::sync::oneshot;
+
+    #[tokio::test]
+    async fn timed_out_service_wait_retains_original_business_error_for_retry() {
+        let slot = ServiceStopSlot::default();
+        let (release, gate) = oneshot::channel();
+        let job = ensure_service_stop(&slot, || {
+            ServiceStopJob::spawn(async move {
+                gate.await.unwrap();
+                Err(anyhow::Error::from(std::io::Error::from_raw_os_error(13)))
+            })
+        })
+        .await;
+        let outcome = join_service_outcome(
+            ShutdownBudget::unbounded(),
+            stage_order::SSH,
+            "ssh",
+            job,
+            Some(Duration::ZERO),
+        )
+        .await;
+        assert!(matches!(outcome.status, StageStatus::TimedOut));
+
+        // The slot, not the abandoned stage waiter, owns the original stop.
+        let retry = ensure_service_stop(&slot, || panic!("service stop must not restart")).await;
+        release.send(()).unwrap();
+        let first = tokio::time::timeout(Duration::from_secs(5), retry.join())
+            .await
+            .expect("original service stop did not finish")
+            .unwrap_err();
+        let again = retry.join().await.unwrap_err();
+        assert!(Arc::ptr_eq(&first, &again));
+        let ServiceStopFailure::Failed(error) = first.as_ref() else {
+            panic!("business failure was replaced by a join failure");
+        };
+        assert_eq!(
+            error
+                .downcast_ref::<std::io::Error>()
+                .expect("original typed service error")
+                .raw_os_error(),
+            Some(13)
+        );
+    }
+
+    #[tokio::test]
+    async fn service_panic_replays_original_join_error() {
+        let (published, task_id) = oneshot::channel();
+        let job = ServiceStopJob::spawn(async move {
+            published.send(tokio::task::id()).unwrap();
+            panic!("original service stop panic");
+        });
+        let first = tokio::time::timeout(Duration::from_secs(5), job.join())
+            .await
+            .expect("panicking service stop did not finish")
+            .unwrap_err();
+        let again = job.clone().join().await.unwrap_err();
+        let (ServiceStopFailure::Panicked(first), ServiceStopFailure::Panicked(again)) =
+            (first.as_ref(), again.as_ref())
+        else {
+            panic!("task panic was replaced by a business failure");
+        };
+        assert!(first.is_panic());
+        assert_eq!(first.id(), task_id.await.unwrap());
+        assert!(Arc::ptr_eq(first, again));
+        assert!(first.to_string().contains("original service stop panic"));
     }
 }
