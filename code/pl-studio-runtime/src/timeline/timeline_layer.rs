@@ -31,7 +31,6 @@ fn demand(max_rows: u32) -> HistoryDemand {
 pub struct TimelineDataLayer {
     cut: Option<HistoryCut>,
     cut_seq: u64,
-    oldest_boundary_seq: Option<u64>,
     last_boundary_seq: Option<u64>,
     pending_work: WorkGroupSummary,
     revision: u64,
@@ -49,7 +48,6 @@ impl TimelineDataLayer {
         Self {
             cut: None,
             cut_seq: 0,
-            oldest_boundary_seq: None,
             last_boundary_seq: None,
             pending_work: WorkGroupSummary::default(),
             revision: 0,
@@ -79,12 +77,11 @@ impl TimelineDataLayer {
     ) -> Result<TimelinePatch> {
         let (cut, through) = reader.capture_position().await?;
         let page = reader.timeline_page(Some(cut), None, demand(limit)).await?;
-        let (items, oldest_boundary, last_boundary, trailing_work) =
+        let (items, last_boundary, trailing_work) =
             materialize_page_items(reader, &page, None, true).await?;
 
         self.cut = Some(page.cut.clone());
         self.cut_seq = through;
-        self.oldest_boundary_seq = oldest_boundary;
         self.last_boundary_seq = last_boundary;
         self.pending_work = trailing_work;
         self.revision += 1;
@@ -98,25 +95,17 @@ impl TimelineDataLayer {
     }
 
     /// Loads an older page (`< cursor`) without disturbing the live subscription frontier,
-    /// preserving any `WorkGroup` that sits between this page's newest boundary and the
-    /// previously loaded oldest boundary.
+    /// preserving the `WorkGroup` that ends at the later boundary recorded in the cursor.
     pub async fn load_older(
         &mut self,
         reader: &HistoryReader,
         cursor: String,
         limit: u32,
     ) -> Result<TimelinePatch> {
-        let page = reader
-            .timeline_page(self.cut.clone(), Some(cursor), demand(limit))
+        let (page, next_boundary) = reader
+            .timeline_page_with_boundary(self.cut.clone(), Some(cursor), demand(limit))
             .await?;
-        let (items, oldest_boundary, _, _) =
-            materialize_page_items(reader, &page, self.oldest_boundary_seq, false).await?;
-        if let Some(oldest) = oldest_boundary {
-            self.oldest_boundary_seq = Some(match self.oldest_boundary_seq {
-                Some(prev) => prev.min(oldest),
-                None => oldest,
-            });
-        }
+        let (items, _, _) = materialize_page_items(reader, &page, next_boundary, false).await?;
         Ok(TimelinePatch::PrependOlder {
             items,
             has_more_older: page.next.is_some(),
@@ -300,12 +289,7 @@ async fn materialize_page_items(
     page: &HistoryTimelinePage,
     next_page_boundary_seq: Option<u64>,
     is_latest_page: bool,
-) -> Result<(
-    Vec<TimelineItem>,
-    Option<u64>,
-    Option<u64>,
-    WorkGroupSummary,
-)> {
+) -> Result<(Vec<TimelineItem>, Option<u64>, WorkGroupSummary)> {
     let mut entries: Vec<&HistoryTimelineEntry> = page.entries.iter().collect();
     entries.sort_by_key(|entry| entry.event.seq);
 
@@ -347,7 +331,6 @@ async fn materialize_page_items(
 
     Ok((
         items,
-        entries.first().map(|entry| entry.event.seq),
         entries.last().map(|entry| entry.event.seq),
         trailing_work,
     ))

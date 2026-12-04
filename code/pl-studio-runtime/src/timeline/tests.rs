@@ -899,7 +899,13 @@ async fn load_older_preserves_page_seam_work_group_and_seals_bounded_ranges() ->
     assert!(matches!(&items0[0], TimelineItem::AssistantText { text, .. } if text == "third"));
 
     let mut cold_paged = items0;
-    let patch1 = feed.load_older(cursor0, 1).await?;
+    let patch1 = feed.load_older(cursor0.clone(), 1).await?;
+    let repeated = feed.load_older(cursor0, 1).await?;
+    let page_items = |patch: TimelinePatch| match patch {
+        TimelinePatch::PrependOlder { items, .. } => items,
+        other => panic!("expected PrependOlder, got {other:?}"),
+    };
+    assert_eq!(page_items(repeated), page_items(patch1.clone()));
     match patch1 {
         TimelinePatch::PrependOlder {
             mut items,
