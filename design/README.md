@@ -45,6 +45,7 @@
 [Studio Runtime 重构台账](./audits/studio-runtime-baseline.md) 记录 #727 的计量、调用链与已验证清理，供后续阶段复用，不另行定义契约。
 [Studio Runtime 旧格式迁移台账](./audits/studio-runtime-migrations.md) 记录 #728 的维护入口、原件保留和正常读写仍依赖的兼容边界。
 [Studio Runtime 生命周期重构台账](./audits/studio-runtime-lifecycle.md) 记录 #729 的任务所有者和关闭边界。
+[Studio Runtime 会话流程重构台账](./audits/studio-runtime-session.md) 记录 #730 的首发、成员装配、恢复与关闭对照。
 
 配套资产：`concepts/` 保存产品概念设计（如项目侧栏），`prototypes/` 保存视觉原型（HTML 静态稿，不作为架构契约），`assets/` 保存文档引用的图像资源。
 

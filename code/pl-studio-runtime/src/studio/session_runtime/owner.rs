@@ -294,10 +294,7 @@ impl crate::thread_assembler::SessionAssignment {
             performance,
             statistics,
         } = accounting;
-        let child_factory = children::ChildFactory::new(children::ConfiguredChildFactory::new(
-            config.clone(),
-            factory.clone(),
-        ));
+        let child_factory = children::ChildFactory::new(factory.clone());
         Self(AssignmentKind::Installation {
             services: Some(Arc::new(StudioSessionOwner {
                 factory,

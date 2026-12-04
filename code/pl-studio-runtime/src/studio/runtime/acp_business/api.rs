@@ -141,12 +141,7 @@ impl StudioRuntime {
         self.thread_factory
             .verify_project_workspace(&project)
             .await?;
-        let journal = draft.clone();
         let defaults = self.config_runtime.read()?.config.delegation;
-        let root = journal
-            .update_preparation(move |journal| journal.begin(defaults))
-            .await?;
-        let identity = root.identity;
         let input_id = input.input_id.clone();
         let report = |stage, path: Option<&str>, branch: Option<&str>| {
             if let Some(observer) = &observer {
@@ -159,30 +154,27 @@ impl StudioRuntime {
                 });
             }
         };
-        let (business_root, lease) = self
-            .prepare_first_workspace(
+        let (root, business_root, lease) = self
+            .prepare_first_input_workspace(
+                &draft,
+                defaults,
                 &project,
-                identity.thread_id.as_str(),
                 content.workspace_mode,
                 &report,
-                Some(&draft),
             )
             .await?;
-        let thread_id = identity.thread_id.clone();
+        let thread_id = root.identity.thread_id.clone();
         let preparation = async {
-            let journal = draft.clone();
-            let workspace_path = business_root.clone();
-            journal
-                .update_preparation(move |journal| journal.promote(workspace_path))
-                .await?;
+            draft.promote(&business_root).await?;
+            // ACP reports initialization after promotion, before private preparation.
             report(
                 crate::ThreadPreparationStage::InitializingSession,
                 Some(&business_root),
                 None,
             );
             let session_record = SessionDirectoryRecord {
-                session_id: identity.session_id.to_string(),
-                root_agent_id: identity.agent_id.to_string(),
+                session_id: root.identity.session_id.to_string(),
+                root_agent_id: root.identity.agent_id.to_string(),
                 workspace_id: workspace_id.clone(),
                 title: provisional_title(&input.text),
                 acp_title: Some(AcpDirectoryTitle {
@@ -199,10 +191,8 @@ impl StudioRuntime {
                 last_user_message_at: None,
                 archived: false,
             };
-            self.store
-                .prepare_root_session_manifest(&identity.thread_id, &session_record)
-                .await?;
-            let owner = self.sessions.materialize(&identity.session_id)?;
+            root.prepare_manifest(&self.store, &session_record).await?;
+            let owner = self.sessions.materialize(&root.identity.session_id)?;
             let business = AcpBusinessOwner::new(
                 self.thread_factory.clone(),
                 self.config_runtime.clone(),
@@ -217,7 +207,7 @@ impl StudioRuntime {
             let pending = business.begin_member_open(
                 MemberOpen {
                     owner,
-                    identity,
+                    identity: root.identity,
                     project,
                     definition,
                     session_record,

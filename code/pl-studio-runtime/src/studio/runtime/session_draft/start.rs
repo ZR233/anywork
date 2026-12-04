@@ -3,9 +3,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use tokio_util::sync::CancellationToken;
 
 use super::*;
+use crate::studio::records::SessionDirectoryRecord;
+use crate::studio::worktree::worktree_lease::WorktreeLease;
 use crate::studio::{
-    StudioStartNewThreadRequest, StudioStartNewThreadResponse, StudioSubmitPromptOptions,
-    ThreadPreparationObserver,
+    StudioStartNewThreadRequest, StudioStartNewThreadResponse, StudioStore,
+    StudioSubmitPromptOptions, ThreadPreparationObserver, ThreadPreparationStage, WorkspaceRecord,
 };
 
 mod direct;
@@ -94,6 +96,20 @@ pub(in crate::studio::runtime) struct FrozenRoot {
     pub identity: AgentThreadIdentity,
     pub created_at: i64,
     pub delegation: crate::DelegationSettings,
+}
+
+impl FrozenRoot {
+    /// Write or validate the manifest at the frozen Thread's root, regardless
+    /// of how the backend builds its directory record.
+    pub(in crate::studio::runtime) async fn prepare_manifest(
+        &self,
+        store: &StudioStore,
+        session: &SessionDirectoryRecord,
+    ) -> Result<()> {
+        store
+            .prepare_root_session_manifest(&self.identity.thread_id, session)
+            .await
+    }
 }
 
 pub(in crate::studio::runtime) struct DraftStart {
@@ -264,10 +280,7 @@ impl DraftStart {
         }
     }
 
-    pub(in crate::studio::runtime) fn begin(
-        &self,
-        defaults: crate::DelegationSettings,
-    ) -> Result<FrozenRoot> {
+    fn begin(&self, defaults: crate::DelegationSettings) -> Result<FrozenRoot> {
         self.check_cancelled()?;
         let draft = self.read_draft()?;
         ensure!(
@@ -344,22 +357,29 @@ impl DraftStart {
         Ok(())
     }
 
-    pub(in crate::studio::runtime) fn promote(&self, workspace_path: String) -> Result<()> {
-        if let Some(saved) = self.prepared_workspace()? {
-            ensure!(saved == workspace_path, "prepared workspace path changed");
-        }
-        if self.root()? == self.target {
-            return self.advance(DraftStartState::Promoted);
-        }
-        self.advance(DraftStartState::WorkspacePrepared { workspace_path })?;
-        let parent = self
-            .target
-            .parent()
-            .context("session directory has no parent")?;
-        validate_path(&self.paths, &self.target)?;
-        std::fs::create_dir_all(parent)?;
-        pl_tool::workspace::move_owned_path(&self.source, &self.target)?;
-        self.advance(DraftStartState::Promoted)
+    pub(in crate::studio::runtime) async fn promote(
+        self: &Arc<Self>,
+        workspace_path: &str,
+    ) -> Result<()> {
+        let workspace_path = workspace_path.to_owned();
+        self.update_preparation(move |start| {
+            if let Some(saved) = start.prepared_workspace()? {
+                ensure!(saved == workspace_path, "prepared workspace path changed");
+            }
+            if start.root()? == start.target {
+                return start.advance(DraftStartState::Promoted);
+            }
+            start.advance(DraftStartState::WorkspacePrepared { workspace_path })?;
+            let parent = start
+                .target
+                .parent()
+                .context("session directory has no parent")?;
+            validate_path(&start.paths, &start.target)?;
+            std::fs::create_dir_all(parent)?;
+            pl_tool::workspace::move_owned_path(&start.source, &start.target)?;
+            start.advance(DraftStartState::Promoted)
+        })
+        .await
     }
 
     pub(in crate::studio::runtime) fn prepared_workspace(&self) -> Result<Option<String>> {
@@ -560,6 +580,34 @@ impl Journal {
 }
 
 impl StudioRuntime {
+    /// Freeze the exact draft revision before preparing its business workspace.
+    /// Any returned worktree lease is durable; the backend's execution owner
+    /// confirms activation separately. Promotion has its own progress boundary.
+    pub(in crate::studio::runtime) async fn prepare_first_input_workspace(
+        &self,
+        draft: &Arc<DraftStart>,
+        defaults: crate::DelegationSettings,
+        project: &WorkspaceRecord,
+        mode: ThreadWorkspaceMode,
+        report: &(impl Fn(ThreadPreparationStage, Option<&str>, Option<&str>) + Send + Sync),
+    ) -> Result<(FrozenRoot, String, Option<WorktreeLease>)> {
+        let root = draft
+            .update_preparation(move |start| start.begin(defaults))
+            .await?;
+        let started = std::time::Instant::now();
+        let (path, lease) = self
+            .prepare_first_workspace(
+                project,
+                root.identity.thread_id.as_str(),
+                mode,
+                report,
+                draft,
+            )
+            .await?;
+        tracing::debug!(target: "thread_preparation", stage = "workspace", elapsed_ms = started.elapsed().as_millis() as u64, "completed");
+        Ok((root, path, lease))
+    }
+
     async fn admit_first_input(
         &self,
         thread_id: &ThreadId,
