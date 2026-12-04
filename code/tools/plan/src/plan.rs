@@ -1,6 +1,6 @@
 use crate::types::{
     DEFAULT_HISTORY_LIMIT, MAX_FEEDBACK_BYTES, MAX_HISTORY_RECORDS, MAX_PLAN_BYTES,
-    MAX_REASON_BYTES, MAX_RECEIPT_RECORDS, PlanDocument, PlanErrorCode, PlanHistoryResponse,
+    MAX_REASON_BYTES, MAX_RECEIPT_RECORDS, PlanActor, PlanDocument, PlanErrorCode, PlanHistoryResponse,
     PlanNextResponse, PlanOperationReceipt, PlanRecord, PlanSnapshot, PlanState,
     PlanTransitionCommand, PlanTransitionError, PlanTransitionOutcome, PlanTransitionRecord,
     PlanTransitionRule, content_hash,
@@ -113,7 +113,7 @@ impl Plan {
     /// edges in `allowed_transitions_for(self.state())`. Otherwise a rich diagnostic error
     /// enumerating valid transitions and all valid states is returned without mutating state.
     /// When `command.force` is `true`, transitions can jump to any `PlanState` directly
-    /// (while still preserving CAS, size limits, and document presence for `AwaitingConfirmation`).
+    /// except that actual user approval cannot be forged or used to replace the submitted document.
     pub fn transition(&mut self, command: PlanTransitionCommand) -> PlanTransitionOutcome {
         let arg_hash = command
             .argument_hash
@@ -220,6 +220,30 @@ impl Plan {
         }
 
         let current_state = self.record.state;
+        if command.target_state == PlanState::Approved
+            && (command.actor != PlanActor::User
+                || current_state != PlanState::AwaitingConfirmation
+                || command.force
+                || content_trimmed.is_some())
+        {
+            return self.rejected(
+                command.target_state,
+                PlanErrorCode::TransitionNotAllowed,
+                "Only an actual user decision can approve the submitted Plan; approval cannot replace its content or use force=true.",
+                "Continue authorized work without approval, save a draft, or submit the Plan only if user confirmation is necessary.",
+            );
+        }
+        if current_state == PlanState::Drafting
+            && command.target_state == PlanState::Drafting
+            && content_trimmed.is_none()
+        {
+            return self.rejected(
+                command.target_state,
+                PlanErrorCode::MissingPlanContent,
+                "Saving a draft requires non-empty Markdown content.",
+                "Provide content to save or update the draft.",
+            );
+        }
         let allowed = allowed_transitions_for(current_state);
         let rule = allowed
             .iter()
@@ -422,17 +446,26 @@ impl Plan {
 #[must_use]
 pub fn allowed_transitions_for(state: PlanState) -> Vec<PlanTransitionRule> {
     match state {
-        PlanState::Drafting => vec![PlanTransitionRule {
-            target_state: PlanState::AwaitingConfirmation,
-            condition: "Submit a complete Markdown Plan in `content` for confirmation.".to_string(),
-            requires_content: true,
-            requires_feedback: false,
-            requires_confirmation: true,
-        }],
+        PlanState::Drafting => vec![
+            PlanTransitionRule {
+                target_state: PlanState::Drafting,
+                condition: "Save or update an internal Markdown draft without requesting confirmation.".to_string(),
+                requires_content: true,
+                requires_feedback: false,
+                requires_confirmation: false,
+            },
+            PlanTransitionRule {
+                target_state: PlanState::AwaitingConfirmation,
+                condition: "Submit a complete Markdown Plan only when overall user confirmation is necessary.".to_string(),
+                requires_content: true,
+                requires_feedback: false,
+                requires_confirmation: true,
+            },
+        ],
         PlanState::AwaitingConfirmation => vec![
             PlanTransitionRule {
                 target_state: PlanState::Approved,
-                condition: "User or reviewer approved the current Plan.".to_string(),
+                condition: "The actual user approved the submitted Plan without changing its document.".to_string(),
                 requires_content: false,
                 requires_feedback: false,
                 requires_confirmation: false,
@@ -623,39 +656,32 @@ mod tests {
         assert_eq!(err.code, PlanErrorCode::TransitionNotAllowed);
         assert_eq!(err.current_state, PlanState::Drafting);
         assert_eq!(err.attempted_target_state, PlanState::Approved);
-        assert_eq!(err.allowed_transitions.len(), 1);
+        assert_eq!(err.allowed_transitions.len(), 2);
         assert_eq!(
-            err.allowed_transitions[0].target_state,
+            err.allowed_transitions[1].target_state,
             PlanState::AwaitingConfirmation
         );
         assert_eq!(err.all_states, PlanState::ALL);
-        assert!(err.message.contains("drafting"));
-        assert!(err.message.contains("awaitingConfirmation"));
-        assert!(err.message.contains("force=true"));
+        assert!(err.message.contains("actual user decision"));
         assert_eq!(plan.state(), PlanState::Drafting);
         assert_eq!(plan.revision(), 0);
     }
 
     #[test]
-    fn force_transition_bypasses_graph_and_marks_forced_in_history() {
+    fn draft_updates_do_not_request_confirmation_and_force_cannot_approve() {
         let mut plan = Plan::new();
+        let mut draft = cmd(PlanState::Drafting);
+        draft.content = Some("# Internal plan".into());
+        let saved = plan.transition(draft.clone());
+        assert!(saved.accepted && !saved.awaiting_confirmation);
+        draft.content = Some("# Updated internal plan".into());
+        assert!(plan.transition(draft).accepted);
         let mut forced_approve = cmd(PlanState::Approved);
         forced_approve.force = true;
-        forced_approve.content = Some("# Forced plan".into());
-        forced_approve.reason = Some("Emergency hotfix".into());
-        let out = plan.transition(forced_approve);
-        assert!(out.accepted);
-        assert!(out.forced);
-        assert_eq!(out.snapshot.state, PlanState::Approved);
-        assert_eq!(out.record.as_ref().map(|r| r.forced), Some(true));
-
-        let mut forced_revise = cmd(PlanState::RevisionRequested);
-        forced_revise.force = true;
-        forced_revise.feedback = Some("Re-check constraint".into());
-        let out = plan.transition(forced_revise);
-        assert!(out.accepted);
-        assert!(out.forced);
-        assert_eq!(out.snapshot.state, PlanState::RevisionRequested);
+        let rejected = plan.transition(forced_approve);
+        assert!(!rejected.accepted);
+        assert_eq!(plan.state(), PlanState::Drafting);
+        assert_eq!(plan.revision(), 2);
     }
 
     #[test]

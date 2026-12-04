@@ -512,10 +512,10 @@ impl HostMcp {
         }
         if self.tools.contains_key("anywork_request_user_input") {
             instructions.push_str(
-                "\nCall `anywork_request_user_input` for questions requiring the user's answer. \
-                 Submit a Plan with `anywork_plan_transition`: set `targetState` to \
+                "\nPlan autonomously within the current user's authorization; complexity alone never requires approval. Ask only when a material decision cannot be made within that authorization. Use `anywork_request_user_input` for a necessary local question; do not ask the same decision again. \
+                 Only when approval of the overall proposal is necessary (or explicitly requested), submit a Plan with `anywork_plan_transition`: set `targetState` to \
                  `awaitingConfirmation` and send Markdown `content` and the current \
-                 `expectedRevision`. Submit each interaction once, on its own. A pending \
+                 `expectedRevision`, explaining why confirmation is necessary. For an internal draft use targetState=drafting without requesting approval. For a design-only request deliver the proposal, not implementation. Submit each interaction once, on its own. A pending \
                  receipt means Studio is showing the card. End this turn and wait for Studio \
                  to notify this session when the user responds. On notification, read \
                  `anywork_interaction_status` with the interaction ID. If submission timed out \
@@ -1295,9 +1295,9 @@ fn attach_workflow_and_plan_tools(
     let transition = ToolDefinition::json(
         PlanTransitionTool::<Owner>::NAME,
         if allow_interaction {
-            "Submit Markdown with targetState=awaitingConfirmation and content. End the turn after a pending receipt. Read the decision with anywork_interaction_status. Use targetState=drafting to withdraw."
+            "Save/update an optional internal draft with targetState=drafting and content. Submit targetState=awaitingConfirmation only for a necessary overall user decision, with Markdown explaining why approval is needed. End the turn after a pending receipt; read the actual decision with anywork_interaction_status. Do not repeat answered decisions. Use targetState=drafting to withdraw."
         } else {
-            "Record or update this agent's Plan. User confirmation is unavailable in this session."
+            "Record or update an optional internal Plan with targetState=drafting and content. User confirmation is unavailable; do not assume approval or perform unauthorized work."
         },
         input_schema_for::<AcpPlanTransitionInput>(),
     )?;

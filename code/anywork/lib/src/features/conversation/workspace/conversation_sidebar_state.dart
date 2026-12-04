@@ -42,14 +42,15 @@ class ConversationSidebarState<F> {
   }) => _modeByKind[kind] ?? defaultMode;
 
   /// 观察当前会话计划引用：
-  /// - 新的待确认计划默认以 [pendingDefaultMode]（默认全展开）自动打开；
+  /// - 新的待确认计划仅在宽屏且没有其他阅读面板打开时自动并排打开；窄屏保留紧凑卡片；
   /// - 同一待确认身份重复观察绝不覆盖用户的收起、页签切换或分栏选择；
   /// - 只读计划身份变化或计划移除时，自动退休旧的计划阅读选中态。
   void observePlan({
     required Object? identity,
     required bool pending,
     ConversationSidebarLayoutMode pendingDefaultMode =
-        ConversationSidebarLayoutMode.expanded,
+        ConversationSidebarLayoutMode.split,
+    bool openPending = true,
   }) {
     if (_planIdentity != identity) {
       _planIdentity = identity;
@@ -71,8 +72,10 @@ class ConversationSidebarState<F> {
 
     if (pending && identity != null && identity != _lastPendingPlanIdentity) {
       _lastPendingPlanIdentity = identity;
-      _activeKind = ConversationSidebarPanelKind.plan;
-      _open = true;
+      if (!isOpen || _activeKind == ConversationSidebarPanelKind.plan) {
+        _activeKind = ConversationSidebarPanelKind.plan;
+        _open = openPending;
+      }
       _modeByKind[ConversationSidebarPanelKind.plan] = pendingDefaultMode;
     }
   }
