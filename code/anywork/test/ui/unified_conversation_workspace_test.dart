@@ -266,13 +266,17 @@ void main() {
     );
 
     testWidgets(
-      'pending plan defaults to expanded with confirmation bar below, and compresses confirmation left in split',
+      'explicitly expanded plan keeps confirmation bar below and compresses confirmation left in split',
       (tester) async {
         await tester.binding.setSurfaceSize(const Size(1280, 800));
         addTearDown(() => tester.binding.setSurfaceSize(null));
 
         final state = ConversationSidebarState<String>()
-          ..observePlan(identity: 'interaction:1', pending: true);
+          ..observePlan(
+            identity: 'interaction:1',
+            pending: true,
+            pendingDefaultMode: ConversationSidebarLayoutMode.expanded,
+          );
 
         await tester.pumpWidget(
           _zhApp(
@@ -644,21 +648,20 @@ void main() {
         );
         final feed = transport.feedFor(threadId);
         expect(displayedPlan(), pending);
-        expect(divider, findsNothing);
+        expect(divider, findsOneWidget);
         expect(
-          tester.getRect(sidebar).bottom,
-          lessThan(tester.getRect(approve).top),
+          tester.getRect(feedbackInput).right,
+          lessThan(tester.getRect(sidebar).left),
         );
         expect(historyTab, findsNothing);
         expect(feed.bodyRequests, isEmpty);
 
         await tester.enterText(feedbackInput, 'Current draft feedback');
         final approvalElement = tester.element(approve);
-        await tester.tap(find.byKey(StudioDriverKeys.rightSidebarExpandMode));
         await pumpClientUntil(
           tester,
           () => oldCard.hitTestable().evaluate().isNotEmpty,
-          'history card visible after splitting the current Plan',
+          'history card remains visible beside the current Plan',
         );
         expect(feed.bodyRequests, isEmpty);
         await tester.tap(oldCard);
@@ -897,8 +900,6 @@ void main() {
           await tester.pumpAndSettle();
         }
 
-        await tester.tap(find.byKey(StudioDriverKeys.rightSidebarExpandMode));
-        await tester.pumpAndSettle();
         expectSplitPlan();
         await remountFirst();
         expectSplitPlan();
@@ -1009,10 +1010,9 @@ void main() {
 
         publishPlan(1, 'first');
         await tester.pumpAndSettle();
-        expect(tester.getSize(sidebar).width, wide.width);
         expect(
-          tester.getRect(sidebar).bottom,
-          lessThan(tester.getRect(feedback).top),
+          tester.getRect(feedback).right,
+          lessThan(tester.getRect(sidebar).left),
         );
         expect(find.byType(PlanDetailView), findsOneWidget);
         expect(composer, findsNothing);
@@ -1021,9 +1021,11 @@ void main() {
         await tester.tap(layout);
         await tester.pumpAndSettle();
         expect(
-          tester.getRect(feedback).right,
-          lessThan(tester.getRect(sidebar).left),
+          tester.getRect(sidebar).bottom,
+          lessThan(tester.getRect(feedback).top),
         );
+        await tester.tap(layout);
+        await tester.pumpAndSettle();
 
         final attempt = Completer<void>();
         harness.port.hostInteractionAnswerResult = attempt;
@@ -1091,7 +1093,10 @@ void main() {
 
         publishPlan(3, 'second');
         await tester.pumpAndSettle();
-        expect(tester.getSize(sidebar).width, wide.width);
+        expect(
+          tester.getRect(feedback).right,
+          lessThan(tester.getRect(sidebar).left),
+        );
         expect(tester.widget<TextField>(feedback).controller!.text, isEmpty);
         expect(error, findsNothing);
         harness.port.hostInteractionAnswerResult = null;
