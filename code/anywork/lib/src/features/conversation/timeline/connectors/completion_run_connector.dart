@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:anywork_client/models.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../../l10n/studio_l10n.dart';
 import '../../../../presentation/view_models/timeline_session_owner.dart';
 import '../state/timeline_display_diagnostics.dart';
 import '../state/timeline_display_unit.dart';
@@ -121,6 +122,8 @@ class _MembersState extends State<CompletionRunConnector>
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            if (page.limitedMembers.isNotEmpty)
+              Text(context.l10n.timelineWorkDetailsLimited),
             _members(page.members),
             if (_previousCursors.isNotEmpty || next != null)
               Row(

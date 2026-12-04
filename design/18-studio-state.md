@@ -318,7 +318,7 @@ ChatGPT 账号授权与 ACP 接入认证分别使用 `chatgptAuth` 和 `acpAuth`
 
 可变执行事实保留自己的 revision，用于恢复、消费绑定、资源 repair 和审查；它不充当 History 游标。可靠结束事实生成 typed History 事件，由唯一 History writer 分配 event `seq`；`event_id` 沿用原业务身份，canonical 迁移使用旧 `draft.item_id`。新写入不为展示组等待其他调用。
 
-普通问答和 Plan 确认结束后，从权威交互、原问题、允许公开的答案与当时计划文档一次生成冻结回执，按 question ID 保留多题/多选/自由回答及明确决定。pending 只在实时 dock，取消与未知回答不猜为批准；isSecret/redacted 原值不进入公开历史、复制、详情或无障碍语义。内部交互索引继续服务可靠恢复，不另建回答账本。
+普通问答和 Plan 确认结束后，从权威交互、原问题、实际答案与当时计划文档一次生成冻结回执，按 question ID 保留多题/多选/自由回答及明确决定。pending 只在实时 dock，取消与未知回答不猜为批准。内部交互索引继续服务可靠恢复，不另建回答账本。
 
 Rust owner 冻结原始业务 payload、typed metadata 与不可变 body 目录；FRB/SDK 不整批强解码工具，Flutter 的单项 renderer 隔离未知/坏格式，不从当前计划、待决队列或私有回执修补历史。来源身份依据真实记录与权限，不凭相邻项或时间猜关联；正文按 `HistoryEventBodyRef` 预算读取，后续 Current 修订不回写历史 bytes。工具展示契约在请求冻结时确定，见 [26](./26-timeline-content.md)。
 

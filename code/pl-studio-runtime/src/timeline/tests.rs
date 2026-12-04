@@ -1,5 +1,5 @@
 use any_agent::thread::{CoreEvent, CoreLiveEvent};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use tokio::time::Duration;
 
 use crate::history::{
@@ -183,7 +183,7 @@ fn make_tool_event(
     Ok(event)
 }
 
-fn question_privacy_events(database_id: &str) -> Result<[HistoryEvent; 4]> {
+fn forwarded_question_events(database_id: &str) -> Result<[HistoryEvent; 4]> {
     use serde_json::json;
 
     let mut question = make_tool_event(
@@ -200,7 +200,7 @@ fn question_privacy_events(database_id: &str) -> Result<[HistoryEvent; 4]> {
     let mut payload = crate::history::decode_event_envelope(&question.to_record())?;
     payload.meta.entity_kind = HistoryEntityKind::Interaction;
     payload.data["userInput"] = json!({
-        "state": {"kind": "resolved", "answers": [{"questionId": "secret", "redacted": true}]},
+        "state": {"kind": "resolved", "answers": [{"questionId": "answer", "answerCount": 1}]},
     });
     question.payload_json = serde_json::to_string(&payload)?;
 
@@ -242,7 +242,7 @@ fn question_privacy_events(database_id: &str) -> Result<[HistoryEvent; 4]> {
                 "tool.output-artifacts",
                 HistoryBodyRole::Attachment,
                 None,
-                b"private toolData".to_vec(),
+                b"forwarded tool data".to_vec(),
             ),
         ],
         database_id,
@@ -267,8 +267,8 @@ fn question_privacy_events(database_id: &str) -> Result<[HistoryEvent; 4]> {
 }
 
 #[test]
-fn live_work_displays_only_public_tool_bodies_after_a_sensitive_question() -> Result<()> {
-    let [question, healthy, parent, unrelated] = question_privacy_events("database")?;
+fn live_work_keeps_forwarded_bodies_and_hides_the_internal_receipt() -> Result<()> {
+    let [question, healthy, parent, unrelated] = forwarded_question_events("database")?;
     let layer = LiveStatusDataLayer::new();
     let started = HistoryEvent::new(
         "start",
@@ -293,7 +293,8 @@ fn live_work_displays_only_public_tool_bodies_after_a_sensitive_question() -> Re
             WorkGroupMember::ToolCall { call_id: owner, result_preview: None, bodies, payload_json, .. },
             WorkGroupMember::ToolCall { call_id: other, result_preview: Some(text), .. },
         ] if nested == "healthy" && public == "public nested result"
-            && owner == "parent" && bodies.is_empty()
+            && owner == "parent" && bodies.iter().any(|body| body.body_key == "tool.result")
+            && bodies.iter().any(|body| body.body_key == "tool.output-artifacts")
             && !payload_json.contains("native.tool-task.v2")
             && other == "other" && text == "answer returned"
     ));
@@ -301,14 +302,13 @@ fn live_work_displays_only_public_tool_bodies_after_a_sensitive_question() -> Re
 }
 
 #[tokio::test]
-async fn old_private_body_refs_are_denied_while_the_original_receipt_remains_readable() -> Result<()>
-{
+async fn internal_body_ref_is_denied_while_the_original_receipt_remains_readable() -> Result<()> {
     use crate::history::{HistoryDemand, HistoryError, decode_event_envelope};
 
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("history.sqlite");
-    let store = HistoryStore::open(&path, "question-privacy", HistoryLimits::default()).await?;
-    let events = question_privacy_events(store.database_id())?;
+    let store = HistoryStore::open(&path, "forwarding", HistoryLimits::default()).await?;
+    let events = forwarded_question_events(store.database_id())?;
     let original = events[2].to_record();
     let old_refs: Vec<_> = decode_event_envelope(&original)?
         .bodies
@@ -319,8 +319,7 @@ async fn old_private_body_refs_are_denied_while_the_original_receipt_remains_rea
     store.accept_batch(&events).await?;
     store.close().await?;
 
-    let reader =
-        HistoryStore::open_reader(&path, "question-privacy", HistoryLimits::default()).await?;
+    let reader = HistoryStore::open_reader(&path, "forwarding", HistoryLimits::default()).await?;
     let demand = HistoryDemand::default();
     let visible = reader.read_event(original.event_id.clone(), demand).await?;
     assert_eq!(
@@ -329,24 +328,32 @@ async fn old_private_body_refs_are_denied_while_the_original_receipt_remains_rea
             .into_iter()
             .map(|body| body.key)
             .collect::<Vec<_>>(),
-        ["tool.arguments"]
+        ["tool.arguments", "tool.result", "tool.output-artifacts"]
     );
-    assert!(
-        reader
-            .list_bodies(original.event_id.clone(), None, demand)
-            .await?
-            .entries
-            .is_empty()
-    );
+    let stored = reader
+        .list_bodies(original.event_id.clone(), None, demand)
+        .await?;
+    assert_eq!(stored.entries.len(), 2);
     for reference in old_refs {
-        assert!(matches!(
-            reader.read_body(reference.clone(), 0, 16).await,
-            Err(HistoryError::NotFound(_))
-        ));
-        assert!(matches!(
-            reader.verify_body(reference).await,
-            Err(HistoryError::NotFound(_))
-        ));
+        if reference.body_key == "native.tool-task.v2" {
+            assert!(matches!(
+                reader.read_body(reference.clone(), 0, 16).await,
+                Err(HistoryError::NotFound(_))
+            ));
+            assert!(matches!(
+                reader.verify_body(reference).await,
+                Err(HistoryError::NotFound(_))
+            ));
+        } else {
+            assert!(
+                !reader
+                    .read_body(reference.clone(), 0, 16)
+                    .await?
+                    .bytes
+                    .is_empty()
+            );
+            reader.verify_body(reference).await?;
+        }
     }
     assert_eq!(
         reader
@@ -355,60 +362,6 @@ async fn old_private_body_refs_are_denied_while_the_original_receipt_remains_rea
         Some(vec![b'r'; 17 * 1024])
     );
     reader.close().await;
-    Ok(())
-}
-
-#[tokio::test]
-async fn forwarding_keeps_parent_output_without_a_matching_prior_sensitive_child() -> Result<()> {
-    use crate::history::{HistoryDemand, decode_event_envelope};
-    use anyhow::Context;
-
-    for scenario in [
-        "ordinary answer",
-        "other turn",
-        "other run",
-        "other event",
-        "later child",
-    ] {
-        let directory = tempfile::tempdir()?;
-        let path = directory.path().join("history.sqlite");
-        let store = HistoryStore::open(&path, "forwarding", HistoryLimits::default()).await?;
-        let [mut question, healthy, parent, _] = question_privacy_events(store.database_id())?;
-        match scenario {
-            "ordinary answer" => {
-                let mut payload = decode_event_envelope(&question.to_record())?;
-                payload.data["userInput"]["state"]["answers"][0]["redacted"] = false.into();
-                question.payload_json = serde_json::to_string(&payload)?;
-            }
-            "other turn" => question.turn_id = Some("another-turn".into()),
-            "other run" => question.run_id = Some("another-run".into()),
-            "other event" => question.event_id = "unrelated-original".into(),
-            "later child" => {}
-            _ => unreachable!(),
-        }
-        let parent_id = parent.event_id.clone();
-        if scenario == "later child" {
-            store.accept_batch(&[healthy, parent, question]).await?;
-        } else {
-            store.accept_batch(&[question, healthy, parent]).await?;
-        }
-        let reader = store.reader();
-        let event = reader
-            .read_event(parent_id, HistoryDemand::default())
-            .await?;
-        let payload = decode_event_envelope(&event)?;
-        let reference = payload
-            .bodies
-            .iter()
-            .find(|body| body.key == "tool.result")
-            .and_then(|body| body.reference.clone())
-            .with_context(|| format!("{scenario}: public parent result was hidden"))?;
-        let body = reader.read_body(reference.clone(), 0, 15).await?;
-        assert_eq!(&body.bytes, b"answer returned", "{scenario}");
-        reader.verify_body(reference).await?;
-        reader.close().await;
-        store.close().await?;
-    }
     Ok(())
 }
 
@@ -2728,6 +2681,11 @@ async fn work_page_keeps_typed_details_across_large_events_and_page_byte_limits(
     };
     let mut cross = with_extension(call("cross")?, &large)?;
     cross.call_id = None;
+    let wait = serde_json::json!({
+        "intent": {"kind": "events", "data": {"targets": (0..2_000).map(|index|
+            format!("observed-tool-{index}-{}", "x".repeat(32))).collect::<Vec<_>>()}},
+        "state": "waiting"
+    });
     let boundary = store
         .accept_batch(&[
             cross,
@@ -2788,6 +2746,11 @@ async fn work_page_keeps_typed_details_across_large_events_and_page_byte_limits(
         payload.bodies.retain(|entry| entry.key != "tool.arguments");
         payload.meta.presentation_contract = None;
         terminal.payload_json = serde_json::to_string(&payload)?;
+        if id == "large-call" {
+            payload.data["wait"] = wait.clone();
+            terminal.payload_json = serde_json::to_string(&payload)?;
+            terminal = with_extension(terminal, &large)?;
+        }
         events.push(terminal);
     }
     for index in 0..8 {
@@ -2829,6 +2792,7 @@ async fn work_page_keeps_typed_details_across_large_events_and_page_byte_limits(
             presentation_contract,
             started_at_ms,
             finished_at_ms,
+            wait_json,
             bodies,
             payload_json,
             ..
@@ -2843,6 +2807,12 @@ async fn work_page_keeps_typed_details_across_large_events_and_page_byte_limits(
             (*started_at_ms, *finished_at_ms),
             (Some(1_000_100), Some(1_000_200))
         );
+        if id == "large-call" {
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(wait_json.as_deref().unwrap())?,
+                wait
+            );
+        }
         assert!(!payload_json.contains("legacyExtension"));
         for (key, expected) in [("tool.arguments", &arguments), ("tool.result", &result)] {
             let reference = bodies
@@ -2886,6 +2856,153 @@ async fn work_page_keeps_typed_details_across_large_events_and_page_byte_limits(
 }
 
 #[tokio::test]
+async fn limited_member_keeps_primary_bodies_and_does_not_block_later_members() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let store = HistoryStore::open(
+        &temp.path().join("history.sqlite"),
+        "limits",
+        HistoryLimits::default(),
+    )
+    .await?;
+    let db = store.database_id();
+    let mut events = Vec::new();
+    for (id, manifests, count, key_length) in [
+        ("one-large-manifest", 1, 550, 1800),
+        ("merged-manifests", 4, 300, 660),
+    ] {
+        let called = make_tool_event(
+            &format!("{id}-called"),
+            id,
+            "shell",
+            HistoryEventKind::ToolCalled,
+            "{}",
+            None,
+            "turn",
+            db,
+        )?;
+        events.push(called);
+        for rev in 0..manifests {
+            let kind = if rev + 1 == manifests {
+                HistoryEventKind::ToolCompleted
+            } else {
+                HistoryEventKind::ToolBackgrounded
+            };
+            let mut event = make_tool_event(
+                &format!("{id}-{rev}"),
+                id,
+                "shell",
+                kind,
+                "{}",
+                Some(&"visible output ".repeat(7_000)),
+                "turn",
+                db,
+            )?;
+            let mut env: EventPayloadEnvelope = serde_json::from_str(&event.payload_json)?;
+            let pending = (0..count)
+                .map(|index| {
+                    PendingBody::new(
+                        format!("extra-{rev}-{index}-{}", "x".repeat(key_length)),
+                        HistoryBodyRole::Attachment,
+                        None,
+                        vec![0xff, 0x00],
+                    )
+                })
+                .collect();
+            env.bodies.extend(pack_bodies(&mut event, pending, db)?);
+            event.payload_json = serde_json::to_string(&env)?;
+            events.push(event);
+        }
+    }
+    events.push(make_tool_event(
+        "after",
+        "after",
+        "shell",
+        HistoryEventKind::ToolCompleted,
+        "{}",
+        Some("normal"),
+        "turn",
+        db,
+    )?);
+    store.accept_batch(&events).await?;
+    let reader = store.reader();
+    let mut next = None;
+    for id in ["one-large-manifest", "merged-manifests", "after"] {
+        let page =
+            super::TimelineDataLayer::load_work_group_members(&reader, None, None, next, 1).await?;
+        let WorkGroupMember::ToolCall {
+            call_id,
+            status,
+            bodies,
+            presentation_contract,
+            ..
+        } = &page.members[0]
+        else {
+            anyhow::bail!("valid oversized member was not typed");
+        };
+        assert_eq!(call_id, id);
+        assert_eq!(status, "succeeded");
+        assert_eq!(presentation_contract.as_deref(), Some("shell@1"));
+        if id != "after" {
+            assert_eq!(page.limited_members, [format!("call:{id}")]);
+            let result = bodies
+                .iter()
+                .find(|body| body.body_key == "tool.result")
+                .context("primary result remains readable")?;
+            let window =
+                super::TimelineDataLayer::read_body_window(&reader, result, 0, 64 * 1024).await?;
+            assert_eq!(window.text.as_ref().map(String::len), Some(65536));
+            let owner = format!("{id}-0");
+            let last_attachment = if id == "one-large-manifest" {
+                "extra-0-549-"
+            } else {
+                "extra-0-299-"
+            };
+            let mut after = None;
+            loop {
+                let more = reader
+                    .list_bodies(
+                        owner.clone(),
+                        after,
+                        crate::history::HistoryDemand {
+                            max_rows: 16,
+                            max_bytes: 1024 * 1024,
+                        },
+                    )
+                    .await?;
+                if let Some(entry) = more
+                    .entries
+                    .iter()
+                    .find(|entry| entry.body_key.starts_with(last_attachment))
+                {
+                    assert!(
+                        bodies
+                            .iter()
+                            .all(|body| body.body_id != entry.reference.body_id)
+                    );
+                    assert_eq!(
+                        reader.read_body(entry.reference.clone(), 0, 2).await?.bytes,
+                        [0xff, 0]
+                    );
+                    break;
+                }
+                after = more.next;
+                assert!(
+                    after.is_some(),
+                    "the original body list must expose later attachments"
+                );
+            }
+        } else {
+            assert!(page.limited_members.is_empty());
+        }
+        next = page.next;
+    }
+    assert!(next.is_none());
+    reader.close().await;
+    store.close().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn compact_large_forwarded_work_keeps_private_receipts_hidden() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let store = HistoryStore::open(
@@ -2894,7 +3011,7 @@ async fn compact_large_forwarded_work_keeps_private_receipts_hidden() -> Result<
         HistoryLimits::default(),
     )
     .await?;
-    let [question, healthy, mut parent, _] = question_privacy_events(store.database_id())?;
+    let [question, healthy, mut parent, _] = forwarded_question_events(store.database_id())?;
     parent.tool_name = None;
     let mut envelope: EventPayloadEnvelope = serde_json::from_str(&parent.payload_json)?;
     envelope.data["legacyExtension"] = "x".repeat(1_100_000).into();
@@ -2906,8 +3023,9 @@ async fn compact_large_forwarded_work_keeps_private_receipts_hidden() -> Result<
             .await?;
     assert!(matches!(&page.members[1], WorkGroupMember::ToolCall {
         call_id, status, result_preview: None, bodies, payload_json, ..
-    } if call_id == "parent" && status == "succeeded" && bodies.is_empty()
-        && !payload_json.contains("native.tool-task.v2") && !payload_json.contains("tool.output-artifacts")
+    } if call_id == "parent" && status == "succeeded" && bodies.iter().any(|body| body.body_key == "tool.result")
+        && bodies.iter().any(|body| body.body_key == "tool.output-artifacts")
+        && !payload_json.contains("native.tool-task.v2")
         && payload_json.contains("forwardedCallIds")));
     reader.close().await;
     store.close().await?;

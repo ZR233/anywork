@@ -109,7 +109,7 @@ GUI 提供“创建并连接飞书应用”与“连接已有应用”两条首�
 
 外部连接器会话挂载两类 Studio 产品级会话工具。
 
-会话查询工具、桌面与 HTTP 使用独立 History/Current reader。`read_session_messages` 使用显式 `ChatScope`（Class/All 与可选真实 parent）和固定 `HistoryCut`，返回 `HistoryEventsPage`/`HistoryEventDetail`，正文沿 `HistoryEventBodyRef` 读取；不能把 Current atom 当历史。`get_session.recentExecution` 只返回该 cut 的 typed History head。Plan/交互通过 Current `CurrentPlanHead`／`CurrentCollectionRef` 读取。搜索沿 History original-event 索引按预算推进，不展开展示组，不扩大到未声明的推理、工具输出或敏感回答。
+会话查询工具、桌面与 HTTP 使用独立 History/Current reader。`read_session_messages` 使用显式 `ChatScope`（Class/All 与可选真实 parent）和固定 `HistoryCut`，返回 `HistoryEventsPage`/`HistoryEventDetail`，正文沿 `HistoryEventBodyRef` 读取；不能把 Current atom 当历史。`get_session.recentExecution` 只返回该 cut 的 typed History head。Plan/交互通过 Current `CurrentPlanHead`／`CurrentCollectionRef` 读取。搜索沿 History original-event 索引按预算推进，不展开展示组，不扩大到未声明的推理、工具输出。
 
 - **跨项目会话查询与代发工具**：包括 `list_sessions`、`get_session`、`search_session_messages`、`read_session_messages` 与 `send_session_message`。查询覆盖所有本地项目，目录与内容复用现有所有者；正文搜索支持中文并按有界游标分页接续，不将截断预览或局部扫描当作全量搜索结果，且只读查询不启动执行所有者。`send_session_message` 走标准用户输入受理链，通过稳定操作身份防止重复执行；附件仅允许引用来源会话已归档的可靠资源并导入目标会话，代发来源保持可见，不赋予系统级或审批级特权。系统不向模型提供创建、停止或归档会话的管理工具。
 - **跨会话待决交互决议工具**：包括 `read_session_interaction`、`approve_session_plan`、`revise_session_plan`、`answer_session_questions` 与 `decide_session_tool_approval`，供可信入站用户在飞书聊天中显式指示时，代为处理其他本地会话的待决交互（具体契约见 §27.7）。

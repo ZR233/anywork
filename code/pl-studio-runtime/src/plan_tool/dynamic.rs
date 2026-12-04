@@ -128,7 +128,6 @@ pub(crate) fn confirmation_question(plan: String) -> UserQuestion {
         id: AGENT_SESSION_PLAN_CONFIRMATION_QUESTION_ID.to_string(),
         header: "Plan".to_string(),
         question: plan,
-        is_secret: false,
         options: Some(vec![
             UserQuestionOption {
                 label: "Approve".to_string(),

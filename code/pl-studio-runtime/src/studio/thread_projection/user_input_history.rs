@@ -23,24 +23,22 @@ fn question_fixture() -> QuestionFixture {
                 id: "provider".into(),
                 header: "Provider".into(),
                 question: "Which provider should the next release verify?".into(),
-                is_secret: false,
                 options: Some(vec![crate::UserQuestionOption {
                     label: "anthropic".into(),
                     description: "Verify the Claude route".into(),
                 }]),
             },
             crate::UserQuestion {
-                id: "token".into(),
-                header: "Token".into(),
-                question: "Paste the deployment token".into(),
-                is_secret: true,
+                id: "label".into(),
+                header: "Deployment label".into(),
+                question: "Enter the deployment label".into(),
                 options: None,
             },
         ],
         answer: serde_json::json!({
             "answers": {
                 "provider": {"answers": ["anthropic\nline two"]},
-                "token": {"answers": ["secret-deployment-token"]},
+                "label": {"answers": ["deployment-label"]},
             }
         }),
     }
@@ -136,7 +134,6 @@ fn plan_fixture(plan: &str) -> Result<crate::plan_tool::PlanConfirmationPrompt> 
             id: crate::AGENT_SESSION_PLAN_CONFIRMATION_QUESTION_ID.into(),
             header: "Plan".into(),
             question: plan.into(),
-            is_secret: false,
             options: Some(vec![
                 UserQuestionOption {
                     label: "Approve".into(),
@@ -288,9 +285,7 @@ fn ordinary_user_answer_updates_the_calling_item_in_place() -> Result<()> {
     assert_eq!(answers.len(), 2);
     assert_eq!(answers[0].question_id(), "provider");
     assert_eq!(answers[0].answers(), ["anthropic\nline two"]);
-    // 敏感回答只公开它已被回答，原值不进入公开投影。
-    assert!(answers[1].is_redacted());
-    assert!(answers[1].answers().is_empty());
+    assert_eq!(answers[1].answers(), ["deployment-label"]);
     assert!(answered.items[0].revision >= 1);
     Ok(())
 }
@@ -375,7 +370,6 @@ fn plan_confirmation_history_lands_on_the_submitting_call_in_place() -> Result<(
         crate::AGENT_SESSION_PLAN_CONFIRMATION_QUESTION_ID
     );
     assert_eq!(answers[0].answers(), ["Revise", "split the migration step"]);
-    assert!(!answers[0].is_redacted());
     Ok(())
 }
 
@@ -508,7 +502,7 @@ fn later_projection_of_the_same_call_keeps_the_saved_answer() -> Result<()> {
         .context("kept Q&A")?
         .answers();
     assert_eq!(answers[0].answers(), ["anthropic\nline two"]);
-    assert!(answers[1].is_redacted());
+    assert_eq!(answers[1].answers(), ["deployment-label"]);
     Ok(())
 }
 
@@ -552,7 +546,7 @@ fn unverifiable_plan_facts_fail_instead_of_faking_an_approval() -> Result<()> {
 
 /// 跳过的题不伪造成“已回答但隐藏”：空答案列表只是没有作答，只有真正提供的敏感答案才脱敏。
 #[test]
-fn skipped_questions_are_not_published_as_hidden_answers() -> Result<()> {
+fn skipped_questions_are_not_published_as_answers() -> Result<()> {
     let fixture = question_fixture();
     let mut record = answered_record("call-skip", &fixture)?;
     record.state = any_agent::thread::interactions::InteractionState::Resolved(
@@ -563,7 +557,7 @@ fn skipped_questions_are_not_published_as_hidden_answers() -> Result<()> {
                 serde_json::to_string(&serde_json::json!({
                     "answers": {
                         "provider": {"answers": ["anthropic"]},
-                        "token": {"answers": []},
+                        "label": {"answers": []},
                     }
                 }))?,
             )?,
@@ -579,23 +573,5 @@ fn skipped_questions_are_not_published_as_hidden_answers() -> Result<()> {
     assert_eq!(answers.len(), 1, "an empty answer list is not an answer");
     assert_eq!(answers[0].question_id(), "provider");
     assert_eq!(answers[0].answers(), ["anthropic"]);
-    assert!(
-        answers.iter().all(|answer| !answer.is_redacted()),
-        "a skipped sensitive question must not be published as a hidden answer"
-    );
-
-    // 真正提供了值的敏感题仍然只公开“已回答/已隐藏”，原值不进入公开投影。
-    let provided = crate::studio::thread_projection::project_tool_user_input(
-        "qa-thread",
-        &answered_record("call-skip", &fixture)?,
-    )?
-    .context("provided Q&A")?;
-    let secret = provided
-        .answers()
-        .iter()
-        .find(|answer| answer.question_id() == "token")
-        .context("sensitive answer")?;
-    assert!(secret.is_redacted());
-    assert!(secret.answers().is_empty());
     Ok(())
 }

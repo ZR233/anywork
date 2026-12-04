@@ -54,7 +54,7 @@ void main() {
                   id: 'style',
                   header: '展示风格',
                   question: '发布说明应该使用哪种展示风格？',
-                  isSecret: false,
+
                   options: List.generate(
                     8,
                     (index) => UserQuestionOptionView(
@@ -67,7 +67,7 @@ void main() {
                   id: 'notes',
                   header: '交付说明',
                   question: '还有哪些说明需要保留？',
-                  isSecret: false,
+
                   options: [],
                 ),
               ],

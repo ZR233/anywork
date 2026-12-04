@@ -22,6 +22,7 @@ mod reader_regression_tests;
 #[cfg(test)]
 mod scale;
 
+pub(crate) use body::public_event;
 pub use body::{
     EventPayloadEnvelope, PendingBody, decode_event_envelope, pack_bodies, read_event_body_bytes,
     stream_body_reference,

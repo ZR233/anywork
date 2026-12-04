@@ -35,7 +35,7 @@ Native 会话只使用上述单一 `ConversationFeed` 观察端口，不再拆�
   - `load_older(cursor, page_size)`：向上翻页读取更早历史（读取初始 SQLite 切面），返回 `PrependOlder`；
   - `reset_to_latest(page_size)`：从历史浏览模式追平最新窗口；
   - `load_work_group_members(after_seq, before_seq)`：在服务端完成同 `call_id` / `entity_id` 折叠及跨区间 `tool_called` 参数补拉；
-  - `read_body_window(body_ref, offset, max_bytes)`：按 64 KiB 窗口读取 `> 16 KiB` 大正文或二进制附件；
+  - `read_body_window(body_ref, offset, max_bytes)`：按 64 KiB 窗口读取 `> 16 KiB` 大正文或二进制附件，正文引用必须属于当前历史与原事件，内部任务执行回执仅供运行时；
   - `read_session_detail(kind, offset, max_bytes)`：从 Feed 已应用的内存快照读取 Plan、待决交互、Todo、Workflow 或 Active Skills/MCP/LSP 的 JSON 字节窗口。窗口最多 64 KiB，按字节偏移读取。非 ASCII 字符可能跨窗，拼接时必须核对 `owner_epoch`、`revision`、偏移和总长度，再解码 UTF-8。超过末尾返回空窗口。
 
 客户端消费速度低于写入速度时，提交通知仍保留最新序号。会话从冷态进入运行态后使用同一只读连接补读，SSH 等直接入库事件也经同一序号交付。遇到实际读库错误或提交序号缺口时，Feed 发出 `ResyncRequired`。

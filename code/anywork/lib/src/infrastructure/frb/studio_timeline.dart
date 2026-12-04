@@ -51,6 +51,7 @@ final class FrbConversationFeedHandle
     ),
     (page) => WorkGroupMemberPage(
       members: page.members.map(_workGroupMemberFromFrb),
+      limitedMembers: page.limitedMembers,
       next: page.next,
     ),
   );

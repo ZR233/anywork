@@ -7,7 +7,7 @@
 //! the typed history projection carried by the tool item. Plan facts keep their own payload decoder,
 //! verification and safe public projection in the format owner; this module only maps the verified
 //! question, the authoritative lifecycle and the accepted answers onto the shared typed structure.
-//! The private receipt keeps its original payload; only the public projection is redacted.
+//! History and child decisions use the same projection of accepted answers.
 use crate::{ExecutionItem, ExecutionShape};
 use std::collections::HashMap;
 
@@ -64,10 +64,9 @@ fn project_questions(record: &InteractionRecord) -> Result<ThreadToolUserInput, 
         InteractionState::Cancelled => ThreadToolUserInputState::Cancelled,
         InteractionState::Resolved(response) => {
             let accepted: AcceptedAnswers = decode(&response.payload, USER_ANSWER_FORMAT)?;
-            ThreadToolUserInputState::Resolved(ResolvedThreadToolUserInput::new(answers(
-                &questions,
-                &accepted.answers,
-            )?))
+            ThreadToolUserInputState::Resolved(ResolvedThreadToolUserInput::new(
+                project_question_answers(&questions, &accepted.answers)?,
+            ))
         }
     };
     Ok(ThreadToolUserInput::new(
@@ -125,7 +124,7 @@ fn project_plan(
                     "saved Plan confirmation decision is invalid: {reason}"
                 ))
             })?;
-            let accepted = answers(&questions, &resolution.answers)?;
+            let accepted = project_question_answers(&questions, &resolution.answers)?;
             ThreadToolUserInputState::Resolved(ResolvedThreadToolUserInput::new(accepted))
         }
         InteractionStatus::Expired => {
@@ -172,8 +171,8 @@ pub(in crate::studio) fn attach(
     Ok(())
 }
 
-/// Accepted answers in question order, with sensitive values kept private.
-fn answers(
+/// Projects the answers provided for the original questions, in question order.
+pub(in crate::studio) fn project_question_answers(
     questions: &[UserQuestion],
     accepted: &HashMap<String, UserInputAnswer>,
 ) -> Result<Vec<ThreadToolUserInputAnswer>, ProjectionError> {
@@ -191,16 +190,13 @@ fn answers(
         let Some(answer) = accepted.get(&question.id) else {
             continue;
         };
-        // 空答案列表表示“这一题没有作答”，不是“已回答但被隐藏”：只有真正提供了值的敏感题才脱敏。
-        // 采纳的私有回执与 resolution 允许的输入不变，历史投影不替用户伪造已提供。
         if answer.answers.is_empty() {
             continue;
         }
-        ordered.push(if question.is_secret {
-            ThreadToolUserInputAnswer::redacted(question.id.clone())
-        } else {
-            ThreadToolUserInputAnswer::new(question.id.clone(), answer.answers.clone())
-        });
+        ordered.push(ThreadToolUserInputAnswer::new(
+            question.id.clone(),
+            answer.answers.clone(),
+        ));
     }
     Ok(ordered)
 }

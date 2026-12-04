@@ -186,6 +186,7 @@ impl BridgeConversationFeed {
                         .into_iter()
                         .map(presentation::work_group_member)
                         .collect(),
+                    limited_members: page.limited_members,
                     next: page.next,
                 })
             })

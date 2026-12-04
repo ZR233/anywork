@@ -2471,9 +2471,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get interactionCustomAnswerLabel => 'Custom answer';
 
   @override
-  String get interactionSecretHint => 'Enter secret answer';
-
-  @override
   String get interactionTextHint => 'Enter your answer...';
 
   @override
@@ -4260,9 +4257,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get timelineUserInputOptions => 'Options';
-
-  @override
-  String get timelineUserInputSecretHidden => 'Sensitive answer hidden';
 
   @override
   String get settingsModelParametersUnknown => 'Model parameters unknown';
@@ -6514,10 +6508,6 @@ class AppLocalizationsEn extends AppLocalizations {
       'Approval details (read-only)';
 
   @override
-  String get interactionDetailsSecretQuestionHidden =>
-      'Sensitive question content is hidden.';
-
-  @override
   String get interactionDetailsBudgetExceeded =>
       'The details exceed the read budget.';
 
@@ -7978,6 +7968,10 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get timelineToolCallFallback => 'Tool call';
+
+  @override
+  String get timelineWorkDetailsLimited =>
+      'Some work details exceed the display limit. Available content can still be opened.';
 
   @override
   String get timelineToolArgumentsIncompleteTitle =>

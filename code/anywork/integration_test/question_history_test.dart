@@ -40,7 +40,7 @@ const _prompt =
     'Local GUI question history fixture: confirm the release note wording';
 const _styleAnswer = '轻量回执';
 const _notesAnswer = '第一行：发布说明保留两句结论与一条风险提示。\n第二行：这一段用来核对自由文本的换行与复制。';
-const _secretAnswer = 'sk-question-history-fixture';
+const _labelAnswer = 'question-history-label';
 const _finalAnswer = '收到：按轻量回执整理发布说明，风险提示单独成句。';
 const _preservedDraft = '（回答完问题后继续沿用这段暂存草稿）\n保留换行与未发送状态。';
 
@@ -114,7 +114,7 @@ void main() {
     }
   });
 
-  testWidgets('real question interaction becomes a redacted history receipt', (
+  testWidgets('real question interaction becomes a complete history receipt', (
     tester,
   ) async {
     final router = createApplicationRouter();
@@ -339,12 +339,12 @@ void main() {
     await tester.pump();
     await _tap(tester, find.byKey(StudioDriverKeys.userInputSubmit));
 
-    final secret = find.byKey(StudioDriverKeys.userInputText('token'));
-    await _until(tester, () => secret.evaluate().isNotEmpty, 'secret question');
-    expect(questionDockText('访问令牌'), findsOneWidget);
-    await tester.enterText(secret, _secretAnswer);
+    final label = find.byKey(StudioDriverKeys.userInputText('label'));
+    await _until(tester, () => label.evaluate().isNotEmpty, 'label question');
+    expect(questionDockText('发布标签'), findsOneWidget);
+    await tester.enterText(label, _labelAnswer);
     await tester.pump();
-    expect(tester.widget<TextField>(secret).controller!.text, _secretAnswer);
+    expect(tester.widget<TextField>(label).controller!.text, _labelAnswer);
     await _tap(tester, find.byKey(StudioDriverKeys.userInputSubmit));
 
     await _until(
@@ -386,8 +386,7 @@ void main() {
     expect(scoped(find.text('展示风格')), findsNothing);
     expect(scoped(find.text('交付说明')), findsNothing);
     expect(scoped(find.textContaining(_notesAnswer)), findsNothing);
-    expect(scoped(find.textContaining(_secretAnswer)), findsNothing);
-    expect(scoped(find.text('敏感回答已隐藏')), findsNothing);
+    expect(scoped(find.textContaining(_labelAnswer)), findsNothing);
     await Scrollable.ensureVisible(tester.element(receiptRoot), alignment: 0.5);
     // ExpansionTile's official default is 200ms; only settle this terminal receipt.
     await tester.pump(const Duration(milliseconds: 300));
@@ -396,7 +395,7 @@ void main() {
     await capture(
       'question-receipt-collapsed.png',
       'completed question receipt; collapsed',
-      'Real receipt is laid out without public answer bodies or private content.',
+      'The collapsed receipt shows its summary.',
       receiptId: receipt.id,
       receiptBlockId: receipt.id,
     );
@@ -412,8 +411,7 @@ void main() {
     expect(scoped(find.textContaining(_styleAnswer)), findsWidgets);
     expect(scoped(find.text('交付说明')), findsOneWidget);
     expect(scoped(find.textContaining(_notesAnswer)), findsWidgets);
-    expect(scoped(find.textContaining(_secretAnswer)), findsNothing);
-    expect(scoped(find.text('敏感回答已隐藏')), findsOneWidget);
+    expect(scoped(find.textContaining(_labelAnswer)), findsWidgets);
     Finder answerText(String value) => scoped(
       find.byWidgetPredicate(
         (widget) =>
@@ -431,7 +429,7 @@ void main() {
     for (final witness in [
       (answerText(_styleAnswer), 'question-receipt-expanded-style.png'),
       (answerText(_notesAnswer), 'question-receipt-expanded-notes.png'),
-      (scoped(find.text('敏感回答已隐藏')), 'question-receipt-expanded.png'),
+      (answerText(_labelAnswer), 'question-receipt-expanded.png'),
     ]) {
       expect(witness.$1, findsOneWidget);
       if (captureRequested) {
@@ -445,7 +443,7 @@ void main() {
         await capture(
           witness.$2,
           'completed question receipt; expanded',
-          'Real receipt public answer/redaction witness; private answer is absent.',
+          'Real receipt shows the submitted answer.',
           receiptId: receipt.id,
           receiptBlockId: receipt.id,
         );
@@ -460,8 +458,7 @@ void main() {
       'receiptItemId': receipt.id,
       'receiptExpanded': true,
       'publicAnswersVisible': true,
-      'secretAbsentFromPublicHistory': true,
-      'parentProgramPublicHistoryRedacted': true,
+      'parentProgramInternalReceiptExcluded': true,
     });
     assertionsPassed = true;
   }, timeout: const Timeout(Duration(minutes: 8)));
@@ -664,9 +661,8 @@ Future<ChatItemPresentation> _questionReceipt(
   final status = target!;
   expect(completedQuestion(status), isTrue);
   final lease = observed.lease;
-  await _expectParentProgramRedacted(tester, observed, lease, questionTurnId);
-  _expectSecretAbsent(status.payloadJson, 'question receipt payload JSON');
-  await _expectPublicBodyRefsRedacted(lease, status.bodies, 'question receipt');
+  await _expectParentProgram(tester, observed, lease, questionTurnId);
+  await _expectPublicBodyRefsReadable(lease, status.bodies, 'question receipt');
   final reason =
       'Canonical question receipt must restore through its original renderer: '
       '${status.id}/${status.callId}';
@@ -696,7 +692,7 @@ Future<ChatItemPresentation> _questionReceipt(
   expect(questions.map((question) => question['id']), [
     'style',
     'notes',
-    'token',
+    'label',
   ]);
   final state = input['state'] as Map<String, Object?>;
   expect(state['kind'], 'resolved');
@@ -704,25 +700,13 @@ Future<ChatItemPresentation> _questionReceipt(
   expect(answers.map((answer) => answer['questionId']), [
     'style',
     'notes',
-    'token',
+    'label',
   ]);
-  expect(answers.last['redacted'], isTrue);
-  expect(answers.last['answerCount'], 0);
-  expect(
-    receipt.bodies.where(
-      (body) => body.key.startsWith('tool.user-input.answer.2.'),
-    ),
-    isEmpty,
+  expect(answers.last['answerCount'], 1);
+  final answer = receipt.bodies.singleWhere(
+    (body) => body.key == 'tool.user-input.answer.2.0',
   );
-  for (final body in receipt.bodies) {
-    _expectSecretAbsent(body.inlineText, 'question receipt body ${body.key}');
-    if (body.inline case final bytes?) {
-      _expectSecretAbsent(
-        utf8.decode(bytes, allowMalformed: true),
-        'question receipt body ${body.key}',
-      );
-    }
-  }
+  expect(answer.inlineText, _labelAnswer);
   await _until(tester, () {
     return find
         .byKey(StudioDriverKeys.timelineUserInput(receipt.id))
@@ -732,7 +716,7 @@ Future<ChatItemPresentation> _questionReceipt(
   return receipt;
 }
 
-Future<void> _expectParentProgramRedacted(
+Future<void> _expectParentProgram(
   WidgetTester tester,
   TimelineObservation observed,
   TimelineDisplayLease lease,
@@ -759,31 +743,19 @@ Future<void> _expectParentProgramRedacted(
   expect(terminals.length, 1, reason: 'parent Program terminal rows');
   expect(terminals.single.status, 'succeeded');
   for (final row in programRows) {
-    _expectSecretAbsent(row.resultPreview, 'parent Program result preview');
-    _expectSecretAbsent(row.payloadJson, 'parent Program payload JSON');
-    await _expectPublicBodyRefsRedacted(lease, row.bodies, 'parent Program');
+    await _expectPublicBodyRefsReadable(lease, row.bodies, 'parent Program');
   }
 }
 
-void _expectSecretAbsent(String? text, String location) {
-  expect(
-    text?.contains(_secretAnswer) ?? false,
-    isFalse,
-    reason: 'Sensitive answer in $location',
-  );
-}
-
-Future<void> _expectPublicBodyRefsRedacted(
+Future<void> _expectPublicBodyRefsReadable(
   TimelineDisplayLease lease,
   Iterable<BodyRef> refs,
   String owner,
 ) async {
   for (final ref in refs) {
     final location = '$owner body ${ref.bodyKey}';
-    if (ref.inlineText case final text?) {
-      _expectSecretAbsent(text, location);
-      continue;
-    }
+    expect(ref.bodyKey, isNot('native.tool-task.v2'), reason: location);
+    if (ref.inlineText != null) continue;
     final body = BytesBuilder(copy: false);
     while (body.length < ref.byteLength) {
       final offset = body.length;
@@ -807,10 +779,6 @@ Future<void> _expectPublicBodyRefsRedacted(
       expect(body.length, lessThanOrEqualTo(ref.byteLength), reason: location);
       expect(window.eof, body.length == ref.byteLength, reason: location);
     }
-    _expectSecretAbsent(
-      utf8.decode(body.takeBytes(), allowMalformed: true),
-      location,
-    );
   }
 }
 

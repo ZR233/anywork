@@ -230,6 +230,7 @@ pub struct BridgeToolExecutionMetadata {
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct BridgeWorkGroupMemberPage {
     pub members: Vec<BridgeWorkGroupMember>,
+    pub limited_members: Vec<String>,
     pub next: Option<String>,
 }
 

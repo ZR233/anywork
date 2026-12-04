@@ -114,7 +114,9 @@
               <div class="pw-icard-qa-item">
                 <span class="pw-icard-qa-index">2</span>
                 <div class="pw-icard-qa-content">
-                  <div class="pw-icard-qa-secret">${icon('lock')}<span>敏感回答已隐藏</span></div>
+                  <div class="pw-icard-qa-header">发布顺序</div>
+                  <div class="pw-icard-qa-body">先在哪个项目验证？</div>
+                  <div class="pw-icard-qa-answer">${icon('check')}<span>先在测试项目验证</span></div>
                 </div>
               </div>
             </div>

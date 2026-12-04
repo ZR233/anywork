@@ -1040,12 +1040,18 @@ sealed class BridgeWorkGroupMember with _$BridgeWorkGroupMember {
 
 class BridgeWorkGroupMemberPage {
   final List<BridgeWorkGroupMember> members;
+  final List<String> limitedMembers;
   final String? next;
 
-  const BridgeWorkGroupMemberPage({required this.members, this.next});
+  const BridgeWorkGroupMemberPage({
+    required this.members,
+    required this.limitedMembers,
+    this.next,
+  });
 
   @override
-  int get hashCode => members.hashCode ^ next.hashCode;
+  int get hashCode =>
+      members.hashCode ^ limitedMembers.hashCode ^ next.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1053,6 +1059,7 @@ class BridgeWorkGroupMemberPage {
       other is BridgeWorkGroupMemberPage &&
           runtimeType == other.runtimeType &&
           members == other.members &&
+          limitedMembers == other.limitedMembers &&
           next == other.next;
 }
 

@@ -435,7 +435,7 @@ pub(super) async fn work_member_anchors(
 pub(super) struct WorkRecord {
     pub member_id: String,
     pub record: HistoryEventRecord,
-    pub privacy_metadata_limited: bool,
+    pub limited: bool,
     pub has_more: bool,
 }
 
@@ -483,7 +483,7 @@ pub(super) async fn work_heads(
                   CASE WHEN timeline_role=1 THEN ({WORK_HEAD_PAYLOAD})
                        WHEN timeline_role=2 THEN payload_json ELSE '' END AS payload_json,
                   CASE WHEN timeline_role=1 THEN ({key}) ELSE '' END AS member,
-                  0 AS privacy_metadata_limited, 0 AS has_more
+                  0 AS limited, 0 AS head_too_large, 0 AS has_more
                   FROM history_events WHERE seq>? AND seq<=? {predicate} ORDER BY seq LIMIT ?"),
         vec![number(after)?.into(), number(through)?.into(), number(limit as u64)?.into()],
     )).await.inspect(|_| {
@@ -493,76 +493,93 @@ pub(super) async fn work_heads(
 }
 
 fn decode_work_row(row: QueryResult) -> Result<WorkRecord> {
+    if row.try_get::<i64>("", "head_too_large")? != 0 {
+        return Err(HistoryError::InvalidDemand(
+            "minimum work event head does not fit".into(),
+        ));
+    }
     Ok(WorkRecord {
         member_id: row.try_get("", "member")?,
-        privacy_metadata_limited: row.try_get::<i64>("", "privacy_metadata_limited")? != 0,
+        limited: row.try_get::<i64>("", "limited")? != 0,
         has_more: row.try_get::<i64>("", "has_more")? != 0,
         record: decode_row(row)?.record,
     })
 }
 
-// Arguments and results are already externalized by the producer and schema
-// import. An unusually large envelope may carry oversized extension metadata.
-// Keep the typed envelope and body manifest, bounding each inline data field.
-// Sensitive tool classification still runs on the public read path.
-const COMPACT_WORK_PAYLOAD: &str = "
+// The descriptor owns these fields. Capabilities such as wait, execution,
+// interaction answers and forwarding are retained whole, regardless of their
+// individual size, when the supported descriptor and manifest fit together.
+const WORK_DETAIL_PAYLOAD: &str = "
     CASE WHEN json_valid(payload_json) THEN
       CASE WHEN json_type(payload_json, '$.data')='object' THEN
         json_set(payload_json, '$.data', json((
-          SELECT json_group_object(key, json(
-            CASE WHEN key='state' AND type='object'
-                   AND length(CAST((payload_json -> fullkey) AS BLOB)) > min(?5 / 4, 65536)
-                 THEN json_object('kind', json_extract(value, '$.kind'))
-                 ELSE (payload_json -> fullkey) END
-          ))
+          SELECT json_group_object(key, json(payload_json -> fullkey))
           FROM json_each(payload_json, '$.data')
-          WHERE (key='state' AND type='object')
-             OR length(CAST((payload_json -> fullkey) AS BLOB)) <= min(?5 / 4, 65536)
+          WHERE key IN ('invocation','state','userInput','wait','execution','identity',
+                        'outcome','activation','name','summary','path','agentId','role',
+                        'taskSummary','task_summary','cancelRequested','startedAt','finishedAt')
         )))
       ELSE payload_json END
     ELSE '' END
 ";
 
-// First fetch only size headers. Compact exceptional rows before accounting
-// for bytes, then fetch the payloads of a contiguous prefix.
+// If even the supported descriptor is indivisible within the page budget,
+// deliver a qualified typed head with its primary, real body references.
+fn limited_work_payload() -> String {
+    format!(
+        "CASE WHEN ({WORK_HEAD_PAYLOAD})<>'' THEN
+        json_set(({WORK_HEAD_PAYLOAD}),
+          '$.meta.presentationContract', json_extract(payload_json, '$.meta.presentationContract'),
+          '$.bodies', json((
+            SELECT json_group_array(json(entry)) FROM (
+                SELECT value AS entry FROM json_each(payload_json, '$.bodies')
+                WHERE type='object' AND length(CAST(value AS BLOB))<=?5 / 32
+                ORDER BY CASE json_extract(value,'$.key')
+                  WHEN 'tool.arguments' THEN 0 WHEN 'tool.result' THEN 1
+                  WHEN 'tool.output-artifacts' THEN 2 WHEN 'body' THEN 3
+                  WHEN 'wait_presentation' THEN 4 ELSE 5 END, key
+                LIMIT 16
+            )
+          )))
+        ELSE '' END"
+    )
+}
+
+// Load at most one bounded prefix per query. A limit on a legitimate event's
+// detail never changes its type or the canonical member receiving its state.
 fn bounded_work_projection(selected: &str) -> String {
     let headers = D_COLUMNS
         .strip_suffix("d.payload_json")
         .expect("payload is the final column");
-    format!(
-        "{selected},
+    let limited = limited_work_payload();
+    format!("{selected},
         sized AS (
             SELECT seq, member, length(CAST(payload_json AS BLOB)) AS bytes
             FROM selected JOIN history_events USING (seq)
+        ), descriptor AS MATERIALIZED (
+            SELECT seq, member, bytes,
+                   CASE WHEN bytes>?5 THEN ({WORK_DETAIL_PAYLOAD}) END AS projected
+            FROM sized JOIN history_events USING (seq)
         ), compacted AS MATERIALIZED (
             SELECT seq, member, bytes,
-                   CASE WHEN bytes>?5 / 2 THEN ({COMPACT_WORK_PAYLOAD}) END AS compact_payload
-            FROM sized JOIN history_events USING (seq)
+                CASE WHEN length(CAST(projected AS BLOB))>?5 THEN ({limited})
+                     ELSE projected END AS detail,
+                coalesce(length(CAST(projected AS BLOB))>?5,0) AS limited
+            FROM descriptor JOIN history_events USING (seq)
         ), bounded AS (
-            SELECT seq, member, bytes, compact_payload,
-                   coalesce(length(CAST(compact_payload AS BLOB)), bytes) AS size,
-                   sum(min(coalesce(length(CAST(compact_payload AS BLOB)), bytes), ?5+1))
-                       OVER (ORDER BY seq) AS total,
+            SELECT seq, member, bytes, detail, limited,
+                   sum(min(coalesce(length(CAST(detail AS BLOB)),bytes),?5+1)) OVER (ORDER BY seq) AS total,
                    row_number() OVER (ORDER BY seq) AS ordinal, count(*) OVER () AS scanned
             FROM compacted
         )
         SELECT {headers}
-            CASE WHEN b.size>?5 THEN ''
-                 WHEN b.bytes>?5 / 2 THEN b.compact_payload ELSE d.payload_json END AS payload_json,
-            b.member,
-            CASE WHEN b.bytes>?5 / 2 AND json_valid(d.payload_json) THEN
-                CASE coalesce(nullif(d.tool_name, ''), json_extract(d.payload_json, '$.meta.tool.name'))
-                  WHEN 'request_user_input' THEN
-                     coalesce(length(CAST((d.payload_json -> '$.data.userInput') AS BLOB)), ?5) > min(?5 / 4, 65536)
-                  ELSE
-                     coalesce(length(CAST((d.payload_json -> '$.data.state') AS BLOB)), ?5) > min(?5 / 4, 65536)
-                END
-            ELSE 0 END AS privacy_metadata_limited,
-            b.ordinal < b.scanned OR b.scanned = ?4 AS has_more
+            CASE WHEN length(CAST(b.detail AS BLOB))>?5 THEN ''
+                 WHEN b.bytes>?5 THEN b.detail ELSE d.payload_json END AS payload_json,
+            b.member, b.limited, coalesce(length(CAST(b.detail AS BLOB))>?5,0) AS head_too_large,
+            b.ordinal<b.scanned OR b.scanned=?4 AS has_more
         FROM bounded b JOIN history_events d ON d.seq=b.seq
         WHERE b.ordinal=1 OR b.total<=?5
-        ORDER BY d.seq"
-    )
+        ORDER BY d.seq")
 }
 
 pub(super) async fn prior_work_calls(
@@ -864,17 +881,33 @@ fn decode_body(row: QueryResult) -> Result<Body> {
 }
 
 pub(super) async fn body(db: &impl ConnectionTrait, id: &str) -> Result<Option<Body>> {
-    db.query_one_raw(statement(
-        "SELECT body_id,owner_event_id,ordinal,body_key,role,byte_length,media_type,digest \
-         FROM history_bodies WHERE body_id=?",
-        vec![id.into()],
-    ))
-    .await
-    .inspect(|_| {
-        tracing::debug!(target: "conversation_work", history_sql_read = 1u64, "history SQL read completed");
-    })?
-    .map(decode_body)
-    .transpose()
+    let result = db
+        .query_one_raw(statement(
+            "SELECT b.body_id,b.owner_event_id,b.ordinal,b.body_key,b.role,b.byte_length,b.media_type,b.digest \
+             FROM history_bodies b JOIN history_events e ON e.event_id=b.owner_event_id \
+             WHERE b.body_id=?",
+            vec![id.into()],
+        ))
+        .await?
+        .map(decode_body)
+        .transpose()?;
+    let bytes = result.as_ref().map_or(0, |body| {
+        body.id.len()
+            + body.owner.len()
+            + body.key.len()
+            + body.role.as_str().len()
+            + body.media_type.as_deref().map_or(0, str::len)
+            + body.digest.len()
+            + 2 * size_of::<i64>()
+    });
+    tracing::debug!(
+        target: "conversation_work",
+        history_sql_read = 1u64,
+        history_body_metadata_rows = usize::from(result.is_some()),
+        history_body_metadata_bytes = bytes,
+        "history body identity read"
+    );
+    Ok(result)
 }
 
 pub(super) async fn bodies(

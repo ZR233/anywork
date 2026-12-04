@@ -32,7 +32,7 @@ void main() {
                   id: 'choices',
                   header: 'Choose',
                   question: '**Which choice?**\n\nPublic details',
-                  isSecret: false,
+
                   options: [
                     UserQuestionOptionView(
                       label: 'Alpha',
@@ -44,7 +44,7 @@ void main() {
                   id: 'secret',
                   header: 'Enter a secret',
                   question: '',
-                  isSecret: true,
+
                   options: [],
                 ),
               ],
@@ -141,7 +141,7 @@ void main() {
                     id: 'choices',
                     header: 'Choose',
                     question: '',
-                    isSecret: false,
+
                     options: [
                       UserQuestionOptionView(label: 'Alpha', description: ''),
                       UserQuestionOptionView(label: 'Beta', description: ''),

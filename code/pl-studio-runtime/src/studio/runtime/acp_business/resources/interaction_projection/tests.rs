@@ -119,7 +119,6 @@ async fn live_query_echo_cannot_expose_an_answer_when_the_owner_lock_is_busy() -
                     id: "private".into(),
                     header: "Private".into(),
                     question: "Which confidential value?".into(),
-                    is_secret: true,
                     options: None,
                 }],
                 super::ASK.into(),

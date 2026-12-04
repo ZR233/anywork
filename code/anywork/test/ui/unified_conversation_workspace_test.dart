@@ -597,7 +597,7 @@ void main() {
                       id: agentSessionPlanConfirmationQuestionId,
                       header: 'Current implementation',
                       question: pending,
-                      isSecret: false,
+
                       options: [],
                     ),
                   ],

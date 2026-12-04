@@ -140,6 +140,13 @@ fn write_start_scope(paths: &StudioPaths, request: &DraftStartRequest) -> Result
 
 #[tokio::test]
 async fn failed_scope_io_preserves_formal_data_until_delete_can_resume() -> Result<()> {
+    let _tracing = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+            .with_test_writer()
+            .with_ansi(false)
+            .finish(),
+    );
     let temp = tempfile::tempdir()?;
     let home = temp.path().join("studio");
     let _provider = configure(&home).await?;
@@ -218,7 +225,12 @@ async fn failed_scope_io_preserves_formal_data_until_delete_can_resume() -> Resu
     runtime.retire_deleted_session_scope(&removal).await?;
     assert!(read_draft_scope(&paths)?.is_none());
     assert!(start.target.is_dir());
-    runtime.shutdown_runtime().await?;
+    runtime.shutdown_runtime().await.with_context(|| {
+        format!(
+            "shutdown of sealed deletion: persistence {:?}",
+            runtime.store.thread_persistence().snapshot()
+        )
+    })?;
 
     let runtime = StudioRuntime::initialize(options(&home)).await?;
     runtime
@@ -234,7 +246,12 @@ async fn failed_scope_io_preserves_formal_data_until_delete_can_resume() -> Resu
             .thread_id,
         request.thread_id
     );
-    runtime.shutdown_runtime().await?;
+    runtime.shutdown_runtime().await.with_context(|| {
+        format!(
+            "shutdown after resumed deletion: persistence {:?}",
+            runtime.store.thread_persistence().snapshot()
+        )
+    })?;
     Ok(())
 }
 

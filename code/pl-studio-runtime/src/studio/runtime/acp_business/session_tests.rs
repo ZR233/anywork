@@ -3844,7 +3844,6 @@ async fn acp_resolved_interactions_wake_once_after_the_original_prompt_ends() ->
             id: "choice".into(),
             header: "Choice".into(),
             question: "Which option?".into(),
-            is_secret: false,
             options: None,
         }];
         let (receipt, accepted) = plan
@@ -4091,7 +4090,6 @@ async fn acp_cold_reopen_delivers_the_saved_decision_through_the_new_instance() 
                         id: "choice".into(),
                         header: "Choice".into(),
                         question: format!("Continue with {id}?"),
-                        is_secret: false,
                         options: None,
                     }],
                     "ask".into(),

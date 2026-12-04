@@ -7,8 +7,9 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     BODY_CHUNK_BYTES, HistoryBody, HistoryBodyManifestEntry, HistoryBodyRole,
-    HistoryBusinessRowHead, HistoryError, HistoryEvent, HistoryEventBodyRef, HistoryEventMeta,
-    HistoryEventRecord, HistoryReader, INLINE_BODY_MAX_BYTES, INLINE_EVENT_MAX_BYTES, Result,
+    HistoryBusinessRowHead, HistoryError, HistoryEvent, HistoryEventBodyRef, HistoryEventKind,
+    HistoryEventMeta, HistoryEventRecord, HistoryReader, INLINE_BODY_MAX_BYTES,
+    INLINE_EVENT_MAX_BYTES, Result,
 };
 
 #[derive(Debug, Clone)]
@@ -351,4 +352,36 @@ fn enforce_max_u64(len: u64, max_bytes: Option<usize>) -> Result<()> {
         )));
     }
     Ok(())
+}
+
+// The execution receipt has a fixed internal key and is never a public body.
+pub(super) fn is_public_body_key(key: &str) -> bool {
+    key != crate::studio::storage::tool_task::BODY_KEY
+}
+
+pub(crate) fn public_event(mut record: HistoryEventRecord) -> Result<HistoryEventRecord> {
+    if !matches!(
+        record.kind,
+        HistoryEventKind::ToolCompleted | HistoryEventKind::ToolBackgrounded
+    ) {
+        return Ok(record);
+    }
+    let mut payload: serde_json::Value = serde_json::from_str(&record.payload_json)
+        .map_err(|_| HistoryError::Integrity("invalid tool history payload".into()))?;
+    if let Some(bodies) = payload
+        .get_mut("bodies")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        let count = bodies.len();
+        bodies.retain(|body| {
+            body["key"].as_str().is_none_or(is_public_body_key)
+                && body["reference"]["bodyKey"]
+                    .as_str()
+                    .is_none_or(is_public_body_key)
+        });
+        if bodies.len() != count {
+            record.payload_json = serde_json::to_string(&payload)?;
+        }
+    }
+    Ok(record)
 }

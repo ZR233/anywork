@@ -466,14 +466,7 @@ pub(crate) fn content_fields(
                     }
                 }
                 for answer in user_input.answers() {
-                    // validate_counts 已验证关联；正文始终来自公开投影，不回读私有值。
-                    if answer.is_redacted()
-                        || user_input.questions().iter().any(|question| {
-                            question.id == answer.question_id() && question.is_secret
-                        })
-                    {
-                        continue;
-                    }
+                    // validate_counts 已验证答案与原问题的关联。
                     let position =
                         question_position(user_input, answer.question_id()).ok_or_else(|| {
                             anyhow::anyhow!("validated timeline answer lost its question")
@@ -661,14 +654,10 @@ fn clear_user_input(user_input: &ThreadToolUserInput) -> ThreadToolUserInput {
                         .answers()
                         .iter()
                         .map(|answer| {
-                            if answer.is_redacted() {
-                                ThreadToolUserInputAnswer::redacted(answer.question_id().to_owned())
-                            } else {
-                                ThreadToolUserInputAnswer::new(
-                                    answer.question_id().to_owned(),
-                                    vec![String::new(); answer.answers().len()],
-                                )
-                            }
+                            ThreadToolUserInputAnswer::new(
+                                answer.question_id().to_owned(),
+                                vec![String::new(); answer.answers().len()],
+                            )
                         })
                         .collect(),
                 ))
@@ -970,7 +959,6 @@ mod tests {
                         id: question_id.into(),
                         header: "Confirmation".into(),
                         question: "Continue with this proposal?".into(),
-                        is_secret: false,
                         options: None,
                     }],
                     state,
