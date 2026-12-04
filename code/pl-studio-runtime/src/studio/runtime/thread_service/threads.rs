@@ -368,23 +368,21 @@ impl StudioRuntime {
                     )
                 {
                     let thread = thread.clone();
-                    tokio::task::spawn_blocking(move || {
-                        draft_start.advance(DraftStartState::NativeNeedsInput {
+                    draft_start
+                        .commit_state(DraftStartState::NativeNeedsInput {
                             thread: Box::new(thread),
                             error: failure,
                         })
-                    })
-                    .await??;
+                        .await?;
                 }
                 return Err(error);
             }
         };
         let response = StudioStartNewThreadResponse { thread, submission };
         let receipt = Box::new(response.clone());
-        tokio::task::spawn_blocking(move || {
-            draft_start.advance(DraftStartState::Settled { receipt })
-        })
-        .await??;
+        draft_start
+            .commit_state(DraftStartState::Settled { receipt })
+            .await?;
         if auto_title {
             self.title_tasks
                 .spawn(

@@ -9,13 +9,13 @@ use super::composer::{source::sources, staging::MAX_COMPOSER_ATTACHMENTS};
 use crate::resource_store::FileResourceStore;
 use crate::studio::ids::new_root_identity;
 use crate::studio::paths::StudioPaths;
-use crate::studio::store::thread_delete::DeletePhase;
 use crate::{
     AgentThreadIdentity, ComposerAttachmentSource, DelegationMode, DelegationPreference,
     NewThreadModelRoute, SessionConfigId, SessionConfigOptionValue, SessionModeId, StudioError,
     StudioErrorCode, ThreadId, ThreadWorkspaceMode,
 };
 
+mod migration;
 mod start;
 pub(super) use start::{DraftStart, RunningStarts};
 pub use start::{DraftStartRequest, DraftStartState};
@@ -143,28 +143,69 @@ impl StudioRuntime {
             .await?
     }
 
+    pub(in crate::studio::runtime) async fn retire_deleted_session_scope(
+        &self,
+        deletion: &crate::studio::store::thread_delete::ThreadDeleteOperation,
+    ) -> Result<()> {
+        let _scope = self.draft_lock.lock().await;
+        let paths = self.store.paths().clone();
+        let root = deletion.root_id.clone();
+        let member = deletion
+            .members
+            .iter()
+            .find(|member| member.identity.thread_id == root)
+            .map(|member| {
+                (
+                    member.identity.workspace_id.clone(),
+                    member.host_session.clone(),
+                    member.host_removal_started || member.host_deleted,
+                )
+            });
+        tokio::task::spawn_blocking(move || {
+            let Some(scope) =
+                read_draft_scope(&paths)?.filter(|scope| scope.thread_id.as_str() == root)
+            else {
+                return Ok(());
+            };
+            let conflict = || {
+                StudioError::new(
+                    StudioErrorCode::Conflict,
+                    "The active draft does not match the session being deleted",
+                    false,
+                )
+            };
+            ensure!(!scope.discarding && !scope.reopening, conflict());
+            let request = scope
+                .start
+                .filter(|request| request.thread_id == scope.thread_id)
+                .ok_or_else(conflict)?;
+            let (workspace, host_session, removal_started) = member.ok_or_else(conflict)?;
+            ensure!(request.workspace_id == workspace, conflict());
+            let start = DraftStart::bind(paths.clone(), request.clone())?;
+            let (source, target) = start.directory_presence()?;
+            ensure!(!source && (target || removal_started), conflict());
+            if target {
+                ensure!(start.root()? == host_session, conflict());
+                start.is_settled()?; // Check the journal's operation and identity even if still in flight.
+                let draft = start.read_draft()?;
+                ensure!(
+                    draft.content.workspace_id.as_deref() == Some(&workspace)
+                        && draft.revision == request.expected_revision,
+                    conflict()
+                );
+            }
+            retire_scope_if_matches(&paths, &request)
+        })
+        .await?
+    }
+
     pub async fn get_or_create_session_draft(&self) -> Result<SessionDraft> {
         let paths = self.store.paths().clone();
         let studio = self.clone();
         self.run_draft_command(async move {
             let initial_paths = paths.clone();
-            let mut active = tokio::task::spawn_blocking(move || {
-                read_json::<DraftScope>(&initial_paths, &initial_paths.draft_scope_file()?)
-            })
-            .await??;
-            if let Some(scope) = &active
-                && let Some(request) = &scope.start
-                && request.thread_id == scope.thread_id
-                && let Some(deletion) = studio.store.thread_delete(scope.thread_id.as_str()).await?
-                && matches!(
-                    deletion.phase,
-                    DeletePhase::DataDeleted | DeletePhase::Published
-                )
-            {
-                // Deletion can remove the promoted draft before the next composer opens.
-                // Replace the stale pointer only after the new draft has been saved.
-                active = None;
-            }
+            let active =
+                tokio::task::spawn_blocking(move || read_draft_scope(&initial_paths)).await??;
             let active = match active {
                 Some(scope) if scope.reopening => {
                     let request = scope
@@ -183,7 +224,7 @@ impl StudioRuntime {
                         if let Some(request) = active.start {
                             let start = DraftStart::bind(paths.clone(), request.clone())?;
                             if start.is_settled()? {
-                                std::fs::remove_file(&scope)?;
+                                retire_scope_if_matches(&paths, &request)?;
                             } else {
                                 let mut draft = start.read_draft()?;
                                 draft.active_start = Some(request);
@@ -343,7 +384,7 @@ impl StudioRuntime {
         self.run_draft_command(async move {
             let read_paths = paths.clone();
             let (root, reference) = tokio::task::spawn_blocking(move || -> Result<_> {
-                let active = read_json::<DraftScope>(&read_paths, &read_paths.draft_scope_file()?)?
+                let active = read_draft_scope(&read_paths)?
                     .filter(|scope| !scope.discarding && scope.thread_id == thread_id);
                 let root = match active {
                     Some(DraftScope {
@@ -677,8 +718,27 @@ fn finish_discard(paths: &StudioPaths, scope: &Path, thread_id: &ThreadId) -> Re
     Ok(())
 }
 
+// The existing JSON slot stores either an active scope or null. Replace it atomically
+// so successful handoff has the same durability as saving an editable draft.
+fn read_draft_scope(paths: &StudioPaths) -> Result<Option<DraftScope>> {
+    Ok(read_json::<Option<DraftScope>>(paths, &paths.draft_scope_file()?)?.flatten())
+}
+
+fn retire_scope_if_matches(paths: &StudioPaths, request: &DraftStartRequest) -> Result<()> {
+    if read_draft_scope(paths)?.is_some_and(|scope| {
+        scope.thread_id == request.thread_id && scope.start.as_ref() == Some(request)
+    }) {
+        write_json(
+            paths,
+            &paths.draft_scope_file()?,
+            &Option::<DraftScope>::None,
+        )?;
+    }
+    Ok(())
+}
+
 fn active_scope(paths: &StudioPaths, thread_id: &ThreadId) -> Result<DraftScope> {
-    read_json::<DraftScope>(paths, &paths.draft_scope_file()?)?
+    read_draft_scope(paths)?
         .filter(|scope| scope.thread_id == *thread_id)
         .ok_or_else(|| {
             StudioError::new(
@@ -708,8 +768,20 @@ fn load_revision(
 }
 
 fn validate_path(paths: &StudioPaths, path: &Path) -> Result<()> {
-    pl_tool::workspace::path_safety::validate_path_for_write(paths.home(), path)
-        .with_context(|| format!("unsafe draft path: {}", path.display()))
+    use pl_tool::workspace::path_safety::{PathSafetyError, validate_path_for_write};
+    validate_path_for_write(paths.home(), path).map_err(|error| {
+        let classification = match &error {
+            PathSafetyError::OutsideRoot { .. } | PathSafetyError::LinkOrReparse { .. } => {
+                StudioError::new(
+                    StudioErrorCode::Conflict,
+                    "The saved draft path is unsafe",
+                    false,
+                )
+            }
+            PathSafetyError::Io { .. } => StudioError::storage(),
+        };
+        anyhow::Error::new(error).context(classification)
+    })
 }
 
 fn read_json<T: DeserializeOwned>(paths: &StudioPaths, path: &Path) -> Result<Option<T>> {
