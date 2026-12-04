@@ -1097,10 +1097,9 @@ async fn rejected_acp_start_can_be_reopened_without_losing_its_draft() -> Result
             anyhow::bail!("the edited draft did not submit");
         };
         assert_eq!(target.thread_id, edited.identity.thread_id.as_str());
-        assert_eq!(
-            runtime.read_thread(&target.thread_id).await?.workspace_path,
-            project.path
-        );
+        let sessions = fixture.business_sessions()?;
+        let opened = sessions.last().context("actual ACP session/new")?;
+        assert_eq!(opened["cwd"], project.path);
         runtime.shutdown_runtime().await?;
     }
     Ok(())
