@@ -72,7 +72,10 @@ impl StudioRuntime {
                     return direct_result(studio.reconcile_draft_start(&start, journal).await?);
                 }
             };
-            if let Some(state) = studio.recover_native_before_input(&start, &draft.identity)? {
+            if let Some(state) = studio
+                .recover_native_before_input(&start, &draft.identity)
+                .await?
+            {
                 return direct_result(state);
             }
             studio.start_native_thread(request, start).await
@@ -120,7 +123,7 @@ impl StudioRuntime {
                 .start_acp_draft(start.clone(), content, input, None, request.config)
                 .await?;
             let persisted = outcome.clone();
-            tokio::task::spawn_blocking(move || start.advance(persisted)).await??;
+            start.commit_state(persisted).await?;
             Ok(outcome)
         })
         .await

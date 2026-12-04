@@ -692,6 +692,33 @@ async fn configuration_probe_filters_its_history_without_retiring_a_running_acco
 }
 
 #[tokio::test]
+async fn acp_first_input_releases_scope_before_session_deletion() -> Result<()> {
+    let fixture = Fixture::new("config").await?;
+    let runtime = &fixture.runtime;
+    let draft = save_start_draft(&fixture, crate::ThreadWorkspaceMode::Local).await?;
+    let request = draft_request(&fixture, &draft, "acp-handoff-before-delete");
+    let result = runtime.submit_session_draft(request.clone(), None).await?;
+    assert!(matches!(result, crate::DraftStartState::AcpSettled { .. }));
+    let scope = runtime.store.paths().draft_scope_file()?;
+    assert_eq!(std::fs::read(scope)?, b"null");
+    assert_eq!(
+        runtime.read_draft_start(request.clone()).await?,
+        Some(result)
+    );
+    runtime
+        .delete_thread(
+            "delete-acp-after-handoff".into(),
+            request.thread_id.to_string(),
+        )
+        .await?
+        .context("ACP session was deleted")?;
+    let next = runtime.get_or_create_session_draft().await?;
+    assert_ne!(next.identity, draft.identity);
+    runtime.shutdown_runtime().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn invalid_explicit_first_configuration_preserves_input_and_never_sends_prompt() -> Result<()>
 {
     let fixture = Fixture::new("config").await?;
@@ -706,6 +733,17 @@ async fn invalid_explicit_first_configuration_preserves_input_and_never_sends_pr
     });
     let draft = runtime
         .save_session_draft(draft.identity.thread_id, draft.revision, draft.content)
+        .await?;
+    let draft = runtime
+        .add_session_draft_attachments(
+            draft.identity.thread_id.clone(),
+            draft.revision,
+            "needs-input-attachment".into(),
+            vec![crate::ComposerAttachmentSource::Bytes {
+                filename: "pending.txt".into(),
+                bytes: std::sync::Arc::from(b"pending input".as_slice()),
+            }],
+        )
         .await?;
     let request = draft_request(&fixture, &draft, "invalid-first-configuration");
     let state = runtime.submit_session_draft(request.clone(), None).await?;
@@ -730,6 +768,17 @@ async fn invalid_explicit_first_configuration_preserves_input_and_never_sends_pr
         .read_session_retry_input(draft.identity.thread_id.clone())
         .await?
         .context("saved retry input")?;
+    let scope = runtime.store.paths().draft_scope_file()?;
+    assert_eq!(std::fs::read(scope)?, b"null");
+    assert_eq!(
+        runtime
+            .read_session_draft_attachment(
+                draft.identity.thread_id.clone(),
+                draft.attachments[0].id.clone()
+            )
+            .await?,
+        b"pending input"
+    );
     assert_eq!(recovered.content.text, draft.content.text);
     assert_eq!(recovered.active_start.as_ref(), Some(&request));
     assert_ne!(
