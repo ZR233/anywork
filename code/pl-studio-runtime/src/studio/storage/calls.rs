@@ -195,10 +195,7 @@ pub(crate) struct PerformanceSampleRow {
     pub(crate) call_count: Option<u64>,
 }
 
-/// 按（账号、冻结的目录配置模型、推理强度、请求档位）的数据库聚合分组。
-///
-/// 顶层统计身份是 (account_id, model_id)；推理强度与请求档位是组内二级细分。发送/返回模型
-/// 只是冻结诊断，不参与归组。
+/// 按账号、模型、推理强度及请求档位聚合；AGY 展示模型使用实测报告的模型名。
 #[derive(Debug, Clone)]
 pub(crate) struct PerformanceSummaryRow {
     pub(crate) account_id: String,
@@ -253,6 +250,7 @@ pub(crate) struct CallsStatisticsRead {
     pub(crate) costs: Option<Vec<SessionCostRollup>>,
     pub(crate) history: Option<Vec<PerformanceSampleRow>>,
     pub(crate) summary: Option<Vec<PerformanceSummaryRow>>,
+    pub(crate) native_summary: Option<Vec<PerformanceSummaryRow>>,
 }
 
 mod batch;
@@ -1014,7 +1012,7 @@ impl CallsStore {
         } else {
             None
         };
-        let (history, summary) = if request.performance {
+        let (history, summary, native_summary) = if request.performance {
             #[cfg(feature = "benchmarks")]
             {
                 self.writer.observation.recent_read_started();
@@ -1025,18 +1023,18 @@ impl CallsStore {
                     .observation
                     .increment(observation::Metric::PerformanceSummarySql);
             }
-            (
-                Some(performance::read_history(&tx, PERFORMANCE_SAMPLE_LIMIT as u32).await?),
-                Some(performance::read_summary(&tx).await?),
-            )
+            let history = performance::read_history(&tx, PERFORMANCE_SAMPLE_LIMIT as u32).await?;
+            let (summary, native_summary) = performance::read_summary(&tx).await?;
+            (Some(history), Some(summary), Some(native_summary))
         } else {
-            (None, None)
+            (None, None, None)
         };
         tx.commit().await?;
         Ok(CallsStatisticsRead {
             costs,
             history,
             summary,
+            native_summary,
         })
     }
 }

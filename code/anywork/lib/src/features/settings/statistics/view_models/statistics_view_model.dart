@@ -99,6 +99,18 @@ class StatisticsViewModel extends _$StatisticsViewModel {
     state = _derive(_repository.state);
   }
 
+  void openHistoryForModel(String filterKey) {
+    _modelFilter = filterKey;
+    _effortFilter = null;
+    _serviceTierFilter = null;
+    _observationFilters = emptyObservationFilters;
+    _mismatchesOnly = false;
+    _section = StatisticsSection.history;
+    _historyPageIndex = 0;
+    _reconciledSnapshot = null;
+    state = _derive(_repository.state);
+  }
+
   void selectPage(int pageIndex) {
     final next = pageIndex.clamp(0, state.pageCount - 1);
     if (next == state.pageIndex) return;

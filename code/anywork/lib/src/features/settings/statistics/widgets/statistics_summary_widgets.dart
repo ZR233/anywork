@@ -13,12 +13,14 @@ class StatisticsSummarySection extends StatelessWidget {
     required this.compact,
     required this.summaries,
     required this.showEmptyState,
+    this.onOpenHistoryForModel,
     super.key,
   });
 
   final bool compact;
   final List<StatisticsSummary> summaries;
   final bool showEmptyState;
+  final ValueChanged<String>? onOpenHistoryForModel;
 
   @override
   Widget build(BuildContext context) {
@@ -38,7 +40,11 @@ class StatisticsSummarySection extends StatelessWidget {
         else if (summaries.isEmpty)
           const SizedBox.shrink()
         else if (compact)
-          for (final summary in summaries) _CompactSummaryCard(summary: summary)
+          for (final summary in summaries)
+            _CompactSummaryCard(
+              summary: summary,
+              onOpenHistoryForModel: onOpenHistoryForModel,
+            )
         else
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
@@ -85,6 +91,7 @@ class StatisticsSummarySection extends StatelessWidget {
                             summary.modelId,
                           ),
                           summary: summary,
+                          onOpenHistoryForModel: onOpenHistoryForModel,
                         ),
                       ),
                       DataCell(Text(context.l10n.statisticsGroupTotal)),
@@ -185,9 +192,13 @@ class StatisticsSummarySection extends StatelessWidget {
 }
 
 class _CompactSummaryCard extends StatelessWidget {
-  const _CompactSummaryCard({required this.summary});
+  const _CompactSummaryCard({
+    required this.summary,
+    required this.onOpenHistoryForModel,
+  });
 
   final StatisticsSummary summary;
+  final ValueChanged<String>? onOpenHistoryForModel;
 
   @override
   Widget build(BuildContext context) => SettingsResourceRow(
@@ -233,6 +244,18 @@ class _CompactSummaryCard extends StatelessWidget {
           ),
         ],
       ),
+      if (onOpenHistoryForModel != null)
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton.icon(
+            key: ValueKey(
+              'statistics-summary-history-${summary.accountId}-${summary.modelId}',
+            ),
+            onPressed: () => onOpenHistoryForModel!(summary.filterKey),
+            icon: const Icon(Icons.history, size: 18),
+            label: Text(context.l10n.settingsStatisticsHistoryTitle),
+          ),
+        ),
       if (summary.effortBreakdowns.isNotEmpty) ...[
         const SizedBox(height: 10),
         Text(
@@ -265,27 +288,52 @@ class _CompactSummaryCard extends StatelessWidget {
 }
 
 class _ModelLabel extends StatelessWidget {
-  const _ModelLabel({required this.summary, super.key});
+  const _ModelLabel({
+    required this.summary,
+    required this.onOpenHistoryForModel,
+    super.key,
+  });
 
   final StatisticsSummary summary;
+  final ValueChanged<String>? onOpenHistoryForModel;
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.center,
       children: [
-        Text(
-          statisticsIdentityLabel(context, summary.modelId),
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
+        Flexible(
+          fit: FlexFit.loose,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                statisticsIdentityLabel(context, summary.modelId),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              Text(
+                '${statisticsIdentityLabel(context, summary.accountDisplayName)} · ${statisticsIdentityLabel(context, summary.accountId)}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.labelSmall
+                    ?.copyWith(color: context.colors.onSurfaceVariant),
+              ),
+            ],
+          ),
         ),
-        Text(
-          '${statisticsIdentityLabel(context, summary.accountDisplayName)} · ${statisticsIdentityLabel(context, summary.accountId)}',
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: Theme.of(context).textTheme.labelSmall
-              ?.copyWith(color: context.colors.onSurfaceVariant),
-        ),
+        if (onOpenHistoryForModel != null)
+          IconButton(
+            key: ValueKey('statistics-summary-history:${summary.filterKey}'),
+            tooltip: context.l10n.settingsStatisticsHistoryTitle,
+            onPressed: () => onOpenHistoryForModel!(summary.filterKey),
+            icon: const Icon(Icons.history),
+            visualDensity: VisualDensity.compact,
+            constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
+            padding: EdgeInsets.zero,
+          ),
       ],
     );
   }

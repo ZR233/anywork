@@ -24,6 +24,7 @@ class StatisticsView extends StatefulWidget {
     required this.onRefresh,
     required this.onSectionChanged,
     required this.onPageChanged,
+    this.onOpenHistoryForModel,
     super.key,
   });
 
@@ -37,6 +38,7 @@ class StatisticsView extends StatefulWidget {
   final VoidCallback onRefresh;
   final ValueChanged<StatisticsSection> onSectionChanged;
   final ValueChanged<int> onPageChanged;
+  final ValueChanged<String>? onOpenHistoryForModel;
 
   @override
   State<StatisticsView> createState() => _StatisticsViewState();
@@ -193,6 +195,7 @@ class _StatisticsViewState extends State<StatisticsView> {
                     compact: compact,
                     summaries: state.pageSummaries,
                     showEmptyState: snapshot != null && !state.isRefreshing,
+                    onOpenHistoryForModel: widget.onOpenHistoryForModel,
                   ),
                 )
               else if (state.filteredHistory.isEmpty) ...[

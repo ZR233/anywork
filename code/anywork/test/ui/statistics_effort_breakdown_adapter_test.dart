@@ -871,6 +871,127 @@ void main() {
     },
   );
 
+  for (final wide in [false, true]) {
+    testWidgets(
+      'summary action opens only that account model history and clears filters '
+      '(${wide ? 'wide' : 'compact'})',
+      (tester) async {
+        final base = _snapshot();
+        final baseSummary = base.summaries.single;
+        final accountB = StatisticsSummary(
+          accountId: 'account-b',
+          accountDisplayName: 'Beta',
+          modelId: baseSummary.modelId,
+          sampleCount: baseSummary.sampleCount,
+          completionTokens: baseSummary.completionTokens,
+          totalTtftMillis: baseSummary.totalTtftMillis,
+          ttftSampleCount: baseSummary.ttftSampleCount,
+          totalResponseMillis: baseSummary.totalResponseMillis,
+          tokensPerSecond: baseSummary.tokensPerSecond,
+          averageTtftMillis: baseSummary.averageTtftMillis,
+          averageResponseMillis: baseSummary.averageResponseMillis,
+          effortBreakdowns: baseSummary.effortBreakdowns,
+        );
+        final snapshot = StatisticsSnapshot(
+          ownerEpoch: base.ownerEpoch,
+          feedId: base.feedId,
+          publicationRevision: base.publicationRevision,
+          summariesRevision: base.summariesRevision,
+          historyRevision: base.historyRevision,
+          summaries: [...base.summaries, accountB],
+          history: [
+            ...base.history,
+            _windowSample(4, base.history.first, accountId: 'account-b'),
+          ],
+          statisticsPending: false,
+          statisticsGap: false,
+          readFailed: false,
+        );
+        final repository = _FixtureStatisticsRepository(snapshot);
+        await _pumpStatistics(
+          tester,
+          repository,
+          logicalSize: Size(wide ? 1320 : 420, 1000),
+        );
+        await tester.pumpAndSettle();
+        final container = ProviderScope.containerOf(
+          tester.element(find.byType(StatisticsConnector)),
+        );
+        final vm = container.read(statisticsViewModelProvider.notifier);
+        vm.selectModel('stale-model');
+        vm.selectEffort('stale-effort');
+        vm.selectServiceTier('stale-tier');
+        vm.selectObservations((
+          source: StatisticsSource.nativeApi,
+          evidence: StatisticsEvidence.measured,
+          account: 'account-b',
+          agent: const AgentKey(
+            sessionId: 'stale-session',
+            agentId: 'stale-agent',
+          ),
+        ));
+        vm.setMismatchesOnly(true);
+        vm.selectSection(StatisticsSection.summaries);
+        expect(repository.refreshCalls, 0);
+
+        final action = find.byKey(
+          wide
+              ? ValueKey('statistics-summary-history:${baseSummary.filterKey}')
+              : const ValueKey(
+                  'statistics-summary-history-account-a-shared-model',
+                ),
+        );
+        final summaryLabel = find.byKey(
+          StudioDriverKeys.statisticsSummaryRow('account-a', 'shared-model'),
+        );
+        expect(action, findsOneWidget);
+        if (wide) {
+          final button = tester.widget<IconButton>(action);
+          expect(button.tooltip, 'Call history');
+          expect(
+            find.descendant(
+              of: summaryLabel,
+              matching: find.text('Alpha · account-a'),
+            ),
+            findsOneWidget,
+          );
+        } else {
+          expect(
+            find.descendant(of: summaryLabel, matching: find.text('2')),
+            findsOneWidget,
+          );
+        }
+        expect(tester.takeException(), isNull);
+        await tester.ensureVisible(action);
+        await tester.tap(action);
+        await tester.pumpAndSettle();
+
+        final state = container.read(statisticsViewModelProvider);
+        expect(state.section, StatisticsSection.history);
+        expect(state.modelFilter, baseSummary.filterKey);
+        expect(state.effortFilter, isNull);
+        expect(state.serviceTierFilter, isNull);
+        expect(state.observationFilters, emptyObservationFilters);
+        expect(state.mismatchesOnly, isFalse);
+        expect(state.historyPageIndex, 0);
+        expect(state.filteredHistory.map((sample) => sample.callId), [
+          'call-1',
+          'call-2',
+        ]);
+        expect(
+          find.byKey(
+            StudioDriverKeys.statisticsHistoryCall(
+              snapshot.history.first.callKey,
+            ),
+          ),
+          findsOneWidget,
+        );
+        expect(repository.refreshCalls, 0);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
   testWidgets('narrow width keeps filters visible without overflow', (
     tester,
   ) async {
