@@ -144,6 +144,9 @@ mod schema_admission_tests {
         // An interruption before the checkpoint transaction can leave this exact shape, but
         // the same shape can also come from an unrelated empty schema-24 store.
         let db = raw_database(&paths.history_database()).await?;
+        // Match the frozen History writer before testing admission; a generic SQLite
+        // database would start in rollback-journal mode instead.
+        db.execute_unprepared("PRAGMA journal_mode = WAL").await?;
         super::history_migration::schema24::initialize(&db, thread, paths.root()).await?;
         db.close().await?;
 
