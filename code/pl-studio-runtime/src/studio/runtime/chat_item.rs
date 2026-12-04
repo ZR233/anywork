@@ -8,9 +8,7 @@ use crate::{
 };
 use crate::{ExecutionItem, ExecutionShape};
 mod history;
-use crate::chat::{
-    ChatContent, ChatContentKey, ChatContents, ChatDraft, ChatKey, ContentData, ContentDescriptor,
-};
+use crate::chat::{ChatContent, ChatContentKey, ChatKey, ContentData, ContentDescriptor};
 use any_agent::model::{ContentBlock, presentation::PresentationPart};
 use anyhow::{Result, ensure};
 pub(crate) use history::{
@@ -58,6 +56,7 @@ pub(crate) const TOOL_RESULT_FIELD: &str = "tool.result";
 pub(crate) const TOOL_OUTPUT_ARTIFACTS_FIELD: &str = "tool.output-artifacts";
 pub(crate) const TOOL_USER_INPUT_FIELD: &str = "tool.user-input.";
 pub(crate) const RAW_PAYLOAD_FIELD: &str = "raw.payload.";
+#[cfg(test)]
 const INLINE_BODY_BYTES: usize = 4096;
 
 /// Only canonical member body roles belong to the small provenance header. Structured details
@@ -124,7 +123,7 @@ pub(crate) fn completion_draft(
     source_effect_seq: u64,
     database_id: &str,
     original_body: Option<(BodyKey, Arc<ContentBlock>)>,
-) -> Result<ChatDraft> {
+) -> Result<CompletionDraft> {
     ensure!(
         item.is_terminal(),
         "cannot publish a nonterminal timeline item"
@@ -176,7 +175,7 @@ pub(crate) fn background_started_draft(
     source_effect_seq: u64,
     started_at: i64,
     database_id: &str,
-) -> Result<ChatDraft> {
+) -> Result<CompletionDraft> {
     let ExecutionShape::Tool(tool) = item.state() else {
         anyhow::bail!("background acknowledgement has no tool invocation");
     };
@@ -223,16 +222,56 @@ struct CompletionStamp<'a> {
     sealed_at: i64,
 }
 
+/// In-memory completion before the History envelope is written.
+#[derive(Debug)]
+pub(crate) struct CompletionDraft {
+    pub(crate) item_id: String,
+    pub(crate) query_class: String,
+    pub(crate) parent_id: Option<ChatKey>,
+    pub(crate) atom: crate::ChatAtom,
+    pub(crate) payload: serde_json::Value,
+    pub(crate) contents: Vec<ChatContent>,
+}
+
+#[cfg(test)]
+impl CompletionDraft {
+    pub(crate) fn to_legacy_draft(&self, database: &str) -> Result<crate::chat::ChatDraft> {
+        let owner = ContentOwner::Item {
+            item_id: self.item_id.clone(),
+        };
+        let mut payload = self.payload.clone();
+        payload["bodies"] = self
+            .contents
+            .iter()
+            .map(|content| body_envelope(content, database, &owner))
+            .collect::<Result<Vec<_>>>()?
+            .into();
+        Ok(crate::chat::ChatDraft {
+            item_id: self.item_id.clone(),
+            query_class: self.query_class.clone(),
+            parent_id: self.parent_id.clone(),
+            metadata: serde_json::to_vec(&self.atom)?.into(),
+            payload: serde_json::to_vec(&payload)?.into(),
+            contents: Arc::new(
+                self.contents
+                    .iter()
+                    .map(|content| (content.descriptor.key.clone(), Arc::new(content.clone())))
+                    .collect(),
+            ),
+        })
+    }
+}
+
+#[cfg(test)]
 fn body_envelope(
     content: &ChatContent,
     database_id: &str,
     owner: &ContentOwner,
-    allow_inline: bool,
 ) -> Result<serde_json::Value> {
     let mut body = serde_json::json!({
         "key":content.descriptor.key.key, "byteLength":content.descriptor.byte_length
     });
-    if allow_inline && content.data.len() <= INLINE_BODY_BYTES {
+    if content.data.len() <= INLINE_BODY_BYTES {
         body["inline"] =
             serde_json::to_value(content.data.range(0, content.data.len())?.as_bytes())?;
     } else {
@@ -282,7 +321,7 @@ fn freeze(
     descriptor: serde_json::Value,
     bodies: &mut BTreeMap<BodyKey, Arc<ContentBlock>>,
     metadata: Option<crate::ChatAtom>,
-) -> Result<ChatDraft> {
+) -> Result<CompletionDraft> {
     let CompletionStamp {
         id,
         source_effect_seq,
@@ -299,31 +338,22 @@ fn freeze(
         item_id: id.to_owned(),
     };
     let owner_key = crate::studio::content_owner_key(&owner)?;
-    let mut contents = ChatContents::new();
-    let mut body_envelopes = Vec::with_capacity(bodies.len());
-    for (position, block) in bodies.iter() {
-        let key = position.as_key();
-        let byte_length = block.len() as u64;
-        // Index once at ownership handoff. Large bodies never flatten to encode the envelope.
-        let content_key = ChatContentKey {
-            owner: owner_key.clone(),
-            key: key.clone(),
-        };
-        let content = Arc::new(ChatContent {
+    let contents = bodies
+        .iter()
+        .map(|(position, block)| ChatContent {
             descriptor: ContentDescriptor {
-                key: content_key,
-                byte_length,
+                key: ChatContentKey {
+                    owner: owner_key.clone(),
+                    key: position.as_key(),
+                },
+                byte_length: block.len() as u64,
                 generation: 1,
                 media_type: Some("text/plain; charset=utf-8".into()),
             },
             data: ContentData::text(block.clone()),
-        });
-        let body = body_envelope(&content, database_id, &owner, true)?;
-        contents.insert(content.descriptor.key.clone(), content);
-        body_envelopes.push(body);
-    }
-    let mut envelope =
-        payload_envelope(item.state(), descriptor, body_envelopes, source_effect_seq)?;
+        })
+        .collect();
+    let mut envelope = payload_envelope(item.state(), descriptor, Vec::new(), source_effect_seq)?;
     envelope["sealedAt"] = sealed_at.into();
     if !item.turn_id.is_empty() {
         envelope["turnId"] = item.turn_id.clone().into();
@@ -356,7 +386,7 @@ fn freeze(
         };
     }
     atom.contents = atom_contents(database_id, &owner, bodies.keys()).collect();
-    Ok(ChatDraft {
+    Ok(CompletionDraft {
         item_id: id.into(),
         query_class: if atom.kind == crate::ChatAtomKind::Inference {
             "execution"
@@ -365,9 +395,9 @@ fn freeze(
         }
         .into(),
         parent_id,
-        metadata: serde_json::to_vec(&atom)?.into(),
-        payload: Arc::from(serde_json::to_vec(&envelope)?),
-        contents: Arc::new(contents),
+        atom,
+        payload: envelope,
+        contents,
     })
 }
 
@@ -882,7 +912,8 @@ mod tests {
         );
         assert!(atom(&text("not-a-tool", String::new())).wait.is_none());
 
-        let handoff = background_started_draft(&active, "task", "accepted", 3, 12, "database")?;
+        let handoff = background_started_draft(&active, "task", "accepted", 3, 12, "database")?
+            .to_legacy_draft("database")?;
         let handoff_atom: ChatAtom = serde_json::from_slice(&handoff.metadata)?;
         assert!(handoff_atom.wait.is_none());
         assert!(
@@ -904,7 +935,8 @@ mod tests {
             Some(ready.clone()),
         );
         assert!(atom(&terminal).wait.is_none());
-        let draft = completion_draft(&terminal, 4, "database", None)?;
+        let draft =
+            completion_draft(&terminal, 4, "database", None)?.to_legacy_draft("database")?;
         let metadata: serde_json::Value = serde_json::from_slice(&draft.metadata)?;
         assert!(metadata.get("wait").is_none());
         let decoded: ChatAtom = serde_json::from_value(metadata)?;
@@ -1014,7 +1046,9 @@ mod tests {
                 ] {
                     let projected_atom = if expected_outcome.is_some() {
                         serde_json::from_slice::<ChatAtom>(
-                            &completion_draft(&item, 4, "database", None)?.metadata,
+                            &completion_draft(&item, 4, "database", None)?
+                                .to_legacy_draft("database")?
+                                .metadata,
                         )?
                     } else {
                         atom(&item)
@@ -1068,7 +1102,7 @@ mod tests {
     -> Result<()> {
         let body = "汉📖".repeat(4000);
         let item = text("text", body.clone());
-        let draft = completion_draft(&item, 7, "database", None)?;
+        let draft = completion_draft(&item, 7, "database", None)?.to_legacy_draft("database")?;
         let envelope: serde_json::Value = serde_json::from_slice(&draft.payload)?;
         assert_eq!(envelope["contract"], "anywork.chat/1");
         assert_eq!(envelope["type"], "text");
@@ -1124,7 +1158,10 @@ mod tests {
             content.data.range((body.len() - 7) as u64, 7)?.as_bytes(),
             "汉📖".as_bytes()
         );
-        assert_eq!(completion_draft(&item, 7, "database", None)?, draft);
+        assert_eq!(
+            completion_draft(&item, 7, "database", None)?.to_legacy_draft("database")?,
+            draft
+        );
         Ok(())
     }
 
@@ -1146,7 +1183,8 @@ mod tests {
                 ThreadToolState::Running(crate::RunningThreadTool::new(String::new())),
             )),
         );
-        let draft = background_started_draft(&item, "task", "accepted", 3, 12, "database")?;
+        let draft = background_started_draft(&item, "task", "accepted", 3, 12, "database")?
+            .to_legacy_draft("database")?;
         let atom: crate::ChatAtom = serde_json::from_slice(&draft.metadata)?;
         assert_eq!(atom.id, item.id);
         assert_ne!(draft.item_id, atom.id);
@@ -1180,7 +1218,8 @@ mod tests {
     #[test]
     fn short_body_boundary_is_exact_and_retains_the_manifest() -> Result<()> {
         for len in [0, 4096, 4097] {
-            let draft = completion_draft(&text("short", "x".repeat(len)), 3, "database", None)?;
+            let draft = completion_draft(&text("short", "x".repeat(len)), 3, "database", None)?
+                .to_legacy_draft("database")?;
             let envelope: serde_json::Value = serde_json::from_slice(&draft.payload)?;
             let body = &envelope["bodies"][0];
             assert_eq!(body.get("inline").is_some(), len <= 4096);
@@ -1221,7 +1260,8 @@ mod tests {
                     )),
                 )),
             );
-            let draft = completion_draft(&item, 3, "database", None)?;
+            let draft =
+                completion_draft(&item, 3, "database", None)?.to_legacy_draft("database")?;
             assert_eq!(draft.query_class, "conversation");
             let envelope: serde_json::Value = serde_json::from_slice(&draft.payload)?;
             assert_eq!(
@@ -1262,7 +1302,8 @@ mod tests {
                 serde_json::to_value(descriptor::item_descriptor(&shell)?)?,
                 &mut blocks,
                 None,
-            )?;
+            )?
+            .to_legacy_draft("database")?;
             let metadata: ChatAtom = serde_json::from_slice(&draft.metadata)?;
             assert_eq!(metadata.content_present, Some(expected));
         }
@@ -1284,8 +1325,7 @@ mod tests {
                 ThreadContentLifecycle::completed(11),
             ),
         ));
-        let metadata: ChatAtom =
-            serde_json::from_slice(&completion_draft(&item, 1, "database", None)?.metadata)?;
+        let metadata = completion_draft(&item, 1, "database", None)?.atom;
         assert_eq!(metadata.content_present, Some(true));
         Ok(())
     }

@@ -97,28 +97,6 @@ pub(in crate::studio) struct PendingHandoff {
     pub(super) mode: HandoffMode,
 }
 
-impl PendingHandoff {
-    pub(in crate::studio) fn extra_retained_bytes(&self) -> u64 {
-        0
-    }
-
-    fn hand_over(
-        &self,
-        channel: &HistoryChannel,
-        slot: &ObservationSlot,
-    ) -> Result<Option<Arc<any_agent::thread::inbox::ThreadMessage>>> {
-        let sequence = self.prepared.sequence;
-        if !self.admitted && !channel.prepare(Arc::clone(&self.prepared)) {
-            anyhow::bail!("reliable channel refused the handoff of live Thread commit {sequence}");
-        }
-        if let Some(turn) = crate::studio::thread_projection::prepared_terminal_turn(&self.prepared)
-        {
-            slot.set_last_turn(Arc::new(turn));
-        }
-        Ok(self.prepared.parent_report.clone())
-    }
-}
-
 impl LiveOwner {
     pub(super) async fn open(
         projector: &ObservationServices,
@@ -138,8 +116,13 @@ impl LiveOwner {
             .transpose()?
             .flatten()
             .context("execution has no storage binding")?;
-        conversation.attach_execution(&binding).await?;
         let history = projector.store.history(&id).await?;
+        conversation.validate_history(&history)?;
+        anyhow::ensure!(
+            Arc::ptr_eq(&channel, &binding.channel),
+            "observer has a stale History channel"
+        );
+        conversation.attach_execution(&binding)?;
         let history_reader = history.reader();
         let runtime_epoch = handle.runtime_epoch();
         let bus = MetaEventBus::open(history.clone(), runtime_epoch);
@@ -261,23 +244,17 @@ impl LiveOwner {
     /// model/tool admission at a safe gap, so it has to see this number; nothing here waits for a
     /// GUI, because the owner publishes whether or not anyone is subscribed.
     fn retention(&self) -> ProjectionRetention {
-        // The activity summary and its bounded resident detail are resident facts of the same owner,
-        // so they belong to the same Thread budget instead of living outside it.
-        let mut bytes = self.retained.projection.retained_bytes();
-        // The pending handoff batch is real resident product content this owner still holds. It is
-        // charged here — under the same Thread budget — until the reliable channel takes it over;
-        // the queue's own `ThreadWrite` Arc is the very object admission already charged, so only
-        // the prepared content is added and no body is counted twice in steady state.
-        let pending = self.retained.pending.as_ref().and_then(|pending| {
-            bytes = bytes.saturating_add(pending.extra_retained_bytes());
-            (!pending.admitted).then(|| PendingProjectionRetention {
-                sequence: pending.prepared.sequence,
-                prepared_bytes: pending.prepared.retained_bytes(),
-            })
-        });
         ProjectionRetention {
-            resident_bytes: bytes,
-            pending,
+            resident_bytes: self.retained.projection.retained_bytes(),
+            pending: self
+                .retained
+                .pending
+                .as_ref()
+                .filter(|pending| !pending.admitted)
+                .map(|pending| PendingProjectionRetention {
+                    sequence: pending.prepared.sequence,
+                    prepared_bytes: pending.prepared.retained_bytes(),
+                }),
         }
     }
 
@@ -285,30 +262,14 @@ impl LiveOwner {
         self.channel.set_projection_retention(self.retention())
     }
 
-    /// Projects one admitted write into the session, broadcasts its live changes and hands the very
-    /// same immutable batch to the Thread's reliable save channel.
-    ///
-    /// The batch is published before it is handed over, so the writer can only ever confirm a body
-    /// the shared window already holds: there is no save-before-publish interleaving to lose.
-    ///
-    /// The producer cut and retained RAM material supply every projection fact. No History lookup
-    /// supplements a released body, and the writer never re-projects an execution effect.
+    /// Projects the original cut once. Retry resumes the retained handoff.
     pub(super) async fn advance(
         &mut self,
         services: &ObservationServices,
         write: &Arc<HistoryExport>,
         snapshot: &ThreadSnapshot,
-    ) -> Result<Option<Arc<any_agent::thread::inbox::ThreadMessage>>> {
-        self.project_write(services, write, snapshot).await
-    }
-
-    /// Folds one admitted write into the shared session and the reliable save channel.
-    async fn project_write(
-        &mut self,
-        services: &ObservationServices,
-        write: &Arc<HistoryExport>,
-        snapshot: &ThreadSnapshot,
-    ) -> Result<Option<Arc<any_agent::thread::inbox::ThreadMessage>>> {
+        mode: HandoffMode,
+    ) -> Result<()> {
         let effect = &write.effect;
         anyhow::ensure!(
             self.retained.pending.is_none(),
@@ -334,9 +295,8 @@ impl LiveOwner {
             write: Arc::clone(write),
             prepared,
             terminal: None,
-            mode: HandoffMode::Live,
+            mode,
         });
-        self.publish_retained()?;
         let result = self.finish_pending(services, snapshot).await;
         tracing::debug!(
             target: "conversation_work",
@@ -352,7 +312,7 @@ impl LiveOwner {
         &mut self,
         services: &ObservationServices,
         snapshot: &ThreadSnapshot,
-    ) -> Result<Option<Arc<any_agent::thread::inbox::ThreadMessage>>> {
+    ) -> Result<()> {
         self.publish_retained()?;
         self.prepare_parent_report()?;
         self.prepare_terminal_delivery(services)?;
@@ -362,11 +322,9 @@ impl LiveOwner {
             .pending
             .as_ref()
             .is_some_and(|pending| !pending.admitted);
-        self.binding.conversation.admit_prepared(
-            &self.binding,
-            &self.channel,
-            &mut self.retained,
-        )?;
+        self.binding
+            .conversation
+            .admit_prepared(&self.binding, &mut self.retained)?;
         if newly_admitted && let Some(pending) = &self.retained.pending {
             self.bus.observe_effect(
                 pending.write.effect.turn.as_ref(),
@@ -374,7 +332,6 @@ impl LiveOwner {
                 crate::history::milliseconds_from_seconds(pending.prepared.committed_at)?,
             );
         }
-        self.publish_retained()?;
         if let (Some(exporter), Some(pending)) = (&services.run_export, &self.retained.pending)
             && (pending.mode == HandoffMode::Live
                 || exporter.should_admit_behind_effect(&self.thread.id, pending.prepared.sequence))
@@ -395,13 +352,13 @@ impl LiveOwner {
             ))
             .await;
         }
-        let report = self.handover_pending(services)?;
+        self.complete_handoff();
         let latest_last_turn = self.slot.last_turn().map(|turn| (*turn).clone());
         if latest_last_turn != self.last_turn_published {
             self.last_turn_published = latest_last_turn;
             self.publish_session_meta(snapshot)?;
         }
-        Ok(report)
+        Ok(())
     }
 
     /// Freezes the managed terminal-delivery authority beside the retained batch.
@@ -553,51 +510,15 @@ impl LiveOwner {
         Ok(())
     }
 
-    /// Hands the retained batch to the reliable channel, or keeps it fully retained.
-    ///
-    /// Nothing in here awaits: the channel's decision, the terminal and realtime publications, the
-    /// slot release and the budget update form one boundary, so the batch is either still this
-    /// owner's responsibility with an explicit refusal, or handed over with its facts published
-    /// exactly once. `prepare` accepting is the explicit handoff, not a durability confirmation —
-    /// durability remains the writer's own watermark.
-    fn handover_pending(
-        &mut self,
-        _services: &ObservationServices,
-    ) -> Result<Option<Arc<any_agent::thread::inbox::ThreadMessage>>> {
-        let Some(pending) = self.retained.pending.as_ref() else {
-            return Ok(None);
-        };
-        let sequence = pending.prepared.sequence;
-        let handed_over = pending.hand_over(&self.channel, &self.slot);
-        let report = match handed_over {
-            Ok(report) => report,
-            Err(error) => {
-                // A durable replay has no queue entry to accept. Its stored original remains the
-                // receipt, and the managed delivery may only reconcile from that durable source.
-                if self.channel.delivery_retry_mark().0 < sequence {
-                    return Err(error);
-                }
-                if let Some(terminal) = self
-                    .retained
-                    .pending
-                    .as_mut()
-                    .and_then(|pending| pending.terminal.as_mut())
-                {
-                    let terminal = Arc::make_mut(terminal);
-                    terminal
-                        .revocation
-                        .fetch_max(sequence, std::sync::atomic::Ordering::AcqRel);
-                    terminal.source = ReviewDeliverySource::Reconciliation;
-                    terminal.wake = false;
-                }
-                None
-            }
-        };
-        let terminal = self
-            .retained
-            .pending
-            .as_mut()
-            .and_then(|pending| pending.terminal.take());
+    /// The reliable channel owns the prepared batch. Finish transferring its product obligations.
+    fn complete_handoff(&mut self) {
+        let pending = self.retained.pending.take().expect("admitted handoff");
+        if let Some(turn) =
+            crate::studio::thread_projection::prepared_terminal_turn(&pending.prepared)
+        {
+            self.slot.set_last_turn(Arc::new(turn));
+        }
+        let terminal = pending.terminal;
         if let Some(terminal) = terminal {
             let mut transfer = self
                 .terminal_transfer
@@ -609,9 +530,6 @@ impl LiveOwner {
             );
             *transfer = Some(terminal);
         }
-        self.retained.pending = None;
-        self.publish_retained()?;
-        Ok(report)
     }
 
     /// Freezes the original terminal report of the retained batch into its prepared content.
@@ -679,53 +597,6 @@ impl LiveOwner {
         // The report is now part of the retained batch: the Thread budget sees it before any
         // handoff attempt, and a refused handoff keeps the batch together with its report.
         self.publish_retained()?;
-        Ok(())
-    }
-
-    /// Hands one admitted effect this owner installed *behind* to the reliable save channel.
-    ///
-    /// The Thread's initialization commits before the assembler publishes the observation, so those
-    /// effects are already part of the snapshot this projection was seeded from and are never
-    /// replayed as live frames. The history writer still owes them a durable row, so the same single
-    /// projection folds their content into memory here — once, and never the writer projecting the
-    /// effect itself.
-    pub(super) async fn prepare_behind(
-        &mut self,
-        services: &ObservationServices,
-        write: &Arc<HistoryExport>,
-        snapshot: &ThreadSnapshot,
-    ) -> Result<()> {
-        let projected = self.retained.projection.prepare_committed(
-            (&self.thread).into(),
-            &write.effect,
-            &write.state,
-        );
-        let prepared = match projected {
-            Ok(prepared) => prepared,
-            Err(error) => {
-                self.channel.fail_projection(
-                    write.effect.sequence,
-                    format!("live Thread projection failed: {error}"),
-                );
-                return Err(anyhow::anyhow!("live Thread projection failed: {error}"));
-            }
-        };
-        if let Some(pending) = self.retained.pending.as_ref() {
-            anyhow::bail!(
-                "live projection still owes the handoff of commit {} before taking over commit {}",
-                pending.write.effect.sequence,
-                write.effect.sequence
-            );
-        }
-        self.retained.pending = Some(PendingHandoff {
-            admitted: false,
-            write: Arc::clone(write),
-            prepared,
-            terminal: None,
-            mode: HandoffMode::Behind,
-        });
-        self.publish_retained()?;
-        self.finish_pending(services, snapshot).await?;
         Ok(())
     }
 

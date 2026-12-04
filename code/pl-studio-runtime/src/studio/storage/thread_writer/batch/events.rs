@@ -216,7 +216,7 @@ pub(crate) fn delivery_event(
 
 async fn repair_turn(
     history: &HistoryStore,
-    prior_events: &[HistoryEvent],
+    prior_events: &[std::sync::Arc<[HistoryEvent]>],
     call_id: &str,
 ) -> Result<String> {
     // The original can precede the repair in this same atomic prefix. The writer must not
@@ -224,6 +224,7 @@ async fn repair_turn(
     let original_id = tool_id(call_id);
     if let Some(turn_id) = prior_events
         .iter()
+        .flat_map(|segment| segment.iter())
         .find(|event| {
             event.event_id == original_id
                 && event.kind == HistoryEventKind::ToolCompleted
@@ -242,7 +243,7 @@ async fn repair_turn(
         .turn_id)
 }
 
-/// Encodes one committed effect without consulting the desktop catalog or live feed.
+/// Builds storage-owned rows that precede the effect’s already prepared completion events.
 pub(in crate::studio) async fn prepare_effect_events(
     history: &HistoryStore,
     prepared: &PreparedEffect,
@@ -250,7 +251,7 @@ pub(in crate::studio) async fn prepare_effect_events(
     recorded_at: i64,
     run: &str,
     local_anchors: &mut BTreeSet<String>,
-    prior_events: &[HistoryEvent],
+    prior_events: &[std::sync::Arc<[HistoryEvent]>],
 ) -> Result<Vec<HistoryEvent>> {
     let database_id = history.database_id();
     let mut events = Vec::new();
@@ -394,6 +395,5 @@ pub(in crate::studio) async fn prepare_effect_events(
         )?;
         events.push(event);
     }
-    events.extend(prepared.history_events.iter().cloned());
     Ok(events)
 }

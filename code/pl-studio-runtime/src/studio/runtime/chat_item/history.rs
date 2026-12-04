@@ -1,4 +1,4 @@
-//! Producer envelopes acquire Schema 26 atomic event serialization and 16 KiB hybrid bodies.
+//! Producer envelopes acquire Schema 27 atomic event serialization and 16 KiB hybrid bodies.
 use super::*;
 use crate::history::{
     EventPayloadEnvelope, HistoryBodyRole, HistoryEntityState, HistoryEvent, HistoryEventMeta,
@@ -93,22 +93,11 @@ fn extract_presentation_contract(data: &serde_json::Value) -> Option<String> {
 pub(crate) fn build_event_from_draft(
     event: &mut HistoryEvent,
     atom: &crate::ChatAtom,
-    draft: &ChatDraft,
+    draft: &CompletionDraft,
     database_id: &str,
     extra_bodies: Vec<PendingBody>,
 ) -> Result<()> {
-    let payload: serde_json::Value = serde_json::from_slice(&draft.payload)?;
-    let obj = payload
-        .as_object()
-        .context("canonical producer payload is not a JSON object")?;
-    let contract = obj
-        .get("contract")
-        .and_then(serde_json::Value::as_str)
-        .context("canonical producer contract is missing")?;
-    ensure!(
-        contract == "anywork.chat/1",
-        "unsupported canonical producer contract"
-    );
+    let obj = &draft.payload;
     let item_type = obj
         .get("type")
         .and_then(serde_json::Value::as_str)
@@ -119,47 +108,14 @@ pub(crate) fn build_event_from_draft(
         .cloned()
         .context("canonical producer data is missing")?;
     let presentation_contract = extract_presentation_contract(&data);
-    let declarations = obj
-        .get("bodies")
-        .and_then(serde_json::Value::as_array)
-        .context("canonical body declarations are missing")?;
-
-    let mut ordered = Vec::with_capacity(declarations.len());
-    for declaration in declarations {
-        let key = declaration["key"]
-            .as_str()
-            .context("declared body key is missing")?;
-        let mut matches = draft
-            .contents
-            .values()
-            .filter(|content| content.descriptor.key.key == key);
-        let content = matches
-            .next()
-            .context("declared canonical body is missing")?
-            .clone();
-        ensure!(
-            matches.next().is_none(),
-            "canonical body key has multiple owners"
-        );
-        ensure!(
-            declaration["byteLength"].as_u64() == Some(content.descriptor.byte_length),
-            "canonical body declaration differs from its bytes"
-        );
-        ordered.push(content);
-    }
-    ensure!(
-        ordered.len() == draft.contents.len(),
-        "canonical content is not declared by its producer"
-    );
-
-    let mut pending = Vec::with_capacity(ordered.len());
-    for content in ordered {
+    let mut pending = Vec::with_capacity(draft.contents.len() + extra_bodies.len());
+    for content in &draft.contents {
         let key = content.descriptor.key.key.clone();
         pending.push(PendingBody::new(
             key.clone(),
             role(&key, presentation_contract.as_deref()),
             content.descriptor.media_type.clone(),
-            content_bytes(&content)?,
+            content_bytes(content)?,
         ));
     }
     pending.extend(extra_bodies);

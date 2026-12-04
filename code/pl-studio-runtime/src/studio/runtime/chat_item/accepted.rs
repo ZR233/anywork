@@ -19,7 +19,7 @@ pub(crate) fn accepted_input_draft(
     accepted_at: ChatFactPosition,
     timestamp: i64,
     database_id: &str,
-) -> Result<Option<ChatDraft>, ProjectionError> {
+) -> Result<Option<CompletionDraft>, ProjectionError> {
     validate_admission(thread, accepted_at, database_id)?;
     if record.input.id.is_empty()
         || record.ordinal == 0
@@ -71,7 +71,7 @@ pub(crate) fn accepted_inbox_draft(
     accepted_at: ChatFactPosition,
     timestamp: i64,
     database_id: &str,
-) -> Result<Option<ChatDraft>, ProjectionError> {
+) -> Result<Option<CompletionDraft>, ProjectionError> {
     let message = &record.message;
     if message.id.is_empty() || message.source_id.is_empty() || record.sequence == 0 {
         return Err(ProjectionError::History(
@@ -140,7 +140,7 @@ fn freeze_accepted(
     accepted_at: ChatFactPosition,
     timestamp: i64,
     database_id: &str,
-) -> Result<ChatDraft, ProjectionError> {
+) -> Result<CompletionDraft, ProjectionError> {
     let mut descriptor = serde_json::to_value(
         descriptor::item_descriptor(item)
             .map_err(|error| ProjectionError::History(error.to_string()))?,
@@ -218,8 +218,9 @@ mod tests {
     -> Result<()> {
         let thread = crate::Thread::placeholder("thread");
         let mut record = input("queued");
-        let first =
-            accepted_input_draft((&thread).into(), &record, at(), 123, "database")?.unwrap();
+        let first = accepted_input_draft((&thread).into(), &record, at(), 123, "database")?
+            .unwrap()
+            .to_legacy_draft("database")?;
         let atom: ChatAtom = serde_json::from_slice(&first.metadata)?;
         assert_eq!(first.item_id, "queued");
 
@@ -259,13 +260,17 @@ mod tests {
         };
         record.revision += 1;
         assert_eq!(
-            accepted_input_draft((&thread).into(), &record, at(), 123, "database")?.unwrap(),
+            accepted_input_draft((&thread).into(), &record, at(), 123, "database")?
+                .unwrap()
+                .to_legacy_draft("database")?,
             first
         );
         record.state = InputState::Discarded;
         record.revision += 1;
         assert_eq!(
-            accepted_input_draft((&thread).into(), &record, at(), 123, "database")?.unwrap(),
+            accepted_input_draft((&thread).into(), &record, at(), 123, "database")?
+                .unwrap()
+                .to_legacy_draft("database")?,
             first
         );
         let another =
@@ -304,8 +309,9 @@ mod tests {
             1,
             r#"{"text":"","presentation":"visible","attachments":[],"request":{"inputId":"empty","text":"","attachmentDraftIds":[]}}"#,
         )?;
-        let draft =
-            accepted_input_draft((&thread).into(), &record, at(), 123, "database")?.unwrap();
+        let draft = accepted_input_draft((&thread).into(), &record, at(), 123, "database")?
+            .unwrap()
+            .to_legacy_draft("database")?;
         let atom: ChatAtom = serde_json::from_slice(&draft.metadata)?;
         assert_eq!(atom.content_present, Some(false));
         // Admission remains a Single fact even when its visible text is empty.
@@ -343,8 +349,9 @@ mod tests {
                 context: vec![],
             },
         };
-        let draft =
-            accepted_inbox_draft((&thread).into(), &record, at(), 123, "database")?.unwrap();
+        let draft = accepted_inbox_draft((&thread).into(), &record, at(), 123, "database")?
+            .unwrap()
+            .to_legacy_draft("database")?;
         assert_eq!(
             draft.item_id,
             crate::studio::thread_projection::order::message_id("received")
@@ -387,8 +394,9 @@ mod tests {
             })
             .to_string(),
         )?;
-        let draft =
-            accepted_input_draft((&thread).into(), &record, at(), 123, "database")?.unwrap();
+        let draft = accepted_input_draft((&thread).into(), &record, at(), 123, "database")?
+            .unwrap()
+            .to_legacy_draft("database")?;
         let atom: ChatAtom = serde_json::from_slice(&draft.metadata)?;
         assert_eq!(atom.content_present, Some(true));
         let envelope: serde_json::Value = serde_json::from_slice(&draft.payload)?;
