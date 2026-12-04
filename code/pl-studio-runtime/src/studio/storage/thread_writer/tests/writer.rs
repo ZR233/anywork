@@ -2,7 +2,7 @@ use super::storage_fault_tests::{
     Fixture, live_projection, ready, test_thread, ticket, visible_input_ticket,
 };
 use super::*;
-use crate::history::{HistoryDemand, HistoryEventsQuery};
+use crate::history::{HistoryDemand, HistoryEventsQuery, HistoryLimits};
 use any_agent::thread::{ToolDeliveryTarget, history_sink::HistorySink};
 use sea_orm::{ConnectionTrait, Database};
 
@@ -278,6 +278,7 @@ async fn assert_saved_tool_payload_is_queryable(
         revision: 2,
         status,
         cancel_requested: cancelled,
+        external_epoch: None,
         acknowledgement: matches!(target, ToolDeliveryTarget::Inbox { .. }).then(|| {
             TaskAcknowledgement {
                 record_id: "task-receipt:0".into(),
@@ -1337,6 +1338,7 @@ async fn history_writer_persists_a_projected_input_without_a_desktop_catalog() -
             epoch: thread.runtime_epoch(),
             files: None,
             completion: None,
+            retain_inbox_originals: false,
         }),
     )
     .await?;
@@ -1394,6 +1396,7 @@ async fn history_writer_persists_a_projected_input_without_a_desktop_catalog() -
             epoch: restored.runtime_epoch(),
             files: None,
             completion: None,
+            retain_inbox_originals: false,
         }),
     )
     .await?;
@@ -1444,5 +1447,131 @@ async fn history_writer_persists_a_projected_input_without_a_desktop_catalog() -
     );
     reader.close().await;
     assert!(!directory.path().join("studio.sqlite").exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn external_inbox_original_survives_ack_and_cold_window_release() -> Result<()> {
+    use any_agent::{
+        context::{AgentMessageKind, ContextContent, OpaquePayload, ResourceReference},
+        control::task_control::utf8_page,
+        thread::{AgentHost, ThreadError, inbox::ThreadMessage},
+    };
+    use tokio::time::{Duration, Instant};
+    use tokio_util::sync::CancellationToken;
+
+    let directory = tempfile::tempdir()?;
+    let thread = "external-inbox-original";
+    let history = HistoryStore::open(
+        &directory.path().join("history.sqlite"),
+        thread,
+        HistoryLimits::default(),
+    )
+    .await?;
+    let owner = AgentHost::start_external(thread.into())?;
+    let channel = ThreadStorageSink::attach_external(history.clone(), &owner).await?;
+    let report = ThreadMessage {
+        id: "child-report".into(),
+        source_id: "child-agent".into(),
+        kind: AgentMessageKind::Report,
+        payload: OpaquePayload::new("pl.studio.turn-report", 1, "子任务完成".repeat(8_000))?,
+        context: vec![
+            ContextContent::Text {
+                text: "开始".into(),
+            },
+            ContextContent::Text {
+                text: "正文".repeat(400).into(),
+            },
+            ContextContent::Resource {
+                reference: ResourceReference::new(
+                    "archive-original".into(),
+                    format!("sha256:{}", "a".repeat(64)),
+                    3,
+                    "text/plain".into(),
+                )?,
+            },
+            ContextContent::Text {
+                text: "末尾".into(),
+            },
+        ],
+    };
+    let small = ThreadMessage {
+        id: "later-report".into(),
+        payload: OpaquePayload::text("后续事件".repeat(160)),
+        ..report.clone()
+    };
+    owner.send_message(report.clone()).await?;
+    owner.send_message(small.clone()).await?;
+
+    let deadline = || Instant::now() + Duration::from_secs(5);
+    let first = owner
+        .observe_next_event(None, deadline(), CancellationToken::new())
+        .await?;
+    assert_eq!(first.events.len(), 2);
+    let big = &first.events[0];
+    assert_eq!(big["truncated"], true);
+    assert_eq!(big["contentBlocks"], 4);
+    assert!(!big["content"].to_string().contains("archive-original"));
+    let message_ref = big["messageRef"]
+        .as_str()
+        .context("truncated message reference")?;
+    let inline = &first.events[1];
+    assert!(inline.get("truncated").is_none());
+    assert_eq!(inline["payload"], serde_json::to_value(&small.payload)?);
+    assert_eq!(inline["content"], serde_json::to_value(&small.context)?);
+    let repeated = owner
+        .observe_next_event(None, deadline(), CancellationToken::new())
+        .await?;
+    assert_eq!(repeated.events, first.events);
+    assert_eq!(repeated.cursor, first.cursor);
+    let ack = owner
+        .observe_next_event(
+            Some(first.cursor.clone()),
+            Instant::now() + Duration::from_millis(50),
+            CancellationToken::new(),
+        )
+        .await?;
+    assert!(ack.timed_out);
+    assert_eq!(ack.cursor, first.cursor);
+
+    let through = owner.snapshot().commit_sequence;
+    channel.await_admitted_durable(thread, through).await?;
+    owner.release_history_through(through)?;
+    assert!(
+        !owner
+            .snapshot()
+            .inbox
+            .iter()
+            .any(|record| record.message.id == report.id)
+    );
+    let original = owner
+        .read_external_event(message_ref, CancellationToken::new())
+        .await?;
+    let expected = serde_json::to_string(&report)?;
+    let wire = serde_json::to_string(&original)?;
+    let mut cursor = 0;
+    let mut reconstructed = String::new();
+    loop {
+        let page = utf8_page(message_ref, &wire, cursor, 997)?;
+        reconstructed.push_str(page["content"].as_str().context("UTF-8 content")?);
+        let Some(next) = page["nextCursor"].as_u64() else {
+            break;
+        };
+        let next = usize::try_from(next)?;
+        assert!(next > cursor);
+        cursor = next;
+    }
+    assert_eq!(reconstructed.as_bytes(), expected.as_bytes());
+    let other = AgentHost::start_external(thread.into())?;
+    assert!(matches!(
+        other
+            .read_external_event(message_ref, CancellationToken::new())
+            .await,
+        Err(ThreadError::InvalidEventReference)
+    ));
+    other.close().await?;
+    owner.close().await?;
+    channel.stop_and_join_for_deletion().await?;
+    history.close().await?;
     Ok(())
 }

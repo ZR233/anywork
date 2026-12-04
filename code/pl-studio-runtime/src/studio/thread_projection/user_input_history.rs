@@ -479,6 +479,7 @@ fn later_projection_of_the_same_call_keeps_the_saved_answer() -> Result<()> {
         revision: 2,
         status: TaskStatus::Running,
         cancel_requested: false,
+        external_epoch: None,
         acknowledgement: None,
         started_sequence: Some(9),
     };

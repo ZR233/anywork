@@ -47,24 +47,9 @@ pub(in crate::studio) enum Remote {
     Test {
         executor: Arc<tokio::sync::RwLock<Executor>>,
         host_root: std::path::PathBuf,
-        pause: Option<Arc<TestPause>>,
         drop_checkpoint_ack: Option<Arc<std::sync::atomic::AtomicBool>>,
         cancel_after_bind: Option<Arc<std::sync::atomic::AtomicBool>>,
     },
-}
-
-#[cfg(all(test, target_os = "linux"))]
-pub(in crate::studio) enum TestPauseAt {
-    ResumePreparation,
-    DurableOffset(u64),
-}
-
-#[cfg(all(test, target_os = "linux"))]
-pub(in crate::studio) struct TestPause {
-    pub at: TestPauseAt,
-    pub reached: tokio::sync::Notify,
-    pub release: tokio::sync::Notify,
-    pub used: std::sync::atomic::AtomicBool,
 }
 
 impl TransferBinding {
@@ -453,23 +438,6 @@ impl Port {
         self.ensure_owner_open()?;
         let endpoints = &transfer.endpoints;
         let target = &transfer.target;
-        #[cfg(all(test, target_os = "linux"))]
-        if let Remote::Test {
-            pause: Some(pause), ..
-        } = &self.binding.remote
-            && !target.locator.transfer_id.is_empty()
-            && match pause.at {
-                TestPauseAt::ResumePreparation => self.staging_token().is_none(),
-                TestPauseAt::DurableOffset(offset) => target.durable_offset == offset,
-            }
-            && !pause.used.swap(true, std::sync::atomic::Ordering::Relaxed)
-        {
-            pause.reached.notify_one();
-            tokio::select! {
-                _ = pause.release.notified() => (),
-                _ = self.binding.shutdown.cancelled() => return Err(OwnerClosing.into()),
-            }
-        }
         let source = self.source();
         if let Some(tasks) = &self.invocation.tasks {
             tasks.validate_execution().await.map_err(|error| {

@@ -26,7 +26,9 @@ impl SessionRuntime {
                 } else {
                     Ok(())
                 };
-                let outcome = acp.close().await;
+                let purpose = self
+                    .operation_close_purpose(id, crate::thread_assembler::ClosePurpose::Preserve);
+                let outcome = acp.close_with_purpose(purpose).await;
                 settlement?;
                 return if outcome.local_complete {
                     Ok(())

@@ -12444,10 +12444,16 @@ impl SseDecode for crate::api::studio::types::acp_business::BridgeAcpSessionEven
                 return crate::api::studio::types::acp_business::BridgeAcpSessionEvent::WorkflowStateUpdated{state: var_state};
             }
             11 => {
+                let mut var_calls = <Vec<
+                    crate::api::studio::types::acp_business::notification::BridgeAcpToolCall,
+                >>::sse_decode(deserializer);
+                return crate::api::studio::types::acp_business::BridgeAcpSessionEvent::HostToolsUpdated{calls: var_calls};
+            }
+            12 => {
                 let mut var_activeSkills = <Vec<String>>::sse_decode(deserializer);
                 return crate::api::studio::types::acp_business::BridgeAcpSessionEvent::ActiveSkillsUpdated{active_skills: var_activeSkills};
             }
-            12 => {
+            13 => {
                 let mut var_gap =
                     <crate::api::studio::types::acp_business::BridgeAcpObservationGap>::sse_decode(
                         deserializer,
@@ -12456,7 +12462,7 @@ impl SseDecode for crate::api::studio::types::acp_business::BridgeAcpSessionEven
                     gap: var_gap,
                 };
             }
-            13 => {
+            14 => {
                 let mut var_run =
                     <crate::api::studio::types::acp_business::BridgeAcpRunId>::sse_decode(
                         deserializer,
@@ -24799,6 +24805,18 @@ impl SseDecode for Vec<crate::api::studio::types::acp_business::BridgeAcpSubmitt
     }
 }
 
+impl SseDecode for Vec<crate::api::studio::types::acp_business::notification::BridgeAcpToolCall> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<crate::api::studio::types::acp_business::notification::BridgeAcpToolCall>::sse_decode(deserializer));
+        }
+        return ans_;
+    }
+}
+
 impl SseDecode
     for Vec<crate::api::studio::types::acp_business::notification::BridgeAcpToolContent>
 {
@@ -33847,11 +33865,13 @@ crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Completed{comple
 completed.into_into_dart().into_dart()].into_dart() }
 crate::api::studio::types::acp_business::BridgeAcpSessionEvent::WorkflowStateUpdated{state} => { [10.into_dart(),
 state.into_into_dart().into_dart()].into_dart() }
-crate::api::studio::types::acp_business::BridgeAcpSessionEvent::ActiveSkillsUpdated{active_skills} => { [11.into_dart(),
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::HostToolsUpdated{calls} => { [11.into_dart(),
+calls.into_into_dart().into_dart()].into_dart() }
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::ActiveSkillsUpdated{active_skills} => { [12.into_dart(),
 active_skills.into_into_dart().into_dart()].into_dart() }
-crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Gap{gap} => { [12.into_dart(),
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Gap{gap} => { [13.into_dart(),
 gap.into_into_dart().into_dart()].into_dart() }
-crate::api::studio::types::acp_business::BridgeAcpSessionEvent::HostPromptStarted{run} => { [13.into_dart(),
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::HostPromptStarted{run} => { [14.into_dart(),
 run.into_into_dart().into_dart()].into_dart() }
  _ => { unimplemented!(""); }}
     }
@@ -52333,11 +52353,13 @@ crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Completed{comple
  }
 crate::api::studio::types::acp_business::BridgeAcpSessionEvent::WorkflowStateUpdated{state} => { <i32>::sse_encode(10, serializer); <Box<crate::api::studio::types::acp_business::BridgeAcpWorkflowStateSnapshot>>::sse_encode(state, serializer);
  }
-crate::api::studio::types::acp_business::BridgeAcpSessionEvent::ActiveSkillsUpdated{active_skills} => { <i32>::sse_encode(11, serializer); <Vec<String>>::sse_encode(active_skills, serializer);
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::HostToolsUpdated{calls} => { <i32>::sse_encode(11, serializer); <Vec<crate::api::studio::types::acp_business::notification::BridgeAcpToolCall>>::sse_encode(calls, serializer);
  }
-crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Gap{gap} => { <i32>::sse_encode(12, serializer); <crate::api::studio::types::acp_business::BridgeAcpObservationGap>::sse_encode(gap, serializer);
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::ActiveSkillsUpdated{active_skills} => { <i32>::sse_encode(12, serializer); <Vec<String>>::sse_encode(active_skills, serializer);
  }
-crate::api::studio::types::acp_business::BridgeAcpSessionEvent::HostPromptStarted{run} => { <i32>::sse_encode(13, serializer); <crate::api::studio::types::acp_business::BridgeAcpRunId>::sse_encode(run, serializer);
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Gap{gap} => { <i32>::sse_encode(13, serializer); <crate::api::studio::types::acp_business::BridgeAcpObservationGap>::sse_encode(gap, serializer);
+ }
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::HostPromptStarted{run} => { <i32>::sse_encode(14, serializer); <crate::api::studio::types::acp_business::BridgeAcpRunId>::sse_encode(run, serializer);
  }
  _ => { unimplemented!(""); }}
     }
@@ -61854,6 +61876,18 @@ impl SseEncode for Vec<crate::api::studio::types::acp_business::BridgeAcpSubmitt
         <i32>::sse_encode(self.len() as _, serializer);
         for item in self {
             <crate::api::studio::types::acp_business::BridgeAcpSubmittedAttachment>::sse_encode(
+                item, serializer,
+            );
+        }
+    }
+}
+
+impl SseEncode for Vec<crate::api::studio::types::acp_business::notification::BridgeAcpToolCall> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::api::studio::types::acp_business::notification::BridgeAcpToolCall>::sse_encode(
                 item, serializer,
             );
         }

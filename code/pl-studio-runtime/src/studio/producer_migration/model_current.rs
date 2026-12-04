@@ -303,6 +303,7 @@ mod result_reference_tests {
             revision: 2,
             status: TaskStatus::Succeeded,
             cancel_requested: false,
+            external_epoch: None,
             acknowledgement: None,
             started_sequence: Some(1),
         };

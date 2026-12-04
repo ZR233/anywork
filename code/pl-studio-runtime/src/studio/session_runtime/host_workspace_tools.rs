@@ -29,18 +29,9 @@ pub(crate) enum HostToolDomain {
     Transfer,
 }
 
-/// JSON values whose author schema is not an object need a protocol-level carrier.
-/// Raw text and grammar projection are determined from ToolDefinition, not here.
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum HostJsonInput {
-    Object,
-    Value,
-}
-
 #[derive(Debug)]
 pub(crate) struct HostToolMetadata {
     pub domain: HostToolDomain,
-    pub json_input: HostJsonInput,
     pub presentation: Option<&'static str>,
     pub authorization: Option<ToolAuthorization>,
     pub parallel: bool,
@@ -58,7 +49,6 @@ impl HostToolMetadata {
     fn plain() -> Self {
         Self {
             domain: HostToolDomain::Workspace,
-            json_input: HostJsonInput::Object,
             presentation: None,
             authorization: None,
             parallel: false,
@@ -263,7 +253,6 @@ pub(crate) fn local_skill_management<S: HostWorkspaceSink>(
         )?;
     let mut metadata = HostToolMetadata::workspace(workspace.authorization());
     metadata.domain = HostToolDomain::Skill;
-    metadata.json_input = HostJsonInput::Value;
     let prepared = sink.prepare(adapter.definition(), metadata)?;
     sink.attach(
         prepared,

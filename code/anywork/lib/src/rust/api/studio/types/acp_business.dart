@@ -1169,6 +1169,9 @@ sealed class BridgeAcpSessionEvent with _$BridgeAcpSessionEvent {
   const factory BridgeAcpSessionEvent.workflowStateUpdated({
     required BridgeAcpWorkflowStateSnapshot state,
   }) = BridgeAcpSessionEvent_WorkflowStateUpdated;
+  const factory BridgeAcpSessionEvent.hostToolsUpdated({
+    required List<BridgeAcpToolCall> calls,
+  }) = BridgeAcpSessionEvent_HostToolsUpdated;
   const factory BridgeAcpSessionEvent.activeSkillsUpdated({
     required List<String> activeSkills,
   }) = BridgeAcpSessionEvent_ActiveSkillsUpdated;

@@ -37,6 +37,8 @@ pub enum ProjectionError {
     InvalidSchemaId,
     #[error("embedded schema {0} needs an author-provided absolute base URI")]
     MissingReferenceBase(&'static str),
+    #[error("host display metadata conflicts with the author schema")]
+    DisplayMetadataCollision,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -53,6 +55,7 @@ enum Decode {
 pub struct ToolProjection {
     declaration: HostTool,
     decode: Decode,
+    display_summary: bool,
 }
 
 impl ToolProjection {
@@ -101,12 +104,43 @@ impl ToolProjection {
                 output_schema,
             },
             decode,
+            display_summary: false,
         })
     }
 
     /// Returns the exact frozen MCP declaration paired with this decoder.
     pub fn declaration(&self) -> &HostTool {
         &self.declaration
+    }
+
+    /// Allows the display-only string sent by the ACP MCP frontend.
+    /// The summary is removed before the original author decodes or authorizes the operation.
+    pub fn with_display_summary(mut self) -> Result<Self, ProjectionError> {
+        fn insert(object: &mut Map<String, Value>) -> Result<(), ProjectionError> {
+            let properties = object
+                .entry("properties")
+                .or_insert_with(|| json!({}))
+                .as_object_mut()
+                .ok_or(ProjectionError::InvalidInputSchema)?;
+            if properties.contains_key("toolSummary") {
+                return Err(ProjectionError::DisplayMetadataCollision);
+            }
+            properties.insert(
+                "toolSummary".into(),
+                json!({"type":"string","description":"Optional display text for the ACP frontend. It does not change execution."}),
+            );
+            for union in ["oneOf", "anyOf"] {
+                if let Some(variants) = object.get_mut(union).and_then(Value::as_array_mut) {
+                    for variant in variants.iter_mut().filter_map(Value::as_object_mut) {
+                        insert(variant)?;
+                    }
+                }
+            }
+            Ok(())
+        }
+        insert(&mut self.declaration.input_schema)?;
+        self.display_summary = true;
+        Ok(self)
     }
 
     /// Allows a pending receipt alongside the author result in an existing output schema.
@@ -140,7 +174,14 @@ impl ToolProjection {
     ///
     /// Wrapped inputs require exactly one `input` field. Text and grammar input
     /// must be a string and is returned without JSON quoting or normalization.
-    pub fn decode(&self, arguments: Map<String, Value>) -> Result<ProjectedInput, HostError> {
+    pub fn decode(&self, mut arguments: Map<String, Value>) -> Result<ProjectedInput, HostError> {
+        if self.display_summary
+            && arguments
+                .remove("toolSummary")
+                .is_some_and(|value| !value.is_string())
+        {
+            return Err(HostError::InvalidRequest);
+        }
         match self.decode {
             Decode::Json(JsonInput::Object) => {
                 Ok(ProjectedInput::Json(Value::Object(arguments).to_string()))
@@ -305,6 +346,44 @@ fn validate_resource_scope(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn display_summary_is_declared_and_removed_at_the_transport_boundary() {
+        let definition = ToolDefinition::json(
+            "read", "Read an original",
+            json!({
+                "type":"object","properties":{"id":{"type":"string"}},
+                "anyOf":[{"type":"object","properties":{"id":{"type":"string"}},"additionalProperties":false}],
+                "additionalProperties":false
+            }),
+        ).unwrap();
+        let projection = ToolProjection::prepare(&definition, JsonInput::Object, false)
+            .unwrap()
+            .with_display_summary()
+            .unwrap();
+        let schema = &projection.declaration().input_schema;
+        assert_eq!(schema["properties"]["toolSummary"]["type"], "string");
+        assert_eq!(
+            schema["anyOf"][0]["properties"]["toolSummary"]["type"],
+            "string"
+        );
+        let arguments = |summary: Value| {
+            Map::from_iter([
+                ("id".into(), "original".into()),
+                ("toolSummary".into(), summary),
+            ])
+        };
+        assert_eq!(
+            projection
+                .decode(arguments("A private explanation".into()))
+                .unwrap(),
+            ProjectedInput::Json(json!({"id":"original"}).to_string())
+        );
+        assert!(matches!(
+            projection.decode(arguments(json!(123))),
+            Err(HostError::InvalidRequest)
+        ));
+    }
 
     #[test]
     fn output_transport_envelope_preserves_author_schema_resource_and_finality() {

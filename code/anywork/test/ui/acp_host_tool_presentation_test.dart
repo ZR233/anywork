@@ -40,6 +40,19 @@ AcpTimelineToolCallItem _card({
 }
 
 void main() {
+  test('AGY connection aliases preserve the exact underlying host name', () {
+    final card = _card(name: 'mcp_anywork_0127d502_anywork_run_code');
+    expect(card.tool.acpHostToolName, 'anywork_run_code');
+    expect(
+      _card(title: 'Run mcp_anywork_0127d502_anywork_run_code').tool.name,
+      'Run anywork_run_code',
+    );
+    expect(
+      _card(name: 'mcp_other_0127d502_anywork_run_code').tool.acpHostToolName,
+      isNull,
+    );
+  });
+
   testWidgets(
     'host MCP rows reuse semantic names and icons without Native output',
     (tester) async {

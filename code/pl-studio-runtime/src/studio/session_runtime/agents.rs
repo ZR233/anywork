@@ -1302,8 +1302,7 @@ impl AgentControlHost for StudioAgentHost {
                 .map_err(ControlError::service)?
                 .active_run
                 .ok_or_else(|| ControlError::StaleExecution(target.into()))?;
-            session
-                .interrupt(run)
+            acp.interrupt_run(run)
                 .await
                 .map_err(ControlError::service)?;
             return Ok(AgentInterruptResult {

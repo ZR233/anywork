@@ -110,6 +110,7 @@ impl AgentHost {
             Some(model),
             InitialState::FreshCurrent(Box::new(current)),
             false,
+            external::DriverMode::Native,
         )
     }
 
@@ -125,6 +126,7 @@ impl AgentHost {
             model,
             InitialState::FreshCurrent(Box::new(current)),
             true,
+            external::DriverMode::Native,
         )
         .map_err(|error| current::CurrentError::Owner(Arc::new(error)))
     }
@@ -142,8 +144,20 @@ impl AgentHost {
             model,
             InitialState::RestoredCurrent(Box::new(current)),
             true,
+            external::DriverMode::Native,
         )
         .map_err(|error| current::CurrentError::Owner(Arc::new(error)))
+    }
+
+    pub fn start_external(id: String) -> Result<Self, ThreadError> {
+        let current = current::ThreadCurrent::new(id.clone(), current::RuntimeEpoch::new());
+        Self::spawn_owner(
+            id,
+            None,
+            InitialState::FreshCurrent(Box::new(current)),
+            true,
+            external::DriverMode::External(Default::default()),
+        )
     }
 
     fn spawn_owner(
@@ -151,6 +165,7 @@ impl AgentHost {
         model: Option<DynModelSession>,
         initial: InitialState,
         is_current_owner: bool,
+        driver_mode: external::DriverMode,
     ) -> Result<Self, ThreadError> {
         if id.is_empty() {
             return Err(ThreadError::InvalidIdentity);
@@ -200,6 +215,7 @@ impl AgentHost {
         let authorization_dirty = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let call_events = super::super::model_calls::CallEvents::default();
         let mut owner = Owner {
+            driver_mode,
             validated_context: None,
             active: None,
             primary: None,

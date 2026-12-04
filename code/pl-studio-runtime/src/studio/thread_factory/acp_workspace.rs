@@ -23,7 +23,6 @@ pub(in crate::studio) struct PreparedAcpWorkspace {
     pub store: crate::resource_store::FileResourceStore,
     pub host_scratch: PathBuf,
     pub transfer: Option<crate::studio::transfer::TransferBinding>,
-    pub studio_store: Option<crate::studio::store::StudioStore>,
 }
 
 pub(in crate::studio) struct AcpWorkspaceRequest<'a> {
@@ -282,7 +281,6 @@ impl StudioThreadFactory {
                 .store
                 .session_scratch_dir_for(&project.id, id)?,
             transfer,
-            studio_store: Some(self.services.store.clone()),
         })
     }
 }

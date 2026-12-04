@@ -22,7 +22,7 @@ const NAME: &str = "discover_tools";
 #[derive(Debug)]
 pub struct DiscoverTools;
 
-#[derive(Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(untagged, deny_unknown_fields)]
 #[schemars(transform = object_union)]
 pub enum DiscoveryInput {
@@ -178,7 +178,7 @@ impl pl_agent_tool::typed::TypedTool for DiscoverTools {
     }
 }
 
-fn discover(
+pub(crate) fn discover(
     request: DiscoveryInput,
     catalog: &[ToolCatalogEntry],
 ) -> Result<ToolOutput, ToolError> {

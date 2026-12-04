@@ -237,7 +237,17 @@ impl Owner {
         Ok(())
     }
 
-    pub(super) fn materialize_program_ticks(&mut self) -> Result<(), ThreadError> {
+    /// Publishes the original tick facts before either driver selects an Inbox prefix.
+    pub(super) fn prepare_inbox_delivery(&mut self) -> Result<(), ThreadError> {
+        let sequence = self.state.inbox_sequence;
+        self.materialize_program_ticks()?;
+        if self.state.inbox_sequence != sequence {
+            self.publish_snapshot();
+        }
+        Ok(())
+    }
+
+    fn materialize_program_ticks(&mut self) -> Result<(), ThreadError> {
         let now = tokio::time::Instant::now();
         let mut staged = self.state.clone();
         let queued_ticks = self
@@ -341,7 +351,7 @@ impl Owner {
 
     pub(super) fn ready_for_step(&self) -> bool {
         self.has_pending_immediate_inputs(false)
-            || self.state.wake_messages_through > self.state.consumed_messages
+            || inbox::has_pending_wake(&self.state)
             || self.program_clocks.values().any(|clock| clock.tick_pending)
     }
 

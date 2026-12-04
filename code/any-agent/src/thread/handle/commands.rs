@@ -4,6 +4,28 @@ use super::*;
 /// Tier 1 (priority) commands initiated directly by user/host control actions.
 #[derive(Debug)]
 pub(in crate::thread) enum UserCommand {
+    SubmitExternal(
+        external::ExternalProgram,
+        CancellationToken,
+        oneshot::Sender<Result<external::Admission, ThreadError>>,
+    ),
+    DiscoverExternal(
+        crate::control::discover_tools::DiscoveryInput,
+        oneshot::Sender<Result<crate::tool::ToolOutput, ThreadError>>,
+    ),
+    ReadExternalEvents(
+        external::EventObservation,
+        oneshot::Sender<Result<external::EventBatch, ThreadError>>,
+    ),
+    ExternalEventOriginal(
+        u64,
+        oneshot::Sender<Result<external::EventOriginal, ThreadError>>,
+    ),
+    StopExternalScope(String, oneshot::Sender<Result<(), ThreadError>>),
+    ExternalTaskReader(
+        Option<String>,
+        oneshot::Sender<Result<(task_access::TaskReader, Option<String>), ThreadError>>,
+    ),
     CurrentResume {
         epoch: current::RuntimeEpoch,
         expected_stop_generation: u64,
@@ -89,35 +111,74 @@ pub(in crate::thread) enum UserCommand {
 
 impl UserCommand {
     pub(in crate::thread) fn reject(self) {
-        fn closed<T>(reply: oneshot::Sender<Result<T, ThreadError>>) {
-            let _ = reply.send(Err(ThreadError::Closed));
-        }
+        self.reject_with(ThreadError::Closed);
+    }
+
+    pub(in crate::thread) fn reject_with(self, error: ThreadError) {
         match self {
+            Self::SubmitExternal(_, _, reply) => {
+                let _ = reply.send(Err(error));
+            }
+            Self::DiscoverExternal(_, reply) => {
+                let _ = reply.send(Err(error));
+            }
+            Self::ReadExternalEvents(_, reply) => {
+                let _ = reply.send(Err(error));
+            }
+            Self::ExternalEventOriginal(_, reply) => {
+                let _ = reply.send(Err(error));
+            }
+            Self::StopExternalScope(_, reply) => {
+                let _ = reply.send(Err(error));
+            }
+            Self::ExternalTaskReader(_, reply) => {
+                let _ = reply.send(Err(error));
+            }
             Self::CurrentResume { reply, .. } => {
                 let _ = reply.send(Err(current::CurrentError::Closed));
             }
-            Self::SubmitInput(_, _, reply) | Self::DiscardInput(_, reply) => closed(reply),
-            Self::ContinueMessage(_, _, _, reply) => closed(reply),
-            Self::Resume(_, _, reply) => closed(reply),
+            Self::SubmitInput(_, _, reply) | Self::DiscardInput(_, reply) => {
+                let _ = reply.send(Err(error));
+            }
+            Self::ContinueMessage(_, _, _, reply) => {
+                let _ = reply.send(Err(error));
+            }
+            Self::Resume(_, _, reply) => {
+                let _ = reply.send(Err(error));
+            }
             Self::InterruptTurn { reply, .. }
             | Self::InterruptExecution { reply, .. }
             | Self::CancelExecution { reply, .. }
-            | Self::CancelRunningTurn { reply, .. } => closed(reply),
-            Self::HoldTurnAdmission(reply) => closed(reply),
+            | Self::CancelRunningTurn { reply, .. } => {
+                let _ = reply.send(Err(error));
+            }
+            Self::HoldTurnAdmission(reply) => {
+                let _ = reply.send(Err(error));
+            }
             Self::DrivePending(_, reply) | Self::Flush(reply) | Self::Close(_, reply) => {
-                closed(reply)
+                let _ = reply.send(Err(error));
             }
             Self::PauseExecution(reply) => {
                 let _ = reply.send(());
             }
-            Self::DrainExecution(reply) => closed(reply),
+            Self::DrainExecution(reply) => {
+                let _ = reply.send(Err(error));
+            }
             Self::BeginIdleClose { admitted, .. } => {
                 let _ = admitted.send(false);
             }
-            Self::ResolveInteraction(_, reply) | Self::CancelInteraction(_, reply) => closed(reply),
-            Self::ResolvePermission(_, reply) => closed(reply),
-            Self::CancelTask(_, reply) => closed(reply),
-            Self::Turn(_, reply) => closed(reply),
+            Self::ResolveInteraction(_, reply) | Self::CancelInteraction(_, reply) => {
+                let _ = reply.send(Err(error));
+            }
+            Self::ResolvePermission(_, reply) => {
+                let _ = reply.send(Err(error));
+            }
+            Self::CancelTask(_, reply) => {
+                let _ = reply.send(Err(error));
+            }
+            Self::Turn(_, reply) => {
+                let _ = reply.send(Err(error));
+            }
         }
     }
 }

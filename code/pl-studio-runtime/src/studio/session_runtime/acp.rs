@@ -301,7 +301,7 @@ impl SessionRuntime {
         let Some(parent_agent) = &identity.parent_agent_id else {
             return Ok(());
         };
-        let parent = {
+        let (parent, native) = {
             let state = self.0.state();
             let services = state
                 .agent_services
@@ -315,10 +315,7 @@ impl SessionRuntime {
                 .events
                 .agent_execution_identity(parent.thread_id.as_str())
                 .ok_or(ThreadAssemblyError::Closed)?;
-            if !matches!(binding, crate::AgentBinding::Native(_)) {
-                return Ok(());
-            }
-            parent
+            (parent, matches!(binding, crate::AgentBinding::Native(_)))
         };
         let registry = Arc::downgrade(&self.0);
         let child = identity.clone();
@@ -349,7 +346,17 @@ impl SessionRuntime {
                     payload: any_agent::context::OpaquePayload::text(text.clone()),
                     context: vec![any_agent::context::ContextContent::Text { text: text.into() }],
                 };
-                services.redeliver_parent_report(&owner, parent.thread_id.as_str(), message).await
+                if native {
+                    services.redeliver_parent_report(&owner, parent.thread_id.as_str(), message).await
+                } else if let Some(resources) = owner.resident_acp(parent.thread_id.as_str())?
+                    && let Some(core) = resources.program_owner.get()
+                {
+                    core.send_message(message).await?;
+                    Ok(())
+                } else {
+                    // Parent lookup from the child history remains available after retirement.
+                    Ok(())
+                }
             })
         })).await
     }
