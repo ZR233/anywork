@@ -108,33 +108,6 @@ pub(super) async fn event_exists(db: &impl ConnectionTrait, id: &str) -> Result<
         .is_some())
 }
 
-pub(super) async fn work_payload_event(
-    db: &impl ConnectionTrait,
-    event_id: &str,
-    seq: u64,
-) -> Result<Record> {
-    db.query_one_raw(statement(
-        &format!(
-            "SELECT {COLUMNS} FROM history_events
-                  WHERE seq=? AND event_id=? AND timeline_role=1
-                    AND length(CAST(payload_json AS BLOB))<=?"
-        ),
-        vec![
-            number(seq)?.into(),
-            event_id.into(),
-            i64::from(HistoryLimits::default().batch_bytes).into(),
-        ],
-    ))
-    .await?
-    .map(decode_row)
-    .transpose()?
-    .ok_or_else(|| {
-        HistoryError::InvalidDemand(
-            "work event is missing or exceeds the payload read limit".into(),
-        )
-    })
-}
-
 pub(super) async fn anchor_exists(db: &impl ConnectionTrait, row: &str) -> Result<bool> {
     Ok(db
         .query_one_raw(statement(
@@ -362,19 +335,38 @@ fn work_member_id(prefix: &str) -> String {
     END")
 }
 
-fn work_legacy() -> String {
-    let kind = work_tool_kind("");
-    format!(
-        "CASE WHEN {kind} THEN nullif(call_id, '') IS NULL
-                  ELSE nullif(entity_id, '') IS NULL END"
-    )
+// Schema 27 can maintain this optional sparse index when opened by its writer.
+const WORK_LEGACY: &str = "CASE
+    WHEN kind IN ('tool_called', 'tool_waiting_approval', 'tool_backgrounded',
+                  'tool_cancel_requested', 'tool_completed') THEN nullif(call_id, '') IS NULL
+    ELSE nullif(entity_id, '') IS NULL END";
+
+pub(super) async fn ensure_work_legacy_index(db: &impl ConnectionTrait) -> Result<()> {
+    db.execute_unprepared(&format!(
+        "CREATE INDEX IF NOT EXISTS idx_events_work_legacy ON history_events(seq)
+         WHERE (timeline_role=1 OR kind='tool_called') AND ({WORK_LEGACY})"
+    ))
+    .await?;
+    Ok(())
 }
 
-#[derive(serde::Serialize)]
+pub(super) async fn has_legacy_work(
+    db: &impl ConnectionTrait,
+    lower: u64,
+    upper: u64,
+) -> Result<bool> {
+    Ok(db.query_one_raw(statement(
+        &format!("SELECT 1 FROM history_events
+                  WHERE timeline_role=1 AND seq>? AND seq<=? AND ({WORK_LEGACY}) LIMIT 1"),
+        vec![number(lower)?.into(), number(upper)?.into()],
+    )).await.inspect(|_| {
+        tracing::debug!(target: "conversation_work", history_sql_read = 1u64, "legacy work presence");
+    })?.is_some())
+}
+
 pub(super) struct WorkMemberAnchor {
     pub id: String,
     pub seq: u64,
-    pub legacy: bool,
     pub needs_prior: bool,
 }
 
@@ -384,22 +376,32 @@ pub(super) async fn work_member_anchors(
     upper: u64,
     after_member: u64,
     limit: u32,
+    legacy: bool,
 ) -> Result<Vec<WorkMemberAnchor>> {
     if lower >= upper {
         return Ok(Vec::new());
     }
     let key = work_member_id("");
     let prior_key = work_member_id("p.");
-    let legacy = work_legacy();
+    let (legacy_cte, legacy_predecessor) = if legacy {
+        (
+            format!(
+                "legacy AS MATERIALIZED (
+                SELECT seq, {key} AS member FROM history_events
+                WHERE timeline_role=1 AND seq>?1 AND seq<=?2 AND ({WORK_LEGACY})
+            ),"
+            ),
+            "AND NOT EXISTS (SELECT 1 FROM legacy p WHERE p.member=c.member AND p.seq<c.seq)",
+        )
+    } else {
+        (String::new(), "")
+    };
     let rows = db.query_all_raw(statement(
-        &format!("WITH legacy AS MATERIALIZED (
-                    SELECT seq, {key} AS member FROM history_events NOT INDEXED
-                    WHERE timeline_role=1 AND seq>?1 AND seq<=?2 AND ({legacy})
-                 ), candidates AS (
+        &format!("WITH {legacy_cte} candidates AS (
                     SELECT seq, kind, {key} AS member FROM history_events
                     WHERE timeline_role=1 AND seq>?3 AND seq<=?2
                  )
-                 SELECT c.member, c.seq AS first_seq, EXISTS(SELECT 1 FROM legacy) AS legacy,
+                 SELECT c.member, c.seq AS first_seq,
                         c.kind <> 'tool_called' AND c.member LIKE 'call:%' AS needs_prior
                  FROM candidates c
                  WHERE NOT EXISTS (
@@ -412,9 +414,7 @@ pub(super) async fn work_member_anchors(
                  ) AND NOT EXISTS (
                     SELECT 1 FROM history_events p WHERE p.event_id=c.member
                       AND p.timeline_role=1 AND p.seq>?1 AND p.seq<c.seq AND ({prior_key})=c.member
-                 ) AND NOT EXISTS (
-                    SELECT 1 FROM legacy p WHERE p.member=c.member AND p.seq<c.seq
-                 )
+                 ) {legacy_predecessor}
                  ORDER BY c.seq LIMIT ?4"),
         vec![number(lower)?.into(), number(upper)?.into(), number(after_member)?.into(), i64::from(limit).into()],
     )).await.inspect(|_| {
@@ -425,7 +425,6 @@ pub(super) async fn work_member_anchors(
             Ok(WorkMemberAnchor {
                 id: row.try_get("", "member")?,
                 seq: row.try_get::<i64>("", "first_seq")? as u64,
-                legacy: row.try_get::<i64>("", "legacy")? != 0,
                 needs_prior: row.try_get::<i64>("", "needs_prior")? != 0,
             })
         })
@@ -436,7 +435,7 @@ pub(super) async fn work_member_anchors(
 pub(super) struct WorkRecord {
     pub member_id: String,
     pub record: HistoryEventRecord,
-    pub deferred: bool,
+    pub privacy_metadata_limited: bool,
     pub has_more: bool,
 }
 
@@ -444,6 +443,10 @@ pub(super) struct WorkRecord {
 // manifest or arbitrary tool data for Work rows in either summary path.
 const WORK_HEAD_PAYLOAD: &str = "
     CASE WHEN payload_schema='anywork.event/1' AND json_valid(payload_json)
+    THEN CASE WHEN json_type(payload_json, '$.contract')='text'
+               AND json_type(payload_json, '$.type')='text'
+               AND json_type(payload_json, '$.data') IS NOT NULL
+               AND coalesce(json_type(payload_json, '$.bodies'), 'array')='array'
     THEN json_object(
         'contract', json_extract(payload_json, '$.contract'),
         'type', json_extract(payload_json, '$.type'),
@@ -456,11 +459,11 @@ const WORK_HEAD_PAYLOAD: &str = "
             'finishedAt', json_extract(payload_json, '$.meta.finishedAt'),
             'tool', json_extract(payload_json, '$.meta.tool')
         ),
-        'data', CASE WHEN json_type(payload_json, '$.data') IS NOT NULL THEN
+        'data', CASE WHEN json_type(payload_json, '$.data') <> 'null' THEN
             json_object('state', json_object('kind', json_extract(payload_json, '$.data.state.kind')),
                         'outcome', json_object('kind', json_extract(payload_json, '$.data.outcome.kind')))
             ELSE NULL END
-    ) ELSE '' END
+    ) ELSE '' END ELSE '' END
 ";
 
 pub(super) async fn work_heads(
@@ -480,7 +483,7 @@ pub(super) async fn work_heads(
                   CASE WHEN timeline_role=1 THEN ({WORK_HEAD_PAYLOAD})
                        WHEN timeline_role=2 THEN payload_json ELSE '' END AS payload_json,
                   CASE WHEN timeline_role=1 THEN ({key}) ELSE '' END AS member,
-                  0 AS deferred, 0 AS has_more
+                  0 AS privacy_metadata_limited, 0 AS has_more
                   FROM history_events WHERE seq>? AND seq<=? {predicate} ORDER BY seq LIMIT ?"),
         vec![number(after)?.into(), number(through)?.into(), number(limit as u64)?.into()],
     )).await.inspect(|_| {
@@ -492,15 +495,36 @@ pub(super) async fn work_heads(
 fn decode_work_row(row: QueryResult) -> Result<WorkRecord> {
     Ok(WorkRecord {
         member_id: row.try_get("", "member")?,
-        deferred: row.try_get::<i64>("", "deferred")? != 0,
+        privacy_metadata_limited: row.try_get::<i64>("", "privacy_metadata_limited")? != 0,
         has_more: row.try_get::<i64>("", "has_more")? != 0,
         record: decode_row(row)?.record,
     })
 }
 
-// The window contains size headers only. Load payloads for the contiguous
-// prefix within the byte budget. An oversized first row yields its header
-// alone and advances the exclusive cursor.
+// Arguments and results are already externalized by the producer and schema
+// import. An unusually large envelope may carry oversized extension metadata.
+// Keep the typed envelope and body manifest, bounding each inline data field.
+// Sensitive tool classification still runs on the public read path.
+const COMPACT_WORK_PAYLOAD: &str = "
+    CASE WHEN json_valid(payload_json) THEN
+      CASE WHEN json_type(payload_json, '$.data')='object' THEN
+        json_set(payload_json, '$.data', json((
+          SELECT json_group_object(key, json(
+            CASE WHEN key='state' AND type='object'
+                   AND length(CAST((payload_json -> fullkey) AS BLOB)) > min(?5 / 4, 65536)
+                 THEN json_object('kind', json_extract(value, '$.kind'))
+                 ELSE (payload_json -> fullkey) END
+          ))
+          FROM json_each(payload_json, '$.data')
+          WHERE (key='state' AND type='object')
+             OR length(CAST((payload_json -> fullkey) AS BLOB)) <= min(?5 / 4, 65536)
+        )))
+      ELSE payload_json END
+    ELSE '' END
+";
+
+// First fetch only size headers. Compact exceptional rows before accounting
+// for bytes, then fetch the payloads of a contiguous prefix.
 fn bounded_work_projection(selected: &str) -> String {
     let headers = D_COLUMNS
         .strip_suffix("d.payload_json")
@@ -510,18 +534,33 @@ fn bounded_work_projection(selected: &str) -> String {
         sized AS (
             SELECT seq, member, length(CAST(payload_json AS BLOB)) AS bytes
             FROM selected JOIN history_events USING (seq)
+        ), compacted AS MATERIALIZED (
+            SELECT seq, member, bytes,
+                   CASE WHEN bytes>?5 / 2 THEN ({COMPACT_WORK_PAYLOAD}) END AS compact_payload
+            FROM sized JOIN history_events USING (seq)
         ), bounded AS (
-            SELECT seq, member, bytes, sum(min(bytes, ?5)) OVER (ORDER BY seq) AS total,
+            SELECT seq, member, bytes, compact_payload,
+                   coalesce(length(CAST(compact_payload AS BLOB)), bytes) AS size,
+                   sum(min(coalesce(length(CAST(compact_payload AS BLOB)), bytes), ?5+1))
+                       OVER (ORDER BY seq) AS total,
                    row_number() OVER (ORDER BY seq) AS ordinal, count(*) OVER () AS scanned
-            FROM sized
+            FROM compacted
         )
         SELECT {headers}
-            CASE WHEN b.bytes <= ?5 THEN d.payload_json ELSE '' END AS payload_json,
+            CASE WHEN b.size>?5 THEN ''
+                 WHEN b.bytes>?5 / 2 THEN b.compact_payload ELSE d.payload_json END AS payload_json,
             b.member,
-            CASE WHEN b.bytes > ?5 THEN json_valid(d.payload_json) ELSE 0 END AS deferred,
+            CASE WHEN b.bytes>?5 / 2 AND json_valid(d.payload_json) THEN
+                CASE coalesce(nullif(d.tool_name, ''), json_extract(d.payload_json, '$.meta.tool.name'))
+                  WHEN 'request_user_input' THEN
+                     coalesce(length(CAST((d.payload_json -> '$.data.userInput') AS BLOB)), ?5) > min(?5 / 4, 65536)
+                  ELSE
+                     coalesce(length(CAST((d.payload_json -> '$.data.state') AS BLOB)), ?5) > min(?5 / 4, 65536)
+                END
+            ELSE 0 END AS privacy_metadata_limited,
             b.ordinal < b.scanned OR b.scanned = ?4 AS has_more
         FROM bounded b JOIN history_events d ON d.seq=b.seq
-        WHERE b.ordinal=1 OR (b.total<=?5 AND b.bytes<=?5)
+        WHERE b.ordinal=1 OR b.total<=?5
         ORDER BY d.seq"
     )
 }
@@ -546,14 +585,14 @@ pub(super) async fn prior_work_calls(
                  WHERE call_id=substr(r.id, 6) AND kind='tool_called' AND seq<=?2
                  ORDER BY seq DESC LIMIT 1),
                 (SELECT seq FROM history_events
-                 WHERE nullif(call_id, '') IS NULL AND kind='tool_called' AND seq<=?2
+                 WHERE kind='tool_called' AND ({WORK_LEGACY}) AND seq<=?2
                    AND ({key})=r.id ORDER BY seq DESC LIMIT 1)
             )
             WHERE seq>?3 ORDER BY seq LIMIT ?4
          )"
     ));
     let rows = db.query_all_raw(statement(&sql, vec![
-        ids.into(), number(before)?.into(), number(after)?.into(), 8i64.into(), i64::from(byte_budget).into(),
+        ids.into(), number(before)?.into(), number(after)?.into(), 9i64.into(), i64::from(byte_budget).into(),
     ])).await.inspect(|_| {
         tracing::debug!(target: "conversation_work", history_sql_read = 1u64, "prior work calls");
     })?;
@@ -570,10 +609,9 @@ pub(super) async fn work_member_events(
 ) -> Result<Vec<WorkRecord>> {
     let key = work_member_id("");
     let legacy = if legacy {
-        let missing = work_legacy();
         format!(
             "UNION SELECT seq FROM history_events
-                 WHERE timeline_role=1 AND seq>?2 AND seq<=?3 AND ({missing})
+                 WHERE timeline_role=1 AND seq>?2 AND seq<=?3 AND ({WORK_LEGACY})
                    AND ({key}) IN (SELECT id FROM requested)"
         )
     } else {

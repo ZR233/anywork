@@ -24,7 +24,6 @@ pub(super) fn manifest_to_body_ref(
             byte_length: entry.byte_length,
             media_type: entry.media_type.clone(),
             inline_text: entry.inline_text.clone(),
-            event_payload_token: None,
         });
     }
     None
@@ -121,7 +120,6 @@ pub fn fallback_work_group_member(
         event_id: record.event_id.clone(),
         event_kind: record.kind.as_str().to_owned(),
         reason,
-        detail_ref: None,
         occurred_at_ms: record.occurred_at.or(Some(record.recorded_at)),
     }
 }

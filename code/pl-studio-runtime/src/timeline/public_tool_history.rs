@@ -122,9 +122,19 @@ pub(crate) fn tool_completion(record: &HistoryEventRecord) -> Result<ToolComplet
     {
         return Ok(ToolCompletion::Other);
     }
-    match record.tool_name.as_deref() {
+    let indexed_name = record.tool_name.as_deref().filter(|name| !name.is_empty());
+    let legacy_payload = indexed_name
+        .is_none()
+        .then(|| event_payload(record))
+        .transpose()?;
+    let name = indexed_name.or_else(|| {
+        legacy_payload
+            .as_ref()
+            .and_then(|payload| payload["meta"]["tool"]["name"].as_str())
+    });
+    match name {
         Some("request_user_input") => {
-            let payload = event_payload(record)?;
+            let payload = legacy_payload.map_or_else(|| event_payload(record), Ok)?;
             let input = &payload["data"]["userInput"];
             let state = &input["state"];
             if payload["meta"]["entityKind"] == "interaction"
@@ -139,7 +149,7 @@ pub(crate) fn tool_completion(record: &HistoryEventRecord) -> Result<ToolComplet
             }
         }
         Some(pl_tool::lua::TOOL_RUN_CODE) => {
-            let payload = event_payload(record)?;
+            let payload = legacy_payload.map_or_else(|| event_payload(record), Ok)?;
             let state = &payload["data"]["state"];
             // Lua obtains these identities from the Program's own TaskAccess after proving
             // transparent forwarding. The children own their individual public results.

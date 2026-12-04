@@ -45,11 +45,7 @@ pub(super) enum Token {
         after_seq: Option<u64>,
         before_seq: Option<u64>,
         after_member: u64,
-    },
-    WorkPayload {
-        cut: HistoryCut,
-        event_id: String,
-        seq: u64,
+        legacy: bool,
     },
     Page {
         cut: HistoryCut,

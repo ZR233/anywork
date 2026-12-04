@@ -52,7 +52,6 @@ BodyRef _bodyRefFromFrb(frb_presentation.BridgeBodyRef value) => BodyRef(
   byteLength: exactTimelineInt(value.byteLength, 'body length'),
   mediaType: value.mediaType,
   inlineText: value.inlineText,
-  eventPayloadToken: value.eventPayloadToken,
 );
 
 frb_presentation.BridgeBodyRef _bodyRefToFrb(BodyRef value) =>
@@ -65,7 +64,6 @@ frb_presentation.BridgeBodyRef _bodyRefToFrb(BodyRef value) =>
       byteLength: BigInt.from(value.byteLength),
       mediaType: value.mediaType,
       inlineText: value.inlineText,
-      eventPayloadToken: value.eventPayloadToken,
     );
 
 BodyWindow _bodyWindowFromFrb(frb_presentation.BridgeBodyWindow value) =>
@@ -334,7 +332,6 @@ WorkGroupMember _workGroupMemberFromFrb(
       eventId: row.eventId,
       eventKind: row.eventKind,
       reason: row.reason,
-      detailRef: row.detailRef == null ? null : _bodyRefFromFrb(row.detailRef!),
       occurredAtMs: _timelineMillisFromFrb(row.occurredAtMs),
     ),
 };

@@ -14877,7 +14877,6 @@ impl SseDecode for crate::api::studio::types::presentation::BridgeBodyRef {
         let mut var_byteLength = <u64>::sse_decode(deserializer);
         let mut var_mediaType = <Option<String>>::sse_decode(deserializer);
         let mut var_inlineText = <Option<String>>::sse_decode(deserializer);
-        let mut var_eventPayloadToken = <Option<String>>::sse_decode(deserializer);
         return crate::api::studio::types::presentation::BridgeBodyRef {
             database_id: var_databaseId,
             body_id: var_bodyId,
@@ -14887,7 +14886,6 @@ impl SseDecode for crate::api::studio::types::presentation::BridgeBodyRef {
             byte_length: var_byteLength,
             media_type: var_mediaType,
             inline_text: var_inlineText,
-            event_payload_token: var_eventPayloadToken,
         };
     }
 }
@@ -24653,9 +24651,6 @@ impl SseDecode for crate::api::studio::types::presentation::BridgeWorkGroupMembe
                 let mut var_eventId = <String>::sse_decode(deserializer);
                 let mut var_eventKind = <String>::sse_decode(deserializer);
                 let mut var_reason = <String>::sse_decode(deserializer);
-                let mut var_detailRef = <Option<
-                    crate::api::studio::types::presentation::BridgeBodyRef,
-                >>::sse_decode(deserializer);
                 let mut var_occurredAtMs = <Option<i64>>::sse_decode(deserializer);
                 return crate::api::studio::types::presentation::BridgeWorkGroupMember::Fallback {
                     id: var_id,
@@ -24663,7 +24658,6 @@ impl SseDecode for crate::api::studio::types::presentation::BridgeWorkGroupMembe
                     event_id: var_eventId,
                     event_kind: var_eventKind,
                     reason: var_reason,
-                    detail_ref: var_detailRef,
                     occurred_at_ms: var_occurredAtMs,
                 };
             }
@@ -36998,7 +36992,6 @@ impl flutter_rust_bridge::IntoDart for crate::api::studio::types::presentation::
             self.byte_length.into_into_dart().into_dart(),
             self.media_type.into_into_dart().into_dart(),
             self.inline_text.into_into_dart().into_dart(),
-            self.event_payload_token.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -49052,7 +49045,6 @@ impl flutter_rust_bridge::IntoDart
                 event_id,
                 event_kind,
                 reason,
-                detail_ref,
                 occurred_at_ms,
             } => [
                 5.into_dart(),
@@ -49061,7 +49053,6 @@ impl flutter_rust_bridge::IntoDart
                 event_id.into_into_dart().into_dart(),
                 event_kind.into_into_dart().into_dart(),
                 reason.into_into_dart().into_dart(),
-                detail_ref.into_into_dart().into_dart(),
                 occurred_at_ms.into_into_dart().into_dart(),
             ]
             .into_dart(),
@@ -55056,7 +55047,6 @@ impl SseEncode for crate::api::studio::types::presentation::BridgeBodyRef {
         <u64>::sse_encode(self.byte_length, serializer);
         <Option<String>>::sse_encode(self.media_type, serializer);
         <Option<String>>::sse_encode(self.inline_text, serializer);
-        <Option<String>>::sse_encode(self.event_payload_token, serializer);
     }
 }
 
@@ -62665,7 +62655,6 @@ impl SseEncode for crate::api::studio::types::presentation::BridgeWorkGroupMembe
                 event_id,
                 event_kind,
                 reason,
-                detail_ref,
                 occurred_at_ms,
             } => {
                 <i32>::sse_encode(5, serializer);
@@ -62674,9 +62663,6 @@ impl SseEncode for crate::api::studio::types::presentation::BridgeWorkGroupMembe
                 <String>::sse_encode(event_id, serializer);
                 <String>::sse_encode(event_kind, serializer);
                 <String>::sse_encode(reason, serializer);
-                <Option<crate::api::studio::types::presentation::BridgeBodyRef>>::sse_encode(
-                    detail_ref, serializer,
-                );
                 <Option<i64>>::sse_encode(occurred_at_ms, serializer);
             }
             _ => {

@@ -16295,8 +16295,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   BridgeBodyRef dco_decode_bridge_body_ref(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 9)
-      throw Exception('unexpected arr length: expect 9 but see ${arr.length}');
+    if (arr.length != 8)
+      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
     return BridgeBodyRef(
       databaseId: dco_decode_String(arr[0]),
       bodyId: dco_decode_String(arr[1]),
@@ -16306,7 +16306,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       byteLength: dco_decode_u_64(arr[5]),
       mediaType: dco_decode_opt_String(arr[6]),
       inlineText: dco_decode_opt_String(arr[7]),
-      eventPayloadToken: dco_decode_opt_String(arr[8]),
     );
   }
 
@@ -22992,8 +22991,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           eventId: dco_decode_String(raw[3]),
           eventKind: dco_decode_String(raw[4]),
           reason: dco_decode_String(raw[5]),
-          detailRef: dco_decode_opt_box_autoadd_bridge_body_ref(raw[6]),
-          occurredAtMs: dco_decode_opt_box_autoadd_i_64(raw[7]),
+          occurredAtMs: dco_decode_opt_box_autoadd_i_64(raw[6]),
         );
       default:
         throw Exception("unreachable");
@@ -34415,7 +34413,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_byteLength = sse_decode_u_64(deserializer);
     var var_mediaType = sse_decode_opt_String(deserializer);
     var var_inlineText = sse_decode_opt_String(deserializer);
-    var var_eventPayloadToken = sse_decode_opt_String(deserializer);
     return BridgeBodyRef(
       databaseId: var_databaseId,
       bodyId: var_bodyId,
@@ -34425,7 +34422,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       byteLength: var_byteLength,
       mediaType: var_mediaType,
       inlineText: var_inlineText,
-      eventPayloadToken: var_eventPayloadToken,
     );
   }
 
@@ -43081,9 +43077,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         var var_eventId = sse_decode_String(deserializer);
         var var_eventKind = sse_decode_String(deserializer);
         var var_reason = sse_decode_String(deserializer);
-        var var_detailRef = sse_decode_opt_box_autoadd_bridge_body_ref(
-          deserializer,
-        );
         var var_occurredAtMs = sse_decode_opt_box_autoadd_i_64(deserializer);
         return BridgeWorkGroupMember_Fallback(
           id: var_id,
@@ -43091,7 +43084,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           eventId: var_eventId,
           eventKind: var_eventKind,
           reason: var_reason,
-          detailRef: var_detailRef,
           occurredAtMs: var_occurredAtMs,
         );
       default:
@@ -55334,7 +55326,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_u_64(self.byteLength, serializer);
     sse_encode_opt_String(self.mediaType, serializer);
     sse_encode_opt_String(self.inlineText, serializer);
-    sse_encode_opt_String(self.eventPayloadToken, serializer);
   }
 
   @protected
@@ -62068,7 +62059,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         eventId: final eventId,
         eventKind: final eventKind,
         reason: final reason,
-        detailRef: final detailRef,
         occurredAtMs: final occurredAtMs,
       ):
         sse_encode_i_32(5, serializer);
@@ -62077,7 +62067,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         sse_encode_String(eventId, serializer);
         sse_encode_String(eventKind, serializer);
         sse_encode_String(reason, serializer);
-        sse_encode_opt_box_autoadd_bridge_body_ref(detailRef, serializer);
         sse_encode_opt_box_autoadd_i_64(occurredAtMs, serializer);
     }
   }

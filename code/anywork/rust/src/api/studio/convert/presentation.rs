@@ -82,7 +82,6 @@ fn body_ref(value: protocol::BodyRef) -> BridgeBodyRef {
         byte_length: value.byte_length,
         media_type: value.media_type,
         inline_text: value.inline_text,
-        event_payload_token: value.event_payload_token,
     }
 }
 
@@ -96,7 +95,6 @@ pub(crate) fn runtime_body_ref(value: BridgeBodyRef) -> protocol::BodyRef {
         byte_length: value.byte_length,
         media_type: value.media_type,
         inline_text: value.inline_text,
-        event_payload_token: value.event_payload_token,
     }
 }
 
@@ -473,7 +471,6 @@ pub(crate) fn work_group_member(value: protocol::WorkGroupMember) -> BridgeWorkG
             event_id,
             event_kind,
             reason,
-            detail_ref,
             occurred_at_ms,
         } => BridgeWorkGroupMember::Fallback {
             id,
@@ -481,7 +478,6 @@ pub(crate) fn work_group_member(value: protocol::WorkGroupMember) -> BridgeWorkG
             event_id,
             event_kind,
             reason,
-            detail_ref: detail_ref.map(body_ref),
             occurred_at_ms,
         },
     }

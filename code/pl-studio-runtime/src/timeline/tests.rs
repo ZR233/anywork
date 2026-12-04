@@ -2686,27 +2686,113 @@ async fn work_members_page_by_first_occurrence_at_one_cut_with_batched_cross_gro
 }
 
 #[tokio::test]
-async fn work_page_defers_oversized_payload_and_resumes_at_last_delivered_member() -> Result<()> {
+async fn work_page_keeps_typed_details_across_large_events_and_page_byte_limits() -> Result<()> {
     use crate::history::HistoryDemand;
+    let _tracing = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+            .with_test_writer()
+            .without_time()
+            .with_ansi(false)
+            .finish(),
+    );
     let temp = tempfile::tempdir()?;
     let store = HistoryStore::open(
         &temp.path().join("history.sqlite"),
-        "deferred-work",
+        "large-work",
         HistoryLimits::default(),
     )
     .await?;
+    let database = store.database_id();
     let large = "中".repeat(370_000);
-    let inline = "a".repeat(256 * 1024);
-    let [question, mut healthy, mut parent, _] = question_privacy_events(store.database_id())?;
-    healthy.timeline_role = HistoryTimelineRole::Hidden;
-    let boundary = store.accept_batch(&[question, healthy]).await?[0];
-    let mut first_payload: EventPayloadEnvelope = serde_json::from_str(&parent.payload_json)?;
-    first_payload.data["legacyInline"] = large.as_str().into();
-    parent.payload_json = serde_json::to_string(&first_payload)?;
-    let mut events = vec![parent];
-    for index in 1..=12 {
-        let id = format!("work-{index}");
-        let mut event = make_tool_event(
+    let medium = "x".repeat(300_000);
+    let arguments = format!("{{\"input\":\"{}\"}}", "a".repeat(130_000));
+    let result = "external result ".repeat(10_000);
+    let with_extension = |mut event: HistoryEvent, extension: &str| -> Result<HistoryEvent> {
+        let mut envelope: EventPayloadEnvelope = serde_json::from_str(&event.payload_json)?;
+        envelope.data["legacyExtension"] = extension.into();
+        event.payload_json = serde_json::to_string(&envelope)?;
+        Ok(event)
+    };
+    let call = |id: &str| {
+        make_tool_event(
+            &format!("{id}-called"),
+            id,
+            "shell",
+            HistoryEventKind::ToolCalled,
+            &arguments,
+            None,
+            "turn",
+            database,
+        )
+    };
+    let mut cross = with_extension(call("cross")?, &large)?;
+    cross.call_id = None;
+    let boundary = store
+        .accept_batch(&[
+            cross,
+            make_text_event(
+                "boundary",
+                HistoryEventKind::InputAccepted,
+                Some(ThreadTextChannel::User),
+                "new group",
+                "turn",
+                database,
+            )?,
+        ])
+        .await?[1];
+    let mut events = Vec::new();
+    for id in ["large-call", "large-middle", "aggregate", "cross"] {
+        if id != "cross" {
+            let called = call(id)?;
+            events.push(if id == "large-call" {
+                with_extension(called, &large)?
+            } else {
+                called
+            });
+        }
+        let revisions = if id == "aggregate" { 4 } else { 1 };
+        for revision in 0..revisions {
+            if id == "large-middle" || id == "aggregate" {
+                let progress = make_tool_event(
+                    &format!("{id}-progress-{revision}"),
+                    id,
+                    "shell",
+                    HistoryEventKind::ToolBackgrounded,
+                    &arguments,
+                    None,
+                    "turn",
+                    database,
+                )?;
+                events.push(with_extension(
+                    progress,
+                    if id == "large-middle" {
+                        &large
+                    } else {
+                        &medium
+                    },
+                )?);
+            }
+        }
+        let mut terminal = make_tool_event(
+            &format!("{id}-completed"),
+            id,
+            "shell",
+            HistoryEventKind::ToolCompleted,
+            "",
+            Some(&result),
+            "turn",
+            database,
+        )?;
+        let mut payload: EventPayloadEnvelope = serde_json::from_str(&terminal.payload_json)?;
+        payload.bodies.retain(|entry| entry.key != "tool.arguments");
+        payload.meta.presentation_contract = None;
+        terminal.payload_json = serde_json::to_string(&payload)?;
+        events.push(terminal);
+    }
+    for index in 0..8 {
+        let id = format!("medium-{index}");
+        let event = make_tool_event(
             &id,
             &id,
             "shell",
@@ -2714,12 +2800,9 @@ async fn work_page_defers_oversized_payload_and_resumes_at_last_delivered_member
             "{}",
             Some("ok"),
             "turn",
-            store.database_id(),
+            database,
         )?;
-        let mut envelope: EventPayloadEnvelope = serde_json::from_str(&event.payload_json)?;
-        envelope.data["legacyInline"] = inline.as_str().into();
-        event.payload_json = serde_json::to_string(&envelope)?;
-        events.push(event);
+        events.push(with_extension(event, &medium)?);
     }
     store.accept_batch(&events).await?;
     let reader = store.reader();
@@ -2730,51 +2813,57 @@ async fn work_page_defers_oversized_payload_and_resumes_at_last_delivered_member
     let first = reader
         .work_member_page(Some(boundary), None, None, demand)
         .await?;
-    let Some(WorkGroupMember::Fallback {
-        id,
-        detail_ref: Some(reference),
-        ..
-    }) = first.members.first()
-    else {
-        anyhow::bail!("expected a deferred first member");
-    };
-    assert_eq!(id, "call:parent");
-    assert!(first.members.len() < events.len());
-    assert!(serde_json::to_vec(&first)?.len() <= demand.max_bytes as usize);
-    let mut payload = String::new();
-    let mut offset = 0;
-    loop {
-        let chunk =
-            super::TimelineDataLayer::read_body_window(&reader, reference, offset, 64 * 1024)
-                .await?;
-        let text = chunk.text.expect("UTF-8 is preserved across windows");
-        offset += text.len() as u64;
-        payload.push_str(&text);
-        if chunk.eof {
-            break;
+    assert!(
+        first.next.is_some(),
+        "byte limit must stop before the row limit"
+    );
+    for (member, id) in
+        first
+            .members
+            .iter()
+            .zip(["large-call", "large-middle", "aggregate", "cross"])
+    {
+        let WorkGroupMember::ToolCall {
+            call_id,
+            status,
+            presentation_contract,
+            started_at_ms,
+            finished_at_ms,
+            bodies,
+            payload_json,
+            ..
+        } = member
+        else {
+            anyhow::bail!("expected a typed tool after folding {id}");
+        };
+        assert_eq!(call_id, id);
+        assert_eq!(status, "succeeded");
+        assert_eq!(presentation_contract.as_deref(), Some("shell@1"));
+        assert_eq!(
+            (*started_at_ms, *finished_at_ms),
+            (Some(1_000_100), Some(1_000_200))
+        );
+        assert!(!payload_json.contains("legacyExtension"));
+        for (key, expected) in [("tool.arguments", &arguments), ("tool.result", &result)] {
+            let reference = bodies
+                .iter()
+                .find(|body| body.body_key == key)
+                .unwrap_or_else(|| panic!("missing {id} {key} body reference"));
+            let window =
+                super::TimelineDataLayer::read_body_window(&reader, reference, 65536, 65536)
+                    .await?;
+            assert_eq!(window.total_bytes, expected.len() as u64);
+            assert_eq!(
+                window.text.as_deref(),
+                Some(&expected[65536..expected.len().min(131072)])
+            );
         }
     }
-    let public: EventPayloadEnvelope = serde_json::from_str(&payload)?;
-    assert_eq!(public.data["legacyInline"], large);
-    assert_eq!(
-        public
-            .bodies
-            .iter()
-            .map(|entry| entry.key.as_str())
-            .collect::<Vec<_>>(),
-        ["tool.arguments"]
-    );
-    assert!(!payload.contains("private toolData") && !payload.contains("answer returned"));
-    assert!(
-        super::TimelineDataLayer::read_body_window(&store.reader(), reference, 0, 65536)
-            .await
-            .is_err()
-    );
-
+    assert!(first.members.len() >= 4);
     let mut ids = first
         .members
         .iter()
-        .map(|member| member.id().to_owned())
+        .map(|item| item.id().to_owned())
         .collect::<Vec<_>>();
     let mut cursor = first.next;
     while cursor.is_some() {
@@ -2782,13 +2871,44 @@ async fn work_page_defers_oversized_payload_and_resumes_at_last_delivered_member
             .work_member_page(Some(boundary), None, cursor, demand)
             .await?;
         assert!(serde_json::to_vec(&page)?.len() <= demand.max_bytes as usize);
-        ids.extend(page.members.iter().map(|member| member.id().to_owned()));
+        ids.extend(page.members.iter().map(|item| item.id().to_owned()));
         cursor = page.next;
     }
-    let expected = std::iter::once("call:parent".to_owned())
-        .chain((1..events.len()).map(|i| format!("call:work-{i}")))
+    let expected = ["large-call", "large-middle", "aggregate", "cross"]
+        .into_iter()
+        .map(|id| format!("call:{id}"))
+        .chain((0..8).map(|index| format!("call:medium-{index}")))
         .collect::<Vec<_>>();
     assert_eq!(ids, expected);
+    reader.close().await;
+    store.close().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn compact_large_forwarded_work_keeps_private_receipts_hidden() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let store = HistoryStore::open(
+        &temp.path().join("history.sqlite"),
+        "private-large",
+        HistoryLimits::default(),
+    )
+    .await?;
+    let [question, healthy, mut parent, _] = question_privacy_events(store.database_id())?;
+    parent.tool_name = None;
+    let mut envelope: EventPayloadEnvelope = serde_json::from_str(&parent.payload_json)?;
+    envelope.data["legacyExtension"] = "x".repeat(1_100_000).into();
+    parent.payload_json = serde_json::to_string(&envelope)?;
+    let boundary = store.accept_batch(&[question, healthy, parent]).await?[0];
+    let reader = store.reader();
+    let page =
+        super::TimelineDataLayer::load_work_group_members(&reader, Some(boundary), None, None, 32)
+            .await?;
+    assert!(matches!(&page.members[1], WorkGroupMember::ToolCall {
+        call_id, status, result_preview: None, bodies, payload_json, ..
+    } if call_id == "parent" && status == "succeeded" && bodies.is_empty()
+        && !payload_json.contains("native.tool-task.v2") && !payload_json.contains("tool.output-artifacts")
+        && payload_json.contains("forwardedCallIds")));
     reader.close().await;
     store.close().await?;
     Ok(())
@@ -2818,21 +2938,32 @@ async fn work_history_keeps_the_indexed_identity_and_valid_state_after_an_invali
     envelope.meta.tool.as_mut().unwrap().call_id = "conflicting-payload-id".into();
     envelope.data["state"]["kind"] = "failed".into();
     valid.payload_json = serde_json::to_string(&envelope)?;
-    let mut invalid = valid.clone();
-    invalid.event_id = "invalid-revision".into();
-    invalid.bodies.clear();
-    invalid.payload_json = serde_json::json!({
-        "contract": "anywork.event/1",
-        "type": "tool",
-        "meta": {"entityId": "ignored", "entityKind": "toolCall"}
-    })
-    .to_string();
-    let mut orphan = invalid.clone();
+    let mut updates = vec![valid.clone()];
+    for missing in ["data", "contract", "type"] {
+        let mut invalid = valid.clone();
+        invalid.event_id = format!("missing-{missing}");
+        invalid.bodies.clear();
+        let mut payload = serde_json::to_value(&envelope)?;
+        payload.as_object_mut().unwrap().remove(missing);
+        invalid.payload_json = payload.to_string();
+        updates.push(invalid);
+    }
+    let mut bad_manifest = valid;
+    bad_manifest.event_id = "bad-manifest".into();
+    bad_manifest.bodies.clear();
+    let mut payload = serde_json::to_value(&envelope)?;
+    payload["bodies"] = "invalid".into();
+    payload["data"]["state"]["kind"] = "succeeded".into();
+    bad_manifest.payload_json = payload.to_string();
+    updates.push(bad_manifest.clone());
+
+    let mut orphan = bad_manifest;
     orphan.event_id = "invalid-original".into();
     orphan.call_id = None;
     orphan.entity_id = None;
     orphan.payload_json = "{}".into();
-    let through = store.accept_batch(&[valid, invalid, orphan]).await?[2];
+    updates.push(orphan);
+    let through = *store.accept_batch(&updates).await?.last().unwrap();
     let reader = store.reader();
     let cut = reader.capture().await?;
     let cold = reader
@@ -2856,7 +2987,7 @@ async fn work_history_keeps_the_indexed_identity_and_valid_state_after_an_invali
         super::TimelineDataLayer::load_work_group_members(&reader, None, None, None, 32).await?;
     assert!(matches!(page.members.as_slice(), [
         WorkGroupMember::ToolCall { id, status, .. },
-        WorkGroupMember::Fallback { id: orphan_id, detail_ref: None, .. },
+        WorkGroupMember::Fallback { id: orphan_id, .. },
     ] if id == "call:indexed" && status == "failed" && orphan_id == "invalid-original"));
     reader.close().await;
     store.close().await?;

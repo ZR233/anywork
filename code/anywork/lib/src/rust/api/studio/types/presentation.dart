@@ -25,7 +25,6 @@ class BridgeBodyRef {
   final BigInt byteLength;
   final String? mediaType;
   final String? inlineText;
-  final String? eventPayloadToken;
 
   const BridgeBodyRef({
     required this.databaseId,
@@ -36,7 +35,6 @@ class BridgeBodyRef {
     required this.byteLength,
     this.mediaType,
     this.inlineText,
-    this.eventPayloadToken,
   });
 
   @override
@@ -48,8 +46,7 @@ class BridgeBodyRef {
       role.hashCode ^
       byteLength.hashCode ^
       mediaType.hashCode ^
-      inlineText.hashCode ^
-      eventPayloadToken.hashCode;
+      inlineText.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -63,8 +60,7 @@ class BridgeBodyRef {
           role == other.role &&
           byteLength == other.byteLength &&
           mediaType == other.mediaType &&
-          inlineText == other.inlineText &&
-          eventPayloadToken == other.eventPayloadToken;
+          inlineText == other.inlineText;
 }
 
 class BridgeBodyWindow {
@@ -1038,7 +1034,6 @@ sealed class BridgeWorkGroupMember with _$BridgeWorkGroupMember {
     required String eventId,
     required String eventKind,
     required String reason,
-    BridgeBodyRef? detailRef,
     PlatformInt64? occurredAtMs,
   }) = BridgeWorkGroupMember_Fallback;
 }

@@ -31,9 +31,6 @@ pub struct BodyRef {
     pub media_type: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inline_text: Option<String>,
-    /// An authenticated reference to an immutable Work event's public payload.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub event_payload_token: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -319,8 +316,6 @@ pub enum WorkGroupMember {
         event_id: String,
         event_kind: String,
         reason: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        detail_ref: Option<BodyRef>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         occurred_at_ms: Option<i64>,
     },

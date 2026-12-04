@@ -6,7 +6,6 @@ import 'package:anywork/src/app/app_graph.dart';
 import 'package:anywork/src/app/theme/material3_theme.dart';
 import 'package:anywork/src/domain/models/timeline_commands.dart';
 import 'package:anywork/src/features/conversation/timeline/connectors/timeline_connector.dart';
-import 'package:anywork/src/features/conversation/timeline/connectors/timeline_feed_body_connector.dart';
 import 'package:anywork/src/features/conversation/timeline/connectors/completion_run_connector.dart';
 import 'package:anywork/src/features/conversation/timeline/live_status/live_status_bar.dart';
 import 'package:anywork/src/features/conversation/timeline/tools/tool_item_view.dart';
@@ -49,63 +48,6 @@ class _ImageAttachmentTransport extends RecordingDemoTransport {
 }
 
 void main() {
-  testWidgets('deferred work payload is read only after expansion', (
-    tester,
-  ) async {
-    const reference = BodyRef(
-      databaseId: 'db',
-      bodyId: 'event',
-      ownerEventId: 'event',
-      bodyKey: 'event.payload',
-      role: 'body',
-      byteLength: 0,
-      eventPayloadToken: 'frozen-reference',
-    );
-    const text = '{"value":"public payload"}';
-    final reads = <int>[];
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: pureStudioTheme(),
-        locale: const Locale('en'),
-        localizationsDelegates: AppLocalizations.localizationsDelegates,
-        supportedLocales: AppLocalizations.supportedLocales,
-        home: Scaffold(
-          body: TimelineFeedContent(
-            identity: Object(),
-            isActive: () => true,
-            readBodyWindow:
-                (selected, {required offset, required maxBytes}) async {
-                  expect(selected, reference);
-                  expect(maxBytes, 64 * 1024);
-                  reads.add(offset);
-                  return BodyWindow(
-                    offset: offset,
-                    totalBytes: text.length,
-                    eof: true,
-                    text: text,
-                  );
-                },
-            child: const WorkGroupMemberView(
-              member: WorkGroupFallback(
-                id: 'call:deferred',
-                seq: 1,
-                eventId: 'event',
-                eventKind: 'tool_completed',
-                reason: 'Deferred details',
-                detailRef: reference,
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-    expect(reads, isEmpty);
-    await tester.tap(find.text('tool_completed · Deferred details'));
-    await tester.pumpAndSettle();
-    expect(reads, [0]);
-    expect(find.text(text), findsOneWidget);
-  });
-
   testWidgets(
     'live footer folds background processes into Working and hides them outside Working',
     (tester) async {
