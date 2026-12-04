@@ -7,8 +7,29 @@ pub(super) const MODEL: Definition = Definition {
     context: 128_000,
     max_output_tokens: Some(96_000),
     tiers: &context_output_tiers(
-        TokenPriceTier::flat(0.8, 2.0, Some(0.16), None),
-        TokenPriceTier::flat(0.8, 6.0, Some(0.16), None),
-        TokenPriceTier::flat(1.2, 8.0, Some(0.24), None),
+        TokenPriceTier::flat(
+            pl_model_wire::model::Decimal::from_parts(8, 0, 0, false, 1),
+            pl_model_wire::model::Decimal::from_parts(20, 0, 0, false, 1),
+            Some(pl_model_wire::model::Decimal::from_parts(
+                16, 0, 0, false, 2,
+            )),
+            None,
+        ),
+        TokenPriceTier::flat(
+            pl_model_wire::model::Decimal::from_parts(8, 0, 0, false, 1),
+            pl_model_wire::model::Decimal::from_parts(60, 0, 0, false, 1),
+            Some(pl_model_wire::model::Decimal::from_parts(
+                16, 0, 0, false, 2,
+            )),
+            None,
+        ),
+        TokenPriceTier::flat(
+            pl_model_wire::model::Decimal::from_parts(12, 0, 0, false, 1),
+            pl_model_wire::model::Decimal::from_parts(80, 0, 0, false, 1),
+            Some(pl_model_wire::model::Decimal::from_parts(
+                24, 0, 0, false, 2,
+            )),
+            None,
+        ),
     ),
 };

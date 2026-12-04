@@ -1,6 +1,6 @@
 use pl_model::completion::ModelTextChannel;
 use pl_model::completion::{ToolCallCaller, ToolResultRecord};
-use pl_model::model::PricingOutcome;
+use pl_model::model::CostValue;
 use pl_model::{
     completion::{
         AttachmentInput, AttachmentModality, AttachmentSource, CompletionPresentationItemKind,
@@ -2640,7 +2640,7 @@ async fn attempt_scoped_calls_replay_original_ids_for_responses_and_chat() {
                     _ => None,
                 })
                 .unwrap();
-            assert_eq!(payload.version(), 7);
+            assert_eq!(payload.version(), 8);
             let frame: Value = serde_json::from_str(payload.content()).unwrap();
             assert_eq!(frame["sourceAttemptId"], *attempt);
             assert_eq!(frame["callBindings"][0]["providerCallId"], "call_0");
@@ -3548,9 +3548,12 @@ async fn openai_image_is_sent_as_replayable_input_image_and_cache_usage_is_bille
     assert_eq!(result.accounting.usage.cache_read_tokens, Some(2));
     assert_eq!(result.accounting.usage.cache_write_tokens, Some(3));
     assert!(
-        matches!(result.accounting.pricing, PricingOutcome::Estimated { .. }),
+        matches!(
+            result.accounting.costs.standard.value,
+            CostValue::Known { .. }
+        ),
         "{:?}",
-        result.accounting.pricing
+        result.accounting.costs.standard.value
     );
     let records = fixture.finish().await.unwrap();
     assert!(records[0].body["prompt_cache_key"].as_str().is_some());
@@ -3952,7 +3955,7 @@ async fn native_checkpoint_replay_requires_bound_origin_and_explicit_model_famil
     let ContextContent::Opaque { payload } = &context.records[0].content[0] else {
         panic!("native material missing")
     };
-    assert_eq!(payload.version(), 4);
+    assert_eq!(payload.version(), 5);
     let written: Value = serde_json::from_str(payload.content()).unwrap();
     assert_eq!(written["timing"]["firstOutputSource"], "unobserved");
     assert_eq!(written["item"]["encryptedContent"], "origin-bound-material");
@@ -4047,7 +4050,7 @@ async fn native_checkpoint_replay_requires_bound_origin_and_explicit_model_famil
                 source_id: "model.compaction".into(),
             },
             content: vec![ContextContent::Opaque {
-                payload: OpaquePayload::new("pl.model.compaction", 5, written_bytes)
+                payload: OpaquePayload::new("pl.model.compaction", 6, written_bytes)
                     .expect("future payload is valid"),
             }],
             tool_calls: vec![],
@@ -4128,7 +4131,7 @@ async fn native_checkpoint_replay_requires_bound_origin_and_explicit_model_famil
     let ContextContent::Opaque { payload } = &record.content[0] else {
         panic!("migrated material missing")
     };
-    assert_eq!(payload.version(), 4);
+    assert_eq!(payload.version(), 5);
     let upgraded: Value = serde_json::from_str(payload.content()).unwrap();
     assert_eq!(
         upgraded["item"]["encryptedContent"],

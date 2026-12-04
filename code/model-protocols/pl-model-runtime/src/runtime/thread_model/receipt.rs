@@ -12,10 +12,10 @@ use pl_model_types::model::{
 use serde::{Deserialize, Serialize};
 
 /// Current version of the persisted model failure receipt.
-pub const FAILURE_RECEIPT_VERSION: u32 = 7;
+pub const FAILURE_RECEIPT_VERSION: u32 = 8;
 
 /// Version of the prepared-request record owned by this crate.
-pub const REQUEST_RECEIPT_VERSION: u32 = 3;
+pub const REQUEST_RECEIPT_VERSION: u32 = 4;
 
 /// Non-secret binding facts selected before execution; diagnostic purpose is not a permission.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,6 +109,10 @@ pub struct ModelResponseReceipt {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelFailureReceipt {
+    /// Preserved v1 single-dimensional facts, never assigned to either current dimension.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legacy_accounting: Option<crate::completion::legacy_billing::LegacyInferenceAccountingV1>,
+
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub settlements: Vec<pl_model_types::context::OpaquePayload>,
 
@@ -200,6 +204,7 @@ pub(super) fn failure_error_with_report(
     let model_observation = failure.model_observation().cloned();
     let mut failure = failure;
     let receipt = ModelFailureReceipt {
+        legacy_accounting: None,
         settlements: std::mem::take(&mut failure.settlements),
         recovery_stop: report.stop,
         recovery_error: failure
@@ -248,6 +253,7 @@ pub(super) fn postprocess_failure_error(
     error: ModelError,
 ) -> ModelError {
     let receipt = ModelFailureReceipt {
+        legacy_accounting: None,
         settlements,
         recovery_stop: None,
         recovery_error: None,
@@ -295,6 +301,10 @@ fn failure_details(receipt: &ModelFailureReceipt) -> pl_model_types::context::Op
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelRequestReceipt {
+    #[serde(default)]
+    pub billing_policy: Option<crate::model::BillingPolicy>,
+    #[serde(default)]
+    pub standard_tariff: Option<crate::model::StandardTariff>,
     pub binding: ModelCallBinding,
     pub tools: Vec<crate::completion::ToolSpec>,
     pub tool_choice: String,
@@ -357,6 +367,8 @@ pub(super) fn request_metadata(
     #[derive(Serialize)]
     #[serde(rename_all = "camelCase")]
     struct RequestMetadata<'a> {
+        billing_policy: &'a crate::model::BillingPolicy,
+        standard_tariff: &'a Option<crate::model::StandardTariff>,
         binding: &'a ModelCallBinding,
         tools: &'a [crate::completion::ToolSpec],
         tool_choice: &'a str,
@@ -368,6 +380,8 @@ pub(super) fn request_metadata(
         prompt: Option<&'a crate::runtime::ThreadPromptSnapshot>,
     }
     let content = serde_json::to_string(&RequestMetadata {
+        billing_policy: &runtime.billing_context.billing_policy,
+        standard_tariff: &runtime.billing_context.standard_tariff,
         binding,
         tools: &request.tools,
         tool_choice: &request.tool_choice,

@@ -11,7 +11,7 @@ use super::BillingKind;
 use crate::model::{AgentTaskCategory, ModelContextResolution, ModelPricingDto, ModelTypeSupport};
 
 /// Account/模型目录跨产品传输协议版本。
-pub const ACCOUNT_CATALOG_SCHEMA_VERSION: u32 = 19;
+pub const ACCOUNT_CATALOG_SCHEMA_VERSION: u32 = 20;
 
 /// 无敏感信息、可供 Web 与桌面端直接渲染的账号模板目录快照。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, utoipa::ToSchema)]
@@ -36,6 +36,8 @@ pub struct AccountTemplateDescriptor {
     /// 模板默认的厂商协议选择；与 `ProtocolId` 的 wire 值一致，不从模板 ID/URL 推断。
     pub protocol: String,
     pub default_billing_kind: BillingKind,
+    #[schema(value_type = Object)]
+    pub default_billing_policy: crate::model::BillingPolicy,
     pub supports_model_discovery: bool,
     /// None means this catalog publisher does not provide runtime usage-query capability.
     pub supports_usage_query: Option<bool>,
@@ -134,7 +136,12 @@ pub struct ModelDescriptor {
     pub reasoning: Option<ModelReasoningDescriptor>,
     #[serde(default)]
     pub service_tiers: Option<ModelServiceTierParameterDescriptor>,
-    pub pricing: Option<ModelPricingDto>,
+    pub standard_pricing: Option<ModelPricingDto>,
+    #[schemars(with = "serde_json::Value")]
+    #[schema(value_type = Object)]
+    pub billing_policy: crate::model::BillingPolicy,
+    pub billing_policy_explicit: bool,
+    pub account_pricing: Option<ModelPricingDto>,
 }
 
 const fn enabled_by_default() -> bool {

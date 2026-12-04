@@ -366,7 +366,23 @@ impl AgentModelConfig {
             endpoint.service_capabilities.web_search.hosted_responses = true;
         }
         Ok(ResolvedModelRoute {
-            pricing_mode: account.billing_kind()?.into(),
+            billing_context: crate::model::BillingContext {
+                account_id: route.account_id.clone(),
+                account_model_id: None,
+                model_identity: model
+                    .extra
+                    .standard_tariff
+                    .as_ref()
+                    .map(|tariff| tariff.model_identity.clone())
+                    .unwrap_or(
+                        crate::model::CanonicalModelId::new("unresolved", model.base.slug.clone())
+                            .map_err(|error| PureError::ConfigError(error.to_string()))?,
+                    ),
+                started_at: 0,
+                service_tier: None,
+                standard_tariff: model.extra.standard_tariff.clone(),
+                billing_policy: account.model_billing_policy(&model)?,
+            },
             role,
             account_id: route.account_id.clone(),
             endpoint,

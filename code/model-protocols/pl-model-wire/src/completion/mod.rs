@@ -51,3 +51,5 @@ pub use estimate::{estimate_text_input_tokens, estimate_text_tokens};
 // Channel vocabulary used directly in completion signatures.
 
 pub use pl_model_types::completion::*;
+
+pub mod legacy_billing;

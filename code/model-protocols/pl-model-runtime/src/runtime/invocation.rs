@@ -137,7 +137,7 @@ impl std::fmt::Debug for ModelRuntime {
             .field("account", &self.account_id)
             .field("model", &self.model.base.slug)
             .field("transport", &self.model.extra.binding.transport)
-            .field("pricing_mode", &self.pricing_mode)
+            .field("billing_context", &self.billing_context)
             .finish_non_exhaustive()
     }
 }

@@ -66,6 +66,8 @@ pub enum AccountModelOrigin {
 /// 唯一有效目录中的一条成员，携带来源供投影与 GUI 区分。
 #[derive(Debug, Clone, PartialEq)]
 pub struct AccountModelEntry {
+    pub billing_policy: crate::model::BillingPolicy,
+    pub billing_policy_explicit: bool,
     pub model: ModelDefinition,
     pub origin: AccountModelOrigin,
     pub context: crate::model::ModelContextResolution,
@@ -95,6 +97,8 @@ impl AccountModelEntry {
             }
         };
         Self {
+            billing_policy: crate::model::BillingPolicy::Unknown,
+            billing_policy_explicit: false,
             context: model.resolve_context(None, default_policy),
             model,
             origin,
@@ -146,6 +150,7 @@ impl AccountModelEntry {
 ///
 /// 具体默认模型不属于 Account；调用方必须通过角色路由选择模型。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct AccountConfig {
     #[serde(default)]
     pub authentication: AccountAuthenticationMethod,
@@ -160,13 +165,11 @@ pub struct AccountConfig {
     pub delegated_authorization: Option<crate::protocol::EndpointAuthorization>,
     #[serde(default = "default_protocol")]
     pub protocol: crate::protocol::ProtocolId,
-    /// 显式设置的计费类别；`None` 表示未显式配置，由 [`Self::billing_kind`] 按明确模板与
-    /// canonical endpoint 推导。
-    ///
-    /// 分开保存「用户显式意图」与「模板推导」：修改 endpoint 时只有推导值会变化，用户显式
-    /// 选择的类别必须保留。`subscription` 不证明订阅有效、额度充足或实际零费用。
+    /// Explicit actual-billing intent; None keeps template/endpoint inference dynamic.
+    /// The display category is derived, never stored as a second mutable fact.
+    /// Subscription authentication alone does not prove included overage.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub billing_kind: Option<crate::config::BillingKind>,
+    pub billing_policy: Option<crate::model::BillingPolicy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub template: Option<AccountTemplateId>,
     pub name: String,
@@ -251,7 +254,7 @@ impl AccountConfig {
             delegated_authorization: info.authorization,
             protocol: info.protocol,
             template: None,
-            billing_kind: None,
+            billing_policy: None,
             name: info.name,
             base_url: info.base_url,
             bearer_token: info.bearer_token,
@@ -427,7 +430,9 @@ impl AccountConfig {
         registry: crate::protocol::ProtocolRegistry<'_>,
     ) -> Result<Vec<AccountModelEntry>> {
         if let Some(catalog) = &self.resolved_catalog {
-            return Ok(catalog.clone());
+            let mut entries = catalog.clone();
+            self.resolve_entries_billing(&mut entries)?;
+            return Ok(entries);
         }
         let mut entries = apply_connection_overrides(
             self.catalog_membership(registry)?,
@@ -436,7 +441,16 @@ impl AccountConfig {
             self.model_overrides(),
         )?;
         self.resolve_entries_context(&mut entries)?;
+        self.resolve_entries_billing(&mut entries)?;
         Ok(entries)
+    }
+
+    fn resolve_entries_billing(&self, entries: &mut [AccountModelEntry]) -> Result<()> {
+        for entry in entries {
+            entry.billing_policy = self.model_billing_policy(&entry.model)?;
+            entry.billing_policy_explicit = self.billing_policy.is_some();
+        }
+        Ok(())
     }
 
     /// 会话、固定 Profile 与自动子代理共用的选择资格入口。
@@ -519,10 +533,43 @@ impl AccountConfig {
     /// # Errors
     /// 引用未知模板时返回配置定义错误。
     pub fn billing_kind(&self) -> Result<crate::config::BillingKind> {
-        match self.billing_kind {
-            Some(kind) => Ok(kind),
-            None => self.inferred_billing_kind(),
+        Ok(self.billing_policy()?.billing_kind())
+    }
+
+    /// Template inference is separate from explicit account intent and may change with endpoint.
+    pub fn inferred_billing_policy(&self) -> Result<crate::model::BillingPolicy> {
+        Ok(super::legacy_billing_policy(
+            self.inferred_billing_kind()?,
+            true,
+            None,
+        ))
+    }
+
+    /// The sole effective actual-billing policy. Explicit Unknown remains an override.
+    pub fn billing_policy(&self) -> Result<crate::model::BillingPolicy> {
+        self.billing_policy
+            .clone()
+            .map(Ok)
+            .unwrap_or_else(|| self.inferred_billing_policy())
+    }
+
+    /// Resolves the account/model-specific actual tariff without touching the standard directory.
+    pub fn model_billing_policy(
+        &self,
+        model: &ModelDefinition,
+    ) -> Result<crate::model::BillingPolicy> {
+        use crate::model::{AccountTariff, AccountTariffDefinition, BillingPolicy};
+        let mut policy = self.billing_policy()?;
+        if let BillingPolicy::Metered { tariff } = &mut policy
+            && (self.billing_policy.is_none() || matches!(tariff, AccountTariff::Unknown))
+            && let Some(source) = &model.extra.account_pricing_source
+        {
+            *tariff = AccountTariff::Custom(Box::new(AccountTariffDefinition {
+                pricing: model.extra.pricing.clone(),
+                source: source.clone(),
+            }));
         }
+        Ok(policy)
     }
 
     /// 按本账号绑定的精确内置目录查找只读选模资料。
@@ -645,14 +692,10 @@ impl AccountConfig {
             }
             model.base.display_name =
                 observation::resolve_display_name(observed, declared.map(|entry| &entry.model));
+            model.extra.standard_tariff =
+                declared.and_then(|entry| entry.model.extra.standard_tariff.clone());
             if !matches!(observed.extra.pricing, crate::model::ModelPricing::Unknown) {
                 model.extra.pricing = observed.extra.pricing.clone();
-            }
-            if matches!(model.extra.pricing, crate::model::ModelPricing::Unknown) {
-                model.extra.pricing = local
-                    .get(&model.base.slug)
-                    .map(|entry| entry.model.extra.pricing.clone())
-                    .unwrap_or_default();
             }
             if let Some(manual) = additional
                 .iter()

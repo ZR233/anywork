@@ -122,9 +122,10 @@ pub fn migrate_payload(payload: &OpaquePayload) -> Result<Option<OpaquePayload>,
         super::codec::decode_frame(payload)?;
         return Ok(None);
     }
-    if payload.format() == "pl.model.assistant" && payload.version() == 6 {
+    if payload.format() == "pl.model.assistant" && matches!(payload.version(), 6 | 7) {
         let mut fields: RawObject = parse(payload.content())?;
         fields.remove("settlementRelayed");
+        migrate_financial_tree(&mut fields)?;
         let migrated = OpaquePayload::new(
             payload.format(),
             super::codec::FRAME_VERSION,
@@ -150,7 +151,7 @@ pub fn migrate_payload(payload: &OpaquePayload) -> Result<Option<OpaquePayload>,
         }
         "pl.model.compaction" => {
             match payload.version() {
-                2 | 3 => {
+                2..=4 => {
                     let value: RawObject = parse(payload.content())?;
                     if payload.version() == 2 {
                         migrate_call_binding(field(&value, "binding")?.get())?;
@@ -181,7 +182,7 @@ pub fn migrate_payload(payload: &OpaquePayload) -> Result<Option<OpaquePayload>,
                     let legacy: LegacyModelRequestReceipt = parse(payload.content())?;
                     legacy.migrate();
                 }
-                2 => {
+                2 | 3 => {
                     parse::<ModelRequestReceipt>(payload.content())?;
                 }
                 REQUEST_RECEIPT_VERSION => {
@@ -266,6 +267,7 @@ pub fn migrate_payload(payload: &OpaquePayload) -> Result<Option<OpaquePayload>,
         "pl.model.failure" => migrate_timing(&mut value)?,
         _ => {}
     }
+    migrate_financial_tree(&mut value)?;
     let migrated = OpaquePayload::new(
         payload.format(),
         current,
@@ -672,6 +674,8 @@ struct FailureReceiptV2 {
     binding: LegacyModelCallBinding,
     accounting: crate::model::InferenceAccounting,
     #[serde(default)]
+    legacy_accounting: Option<crate::completion::legacy_billing::LegacyInferenceAccountingV1>,
+    #[serde(default)]
     model_observation: Option<crate::completion::InferenceModelObservation>,
     #[serde(default)]
     presentation_items: Vec<crate::completion::CompletionPresentationItem>,
@@ -682,6 +686,7 @@ struct FailureReceiptV2 {
 impl FailureReceiptV2 {
     fn migrate(self) -> ModelFailureReceipt {
         ModelFailureReceipt {
+            legacy_accounting: self.legacy_accounting,
             settlements: Vec::new(),
             recovery_stop: None,
             recovery_error: None,
@@ -816,6 +821,8 @@ impl LegacyModelRequestReceipt {
             .prompt
             .map(|prompt| prompt.migrate(binding.account_id.as_str()));
         ModelRequestReceipt {
+            billing_policy: None,
+            standard_tariff: None,
             binding,
             tools: self.tools,
             tool_choice: self.tool_choice,
@@ -839,6 +846,8 @@ struct FailureReceiptV1 {
     message: String,
     binding: LegacyModelCallBinding,
     accounting: crate::model::InferenceAccounting,
+    #[serde(default)]
+    legacy_accounting: Option<crate::completion::legacy_billing::LegacyInferenceAccountingV1>,
     #[serde(default)]
     model_observation: Option<crate::completion::InferenceModelObservation>,
     #[serde(default)]
@@ -866,6 +875,7 @@ impl FailureReceiptV1 {
             None => None,
         };
         Ok(ModelFailureReceipt {
+            legacy_accounting: self.legacy_accounting,
             settlements: Vec::new(),
             recovery_stop: None,
             recovery_error: None,
@@ -1005,8 +1015,11 @@ fn decode_failure(payload: &OpaquePayload) -> Result<ModelFailureReceipt, ModelE
     } else {
         payload.content().to_owned()
     };
+    let mut financial: RawObject = parse(&content)?;
+    migrate_financial_tree(&mut financial)?;
+    let content = serde_json::to_string(&financial).map_err(json_error)?;
     let receipt = match payload.version() {
-        FAILURE_RECEIPT_VERSION | 6 | 5 | 4 | LEGACY_FAILURE_RECEIPT_VERSION_V3 => {
+        FAILURE_RECEIPT_VERSION | 7 | 6 | 5 | 4 | LEGACY_FAILURE_RECEIPT_VERSION_V3 => {
             serde_json::from_str::<ModelFailureReceipt>(&content)
                 .map_err(|source| super::failure(ModelFailureKind::UnsupportedContent, source))
         }
@@ -1025,7 +1038,13 @@ fn decode_failure(payload: &OpaquePayload) -> Result<ModelFailureReceipt, ModelE
             std::io::Error::other("unsupported model failure receipt"),
         )),
     }?;
-    if payload.version() < 4 && receipt.accounting.pricing == crate::model::PricingOutcome::NoCharge
+    if payload.version() < 4
+        && receipt.legacy_accounting.as_ref().is_some_and(|old| {
+            matches!(
+                old.pricing,
+                crate::completion::legacy_billing::LegacyPricingOutcomeV1::NoCharge
+            )
+        })
     {
         return Err(super::failure(
             ModelFailureKind::UnsupportedContent,
@@ -1068,6 +1087,9 @@ fn decode_frame_legacy(payload: &OpaquePayload) -> Result<AssistantFrame, ModelE
     } else {
         payload.content().to_owned()
     };
+    let mut financial: RawObject = parse(&content)?;
+    migrate_financial_tree(&mut financial)?;
+    let content = serde_json::to_string(&financial).map_err(json_error)?;
     let frame = match payload.version() {
         FRAME_VERSION | 4 | LEGACY_FRAME_VERSION_V3 => {
             serde_json::from_str::<AssistantFrame>(&content)
@@ -1088,7 +1110,17 @@ fn decode_frame_legacy(payload: &OpaquePayload) -> Result<AssistantFrame, ModelE
     // v3 has the same field layout, but its Disabled outcome remains historical "not estimated".
     // A new no-charge declaration must never be smuggled into an older producer version.
     if payload.version() < 4
-        && frame.receipt.response.accounting.pricing == crate::model::PricingOutcome::NoCharge
+        && frame
+            .receipt
+            .response
+            .legacy_accounting
+            .as_ref()
+            .is_some_and(|old| {
+                matches!(
+                    old.pricing,
+                    crate::completion::legacy_billing::LegacyPricingOutcomeV1::NoCharge
+                )
+            })
     {
         return Err(invalid(
             "no-charge accounting requires model response receipt version 4",
@@ -1109,4 +1141,69 @@ pub(super) fn historical_protocol_identity_label(id: &ProtocolId) -> Option<&'st
         "open_ai_compatible" => Some("OpenAiCompatible"),
         _ => None,
     }
+}
+
+/// Preserves old raw accounting beside an honest unknown dual projection. No current tariff access.
+fn migrate_financial_tree(value: &mut RawObject) -> Result<(), ModelError> {
+    if let Some(raw) = value.get("accounting") {
+        let accounting: RawObject = parse(raw.get())?;
+        if accounting.contains_key("pricing") {
+            let legacy: crate::completion::legacy_billing::LegacyInferenceAccountingV1 =
+                parse(raw.get())?;
+            if value.contains_key("legacyAccounting") {
+                return Err(invalid("conflicting legacy accounting"));
+            }
+            let old = raw.clone();
+            let projected = crate::model::InferenceAccounting {
+                usage: legacy.usage,
+                costs: crate::model::UsageCosts {
+                    standard: crate::model::CostAssessment::unknown(
+                        crate::model::CostUnknownReason::LegacyUnknown,
+                    ),
+                    actual: crate::model::CostAssessment::unknown(
+                        crate::model::CostUnknownReason::LegacyUnknown,
+                    ),
+                },
+                request_started_at: legacy.request_started_at,
+            };
+            value.insert(
+                "accounting".into(),
+                serde_json::value::to_raw_value(&projected).map_err(json_error)?,
+            );
+            value.insert("legacyAccounting".into(), old);
+        }
+    }
+    for key in ["receipt", "response", "billing"] {
+        if value.get(key).is_some_and(|raw| raw.get().starts_with('{')) {
+            edit(value, key, migrate_financial_tree)?;
+        }
+    }
+    if let Some(raw) = value.get("settlements") {
+        let settlements: Vec<OpaquePayload> = parse(raw.get())?;
+        let migrated = settlements
+            .into_iter()
+            .map(|payload| {
+                if payload.format() == "pl.model.sub-attempt-settlement"
+                    && matches!(payload.version(), 1 | 2)
+                {
+                    super::super::billing::decode_legacy_sub_attempt_receipt(&payload)?;
+                    let mut fields: RawObject = parse(payload.content())?;
+                    migrate_financial_tree(&mut fields)?;
+                    OpaquePayload::new(
+                        payload.format(),
+                        super::super::billing::SETTLEMENT_VERSION,
+                        serde_json::to_string(&fields).map_err(json_error)?,
+                    )
+                    .map_err(|error| failure(ModelFailureKind::UnsupportedContent, error))
+                } else {
+                    Ok(payload)
+                }
+            })
+            .collect::<Result<Vec<_>, ModelError>>()?;
+        value.insert(
+            "settlements".into(),
+            serde_json::value::to_raw_value(&migrated).map_err(json_error)?,
+        );
+    }
+    Ok(())
 }

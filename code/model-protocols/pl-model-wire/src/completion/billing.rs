@@ -166,6 +166,12 @@ pub struct InferenceAttemptMetadata {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct InferenceBillingRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub billing_context: Option<crate::model::BillingContext>,
+    /// Preserved v1 single-dimensional facts, never assigned to either current dimension.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legacy_accounting: Option<crate::completion::legacy_billing::LegacyInferenceAccountingV1>,
+
     pub inference_id: String,
     /// Old aggregate receipts have no evidence from which to reconstruct sub-attempts.
     #[serde(default, skip_serializing_if = "Option::is_none")]

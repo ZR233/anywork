@@ -187,6 +187,9 @@ impl ModelRuntime {
                             ));
                         }
                     };
+                    let mut billing_context = self.billing_context.clone();
+                    billing_context.started_at = request_started_at;
+                    billing_context.service_tier = request.service_tier.clone();
                     let inference_timer = InferenceTimer::start();
                     let generation = sent;
                     let mut reconnected_emitted = false;
@@ -248,10 +251,22 @@ impl ModelRuntime {
                         Ok(response) => response.accounting.usage.clone(),
                         Err(error) => error.accounting.usage.clone(),
                     };
-                    let accounting = self.model.extra.pricing.account(
+                    let reported = match &result {
+                        Ok(response) => response.model_observation.as_ref(),
+                        Err(error) => error.model_observation.as_deref(),
+                    };
+                    if reported.is_some_and(|observation| {
+                        observation.sent_model != billing_context.model_identity.model_id()
+                            || observation.reported_model.as_deref().is_some_and(|model| {
+                                model != billing_context.model_identity.model_id()
+                            })
+                    }) {
+                        billing_context.standard_tariff = None;
+                    }
+                    let accounting = crate::model::account_usage(
                         usage,
-                        self.pricing_mode,
-                        request_started_at,
+                        &billing_context,
+                        &crate::model::ChargeEvidence::None,
                     );
                     match &mut result {
                         Ok(response) => {
@@ -286,6 +301,7 @@ impl ModelRuntime {
                         generation,
                         retry,
                         request_started_at,
+                        &billing_context,
                     );
                     let payload = receipt.encode().map_err(PureError::from)?;
                     if let Some(current) = current.as_deref_mut() {
@@ -558,6 +574,7 @@ impl ModelRuntime {
         generation: u32,
         retry: u32,
         recorded_at: i64,
+        billing_context: &crate::model::BillingContext,
     ) -> ModelSubAttemptReceipt {
         let (
             outcome,
@@ -606,6 +623,8 @@ impl ModelRuntime {
             provider_failure,
             message,
             billing: InferenceBillingRecord {
+                billing_context: Some(billing_context.clone()),
+                legacy_accounting: None,
                 attempt: Some(InferenceAttemptMetadata {
                     logical_request_id: logical_id.to_owned(),
                     core_attempt_id: trace.inference_id.clone(),
