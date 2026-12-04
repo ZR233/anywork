@@ -218,3 +218,75 @@ fn whole_file_exclusions_have_evidence_and_leave_current_checkpoint_in_productio
     assert!(mixed_production_boundary(current).is_some());
     assert!(runtime_resource("src/agent/prompts/delegation_common.md").is_some());
 }
+
+#[test]
+fn literal_include_resolves_modules_from_the_included_file() {
+    // Also compiled with rustc --emit dep-info: src/sibling.rs must never be read.
+    let sources = [
+        (
+            "src/lib.rs",
+            r#"mod caller { include!("../included/body.rs"); }"#,
+        ),
+        (
+            "included/body.rs",
+            r#"
+                mod sibling;
+                #[path = "chosen.rs"] mod selected;
+                mod nested {
+                    mod inner;
+                    #[path = "mapped.rs"] mod mapped;
+                }
+                #[path = "routed"] mod renamed { mod inner; }
+            "#,
+        ),
+        ("included/sibling.rs", ""),
+        ("included/chosen.rs", ""),
+        ("included/nested/inner.rs", ""),
+        ("included/nested/mapped.rs", ""),
+        ("included/routed/inner.rs", ""),
+        ("src/sibling.rs", r#"compile_error!("wrong sibling");"#),
+    ];
+    let files = BTreeMap::from_iter(
+        sources.map(|(path, source)| (path.to_owned(), source.as_bytes().to_vec())),
+    );
+    let scans = BTreeMap::from_iter(
+        files
+            .iter()
+            .map(|(path, bytes)| (path.clone(), rust::scan(bytes))),
+    );
+    let graph = graph::walk(&scans, &files, [("src/lib.rs".into(), Role::Production)]);
+
+    assert!(
+        !graph.rust.contains_key("src/sibling.rs"),
+        "the caller's same-named file must not be counted as Rust source"
+    );
+    for path in files.keys().filter(|path| *path != "src/sibling.rs") {
+        let reach = graph
+            .rust
+            .get(path)
+            .unwrap_or_else(|| panic!("{path}: not reached"));
+        assert!(reach.roles.contains(&Role::Production), "{path}");
+        assert!(reach.notes.is_empty(), "{path}: {:?}", reach.notes);
+    }
+}
+
+#[test]
+fn literal_include_without_an_ast_reports_an_unresolved_edge() {
+    let root = "src/lib.rs".to_owned();
+    let included = "src/items.inc".to_owned();
+    let source = br#"include!("items.inc");"#;
+    let scans = BTreeMap::from([(root.clone(), rust::scan(source))]);
+    let files = BTreeMap::from([
+        (root.clone(), source.to_vec()),
+        (included.clone(), b"mod child;".to_vec()),
+        ("src/child.rs".into(), Vec::new()),
+    ]);
+    let graph = graph::walk(&scans, &files, [(root.clone(), Role::Production)]);
+
+    assert!(!graph.rust.contains_key(&included));
+    assert!(!graph.rust.contains_key("src/child.rs"));
+    let notes = &graph.rust[&root].notes;
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].kind, "unresolved_source_edge");
+    assert!(notes[0].detail.contains(&included), "{notes:?}");
+}

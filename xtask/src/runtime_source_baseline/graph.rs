@@ -93,7 +93,15 @@ pub(super) fn walk(
             continue;
         }
         for edge in scan.edges.iter().filter(|edge| role.allows(edge.gate)) {
-            match resolve(files, &path, &module_dir, edge) {
+            let resolved =
+                resolve(files, &path, &module_dir, edge).and_then(|(target, next_dir)| {
+                    if matches!(edge.kind, EdgeKind::IncludeRust(_)) && !scans.contains_key(&target)
+                    {
+                        return Err(format!("Rust include target has no AST scan: {target:?}"));
+                    }
+                    Ok((target, next_dir))
+                });
+            match resolved {
                 Ok((target, next_dir)) if matches!(edge.kind, EdgeKind::Resource(_)) => {
                     let resource = graph.resources.entry(target).or_default();
                     resource.roles.insert(role);
@@ -123,7 +131,7 @@ fn resolve(
     module_dir: &str,
     edge: &Edge,
 ) -> Result<(String, String), String> {
-    let parent = parent(path);
+    let file_dir = parent(path);
     let invalid = |path: &str| format!("unsupported path: {path:?}");
     let required = |path: &str| {
         files
@@ -133,14 +141,17 @@ fn resolve(
     };
     match &edge.kind {
         EdgeKind::Resource(path) | EdgeKind::IncludeRust(path) => {
-            let target = join(parent, path).ok_or_else(|| invalid(path))?;
+            let target = join(file_dir, path).ok_or_else(|| invalid(path))?;
             required(&target)?;
             let dir = if matches!(edge.kind, EdgeKind::Resource(_)) {
                 ""
             } else {
-                module_dir
+                // rustc resets module lookup to the included file's parent (not its stem
+                // or the caller's module directory), even inside an inline caller.
+                parent(&target)
             };
-            Ok((target, dir.to_owned()))
+            let next_dir = dir.to_owned();
+            Ok((target, next_dir))
         }
         EdgeKind::Module { name, path } => {
             let mut dir = module_dir.to_owned();
@@ -149,10 +160,14 @@ fn resolve(
                 dir = join(&dir, path).ok_or_else(|| invalid(path))?;
             }
             if let Some(path) = path {
-                let base = if edge.inline.is_empty() { parent } else { &dir };
+                let base = if edge.inline.is_empty() {
+                    file_dir
+                } else {
+                    &dir
+                };
                 let target = join(base, path).ok_or_else(|| invalid(path))?;
                 required(&target)?;
-                let next_dir = super::snapshot::parent(&target).to_owned();
+                let next_dir = parent(&target).to_owned();
                 return Ok((target, next_dir));
             }
             let child = join(&dir, name).ok_or_else(|| invalid(name))?;
