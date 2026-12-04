@@ -101,21 +101,6 @@ pub(in crate::studio::runtime) type RunningStarts =
 
 type StartOutcome = Result<Box<dyn std::any::Any + Send + Sync>, Arc<anyhow::Error>>;
 
-#[derive(Debug)]
-struct SharedStartError(Arc<anyhow::Error>);
-
-impl std::fmt::Display for SharedStartError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.0.fmt(formatter)
-    }
-}
-
-impl std::error::Error for SharedStartError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        Some(self.0.as_ref().as_ref())
-    }
-}
-
 fn shared_start_error(error: Arc<anyhow::Error>) -> anyhow::Error {
     if let Some(error) = error.downcast_ref::<crate::AcpBusinessFailure>() {
         return error.clone().into();
@@ -123,7 +108,7 @@ fn shared_start_error(error: Arc<anyhow::Error>) -> anyhow::Error {
     if let Some(error) = error.downcast_ref::<StudioError>() {
         return error.clone().into();
     }
-    SharedStartError(error).into()
+    crate::error_mapping::shared_runtime_error(error)
 }
 
 enum StartClaim {
