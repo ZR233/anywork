@@ -2,7 +2,7 @@
 
 本文是命令查询分离（CQS）边界、公共快照、按需激活、应用关闭、自动标题生命周期与产品投影的唯一权威源；Current/History 存储语义见 [15](./15-session-storage.md)，Studio 文件与迁移见 [17](./17-studio-storage.md)，界面呈现契约见 [19](./19-studio-ui.md)。
 
-Native 运行态查询使用 `CurrentReader`，冷态查询加载自足 `current.json`，历史查询使用独立 schema 25 `HistoryReader`。历史首屏不等待完整 current，Current 不可恢复也不阻止历史浏览。恢复状态显示上次保存时间与 paused，Current 保存失败单独可见；History 成功不能替代 Current 保存，二者也没有共同读完成或 UI ACK。
+Native 运行态查询使用 `CurrentReader`，冷态查询加载自足 `current.json`，历史查询使用按[现行存储格式](./17-studio-storage.md#172-启动与按需激活)工作的独立 `HistoryReader`。历史首屏不等待完整 current，Current 不可恢复也不阻止历史浏览。恢复状态显示上次保存时间与 paused，Current 保存失败单独可见；History 成功不能替代 Current 保存，二者也没有共同读完成或 UI ACK。
 
 ## 18.1 命令查询分离（CQS）
 
@@ -24,9 +24,9 @@ Studio 遵循命令查询分离原则：查询只读取所有者已发布的权�
 
 ### 启动聚合快照与会话工作区状态
 
-服务端启动快照聚合 `projectDirectory`、`threadDirectory`、`agentDirectory`、`modeCatalog`、`settings`、`recovery`、MCP/LSP、模型统计、根会话费用、`agentProfiles`、持久化队列与更新器（`updater`）状态。会话工作区（`ThreadWorkspace`）的当前状态、待处理交互、`ThreadRuntimeView`、工作流和 Plan 投影来自 Current；History 页面与正文不进入工作区轻量状态。客户端只用聚合快照做一次性 typed bootstrap 并拆入各自只读模型，正常命令成功后不重读聚合状态。每个运行实例拥有独立 `owner epoch`，引导快照与 ResourceStamp 引用同一 epoch。
+服务端启动快照聚合 `projectDirectory`、`threadDirectory`、`agentDirectory`、`modeCatalog`、`settings`、`recovery`、MCP/LSP、模型目录、根会话费用、`agentProfiles`、持久化队列与更新器（`updater`）状态。会话工作区（`ThreadWorkspace`）的当前状态、待处理交互、`ThreadRuntimeView`、工作流和 Plan 投影来自 Current；History 页面与正文不进入工作区轻量状态。客户端只用聚合快照做一次性 typed bootstrap 并拆入各自只读模型，正常命令成功后不重读聚合状态。每个运行实例拥有独立 `owner epoch`，引导快照与 ResourceStamp 引用同一 epoch。
 
-FRB 的 `readThreadSnapshot` 与 HTTP 单会话快照都打开 `CurrentReader` 并复用同一 State assembler，只返回有界 metadata 和 deferred 引用；需要正文或集合时再按 reference/range 读取。该查询不重新 project 全数组、不等待 History usage、不安装第二个执行 owner。
+模型统计由独立观察端口交付，不属于启动聚合快照。FRB 会话页面从 `ConversationFeed` 观察元数据；HTTP 另有单会话快照查询，冷态可读取目录、已保存 Current、历史元数据及已提交用量，不激活执行 owner。正文和工作组成员按需查询，不进入该快照。
 
 会话目录条目携带会话工作区模式（`local | worktree`）与会话工作区路径 `workspacePath`，只读投影作为侧栏与会话展示的权威事实；GUI 不自行推导、不本地改写，也不按模式分别读取项目路径或工作树路径。设置快照以 `modeModelRoutes` 暴露全局工作模式默认选择器，并继续以 `roles` 暴露四个系统子智能体路由；会话运行时快照另行暴露当前会话的类型化 `modelRoute`、`revision` 与 `available` 状态。两者职责独立，GUI 不使用模式默认值覆盖已有会话的路由。
 
@@ -159,7 +159,7 @@ Client 的导航、草稿提交和执行命令及 GUI 禁用态统一消费该�
 
 仅提交输入、显式执行操作或后台子会话继续等真实业务需求触发执行激活；选择/打开冷会话和首屏恢复选择不触发。执行激活验证并安装完整 `current.json`，恢复为 paused；成功安装 owner 后才能继续。模式、工作流、交互和当前执行从同一 Current 事实恢复，不从 History 重放或补造。
 
-聊天打开只建立 Current/History read scope 和页面需求：历史页面不要求加载完整 Current，运行态指标由 Current metadata 提供，正文与集合按需读取。schema 24 升级只进入 [17.21](./17-studio-storage.md#1721-独立当前状态与追加历史的升级边界)，正常格式不 `quick_check`、不读旧 checkpoint、不促发 flush、不启动工具或 SSH。
+聊天打开只建立 Current/History read scope 和页面需求：历史页面不要求加载完整 Current，运行态指标由 Current metadata 提供，正文与集合按需读取。旧格式只进入[独占维护升级](./17-studio-storage.md#172-启动与按需激活)，正常格式不 `quick_check`、不读旧 checkpoint、不促发 flush、不启动工具或 SSH。
 
 子会话恢复先枚举 recipient Current 中的显式 `studio.pending-native-delivery:<message-id>` marker，不扫描全部 History 报告猜测 pending。marker 只包含真实 pending 的完整 opaque 消息、digest、provenance 和 wake 资格；恢复仍走 storage-only recipient 路径，不激活模型或创建第二业务 owner。
 
@@ -347,7 +347,7 @@ Current 与 History 失败分别传播：HistoryChannel 的 typed fault 阻止�
 - **实时活动（ThreadActivity）**：Runtime 的 Current assembler 从真实执行事实生成 activity head 与有界 `CurrentProjection`。Dart 活动展示只写入 Current repository，SDK 不应用原始 delta；展开用 `CurrentContentRef` body 或 `CurrentCollectionRef` page。大 `tools.active`、`latestStarted` 和 `thinkingSummary` 通过 `CurrentStateField` 的 Collection/Body deferred，不内联整组。冷读只从当前 `current.json` 恢复 paused current，不把旧 running 当活动资格，不保留 ThreadActivityDetail 或 revision 后重读兜底。
   - **等待工具投影**：等待类工具使用共享的类型化等待投影，附加于活动工具与对应时间线工具条目上。等待意图区分事件等待（所选任务、最大等待时长及新消息唤醒观察）与定时器（定时时长）；任务来源携带稳定 `taskId`、可用工具名称、摘要及真实状态，等待结果区分等待中、就绪、正常超时、定时完成、取消、失败与中断。事件就绪额外保留 `messagesReady` 标记，不得将新消息唤醒误报为所有被等任务已完成。参数未完整合法解析时不生成猜测的等待投影，仅保留原始工具事实与错误。等待调用自身因失败收束时，条目的等待结果同步转为失败，不保留旧的“等待中”或消息就绪状态；目标任务的已观察状态则原样保留，不因等待调用失败而推断目标任务被取消。产品边界按已知工具契约从权威参数、任务与结果派生一次类型化信息，桥接层做机械映射，Client 与 Flutter 不再次解析等待参数或结果 JSON。实时活动的目标摘要仅读取驻留事实，不为显示名称查询历史数据库；活动组内的历史等待成员消费已保存的条目投影，缺失摘要与工具名称时主行显示通用任务标签，精确 `taskId` 留置诊断区，不用当前任务表改写历史结果。无真实开始时间时仅提供配置时长，不伪造截止时间或剩余进度百分比。每个目标摘要遵守活动摘要的统一字符上限并明确标记截断，不在轻量状态或静态元信息中复制完整长命令；原始参数与结果仍归原工具字段，诊断区通过既有预览与详情引用读取。旧 v2 数据缺失可选展示字段时保持为空，不重写旧正文或清库。
   - **运行中工具输出与启动顺序**：ToolProgress 使用共享不可变 `ContentBlock` 链，只接纳变化部分并计入可靠预算；Current body 只携带可读预览/引用，不逐 token 重发全 State。开始时间取真实观察，无事实则未知；latest_started 按执行 started_sequence、同批 call_rank、call_id 稳定选择，不以输出到达时间或墙钟猜序。启动序号是执行元数据，不与 History event seq 混用；canonical 结束由不可变 History body 表达。
-- **History**：schema 25 HistoryReader 按固定 `HistoryCut` 返回 Work/Single/member、event、body、Turn/Source/Cost/Accounting 页面。Flutter 原 controller 保留唯一已加载窗口；Current 同身份行只作 overlay，older page 不触发隐藏历史 apply。
+- **History**：现行 `HistoryReader` 按固定 `HistoryCut` 返回 Work/Single/member、event、body、Turn/Source/Cost/Accounting 页面。Flutter 原 controller 保留唯一已加载窗口；Current 同身份行只作 overlay，older page 不触发隐藏历史 apply。
 - **业务读取引用**：Current State 的 `CurrentPlanHead`／`CurrentCollectionRef` 承载 Plan 与交互读取头，具体形状归 [26.6](./26-timeline-content.md#266-业务引用由-state-交付)。可操作 interactions/runtime.plan 仍由 State 负责，引用页只读详情，不反写业务模型；不从 History 推断 Current 业务引用。
 - **存储状态（`ThreadStorageState`）**：作为类型化事实表达，不由错误文本反推。Current 保存保留 dirty、in-flight、last successful capture/save 与错误；History 保留 admitted head、pending 数量/字节、typed write error、pressure 与是否接受新事件。两者分别随 Current State/channel 状态发布，不合成共同水位。首帧 metadata 可先到达；正文或集合读取失败不回滚可用存储状态。
   - **压力与失败**：History 容量不足返回 typed backpressure，调用方保留原事件；Current dirty 保留并在既有重试点保存。短暂压力自动恢复，硬故障保留 writer、pending、错误和显式重试责任。Current 成功不能清除 History 错误，History flush 也不能清除 Current dirty。

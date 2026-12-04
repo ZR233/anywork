@@ -1,20 +1,28 @@
-//! Direct restart state for one Thread owner.
+//! Historical Thread checkpoint decoding and migration, with test-only legacy fixture writers.
 #![allow(dead_code)]
 
 mod usage;
 
+#[cfg(test)]
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use any_agent::context::{ContextContent, ContextRecord, ContextSnapshot, OpaquePayload};
+#[cfg(test)]
+use any_agent::context::ContextRecord;
+use any_agent::context::{ContextContent, ContextSnapshot, OpaquePayload};
 use any_agent::thread::extensions::ExtensionMutation;
+#[cfg(test)]
 use any_agent::thread::inbox::InboxRecord;
+#[cfg(test)]
 use any_agent::thread::input::InputRecord;
-use any_agent::thread::interactions::{InteractionRecord, InteractionResponse, InteractionState};
+use any_agent::thread::interactions::InteractionState;
+#[cfg(test)]
+use any_agent::thread::interactions::{InteractionRecord, InteractionResponse};
+#[cfg(test)]
 use any_agent::thread::permissions::PermissionRecord;
-use any_agent::thread::{
-    AttemptOutcome, RequestAttempt, RuntimeFact, ThreadError, ThreadSnapshot, ToolDelivery,
-};
+use any_agent::thread::{AttemptOutcome, RequestAttempt, ThreadError, ThreadSnapshot};
+#[cfg(test)]
+use any_agent::thread::{RuntimeFact, ToolDelivery};
 use any_agent::tool::{ToolControl, ToolOutput};
 use anyhow::Context;
 use pl_agent_tool::{ToolData, ToolResult};
@@ -23,11 +31,8 @@ use serde_json::Value;
 use super::saved_tools::{SavedToolDeclaration, upgrade_catalog};
 use super::tool_result_upgrade::{LEGACY_PAYLOAD_FIELD, MODEL_ATTACHMENT_FORMAT};
 
-/// Bodies larger than this leave the checkpoint file and are named by a blob reference instead.
-///
-/// The threshold is checkpoint-owner policy, not a context limit. Hosts that store external
-/// checkpoint bodies can use this threshold; Studio stores current context records incrementally
-/// in its session database and only reads external bodies at the legacy migration boundary.
+/// Body-size threshold for legacy checkpoint fixtures; production only reads their external bodies.
+#[cfg(test)]
 pub const CHECKPOINT_BODY_THRESHOLD_BYTES: usize = 64 * 1024;
 
 /// A versioned, integrity-checked reference to one body the session blob store owns.
@@ -48,10 +53,11 @@ pub struct CheckpointBodyReference {
 }
 
 impl CheckpointBodyReference {
-    /// Reference format written by this build.
+    /// Reference format supported by the legacy loader.
     pub const VERSION: u32 = 1;
 
-    /// Builds the reference for one body from the exact bytes being externalized.
+    /// Builds a legacy fixture reference from its exact body bytes.
+    #[cfg(test)]
     pub fn of(bytes: &[u8]) -> Self {
         Self {
             reference_version: Self::VERSION,
@@ -63,11 +69,6 @@ impl CheckpointBodyReference {
     /// Returns the content address a loader reads the body by.
     pub fn digest(&self) -> &str {
         &self.digest
-    }
-
-    /// Returns the exact length the loader must observe.
-    pub fn byte_len(&self) -> u64 {
-        self.byte_len
     }
 
     pub(crate) fn path_in(
@@ -326,7 +327,8 @@ pub(crate) async fn restore_tool_bodies(
     Ok(())
 }
 
-/// One body a publisher must make durable before it may write a checkpoint that names it.
+/// One extracted legacy fixture body, paired with its manifest entry.
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExtractedCheckpointBody {
     pub entry: CheckpointExternalBody,
@@ -682,19 +684,12 @@ impl LegacyThreadCheckpoint {
     }
 }
 
-/// Versioned current-state checkpoint. History is referenced only by its durable fence.
+/// Historical versioned Thread checkpoint, decoded at the migration boundary.
 ///
-/// The restart form carries the facts needed to resume current logical execution and nothing else:
-/// its state is pruned of finished attempts/turns, delivered results, replaced context versions,
-/// completed interactions and exported effect deltas, all of which stay reachable through the
-/// durable history that `history_fence` points at. [`Self::capture_transfer`] is the same envelope
-/// paired with one committed effect, keeping that commit's own facts so a writer can project the
-/// effect; it must be reduced with [`Self::pruned`] before it is published.
-///
-/// A checkpoint is a bounded logical state, not a second copy of every body: [`Self::pruned`] is
-/// externalized before publication, so only small bodies stay inline in the file. The manifest
-/// below is the only place an externalized body is named, and the live owner keeps the complete
-/// state in memory throughout.
+/// Its restart form retains live facts and a durable history fence. [`Self::capture_transfer`]
+/// builds the same envelope without pruning for migration and fixtures; [`Self::pruned`] reduces
+/// it to live facts. Historical files can replace bodies with references in the manifest below.
+/// Production restores those bodies before conversion; only tests produce externalized fixtures.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ThreadCheckpoint {
@@ -733,21 +728,16 @@ impl ThreadCheckpoint {
     /// schema 1/2 also inline attempt bodies that later schemas keep only in the effect batch.
     pub const LEGACY_SCHEMA_VERSIONS: [u32; 6] = [1, 2, 3, 4, 5, 6];
 
-    /// Whether this build interprets `schema_version` without loss.
-    pub fn supports_schema(schema_version: u32) -> bool {
-        schema_version == Self::SCHEMA_VERSION
-    }
-
     /// Whether this build can still convert `schema_version` through the explicit legacy path.
     pub fn is_legacy_schema(schema_version: u32) -> bool {
         Self::LEGACY_SCHEMA_VERSIONS.contains(&schema_version)
     }
 
-    /// Converts a schema-1/2 checkpoint envelope into the current schema-4 resident form.
+    /// Converts a schema-1 through schema-6 envelope into the latest checkpoint form.
     ///
-    /// The conversion is one-way and explicit: the normal reader ([`Self::supports_schema`]) rejects
-    /// the old versions so it can never mistake an unread layout for the current one. The caller is
-    /// the owning storage, which must have already materialized every body it still needs: a legacy
+    /// The conversion is one-way and explicit. Storage selects this path with
+    /// [`Self::is_legacy_schema`]; [`Self::decode_history_upgrade`] also dispatches by saved version.
+    /// The owning storage must have already materialized every body it still needs: a legacy
     /// checkpoint whose `externalBodies` still names a *current-context* body is refused here rather
     /// than silently dropping the slot-to-body mapping, because the exact bytes belong to a blob
     /// store this crate does not own. A blob-owning caller materializes first through
@@ -787,10 +777,9 @@ impl ThreadCheckpoint {
         }
     }
 
-    /// Captures the restart DTO: current facts only, with history referenced by its fence.
+    /// Captures a legacy restart DTO for migration and fixtures, with history referenced by its fence.
     ///
-    /// This is the current recovery DTO, so it is the pruned form of
-    /// [`Self::capture_transfer`].
+    /// This is the pruned form of [`Self::capture_transfer`], not the active persistence format.
     ///
     /// # Errors
     /// Refuses pruning if its changed interaction/permission cut cannot allocate a revision.
@@ -802,13 +791,8 @@ impl ThreadCheckpoint {
         Self::capture_transfer(thread_id, history_fence, state).pruned()
     }
 
-    /// Captures the state paired with one committed effect for its history and call writers.
-    ///
-    /// Unlike the restart DTO this keeps the facts the matching effect still references — a
-    /// just-consumed input, a just-finished Turn or attempt, a just-delivered result — so a writer
-    /// projects the effect from the state that commit produced instead of reading back a pruned
-    /// checkpoint. Only the current commit's facts are retained, so the write queue stays bounded.
-    /// Callers persist [`Self::pruned`] in their atomic checkpoint transaction.
+    /// Builds a legacy checkpoint envelope for migration and fixtures without pruning its facts.
+    /// Ephemeral state is cleared; [`Self::pruned`] can reduce the result to live facts.
     pub fn capture_transfer(
         thread_id: String,
         history_fence: u64,
@@ -853,8 +837,8 @@ impl ThreadCheckpoint {
         self.external_bodies.is_empty()
     }
 
-    /// Replaces oversized bodies with versioned blob references and returns the exact bytes the
-    /// publisher must make durable before it may write a checkpoint that names them.
+    /// Builds a legacy fixture with oversized bodies replaced by versioned blob references.
+    /// Returns the exact bytes the fixture must store alongside its manifest.
     ///
     /// Externalizes current-context content and
     /// tool-call arguments, pending inputs and inbox messages, pending or resolved interactions and
@@ -864,10 +848,11 @@ impl ThreadCheckpoint {
     /// body at all: an attempt's frozen input, tool plan and produced step are the matching
     /// historical effect batch's copy.
     ///
-    /// This is a pure transformation: the receiver keeps its complete bodies, so the live owner and
-    /// the next model request are unaffected. Only bodies above `threshold` leave the file; a small
+    /// This is a pure transformation: the receiver keeps its complete bodies.
+    /// Only bodies above `threshold` leave the fixture file; a small
     /// checkpoint stays inline and readable, and a body is never copied into a second field — it is
     /// named once, by [`Self::external_bodies`].
+    #[cfg(test)]
     pub fn externalize_bodies(&self, threshold: usize) -> (Self, Vec<ExtractedCheckpointBody>) {
         let mut extracted = Vec::new();
         let mut externalized = self.clone();
@@ -1414,6 +1399,7 @@ impl ThreadCheckpoint {
 }
 
 /// Replaces the oversized bodies of one record list with references.
+#[cfg(test)]
 fn externalize_records(
     records: &[ContextRecord],
     threshold: usize,
@@ -1426,6 +1412,7 @@ fn externalize_records(
 }
 
 /// Replaces one record's oversized content and tool-call arguments with placeholders.
+#[cfg(test)]
 fn externalize_record(
     record: &ContextRecord,
     threshold: usize,
@@ -1468,6 +1455,7 @@ fn externalize_record(
 }
 
 /// Replaces one current runtime fact's oversized content with references.
+#[cfg(test)]
 fn externalize_fact(
     fact: &RuntimeFact,
     threshold: usize,
@@ -1495,6 +1483,7 @@ fn externalize_fact(
 }
 
 /// Replaces one unconsumed input's oversized bodies with references.
+#[cfg(test)]
 fn externalize_input(
     record: &InputRecord,
     threshold: usize,
@@ -1525,6 +1514,7 @@ fn externalize_input(
 }
 
 /// Replaces one unconsumed inbox message's oversized bodies with references.
+#[cfg(test)]
 fn externalize_inbox(
     record: &InboxRecord,
     threshold: usize,
@@ -1555,6 +1545,7 @@ fn externalize_inbox(
 }
 
 /// Replaces one interaction's oversized request, response and mutation bodies with references.
+#[cfg(test)]
 fn externalize_interaction(
     id: &str,
     record: &InteractionRecord,
@@ -1607,6 +1598,7 @@ fn externalize_interaction(
 }
 
 /// Replaces one live permission record's oversized prompt and decision bodies with references.
+#[cfg(test)]
 fn externalize_permission(
     id: &str,
     record: &PermissionRecord,
@@ -1632,6 +1624,7 @@ fn externalize_permission(
 }
 
 /// Rebuilds one pending delivery with its oversized bodies replaced by references.
+#[cfg(test)]
 fn externalize_delivery(
     delivery: &ToolDelivery,
     threshold: usize,
@@ -1725,6 +1718,7 @@ fn externalize_delivery(
 }
 
 /// Replaces one context content body when it is larger than the threshold.
+#[cfg(test)]
 fn externalize_content(
     content: &ContextContent,
     slot: CheckpointBodySlot,
@@ -1774,6 +1768,7 @@ fn externalize_content(
     }
 }
 
+#[cfg(test)]
 fn externalize_json(
     value: &Value,
     slot: CheckpointBodySlot,
@@ -1798,6 +1793,7 @@ fn json_from_body(kind: &CheckpointBodyKind, bytes: &[u8]) -> Result<Value, Chec
 }
 
 /// Replaces one opaque payload body when it is larger than the threshold.
+#[cfg(test)]
 fn externalize_payload(
     payload: &OpaquePayload,
     slot: CheckpointBodySlot,
@@ -1822,6 +1818,7 @@ fn externalize_payload(
 ///
 /// Nothing is recorded when the replacement cannot be built: the body stays inline instead of
 /// leaving a manifest entry with no matching placeholder.
+#[cfg(test)]
 fn record_body<T>(
     kind: CheckpointBodyKind,
     slot: CheckpointBodySlot,

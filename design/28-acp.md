@@ -129,7 +129,7 @@ ZIP 内容完整性以中央目录（Central Directory）声明与实际解压�
 
 ## 28.8 服务器准备与账号配置的边界
 
-ACP 账号使用同一编辑草稿选择本机 agy、自定义命令或受管安装。前两者保存普通 command 与独立 args，受管来源保存 template 且不另带 command/args；共同的名称、enabled 和 env 随用户级定义保存，稳定 `accountId` 对应文件 ID，完整文件契约见 [20](./20-config.md)。只有受管来源要求安装就绪及编辑器认领，不以路径前缀猜测安装合法性，也不将该资格强加给本机程序。准备失败不创建账号，准备成功后未保存或保存失败不卸载已就绪资产；配置保存已确认但连接检查失败保留原账号与真实错误，不回滚或重复创建。
+ACP 账号使用同一编辑草稿选择本机 agy、自定义命令或受管安装。前两者保存普通 command 与独立 args，受管来源保存 template 且不另带 command/args；共同的名称、enabled 和 env 随用户级定义保存，稳定 `accountId` 对应文件 ID，完整文件契约见 [20](./20-config.md)。受管来源允许先保存定义；保存不等待安装就绪或编辑器认领。启动受管程序时才校验已安装资产的资格，不以路径前缀猜测安装合法性，也不将受管安装资格强加给本机程序。准备成功后未保存或保存失败不卸载已就绪资产；定义已保存但未就绪或连接检查失败时保留账号与真实错误，不回滚或重复创建。
 
 已有账号详情与新建页面自行读取实际需要的受管安装能力目录，不依赖先访问其他页面。读取失败可显式重试，但不会隐式安装、检查连接或登录；显式准备若遇模板加载在途，先等待并核对同一草稿再发起。添加页为一屏左对齐的 API/ACP 与三种 ACP 来源选择，仅显示当前方式所需字段；参数逐行、环境默认折叠，不使用标题下二级说明、阶段副标题、步骤卡片或重复提示段落。新建主动作“添加并连接”，编辑主动作“保存”且检查连接独立；保存不自动登录，认证只按对端真实 Required 和用户显式操作继续。详情的状态、模板专用额度与高级身份信息仍来自只读 Presentation，不把模板专用能力展示为任意服务通用能力。页面及草稿规则分别见 [19](./19-studio-ui.md) 与 [25](./25-frontend-state.md)。
 
@@ -143,7 +143,7 @@ ACP 账号使用同一编辑草稿选择本机 agy、自定义命令或受管安
 
 ### 跨层接口收敛清单
 
-- **`AcpAccountUpdate` 与 `AcpAccountSettings`**：账号更新包含 `accountId`、`name`、`enabled`、互斥的 `template` 或 `command` / 独立 `args` 以及 `env`。命令携带 Settings 修订和文档 CAS：创建时 `expectedDocumentRevision=null`，更新时为真实文档修订；设置投影另交付 `documentRevision` 与仅运行期的 `connectionRevision`，后者不持久化到定义、Profile 或 Catalog。
+- **`AcpAccountUpdate` 与 `AcpAccountSettings`**：账号更新包含 `accountId`、`name`、`enabled`、互斥的 `template` 或 `command` / 独立 `args` 以及 `env`。写命令使用文档 CAS：创建时 `expectedDocumentRevision=null`，更新时为真实文档修订。Settings 修订用于观察发布，不是该命令的额外前置条件；设置投影另交付 `documentRevision` 与仅运行期的 `connectionRevision`，后者不持久化到定义、Profile 或 Catalog。
 - **文档 CAS 的精度**：ACP 文档修订是完整 `u64` 内容摘要，不是有符号计数。Dart Client 的已保存账户模型、Port、Service 及保存/删除参数统一使用 `BigInt`，FRB 入出站直接传递生成 DTO 已有的 `BigInt`，不得经过 `toInt()` 截断、低位掩码或负数编码。已保存账户显式携带其真实文档修订，构造时不补零；只有创建请求的预期文档修订为空。Settings 与连接修订保持各自现有语义，不在本次扩为其他修订域迁移。
 - **`AcpAccountTemplate`**：以 `supportedVersion` 取代旧的 `defaultArgs`，保留宿主平台安装支持标记及官方说明／条款链接。
 - **`AcpInstalledServer`**：仅保留只读的 `program` 路径用于诊断展示，不再向客户端暴露 `args`；安装回执内部仍完整记录固定启动身份。
