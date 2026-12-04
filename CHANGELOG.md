@@ -22,6 +22,29 @@ anywork release notes are generated from Conventional Commits by Release Please.
 - 用户输入与公开外部收件在首次可靠接纳时即成为不可变完成记录，后续消费/恢复不重复发布；旧会话中仅保存在执行历史的材料不猜测回填完成顺序。Plan/交互资源引用改随原 State 的必填 `businessRefs` 与专用变化通知交付，Thread State schema 升至17；删除 `ChatBatch.current` 及旧展示投影 DTO，调用方使用原内容范围/集合查询，不从历史回放重建可操作业务状态。
 - 工具作者接口迁至独立 `pl-agent-tool`；移除 `pl_core::tool::opaque::Tool`、旧工具声明构造器及重复参数 helper。普通 JSON 作者改用可选 typed/宏与 `pl_tool::binding`，raw/dynamic 工具直接实现新消费契约。注册先准备身份和声明，再附着 `RuntimeTool`；控制权限仍显式配置在注册值上。现有模型 wire、会话历史与用户数据格式保持。升级示例见 [工具接口说明](code/pl-agent-tool/README.md)。
 
+## [6.73.0](https://github.com/ZR233/anywork/compare/v6.72.0...v6.73.0) (2026-12-04)
+
+
+### ⚠ BREAKING CHANGES
+
+* **agent-runtime:** 统一 Native 与 ACP 的工具运行时 ([#717](https://github.com/ZR233/anywork/issues/717))
+
+### Features
+
+* **studio:** 统一 StudioMarkdown 并释放 gpt_markdown 原生代码块高亮与公式能力 ([#719](https://github.com/ZR233/anywork/issues/719)) ([b28b98b](https://github.com/ZR233/anywork/commit/b28b98bc47413eeaa32f1144fec073f3111ad3dd))
+
+
+### Bug Fixes
+
+* **statistics:** 在调用历史显示 AGY 报告的模型 ([#720](https://github.com/ZR233/anywork/issues/720)) ([627d98a](https://github.com/ZR233/anywork/commit/627d98a509d200679ae02169839409fd97fd85f5))
+* **statistics:** 统一 ACP 上下文占用读取 ([#716](https://github.com/ZR233/anywork/issues/716)) ([871aeeb](https://github.com/ZR233/anywork/commit/871aeeb8304568c066965bb032e9995ee9fae346))
+* **statistics:** 统一 ACP 和会话费用展示 ([#715](https://github.com/ZR233/anywork/issues/715)) ([980d4d9](https://github.com/ZR233/anywork/commit/980d4d9d34b401b47a4e56c973c79e35194faf9b))
+
+
+### Refactoring
+
+* **agent-runtime:** 统一 Native 与 ACP 的工具运行时 ([#717](https://github.com/ZR233/anywork/issues/717)) ([ca51093](https://github.com/ZR233/anywork/commit/ca5109303ab205881cbcf47a284b57f4b5470bd6))
+
 ## [6.72.0](https://github.com/ZR233/anywork/compare/v6.71.0...v6.72.0) (2026-12-03)
 
 
