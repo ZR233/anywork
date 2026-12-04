@@ -1210,7 +1210,8 @@ root = "{workspaceRoot}/init"
         .await
     };
     let before = sample().await?;
-    let registry = LspRuntimeRegistry::new();
+    let lsp_owner = LspRuntimeRegistry::new();
+    let registry = lsp_owner.execution_scope_for(execution.executor())?;
     let workspace_root = PathBuf::from(files.canonical_path());
     let host: Arc<dyn LspHostBackend> = Arc::new(pl_lsp::host::ExecutorLspHost::new(
         host.files().executor().clone(),
@@ -1305,7 +1306,7 @@ root = "{workspaceRoot}/init"
     first.kill().await?;
     drop(first_input);
     anyhow::ensure!(neighbor.try_wait()?.is_none());
-    registry.shutdown().await?;
+    lsp_owner.shutdown().await?;
     anyhow::ensure!(
         neighbor.try_wait()?.is_none(),
         "closing LSP killed the neighboring exec"

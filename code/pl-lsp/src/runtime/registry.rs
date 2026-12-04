@@ -42,7 +42,7 @@ pub struct LspRuntimeRegistry {
 
 #[derive(Default)]
 struct ExecutionScopes {
-    partitions: HashMap<ExecutorId, LspRuntimeRegistry>,
+    partitions: BTreeMap<ExecutorId, LspRuntimeRegistry>,
     stop: CancellationToken,
     observers: TaskTracker,
 }
@@ -262,10 +262,11 @@ impl LspRuntimeRegistry {
                 && let Some(owner) = self.scopes.upgrade()
             {
                 let mut scopes = owner.lock().expect("LSP execution scopes are not poisoned");
-                if scopes
-                    .partitions
-                    .get(id)
-                    .is_some_and(|entry| Arc::ptr_eq(&entry.state, &self.state))
+                if (self.execution_closed() || scopes.stop.is_cancelled())
+                    && scopes
+                        .partitions
+                        .get(id)
+                        .is_some_and(|entry| Arc::ptr_eq(&entry.state, &self.state))
                 {
                     scopes.partitions.remove(id);
                 }

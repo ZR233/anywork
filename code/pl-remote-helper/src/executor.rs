@@ -10,7 +10,7 @@ use crate::{Command, PartialOutput};
 static NEXT_EXECUTOR: AtomicU64 = AtomicU64::new(1);
 
 /// Process-local identity. A replacement connection always has a different identity.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ExecutorId(u64);
 
 impl std::fmt::Display for ExecutorId {
