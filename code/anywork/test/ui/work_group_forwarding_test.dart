@@ -27,55 +27,51 @@ Widget _host(Widget child, {String language = 'en'}) => MaterialApp(
 );
 
 void main() {
-  for (final isLive in [false, true]) {
-    testWidgets(
-      'forwarded Rust shell streams appear once before raw disclosure (live=$isLive)',
-      (tester) async {
-        final fixture =
-            (jsonDecode(
-              File('test/fixtures/tool_data_rust.json').readAsStringSync(),
-            ) as List).cast<Map<String, Object?>>().singleWhere(
-              (entry) => entry['name'] == 'exec_nonzero',
-            );
-        final output = fixture['output'] as Map<String, Object?>;
-        final data =
-            ((output['outputArtifacts'] as List).single as Map)['toolData'];
-        final parent = forwardingExec(
-          forwardedCallIds: ['child'],
-          result: output['result'] as String,
-          toolData: {'output': jsonEncode(data), 'error': null},
-        );
-        final shell = forwardingTool(
-          callId: 'child',
-          seq: 2,
-          name: 'exec_command',
-          contract: 'builtin.exec@2',
-          status: 'failed',
-          arguments: '{"command":"fixture"}',
-          result: output['result'] as String,
-          toolData: data,
-        );
-        await tester.pumpWidget(
-          _host(WorkGroupMembersView(members: [parent, shell], isLive: isLive)),
-        );
-        await tester.pumpAndSettle();
-        await tester.tap(find.text('fixture · Command failed'));
-        await tester.pumpAndSettle();
-        expect(find.text('return inspect_project()'), findsOneWidget);
-        expect(find.text('hello\n'), findsOneWidget);
-        expect(find.text('failure\n'), findsOneWidget);
-        expect(find.text(output['result'] as String), findsNothing);
-        final raw = find.byKey(ValueKey('timeline-exec-raw:${parent.id}'));
-        await tester.ensureVisible(raw);
-        await tester.tap(
-          find.descendant(of: raw, matching: find.text('Result')),
-        );
-        await tester.pumpAndSettle();
-        expect(find.text(output['result'] as String), findsOneWidget);
-        expect(tester.takeException(), isNull);
-      },
-    );
-  }
+  testWidgets(
+    'forwarded Rust shell streams appear once before raw disclosure',
+    (tester) async {
+      final fixture =
+          (jsonDecode(
+            File('test/fixtures/tool_data_rust.json').readAsStringSync(),
+          ) as List).cast<Map<String, Object?>>().singleWhere(
+            (entry) => entry['name'] == 'exec_nonzero',
+          );
+      final output = fixture['output'] as Map<String, Object?>;
+      final data =
+          ((output['outputArtifacts'] as List).single as Map)['toolData'];
+      final parent = forwardingExec(
+        forwardedCallIds: ['child'],
+        result: output['result'] as String,
+        toolData: {'output': jsonEncode(data), 'error': null},
+      );
+      final shell = forwardingTool(
+        callId: 'child',
+        seq: 2,
+        name: 'exec_command',
+        contract: 'builtin.exec@2',
+        status: 'failed',
+        arguments: '{"command":"fixture"}',
+        result: output['result'] as String,
+        toolData: data,
+      );
+      await tester.pumpWidget(
+        _host(WorkGroupMembersView(members: [parent, shell])),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('fixture · Command failed'));
+      await tester.pumpAndSettle();
+      expect(find.text('return inspect_project()'), findsOneWidget);
+      expect(find.text('hello\n'), findsOneWidget);
+      expect(find.text('failure\n'), findsOneWidget);
+      expect(find.text(output['result'] as String), findsNothing);
+      final raw = find.byKey(ValueKey('timeline-exec-raw:${parent.id}'));
+      await tester.ensureVisible(raw);
+      await tester.tap(find.descendant(of: raw, matching: find.text('Result')));
+      await tester.pumpAndSettle();
+      expect(find.text(output['result'] as String), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   test(
     'single and multiple forwarding keeps display order and original identity',
@@ -232,79 +228,73 @@ void main() {
     },
   );
 
-  for (final isLive in [false, true]) {
-    testWidgets(
-      'forwarding details are reachable once and read lazily (live=$isLive)',
-      (tester) async {
-        const result = 'Original parent result loaded on demand';
-        final reference = BodyRef(
-          databaseId: 'history-db',
-          ownerEventId: 'parent',
-          bodyKey: 'tool.result',
-          bodyId: 'parent-result',
-          role: 'output',
-          byteLength: utf8.encode(result).length,
-        );
-        final parent = forwardingExec(
-          forwardedCallIds: ['second', 'first'],
-          result: null,
-          bodies: [reference],
-        );
-        final first = forwardingTool(callId: 'first', seq: 2);
-        final second = forwardingTool(
-          callId: 'second',
-          seq: 3,
-          name: 'Second operation',
-        );
-        final members = <WorkGroupMember>[parent, first, second];
-        final reads = <BodyRef>[];
-        await tester.pumpWidget(
-          _host(
-            TimelineFeedContent(
-              identity: members,
-              isActive: () => true,
-              readBodyWindow:
-                  (ref, {required offset, required maxBytes}) async {
-                    reads.add(ref);
-                    return BodyWindow(
-                      offset: 0,
-                      text: result,
-                      totalBytes: utf8.encode(result).length,
-                      eof: true,
-                    );
-                  },
-              child: WorkGroupMembersView(members: members, isLive: isLive),
-            ),
-          ),
-        );
-        await tester.pumpAndSettle();
-        expect(find.byType(WorkGroupMemberView), findsNWidgets(2));
-        expect(find.text('Inspect project · Completed'), findsOneWidget);
-        expect(find.text('Second operation · Completed'), findsOneWidget);
-        expect(find.text('exec · Completed'), findsNothing);
-        expect(reads, isEmpty);
-
-        await tester.tap(find.text('Second operation · Completed'));
-        await tester.pumpAndSettle();
-        expect(find.text('exec · Completed'), findsNothing);
-        await tester.tap(find.text('Inspect project · Completed'));
-        await tester.pumpAndSettle();
-        expect(find.text('Original child result'), findsNWidgets(2));
-        expect(find.text('exec · Completed'), findsOneWidget);
-        expect(find.text('return inspect_project()'), findsOneWidget);
-        expect(reads, isEmpty);
-        final raw = find.byKey(ValueKey('timeline-exec-raw:${parent.id}'));
-        await tester.ensureVisible(raw);
-        await tester.tap(
-          find.descendant(of: raw, matching: find.text('Result')),
-        );
-        await tester.pumpAndSettle();
-        expect(reads, [reference]);
-        expect(find.text(result), findsOneWidget);
-        expect(tester.takeException(), isNull);
-      },
+  testWidgets('forwarding details are reachable once and read lazily', (
+    tester,
+  ) async {
+    const result = 'Original parent result loaded on demand';
+    final reference = BodyRef(
+      databaseId: 'history-db',
+      ownerEventId: 'parent',
+      bodyKey: 'tool.result',
+      bodyId: 'parent-result',
+      role: 'output',
+      byteLength: utf8.encode(result).length,
     );
-  }
+    final parent = forwardingExec(
+      forwardedCallIds: ['second', 'first'],
+      result: null,
+      bodies: [reference],
+    );
+    final first = forwardingTool(callId: 'first', seq: 2);
+    final second = forwardingTool(
+      callId: 'second',
+      seq: 3,
+      name: 'Second operation',
+    );
+    final members = <WorkGroupMember>[parent, first, second];
+    final reads = <BodyRef>[];
+    await tester.pumpWidget(
+      _host(
+        TimelineFeedContent(
+          identity: members,
+          isActive: () => true,
+          readBodyWindow: (ref, {required offset, required maxBytes}) async {
+            reads.add(ref);
+            return BodyWindow(
+              offset: 0,
+              text: result,
+              totalBytes: utf8.encode(result).length,
+              eof: true,
+            );
+          },
+          child: WorkGroupMembersView(members: members),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(WorkGroupMemberView), findsNWidgets(2));
+    expect(find.text('Inspect project · Completed'), findsOneWidget);
+    expect(find.text('Second operation · Completed'), findsOneWidget);
+    expect(find.text('exec · Completed'), findsNothing);
+    expect(reads, isEmpty);
+
+    await tester.tap(find.text('Second operation · Completed'));
+    await tester.pumpAndSettle();
+    expect(find.text('exec · Completed'), findsNothing);
+    await tester.tap(find.text('Inspect project · Completed'));
+    await tester.pumpAndSettle();
+    expect(find.text('Original child result'), findsNWidgets(2));
+    expect(find.text('exec · Completed'), findsOneWidget);
+    expect(find.text('return inspect_project()'), findsOneWidget);
+    expect(reads, isEmpty);
+    final raw = find.byKey(ValueKey('timeline-exec-raw:${parent.id}'));
+    await tester.ensureVisible(raw);
+    await tester.tap(find.descendant(of: raw, matching: find.text('Result')));
+    await tester.pumpAndSettle();
+    expect(reads, [reference]);
+    expect(find.text(result), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets(
     'media keeps its inline attachment when forwarding details are added',
@@ -318,9 +308,17 @@ void main() {
       );
       await tester.pumpWidget(
         _host(
-          WorkGroupMembersView(
-            members: [parent, media],
-            attachmentBuilder: (_) => const Text('Original media attachment'),
+          TimelineFeedContent(
+            identity: media,
+            isActive: () => true,
+            readBodyWindow: (_, {required offset, required maxBytes}) async =>
+                throw StateError(
+                  'The inline media fixture has no external body',
+                ),
+            child: WorkGroupMembersView(
+              members: [parent, media],
+              attachmentBuilder: (_) => const Text('Original media attachment'),
+            ),
           ),
         ),
       );
@@ -341,7 +339,6 @@ void main() {
     final parent = forwardingExec(forwardedCallIds: ['child']);
     Widget display(String status) => _host(
       WorkGroupMembersView(
-        isLive: true,
         members: [
           parent,
           forwardingTool(callId: 'child', seq: 2, status: status),

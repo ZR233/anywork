@@ -344,7 +344,10 @@ impl HistoryReader {
         cursor: Option<String>,
         demand: HistoryDemand,
     ) -> Result<crate::timeline::WorkGroupMemberPage> {
-        use crate::timeline::{WorkGroupMemberPage, merge_work_group_member};
+        use crate::timeline::{
+            WorkGroupMemberPage,
+            member_decoder::{decode_work_member_list_head, merge_work_member_list_head},
+        };
 
         let lower = after_seq.unwrap_or(0);
         if before_seq.is_some_and(|before| before <= lower) {
@@ -356,7 +359,11 @@ impl HistoryReader {
             demand.validate()?;
             let snapshot = reader.snapshot().await?;
             let (cut, after_member, known_legacy) = match cursor {
-                None => (reader.inner.codec.cut(snapshot.head)?, lower, None),
+                None => {
+                    let through =
+                        before_seq.map_or(snapshot.head, |before| before.min(snapshot.head));
+                    (reader.inner.codec.cut(through)?, lower, None)
+                }
                 Some(cursor) => match reader.inner.codec.decode(&cursor)? {
                     Token::WorkMemberPage {
                         cut,
@@ -389,167 +396,212 @@ impl HistoryReader {
             )
             .await?;
             let count = anchors.len().min(demand.max_rows as usize);
-            let mut page = WorkGroupMemberPage {
-                members: Vec::new(),
-                limited_members: Vec::new(),
-                next: None,
-            };
-            let mut member_bytes = 0;
+            let anchors_on_page = &anchors[..count];
+            let mut heads = std::collections::HashMap::new();
             let mut read_rows = 0;
             let mut read_bytes = 0;
-            let mut detail_members = 0;
-            const MEMBER_BATCH: usize = 8;
-            'page: for batch in anchors[..count].chunks(MEMBER_BATCH) {
-                let mut prior = std::collections::HashMap::new();
-                let calls = batch
-                    .iter()
-                    .filter(|anchor| anchor.needs_prior)
-                    .map(|anchor| anchor.id.as_str())
-                    .collect::<Vec<_>>();
-                let byte_budget = demand.max_bytes;
-                if !calls.is_empty() {
-                    let calls = serde_json::to_string(&calls)?;
-                    let mut after = 0;
-                    loop {
-                        let rows =
-                            db::prior_work_calls(&snapshot.tx, &calls, lower, after, byte_budget)
-                                .await?;
-                        let has_more = rows.last().is_some_and(|row| row.has_more);
-                        for row in rows {
-                            after = row.record.seq;
-                            read_rows += 1;
-                            read_bytes += row.record.payload_json.len();
-                            let id = row.member_id.clone();
-                            let limited = row.limited;
-                            prior.insert(id, (read_work_member(row)?, limited));
-                        }
-                        if !has_more {
-                            break;
-                        }
-                    }
-                }
-
-                let ids = serde_json::to_string(
-                    &batch
-                        .iter()
-                        .map(|anchor| anchor.id.as_str())
-                        .collect::<Vec<_>>(),
-                )?;
-                let mut folded = std::collections::HashMap::new();
-                let mut after = lower;
+            let priors = work_prior_ids(anchors_on_page)?;
+            if let Some(priors) = priors {
+                let mut position = 0;
                 loop {
-                    let records = db::work_member_events(
+                    let rows = db::prior_work_calls(
                         &snapshot.tx,
-                        &ids,
-                        after,
-                        upper,
-                        byte_budget,
-                        legacy,
+                        &priors,
+                        lower,
+                        position,
+                        0,
+                        db::WorkProjection::Head,
                     )
                     .await?;
-                    let has_more = records.last().is_some_and(|row| row.has_more);
-                    for row in records {
-                        after = row.record.seq;
+                    let more = rows.last().is_some_and(|row| row.has_more);
+                    for row in rows {
+                        position = row.record.seq;
                         read_rows += 1;
                         read_bytes += row.record.payload_json.len();
-                        let id = row.member_id.clone();
-                        let called = row.record.kind == HistoryEventKind::ToolCalled;
-                        let mut limited = row.limited;
-                        let member = read_work_member(row)?;
-                        match folded.entry(id) {
-                            std::collections::hash_map::Entry::Occupied(mut slot) => {
-                                let (previous, was_limited) = slot.get_mut();
-                                merge_work_group_member(previous, member);
-                                *was_limited |= limited;
-                                if previous.has_many_body_refs()
-                                    && serde_json::to_vec(&previous)?.len() > byte_budget as usize
-                                {
-                                    previous.limit_details();
-                                    *was_limited = true;
-                                }
-                            }
-                            std::collections::hash_map::Entry::Vacant(slot) => {
-                                let member = if !called
-                                    && let Some((mut previous, prior_limited)) =
-                                        prior.remove(slot.key())
-                                {
-                                    merge_work_group_member(&mut previous, member);
-                                    limited |= prior_limited;
-                                    previous
-                                } else {
-                                    member
-                                };
-                                slot.insert((member, limited));
-                            }
-                        }
+                        let id = row.member_id;
+                        heads.insert(id.clone(), decode_work_member_list_head(&row.record, id));
                     }
-                    if !has_more {
+                    if !more {
                         break;
                     }
                 }
-                detail_members = detail_members.max(folded.len());
-                for anchor in batch {
-                    let (mut member, mut limited) = folded.remove(&anchor.id).ok_or_else(|| {
-                        HistoryError::Integrity(
-                            "work group member has no events at its frozen cut".into(),
-                        )
-                    })?;
-                    let next = (anchor.seq != anchors.last().expect("nonempty batch").seq)
-                        .then(|| {
-                            reader.inner.codec.encode(Token::WorkMemberPage {
-                                cut: cut.clone(),
-                                after_seq,
-                                before_seq,
-                                after_member: anchor.seq,
-                                legacy,
-                            })
-                        })
-                        .transpose()?;
-                    let mut overhead_page = WorkGroupMemberPage {
-                        members: Vec::new(),
-                        limited_members: page.limited_members.clone(),
-                        next: next.clone(),
-                    };
-                    if limited {
-                        overhead_page.limited_members.push(member.id().to_owned());
-                    }
-                    let mut added_bytes =
-                        serde_json::to_vec(&member)?.len() + usize::from(!page.members.is_empty());
-                    let mut overhead = serde_json::to_vec(&overhead_page)?.len();
-                    if page.members.is_empty() && overhead + added_bytes > demand.max_bytes as usize
-                    {
-                        member.limit_details();
-                        if !limited {
-                            limited = true;
-                            overhead_page.limited_members.push(member.id().to_owned());
+            }
+            if !anchors_on_page.is_empty() {
+                let ids = serde_json::to_string(
+                    &anchors_on_page.iter().map(|a| &a.id).collect::<Vec<_>>(),
+                )?;
+                let mut position = lower;
+                loop {
+                    let rows = db::work_member_events(
+                        &snapshot.tx,
+                        &ids,
+                        position,
+                        upper,
+                        0,
+                        legacy,
+                        db::WorkProjection::Head,
+                    )
+                    .await?;
+                    let more = rows.last().is_some_and(|row| row.has_more);
+                    for row in rows {
+                        position = row.record.seq;
+                        read_rows += 1;
+                        read_bytes += row.record.payload_json.len();
+                        let id = row.member_id;
+                        let head = decode_work_member_list_head(&row.record, id.clone());
+                        match heads.entry(id) {
+                            std::collections::hash_map::Entry::Occupied(mut existing) => {
+                                merge_work_member_list_head(existing.get_mut(), head);
+                            }
+                            std::collections::hash_map::Entry::Vacant(slot) => {
+                                slot.insert(head);
+                            }
                         }
-                        added_bytes = serde_json::to_vec(&member)?.len();
-                        overhead = serde_json::to_vec(&overhead_page)?.len();
                     }
-                    if overhead + member_bytes + added_bytes > demand.max_bytes as usize {
-                        if page.members.is_empty() {
-                            return Err(HistoryError::InvalidDemand(
-                                "work member head cannot fit byte demand".into(),
-                            ));
-                        }
-                        break 'page;
+                    if !more {
+                        break;
                     }
-                    member_bytes += added_bytes;
-                    if limited {
-                        page.limited_members.push(member.id().to_owned());
-                    }
-                    page.members.push(member);
-                    page.next = next;
                 }
             }
+            let mut page = WorkGroupMemberPage {
+                members: Vec::new(),
+                next: None,
+            };
+            let mut member_bytes = 0;
+            for anchor in anchors_on_page {
+                let mut head = heads.remove(&anchor.id).ok_or_else(|| {
+                    HistoryError::Integrity(
+                        "work group member has no events at its frozen cut".into(),
+                    )
+                })?;
+                head.first_seq = anchor.seq;
+                head.reference = reader.inner.codec.encode(Token::WorkMember {
+                    through,
+                    lower,
+                    upper,
+                    first_seq: anchor.seq,
+                    legacy,
+                })?;
+                let next = (Some(anchor.seq) != anchors.last().map(|last| last.seq))
+                    .then(|| {
+                        reader.inner.codec.encode(Token::WorkMemberPage {
+                            cut: cut.clone(),
+                            after_seq,
+                            before_seq,
+                            after_member: anchor.seq,
+                            legacy,
+                        })
+                    })
+                    .transpose()?;
+                let head_bytes =
+                    serde_json::to_vec(&head)?.len() + usize::from(!page.members.is_empty());
+                let overhead = serde_json::to_vec(&WorkGroupMemberPage {
+                    members: Vec::new(),
+                    next: next.clone(),
+                })?
+                .len();
+                if overhead + member_bytes + head_bytes > demand.max_bytes as usize {
+                    if page.members.is_empty() {
+                        return Err(HistoryError::InvalidDemand(
+                            "work member head cannot fit byte demand".into(),
+                        ));
+                    }
+                    break;
+                }
+                member_bytes += head_bytes;
+                page.members.push(head);
+                page.next = next;
+            }
+            let returned_bytes = serde_json::to_vec(&page)?.len();
             tracing::debug!(target: "conversation_work",
-                work_anchors = anchors.len(), work_detail_members = detail_members,
+                work_anchors = anchors.len(), work_detail_members = 0,
                 work_read_rows = read_rows, work_read_payload_bytes = read_bytes,
-                "history work page read");
+                work_returned_bytes = returned_bytes, "history work head page read");
             snapshot.tx.commit().await?;
             Ok(page)
         })
         .await
+    }
+
+    pub(crate) async fn work_member_detail(
+        &self,
+        reference: crate::timeline::WorkMemberRef,
+        offset: u64,
+    ) -> Result<crate::timeline::WorkMemberDetail> {
+        use crate::timeline::{WorkMemberDetail, merge_work_group_member};
+        use base64::Engine as _;
+        // The fragment base64 and its envelope fit in the same 1 MiB response
+        // budget as an ordinary detail. Offset addresses the typed member DTO.
+        const DETAIL_BUDGET: u32 = 1024 * 1024;
+        const FRAGMENT_BYTES: usize = 512 * 1024;
+        self.run(move |reader| async move {
+            let Token::WorkMember { through, lower, upper, first_seq, legacy } =
+                reader.inner.codec.decode(&reference)? else {
+                    return Err(HistoryError::InvalidCursor);
+                };
+            let snapshot = reader.snapshot().await?;
+            if through > snapshot.head || upper > through || first_seq <= lower || first_seq > upper {
+                return Err(HistoryError::InvalidCursor);
+            }
+            let anchor = db::work_member_anchor(&snapshot.tx, first_seq).await?.ok_or_else(|| {
+                HistoryError::NotFound("work group member".into())
+            })?;
+            let ids = serde_json::to_string(&[&anchor.id])?;
+            let mut member = None;
+            let mut read_rows = 0;
+            let mut read_bytes = 0;
+            if anchor.needs_prior {
+                let rows = db::prior_work_calls(
+                    &snapshot.tx, &ids, lower, 0, DETAIL_BUDGET, db::WorkProjection::Detail,
+                ).await?;
+                for row in rows {
+                    read_rows += 1;
+                    read_bytes += row.record.payload_json.len();
+                    member = Some(read_work_member(row)?);
+                }
+            }
+            let mut position = lower;
+            loop {
+                let rows = db::work_member_events(
+                    &snapshot.tx, &ids, position, upper, DETAIL_BUDGET, legacy, db::WorkProjection::Detail,
+                ).await?;
+                let more = rows.last().is_some_and(|row| row.has_more);
+                for row in rows {
+                    position = row.record.seq;
+                    read_rows += 1;
+                    read_bytes += row.record.payload_json.len();
+                    let next = read_work_member(row)?;
+                    if let Some(previous) = &mut member {
+                        merge_work_group_member(previous, next);
+                    } else {
+                        member = Some(next);
+                    }
+                }
+                if !more { break; }
+            }
+            let member = member.ok_or_else(|| HistoryError::NotFound("work group member".into()))?;
+            let bytes = serde_json::to_vec(&member)?;
+            let detail = if offset == 0 && bytes.len() + 29 <= DETAIL_BUDGET as usize {
+                WorkMemberDetail::Complete { member: Box::new(member) }
+            } else {
+                let start = usize::try_from(offset).map_err(|_| HistoryError::InvalidCursor)?;
+                if start >= bytes.len() || start % FRAGMENT_BYTES != 0 || bytes.len() + 29 <= DETAIL_BUDGET as usize {
+                    return Err(HistoryError::InvalidCursor);
+                }
+                let end = (start + FRAGMENT_BYTES).min(bytes.len());
+                WorkMemberDetail::Fragment {
+                    offset,
+                    total_bytes: bytes.len() as u64,
+                    bytes_base64: base64::engine::general_purpose::STANDARD.encode(&bytes[start..end]),
+                    next_offset: (end < bytes.len()).then_some(end as u64),
+                }
+            };
+            tracing::debug!(target: "conversation_work", work_detail_members = 1,
+                work_read_rows = read_rows, work_read_payload_bytes = read_bytes,
+                work_returned_bytes = serde_json::to_vec(&detail)?.len(), "history work member detail read");
+            snapshot.tx.commit().await?;
+            Ok(detail)
+        }).await
     }
 
     pub async fn work_range_page(
@@ -1381,6 +1433,19 @@ impl HistoryReader {
             .source
             .take();
         drop(source);
+    }
+}
+
+fn work_prior_ids(anchors: &[db::WorkMemberAnchor]) -> Result<Option<String>> {
+    let ids = anchors
+        .iter()
+        .filter(|anchor| anchor.needs_prior)
+        .map(|anchor| &anchor.id)
+        .collect::<Vec<_>>();
+    if ids.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(serde_json::to_string(&ids)?))
     }
 }
 

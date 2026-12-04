@@ -107,8 +107,9 @@ pub use studio::{
 pub use studio::{DraftStartRequest, DraftStartState};
 pub use timeline::{
     BodyRef, BodyWindow, ConversationEvent, ConversationFeed, LiveStatusPhase, LiveStatusSnapshot,
-    SessionDetailKind, SessionDetailWindow, SessionMetaSnapshot, TimelineItem, TimelinePatch,
-    WorkGroupMember, WorkGroupMemberPage, WorkGroupStatus,
+    MemberHeadKind, SessionDetailKind, SessionDetailWindow, SessionMetaSnapshot, TimelineItem,
+    TimelinePatch, WorkGroupMember, WorkGroupMemberPage, WorkGroupStatus, WorkMemberDetail,
+    WorkMemberHead, WorkMemberRef,
 };
 pub use worker_assets::RemoteHelperSource;
 

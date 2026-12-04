@@ -463,6 +463,20 @@ final class _ObservedFeed implements ConversationFeedHandle {
     limit: limit,
   );
   @override
+  Future<WorkMemberDetail> readWorkMemberDetail({
+    required String reference,
+    int offset = 0,
+  }) async {
+    if (owner._retired) throw const ClientResourceClosed();
+    final detail = await native.readWorkMemberDetail(
+      reference: reference,
+      offset: offset,
+    );
+    if (owner._retired) throw const ClientResourceClosed();
+    return detail;
+  }
+
+  @override
   Future<BodyWindow> readBodyWindow({
     required BodyRef reference,
     required int offset,

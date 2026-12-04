@@ -172,6 +172,12 @@ class AgentMemberItem extends WorkGroupMemberAdapter {
           ],
         ),
     ];
+    if (context.detailsOnly) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: expandedChildren,
+      );
+    }
     final expandable = expandedChildren.isNotEmpty;
 
     return TimelineActivityClock(

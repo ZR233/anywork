@@ -647,23 +647,236 @@ final class TimelineFallback extends TimelineItem {
 }
 
 final class WorkGroupMemberPage {
-  WorkGroupMemberPage({
-    required Iterable<WorkGroupMember> members,
-    Iterable<String> limitedMembers = const [],
-    this.next,
-  }) : members = List.unmodifiable(members),
-       limitedMembers = Set.unmodifiable(limitedMembers);
+  WorkGroupMemberPage({required Iterable<WorkMemberHead> members, this.next})
+    : members = List.unmodifiable(members);
 
-  final List<WorkGroupMember> members;
-  final Set<String> limitedMembers;
+  final List<WorkMemberHead> members;
   final String? next;
+}
+
+/// The reference is valid only in the feed that issued this head.
+final class WorkMemberHead {
+  const WorkMemberHead({
+    required this.reference,
+    required this.id,
+    required this.firstSeq,
+    this.startedAtMs,
+    this.finishedAtMs,
+    required this.kind,
+  });
+
+  final String reference;
+  final String id;
+  final int firstSeq;
+  final int? startedAtMs;
+  final int? finishedAtMs;
+  final MemberHeadKind kind;
+}
+
+sealed class MemberHeadKind {
+  const MemberHeadKind();
+}
+
+final class ToolMemberHead extends MemberHeadKind {
+  ToolMemberHead({
+    required this.callId,
+    required this.toolName,
+    required this.status,
+    this.presentationContract,
+    this.exitCode,
+    this.presentsFiles = false,
+    Iterable<String> forwardedCallIds = const [],
+  }) : forwardedCallIds = List.unmodifiable(forwardedCallIds);
+
+  final String callId;
+  final String toolName;
+  final String status;
+  final String? presentationContract;
+  final int? exitCode;
+  final bool presentsFiles;
+  final List<String> forwardedCallIds;
+}
+
+final class ReasoningMemberHead extends MemberHeadKind {
+  const ReasoningMemberHead({
+    required this.outcome,
+    required this.preview,
+    this.hasDetail = true,
+  });
+
+  final String outcome;
+  final bool hasDetail;
+  final String preview;
+}
+
+final class AgentMemberHead extends MemberHeadKind {
+  const AgentMemberHead({
+    required this.agentId,
+    required this.name,
+    required this.status,
+    required this.preview,
+  });
+
+  final String agentId;
+  final String name;
+  final String status;
+  final String preview;
+}
+
+final class FileChangeMemberHead extends MemberHeadKind {
+  const FileChangeMemberHead({required this.preview});
+
+  final String preview;
+}
+
+final class SkillMemberHead extends MemberHeadKind {
+  const SkillMemberHead({required this.name, required this.preview});
+
+  final String name;
+  final String preview;
+}
+
+final class FallbackMemberHead extends MemberHeadKind {
+  const FallbackMemberHead({
+    required this.eventId,
+    required this.eventKind,
+    required this.reason,
+  });
+
+  final String eventId;
+  final String eventKind;
+  final String reason;
+}
+
+sealed class WorkMemberDetail {
+  const WorkMemberDetail();
+}
+
+final class CompleteWorkMemberDetail extends WorkMemberDetail {
+  const CompleteWorkMemberDetail(this.member);
+  final WorkGroupMember member;
+}
+
+/// A window of the UTF-8 JSON encoding of one merged [WorkGroupMember].
+final class WorkMemberDetailFragment extends WorkMemberDetail {
+  const WorkMemberDetailFragment({
+    required this.offset,
+    required this.totalBytes,
+    required this.bytesBase64,
+    this.nextOffset,
+  });
+  final int offset;
+  final int totalBytes;
+  final String bytesBase64;
+  final int? nextOffset;
 }
 
 sealed class WorkGroupMember {
   const WorkGroupMember({required this.id, required this.seq});
+  factory WorkGroupMember.fromJson(Map<String, Object?> json) {
+    final id = json['id'] as String;
+    final seq = json['seq'] as int;
+    return switch (json['kind']) {
+      'reasoning' => WorkGroupReasoning(
+        id: id,
+        seq: seq,
+        text: json['text'] as String,
+        summary: json['summary'] as String,
+        bodyRef: switch (json['bodyRef']) {
+          final Map<String, Object?> body => _workBodyRef(body),
+          _ => null,
+        },
+        outcome: json['outcome'] as String,
+        startedAtMs: json['startedAtMs'] as int?,
+        finishedAtMs: json['finishedAtMs'] as int?,
+      ),
+      'toolCall' => WorkGroupToolCall(
+        id: id,
+        seq: seq,
+        callId: json['callId'] as String,
+        turnId: json['turnId'] as String?,
+        toolName: json['toolName'] as String,
+        presentationContract: json['presentationContract'] as String?,
+        execution: switch (json['execution']) {
+          final Map<String, Object?> execution => _workExecution(execution),
+          _ => null,
+        },
+        status: json['status'] as String,
+        summary: json['summary'] as String,
+        arguments: json['arguments'] as String?,
+        resultPreview: json['resultPreview'] as String?,
+        payloadJson: json['payloadJson'] as String,
+        bodies: (json['bodies'] as List<Object?>)
+            .cast<Map<String, Object?>>()
+            .map(_workBodyRef),
+        waitJson: json['waitJson'] as String?,
+        startedAtMs: json['startedAtMs'] as int?,
+        finishedAtMs: json['finishedAtMs'] as int?,
+      ),
+      'agent' => WorkGroupAgent(
+        id: id,
+        seq: seq,
+        agentId: json['agentId'] as String,
+        name: json['name'] as String,
+        status: json['status'] as String,
+        summary: json['summary'] as String,
+        payloadJson: json['payloadJson'] as String,
+        startedAtMs: json['startedAtMs'] as int?,
+        finishedAtMs: json['finishedAtMs'] as int?,
+      ),
+      'fileChange' => WorkGroupFileChange(
+        id: id,
+        seq: seq,
+        summary: json['summary'] as String,
+        payloadJson: json['payloadJson'] as String,
+        bodies: (json['bodies'] as List<Object?>)
+            .cast<Map<String, Object?>>()
+            .map(_workBodyRef),
+        occurredAtMs: json['occurredAtMs'] as int?,
+      ),
+      'skill' => WorkGroupSkill(
+        id: id,
+        seq: seq,
+        name: json['name'] as String,
+        summary: json['summary'] as String,
+        payloadJson: json['payloadJson'] as String,
+        occurredAtMs: json['occurredAtMs'] as int?,
+      ),
+      'fallback' => WorkGroupFallback(
+        id: id,
+        seq: seq,
+        eventId: json['eventId'] as String,
+        eventKind: json['eventKind'] as String,
+        reason: json['reason'] as String,
+        occurredAtMs: json['occurredAtMs'] as int?,
+      ),
+      _ => throw const FormatException('Invalid work member detail kind'),
+    };
+  }
+
   final String id;
   final int seq;
 }
+
+BodyRef _workBodyRef(Map<String, Object?> json) => BodyRef(
+  databaseId: json['databaseId'] as String,
+  bodyId: json['bodyId'] as String,
+  ownerEventId: json['ownerEventId'] as String,
+  bodyKey: json['bodyKey'] as String,
+  role: json['role'] as String,
+  byteLength: json['byteLength'] as int,
+  mediaType: json['mediaType'] as String?,
+  inlineText: json['inlineText'] as String?,
+);
+
+ToolExecutionMetadata _workExecution(Map<String, Object?> json) =>
+    ToolExecutionMetadata(
+      domain: json['domain'] as String,
+      requestedDomain: json['requestedDomain'] as String?,
+      targetLabel: json['targetLabel'] as String?,
+      transport: json['transport'] as String?,
+      cwd: json['cwd'] as String?,
+    );
 
 final class WorkGroupReasoning extends WorkGroupMember {
   const WorkGroupReasoning({

@@ -14163,12 +14163,6 @@ abstract class AppLocalizations {
   /// **'Tool call'**
   String get timelineToolCallFallback;
 
-  /// No description provided for @timelineWorkDetailsLimited.
-  ///
-  /// In en, this message translates to:
-  /// **'Some work details exceed the display limit. Available content can still be opened.'**
-  String get timelineWorkDetailsLimited;
-
   /// No description provided for @timelineToolArgumentsIncompleteTitle.
   ///
   /// In en, this message translates to:

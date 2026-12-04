@@ -725,14 +725,20 @@ Future<void> _expectParentProgram(
   late List<WorkGroupToolCall> programRows;
   await _until(tester, () async {
     final groups = observed.main.whereType<TimelineWorkGroup>().toList();
-    programRows = [
-      for (final group in groups)
-        for (final member in (await lease.loadWorkGroupMembers(group)).members)
-          if (member is WorkGroupToolCall &&
-              member.turnId == turnId &&
-              member.toolName == 'run_code')
-            member,
-    ];
+    programRows = [];
+    for (final group in groups) {
+      for (final head in (await lease.loadWorkGroupMembers(group)).members) {
+        if (head.kind case ToolMemberHead(toolName: 'run_code')) {
+          final member = await lease.readWorkMember(
+            head,
+            isCurrent: () => true,
+          );
+          if (member is WorkGroupToolCall && member.turnId == turnId) {
+            programRows.add(member);
+          }
+        }
+      }
+    }
     return programRows.any((row) => row.finishedAtMs != null);
   }, 'parent Program terminal in the original question Turn');
 

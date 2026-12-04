@@ -13,8 +13,48 @@ use super::conversation_feed::{ConversationFeed, SessionMetaLayer};
 use super::live_status_layer::{LiveStatusDataLayer, STREAMING_TEXT_COALESCE_INTERVAL};
 use super::meta_bus::MetaEventBus;
 use super::models::{
-    ConversationEvent, LiveStatusPhase, TimelineItem, TimelinePatch, WorkGroupMember,
+    ConversationEvent, LiveStatusPhase, MemberHeadKind, TimelineItem, TimelinePatch,
+    WorkGroupMember, WorkMemberDetail, WorkMemberHead,
 };
+
+async fn member_detail(
+    reader: &crate::history::HistoryReader,
+    head: &WorkMemberHead,
+) -> Result<WorkGroupMember> {
+    use base64::Engine as _;
+    let mut bytes = Vec::new();
+    loop {
+        match reader
+            .work_member_detail(head.reference.clone(), bytes.len() as u64)
+            .await?
+        {
+            WorkMemberDetail::Complete { member } => {
+                assert!(bytes.is_empty());
+                assert_eq!(member.id(), head.id);
+                return Ok(*member);
+            }
+            WorkMemberDetail::Fragment {
+                offset,
+                total_bytes,
+                bytes_base64,
+                next_offset,
+            } => {
+                assert_eq!(offset as usize, bytes.len());
+                assert!(bytes_base64.len() < 1024 * 1024);
+                bytes.extend(base64::engine::general_purpose::STANDARD.decode(bytes_base64)?);
+                if let Some(next) = next_offset {
+                    assert_eq!(next as usize, bytes.len());
+                    assert!(next > offset);
+                } else {
+                    assert_eq!(total_bytes as usize, bytes.len());
+                    let member: WorkGroupMember = serde_json::from_slice(&bytes)?;
+                    assert_eq!(member.id(), head.id);
+                    return Ok(member);
+                }
+            }
+        }
+    }
+}
 
 fn make_text_event(
     id: &str,
@@ -621,9 +661,15 @@ async fn live_turns_use_committed_rows_and_match_the_reopened_timeline() -> Resu
         other => panic!("expected WorkGroup, got {other:?}"),
     };
     assert_eq!(members.len(), 2);
-    assert!(matches!(members[0], WorkGroupMember::Reasoning { .. }));
+    assert!(matches!(members[0].kind, MemberHeadKind::Reasoning { .. }));
+    let WorkMemberDetail::Complete { member } = feed
+        .read_work_member_detail(members[1].reference.clone(), 0)
+        .await?
+    else {
+        anyhow::bail!("expected the small tool result in one response");
+    };
     assert!(matches!(
-        &members[1],
+        &*member,
         WorkGroupMember::ToolCall { call_id, status, arguments: Some(args), result_preview: Some(res), .. }
         if call_id == "call-1" && status == "succeeded" && args.contains("ls") && res == "Cargo.toml"
     ));
@@ -1067,7 +1113,7 @@ async fn live_sealed_work_group_expands_without_leaking_next_turn_and_broadcasts
         .members;
     assert_eq!(members.len(), 1);
     assert!(
-        matches!(&members[0], WorkGroupMember::ToolCall { call_id, .. } if call_id == "call-t1")
+        matches!(&members[0].kind, MemberHeadKind::ToolCall { call_id, .. } if call_id == "call-t1")
     );
 
     // Seal Turn 2 before reopening in the middle of the next group.
@@ -1356,7 +1402,7 @@ async fn cold_opened_feed_transitions_seamlessly_when_bus_attaches() -> Result<(
     };
     assert!(store.durable_head() >= sequences[1]);
     assert!(
-        matches!(members.as_slice(), [WorkGroupMember::ToolCall { call_id, .. }] if call_id == "new-call")
+        matches!(members.as_slice(), [WorkMemberHead { kind: MemberHeadKind::ToolCall { call_id, .. }, .. }] if call_id == "new-call")
     );
     assert!(body_ref.inline_text.is_none());
     let offset = 65_536;
@@ -2560,9 +2606,11 @@ async fn work_members_page_by_first_occurrence_at_one_cut_with_batched_cross_gro
     };
     let first = load(None).await?;
     assert_eq!(first.members.len(), 9);
-    assert!(matches!(&first.members[0], WorkGroupMember::ToolCall {
+    assert!(
+        matches!(&member_detail(&reader, &first.members[0]).await?, WorkGroupMember::ToolCall {
         call_id, arguments: Some(arguments), presentation_contract: Some(contract), ..
-    } if call_id == "cross" && arguments == "original-arguments" && contract == "shell@1"));
+    } if call_id == "cross" && arguments == "original-arguments" && contract == "shell@1")
+    );
     let second = load(first.next.clone()).await?;
     assert_eq!(second, load(first.next.clone()).await?);
     assert!(
@@ -2599,19 +2647,20 @@ async fn work_members_page_by_first_occurrence_at_one_cut_with_batched_cross_gro
         pages += 1;
     }
     assert_eq!(pages, 9);
-    let ids = members.iter().map(WorkGroupMember::id).collect::<Vec<_>>();
+    let ids = members.iter().map(WorkMemberHead::id).collect::<Vec<_>>();
     let mut expected = vec!["call:cross".to_owned()];
     expected.extend((0..79).map(|index| format!("call:tool-{index}")));
     expected.push("reasoning".into());
     assert_eq!(ids, expected);
-    let Some(WorkGroupMember::Reasoning {
+    let WorkGroupMember::Reasoning {
         body_ref: Some(body_ref),
         ..
-    }) = members.last()
+    } = member_detail(&reader, members.last().context("reasoning head")?).await?
     else {
         anyhow::bail!("large reasoning must remain a body reference");
     };
-    let window = super::TimelineDataLayer::read_body_window(&reader, body_ref, 0, u32::MAX).await?;
+    let window =
+        super::TimelineDataLayer::read_body_window(&reader, &body_ref, 0, u32::MAX).await?;
     assert_eq!(window.total_bytes, body.len() as u64);
     assert_eq!(window.text.as_deref(), Some(&body[..64 * 1024]));
     let elapsed = started.elapsed();
@@ -2626,7 +2675,24 @@ async fn work_members_page_by_first_occurrence_at_one_cut_with_batched_cross_gro
         9,
     )
     .await?;
-    assert_eq!(current.members, members[..9]);
+    assert_eq!(
+        current
+            .members
+            .iter()
+            .map(WorkMemberHead::id)
+            .collect::<Vec<_>>(),
+        members[..9]
+            .iter()
+            .map(WorkMemberHead::id)
+            .collect::<Vec<_>>(),
+    );
+    assert!(
+        reopened
+            .reader()
+            .work_member_detail(members[0].reference.clone(), 0)
+            .await
+            .is_err()
+    );
     eprintln!(
         "work_group_members records={} members={} pages={} elapsed_ms={}",
         batch.len(),
@@ -2770,7 +2836,7 @@ async fn work_page_keeps_typed_details_across_large_events_and_page_byte_limits(
     store.accept_batch(&events).await?;
     let reader = store.reader();
     let demand = HistoryDemand {
-        max_rows: 512,
+        max_rows: 5,
         max_bytes: 1024 * 1024,
     };
     let first = reader
@@ -2778,7 +2844,7 @@ async fn work_page_keeps_typed_details_across_large_events_and_page_byte_limits(
         .await?;
     assert!(
         first.next.is_some(),
-        "byte limit must stop before the row limit"
+        "remaining heads must have a continuation"
     );
     for (member, id) in
         first
@@ -2786,6 +2852,7 @@ async fn work_page_keeps_typed_details_across_large_events_and_page_byte_limits(
             .iter()
             .zip(["large-call", "large-middle", "aggregate", "cross"])
     {
+        let detail = member_detail(&reader, member).await?;
         let WorkGroupMember::ToolCall {
             call_id,
             status,
@@ -2796,7 +2863,7 @@ async fn work_page_keeps_typed_details_across_large_events_and_page_byte_limits(
             bodies,
             payload_json,
             ..
-        } = member
+        } = &detail
         else {
             anyhow::bail!("expected a typed tool after folding {id}");
         };
@@ -2829,7 +2896,8 @@ async fn work_page_keeps_typed_details_across_large_events_and_page_byte_limits(
             );
         }
     }
-    assert!(first.members.len() >= 4);
+    assert_eq!(first.members.len(), 5);
+    assert!(serde_json::to_vec(&first)?.len() < 8 * 1024);
     let mut ids = first
         .members
         .iter()
@@ -2892,15 +2960,17 @@ async fn oversized_file_change_preserves_known_detail_and_original_body() -> Res
     let reader = store.reader();
     let page =
         super::TimelineDataLayer::load_work_group_members(&reader, None, None, None, 32).await?;
-    assert!(page.limited_members.is_empty());
-    let [
-        WorkGroupMember::FileChange {
-            summary,
-            bodies,
-            payload_json,
-            ..
-        },
-    ] = page.members.as_slice()
+    let [head] = page.members.as_slice() else {
+        anyhow::bail!("file change head missing");
+    };
+    assert!(matches!(&head.kind, MemberHeadKind::FileChange { preview } if preview == path));
+    let detail = member_detail(&reader, head).await?;
+    let WorkGroupMember::FileChange {
+        summary,
+        bodies,
+        payload_json,
+        ..
+    } = &detail
     else {
         anyhow::bail!("file change must remain a typed work member");
     };
@@ -2924,7 +2994,7 @@ async fn oversized_file_change_preserves_known_detail_and_original_body() -> Res
 }
 
 #[tokio::test]
-async fn limited_member_keeps_primary_bodies_and_does_not_block_later_members() -> Result<()> {
+async fn oversized_member_details_keep_all_bodies_and_do_not_block_later_heads() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let store = HistoryStore::open(
         &temp.path().join("history.sqlite"),
@@ -2997,13 +3067,14 @@ async fn limited_member_keeps_primary_bodies_and_does_not_block_later_members() 
     for id in ["one-large-manifest", "merged-manifests", "after"] {
         let page =
             super::TimelineDataLayer::load_work_group_members(&reader, None, None, next, 1).await?;
+        let detail = member_detail(&reader, &page.members[0]).await?;
         let WorkGroupMember::ToolCall {
             call_id,
             status,
             bodies,
             presentation_contract,
             ..
-        } = &page.members[0]
+        } = &detail
         else {
             anyhow::bail!("valid oversized member was not typed");
         };
@@ -3011,7 +3082,6 @@ async fn limited_member_keeps_primary_bodies_and_does_not_block_later_members() 
         assert_eq!(status, "succeeded");
         assert_eq!(presentation_contract.as_deref(), Some("shell@1"));
         if id != "after" {
-            assert_eq!(page.limited_members, [format!("call:{id}")]);
             let result = bodies
                 .iter()
                 .find(|body| body.body_key == "tool.result")
@@ -3019,48 +3089,18 @@ async fn limited_member_keeps_primary_bodies_and_does_not_block_later_members() 
             let window =
                 super::TimelineDataLayer::read_body_window(&reader, result, 0, 64 * 1024).await?;
             assert_eq!(window.text.as_ref().map(String::len), Some(65536));
-            let owner = format!("{id}-0");
-            let last_attachment = if id == "one-large-manifest" {
+            let last_key = if id == "one-large-manifest" {
                 "extra-0-549-"
             } else {
                 "extra-0-299-"
             };
-            let mut after = None;
-            loop {
-                let more = reader
-                    .list_bodies(
-                        owner.clone(),
-                        after,
-                        crate::history::HistoryDemand {
-                            max_rows: 16,
-                            max_bytes: 1024 * 1024,
-                        },
-                    )
-                    .await?;
-                if let Some(entry) = more
-                    .entries
-                    .iter()
-                    .find(|entry| entry.body_key.starts_with(last_attachment))
-                {
-                    assert!(
-                        bodies
-                            .iter()
-                            .all(|body| body.body_id != entry.reference.body_id)
-                    );
-                    assert_eq!(
-                        reader.read_body(entry.reference.clone(), 0, 2).await?.bytes,
-                        [0xff, 0]
-                    );
-                    break;
-                }
-                after = more.next;
-                assert!(
-                    after.is_some(),
-                    "the original body list must expose later attachments"
-                );
-            }
-        } else {
-            assert!(page.limited_members.is_empty());
+            let attachment = bodies
+                .iter()
+                .find(|body| body.body_key.starts_with(last_key))
+                .context("later attachment is reachable from the detail")?;
+            let window =
+                super::TimelineDataLayer::read_body_window(&reader, attachment, 0, 2).await?;
+            assert_eq!(window.bytes_base64.as_deref(), Some("/wA="));
         }
         next = page.next;
     }
@@ -3089,12 +3129,14 @@ async fn compact_large_forwarded_work_keeps_private_receipts_hidden() -> Result<
     let page =
         super::TimelineDataLayer::load_work_group_members(&reader, Some(boundary), None, None, 32)
             .await?;
-    assert!(matches!(&page.members[1], WorkGroupMember::ToolCall {
+    assert!(
+        matches!(&member_detail(&reader, &page.members[1]).await?, WorkGroupMember::ToolCall {
         call_id, status, result_preview: None, bodies, payload_json, ..
     } if call_id == "parent" && status == "succeeded" && bodies.iter().any(|body| body.body_key == "tool.result")
         && bodies.iter().any(|body| body.body_key == "tool.output-artifacts")
         && !payload_json.contains("native.tool-task.v2")
-        && payload_json.contains("forwardedCallIds")));
+        && payload_json.contains("forwardedCallIds"))
+    );
     reader.close().await;
     store.close().await?;
     Ok(())
@@ -3172,8 +3214,8 @@ async fn work_history_keeps_the_indexed_identity_and_valid_state_after_an_invali
     let page =
         super::TimelineDataLayer::load_work_group_members(&reader, None, None, None, 32).await?;
     assert!(matches!(page.members.as_slice(), [
-        WorkGroupMember::ToolCall { id, status, .. },
-        WorkGroupMember::Fallback { id: orphan_id, .. },
+        WorkMemberHead { id, kind: MemberHeadKind::ToolCall { status, .. }, .. },
+        WorkMemberHead { id: orphan_id, kind: MemberHeadKind::Fallback { .. }, .. },
     ] if id == "call:indexed" && status == "failed" && orphan_id == "invalid-original"));
     reader.close().await;
     store.close().await?;
@@ -3181,10 +3223,26 @@ async fn work_history_keeps_the_indexed_identity_and_valid_state_after_an_invali
 }
 
 #[tokio::test]
-#[ignore = "explicit 50,001-member SQLite pagination and heap measurement"]
+#[ignore = "explicit SQLite pagination, mixed result sizes and latency measurement"]
 async fn work_member_pages_scale_without_a_group_cache() -> Result<()> {
-    const TOTAL: usize = 50_001;
     const PAGE_SIZE: u32 = 32;
+    let total = std::env::var("ANYWORK_WORK_SCALE_MEMBERS")
+        .ok()
+        .map(|value| value.parse::<usize>())
+        .transpose()?
+        .unwrap_or(50_001);
+    anyhow::ensure!(total >= PAGE_SIZE as usize);
+    let result_size = std::env::var("ANYWORK_WORK_SCALE_RESULT_BYTES")
+        .ok()
+        .map(|value| value.parse::<usize>())
+        .transpose()?
+        .unwrap_or(16 * 1024 * 1024);
+    let trace = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_test_writer()
+        .without_time()
+        .finish();
+    let _subscriber = tracing::subscriber::set_default(trace);
     let directory = tempfile::tempdir()?;
     let store = HistoryStore::open(
         &directory.path().join("history.sqlite"),
@@ -3193,8 +3251,44 @@ async fn work_member_pages_scale_without_a_group_cache() -> Result<()> {
     )
     .await?;
     let db = store.database_id();
-    for start in (0..TOTAL).step_by(1024) {
-        let events = (start..(start + 1024).min(TOTAL))
+    store
+        .accept_batch(&[make_tool_event(
+            "large-start",
+            "large",
+            "shell",
+            HistoryEventKind::ToolCalled,
+            "{\"command\":\"cat result.txt\"}",
+            None,
+            "turn",
+            db,
+        )?])
+        .await?;
+    let lower = store
+        .accept_batch(&[make_text_event(
+            "open",
+            HistoryEventKind::InputAccepted,
+            Some(ThreadTextChannel::User),
+            "start",
+            "turn",
+            db,
+        )?])
+        .await?[0];
+    let result = "x".repeat(result_size);
+    store
+        .accept_batch(&[make_tool_event(
+            "large-completion",
+            "large",
+            "shell",
+            HistoryEventKind::ToolCompleted,
+            "{}",
+            Some(&result),
+            "turn",
+            db,
+        )?])
+        .await?;
+    drop(result);
+    for start in (1..total).step_by(1024) {
+        let events = (start..(start + 1024).min(total))
             .map(|index| {
                 make_text_event(
                     &format!("work-{index}"),
@@ -3218,62 +3312,62 @@ async fn work_member_pages_scale_without_a_group_cache() -> Result<()> {
             db,
         )?])
         .await?[0];
-    let second_group = (0..40)
-        .map(|index| {
-            make_text_event(
-                &format!("next-{index}"),
-                HistoryEventKind::ReasoningCompleted,
-                None,
-                "bounded",
-                "turn",
-                db,
-            )
-        })
-        .collect::<Result<Vec<_>>>()?;
-    store.accept_batch(&second_group).await?;
     let reader = store.reader();
     let load = |cursor| {
         super::TimelineDataLayer::load_work_group_members(
             &reader,
-            None,
+            Some(lower),
             Some(boundary),
             cursor,
             PAGE_SIZE,
         )
     };
-    let started = std::time::Instant::now();
-    let first = load(None).await?;
-    let first_millis = started.elapsed().as_secs_f64() * 1_000.0;
-    let second = load(first.next.clone()).await?;
-    let other = super::TimelineDataLayer::load_work_group_members(
-        &reader,
-        Some(boundary),
-        None,
-        None,
-        PAGE_SIZE,
-    )
-    .await?;
-    assert_eq!(other.members[0].id(), "next-0");
-    assert_eq!(load(first.next.clone()).await?, second);
 
-    let mut total = 0;
-    let mut page = first;
+    let began = std::time::Instant::now();
+    let mut cursor = None;
+    let mut seen = 0;
     let mut pages = 0;
-    loop {
+    let mut middle = None;
+    let tail = loop {
+        if middle.is_none() && seen >= total / 2 {
+            middle = cursor.clone();
+        }
+        let page = load(cursor.clone()).await?;
         pages += 1;
         assert!(page.members.len() <= PAGE_SIZE as usize);
         for member in page.members {
-            assert_eq!(member.id(), format!("work-{total}"));
-            total += 1;
+            let id = if seen == 0 {
+                "call:large".into()
+            } else {
+                format!("work-{seen}")
+            };
+            assert_eq!(member.id(), id);
+            seen += 1;
         }
-        let Some(cursor) = page.next else { break };
-        page = load(Some(cursor)).await?;
+        let Some(next) = page.next else {
+            break cursor;
+        };
+        cursor = Some(next);
+    };
+    assert_eq!(seen, total);
+    let total_ms = began.elapsed().as_secs_f64() * 1_000.0;
+    for (label, cursor) in [("first", None), ("middle", middle), ("tail", tail)] {
+        let mut durations = Vec::new();
+        let result = load(cursor.clone()).await?;
+        let bytes = serde_json::to_vec(&result)?.len();
+        for _ in 0..21 {
+            let started = std::time::Instant::now();
+            let page = load(cursor.clone()).await?;
+            durations.push(started.elapsed().as_secs_f64() * 1_000.0);
+            assert_eq!(page, result);
+        }
+        durations.sort_by(f64::total_cmp);
+        eprintln!(
+            "history_work_scale members={seen} pages={pages} body_bytes={result_size} \
+            page={label} p50_ms={:.3} p95_ms={:.3} encoded_bytes={bytes} total_ms={total_ms:.3}",
+            durations[10], durations[19]
+        );
     }
-    assert_eq!(total, TOTAL);
-    eprintln!(
-        "history_work_scale members={total} pages={pages} first_ms={first_millis:.2} total_ms={:.2}",
-        started.elapsed().as_secs_f64() * 1_000.0
-    );
     reader.close().await;
     store.close().await?;
     Ok(())

@@ -6,15 +6,12 @@ import '../widgets/timeline_expanded_items.dart';
 import 'work_group_member_view.dart';
 import 'work_group_presentation.dart';
 
-/// Historical and live groups share the same forwarding projection and rows.
-///
 /// Live groups reconcile via [AnimatedList] and per-item [ValueNotifier]s so
 /// inserting or updating a single member never rebuilds untouched siblings or
 /// collapses their disclosed details.
 class WorkGroupMembersView extends StatelessWidget {
   const WorkGroupMembersView({
     required this.members,
-    this.isLive = false,
     this.now,
     this.bodyBuilder,
     this.attachmentBuilder,
@@ -25,7 +22,6 @@ class WorkGroupMembersView extends StatelessWidget {
   });
 
   final List<WorkGroupMember> members;
-  final bool isLive;
   final DateTime Function()? now;
   final Widget Function(String, String)? bodyBuilder;
   final Widget Function(ChatItemPresentation)? attachmentBuilder;
@@ -34,39 +30,17 @@ class WorkGroupMembersView extends StatelessWidget {
   final void Function(String, int)? onContentLayout;
 
   @override
-  Widget build(BuildContext context) {
-    final rows = workGroupPresentation(members);
-    if (isLive) {
-      return TimelineExpandedItems(
-        child: _LiveWorkGroupMembersList(
-          rows: rows,
-          now: now,
-          bodyBuilder: bodyBuilder,
-          attachmentBuilder: attachmentBuilder,
-          isDisplayActive: isDisplayActive,
-          monotonicMicros: monotonicMicros,
-          onContentLayout: onContentLayout,
-        ),
-      );
-    }
-    return TimelineExpandedItems.list(
-      children: [
-        for (final row in rows)
-          WorkGroupMemberView(
-            key: ValueKey(row.member.id),
-            member: row.member,
-            forwardedCalls: row.forwardedCalls,
-            isLive: false,
-            now: now,
-            bodyBuilder: bodyBuilder,
-            attachmentBuilder: attachmentBuilder,
-            isDisplayActive: isDisplayActive,
-            monotonicMicros: monotonicMicros,
-            onContentLayout: onContentLayout,
-          ),
-      ],
-    );
-  }
+  Widget build(BuildContext context) => TimelineExpandedItems(
+    child: _LiveWorkGroupMembersList(
+      rows: workGroupPresentation(members),
+      now: now,
+      bodyBuilder: bodyBuilder,
+      attachmentBuilder: attachmentBuilder,
+      isDisplayActive: isDisplayActive,
+      monotonicMicros: monotonicMicros,
+      onContentLayout: onContentLayout,
+    ),
+  );
 }
 
 final class _LiveMemberSlot {

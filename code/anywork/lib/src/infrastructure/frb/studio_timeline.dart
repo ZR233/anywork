@@ -50,10 +50,21 @@ final class FrbConversationFeedHandle
       limit: limit,
     ),
     (page) => WorkGroupMemberPage(
-      members: page.members.map(_workGroupMemberFromFrb),
-      limitedMembers: page.limitedMembers,
+      members: page.members.map(_workMemberHeadFromFrb),
       next: page.next,
     ),
+  );
+
+  @override
+  Future<WorkMemberDetail> readWorkMemberDetail({
+    required String reference,
+    int offset = 0,
+  }) => _raw._guardedCall(
+    () => _raw.handle.readWorkMemberDetail(
+      reference: reference,
+      offset: BigInt.from(offset),
+    ),
+    _workMemberDetailFromFrb,
   );
 
   @override

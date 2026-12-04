@@ -154,6 +154,12 @@ class TestConversationFeed implements ConversationFeedHandle {
     int limit = 32,
   }) async => WorkGroupMemberPage(members: const []);
   @override
+  Future<WorkMemberDetail> readWorkMemberDetail({
+    required String reference,
+    int offset = 0,
+  }) async => throw UnsupportedError('No work member detail in this fixture');
+
+  @override
   Future<BodyWindow> readBodyWindow({
     required BodyRef reference,
     required int offset,

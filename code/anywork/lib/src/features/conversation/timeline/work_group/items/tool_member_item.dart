@@ -50,7 +50,7 @@ TimelineToolPresentation workGroupToolPresentationFromMember(
     return _enrichToolPresentation(reading.value, member, isLive: isLive);
   }
 
-  final statusString = _normalizeToolStatus(member.status);
+  final statusString = normalizeWorkGroupToolStatus(member.status);
   final rawArgs = argumentsOverride ?? member.arguments ?? '';
   final trimmedSummary = member.summary.trim();
   final effectiveArgs =
@@ -162,7 +162,7 @@ class ToolMemberItem extends WorkGroupMemberAdapter {
               ? context.l10n.timelineToolParseFailed(reading.detail!)
               : reading.reason,
       };
-      return _unavailable(label, detail);
+      return context.detailsOnly ? Text(detail) : _unavailable(label, detail);
     }
 
     final tool = workGroupToolPresentationFromMember(
@@ -230,6 +230,7 @@ class ToolMemberItem extends WorkGroupMemberAdapter {
     return TimelineToolItemView(
       item: tool,
       workGroupMember: true,
+      detailsOnly: context.detailsOnly,
       now: context.now,
       initiallyExpanded: context.initiallyExpanded,
       onExpansionChanged: context.onExpansionChanged,
@@ -337,7 +338,7 @@ TimelineToolPresentation _enrichToolPresentation(
   WorkGroupToolCall member, {
   bool isLive = false,
 }) {
-  final normalizedStatus = _normalizeToolStatus(member.status);
+  final normalizedStatus = normalizeWorkGroupToolStatus(member.status);
   final statusString = isLive && isTimelineToolActive(normalizedStatus)
       ? normalizedStatus
       : base.statusString;
@@ -380,7 +381,7 @@ TimelineToolPresentation _enrichToolPresentation(
   );
 }
 
-String _normalizeToolStatus(String status) => switch (status) {
+String normalizeWorkGroupToolStatus(String status) => switch (status) {
   'completed' => 'succeeded',
   'waitingApproval' => 'awaitingApproval',
   _ => status,

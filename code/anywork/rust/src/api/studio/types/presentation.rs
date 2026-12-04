@@ -229,9 +229,67 @@ pub struct BridgeToolExecutionMetadata {
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct BridgeWorkGroupMemberPage {
-    pub members: Vec<BridgeWorkGroupMember>,
-    pub limited_members: Vec<String>,
+    pub members: Vec<BridgeWorkMemberHead>,
     pub next: Option<String>,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct BridgeWorkMemberHead {
+    pub reference: String,
+    pub id: String,
+    pub first_seq: u64,
+    pub started_at_ms: Option<i64>,
+    pub finished_at_ms: Option<i64>,
+    pub kind: BridgeMemberHeadKind,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub enum BridgeMemberHeadKind {
+    ToolCall {
+        call_id: String,
+        tool_name: String,
+        status: String,
+        presentation_contract: Option<String>,
+        exit_code: Option<i32>,
+        forwarded_call_ids: Vec<String>,
+        presents_files: bool,
+    },
+    Reasoning {
+        outcome: String,
+        preview: String,
+        has_detail: bool,
+    },
+    Agent {
+        agent_id: String,
+        name: String,
+        status: String,
+        preview: String,
+    },
+    FileChange {
+        preview: String,
+    },
+    Skill {
+        name: String,
+        preview: String,
+    },
+    Fallback {
+        event_id: String,
+        event_kind: String,
+        reason: String,
+    },
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub enum BridgeWorkMemberDetail {
+    Complete {
+        member: Box<BridgeWorkGroupMember>,
+    },
+    Fragment {
+        offset: u64,
+        total_bytes: u64,
+        bytes_base64: String,
+        next_offset: Option<u64>,
+    },
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]

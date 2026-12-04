@@ -7970,10 +7970,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get timelineToolCallFallback => 'Tool call';
 
   @override
-  String get timelineWorkDetailsLimited =>
-      'Some work details exceed the display limit. Available content can still be opened.';
-
-  @override
   String get timelineToolArgumentsIncompleteTitle =>
       'Tool arguments incomplete';
 

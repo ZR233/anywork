@@ -7506,9 +7506,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get timelineToolCallFallback => '工具调用';
 
   @override
-  String get timelineWorkDetailsLimited => '部分工作详情超出显示上限，仍可展开可读内容。';
-
-  @override
   String get timelineToolArgumentsIncompleteTitle => '工具参数不完整';
 
   @override

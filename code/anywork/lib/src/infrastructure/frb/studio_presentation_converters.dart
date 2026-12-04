@@ -264,6 +264,91 @@ ToolExecutionMetadata? _toolExecutionFromFrb(
         cwd: value.cwd,
       );
 
+WorkMemberHead _workMemberHeadFromFrb(
+  frb_presentation.BridgeWorkMemberHead value,
+) => WorkMemberHead(
+  reference: value.reference,
+  id: value.id,
+  firstSeq: value.firstSeq.toInt(),
+  startedAtMs: value.startedAtMs?.toInt(),
+  finishedAtMs: value.finishedAtMs?.toInt(),
+  kind: switch (value.kind) {
+    frb_presentation.BridgeMemberHeadKind_ToolCall(
+      :final callId,
+      :final toolName,
+      :final status,
+      :final presentationContract,
+      :final exitCode,
+      :final forwardedCallIds,
+      :final presentsFiles,
+    ) =>
+      ToolMemberHead(
+        callId: callId,
+        toolName: toolName,
+        status: status,
+        presentationContract: presentationContract,
+        exitCode: exitCode,
+        forwardedCallIds: forwardedCallIds,
+        presentsFiles: presentsFiles,
+      ),
+    frb_presentation.BridgeMemberHeadKind_Reasoning(
+      :final outcome,
+      :final preview,
+      :final hasDetail,
+    ) =>
+      ReasoningMemberHead(
+        outcome: outcome,
+        preview: preview,
+        hasDetail: hasDetail,
+      ),
+    frb_presentation.BridgeMemberHeadKind_Agent(
+      :final agentId,
+      :final name,
+      :final status,
+      :final preview,
+    ) =>
+      AgentMemberHead(
+        agentId: agentId,
+        name: name,
+        status: status,
+        preview: preview,
+      ),
+    frb_presentation.BridgeMemberHeadKind_FileChange(:final preview) =>
+      FileChangeMemberHead(preview: preview),
+    frb_presentation.BridgeMemberHeadKind_Skill(:final name, :final preview) =>
+      SkillMemberHead(name: name, preview: preview),
+    frb_presentation.BridgeMemberHeadKind_Fallback(
+      :final eventId,
+      :final eventKind,
+      :final reason,
+    ) =>
+      FallbackMemberHead(
+        eventId: eventId,
+        eventKind: eventKind,
+        reason: reason,
+      ),
+  },
+);
+
+WorkMemberDetail _workMemberDetailFromFrb(
+  frb_presentation.BridgeWorkMemberDetail value,
+) => switch (value) {
+  frb_presentation.BridgeWorkMemberDetail_Complete(:final member) =>
+    CompleteWorkMemberDetail(_workGroupMemberFromFrb(member)),
+  frb_presentation.BridgeWorkMemberDetail_Fragment(
+    :final offset,
+    :final totalBytes,
+    :final bytesBase64,
+    :final nextOffset,
+  ) =>
+    WorkMemberDetailFragment(
+      offset: offset.toInt(),
+      totalBytes: totalBytes.toInt(),
+      bytesBase64: bytesBase64,
+      nextOffset: nextOffset?.toInt(),
+    ),
+};
+
 WorkGroupMember _workGroupMemberFromFrb(
   frb_presentation.BridgeWorkGroupMember value,
 ) => switch (value) {

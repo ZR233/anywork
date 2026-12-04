@@ -13,6 +13,7 @@ use crate::history::{
 use super::decoder::{WorkGroupSummary, decode_boundary_item};
 use super::models::{
     BodyRef, BodyWindow, ConversationEvent, TimelineItem, TimelinePatch, WorkGroupMemberPage,
+    WorkMemberDetail, WorkMemberRef,
 };
 
 pub const DEFAULT_TIMELINE_PAGE_ROWS: u32 = 64;
@@ -112,7 +113,7 @@ impl TimelineDataLayer {
         })
     }
 
-    /// Reads one bounded detail page in discovery order at a frozen history cut.
+    /// Reads a page of member heads in discovery order at a frozen history cut.
     pub async fn load_work_group_members(
         reader: &HistoryReader,
         after_seq: Option<u64>,
@@ -123,6 +124,14 @@ impl TimelineDataLayer {
         Ok(reader
             .work_member_page(after_seq, before_seq, cursor, demand(limit))
             .await?)
+    }
+
+    pub async fn read_work_member_detail(
+        reader: &HistoryReader,
+        reference: WorkMemberRef,
+        offset: u64,
+    ) -> Result<WorkMemberDetail> {
+        Ok(reader.work_member_detail(reference, offset).await?)
     }
 
     /// Reads one bounded 64 KiB body chunk window (seamlessly merging `Pending` + `history.sqlite`).

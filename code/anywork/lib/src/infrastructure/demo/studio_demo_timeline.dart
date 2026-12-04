@@ -120,6 +120,12 @@ final class DemoConversationFeedHandle
   }) async => _resource.loadMembers(afterSeq, beforeSeq, cursor, limit);
 
   @override
+  Future<WorkMemberDetail> readWorkMemberDetail({
+    required String reference,
+    int offset = 0,
+  }) async => _resource.readMember(reference, offset);
+
+  @override
   Future<BodyWindow> readBodyWindow({
     required BodyRef reference,
     required int offset,
@@ -272,9 +278,36 @@ final class _DemoConversationFeedResource implements ClientResource {
     return WorkGroupMemberPage(
       members: candidates
           .take(count)
-          .map((member) => _history.workMember(member.item, member.seq)),
+          .map(
+            (member) => demoWorkMemberHead(
+              _history.workMember(member.item, member.seq),
+              reference: '$_memberReferencePrefix${member.seq}',
+            ),
+          ),
       next: candidates.length > count ? '${candidates[count - 1].seq}' : null,
     );
+  }
+
+  String get _memberReferencePrefix => '$resourceId:$_timelineRevision:';
+
+  WorkMemberDetail readMember(String reference, int offset) {
+    _checkOpen();
+    if (offset != 0 || !reference.startsWith(_memberReferencePrefix)) {
+      throw _demoQueryFailure('Invalid Demo work member reference');
+    }
+    final seq = int.tryParse(
+      reference.substring(_memberReferencePrefix.length),
+    );
+    for (final block in _history.displayBlocks.where((block) => block.work)) {
+      for (final member in block.members) {
+        if (member.seq == seq) {
+          return CompleteWorkMemberDetail(
+            _history.workMember(member.item, member.seq),
+          );
+        }
+      }
+    }
+    throw _demoMissing();
   }
 
   BodyWindow readBody(BodyRef reference, int offset, int maxBytes) {
@@ -817,3 +850,110 @@ String _demoItemOutcome(Map<String, Object?> data, String key) =>
 
 Map<String, Object?> _demoItemData(_DemoItem item) =>
     item.content.descriptor!['data'] as Map<String, Object?>;
+
+/// Synthetic fixtures already hold their in-memory details. Project their list
+/// representation without coupling the application's list to those details.
+WorkMemberHead demoWorkMemberHead(WorkGroupMember member, {String? reference}) {
+  final (kind, started, finished) = switch (member) {
+    WorkGroupToolCall(
+      :final callId,
+      :final toolName,
+      :final status,
+      :final presentationContract,
+      :final payloadJson,
+      :final startedAtMs,
+      :final finishedAtMs,
+    ) =>
+      (
+        ToolMemberHead(
+          callId: callId,
+          toolName: toolName,
+          status: status,
+          presentationContract: presentationContract,
+          exitCode: _demoToolOutput(payloadJson)['exitCode'] as int?,
+          forwardedCallIds:
+              (_demoToolOutput(payloadJson)['forwardedCallIds'] as List?)
+                  ?.whereType<String>() ??
+              const [],
+        ),
+        startedAtMs,
+        finishedAtMs,
+      ),
+    WorkGroupReasoning(
+      :final outcome,
+      :final summary,
+      :final startedAtMs,
+      :final finishedAtMs,
+    ) =>
+      (
+        ReasoningMemberHead(outcome: outcome, preview: summary),
+        startedAtMs,
+        finishedAtMs,
+      ),
+    WorkGroupAgent(
+      :final agentId,
+      :final name,
+      :final status,
+      :final summary,
+      :final startedAtMs,
+      :final finishedAtMs,
+    ) =>
+      (
+        AgentMemberHead(
+          agentId: agentId,
+          name: name,
+          status: status,
+          preview: summary,
+        ),
+        startedAtMs,
+        finishedAtMs,
+      ),
+    WorkGroupFileChange(:final summary, :final occurredAtMs) => (
+      FileChangeMemberHead(preview: summary),
+      occurredAtMs,
+      null,
+    ),
+    WorkGroupSkill(:final name, :final summary, :final occurredAtMs) => (
+      SkillMemberHead(name: name, preview: summary),
+      occurredAtMs,
+      null,
+    ),
+    WorkGroupFallback(
+      :final eventId,
+      :final eventKind,
+      :final reason,
+      :final occurredAtMs,
+    ) =>
+      (
+        FallbackMemberHead(
+          eventId: eventId,
+          eventKind: eventKind,
+          reason: reason,
+        ),
+        occurredAtMs,
+        null,
+      ),
+  };
+  return WorkMemberHead(
+    reference: reference ?? member.id,
+    id: member.id,
+    firstSeq: member.seq,
+    startedAtMs: started,
+    finishedAtMs: finished,
+    kind: kind,
+  );
+}
+
+Map<String, Object?> _demoToolOutput(String payload) {
+  try {
+    final value = jsonDecode(payload);
+    if (value case {
+      'data': {'state': {'output': final Map<String, Object?> output}},
+    }) {
+      return output;
+    }
+  } on FormatException {
+    return const {};
+  }
+  return const {};
+}

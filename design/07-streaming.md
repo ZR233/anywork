@@ -50,12 +50,15 @@ HTTP Server 与 FRB 共用 `ConversationFeed` 和强类型 DTO。类型化工具
 | 读取会话元数据 | `session_meta_snapshot` | `GET /{feed_id}/meta` |
 | 向上翻页 | `load_older` | `POST /{feed_id}/older` |
 | 回到最新窗口 | `reset_to_latest` | `POST /{feed_id}/reset` |
-| 展开历史工作组 | `load_work_group_members` | `POST /{feed_id}/work-group` |
+| 读取历史成员页 | `load_work_group_members` | `POST /{feed_id}/work-group` |
+| 读取一个历史成员的详情 | `read_work_member_detail` | `POST /{feed_id}/work-member` |
 | 读取大正文窗口 | `read_body_window` | `POST /{feed_id}/body` |
 | 读取延迟详情字段 | `read_session_detail` | `POST /detail` |
 | 请求关闭与汇合 | `request_close` / `close` | `POST /{feed_id}/close` |
 
-工作组展开请求接受 `afterSeq`、`beforeSeq`、`cursor` 和 `limit`，返回 `members` 以及可空的 `next`。首次请求省略游标，续页复用原查询边界并提交 `next`。关闭 Feed 会使它签发的游标失效。
+工作组展开请求接受 `afterSeq`、`beforeSeq`、`cursor` 和 `limit`，默认返回 32 条成员摘要及可空的 `next`。摘要包含稳定成员身份、时间、状态和呈现所需的小字段。首次请求省略游标，续页复用原查询边界并提交 `next`。
+
+单成员详情请求接受摘要中的 `reference` 与可选的 `offset`。普通详情返回 `complete` 和类型化的 `member`。超过 1 MiB 的同一成员详情按 `fragment` 交付 UTF-8 编码的成员数据，使用 `offset`、`totalBytes`、`bytesBase64` 和 `nextOffset` 连续读取。客户端以 `nextOffset` 推进，结束时校验总长度、解析同一个成员。正文引用继续交给 64 KiB 阅读窗口。关闭 Feed 后，原游标和成员引用均失效。
 
 CLI（`anywk`）、机器人与内部运行导出使用同一套 SQLite 历史查询（`events_page`、`turns_page`、`read_body`）。
 

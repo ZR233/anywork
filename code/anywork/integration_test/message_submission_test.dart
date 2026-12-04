@@ -903,6 +903,12 @@ class _SubmissionConversationFeed implements ConversationFeedHandle {
     limit: limit,
   );
   @override
+  Future<WorkMemberDetail> readWorkMemberDetail({
+    required String reference,
+    int offset = 0,
+  }) => original.readWorkMemberDetail(reference: reference, offset: offset);
+
+  @override
   Future<BodyWindow> readBodyWindow({
     required BodyRef reference,
     required int offset,

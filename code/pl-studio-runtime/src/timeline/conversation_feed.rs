@@ -14,7 +14,7 @@ use crate::history::HistoryReader;
 use super::meta_bus::MetaEventBus;
 use super::models::{
     BodyRef, BodyWindow, ConversationEvent, LiveStatusPhase, LiveStatusSnapshot,
-    SessionMetaSnapshot, TimelinePatch, WorkGroupMemberPage,
+    SessionMetaSnapshot, TimelinePatch, WorkGroupMemberPage, WorkMemberDetail, WorkMemberRef,
 };
 use super::session_detail::{SessionDetailKind, SessionDetailSnapshot, SessionDetailWindow};
 use super::timeline_layer::TimelineDataLayer;
@@ -360,6 +360,17 @@ impl ConversationFeed {
             TimelineDataLayer::read_body_window(&reader, reference, offset, max_bytes).await?;
         self.ensure_active()?;
         Ok(window)
+    }
+
+    pub async fn read_work_member_detail(
+        &self,
+        reference: WorkMemberRef,
+        offset: u64,
+    ) -> Result<WorkMemberDetail> {
+        let reader = self.history_reader()?;
+        let detail = TimelineDataLayer::read_work_member_detail(&reader, reference, offset).await?;
+        self.ensure_active()?;
+        Ok(detail)
     }
 
     pub async fn reset_to_latest(&self, limit: u32) -> Result<TimelinePatch> {

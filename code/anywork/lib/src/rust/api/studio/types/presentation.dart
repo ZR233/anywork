@@ -14,7 +14,7 @@ import 'thread_stream.dart';
 import 'thread_stream/item.dart';
 part 'presentation.freezed.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 class BridgeBodyRef {
   final String databaseId;
@@ -243,6 +243,43 @@ class BridgeLiveStatusSnapshot {
           runtimeType == other.runtimeType &&
           revision == other.revision &&
           phase == other.phase;
+}
+
+@freezed
+sealed class BridgeMemberHeadKind with _$BridgeMemberHeadKind {
+  const BridgeMemberHeadKind._();
+
+  const factory BridgeMemberHeadKind.toolCall({
+    required String callId,
+    required String toolName,
+    required String status,
+    String? presentationContract,
+    int? exitCode,
+    required List<String> forwardedCallIds,
+    required bool presentsFiles,
+  }) = BridgeMemberHeadKind_ToolCall;
+  const factory BridgeMemberHeadKind.reasoning({
+    required String outcome,
+    required String preview,
+    required bool hasDetail,
+  }) = BridgeMemberHeadKind_Reasoning;
+  const factory BridgeMemberHeadKind.agent({
+    required String agentId,
+    required String name,
+    required String status,
+    required String preview,
+  }) = BridgeMemberHeadKind_Agent;
+  const factory BridgeMemberHeadKind.fileChange({required String preview}) =
+      BridgeMemberHeadKind_FileChange;
+  const factory BridgeMemberHeadKind.skill({
+    required String name,
+    required String preview,
+  }) = BridgeMemberHeadKind_Skill;
+  const factory BridgeMemberHeadKind.fallback({
+    required String eventId,
+    required String eventKind,
+    required String reason,
+  }) = BridgeMemberHeadKind_Fallback;
 }
 
 class BridgeModelRecoveryNotice {
@@ -1039,19 +1076,13 @@ sealed class BridgeWorkGroupMember with _$BridgeWorkGroupMember {
 }
 
 class BridgeWorkGroupMemberPage {
-  final List<BridgeWorkGroupMember> members;
-  final List<String> limitedMembers;
+  final List<BridgeWorkMemberHead> members;
   final String? next;
 
-  const BridgeWorkGroupMemberPage({
-    required this.members,
-    required this.limitedMembers,
-    this.next,
-  });
+  const BridgeWorkGroupMemberPage({required this.members, this.next});
 
   @override
-  int get hashCode =>
-      members.hashCode ^ limitedMembers.hashCode ^ next.hashCode;
+  int get hashCode => members.hashCode ^ next.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1059,8 +1090,61 @@ class BridgeWorkGroupMemberPage {
       other is BridgeWorkGroupMemberPage &&
           runtimeType == other.runtimeType &&
           members == other.members &&
-          limitedMembers == other.limitedMembers &&
           next == other.next;
 }
 
 enum BridgeWorkGroupStatus { active, completed, failed, cancelled }
+
+@freezed
+sealed class BridgeWorkMemberDetail with _$BridgeWorkMemberDetail {
+  const BridgeWorkMemberDetail._();
+
+  const factory BridgeWorkMemberDetail.complete({
+    required BridgeWorkGroupMember member,
+  }) = BridgeWorkMemberDetail_Complete;
+  const factory BridgeWorkMemberDetail.fragment({
+    required BigInt offset,
+    required BigInt totalBytes,
+    required String bytesBase64,
+    BigInt? nextOffset,
+  }) = BridgeWorkMemberDetail_Fragment;
+}
+
+class BridgeWorkMemberHead {
+  final String reference;
+  final String id;
+  final BigInt firstSeq;
+  final PlatformInt64? startedAtMs;
+  final PlatformInt64? finishedAtMs;
+  final BridgeMemberHeadKind kind;
+
+  const BridgeWorkMemberHead({
+    required this.reference,
+    required this.id,
+    required this.firstSeq,
+    this.startedAtMs,
+    this.finishedAtMs,
+    required this.kind,
+  });
+
+  @override
+  int get hashCode =>
+      reference.hashCode ^
+      id.hashCode ^
+      firstSeq.hashCode ^
+      startedAtMs.hashCode ^
+      finishedAtMs.hashCode ^
+      kind.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BridgeWorkMemberHead &&
+          runtimeType == other.runtimeType &&
+          reference == other.reference &&
+          id == other.id &&
+          firstSeq == other.firstSeq &&
+          startedAtMs == other.startedAtMs &&
+          finishedAtMs == other.finishedAtMs &&
+          kind == other.kind;
+}

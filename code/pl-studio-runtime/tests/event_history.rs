@@ -245,7 +245,7 @@ async fn ordinary_question_answer_resumes_the_original_program_and_turn() -> Res
                                 .load_work_group_members(after_boundary_seq, before_boundary_seq, None, 32)
                                 .await?.members;
                             saw_program |= members.iter().any(|member| {
-                                matches!(member, pl_studio_runtime::timeline::WorkGroupMember::ToolCall {
+                                matches!(&member.kind, pl_studio_runtime::timeline::MemberHeadKind::ToolCall {
                                     tool_name, status, ..
                                 } if tool_name == "run_code" && status == "succeeded")
                             });
@@ -411,8 +411,8 @@ return {first, second}"#});
             .await?
             .members;
         ensure!(
-            members.iter().any(|member| matches!(member,
-                WorkGroupMember::ToolCall { tool_name, status, .. }
+            members.iter().any(|member| matches!(&member.kind,
+                pl_studio_runtime::timeline::MemberHeadKind::ToolCall { tool_name, status, .. }
                 if tool_name == "run_code" && status == "succeeded")),
             "work group lost the parent completion"
         );

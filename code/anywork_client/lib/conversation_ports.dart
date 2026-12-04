@@ -26,6 +26,10 @@ abstract interface class ConversationFeedHandle {
     String? cursor,
     int limit = 32,
   });
+  Future<WorkMemberDetail> readWorkMemberDetail({
+    required String reference,
+    int offset = 0,
+  });
   Future<BodyWindow> readBodyWindow({
     required BodyRef reference,
     required int offset,

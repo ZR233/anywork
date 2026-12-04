@@ -47,6 +47,13 @@ pub(super) enum Token {
         after_member: u64,
         legacy: bool,
     },
+    WorkMember {
+        through: u64,
+        lower: u64,
+        upper: u64,
+        first_seq: u64,
+        legacy: bool,
+    },
     Page {
         cut: HistoryCut,
         query: Query,

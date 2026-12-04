@@ -14,6 +14,8 @@ import 'package:anywork/src/features/conversation/timeline/widgets/chat_item_vie
 import 'package:anywork/src/features/conversation/timeline/widgets/completion_run_view.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/conversation_current_views.dart';
 import 'package:anywork/src/features/conversation/timeline/work_group/work_group_member_view.dart';
+import 'package:anywork/src/infrastructure/demo/studio_demo_api.dart'
+    show demoWorkMemberHead;
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
 import 'package:anywork_client/studio_client.dart';
@@ -297,16 +299,25 @@ void main() {
           hasMoreOlder: false,
           revision: reset.revision,
         );
+        final pageTwo = forwardingTool(
+          callId: 'third',
+          seq: 5,
+          name: 'Page two tool',
+        );
+        feed.onReadWorkMember = (reference, _) async =>
+            CompleteWorkMemberDetail(
+              [
+                ...members,
+                pageTwo,
+              ].singleWhere((member) => member.id == reference),
+            );
         feed.onLoadMembers = (_, _, cursor) async => switch (cursor) {
           null => WorkGroupMemberPage(
-            members: members,
-            limitedMembers: [parent.id],
+            members: members.map(demoWorkMemberHead),
             next: 'page-two',
           ),
           'page-two' => WorkGroupMemberPage(
-            members: [
-              forwardingTool(callId: 'third', seq: 5, name: 'Page two tool'),
-            ],
+            members: [demoWorkMemberHead(pageTwo)],
           ),
           _ => throw StateError('Unexpected work group cursor'),
         };
@@ -387,10 +398,7 @@ void main() {
     expect(find.text('Second operation · Completed'), findsOneWidget);
     expect(find.text('exec · Completed'), findsNothing);
     expect(feed.memberRequests, isEmpty);
-    final limitedNotice = find.text(
-      'Some work details exceed the display limit. Available content can still be opened.',
-    );
-    expect(limitedNotice, findsNothing);
+    expect(feed.detailRequests, isEmpty);
 
     await tester.tap(
       find.byKey(const ValueKey('completion-run-header:work:2')),
@@ -406,7 +414,7 @@ void main() {
     expect(find.text('Second operation · Completed'), findsNWidgets(2));
     expect(find.text('exec · Completed'), findsNothing);
     expect(feed.memberRequests, [(afterSeq: 1, beforeSeq: 5, cursor: null)]);
-    expect(limitedNotice, findsOneWidget);
+    expect(feed.detailRequests, isEmpty);
 
     final nextPage = find.byTooltip('Next page');
     await tester.ensureVisible(nextPage);
@@ -418,7 +426,7 @@ void main() {
       'next historical member page',
     );
     expect(find.text('Inspect project · Completed'), findsOneWidget);
-    expect(limitedNotice, findsNothing);
+    expect(feed.detailRequests, isEmpty);
     expect(feed.memberRequests.last, (
       afterSeq: 1,
       beforeSeq: 5,
@@ -435,7 +443,7 @@ void main() {
       'previous historical member page',
     );
     expect(find.text('Page two tool · Completed'), findsNothing);
-    expect(limitedNotice, findsOneWidget);
+    expect(feed.detailRequests, isEmpty);
     expect(feed.memberRequests.last, (afterSeq: 1, beforeSeq: 5, cursor: null));
 
     for (final scope in [
@@ -453,6 +461,14 @@ void main() {
       expect(target.hitTestable(), findsOneWidget);
       await tester.tap(target.hitTestable());
       await tester.pump(const Duration(milliseconds: 300));
+      await pumpClientUntil(
+        tester,
+        () => find
+            .descendant(of: scope, matching: find.text('exec · Completed'))
+            .evaluate()
+            .isNotEmpty,
+        'forwarding detail appears on demand',
+      );
       expect(
         find.descendant(of: scope, matching: find.text('exec · Completed')),
         findsOneWidget,
@@ -465,6 +481,18 @@ void main() {
         findsOneWidget,
       );
     }
+    final historicalParent = find.descendant(
+      of: find.byType(CompletionRunConnector),
+      matching: find.text('exec · Completed'),
+    );
+    await tester.ensureVisible(historicalParent);
+    await tester.pump();
+    await pumpClientUntil(
+      tester,
+      () => feed.detailRequests.contains((parent.id, 0)),
+      'visible forwarding parent detail requested',
+    );
+    expect(feed.detailRequests, [(first.id, 0), (parent.id, 0)]);
     expect(find.text('exec · Completed'), findsNWidgets(2));
     expect(find.text('Original child result'), findsNWidgets(2));
     expect(lease.controller.messages, originalMessages);
@@ -758,8 +786,9 @@ void main() {
       addTearDown(() {
         if (!member.isCompleted) member.complete(const []);
       });
-      feed.onLoadMembers = (_, _, _) async =>
-          WorkGroupMemberPage(members: await member.future);
+      feed.onLoadMembers = (_, _, _) async => WorkGroupMemberPage(
+        members: (await member.future).map(demoWorkMemberHead),
+      );
       final receipt = jsonEncode([
         {
           'fileDisplay': {
@@ -904,12 +933,14 @@ void main() {
 
       feed.onLoadMembers = (_, _, _) async => WorkGroupMemberPage(
         members: const [
-          WorkGroupReasoning(
+          WorkMemberHead(
             id: 'reasoning-2',
-            seq: 2,
-            text: 'Sealed body',
-            summary: 'Sealed reasoning',
-            outcome: 'completed',
+            firstSeq: 2,
+            reference: 'reasoning-2',
+            kind: ReasoningMemberHead(
+              outcome: 'completed',
+              preview: 'Sealed reasoning',
+            ),
           ),
         ],
       );
@@ -926,6 +957,38 @@ void main() {
         (afterSeq: 1, beforeSeq: 4, cursor: null),
         (afterSeq: 1, beforeSeq: 4, cursor: null),
       ]);
+      expect(feed.detailRequests, isEmpty);
+      final pendingDetail = Completer<WorkMemberDetail>();
+      feed.onReadWorkMember = (_, _) => pendingDetail.future;
+      final sealed = find.text('Sealed reasoning', findRichText: true);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(sealed);
+      await tester.pump();
+      await tester.tap(sealed);
+      await pumpClientUntil(
+        tester,
+        () => feed.detailRequests.isNotEmpty,
+        'single member detail requested',
+      );
+      expect(feed.detailRequests, [('reasoning-2', 0)]);
+      expect(feed.bodyRequests, isEmpty);
+      await tester.tap(sealed);
+      pendingDetail.complete(
+        const CompleteWorkMemberDetail(
+          WorkGroupReasoning(
+            id: 'reasoning-2',
+            seq: 2,
+            text: 'Retired member detail',
+            summary: 'Sealed reasoning',
+            outcome: 'completed',
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Retired member detail', findRichText: true),
+        findsNothing,
+      );
       expect(
         find.text('Final answer from turn 1', findRichText: true),
         findsOneWidget,

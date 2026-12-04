@@ -3860,7 +3860,6 @@
   "timelinePatchFileUpdate": "Update",
   "timelinePatchFileDelete": "Delete",
   "timelineToolCallFallback": "Tool call",
-  "timelineWorkDetailsLimited": "Some work details exceed the display limit. Available content can still be opened.",
   "timelineToolArgumentsIncompleteTitle": "Tool arguments incomplete",
   "timelineToolArgumentsIncompleteDetail": "The argument window did not include the complete body",
   "timelineToolIdentityMismatchTitle": "Tool identity mismatch",

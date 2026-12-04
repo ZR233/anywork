@@ -400,6 +400,7 @@ pub(crate) fn api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(timeline::feed_events))
         .routes(routes!(timeline::feed_older))
         .routes(routes!(timeline::feed_work_group))
+        .routes(routes!(timeline::feed_work_member))
         .routes(routes!(timeline::feed_body))
         .routes(routes!(timeline::feed_detail))
         .routes(routes!(timeline::feed_reset))

@@ -5,6 +5,7 @@ import '../../../../../shared/studio_markdown.dart';
 import '../../connectors/timeline_feed_body_connector.dart';
 import '../../widgets/content_layout_witness.dart';
 import '../../widgets/timeline_reasoning_view.dart';
+import '../../widgets/timeline_content_range_view.dart';
 import '../work_group_member_adapter.dart';
 
 /// 渲染工作组内的思考条目，直接复用 [TimelineReasoningView]。
@@ -32,6 +33,11 @@ class ReasoningMemberItem extends WorkGroupMemberAdapter {
             member.outcome != 'cancelled');
 
     final body = _buildBody(context, member);
+    if (context.detailsOnly) {
+      return body == null
+          ? const SizedBox.shrink()
+          : TimelineBodyReadIntent(child: body);
+    }
 
     return TimelineReasoningView(
       summary: hasSummary ? trimmedSummary : null,

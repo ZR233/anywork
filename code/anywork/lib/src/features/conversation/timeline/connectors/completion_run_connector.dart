@@ -3,13 +3,14 @@ import 'dart:typed_data';
 import 'package:anywork_client/models.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../../../l10n/studio_l10n.dart';
 import '../../../../presentation/view_models/timeline_session_owner.dart';
 import '../state/timeline_display_diagnostics.dart';
 import '../state/timeline_display_unit.dart';
 import '../state/timeline_image_resources.dart';
 import '../widgets/timeline_content_range_view.dart';
-import '../work_group/work_group_members_view.dart';
+import '../work_group/work_group_member_view.dart';
+import '../work_group/work_group_presentation.dart';
+import '../widgets/timeline_expanded_items.dart';
 import 'timeline_media_connector.dart';
 
 /// The expanded row lends its producer-defined range to the original feed.
@@ -96,7 +97,7 @@ class _MembersState extends State<CompletionRunConnector>
   @override
   Object? get error => _snapshot.error;
   @override
-  Iterable<WorkGroupMember> get members =>
+  Iterable<WorkMemberHead> get members =>
       isCurrent ? _snapshot.data?.members ?? const [] : const [];
 
   @override
@@ -122,8 +123,6 @@ class _MembersState extends State<CompletionRunConnector>
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            if (page.limitedMembers.isNotEmpty)
-              Text(context.l10n.timelineWorkDetailsLimited),
             _members(page.members),
             if (_previousCursors.isNotEmpty || next != null)
               Row(
@@ -158,24 +157,36 @@ class _MembersState extends State<CompletionRunConnector>
     },
   );
 
-  Widget _members(List<WorkGroupMember> members) {
-    final read = widget.readAttachment;
-    return WorkGroupMembersView(
-      members: members,
-      isLive: false,
-      bodyBuilder: widget.bodyBuilder,
-      isDisplayActive: () => isCurrent,
-      monotonicMicros: widget.monotonicMicros,
-      onContentLayout: widget.onContentLayout,
-      attachmentBuilder: read == null
-          ? null
-          : (item) => TimelineAttachmentsConnector(
-              item: item,
-              resources: widget.images,
-              readAttachment: read,
-              readLocation: widget.readLocation,
-              isActive: () => isCurrent,
-            ),
+  Widget _members(List<WorkMemberHead> members) {
+    final readAttachment = widget.readAttachment;
+    return TimelineExpandedItems.list(
+      children: [
+        for (final (head, forwardedCalls) in historicalMemberRows(members))
+          HistoricalWorkMemberView(
+            key: ValueKey(head.id),
+            head: head,
+            initiallyExpanded:
+                readAttachment != null &&
+                head.kind is ToolMemberHead &&
+                (head.kind as ToolMemberHead).presentsFiles,
+            forwardedCalls: forwardedCalls,
+            isDisplayActive: () => isCurrent,
+            read: (head, isCurrent) =>
+                widget.content.readWorkMember(head, isCurrent: isCurrent),
+            bodyBuilder: widget.bodyBuilder,
+            monotonicMicros: widget.monotonicMicros,
+            onContentLayout: widget.onContentLayout,
+            attachmentBuilder: readAttachment == null
+                ? null
+                : (item) => TimelineAttachmentsConnector(
+                    item: item,
+                    resources: widget.images,
+                    readAttachment: readAttachment,
+                    readLocation: widget.readLocation,
+                    isActive: () => isCurrent,
+                  ),
+          ),
+      ],
     );
   }
 }

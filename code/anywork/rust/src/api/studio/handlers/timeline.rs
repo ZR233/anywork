@@ -17,6 +17,7 @@ use crate::api::studio::{
         BridgeBodyRef, BridgeBodyWindow, BridgeConversationEvent, BridgeError,
         BridgeLiveStatusSnapshot, BridgeSessionDetailKind, BridgeSessionDetailWindow,
         BridgeSessionMetaSnapshot, BridgeTimelinePatch, BridgeWorkGroupMemberPage,
+        BridgeWorkMemberDetail,
     },
 };
 
@@ -184,11 +185,28 @@ impl BridgeConversationFeed {
                     members: page
                         .members
                         .into_iter()
-                        .map(presentation::work_group_member)
+                        .map(presentation::work_member_head)
                         .collect(),
-                    limited_members: page.limited_members,
                     next: page.next,
                 })
+            })
+            .await
+    }
+
+    pub async fn read_work_member_detail(
+        &self,
+        reference: String,
+        offset: u64,
+    ) -> Result<BridgeWorkMemberDetail, BridgeError> {
+        let resource = self.inner.get();
+        resource
+            .query(async {
+                Ok(presentation::work_member_detail(
+                    resource
+                        .feed
+                        .read_work_member_detail(reference, offset)
+                        .await?,
+                ))
             })
             .await
     }

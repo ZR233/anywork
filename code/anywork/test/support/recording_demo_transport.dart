@@ -90,6 +90,9 @@ final class RecordingConversationFeed implements ConversationFeedHandle {
   final joined = Completer<void>();
   final olderRequests = <({String cursor, int limit})>[];
   final memberRequests = <({int? afterSeq, int? beforeSeq, String? cursor})>[];
+  final detailRequests = <(String, int)>[];
+  Future<WorkMemberDetail> Function(String, int)? onReadWorkMember;
+
   final bodyRequests = <({BodyRef reference, int offset, int maxBytes})>[];
   final sessionDetailRequests =
       <({SessionDetailKind kind, int offset, int maxBytes})>[];
@@ -220,6 +223,17 @@ final class RecordingConversationFeed implements ConversationFeedHandle {
       cursor: cursor,
       limit: limit,
     );
+  }
+
+  @override
+  Future<WorkMemberDetail> readWorkMemberDetail({
+    required String reference,
+    int offset = 0,
+  }) async {
+    _checkOpen();
+    detailRequests.add((reference, offset));
+    return onReadWorkMember?.call(reference, offset) ??
+        inner.readWorkMemberDetail(reference: reference, offset: offset);
   }
 
   @override

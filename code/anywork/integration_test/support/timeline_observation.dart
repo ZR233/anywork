@@ -98,7 +98,7 @@ final class TimelineObservation {
     }
   }
 
-  Iterable<WorkGroupMember> get mountedMembers =>
+  Iterable<WorkMemberHead> get mountedMembers =>
       lease.groupDisplays.expand((display) => display.members);
 
   TimelineItem unit(String id) => main.singleWhere((item) => item.id == id);

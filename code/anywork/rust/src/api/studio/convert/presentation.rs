@@ -358,6 +358,90 @@ pub(crate) fn tool_execution(
     }
 }
 
+pub(crate) fn work_member_head(value: protocol::WorkMemberHead) -> BridgeWorkMemberHead {
+    let kind = match value.kind {
+        protocol::MemberHeadKind::ToolCall {
+            call_id,
+            tool_name,
+            status,
+            presentation_contract,
+            exit_code,
+            forwarded_call_ids,
+            presents_files,
+        } => BridgeMemberHeadKind::ToolCall {
+            call_id,
+            tool_name,
+            status,
+            presentation_contract,
+            exit_code,
+            forwarded_call_ids,
+            presents_files,
+        },
+        protocol::MemberHeadKind::Reasoning {
+            outcome,
+            preview,
+            has_detail,
+        } => BridgeMemberHeadKind::Reasoning {
+            outcome,
+            preview,
+            has_detail,
+        },
+        protocol::MemberHeadKind::Agent {
+            agent_id,
+            name,
+            status,
+            preview,
+        } => BridgeMemberHeadKind::Agent {
+            agent_id,
+            name,
+            status,
+            preview,
+        },
+        protocol::MemberHeadKind::FileChange { preview } => {
+            BridgeMemberHeadKind::FileChange { preview }
+        }
+        protocol::MemberHeadKind::Skill { name, preview } => {
+            BridgeMemberHeadKind::Skill { name, preview }
+        }
+        protocol::MemberHeadKind::Fallback {
+            event_id,
+            event_kind,
+            reason,
+        } => BridgeMemberHeadKind::Fallback {
+            event_id,
+            event_kind,
+            reason,
+        },
+    };
+    BridgeWorkMemberHead {
+        reference: value.reference,
+        id: value.id,
+        first_seq: value.first_seq,
+        started_at_ms: value.started_at_ms,
+        finished_at_ms: value.finished_at_ms,
+        kind,
+    }
+}
+
+pub(crate) fn work_member_detail(value: protocol::WorkMemberDetail) -> BridgeWorkMemberDetail {
+    match value {
+        protocol::WorkMemberDetail::Complete { member } => BridgeWorkMemberDetail::Complete {
+            member: Box::new(work_group_member(*member)),
+        },
+        protocol::WorkMemberDetail::Fragment {
+            offset,
+            total_bytes,
+            bytes_base64,
+            next_offset,
+        } => BridgeWorkMemberDetail::Fragment {
+            offset,
+            total_bytes,
+            bytes_base64,
+            next_offset,
+        },
+    }
+}
+
 pub(crate) fn work_group_member(value: protocol::WorkGroupMember) -> BridgeWorkGroupMember {
     match value {
         protocol::WorkGroupMember::Reasoning {

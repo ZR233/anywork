@@ -58,6 +58,11 @@ abstract class BridgeConversationFeed implements RustOpaqueInterface {
     required int maxBytes,
   });
 
+  Future<BridgeWorkMemberDetail> readWorkMemberDetail({
+    required String reference,
+    required BigInt offset,
+  });
+
   void requestClose();
 
   Future<BridgeTimelinePatch> resetToLatest({required int limit});

@@ -30,69 +30,15 @@ class WorkGroupMemberPresentation {
 List<WorkGroupMemberPresentation> workGroupPresentation(
   List<WorkGroupMember> members,
 ) {
-  final calls = <String, List<int>>{};
-  for (var i = 0; i < members.length; i++) {
-    final member = members[i];
-    if (member is WorkGroupToolCall) {
-      calls.putIfAbsent(member.callId, () => []).add(i);
-    }
-  }
-
-  final invalidChains = <String>{};
-  for (final member in members.whereType<WorkGroupToolCall>()) {
-    if (!_isLuaExec(member)) continue;
-    for (final id
-        in _forwardedCallIds(member.payloadJson) ?? const <String>[]) {
-      final indices = calls[id];
-      if (indices != null &&
-          indices.any(
-            (index) => _isLuaExec(members[index] as WorkGroupToolCall),
-          )) {
-        invalidChains.addAll([member.callId, id]);
-      }
-    }
-  }
-  final hosts = <int, int>{};
-  for (var i = 0; i < members.length; i++) {
-    final parent = members[i];
-    if (parent is! WorkGroupToolCall ||
-        !_isLuaExec(parent) ||
-        invalidChains.contains(parent.callId) ||
-        !const {'succeeded', 'completed'}.contains(parent.status) ||
-        calls[parent.callId]?.length != 1) {
-      continue;
-    }
-    final tool = workGroupToolPresentationFromMember(parent);
-    if (tool.name != 'exec' ||
-        !const {'', 'generic@1'}.contains(tool.presentationContract) ||
-        !const {'succeeded', 'completed'}.contains(tool.statusString) ||
-        (tool.exitCode != null && tool.exitCode != 0)) {
-      continue;
-    }
-    final forwarded = _forwardedCallIds(parent.payloadJson);
-    if (forwarded == null) continue;
-    final targets = <int>[];
-    for (final callId in forwarded) {
-      final indices = calls[callId];
-      if (indices == null || indices.length != 1 || indices.single == i) {
-        break;
-      }
-      final target = members[indices.single] as WorkGroupToolCall;
-      // Lua orchestration cannot nest. Keep non-contractual chains visible.
-      if (_isLuaExec(target) || !_canPresentTerminal(target)) break;
-      targets.add(indices.single);
-    }
-    if (targets.length == forwarded.length) {
-      targets.sort();
-      hosts[i] = targets.first;
-    }
-  }
-
+  final hosts = _forwardingHosts([
+    for (final member in members)
+      if (member is WorkGroupToolCall) _liveForwardingFacts(member) else null,
+  ]);
   final details = <int, List<WorkGroupToolCall>>{};
-  for (var i = 0; i < members.length; i++) {
-    if (!hosts.containsKey(i)) continue;
-    final host = hosts[i]!;
-    details.putIfAbsent(host, () => []).add(members[i] as WorkGroupToolCall);
+  for (final MapEntry(key: parent, value: host) in hosts.entries) {
+    details
+        .putIfAbsent(host, () => [])
+        .add(members[parent] as WorkGroupToolCall);
   }
   return [
     for (var i = 0; i < members.length; i++)
@@ -101,9 +47,114 @@ List<WorkGroupMemberPresentation> workGroupPresentation(
   ];
 }
 
-bool _isLuaExec(WorkGroupToolCall member) =>
-    member.toolName == 'exec' &&
-    const {'', 'generic@1'}.contains(member.presentationContract ?? '');
+/// Fold only relationships we can verify with all participating heads on this
+/// page. An off-page or ambiguous relationship leaves both calls accessible.
+Iterable<(WorkMemberHead, List<WorkMemberHead>)> historicalMemberRows(
+  List<WorkMemberHead> members,
+) sync* {
+  final hosts = _forwardingHosts([
+    for (final member in members)
+      switch (member.kind) {
+        ToolMemberHead(
+          :final callId,
+          :final toolName,
+          :final presentationContract,
+          :final status,
+          :final exitCode,
+          :final forwardedCallIds,
+        ) =>
+          (
+            callId: callId,
+            lua: _isLuaExec(toolName, presentationContract),
+            successful:
+                const {'succeeded', 'completed'}.contains(status) &&
+                (exitCode == null || exitCode == 0),
+            terminal: _terminal(status),
+            forwarded: forwardedCallIds,
+          ),
+        _ => null,
+      },
+  ]);
+  final details = <int, List<WorkMemberHead>>{};
+  for (final MapEntry(key: parent, value: host) in hosts.entries) {
+    details.putIfAbsent(host, () => []).add(members[parent]);
+  }
+  for (var i = 0; i < members.length; i++) {
+    if (!hosts.containsKey(i)) yield (members[i], details[i] ?? const []);
+  }
+}
+
+typedef _ForwardingFacts = ({
+  String callId,
+  bool lua,
+  bool successful,
+  bool terminal,
+  List<String> forwarded,
+});
+
+_ForwardingFacts _liveForwardingFacts(WorkGroupToolCall member) {
+  final lua = _isLuaExec(member.toolName, member.presentationContract);
+  final tool = lua ? workGroupToolPresentationFromMember(member) : null;
+  return (
+    callId: member.callId,
+    lua: lua,
+    successful:
+        tool != null &&
+        const {'succeeded', 'completed'}.contains(member.status) &&
+        _isLuaExec(tool.name, tool.presentationContract) &&
+        const {'succeeded', 'completed'}.contains(tool.statusString) &&
+        (tool.exitCode == null || tool.exitCode == 0),
+    terminal: _canPresentTerminal(member),
+    forwarded: lua
+        ? (_forwardedCallIds(member.payloadJson) ?? const [])
+        : const [],
+  );
+}
+
+Map<int, int> _forwardingHosts(List<_ForwardingFacts?> members) {
+  final calls = <String, List<int>>{};
+  for (var i = 0; i < members.length; i++) {
+    if (members[i] case final member?) {
+      calls.putIfAbsent(member.callId, () => []).add(i);
+    }
+  }
+  final invalidChains = <String>{};
+  for (final member in members.nonNulls.where((member) => member.lua)) {
+    for (final id in member.forwarded) {
+      if (calls[id]?.any((index) => members[index]!.lua) ?? false) {
+        invalidChains.addAll([member.callId, id]);
+      }
+    }
+  }
+  final hosts = <int, int>{};
+  for (var i = 0; i < members.length; i++) {
+    final parent = members[i];
+    if (parent == null ||
+        !parent.lua ||
+        !parent.successful ||
+        parent.forwarded.isEmpty ||
+        invalidChains.contains(parent.callId) ||
+        calls[parent.callId]?.length != 1) {
+      continue;
+    }
+    final targets = <int>[];
+    for (final callId in parent.forwarded) {
+      final indices = calls[callId];
+      if (indices == null || indices.length != 1 || indices.single == i) break;
+      final target = members[indices.single]!;
+      if (target.lua || !target.terminal) break;
+      targets.add(indices.single);
+    }
+    if (targets.length == parent.forwarded.length) {
+      targets.sort();
+      hosts[i] = targets.first;
+    }
+  }
+  return hosts;
+}
+
+bool _isLuaExec(String name, String? contract) =>
+    name == 'exec' && const {'', 'generic@1'}.contains(contract ?? '');
 
 List<String>? _forwardedCallIds(String payload) {
   try {
@@ -130,17 +181,17 @@ List<String>? _forwardedCallIds(String payload) {
   }
 }
 
+bool _terminal(String status) => const {
+  'succeeded',
+  'completed',
+  'failed',
+  'denied',
+  'cancelled',
+  'interrupted',
+}.contains(status);
+
 bool _canPresentTerminal(WorkGroupToolCall member) {
-  if (!const {
-    'succeeded',
-    'completed',
-    'failed',
-    'denied',
-    'cancelled',
-    'interrupted',
-  }.contains(member.status)) {
-    return false;
-  }
+  if (!_terminal(member.status)) return false;
   final item = timelineFeedMember(member);
   final reading = item.toolCard;
   // Lightweight live atoms have no envelope. A malformed full card must stay

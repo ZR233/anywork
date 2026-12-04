@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:developer' as developer;
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:anywork_client/lifecycle.dart';
 import 'package:anywork_client/studio_client.dart';
@@ -160,6 +162,66 @@ final class TimelineDisplayLease implements TimelineUiControllers {
       maxBytes: maxBytes,
     ),
   );
+
+  Future<WorkGroupMember> readWorkMember(
+    WorkMemberHead head, {
+    required bool Function() isCurrent,
+  }) => _query((feed) async {
+    final detailGeneration = generation;
+    final bytes = BytesBuilder(copy: false);
+    var offset = 0;
+    int? total;
+    while (isCurrent() && canRead && generation == detailGeneration) {
+      final detail = await feed.readWorkMemberDetail(
+        reference: head.reference,
+        offset: offset,
+      );
+      if (!isCurrent() || !canRead || generation != detailGeneration) break;
+      switch (detail) {
+        case CompleteWorkMemberDetail(:final member) when offset == 0:
+          if (member.id != head.id) {
+            throw const FormatException('Work member identity changed');
+          }
+          return member;
+        case WorkMemberDetailFragment(
+          :final offset,
+          :final totalBytes,
+          :final bytesBase64,
+          :final nextOffset,
+        ):
+          if (offset != bytes.length ||
+              (total != null && total != totalBytes)) {
+            throw const FormatException('Invalid work member detail fragment');
+          }
+          total = totalBytes;
+          bytes.add(base64Decode(bytesBase64));
+          if (nextOffset == null) {
+            if (bytes.length != total) {
+              throw const FormatException('Incomplete work member detail');
+            }
+            final member = WorkGroupMember.fromJson(
+              jsonDecode(utf8.decode(bytes.takeBytes()))
+                  as Map<String, Object?>,
+            );
+            if (member.id != head.id) {
+              throw const FormatException('Work member identity changed');
+            }
+            return member;
+          }
+          if (nextOffset <= offset ||
+              nextOffset != bytes.length ||
+              nextOffset >= total) {
+            throw const FormatException(
+              'Invalid work member detail continuation',
+            );
+          }
+        default:
+          throw const FormatException('Invalid work member detail response');
+      }
+      offset = bytes.length;
+    }
+    throw StateError('Work member detail retired');
+  });
 
   Future<T> _query<T>(Future<T> Function(ConversationFeedHandle) run) async {
     if (!canRead) throw StateError('Timeline display retired');
