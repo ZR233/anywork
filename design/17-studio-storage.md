@@ -6,7 +6,7 @@
 
 Native 会话目录使用独立的 `current.json` 与 `history.sqlite`：前者保存完整可恢复对象，后者保存 schema 27 原子事件历史；附件和工具资源继续位于会话 `resources/`。current 的捕获、写入、读取和恢复不以历史数据库为依赖；覆盖写入的失败边界、代次隔离、附件校验与暂停恢复合同见 [15](./15-session-storage.md#native-current-与历史解耦的目标合同)。每 Thread 只允许一个 current writer 和一个 history writer，二者分别保存、关闭及报告错误，不以一方成功推进另一方。
 
-Native 追加历史使用 schema 27，由身份元数据 `history_store_meta` 和 `history_events`、`history_bodies`、`history_body_chunks` 三张业务表组成。`history_events` 仅保存开放式索引标量列与尾部的 `payload_schema`、`payload_json`（无 `kind` 枚举 `CHECK`，无持久化 `Work`/`Member`/`group_*` 行，正文 `<= 16 KiB` 有效 UTF-8 直接内联为 `inlineText`，`> 16 KiB` 与二进制附件存入 `history_bodies` + `history_body_chunks`）；三个业务表均由数据库触发器禁止更新与删除。读取和写入资格校验数据库身份、Thread 身份、schema 与迁移结果，坏库与非 schema 27 文件不在普通打开时自动重建；schema 24／25／26 库经由 §17.21 至 §17.23 显式迁移升级至 schema 27。具体接受、查询及关闭边界见 [15](./15-session-storage.md#独立追加历史)。
+Native 追加历史使用 schema 27，由身份元数据 `history_store_meta` 和 `history_events`、`history_bodies`、`history_body_chunks` 三张业务表组成。`history_events` 仅保存开放式索引标量列与尾部的 `payload_schema`、`payload_json`（无 `kind` 枚举 `CHECK`，无持久化 `Work`/`Member`/`group_*` 行，可内联文本及外置正文按 [15.2](./15-session-storage.md#152-独立追加历史schema-27) 的单段与单事件预算写入）；三个业务表均由数据库触发器禁止更新与删除。读取和写入资格校验数据库身份、Thread 身份、schema 与迁移结果，坏库与非 schema 27 文件不在普通打开时自动重建；schema 24／25／26 库经由 §17.21 至 §17.23 显式迁移升级至 schema 27。具体接受、查询及关闭边界见 [15](./15-session-storage.md#独立追加历史)。
 
 名为 schema 24 的旧库先沿 §17.21 一次性迁移生成基础结构，并经 §17.22 和 §17.23 串联升级到 schema 27；已为 schema 25 的旧库则直接在单一 `IMMEDIATE` 事务内原地零拷贝复用全部 `history_bodies` 与 `history_body_chunks` 升级到 schema 27。旧表、旧 `HistoryClassifier`、旧 presentation writer 和备份不成为 schema 27 运行期 fallback；完整边界见 [17.21](#1721-独立当前状态与追加历史的升级边界)、[17.22](#1722-schema-25-到-26-原子事件迁移边界) 与 [17.23](#1723-schema-26-到-27-边界语义与索引精简迁移)。
 
@@ -793,7 +793,7 @@ Linux 监督进程将一次安装终态原子写入 `$XDG_STATE_HOME/anywork/upd
 
 数据库身份是原样保留的不透明限定值，旧 `history-db-*` 身份不能按新建数据库的 UUID 外观拒绝或重写。schema 24 仍保留的 `timeline_records` 容器逐项核对已被 canonical `conversation_items` 承接，原容器完整留在备份并单列仅备份计数，不重复导入原件；存在未承接原件时停止升级。成功事务显式移除两个旧容器。
 
-独立 `current.json` 必须先准备成功。已有受支持且身份正确的有效文件保留原字节，并重新确认文件与目录同步；损坏、未知版本或身份冲突时停止。缺失时只从完整检查点、独立 context 记录及其真实引用的交付、临时资源与持久 assets 按 schema 24 精确身份读取并构造自足恢复对象。迁移不新增由通用表名猜测的 pending outbox 机制，也不从“最新”历史事实推断旧 current；schema 24 的具体点读合同继续冻结有效。不遍历历史补齐当前状态，旧执行统一按暂停语义恢复，不重放工具或伪造流状态。没有检查点且没有孤立 context 的会话可以只有历史。
+旧 checkpoint 的解码和正文校验只在导入或升级时使用；正常写入不生成旧格式的 checkpoint 或正文外置清单。独立 `current.json` 必须先准备成功。已有受支持且身份正确的有效文件保留原字节，并重新确认文件与目录同步；损坏、未知版本或身份冲突时停止。缺失时只从完整检查点、独立 context 记录及其真实引用的交付、临时资源与持久 assets 按 schema 24 精确身份读取并构造自足恢复对象。迁移不新增由通用表名猜测的 pending outbox 机制，也不从“最新”历史事实推断旧 current；schema 24 的具体点读合同继续冻结有效。不遍历历史补齐当前状态，旧执行统一按暂停语义恢复，不重放工具或伪造流状态。没有检查点且没有孤立 context 的会话可以只有历史。
 
 完成文件准备后，由现有迁移框架在一个 SQLite Immediate 事务中导入追加历史并替换旧格式。先导入唯一 canonical 原件，再导入未被覆盖的业务事实，最后按旧显示位置与组内顺序建立主列表和成员锚点。保留原件身份、未知时间、独立边界观察、空终稿、Turn disposition 与累计费用；费用基线不再作为新增量。正文有界分块搬运，产品类型化引用改写为新不可变引用，producer opaque 字节不改写。全部引用和顺序验证成功后，显式删除已识别的旧业务表；目标结构、格式身份与迁移记账一起提交，失败完整回滚。
 

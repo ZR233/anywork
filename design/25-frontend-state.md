@@ -1,6 +1,6 @@
 # 25 - 客户端、前端状态与资源生命周期
 
-Native 会话通过单一 `ConversationFeed` 观察端口向前端交付时间线增量补丁（`TimelinePatch`）、实时状态栏快照（`LiveStatusSnapshot`）、低频会话元数据（`SessionMetaSnapshot`）与按需大字段/工作组/历史页查询；客户端只持唯一有界展示列表与局部 UI 状态，不在 Dart 侧二次拼接 `Current` 与 `History` 或解析 `payload_json`。具体契约见 [07](./07-streaming.md) 与 [26](./26-timeline-content.md)。HTTP、FRB、SDK 与 Flutter 使用同一组强类型 DTO，不保留旧双 reader 端口或旧完成流 fallback。
+Native 会话通过单一 `ConversationFeed` 观察端口向前端交付时间线增量补丁（`TimelinePatch`）、实时状态栏快照（`LiveStatusSnapshot`）、低频会话元数据（`SessionMetaSnapshot`）与按需大字段/工作组/历史页查询；客户端只持唯一有界展示列表与局部 UI 状态，不在 Dart 侧二次拼接 `Current` 与 `History` 或解析 `payload_json`。具体契约见 [07](./07-streaming.md) 与 [26](./26-timeline-content.md)。HTTP、FRB、SDK 与 Flutter 使用同一组强类型 DTO。Flutter 不同时订阅旧双 reader 或旧完成流；HTTP 仍提供独立的只读 History 查询，不是 Flutter 会话观察的第二条路径。
 
 Rust 运行时持有业务权威事实；每个应用实例装配独立的纯 Dart 领域资源；`Riverpod` 组织呈现观察与视图模型，界面组件仅渲染与发出意图。性能统计采用 [§25.13](#2513-独立统计领域与呈现模块) 的独立模块，账号功能采用 [§25.14](#2514-账号分域与可预览呈现) 的分域仓储与纯呈现；其余领域保持现有客户端边界，不因局部演进要求全应用重写，也不为已迁移领域保留旧 Client 兼容入口。本文是客户端所有权、命令回执、输入草稿与页面导航的唯一权威契约。可靠历史与迁移见 [17](./17-studio-storage.md)，流协议见 [07](./07-streaming.md)，运行时与关闭见 [18](./18-studio-state.md)，界面见 [19](./19-studio-ui.md)，验证见 [24](./24-testing.md)。
 
@@ -42,7 +42,7 @@ flowchart LR
 | 模型统计汇总、推理强度和请求速度档位细分与调用历史 | Rust 统计所有者 | 独立 `StatisticsRepository` 归约器 | 所有者／统计材料来源；绑定页面可见需求与应用关闭（见 [§25.13](#2513-独立统计领域与呈现模块)） |
 | 按 Agent 的用量、实时速度、费用与调用历史 | Rust 唯一统计服务 | Client `AgentStatisticsRepository`（每个 `AgentKey` 一条按需共享的读 feed） | `AgentKey` 与快照 `ownerEpoch`/`revision`；最后一个观察者离开即关闭 feed，不取消采集（见 [§25.13](#2513-独立统计领域与呈现模块)） |
 | 轮次、活动、用量、交互与运行时元数据 | Rust 会话（`Thread`）所有者与 `SessionMetaLayer` | Client 单一 `ConversationSession` 归约器 | 会话 ID 与 `owner epoch`；选择切换结束观察，不终止轮次 |
-| 不可变历史与未入库内存拼接、封组 `WorkRange` 与 Flyer 增量补丁 | Rust `HistoryStore` + `TimelineDataLayer` | SDK 机械转发；Flutter `TimelineSessionOwner` 串行驱动 `InMemoryChatController` | `database_id`、稳定 `msg:<seq>`/`work:<first_seq>` 行身份、阅读代次 |
+| 已提交 History 的时间线、封组 `WorkRange` 与 Flyer 增量补丁 | Rust `HistoryStore` + `TimelineDataLayer` | SDK 机械转发；Flutter `TimelineSessionOwner` 串行驱动 `InMemoryChatController` | `database_id`、稳定 `msg:<seq>`/`work:<first_seq>` 行身份、阅读代次 |
 | 实时状态栏状态机（思考工作组/流式正文/压缩/重连） | Rust `LiveStatusDataLayer` | Client 发布不可变 `LiveStatusSnapshot` | 会话 ID 与状态机修订号；仅驱动 `LiveStatusBar`，不触发主时间线重建 |
 | 当前选中项目、会话 | Client 本地选择意图 | 选择控制器（Selection controller） | 选择身份；旧异步命令结果不得覆盖较新的选择意图 |
 | 输入文本、参数、路由与附件引用 | Client 草稿（受理后可靠附件归 Rust） | 草稿所有者与附件所有权账本（ownership ledger） | `DraftStamp + OperationId`；所有权明确转移或显式放弃 |

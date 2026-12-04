@@ -10,10 +10,11 @@ Native 时间线在 Rust `pl-studio-runtime` 中读取已提交的历史，并�
 flowchart TD
     Loop["会话执行所有者"] -->|"可靠交接"| Project["驻留对话投影"]
     Project -->|"对话事实与正文"| HistoryWriter["后台历史写入器"]
-    HistoryWriter --> History[("history.sqlite · WAL")]
-    HistoryWriter -->|"提交水位 watch"| Feed["ConversationFeed"]
+    HistoryWriter --> Store["HistoryStore"]
+    Store --> History[("history.sqlite · WAL")]
+    Store -->|"提交水位 watch"| Feed["ConversationFeed"]
     History -->|"固定历史切面与按序补读"| Feed
-    SSH["SSH 状态观察"] --> HistoryWriter
+    SSH["SSH 状态观察"] -->|"直接提交连接边界"| Store
 
     Loop -->|"文本、进度与执行状态"| Live["实时状态与会话元数据"]
     Project -->|"已受理的条目变化"| Live
@@ -109,13 +110,14 @@ stateDiagram-v2
 
 ```mermaid
 sequenceDiagram
+    participant Projection as 可靠对话交接
     participant Bus as MetaEventBus
     participant Writer as HistoryStore
     participant SQLite as history.sqlite
     participant TL as TimelineDataLayer
     participant UI as Flutter
 
-    Bus->>Writer: 提交输入、工具与最终正文历史事件
+    Projection->>Writer: 经后台写入器提交输入、工具与最终正文历史事件
     Writer->>SQLite: 异步事务写入
     Writer-->>TL: 提交后发布最新 seq
     TL->>SQLite: 按 seq 范围读取追加事件

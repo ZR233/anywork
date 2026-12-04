@@ -45,7 +45,7 @@ Native 会话严格区分**实时纯内存区**与**持久化及冷启动区**�
 
 每个 Native Thread 只有一个 Schema 27 `HistoryStore`。`history_store_meta` 保存数据库、Thread 与 schema 身份；`history_events`、`history_bodies`、`history_body_chunks` 是唯一业务表，均由数据库触发器禁止更新和删除。`history_events` 由用于稀疏索引的标量列与开放动态字段（`payload_schema` + `payload_json`）构成，数据库不对 `kind` 设枚举 `CHECK`；**`timeline_role`（`0=hidden` / `1=work` / `2=boundary`）是主时间线直接展示与分组隔断的唯一权威标识**。
 
-- **唯一写入路径**：驻留投影在可靠队列交接对话事实。后台写入器冻结一个就绪前缀，在同一 `BEGIN IMMEDIATE` 事务中写入事件、正文、引用及报告。稳定身份、行锚和正文身份沿用 SQLite 索引。事务失败保留原批次用于重试，提交水位只在成功后推进。
+- **唯一 History 写入所有者**：驻留投影在可靠队列交接对话事实。后台写入器冻结一个就绪前缀，通过 `HistoryStore` 在同一 `BEGIN IMMEDIATE` 事务中写入事件、正文、引用及报告。稳定身份、行锚和正文身份沿用 SQLite 索引。可靠写入失败时保留原批次用于重试，提交水位只在成功后推进。SSH 连接观察可直接向同一个 `HistoryStore` 提交连接边界事件，不经过对话交接队列，也不取得该队列的重试保证。
 - **16 KiB 混合正文**：单正文及单事件累计内联均不超过 16 KiB 的有效 UTF-8 文本直接以内联 `inlineText` 写入。超限正文或二进制附件写入正文表，按 64 KiB 窗口随机读取。
 - **固定历史切面**：分页、展开、正文和导出查询使用 SQLite 短读事务。只读连接可看到后续 WAL 提交，旧分页仍以原水位为上界。
 
