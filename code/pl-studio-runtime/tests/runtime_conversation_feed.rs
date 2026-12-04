@@ -5,9 +5,10 @@
 mod support;
 
 use anyhow::{Context, Result, ensure};
+use futures::FutureExt;
 use pl_provider_fixture::{Protocol, ReplyStage, Step, WebSocketAction};
 use pl_studio_runtime::{
-    ChatScope, ThreadStatus, ThreadWorkspaceMode,
+    ChatScope, StudioError, StudioErrorCode, ThreadStatus, ThreadWorkspaceMode, TurnState,
     history::{
         HistoryDemand, HistoryEventRecord, HistoryEventsQuery, HistoryReader,
         decode_event_envelope, read_event_body_bytes,
@@ -229,22 +230,37 @@ fn output_shape(history: &PublicHistory) -> (usize, u64) {
 }
 
 #[tokio::test]
-async fn closing_current_joins_metadata_and_body_watches_then_reopens_the_live_owner() -> Result<()>
-{
+async fn closing_and_reopening_a_feed_preserves_the_streaming_turn() -> Result<()> {
     let deadline = support::integration_test_deadline()?;
-    let stage = ReplyStage::new();
-    let mut frames =
-        pl_provider_fixture::responses_text("close-retry response", "close-retry", support::MODEL);
-    let delta = frames
+    let before_text = ReplyStage::new();
+    let before_completion = ReplyStage::new();
+    let response_chunks = ["close-retry ", "response"];
+    let response_text = response_chunks.concat();
+    let mut prefix =
+        pl_provider_fixture::responses_text_chunks(&response_chunks, "close-retry", support::MODEL);
+    let first_delta = prefix
         .iter()
         .position(|frame| frame["type"] == "response.output_text.delta")
-        .context("fixture text delta")?;
-    let after = frames.split_off(delta + 1);
+        .context("fixture first text delta")?;
+    let last_delta = prefix
+        .iter()
+        .rposition(|frame| frame["type"] == "response.output_text.delta")
+        .context("fixture last text delta")?;
+    let suffix = prefix.split_off(last_delta + 1);
+    let text = prefix.split_off(first_delta);
     let env = Environment::new(
-        vec![prompt_step("close-retry", 0, stage.gated(frames, after))],
+        vec![prompt_step(
+            "close-retry",
+            0,
+            ReplyStage::staged(
+                vec![prefix, text, suffix],
+                &[&before_text, &before_completion],
+            ),
+        )],
         vec![],
     )
     .await?;
+    let mut observed_feed = None;
     let mut waiting_for = "starting the worktree thread";
     let result = tokio::time::timeout(deadline, async {
         let thread = env
@@ -252,20 +268,32 @@ async fn closing_current_joins_metadata_and_body_watches_then_reopens_the_live_o
             .await?;
         let id = &thread.thread.id;
         waiting_for = "opening the initial ConversationFeed";
-        let feed = env.runtime.open_conversation_feed(id, 64).await?;
+        let feed = observed_feed.insert(env.runtime.open_conversation_feed(id, 64).await?);
         waiting_for = "receiving the initial timeline reset";
         ensure!(matches!(
             feed.next_event().await,
             Some(ConversationEvent::Timeline(TimelinePatch::Reset { .. }))
         ));
-        waiting_for = "reaching the provider reply stage";
-        stage.wait_reached().await;
-        waiting_for = "observing non-empty StreamingText before releasing the provider";
+        // The observer has its initial cut before the provider can send any text.
+        waiting_for = "reaching the provider gate before text";
+        before_text.wait_reached().await;
+        before_text.release();
+        waiting_for = "reaching the provider gate before completion";
+        before_completion.wait_reached().await;
+        waiting_for = "observing StreamingText and its running Turn before provider completion";
         // Reopening is checked against current state, not a historical status update.
-        while !matches!(
-            feed.live_status_snapshot().phase,
-            LiveStatusPhase::StreamingText { text, .. } if !text.is_empty()
-        ) {
+        let (owner, turn_id) = loop {
+            if matches!(
+                feed.live_status_snapshot().phase,
+                LiveStatusPhase::StreamingText { text, .. } if text == response_text
+            ) {
+                let meta = feed.session_meta_snapshot();
+                if let Some(turn) = meta.active_turn
+                    && matches!(turn.state, TurnState::Running(_))
+                {
+                    break (meta.owner_epoch, turn.id);
+                }
+            }
             match feed.next_event().await {
                 Some(ConversationEvent::ResyncRequired { reason }) => {
                     anyhow::bail!(
@@ -275,8 +303,7 @@ async fn closing_current_joins_metadata_and_body_watches_then_reopens_the_live_o
                 Some(_) => {}
                 None => anyhow::bail!("ConversationFeed ended before the response stream appeared"),
             }
-        }
-        let owner = feed.session_meta_snapshot().owner_epoch;
+        };
         ensure!(!owner.is_empty());
 
         waiting_for = "closing the initial ConversationFeed";
@@ -286,42 +313,82 @@ async fn closing_current_joins_metadata_and_body_watches_then_reopens_the_live_o
             feed.next_event().await.is_none(),
             "event stream survived ConversationFeed close"
         );
+        let rejection = match feed.load_older("0".into(), 16).await {
+            Ok(_) => anyhow::bail!("closed ConversationFeed remained readable"),
+            Err(error) => error,
+        };
         ensure!(
-            feed.load_older("0".into(), 16).await.is_err(),
-            "closed ConversationFeed remained readable"
+            rejection
+                .downcast_ref::<StudioError>()
+                .is_some_and(|error| error.code == StudioErrorCode::StaleRevision),
+            "closed ConversationFeed returned an unexpected error: {rejection:#}"
         );
 
         waiting_for = "reopening the live ConversationFeed";
-        let reopened = env.runtime.open_conversation_feed(id, 64).await?;
+        let reopened = observed_feed.insert(env.runtime.open_conversation_feed(id, 64).await?);
         let meta = reopened.session_meta_snapshot();
         ensure!(
-            meta.owner_epoch == owner && meta.execution_present,
-            "reopening replaced the live owner or execution"
+            meta.owner_epoch == owner
+                && meta.execution_present
+                && meta.active_turn.is_some_and(|turn| {
+                    turn.id == turn_id && matches!(turn.state, TurnState::Running(_))
+                }),
+            "reopening did not preserve the live owner and running Turn {turn_id}"
         );
         ensure!(
             matches!(
                 reopened.live_status_snapshot().phase,
-                LiveStatusPhase::StreamingText { ref text, .. } if !text.is_empty()
+                LiveStatusPhase::StreamingText { text, .. } if text == response_text
             ),
-            "reopened ConversationFeed lost live StreamingText status"
+            "reopened ConversationFeed did not retain the original streaming text"
         );
 
-        stage.release();
+        before_completion.release();
         waiting_for = "observing the terminal turn after releasing the provider";
         let terminal = support::completed_prompt(&env.runtime, id, "close-retry").await?;
-        ensure!(terminal.thread_id.as_str() == id);
+        ensure!(
+            terminal.thread_id.as_str() == id
+                && terminal.id == turn_id
+                && matches!(terminal.state, TurnState::Completed(_)),
+            "original streaming Turn {turn_id} did not complete: {terminal:?}"
+        );
         waiting_for = "closing the reopened ConversationFeed";
         reopened.close().await;
         ensure!(
             env.root_provider.recorded().len() == 1,
-            "Current close/retry made another provider request"
+            "closing and reopening the feed made another provider request"
         );
         Ok(())
     })
     .await
-    .with_context(|| format!("timed out while {waiting_for}"))
+    .with_context(|| {
+        let feed = observed_feed.as_ref().map(|feed| {
+            let meta = feed.session_meta_snapshot();
+            (
+                feed.live_status_snapshot().phase,
+                meta.status,
+                meta.owner_epoch,
+                meta.execution_present,
+            )
+        });
+        let requests = env.root_provider.live_status();
+        format!(
+            "timed out while {waiting_for}; before cleanup: \
+             text gate (reached={}, released={}), completion gate (reached={}, released={}), \
+             feed (phase, status, owner, execution present)={feed:?}, \
+             provider requests (accepted={}, rejected={})",
+            before_text.wait_reached().now_or_never().is_some(),
+            before_text.is_released(),
+            before_completion.wait_reached().now_or_never().is_some(),
+            before_completion.is_released(),
+            requests.accepted,
+            requests.rejected,
+        )
+    })
     .and_then(|result| result);
-    stage.release();
+    before_text.release();
+    before_completion.release();
+    drop(observed_feed);
     let failure = result.as_ref().err().map(|error| format!("{error:#}"));
     tokio::time::timeout(deadline, env.finish(result))
         .await
