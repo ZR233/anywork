@@ -266,13 +266,17 @@ void main() {
     );
 
     testWidgets(
-      'pending plan defaults to expanded with confirmation bar below, and compresses confirmation left in split',
+      'explicitly expanded plan keeps confirmation bar below and compresses confirmation left in split',
       (tester) async {
         await tester.binding.setSurfaceSize(const Size(1280, 800));
         addTearDown(() => tester.binding.setSurfaceSize(null));
 
         final state = ConversationSidebarState<String>()
-          ..observePlan(identity: 'interaction:1', pending: true);
+          ..observePlan(
+            identity: 'interaction:1',
+            pending: true,
+            pendingDefaultMode: ConversationSidebarLayoutMode.expanded,
+          );
 
         await tester.pumpWidget(
           _zhApp(

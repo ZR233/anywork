@@ -4244,7 +4244,7 @@ async fn acp_workflow_and_plan_state_recover_after_shutdown_and_restart() -> Res
     })
     .await??;
 
-    // Mutate ACP workflow (triage -> simple -> planning) and Plan (drafting -> approved via force).
+    // Mutate ACP workflow (triage -> simple -> planning) and Plan (save a non-blocking draft).
     let owner1 = fixture
         .runtime
         .sessions
@@ -4294,11 +4294,11 @@ async fn acp_workflow_and_plan_state_recover_after_shutdown_and_restart() -> Res
     let plan_outcome = wp1
         .transition_plan_fixture(
             PlanTransitionArgs {
-                target_state: PlanState::Approved,
+                target_state: PlanState::Drafting,
                 content: Some("# ACP Restart Plan\n\n- step 1".into()),
                 feedback: None,
                 reason: Some("commit plan before restart".into()),
-                force: true,
+                force: false,
                 expected_revision: Some(0),
                 idempotency_key: None,
             },
@@ -4309,7 +4309,7 @@ async fn acp_workflow_and_plan_state_recover_after_shutdown_and_restart() -> Res
             },
         )
         .await?;
-    assert!(plan_outcome.accepted && plan_outcome.forced);
+    assert!(plan_outcome.accepted && !plan_outcome.forced);
 
     // Drop observation before shutting down runtime.
     drop(open1);
@@ -4367,7 +4367,7 @@ async fn acp_workflow_and_plan_state_recover_after_shutdown_and_restart() -> Res
     let plan2 = wf2.plan.context("restored ACP plan")?;
     assert_eq!(
         plan2.state,
-        crate::plan_tool::AgentSessionPlanPhase::Approved
+        crate::plan_tool::AgentSessionPlanPhase::Drafting
     );
     assert_eq!(plan2.revision, 1);
     assert!(
