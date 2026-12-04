@@ -289,9 +289,10 @@ class TimelinePaintObserver extends SingleChildRenderObjectWidget {
   @override
   void updateRenderObject(
     BuildContext context,
-    covariant _TimelinePaintObserverRender renderObject,
+    covariant RenderObject renderObject,
   ) {
-    renderObject.onComposition = onComposition;
+    (renderObject as _TimelinePaintObserverRender).onComposition =
+        onComposition;
   }
 }
 
