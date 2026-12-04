@@ -243,8 +243,12 @@ async fn seed_schema24_checkpoint(
     state: &ThreadSnapshot,
 ) -> Result<()> {
     let db = open_history(path).await?;
-    crate::studio::storage::history::schema::initialize(&db, thread_id, path.parent().unwrap())
-        .await?;
+    crate::studio::storage::history_migration::schema24::initialize(
+        &db,
+        thread_id,
+        path.parent().unwrap(),
+    )
+    .await?;
     let checkpoint =
         ThreadCheckpoint::capture(thread_id.to_owned(), state.commit_sequence, state.clone())?;
     let records = checkpoint.state.context.records.clone();

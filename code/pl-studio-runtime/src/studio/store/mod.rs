@@ -4,6 +4,9 @@ use std::path::PathBuf;
 use crate::history::{HistoryLimits, HistoryStore};
 use crate::studio::paths::StudioPaths;
 use crate::studio::storage::coordinator::ThreadPersistenceCoordinator;
+use crate::studio::storage::history_migration::{
+    HistoryPreparation, has_legacy_checkpoint, prepare_history,
+};
 use crate::studio::storage::{calls::CallsStore, state::StateStore};
 
 pub(crate) mod acp_file_display;
@@ -73,25 +76,13 @@ impl StudioStore {
         &self.settings
     }
 
-    /// 打开一个 Thread 的 history 句柄。
-    ///
-    /// 冷读（分页、按身份读条目、Turn 页）只读打开**已存在**的库并校验 schema、Thread 与
-    /// 数据库身份，绝不创建目录/数据库或执行 schema 变更；只有显式写入（历史 writer 的
-    /// commit/reserve 或迁移 export）才会创建并升级它。打开句柄本身不做 IO，用完即随句柄释放，
-    /// 因此不存在无界连接缓存，也不会在启动时 eager 建库。
-    ///
-    /// 该 Thread 已有活跃 writer 持有者时返回**同一个**权威句柄：reader 与 writer 复用同一份
-    /// 数据库身份与初始化状态，冷读会等待本句柄 writer 完成建表与 identity meta，而不是在新库
-    /// `connect(mode=rwc)` 刚创建文件后就把它当成损坏库。没有活跃持有者时，新打开的句柄立刻
-    /// 登记进弱引用表，让并发 reader 与随后的 writer 共用同一初始化锁；最后一位持有者释放后
-    /// 弱表回收，不会留下永不过期的强缓存。不存在的库继续读成空且不被创建。
+    /// Admits or reuses a history writer. Cold queries must use `open_history_reader`.
     pub(crate) async fn history(&self, thread_id: &str) -> anyhow::Result<HistoryStore> {
         let session = self.registered_session_paths(thread_id)?;
         self.history_for(session.workspace_id(), thread_id).await
     }
 
-    /// Explicit Workspace + Thread history handle for tests and child prepare before catalog
-    /// publication. Cold reads still do not create the database file.
+    /// Writer admission for an explicit Workspace + Thread, including unpublished child Threads.
     pub(crate) async fn history_for(
         &self,
         workspace_id: &str,
@@ -108,36 +99,40 @@ impl StudioStore {
         }
         let session = self.session_paths(workspace_id, thread_id)?;
         let path = session.history_database();
-        if !tokio::fs::try_exists(&path).await? {
-            let state = self.state_for(workspace_id, thread_id)?;
-            // Only the named maintenance boundary may import a v2 TOML-only session. The
-            // presence of Current prevents import. Its reader owns decoding and validation.
-            if !tokio::fs::try_exists(
-                session
-                    .root()
-                    .join(crate::agent_host::current_file::CURRENT_FILE_NAME),
-            )
-            .await?
-                && state.legacy_checkpoint().await?.is_some()
-            {
-                self.thread_persistence
-                    .retire_history_for_upgrade(thread_id)
-                    .await?;
-                let legacy =
-                    crate::studio::storage::history::HistoryStore::open(&path, thread_id).await?;
-                let imported = state.legacy_prepare(&legacy).await;
-                let closed = legacy.close_for_deletion().await;
-                imported?;
-                closed?;
-            }
-        }
-        if tokio::fs::try_exists(&path).await? {
-            self.upgrade_existing_history(&session, thread_id).await?;
-        }
+        Box::pin(prepare_history(
+            &path,
+            session.root(),
+            thread_id,
+            &self.thread_persistence,
+            HistoryPreparation::IncludeLegacyCheckpoint(&self.calls),
+        ))
+        .await?;
         let opened = HistoryStore::open(&path, thread_id, HistoryLimits::default()).await?;
         Ok(self
             .thread_persistence
             .install_shared_history(thread_id, &opened))
+    }
+
+    /// Recovery only enters writer admission if there is a saved History or legacy checkpoint.
+    pub(crate) async fn prepare_history_for_recovery(
+        &self,
+        workspace_id: &str,
+        thread_id: &str,
+    ) -> anyhow::Result<bool> {
+        let history = self.registered_session_paths(thread_id)?.history_database();
+        if !tokio::fs::try_exists(history).await?
+            && !has_legacy_checkpoint(
+                self.session_paths(workspace_id, thread_id)?.root(),
+                thread_id,
+                &self.thread_persistence,
+            )
+            .await?
+        {
+            return Ok(false);
+        }
+        // Writer admission revalidates the source under its own gate.
+        drop(self.history_for(workspace_id, thread_id).await?);
+        Ok(true)
     }
 
     /// Runs maintenance for a saved conversation without opening a history writer.
@@ -153,26 +148,14 @@ impl StudioStore {
         if self.thread_persistence.shared_history(thread_id).is_some() {
             return Ok(());
         }
-        if tokio::fs::try_exists(session.history_database()).await? {
-            self.upgrade_existing_history(&session, thread_id).await?;
-        }
-        Ok(())
-    }
-
-    // Both callers hold the history admission gate, so deletion and writer admission cannot race
-    // with checking the source and running the upgrade.
-    async fn upgrade_existing_history(
-        &self,
-        session: &super::paths::SessionPaths,
-        thread_id: &str,
-    ) -> anyhow::Result<()> {
-        let path = session.history_database();
-        if crate::history::requires_history_upgrade(&path, thread_id, session.root()).await? {
-            self.thread_persistence
-                .retire_history_for_upgrade(thread_id)
-                .await?;
-        }
-        crate::history::upgrade_history(&path, thread_id, session.root()).await?;
+        Box::pin(prepare_history(
+            &session.history_database(),
+            session.root(),
+            thread_id,
+            &self.thread_persistence,
+            HistoryPreparation::ExistingOnly,
+        ))
+        .await?;
         Ok(())
     }
 
@@ -265,9 +248,7 @@ impl StudioStore {
                 .root()
                 .to_path_buf(),
             thread_id,
-        )
-        .with_legacy_calls(self.calls.clone())
-        .with_persistence(self.thread_persistence.clone()))
+        ))
     }
 
     pub(crate) fn calls(&self) -> &CallsStore {

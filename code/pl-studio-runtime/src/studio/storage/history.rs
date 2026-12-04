@@ -25,7 +25,6 @@ mod checkpoint;
 mod producer;
 pub(crate) mod schema;
 mod timeline;
-pub(crate) use schema::validate_layout_source;
 
 #[cfg(test)]
 pub(crate) fn frozen_v24_migrations(
@@ -37,11 +36,11 @@ pub(crate) fn frozen_v24_migrations(
 
 /// Frozen schema-24 source handle used by the one-shot upgrade and migration fixtures.
 ///
-/// New Threads never create this store and normal reads never use it. The live schema-25
+/// New Threads never create this store and normal reads never use it. The live schema-27
 /// `crate::history::HistoryStore` owns production History; this handle remains only while explicit
 /// v2 TOML import, schema 24→25 backup/conversion, and their focused regression fixtures run.
 #[derive(Clone)]
-pub(crate) struct HistoryStore {
+pub(super) struct FrozenV24Store {
     state: std::sync::Arc<HistoryStoreState>,
 }
 
@@ -90,22 +89,22 @@ pub(crate) struct FactReceiptWrite {
     pub payload: String,
 }
 
-impl std::fmt::Debug for HistoryStore {
+impl std::fmt::Debug for FrozenV24Store {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
-            .debug_struct("HistoryStore")
+            .debug_struct("FrozenV24Store")
             .field("thread_id", &self.state.thread_id)
             .finish_non_exhaustive()
     }
 }
 
-impl HistoryStore {
+impl FrozenV24Store {
     /// Binds one Thread history database path without touching the filesystem or database.
     ///
     /// The first write creates the directory/database and initializes/upgrades the schema; reads
     /// only ever observe an existing database (or an explicitly empty history) and never mutate a
     /// byte, so an absent or damaged store cannot be resurrected by pagination or `read_item`.
-    pub(crate) async fn open(path: &Path, thread_id: &str) -> Result<Self> {
+    pub(super) fn open(path: &Path, thread_id: &str) -> Result<Self> {
         ensure!(
             !thread_id.is_empty(),
             "history Thread identity must not be empty"
@@ -122,12 +121,8 @@ impl HistoryStore {
         })
     }
 
-    pub(crate) fn thread_id(&self) -> &str {
-        &self.state.thread_id
-    }
-
-    /// The lifecycle owner first drains producers, then revokes both original pools.
-    pub(in crate::studio) async fn close_for_deletion(&self) -> Result<()> {
+    /// Close the frozen pools before opening the database for the next upgrade.
+    pub(super) async fn close(&self) -> Result<()> {
         let _initializing = self.state.init.write().await;
         self.state
             .closed
@@ -274,8 +269,8 @@ impl HistoryStore {
         })
     }
 
-    /// Upgrades existing history before an active owner seeds its canonical projection.
-    pub(crate) async fn prepare_activation(&self) -> Result<()> {
+    /// Validates any existing frozen schema before reading its checkpoint.
+    pub(super) async fn prepare_existing(&self) -> Result<()> {
         // Envelope migrations evolve independently from the table format. Every existing
         // activation lets the official migrator decide which named steps remain pending.
         self.open_writer(crate::studio::paths::SqliteFileMode::ReadWrite)
@@ -283,7 +278,7 @@ impl HistoryStore {
         Ok(())
     }
 
-    pub(crate) async fn watermark(&self) -> Result<u64> {
+    async fn watermark(&self) -> Result<u64> {
         match self.reader().await? {
             Some(connection) => connection_watermark(connection).await,
             None => Ok(0),

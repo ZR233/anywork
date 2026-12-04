@@ -31,8 +31,8 @@ use super::{
     schema,
     writer_lease::WriterLease,
 };
-use crate::studio::storage::history::schema::{
-    initialize as prepare_schema24,
+use crate::studio::storage::history_migration::schema24::{
+    self as schema24, initialize as prepare_schema24,
     v24_presentation::{DisplayHeader, DisplayMemberWrite},
     v24_presentation_types as v24_display,
 };
@@ -44,7 +44,7 @@ use any_agent::{
     context::OpaquePayload,
     thread::current::{RuntimeEpoch, ThreadCurrent, ThreadCurrentState},
 };
-use input::{INPUT_FACT_BODY_KEY, InputAdmission, InputFact, input_event};
+use input::{INPUT_FACT_BODY_KEY, InputAdmission, InputFact, InputIdentityEntry, input_event};
 use sea_orm::{ConnectionTrait, DatabaseConnection};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -197,8 +197,7 @@ pub(crate) async fn requires_history_upgrade(
             true
         }
         SourceFormat::Legacy(_) => {
-            crate::studio::storage::history::validate_layout_source(&read, thread_id, session_dir)
-                .await?;
+            schema24::validate_layout_source(&read, thread_id, session_dir).await?;
             true
         }
         SourceFormat::Schema25 => {
@@ -406,7 +405,7 @@ async fn upgrade_through_schema27(
             "pre-schema 25 history has a pending schema 25 -> 26 report".into(),
         ));
     }
-    crate::studio::storage::history::validate_layout_source(&read, thread_id, session_dir).await?;
+    schema24::validate_layout_source(&read, thread_id, session_dir).await?;
     let original_identity = read_legacy_identity(&read).await?;
     read.close().await?;
 
@@ -457,8 +456,7 @@ async fn upgrade_through_schema27(
         prepare_current(&source, thread_id, session_dir, &operation_dir, files).await?;
 
     let writer = schema::connect_for_migration(history_path).await?;
-    crate::studio::storage::history::validate_layout_source(&writer, thread_id, session_dir)
-        .await?;
+    schema24::validate_layout_source(&writer, thread_id, session_dir).await?;
     let database_id = identity.0.clone();
     let report_thread_id = thread_id.to_owned();
     let stage_path = pending_v24.path.to_path_buf();
@@ -860,8 +858,7 @@ async fn make_backup(
 ) -> Result<(PathBuf, BTreeMap<String, u64>)> {
     let temporary = vacuum_backup_candidate(history_path, operation_dir, 24).await?;
     let backup_read = schema::connect(&temporary, true, false).await?;
-    crate::studio::storage::history::validate_layout_source(&backup_read, thread_id, session_dir)
-        .await?;
+    schema24::validate_layout_source(&backup_read, thread_id, session_dir).await?;
     if legacy_identity(&backup_read, thread_id).await? != (database_id.to_owned(), watermark) {
         return Err(HistoryError::Integrity(
             "schema 24 backup identity or watermark differs".into(),
@@ -886,8 +883,7 @@ async fn prepare_older_history(
     let version = original.version;
     let temporary = vacuum_backup_candidate(history_path, operation_dir, version).await?;
     let backup = schema::connect(&temporary, true, false).await?;
-    crate::studio::storage::history::validate_layout_source(&backup, thread_id, session_dir)
-        .await?;
+    schema24::validate_layout_source(&backup, thread_id, session_dir).await?;
     if read_legacy_identity(&backup).await? != original {
         return Err(HistoryError::Integrity(
             "pre-schema 24 backup identity or watermark differs".into(),
@@ -2102,9 +2098,7 @@ const LEGACY_INPUT_IDENTITY_FIELDS: &[&str] = &[
 /// The old row type intentionally tolerates fields added over its lifetime, so the migration
 /// boundary checks the key set before decoding that type. Newer unknown fields stop the upgrade
 /// instead of being silently copied or discarded.
-fn decode_legacy_input_identity(
-    payload: &str,
-) -> Result<crate::studio::storage::state::InputIdentityEntry> {
+fn decode_legacy_input_identity(payload: &str) -> Result<InputIdentityEntry> {
     let value: serde_json::Value = serde_json::from_str(payload)?;
     let object = value.as_object().ok_or_else(|| {
         HistoryError::Integrity("schema 24 input identity payload is not an object".into())
@@ -4290,8 +4284,8 @@ mod migration_tests {
         HistoryEventKind as CurrentHistoryEventKind, HistoryToolIdentity, body,
         decode_event_envelope, read_event_body_bytes,
     };
-    use crate::studio::storage::history::schema::v24_presentation::BlockOrder;
-    use crate::studio::storage::history::schema::v24_presentation_types as v24_display;
+    use crate::studio::storage::history_migration::schema24::v24_presentation::BlockOrder;
+    use crate::studio::storage::history_migration::schema24::v24_presentation_types as v24_display;
     use crate::studio::storage::legacy_checkpoint::ThreadCheckpoint;
     use crate::thread_assembler::{
         agent_review::review_message_id,
@@ -4377,13 +4371,9 @@ mod migration_tests {
         // frozen in memory and inserted directly, so this fixture does not open the
         // retired HistoryStore or run its effect writer.
         let db = schema::connect(history_path, false, true).await?;
-        let (database_id, _) = crate::studio::storage::history::schema::initialize(
-            &db,
-            thread_id,
-            history_path.parent().unwrap(),
-        )
-        .await
-        .map_err(HistoryError::Storage)?;
+        let (database_id, _) = prepare_schema24(&db, thread_id, history_path.parent().unwrap())
+            .await
+            .map_err(HistoryError::Storage)?;
         let completions = items
             .iter()
             .enumerate()
@@ -5194,14 +5184,9 @@ mod migration_tests {
         let checkpoint = ThreadCheckpoint::capture(thread_id.into(), 1, state.clone())
             .map_err(|error| HistoryError::Storage(error.into()))?;
         let db = schema::connect(&path, false, true).await?;
-        crate::studio::storage::history::schema::seed_pre24_fixture(
-            &db,
-            version,
-            directory.path(),
-            &checkpoint,
-        )
-        .await
-        .map_err(HistoryError::Storage)?;
+        schema24::seed_pre24_fixture(&db, version, directory.path(), &checkpoint)
+            .await
+            .map_err(HistoryError::Storage)?;
         let identity = read_legacy_identity(&db).await?;
         assert_eq!(identity.version, version);
         if fail_once {
@@ -5535,13 +5520,7 @@ mod migration_tests {
         } else {
             let checkpoint = ThreadCheckpoint::capture(thread.into(), 0, Default::default())?;
             let db = schema::connect(&path, false, true).await?;
-            crate::studio::storage::history::schema::seed_pre24_fixture(
-                &db,
-                version,
-                directory.path(),
-                &checkpoint,
-            )
-            .await?;
+            schema24::seed_pre24_fixture(&db, version, directory.path(), &checkpoint).await?;
             db.close().await?;
         }
         let db = schema::connect(&path, false, false).await?;
