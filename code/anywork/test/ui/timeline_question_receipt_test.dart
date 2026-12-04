@@ -81,7 +81,6 @@ void main() {
   ChatItemPresentation receipt({
     bool cancelled = false,
     bool reverseAnswers = false,
-    bool secondQuestionIsSecret = true,
     int optionCount = 2,
     int answerCount = 2,
   }) => chatPresentation(
@@ -101,25 +100,15 @@ void main() {
       'userInput': {
         'interactionId': 'interaction',
         'questions': [
-          {'id': 'public-q', 'isSecret': false, 'optionCount': optionCount},
-          {
-            'id': 'secret-q',
-            'isSecret': secondQuestionIsSecret,
-            'optionCount': 'must not decode if redacted',
-          },
+          {'id': 'public-q', 'optionCount': optionCount},
+          {'id': 'detail-q', 'optionCount': 0},
         ],
         'state': {
           'kind': cancelled ? 'cancelled' : 'resolved',
           'answers': [
-            if (reverseAnswers)
-              {'questionId': 'secret-q', 'answerCount': 1, 'redacted': true},
-            {
-              'questionId': 'public-q',
-              'answerCount': answerCount,
-              'redacted': false,
-            },
-            if (!reverseAnswers)
-              {'questionId': 'secret-q', 'answerCount': 1, 'redacted': true},
+            if (reverseAnswers) {'questionId': 'detail-q', 'answerCount': 1},
+            {'questionId': 'public-q', 'answerCount': answerCount},
+            if (!reverseAnswers) {'questionId': 'detail-q', 'answerCount': 1},
           ],
         },
       },
@@ -132,14 +121,14 @@ void main() {
       inlineBody('tool.user-input.question.0.option.1.label', 'Option B'),
       inlineBody('tool.user-input.answer.0.0', 'Option A'),
       inlineBody('tool.user-input.answer.0.1', 'free second'),
-      inlineBody('tool.user-input.question.1.header', 'PRIVATE HEADER'),
-      inlineBody('tool.user-input.question.1.body', 'PRIVATE QUESTION'),
-      inlineBody('tool.user-input.answer.1.0', 'secret-token-must-not-render'),
+      inlineBody('tool.user-input.question.1.header', 'Additional details'),
+      inlineBody('tool.user-input.question.1.body', 'Which label?'),
+      inlineBody('tool.user-input.answer.1.0', 'release-label'),
     ],
   );
 
   testWidgets(
-    'expanding and copying historical receipts reads only public fields',
+    'expanding and copying historical receipts reads body fields on demand',
     (tester) async {
       final clipboard = _recordClipboard();
       final inline = receipt();
@@ -213,7 +202,6 @@ void main() {
       expect(find.text('Option B'), findsOneWidget);
       expect(find.text('free '), findsOneWidget);
       expect(find.text('free second'), findsNothing);
-      expect(find.text('敏感回答已隐藏'), findsOneWidget);
       expect(find.text('公开原始记录'), findsNothing);
       expect(
         reads.map((read) => read.$1),
@@ -224,10 +212,11 @@ void main() {
           'tool.user-input.question.0.option.1.label',
           'tool.user-input.answer.0.0',
           'tool.user-input.answer.0.1',
+          'tool.user-input.question.1.header',
+          'tool.user-input.question.1.body',
+          'tool.user-input.answer.1.0',
         ]),
       );
-      expect(find.textContaining('PRIVATE'), findsNothing);
-      expect(find.textContaining('secret-token'), findsNothing);
       final displayReads = List.of(reads);
       await tester.tap(copy);
       await tester.pumpAndSettle();
@@ -247,13 +236,10 @@ void main() {
 
   for (final reversed in [false, true]) {
     testWidgets(
-      'questionId links answers with redaction even when answer order reversed=$reversed',
+      'questionId links answers when answer order reversed=$reversed',
       (tester) async {
         final clipboard = _recordClipboard();
-        await pumpReceipt(
-          tester,
-          receipt(reverseAnswers: reversed, secondQuestionIsSecret: false),
-        );
+        await pumpReceipt(tester, receipt(reverseAnswers: reversed));
         final receiptHeader = find.byKey(
           StudioDriverKeys.timelineUserInput('qa'),
         );
@@ -262,15 +248,13 @@ void main() {
         expect(find.text('已回答'), findsOneWidget);
         expect(find.text('2 个问题'), findsOneWidget);
         expect(find.text('公开问题'), findsNothing);
-        expect(find.text('敏感回答已隐藏'), findsNothing);
         await tester.tap(receiptHeader);
         await tester.pumpAndSettle();
         expect(find.text('公开问题'), findsOneWidget);
         expect(find.text('free second'), findsOneWidget);
-        expect(find.text('敏感回答已隐藏'), findsOneWidget);
-        expect(find.text('PRIVATE HEADER'), findsNothing);
-        expect(find.text('PRIVATE QUESTION'), findsNothing);
-        expect(find.text('secret-token-must-not-render'), findsNothing);
+        expect(find.text('Additional details'), findsOneWidget);
+        expect(find.text('Which label?'), findsOneWidget);
+        expect(find.text('release-label'), findsOneWidget);
         expect(find.text('公开原始记录'), findsNothing);
         expect(find.byType(TextField), findsNothing);
         expect(find.byType(Checkbox), findsNothing);
@@ -284,8 +268,6 @@ void main() {
             .onPressed!();
         await tester.pump();
         expect(clipboard.single, contains('free second'));
-        expect(clipboard.single, isNot(contains('PRIVATE')));
-        expect(clipboard.single, isNot(contains('敏感回答已隐藏')));
         await tester.tap(find.byTooltip('复制问答'));
         await tester.pump();
         expect(clipboard.last, _publicReceiptText);
@@ -310,10 +292,7 @@ void main() {
             entriesBuilder: (_) {
               builds++;
               return const [
-                TimelineQuestionReceiptEntry(
-                  redacted: true,
-                  bodies: [Text('private body must not render')],
-                ),
+                TimelineQuestionReceiptEntry(bodies: [Text('ordinary answer')]),
               ];
             },
           ),
@@ -325,9 +304,8 @@ void main() {
     await tester.tap(header);
     await tester.pumpAndSettle();
     expect(builds, greaterThan(0));
-    expect(find.text('Sensitive answer hidden'), findsOneWidget);
-    expect(find.text('private body must not render'), findsNothing);
-    expect(find.byTooltip('Copy Q&A'), findsNothing);
+    expect(find.text('ordinary answer'), findsOneWidget);
+    expect(find.byTooltip('Copy Q&A'), findsOneWidget);
     await tester.tap(header);
     await tester.pumpAndSettle();
     final afterCollapse = builds;
@@ -405,11 +383,7 @@ void main() {
             },
             'userInput': {
               'questions': [
-                {
-                  'id': 'ordinary-q',
-                  'isSecret': false,
-                  'optionCount': optionCount,
-                },
+                {'id': 'ordinary-q', 'optionCount': optionCount},
               ],
               'state': {'kind': 'resolved', 'answers': []},
             },
@@ -611,7 +585,11 @@ const _publicReceiptText =
     '- Option B\n'
     '你的回答\n'
     '- Option A\n'
-    '- free second';
+    '- free second\n\n'
+    'Additional details\n'
+    'Which label?\n'
+    '你的回答\n'
+    '- release-label';
 
 List<String> _recordClipboard() {
   final writes = <String>[];

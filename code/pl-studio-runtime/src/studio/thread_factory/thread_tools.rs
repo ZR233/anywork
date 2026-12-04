@@ -2,11 +2,11 @@
 use super::StudioThreadFactory;
 use super::errors::resource_error;
 use super::mcp::ThreadMcpPreparation;
+use super::tool_bindings::ToolBinding;
 use crate::resource_store::FileResourceStore;
 use crate::studio::WorkspaceRecord;
 use crate::thread_assembler::{
-    StudioCommandBinding, StudioGitBinding, StudioThreadTools, StudioWorkspaceTools,
-    ThreadAssemblyError,
+    StudioCommandBinding, StudioThreadTools, StudioWorkspaceTools, ThreadAssemblyError,
 };
 use pl_tool::{
     execution_domain::{
@@ -22,7 +22,7 @@ pub(in crate::studio) fn bind_native_transfer(
     authorization: any_agent::tool::opaque::ToolAuthorization,
 ) -> Result<(), ThreadAssemblyError> {
     crate::thread_assembler::host_workspace_tools::transfer(
-        &mut crate::thread_assembler::NativeWorkspaceSink::new(registrations),
+        &mut crate::thread_assembler::WorkspaceRegistrationSink::new(registrations),
         binding,
         authorization,
     )
@@ -47,6 +47,34 @@ pub(super) struct PreparedThreadTools {
     pub remote: Option<pl_tool::remote::SshWorkspaceBinding>,
     pub workspace: ToolWorkspace,
     pub lsp_lease: Option<pl_lsp::runtime::LspWorkspaceLease>,
+}
+
+impl PreparedThreadTools {
+    /// Pairs the projected catalog and its leases before the member publishes the binding.
+    pub(super) fn prepare_binding(&self, mut binding: ToolBinding) -> ToolBinding {
+        binding.lsp_binding_id = self
+            .lsp_lease
+            .as_ref()
+            .filter(|lease| !lease.is_closed())
+            .map(|lease| {
+                if binding
+                    .lsp_lease
+                    .as_ref()
+                    .is_some_and(|previous| previous.is_same_lease(lease))
+                    && let Some(id) = &binding.lsp_binding_id
+                {
+                    return id.clone();
+                }
+                crate::studio::ids::new_id("lsp-binding")
+            });
+        binding.lsp_lease = self.lsp_lease.clone();
+        binding.remote = self.remote.clone();
+        binding.catalog = self.catalog.clone();
+        binding.workspace = self.workspace.clone();
+        binding.execution_facts = self.tools.execution_facts.clone();
+        binding.policies = self.tools.approval_policies.clone();
+        binding
+    }
 }
 
 pub(super) enum CatalogPreparation {
@@ -148,20 +176,7 @@ impl StudioThreadFactory {
                 return Err(error);
             }
         };
-        let binding = super::tool_bindings::ToolBinding {
-            lsp_lease: tools.lsp_lease.clone(),
-            lsp_binding_id: tools
-                .lsp_lease
-                .as_ref()
-                .filter(|lease| !lease.is_closed())
-                .map(|_| crate::studio::ids::new_id("lsp-binding")),
-            remote: tools.remote.clone(),
-            catalog: tools.catalog.clone(),
-            policies: tools.tools.approval_policies.clone(),
-            execution_facts: tools.tools.execution_facts.clone(),
-            workspace: tools.workspace.clone(),
-            ..binding
-        };
+        let binding = tools.prepare_binding(binding);
         let factory = self.clone();
         let identity = binding.lifetime.clone();
         let guard_id = id.clone();
@@ -197,15 +212,6 @@ impl StudioThreadFactory {
         } = assembly;
         let search = crate::agent_host::tools::web_search(config, route)
             .map_err(|error| resource_error("bind web search", error))?;
-        let (workspace, lsp) = match workspace.lsp_runtime() {
-            Some(lsp) => (workspace, lsp),
-            None => {
-                let lsp = self.services.lsp_runtime.execution_scope(
-                    &crate::studio::runtime::lsp::execution_endpoint(project.ssh_alias.as_deref()),
-                );
-                (workspace.with_lsp_runtime(Some(lsp.clone())), lsp)
-            }
-        };
         let root = workspace.root().to_owned();
         let remote = match &preparation {
             CatalogPreparation::Refresh { remote, .. } => remote.as_deref().cloned(),
@@ -226,19 +232,10 @@ impl StudioThreadFactory {
         if cancellation.is_cancelled() {
             return Err(any_agent::thread::ThreadError::Cancelled.into());
         }
-        let identity = match &remote {
-            Some(host) => crate::studio::worktree::worktree_lease::WorkspaceIdentity::canonical(
-                crate::studio::worktree::worktree_lease::WorkspaceEndpoint::from_profile(Some(
-                    &host.profile,
-                )),
-                host.files().canonical_path().into(),
-            ),
-            None => {
-                self.resolve_workspace_identity(project, workspace.root())
-                    .await
-            }
-        }
-        .map_err(Self::workspace_usage_error)?;
+        let identity = self
+            .resolve_bound_workspace(project, workspace.root(), remote.as_ref())
+            .await
+            .map_err(Self::workspace_usage_error)?;
         if matches!(preparation, CatalogPreparation::Initial)
             && self
                 .services
@@ -263,15 +260,15 @@ impl StudioThreadFactory {
         self.services
             .worktrees
             .preserve_workspace_resources(thread_id, identity.clone());
-        let executor = remote
-            .as_ref()
-            .map(|host| host.execution.executor().clone())
-            .unwrap_or_else(|| self.services.local_executor.clone());
-        let execution =
-            pl_tool::command::WorkspaceExecutionBinding::new(executor.clone(), &identity.root)
-                .map_err(|error| {
-                    super::errors::workspace_error("bind Thread execution workspace", error)
-                })?;
+        let (execution, environment) = self
+            .workspace_execution(&identity, remote.as_ref())
+            .map_err(|error| {
+                super::errors::workspace_error("bind Thread execution workspace", error)
+            })?;
+        let lsp_host = self
+            .lsp_host_binding(&execution)
+            .map_err(|error| resource_error("bind LSP executor", error))?;
+        let workspace = workspace.with_lsp_runtime(Some(lsp_host.registry.clone()));
         let project_fact = if workspace_unavailable.is_none() {
             super::session_files::prepare_bound_session_files(&workspace, &execution).await?;
             match &remote {
@@ -283,13 +280,6 @@ impl StudioThreadFactory {
         } else {
             None
         };
-        let shell_started = std::time::Instant::now();
-        tracing::debug!(target: "thread_preparation", thread_id, stage = "tools_shell", "starting");
-        let environment = remote
-            .as_ref()
-            .map(|host| host.execution_environment.clone())
-            .unwrap_or_else(pl_tool::environment::ExecutionEnvironment::detect_local);
-        tracing::debug!(target: "thread_preparation", thread_id, stage = "tools_shell", elapsed_ms = shell_started.elapsed().as_millis() as u64, "completed");
         let transfer_scratch = self
             .services
             .store
@@ -297,26 +287,15 @@ impl StudioThreadFactory {
             .map_err(|error| resource_error("resolve host session transfer scratch", error))?;
         let mut capabilities = config.runtime.tool_capabilities.clone();
         capabilities.ask_user &= thread_id == root_thread_id;
-        let mut workspace_lease = ExecutionDomainLease::new(
-            execution.clone(),
-            crate::hash::canonical_json_hash(&serde_json::json!(identity.endpoint)),
-            workspace.workspace().session_files().cloned(),
-        )
-        .with_authorization(workspace_authorization.clone())
-        .with_patch_capability(
-            capabilities
-                .workspace_files
-                .then(|| workspace.workspace().mutability()),
+        let workspace_lease = crate::thread_assembler::host_workspace_tools::workspace_lease(
+            &workspace,
+            &execution,
+            identity.execution_key(),
+            workspace_authorization.clone(),
+            &capabilities,
+            environment,
+            (&store, transfer_scratch.clone()),
         );
-        if capabilities.exec {
-            workspace_lease = workspace_lease.with_executor_commands(
-                environment,
-                Default::default(),
-                Arc::new(
-                    store.command_archive(Arc::new(execution.files()), transfer_scratch.clone()),
-                ),
-            );
-        }
         let mut domains = ThreadExecutionDomains::single(
             workspace,
             workspace_lease,
@@ -417,24 +396,15 @@ impl StudioThreadFactory {
         .await?;
         if config.runtime.tool_capabilities.workspace_files
             && workspace_unavailable.is_none()
-            && let Some(alias) = &project.ssh_alias
+            && let Some(binding) = self.workspace_transfer(
+                project,
+                thread_id,
+                &workspace,
+                &identity,
+                &lifetime.cancellation,
+            )
         {
-            bind_native_transfer(
-                &mut tools.registrations,
-                crate::studio::transfer::TransferBinding {
-                    store: self.services.store.clone(),
-                    thread_id: thread_id.into(),
-                    workspace: workspace.clone(),
-                    identity: identity.clone(),
-                    host: self.services.local_executor.clone(),
-                    shutdown: lifetime.cancellation.clone(),
-                    remote: crate::studio::transfer::Remote::Ssh {
-                        manager: self.services.ssh_manager.clone(),
-                        alias: alias.clone(),
-                    },
-                },
-                workspace_authorization,
-            )?;
+            bind_native_transfer(&mut tools.registrations, binding, workspace_authorization)?;
         }
         tracing::debug!(target: "thread_preparation", thread_id, stage = "tools_bindings", elapsed_ms = bindings_started.elapsed().as_millis() as u64, "completed");
         tools.execution_facts.extend(project_fact);
@@ -443,18 +413,6 @@ impl StudioThreadFactory {
                 config.runtime.tool_capabilities.ask_user && thread_id == root_thread_id,
             );
         tools = tools.with_tools(crate::plan_tool::plan_registrations(plan_options)?);
-        if config.runtime.tool_capabilities.git {
-            let git =
-                pl_tool::git::GitWorkspaceConfig::local(root.clone()).with_native_credentials();
-            let credentials = Arc::new(pl_tool::git::NoGitCredentialProvider);
-            tools = tools.with_git(StudioGitBinding {
-                config: git,
-                backend: Arc::new(execution.git()),
-                credentials,
-                kinds: pl_tool::git::GitToolKind::all().to_vec(),
-                authorization: workspace.authorization(),
-            })?;
-        }
         if config.runtime.tool_capabilities.mcp && workspace_unavailable.is_none() {
             let mcp_started = std::time::Instant::now();
             tracing::debug!(target: "thread_preparation", thread_id, stage = "tools_mcp", "starting");
@@ -543,24 +501,18 @@ impl StudioThreadFactory {
             let lsp_started = std::time::Instant::now();
             tracing::debug!(target: "thread_preparation", thread_id, stage = "tools_lsp", "starting");
             let previous = match &preparation {
-                CatalogPreparation::Refresh { lsp_lease, .. } => {
-                    lsp_lease.clone().filter(|lease| !lease.is_closed())
-                }
+                CatalogPreparation::Refresh { lsp_lease, .. } => lsp_lease
+                    .clone()
+                    .filter(|lease| lsp_host.matches_lease(lease)),
                 CatalogPreparation::Initial => None,
             };
-            let root_str = root.to_str().ok_or_else(|| {
-                ThreadAssemblyError::Identity("LSP workspace path is not UTF-8".into())
-            })?;
-            let host = self
-                .lsp_host_binding(&execution, remote.is_some())
-                .map_err(|error| resource_error("bind LSP executor", error))?;
             lsp_lease = if let Some(lease) = previous {
-                if let Err(error) = host.refresh(&lease).await {
+                if let Err(error) = lsp_host.refresh(&lease).await {
                     tracing::warn!(%error, thread_id, "LSP directory refresh failed");
                 }
                 Some(lease)
             } else {
-                match host.acquire(&lsp, &workspace).await {
+                match lsp_host.acquire().await {
                     Ok(lease) => Some(lease),
                     Err(error) => {
                         tracing::warn!(%error, thread_id, "LSP directory acquisition failed");
@@ -568,13 +520,8 @@ impl StudioThreadFactory {
                     }
                 }
             };
-            let files = pl_tool::workspace_file::ExecutorWorkspaceFileBackend::new(
-                executor.clone(),
-                root_str,
-            )
-            .map_err(|error| resource_error("bind LSP paths", error))?;
-            let paths = pl_tool::lsp::LspPathBinding::new(workspace.clone(), files);
-            tools = tools.with_lsp(lsp.clone(), paths).await?;
+            let paths = pl_tool::lsp::LspPathBinding::new(workspace.clone(), execution.files());
+            tools = tools.with_lsp(lsp_host.registry, paths).await?;
             tracing::debug!(target: "thread_preparation", thread_id, stage = "tools_lsp", elapsed_ms = lsp_started.elapsed().as_millis() as u64, "completed");
         }
         if thread_id == root_thread_id {

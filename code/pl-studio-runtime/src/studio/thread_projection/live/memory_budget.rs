@@ -379,7 +379,6 @@ mod tests {
             id,
             header: String::new(),
             question: String::new(),
-            is_secret: false,
             options: Some(options),
         };
         assert_eq!(

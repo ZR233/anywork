@@ -2,6 +2,7 @@
 
 use futures::stream::StreamExt;
 
+use super::run::ShutdownRun;
 use crate::StudioPendingPersistence;
 use crate::studio::StudioRuntime;
 use crate::studio::runtime::observation_lifecycle::{
@@ -14,7 +15,6 @@ use pl_lifecycle::TaskCompletion;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::task::JoinHandle;
 
 /// 本次关闭可用的时间预算；`deadline` 为绝对上限，多个阶段共享同一剩余时间。
 ///
@@ -134,6 +134,10 @@ impl ServiceStopJob {
         }
     }
 
+    pub(super) fn is_same_job(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.completion, &other.completion)
+    }
+
     /// 观测关闭结果；多个调用者共享同一 completion，超时只放弃等待。
     pub(crate) async fn join(&self) -> Result<(), Arc<ServiceStopFailure>> {
         match self.completion.join().await {
@@ -179,8 +183,6 @@ pub(super) enum StageStatus {
     Done,
     /// 阶段自身返回错误。
     Failed(anyhow::Error),
-    /// 阶段的 owned task panic / 被取消。
-    Panicked(tokio::task::JoinError),
     /// 外部服务关闭任务确认失败。
     ServiceFailure(Arc<ServiceStopFailure>),
     /// 阶段未在上限内收束；是否保留 owner/handle 取决于具体阶段。
@@ -216,12 +218,7 @@ pub(super) async fn drain_stage_branches(
     outcomes
 }
 
-/// 并发运行的单个 runtime 阶段：先 spawn 为 owned task，再按共享预算有界 join。
-///
-/// 独立阶段各自调用一次，`FuturesUnordered` 会并发 poll 全部阶段，因此它们的 owned task 在几乎
-/// 同一时刻启动，并共享同一首次绝对期限的剩余预算——不会出现先 join 一小部分、用它们的等待
-/// 耗尽后续阶段预算的串行缺陷。超时 / 预算耗尽不会 abort 原任务，但会丢弃此处的外层
-/// JoinHandle（detach），其迟到结果无法再由本阶段观测；内部资源的保留与重试由各领域负责。
+/// The shutdown run retains the original stage completion across bounded waits.
 pub(super) async fn run_stage_owned<Fut>(
     runtime: StudioRuntime,
     budget: ShutdownBudget,
@@ -235,28 +232,16 @@ pub(super) async fn run_stage_owned<Fut>(
 where
     Fut: Future<Output = Result<()>> + Send + 'static,
 {
-    tracing::info!(
-        pid = std::process::id(),
-        stage,
-        resource = "runtime",
-        "Studio shutdown stage started"
-    );
-    let started = Instant::now();
-    let task: JoinHandle<Result<()>> = tokio::spawn(make(runtime));
-    let status = wait_stage(budget, limit, async move {
-        match task.await {
-            Ok(Ok(())) => StageStatus::Done,
-            Ok(Err(error)) => StageStatus::Failed(error),
-            Err(join) => StageStatus::Panicked(join),
-        }
-    })
-    .await;
-    StageOutcome {
-        order,
-        stage,
-        status,
-        elapsed: started.elapsed(),
+    let owner = runtime.shutdown_run.clone();
+    let job = ShutdownRun::start_stage(runtime, order, make);
+    let outcome = join_service_outcome(budget, order, stage, job.clone(), limit).await;
+    if let StageStatus::ServiceFailure(failure) = &outcome.status
+        && let ServiceStopFailure::Failed(error) = failure.as_ref()
+        && super::diagnostics::shutdown_issue_from_error(stage, error).retryable
+    {
+        owner.forget_retryable_stage(order, &job);
     }
+    outcome
 }
 
 /// 直接观测已受 scope 监督的 observer，不再 spawn 第二套清理任务。

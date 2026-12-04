@@ -335,3 +335,125 @@ async fn strict_observer_wait_has_no_service_cap_and_bounded_wait_uses_first_dea
     release.send(()).unwrap();
     assert!(strict.await.is_done());
 }
+
+#[tokio::test]
+async fn outer_shutdown_stage_reuses_late_completion_and_keeps_other_stages_independent()
+-> Result<()> {
+    use super::stages::{ServiceStopFailure, run_stage_owned};
+
+    let path = tempfile::tempdir()?;
+    let runtime = runtime_with_fresh_observer(path.path()).await?;
+    for outcome in ["success", "business error", "panic"] {
+        let order = match outcome {
+            "success" => 100,
+            "business error" => 101,
+            _ => 102,
+        };
+        let (release, held) = oneshot::channel();
+        let timed_out = run_stage_owned(
+            runtime.clone(),
+            ShutdownBudget::unbounded(),
+            order,
+            "held",
+            Some(Duration::ZERO),
+            |_| async move {
+                held.await?;
+                match outcome {
+                    "success" => Ok(()),
+                    "business error" => Err(crate::StudioError::new(
+                        crate::StudioErrorCode::Busy,
+                        "writer still occupied",
+                        true,
+                    )
+                    .into()),
+                    _ => panic!("original shutdown stage panic"),
+                }
+            },
+        )
+        .await;
+        assert!(matches!(timed_out.status, StageStatus::TimedOut));
+        let independent = run_stage_owned(
+            runtime.clone(),
+            ShutdownBudget::unbounded(),
+            103,
+            "independent",
+            None,
+            |_| async { Ok(()) },
+        )
+        .await;
+        assert!(independent.is_done());
+
+        release.send(()).unwrap();
+        let confirmed = run_stage_owned(
+            runtime.clone(),
+            ShutdownBudget::unbounded(),
+            order,
+            "held",
+            None,
+            |_| async { panic!("the original stage must be joined") },
+        )
+        .await;
+        match (outcome, confirmed.status) {
+            ("success", StageStatus::Done) => (),
+            ("business error", StageStatus::ServiceFailure(failure)) => {
+                let ServiceStopFailure::Failed(error) = failure.as_ref() else {
+                    panic!("expected original business error");
+                };
+                assert!(error.downcast_ref::<crate::StudioError>().is_some());
+                assert!(
+                    run_stage_owned(
+                        runtime.clone(),
+                        ShutdownBudget::unbounded(),
+                        order,
+                        "held",
+                        None,
+                        |_| async { Ok(()) },
+                    )
+                    .await
+                    .is_done()
+                );
+            }
+            ("panic", StageStatus::ServiceFailure(failure)) => {
+                assert!(
+                    matches!(failure.as_ref(), ServiceStopFailure::Panicked(join) if join.is_panic())
+                );
+            }
+            _ => panic!("wrong outcome for {outcome}"),
+        }
+    }
+    runtime.shutdown_runtime().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn exit_retains_the_instance_lock_until_the_original_writer_confirms() -> Result<()> {
+    use super::stages::run_stage_owned;
+    use crate::studio::runtime_lock::RuntimeLock;
+    use crate::{StudioHostKind, StudioShutdownOutcome};
+
+    let path = tempfile::tempdir()?;
+    let runtime = runtime_with_fresh_observer(path.path()).await?;
+    let lock_path = runtime.store.paths().runtime_lock();
+    let (release, held) = oneshot::channel();
+    let waiting = run_stage_owned(
+        runtime.clone(),
+        ShutdownBudget::unbounded(),
+        stage_order::PERSISTENCE,
+        "persistence",
+        Some(Duration::ZERO),
+        |runtime| async move {
+            held.await?;
+            runtime.flush_persistence().await
+        },
+    )
+    .await;
+    assert!(matches!(waiting.status, StageStatus::TimedOut));
+
+    let report = runtime.shutdown_runtime_for_exit(100, Vec::new()).await;
+    assert_eq!(report.outcome, StudioShutdownOutcome::Degraded);
+    assert!(RuntimeLock::acquire(&lock_path, StudioHostKind::Test).is_err());
+    release.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(15), runtime.shutdown_runtime()).await??;
+    let _new_owner = RuntimeLock::acquire(&lock_path, StudioHostKind::Test)?;
+    Ok(())
+}

@@ -3,7 +3,7 @@ use pl_tool_plan::PlanHost;
 use super::*;
 
 #[tokio::test]
-async fn studio_receipt_keeps_public_answers_for_the_original_owner() -> Result<()> {
+async fn studio_receipt_keeps_answers_for_the_original_owner() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let modes = crate::mode::ThreadModeManager::default();
     crate::studio::thread::register_builtins(&modes)?;
@@ -15,16 +15,14 @@ async fn studio_receipt_keeps_public_answers_for_the_original_owner() -> Result<
         None,
     )
     .await?;
-    let secret = "synthetic-owner-only-answer-a901e8";
+    let extra = "Additional response";
     let id = "fixture-question";
-    let questions =
-        [("public", false), ("secret", true)].map(|(id, is_secret)| crate::UserQuestion {
-            id: id.into(),
-            header: "Fixture".into(),
-            question: "What should the model receive?".into(),
-            is_secret,
-            options: None,
-        });
+    let questions = ["public", "extra"].map(|id| crate::UserQuestion {
+        id: id.into(),
+        header: "Fixture".into(),
+        question: "What should the model receive?".into(),
+        options: None,
+    });
     let mut record = InteractionRecord::new(
         AcpPendingInteraction::Question {
             id: id.into(),
@@ -37,7 +35,7 @@ async fn studio_receipt_keeps_public_answers_for_the_original_owner() -> Result<
     record.resolution = Some(
         record.record_answers(
             &questions,
-            [("public", "Visible response"), ("secret", secret)]
+            [("public", "Visible response"), ("extra", extra)]
                 .map(|(id, answer)| {
                     (
                         id.into(),
@@ -58,7 +56,7 @@ async fn studio_receipt_keeps_public_answers_for_the_original_owner() -> Result<
     let (model, _) = owner
         .interaction_status(Some(id.into()), None, &CancellationToken::new())?
         .into_parts()?;
-    assert_eq!(model["answers"]["secret"]["answers"][0], secret);
+    assert_eq!(model["answers"]["extra"]["answers"][0], extra);
 
     let studio = owner
         .observed_question_receipt(id)
@@ -67,14 +65,13 @@ async fn studio_receipt_keeps_public_answers_for_the_original_owner() -> Result<
         studio["answers"]["public"]["answers"][0],
         "Visible response"
     );
-    assert_eq!(studio["redactedQuestionIds"][0], "secret");
-    assert!(studio["answers"].get("secret").is_none());
+    assert_eq!(studio["answers"]["extra"]["answers"][0], extra);
     let saved = PersistedAcpPlan {
         plan: PlanRecord::default(),
         interactions: vec![record],
     };
     let bytes = serde_json::to_string(&saved)?;
-    assert!(!bytes.contains(secret));
+    assert!(bytes.contains(extra));
     tokio::fs::write(dir.path().join(super::super::PLAN_FILE_NAME), bytes).await?;
     let reopened = AcpWorkflowPlanOwner::load_or_init(
         "fixture-thread".into(),
@@ -357,7 +354,6 @@ async fn stale_origin_can_replay_its_receipt_but_cannot_borrow_the_next_run() ->
         id: "choice".into(),
         header: "Choice".into(),
         question: "Continue?".into(),
-        is_secret: false,
         options: None,
     };
     let first = owner
@@ -597,10 +593,10 @@ async fn stale_plan_withdrawal_cannot_cancel_the_next_runs_pending_confirmation(
 }
 
 #[tokio::test]
-async fn registry_recovers_original_receipts_and_keeps_secret_answers_live_only() -> Result<()> {
+async fn registry_recovers_original_answered_receipts() -> Result<()> {
     const OWNER: &str = "original-thread";
     const TOOL: &str = "anywork_request_user_input";
-    const SECRET: &str = "synthetic live answer";
+    const ANSWER: &str = "synthetic live answer";
     let dir = tempfile::tempdir()?;
     let previous = InteractionRecord::new(
         AcpPendingInteraction::Question {
@@ -619,10 +615,9 @@ async fn registry_recovers_original_receipts_and_keeps_secret_answers_live_only(
         AcpPendingInteraction::Question {
             id: "original".into(),
             questions: vec![crate::UserQuestion {
-                id: "secret".into(),
+                id: "extra".into(),
                 header: "Token".into(),
                 question: "What is the token?".into(),
-                is_secret: true,
                 options: None,
             }],
         },
@@ -658,9 +653,9 @@ async fn registry_recovers_original_receipts_and_keeps_secret_answers_live_only(
             id,
             AcpHostInteractionAnswer::Question {
                 answers: HashMap::from([(
-                    "secret".into(),
+                    "extra".into(),
                     UserInputAnswer {
-                        answers: vec![SECRET.into()],
+                        answers: vec![ANSWER.into()],
                     },
                 )]),
             },
@@ -674,13 +669,12 @@ async fn registry_recovers_original_receipts_and_keeps_secret_answers_live_only(
     let (live, accepted) = live.into_parts()?;
     let (author_result, _) = owner.interaction_status(None, None, &token)?.into_parts()?;
     assert_eq!(author_result, live);
-    assert_eq!(live["answers"]["secret"]["answers"][0], SECRET);
-    assert!(live.get("redactedQuestionIds").is_none());
+    assert_eq!(live["answers"]["extra"]["answers"][0], ANSWER);
     assert!(accepted.is_none());
     assert_eq!(owner.claim_interaction_wake().as_deref(), Some(id));
     owner.finish_interaction_wake(id, false).await?;
     let on_disk = tokio::fs::read_to_string(dir.path().join(super::super::PLAN_FILE_NAME)).await?;
-    assert!(!on_disk.contains(SECRET));
+    assert!(on_disk.contains(ANSWER));
     owner.close_persistence().await?;
     assert!(owner.query_interaction_receipt(id, &token).await.is_err());
     drop(owner);
@@ -702,8 +696,7 @@ async fn registry_recovers_original_receipts_and_keeps_secret_answers_live_only(
         .context("saved receipt")?
         .into_parts()?;
     assert_eq!(cold["status"], "resolved");
-    assert_eq!(cold["redactedQuestionIds"], serde_json::json!(["secret"]));
-    assert_eq!(cold["answers"], serde_json::json!({}));
+    assert_eq!(cold["answers"], live["answers"]);
     assert_eq!(reopened.claim_interaction_wake().as_deref(), Some(id));
 
     let foreign_dir = tempfile::tempdir()?;

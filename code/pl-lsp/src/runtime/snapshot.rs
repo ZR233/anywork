@@ -10,6 +10,11 @@ impl LspRuntimeRegistry {
             let Some(workspace) = state.workspaces.get(&root) else {
                 return Vec::new();
             };
+            if !workspace.configured
+                && let Some(probe) = &workspace.probe
+            {
+                return probe.clone();
+            }
             (
                 workspace
                     .servers

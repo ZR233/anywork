@@ -360,8 +360,13 @@ impl HostMcp {
                 .await?,
             );
         }
+        let resources = workspace.as_ref().map(|workspace| {
+            any_agent::context::ResourceAccess::new(workspace.binding.store.clone())
+        });
+        if let Some(resources) = &resources {
+            program_owner.set_resources(resources.clone()).await?;
+        }
         let mut registrations = if let Some(workspace) = workspace.as_ref() {
-            workspace.attach_program_resources(&program_owner).await?;
             workspace.registrations().await?
         } else {
             vec![pl_tool::lua::LuaTool::new().registration()?]
@@ -379,13 +384,7 @@ impl HostMcp {
         }));
         registrations.push(crate::agent_host::tools::discovery()?);
         program_owner.register_tools(registrations).await?;
-        program::attach(
-            tools,
-            program_owner.clone(),
-            workspace
-                .as_ref()
-                .map(|w| any_agent::context::ResourceAccess::new(w.binding.store.clone())),
-        )?;
+        program::attach(tools, program_owner.clone(), resources)?;
         let allow_interaction = is_root
             && workspace
                 .as_deref()
@@ -2250,10 +2249,25 @@ mod tests {
             pl_tool::workspace::prepare_session_files(&execution.files(), &files).await?;
             let mut config = fixture.runtime.config_runtime.read()?.config;
             config.runtime.tool_capabilities.git = true;
+            let profile = Arc::new(SshServerProfile {
+                alias: "in-process-helper".into(),
+                host_name: "fixture".into(),
+                port: 22,
+                username: "fixture".into(),
+                identity_file: None,
+            });
+            let workspace_identity =
+                crate::studio::worktree::worktree_lease::WorkspaceIdentity::canonical(
+                    crate::studio::worktree::worktree_lease::WorkspaceEndpoint::from_profile(Some(
+                        &profile,
+                    )),
+                    execution.root().into(),
+                )?;
             let binding = PreparedAcpWorkspace {
                 workspace: ToolWorkspace::new(
                     AgentWorkspace::local(&root).with_session_files(files),
                 ),
+                identity: workspace_identity,
                 execution: execution.clone(),
                 environment: ExecutionEnvironment::for_ssh(
                     ExecutionOs::Linux,
@@ -2263,13 +2277,7 @@ mod tests {
                 skills: None,
                 lsp: None,
                 remote: Some(SshWorkspaceBinding {
-                    profile: Arc::new(SshServerProfile {
-                        alias: "in-process-helper".into(),
-                        host_name: "fixture".into(),
-                        port: 22,
-                        username: "fixture".into(),
-                        identity_file: None,
-                    }),
+                    profile,
                     execution: execution.clone(),
                     execution_environment: ExecutionEnvironment::for_ssh(
                         ExecutionOs::Linux,
@@ -2338,6 +2346,122 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn lsp_tools_stay_with_their_frozen_executor_when_the_ssh_profile_rebinds() -> Result<()>
+    {
+        with_ssh_workspace(|fixture| Box::pin(async move {
+            use pl_agent_tool::Tool as _;
+            use pl_tool::lsp::{LspToolKind, ThreadLspTool};
+
+            let factory = &fixture.fixture.runtime.thread_factory;
+            let workspace = &fixture.binding.workspace;
+            let first = &fixture.binding.execution;
+            let (pipe, helper) = tokio::io::duplex(64 * 1024);
+            let replacement_helper = tokio::spawn(pl_remote_helper::serve_connection(helper));
+            let replacement_executor = pl_remote_helper::Executor::remote(pipe).await?;
+            let second = WorkspaceExecutionBinding::new(replacement_executor.clone(), first.root())?;
+            let (returning_pipe, returning_peer) = tokio::io::duplex(64 * 1024);
+            let returning_helper = tokio::spawn(pl_remote_helper::serve_connection(returning_peer));
+            let returning_executor = pl_remote_helper::Executor::remote(returning_pipe).await?;
+            let third = WorkspaceExecutionBinding::new(returning_executor.clone(), first.root())?;
+            // Both physical connections resolve the very same path and inherit the same profile
+            // selection. Publishing B after A must never change A's view of that directory.
+            let configuration = fixture.root.join(".anywork/lsp/fixture.toml");
+            tokio::fs::create_dir_all(configuration.parent().unwrap()).await?;
+            let file = fixture.root.join("source.fixture");
+            tokio::fs::write(&file, "source\n").await?;
+            let peer = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../pl-tool/tests/support/lsp_fixture.py");
+            let input = |json: serde_json::Value| any_agent::context::OpaquePayload::new("application/json", 1, json.to_string());
+            let invocation = || any_agent::tool::opaque::CallContext {
+                thread_id: fixture.target.thread_id.clone(),
+                turn_id: "lsp-test".into(),
+                call_id: "query".into(),
+                cancellation: Default::default(),
+                extensions: Default::default(),
+                catalog: Arc::from([]),
+                extension_sequence: 0,
+                grant: Default::default(),
+                context: Default::default(),
+                history_fence: 0,
+                model_projection: None,
+                tasks: None,
+            }.into();
+            let write_config = |label: &str| {
+                let content = format!(
+                    "schema_version = 1
+id = 'fixture'
+display_name = '{label}'
+command = 'python3'
+args = {}
+language_ids = ['fixture']
+extensions = ['fixture']
+operations = ['hover']
+[env]
+LSP_FIXTURE_HOVER = '{label}'
+",
+                    serde_json::to_string(&["-u", peer.to_str().unwrap(), "{workspaceRoot}/lsp-requests.jsonl"]).unwrap(),
+                );
+                tokio::fs::write(&configuration, content)
+            };
+            let tool = |lsp: &crate::studio::thread_factory::PreparedAcpLsp, kind: LspToolKind| {
+                ThreadLspTool::new(lsp.registry.clone(), lsp.paths.clone(), kind, kind.declaration())
+            };
+            let request = || input(json!({"languageId":"fixture","operation":"hover","filePath":"source.fixture","line":1,"character":1}));
+            let result = async {
+                write_config("first host").await?;
+                let acp = factory.prepare_acp_lsp(workspace, first).await?;
+                tokio::time::timeout(Duration::from_secs(10), acp.lease.wait_initialized()).await??;
+                let original = tool(&acp, LspToolKind::Query);
+                let first_data = original.execute(request()?, invocation()).await?;
+                ensure!(first_data.data().unwrap()["result"].as_str().unwrap().contains("first host"));
+
+                write_config("replacement host").await?;
+                let replacement = factory.prepare_acp_lsp(workspace, &second).await?;
+                tokio::time::timeout(Duration::from_secs(10), replacement.lease.wait_initialized()).await??;
+                for (lsp, name) in [(&acp, "first host"), (&replacement, "replacement host")] {
+                    for kind in [LspToolKind::Status, LspToolKind::Capabilities] {
+                        let data = tool(lsp, kind).execute(input(json!({}))?, invocation()).await?;
+                        assert_eq!(data.data().unwrap()["servers"][0]["displayName"], name);
+                    }
+                    let data = tool(lsp, LspToolKind::Query).execute(request()?, invocation()).await?;
+                    ensure!(data.data().unwrap()["result"].as_str().unwrap().contains(name));
+                }
+                acp.lease.close().await?;
+                first.executor().close().await?;
+                for kind in [LspToolKind::Status, LspToolKind::Capabilities, LspToolKind::Query] {
+                    let args = if matches!(kind, LspToolKind::Query) { request()? } else { input(json!({}))? };
+                    assert!(tool(&acp, kind).execute(args, invocation()).await.is_err());
+                }
+                let after_old_close = tool(&replacement, LspToolKind::Query).execute(request()?, invocation()).await?;
+                ensure!(after_old_close.data().unwrap()["result"].as_str().unwrap().contains("replacement host"));
+                write_config("first host reconnected").await?;
+                let returning = factory.prepare_acp_lsp(workspace, &third).await?;
+                tokio::time::timeout(Duration::from_secs(10), returning.lease.wait_initialized()).await??;
+                let again = tool(&returning, LspToolKind::Query).execute(request()?, invocation()).await?;
+                ensure!(again.data().unwrap()["result"].as_str().unwrap().contains("first host reconnected"));
+                assert!(original.execute(request()?, invocation()).await.is_err());
+                replacement.lease.close().await?;
+                let returned_after_close = tool(&returning, LspToolKind::Status)
+                    .execute(input(json!({}))?, invocation()).await?;
+                assert_eq!(returned_after_close.data().unwrap()["servers"][0]["displayName"], "first host reconnected");
+                returning.lease.close().await?;
+                Ok::<(), anyhow::Error>(())
+            }.await;
+            let (replacement_closed, returning_closed) =
+                tokio::join!(replacement_executor.close(), returning_executor.close());
+            let joined = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(replacement_helper, returning_helper)
+            }).await;
+            result?;
+            replacement_closed?;
+            returning_closed?;
+            let (replacement_joined, returning_joined) = joined?;
+            replacement_joined??;
+            returning_joined??;
+            Ok(())
+        })).await
+    }
+
+    #[tokio::test]
     async fn acp_delivers_workspace_images_without_exposing_image_inspection() -> Result<()> {
         for remote in [false, true] {
             with_ssh_workspace(|workspace| {
@@ -2351,6 +2475,11 @@ mod tests {
                         )?;
                         workspace.binding.environment = ExecutionEnvironment::detect_local();
                         workspace.binding.remote = None;
+                        workspace.binding.identity =
+                            crate::studio::worktree::worktree_lease::WorkspaceIdentity::canonical(
+                                crate::studio::worktree::worktree_lease::WorkspaceEndpoint::Local,
+                                workspace.binding.execution.root().into(),
+                            )?;
                     }
                     let mut png = std::io::Cursor::new(Vec::new());
                     image::DynamicImage::new_rgb8(2, 2)

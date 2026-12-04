@@ -89,17 +89,6 @@ impl ChatQuery {
                 .as_ref()
                 .is_none_or(|parent| Some(parent) == header.parent_id.as_ref())
     }
-
-    pub(crate) fn validate(&self) -> Result<(), ChatError> {
-        if self
-            .query_class
-            .as_ref()
-            .is_some_and(|class| class.is_empty())
-        {
-            return Err(ChatError::InvalidArgument("empty query class".into()));
-        }
-        Ok(())
-    }
 }
 
 /// Lightweight indexed columns plus length(payload); obtaining this must not fetch the payload.
@@ -143,24 +132,6 @@ impl ChatDraft {
             contents: Arc::new(BTreeMap::new()),
         }
     }
-
-    pub(crate) fn validate(&self) -> Result<(), ChatError> {
-        if self.item_id.is_empty() || self.query_class.is_empty() {
-            return Err(ChatError::InvalidArgument(
-                "empty item identity or query class".into(),
-            ));
-        }
-        for (key, content) in self.contents.iter() {
-            if key != &content.descriptor.key
-                || content.descriptor.byte_length != content.data.len() as u64
-            {
-                return Err(ChatError::InvalidArgument(
-                    "inconsistent content manifest".into(),
-                ));
-            }
-        }
-        Ok(())
-    }
 }
 
 /// The same frozen allocation is retained by pending and handed to the original writer.
@@ -173,7 +144,7 @@ pub struct ChatItem {
 
 impl ChatItem {
     /// Freeze bytes with the sequence allocated by the owner (or restored by a history adapter).
-    /// Only Session publication allocates new positions; adapters restore the original columns.
+    /// Storage adapters supply the original sequence.
     pub fn complete(draft: ChatDraft, append_seq: u64) -> Self {
         Self {
             header: ChatItemHeader {
@@ -188,13 +159,4 @@ impl ChatItem {
             contents: draft.contents,
         }
     }
-}
-
-pub(crate) fn draft_matches_record(draft: &ChatDraft, record: &ChatItem) -> bool {
-    draft.item_id == record.header.item_id
-        && draft.query_class == record.header.query_class
-        && draft.parent_id == record.header.parent_id
-        && draft.metadata == record.header.metadata
-        && draft.payload == record.payload
-        && draft.contents == record.contents
 }

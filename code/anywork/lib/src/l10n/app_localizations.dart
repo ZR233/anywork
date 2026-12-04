@@ -4449,12 +4449,6 @@ abstract class AppLocalizations {
   /// **'Custom answer'**
   String get interactionCustomAnswerLabel;
 
-  /// No description provided for @interactionSecretHint.
-  ///
-  /// In en, this message translates to:
-  /// **'Enter secret answer'**
-  String get interactionSecretHint;
-
   /// No description provided for @interactionTextHint.
   ///
   /// In en, this message translates to:
@@ -7682,12 +7676,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Options'**
   String get timelineUserInputOptions;
-
-  /// No description provided for @timelineUserInputSecretHidden.
-  ///
-  /// In en, this message translates to:
-  /// **'Sensitive answer hidden'**
-  String get timelineUserInputSecretHidden;
 
   /// No description provided for @settingsModelParametersUnknown.
   ///
@@ -11631,12 +11619,6 @@ abstract class AppLocalizations {
   /// **'Approval details (read-only)'**
   String get interactionDetailsApprovalDetailsReadOnly;
 
-  /// No description provided for @interactionDetailsSecretQuestionHidden.
-  ///
-  /// In en, this message translates to:
-  /// **'Sensitive question content is hidden.'**
-  String get interactionDetailsSecretQuestionHidden;
-
   /// No description provided for @interactionDetailsBudgetExceeded.
   ///
   /// In en, this message translates to:
@@ -14180,6 +14162,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Tool call'**
   String get timelineToolCallFallback;
+
+  /// No description provided for @timelineWorkDetailsLimited.
+  ///
+  /// In en, this message translates to:
+  /// **'Some work details exceed the display limit. Available content can still be opened.'**
+  String get timelineWorkDetailsLimited;
 
   /// No description provided for @timelineToolArgumentsIncompleteTitle.
   ///

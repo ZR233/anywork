@@ -12,7 +12,7 @@ pub(crate) mod entry_registry;
 pub(crate) use crate::studio::session_runtime::host_agent_tools;
 pub(crate) use crate::studio::session_runtime::host_workspace_tools;
 pub(crate) use agents::StudioAgentHost;
-pub(crate) use tools::{NativeWorkspaceSink, show_files_tool};
+pub(crate) use tools::{WorkspaceRegistrationSink, show_files_tool};
 
 pub(crate) use crate::studio::session_runtime::delegation_models;
 #[cfg(test)]
@@ -64,7 +64,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
 };
-pub use tools::{StudioCommandBinding, StudioGitBinding, StudioThreadTools, StudioWorkspaceTools};
+pub use tools::{StudioCommandBinding, StudioThreadTools, StudioWorkspaceTools};
 
 pub use crate::studio::WorkspaceUsageLease;
 use any_agent::{

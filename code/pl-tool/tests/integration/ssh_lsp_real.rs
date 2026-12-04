@@ -337,7 +337,6 @@ async fn ssh_real_rust_dart_directory_leases() -> anyhow::Result<()> {
     )
     .with_ssh_config(SshConfigFile::at(ssh_config));
     let global = LspRuntimeRegistry::new();
-    let registry = global.execution_scope("ssh:real-lsp-acceptance");
     let mut evidence = Vec::new();
     let observed: anyhow::Result<()> = async {
         manager
@@ -360,6 +359,7 @@ async fn ssh_real_rust_dart_directory_leases() -> anyhow::Result<()> {
         let base = manager
             .open_workspace_binding("real-lsp-acceptance", required("PURE_SSH_LSP_ROOT")?)
             .await?;
+        let registry = global.execution_scope_for(base.files().executor())?;
         let remote_root = PathBuf::from(base.files().canonical_path());
         let sdk = remote_root.join("sdk");
         for (name, program) in [

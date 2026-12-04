@@ -2480,21 +2480,6 @@ details.cv-member > summary.cv-member-heading:hover {
   margin-top: 2px;
   color: var(--cv-success);
 }
-.cv-icard-qa-secret {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  align-self: flex-start;
-  padding: 6px 10px;
-  border-radius: 8px;
-  background: var(--cv-bubble);
-  color: var(--cv-secondary);
-  font-size: 12px;
-}
-.cv-icard-qa-secret svg {
-  width: 14px;
-  height: 14px;
-}
 .cv-icard-qa-empty {
   font-size: 12.5px;
   color: var(--cv-muted);

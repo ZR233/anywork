@@ -972,11 +972,10 @@
       { title: '连接池写锁争用超时后的默认重试策略？', description: '用于在并发写入峰值时控制等待延迟与失败率。', multiple: false,
         options: ['指数退避 + 随机抖动（12ms–80ms）', '固定 25ms 短间隔重试'] },
       { title: '本轮回归测试需要补充覆盖哪些场景？', description: '可以多选，也可以补充自己的要求。', multiple: true,
-        options: ['CancellationToken 取消信号触发回滚', '多线程高并发写锁争用', 'WAL checkpoint 并发切换', '异常断电后只读恢复'], secret: true }
+        options: ['CancellationToken 取消信号触发回滚', '多线程高并发写锁争用', 'WAL checkpoint 并发切换', '异常断电后只读恢复'] }
     ],
     answers: [['指数退避 + 随机抖动（12ms–80ms）'], ['CancellationToken 取消信号触发回滚', '多线程高并发写锁争用']],
-    others: ['', ''],
-    secret: ''
+    others: ['', '']
   };
 
   /* ========================================================================
@@ -1370,7 +1369,7 @@
       group: 'timeline',
       stage: 'session',
       label: '时间线 · 计划与问答状态卡片',
-      hint: '待确认计划、计划决议回执与用户问答回执统一采用圆角状态卡片与语义胶囊，意见置顶且敏感回答保持隐藏。'
+      hint: '待确认计划、计划决议回执与用户问答回执统一采用圆角状态卡片与语义胶囊，意见置顶。'
     },
     {
       id: 'failed',

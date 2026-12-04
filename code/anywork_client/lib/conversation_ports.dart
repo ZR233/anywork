@@ -20,9 +20,11 @@ abstract interface class ConversationFeedHandle {
   SessionMetaSnapshot get sessionMetaSnapshot;
   Stream<ConversationFeedEvent> get events;
   Future<TimelinePatch> loadOlder({required String cursor, int limit = 50});
-  Future<List<WorkGroupMember>> loadWorkGroupMembers({
+  Future<WorkGroupMemberPage> loadWorkGroupMembers({
     int? afterSeq,
     int? beforeSeq,
+    String? cursor,
+    int limit = 32,
   });
   Future<BodyWindow> readBodyWindow({
     required BodyRef reference,

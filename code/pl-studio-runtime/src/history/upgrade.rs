@@ -183,13 +183,18 @@ struct PendingReport<'a> {
     backup_name: &'static str,
 }
 
-/// The caller holds its maintenance admission gate while deciding whether
-/// existing writers must retire. Reading an already current store never does.
-pub(crate) async fn requires_history_upgrade(
+pub(crate) enum HistoryMaintenance {
+    Current,
+    PendingReport,
+    Upgrade,
+}
+
+/// Checks format, identity and the original recovery markers while admission is held.
+pub(crate) async fn history_maintenance(
     path: &Path,
     thread_id: &str,
     session_dir: &Path,
-) -> Result<bool> {
+) -> Result<HistoryMaintenance> {
     let read = schema::connect(path, true, false).await?;
     let required = match classify_source(&read).await? {
         SourceFormat::Legacy(24) => {
@@ -214,7 +219,70 @@ pub(crate) async fn requires_history_upgrade(
         }
     };
     read.close().await?;
-    Ok(required)
+    if required {
+        return Ok(HistoryMaintenance::Upgrade);
+    }
+    for directory in [
+        BACKUP_ROOT,
+        BACKUP_ROOT_V25_TO_V26,
+        BACKUP_ROOT_V26_TO_V27,
+        BACKUP_ROOT_SCHEMA27,
+        tool_results::BACKUP_ROOT,
+    ] {
+        if session_dir
+            .join(directory)
+            .join(PENDING_REPORT_FILE)
+            .try_exists()?
+        {
+            return Ok(HistoryMaintenance::PendingReport);
+        }
+    }
+    Ok(HistoryMaintenance::Current)
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn healthy_history_skips_upgrade_but_all_recovery_markers_require_maintenance() -> Result<()>
+{
+    let session = tempfile::tempdir()?;
+    let path = session.path().join("history.sqlite");
+    let history =
+        super::HistoryStore::open(&path, "thread", super::HistoryLimits::default()).await?;
+    history.close().await?;
+    assert!(matches!(
+        history_maintenance(&path, "thread", session.path()).await?,
+        HistoryMaintenance::Current
+    ));
+    for directory in [
+        BACKUP_ROOT,
+        BACKUP_ROOT_V25_TO_V26,
+        BACKUP_ROOT_V26_TO_V27,
+        BACKUP_ROOT_SCHEMA27,
+        tool_results::BACKUP_ROOT,
+    ] {
+        let backup = session.path().join(directory);
+        std::fs::create_dir_all(&backup)?;
+        let marker = backup.join(PENDING_REPORT_FILE);
+        std::fs::write(&marker, b"pending")?;
+        assert!(matches!(
+            history_maintenance(&path, "thread", session.path()).await?,
+            HistoryMaintenance::PendingReport
+        ));
+        std::fs::remove_file(marker)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) async fn requires_history_upgrade(
+    path: &Path,
+    thread_id: &str,
+    session_dir: &Path,
+) -> Result<bool> {
+    Ok(matches!(
+        history_maintenance(path, thread_id, session_dir).await?,
+        HistoryMaintenance::Upgrade
+    ))
 }
 
 pub async fn upgrade_history(

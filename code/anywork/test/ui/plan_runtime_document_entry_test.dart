@@ -291,7 +291,7 @@ void main() {
                   id: agentSessionPlanConfirmationQuestionId,
                   header: 'Plan',
                   question: markdown,
-                  isSecret: false,
+
                   options: [],
                 ),
               ],

@@ -19,8 +19,7 @@ UserQuestionView? _demoPlanQuestion(PendingInteraction interaction) {
     return null;
   }
   final question = payload.questions.single;
-  return question.id == agentSessionPlanConfirmationQuestionId &&
-          !question.isSecret
+  return question.id == agentSessionPlanConfirmationQuestionId
       ? question
       : null;
 }
@@ -514,7 +513,7 @@ Map<String, Object?> _demoInteractionDetail(
               'id': question.id,
               'header': question.header,
               'question': question.question,
-              'isSecret': question.isSecret,
+
               if (question.options.isNotEmpty)
                 'options': [
                   for (final option in question.options)

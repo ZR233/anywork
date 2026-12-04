@@ -32,7 +32,7 @@ void main() {
                   id: 'choices',
                   header: 'Choose',
                   question: '**Which choice?**\n\nPublic details',
-                  isSecret: false,
+
                   options: [
                     UserQuestionOptionView(
                       label: 'Alpha',
@@ -41,10 +41,10 @@ void main() {
                   ],
                 ),
                 UserQuestionView(
-                  id: 'secret',
-                  header: 'Enter a secret',
+                  id: 'label',
+                  header: 'Release label',
                   question: '',
-                  isSecret: true,
+
                   options: [],
                 ),
               ],
@@ -58,7 +58,7 @@ void main() {
     );
 
     final custom = find.byKey(StudioDriverKeys.userInputFirstText);
-    final secret = find.byKey(StudioDriverKeys.userInputText('secret'));
+    final label = find.byKey(StudioDriverKeys.userInputText('label'));
     final next = find.byKey(StudioDriverKeys.userInputSubmit);
     expect(custom, findsOneWidget);
     await tester.tap(find.text('Alpha'));
@@ -96,26 +96,25 @@ void main() {
     expect(find.byTooltip('Copy question'), findsOneWidget);
     await tester.tap(next);
     await tester.pump();
-    expect(tester.widget<TextField>(secret).obscureText, isTrue);
-    await tester.enterText(secret, 'secret value');
+    expect(tester.widget<TextField>(label).obscureText, isFalse);
+    await tester.enterText(label, 'release label');
     await tester.tap(find.byTooltip('Copy question'));
     await tester.pump();
-    expect(clipboard.last, 'Enter a secret');
+    expect(clipboard.last, 'Release label');
     await tester.tap(find.widgetWithIcon(TextButton, Icons.chevron_left));
     await tester.pump();
     expect(find.text('  Another answer  '), findsOneWidget);
     await tester.tap(next);
     await tester.pump();
-    await tester.showKeyboard(secret);
-    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.tap(next);
     await tester.pump();
 
     expect(submitted!.answers.map((answer) => answer.questionId), [
       'choices',
-      'secret',
+      'label',
     ]);
     expect(submitted!.answers[0].answers, ['Alpha', 'Another answer']);
-    expect(submitted!.answers[1].answers, ['secret value']);
+    expect(submitted!.answers[1].answers, ['release label']);
   });
 
   testWidgets(
@@ -141,7 +140,7 @@ void main() {
                     id: 'choices',
                     header: 'Choose',
                     question: '',
-                    isSecret: false,
+
                     options: [
                       UserQuestionOptionView(label: 'Alpha', description: ''),
                       UserQuestionOptionView(label: 'Beta', description: ''),

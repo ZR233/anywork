@@ -519,7 +519,6 @@ pub struct BridgeUserQuestion {
     pub id: String,
     pub header: String,
     pub question: String,
-    pub is_secret: bool,
     pub options: Option<Vec<BridgeUserQuestionOption>>,
 }
 

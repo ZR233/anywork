@@ -506,14 +506,14 @@ abstract final class TimelinePreviewFixtures {
       'userInput': {
         'interactionId': 'preview-interaction',
         'questions': [
-          {'id': 'layout', 'isSecret': false, 'optionCount': 2},
-          {'id': 'credential', 'isSecret': true, 'optionCount': 0},
+          {'id': 'layout', 'optionCount': 2},
+          {'id': 'label', 'optionCount': 0},
         ],
         'state': {
           'kind': 'resolved',
           'answers': [
-            {'questionId': 'credential', 'answerCount': 1, 'redacted': true},
-            {'questionId': 'layout', 'answerCount': 1, 'redacted': false},
+            {'questionId': 'label', 'answerCount': 1},
+            {'questionId': 'layout', 'answerCount': 1},
           ],
         },
       },
@@ -527,8 +527,9 @@ abstract final class TimelinePreviewFixtures {
       body('tool.user-input.question.0.option.1.label', '舒展'),
       body('tool.user-input.question.0.option.1.description', '增加段落留白'),
       body('tool.user-input.answer.0.0', '紧凑'),
-      body('tool.user-input.question.1.header', '不会公开的凭据'),
-      body('tool.user-input.answer.1.0', 'preview-secret-must-stay-hidden'),
+      body('tool.user-input.question.1.header', '发布标签'),
+      body('tool.user-input.question.1.body', '输入发布标签。'),
+      body('tool.user-input.answer.1.0', '下一个版本'),
     ],
   );
 
@@ -589,7 +590,7 @@ abstract final class TimelinePreviewFixtures {
       'userInput': {
         'interactionId': 'preview-interaction-cancelled',
         'questions': [
-          {'id': 'env', 'isSecret': false, 'optionCount': 0},
+          {'id': 'env', 'optionCount': 0},
         ],
         'state': {'kind': 'cancelled', 'answers': []},
       },

@@ -60,6 +60,8 @@ Host <alias>
 
 持久 SSH profile、规范项目路径及具体活动 Executor 是三个独立事实。工作树、审查绑定与清理须同时核对原端点和路径，旧句柄不能通过别名自动查询新连接。审查的只读归属核验复用原连接，不主动建连、上传或创建模型授权；原连接不可用时明确拒绝。普通显式创建、恢复与用户重新连接仍可创建新的执行绑定。
 
+Native 与 ACP 装配复用 SSH backend 已解析的 `WorkspaceExecutionBinding` 和执行环境。命令、补丁、Git、LSP 与传输使用这一组物理工作区事实。传输登记共用原端点、规范根、会话身份和取消边界，续接仍须验证原端点和根。Native 可继续提供独立的 Studio 宿主执行域，ACP 的本机协议工作目录只服务协议进程。
+
 SSH 项目支持 local 与 worktree；后者在远端仓库的 `.anywork/worktrees/<root-thread-id>/session` 中建立受管 Git 工作树。租约与生命周期按 [12.5](./12-collaboration.md#125-git-工作树worktree生命周期与故障恢复)，归档清理按 [17.16](./17-studio-storage.md#1716-会话归档与临时数据清理)。离线不表示目录不存在，失败保留原责任；不以递归目录删除兜底 Git 移除，也不清理未知目录或用户原件。
 
 持久远端项目、租约与端点比较使用标准 POSIX 绝对路径，由 `normalize_remote_absolute_path` 验证；命令与文件参数则交给所选执行域绑定 Executor 的 TargetPath，不在桌面折叠 `link/..`。操作只在目标端解析现有路径或祖先。执行域（`domain`）仅选择目标机器，不再保留 `CommandAccess`（`WorkspaceOnly` / `HostGranted` / `HostApproval`）或 `allow_workspace_escape`；专用工作区文件工具继续遵守真实 `Confined` 边界，`apply_patch` 与 `tools.exec` 不设越出工作区限制但仍严格执行只读约束、显式 `writablePaths` 写纪律与存在目录校验。普通路径检查与操作之间仍存在文件系统竞争，不宣称提供沙箱。

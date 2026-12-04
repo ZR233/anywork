@@ -146,7 +146,6 @@ class _UserInputViewState extends State<UserInputView> {
             _ensureSubmitVisible();
           },
           onTextChanged: (_) => setState(() {}),
-          onSubmitted: advance,
         ),
         if (widget.error case final error?) ...[
           const SizedBox(height: 8),
@@ -236,7 +235,6 @@ class _UserInputViewState extends State<UserInputView> {
       if (left.id != right.id ||
           left.header != right.header ||
           left.question != right.question ||
-          left.isSecret != right.isSecret ||
           left.options.length != right.options.length) {
         return false;
       }

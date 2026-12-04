@@ -2345,9 +2345,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get interactionCustomAnswerLabel => '自定义回答';
 
   @override
-  String get interactionSecretHint => '输入敏感信息';
-
-  @override
   String get interactionTextHint => '输入你的回答…';
 
   @override
@@ -4054,9 +4051,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get timelineUserInputOptions => '选项';
-
-  @override
-  String get timelineUserInputSecretHidden => '敏感回答已隐藏';
 
   @override
   String get settingsModelParametersUnknown => '模型参数未知';
@@ -6169,9 +6163,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get interactionDetailsApprovalDetailsReadOnly => '审批详情（只读）';
 
   @override
-  String get interactionDetailsSecretQuestionHidden => '敏感问题内容已隐藏';
-
-  @override
   String get interactionDetailsBudgetExceeded => '详情资源超出读取预算';
 
   @override
@@ -7513,6 +7504,9 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get timelineToolCallFallback => '工具调用';
+
+  @override
+  String get timelineWorkDetailsLimited => '部分工作详情超出显示上限，仍可展开可读内容。';
 
   @override
   String get timelineToolArgumentsIncompleteTitle => '工具参数不完整';

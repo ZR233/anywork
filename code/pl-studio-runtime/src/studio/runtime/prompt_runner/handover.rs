@@ -117,7 +117,7 @@ impl StudioRuntime {
         host_thread_id: &str,
         interaction: &crate::InteractionRequest,
     ) -> Result<()> {
-        let (status, decision) = redacted_outcome(interaction);
+        let (status, decision) = interaction_outcome(interaction)?;
         let body = serde_json::json!({
             "childThreadId": child_thread_id,
             "interactionId": interaction.interaction_id,
@@ -158,12 +158,11 @@ impl StudioRuntime {
     }
 }
 
-/// The main-session-facing summary of a decision, with secret answers withheld.
-///
-/// The child keeps the accepted values; only the notice is redacted, exactly like the existing
-/// timeline projection of a secret question.
-fn redacted_outcome(interaction: &crate::InteractionRequest) -> (&'static str, serde_json::Value) {
-    match (interaction.status(), interaction.resolution()) {
+/// The main-session-facing decision derived from the original interaction.
+fn interaction_outcome(
+    interaction: &crate::InteractionRequest,
+) -> Result<(&'static str, serde_json::Value)> {
+    Ok(match (interaction.status(), interaction.resolution()) {
         // A cancelled or expired request produced no user decision at all; the notice must not imply
         // that the child has an answer or a permission it never received.
         (crate::InteractionStatus::Cancelled, _) => ("cancelled", serde_json::Value::Null),
@@ -177,24 +176,10 @@ fn redacted_outcome(interaction: &crate::InteractionRequest) -> (&'static str, s
                 crate::InteractionContent::UserInput(value) => value.questions(),
                 crate::InteractionContent::ToolApproval(_) => &[],
             };
-            let answers = questions
-                .iter()
-                .filter_map(|question| {
-                    let answer = resolution.answers.get(&question.id)?;
-                    if answer.answers.is_empty() {
-                        return None;
-                    }
-                    let projected = if question.is_secret {
-                        crate::ThreadToolUserInputAnswer::redacted(question.id.clone())
-                    } else {
-                        crate::ThreadToolUserInputAnswer::new(
-                            question.id.clone(),
-                            answer.answers.clone(),
-                        )
-                    };
-                    serde_json::to_value(projected).ok()
-                })
-                .collect::<Vec<_>>();
+            let answers = crate::studio::thread_projection::project_question_answers(
+                questions,
+                &resolution.answers,
+            )?;
             (
                 "resolved",
                 serde_json::json!({
@@ -219,7 +204,7 @@ fn redacted_outcome(interaction: &crate::InteractionRequest) -> (&'static str, s
         ),
         // A terminal record without a stored resolution cannot claim any decision.
         (_, None) => ("unrecorded", serde_json::Value::Null),
-    }
+    })
 }
 
 /// Wording that matches what the decision actually means for the child.

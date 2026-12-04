@@ -4,7 +4,9 @@ impl LspRuntimeRegistry {
     pub async fn reset_lsp(&self, scope: LspScope) -> LspResult<()> {
         if self.is_global && scope == LspScope::All {
             for partition in self.partition_views() {
-                partition.reset_partition(&scope).await?;
+                if !partition.execution_closed() {
+                    partition.reset_partition(&scope).await?;
+                }
             }
             return Ok(());
         }
@@ -14,7 +16,7 @@ impl LspRuntimeRegistry {
     async fn reset_partition(&self, scope: &LspScope) -> LspResult<()> {
         let roots = {
             let mut state = self.state.lock().await;
-            if state.closed {
+            if state.closed || self.execution_closed() {
                 return Err(LspRuntimeError::Unavailable(
                     "LSP runtime is stopped".into(),
                 ));

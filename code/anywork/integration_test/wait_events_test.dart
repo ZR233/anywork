@@ -208,7 +208,7 @@ void main() {
         );
         final matches = <WorkGroupToolCall>[];
         for (final work in groups) {
-          final members = await lease.loadWorkGroupMembers(work);
+          final members = (await lease.loadWorkGroupMembers(work)).members;
           matches.addAll(
             members.whereType<WorkGroupToolCall>().where(
               // Earlier work groups can still show this call as running.

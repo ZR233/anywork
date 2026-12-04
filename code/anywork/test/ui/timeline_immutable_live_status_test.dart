@@ -297,7 +297,19 @@ void main() {
           hasMoreOlder: false,
           revision: reset.revision,
         );
-        feed.onLoadMembers = (_, _) async => members;
+        feed.onLoadMembers = (_, _, cursor) async => switch (cursor) {
+          null => WorkGroupMemberPage(
+            members: members,
+            limitedMembers: [parent.id],
+            next: 'page-two',
+          ),
+          'page-two' => WorkGroupMemberPage(
+            members: [
+              forwardingTool(callId: 'third', seq: 5, name: 'Page two tool'),
+            ],
+          ),
+          _ => throw StateError('Unexpected work group cursor'),
+        };
       };
     final graph = testAppGraph(
       transport: transport,
@@ -375,6 +387,10 @@ void main() {
     expect(find.text('Second operation · Completed'), findsOneWidget);
     expect(find.text('exec · Completed'), findsNothing);
     expect(feed.memberRequests, isEmpty);
+    final limitedNotice = find.text(
+      'Some work details exceed the display limit. Available content can still be opened.',
+    );
+    expect(limitedNotice, findsNothing);
 
     await tester.tap(
       find.byKey(const ValueKey('completion-run-header:work:2')),
@@ -389,7 +405,38 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('Second operation · Completed'), findsNWidgets(2));
     expect(find.text('exec · Completed'), findsNothing);
-    expect(feed.memberRequests, [(afterSeq: 1, beforeSeq: 5)]);
+    expect(feed.memberRequests, [(afterSeq: 1, beforeSeq: 5, cursor: null)]);
+    expect(limitedNotice, findsOneWidget);
+
+    final nextPage = find.byTooltip('Next page');
+    await tester.ensureVisible(nextPage);
+    await tester.pump();
+    await tester.tap(nextPage);
+    await pumpClientUntil(
+      tester,
+      () => find.text('Page two tool · Completed').evaluate().isNotEmpty,
+      'next historical member page',
+    );
+    expect(find.text('Inspect project · Completed'), findsOneWidget);
+    expect(limitedNotice, findsNothing);
+    expect(feed.memberRequests.last, (
+      afterSeq: 1,
+      beforeSeq: 5,
+      cursor: 'page-two',
+    ));
+
+    final previousPage = find.byTooltip('Previous page');
+    await tester.ensureVisible(previousPage);
+    await tester.pump();
+    await tester.tap(previousPage);
+    await pumpClientUntil(
+      tester,
+      () => find.text('Inspect project · Completed').evaluate().length == 2,
+      'previous historical member page',
+    );
+    expect(find.text('Page two tool · Completed'), findsNothing);
+    expect(limitedNotice, findsOneWidget);
+    expect(feed.memberRequests.last, (afterSeq: 1, beforeSeq: 5, cursor: null));
 
     for (final scope in [
       find.byType(CompletionRunConnector),
@@ -711,7 +758,8 @@ void main() {
       addTearDown(() {
         if (!member.isCompleted) member.complete(const []);
       });
-      feed.onLoadMembers = (_, _) => member.future;
+      feed.onLoadMembers = (_, _, _) async =>
+          WorkGroupMemberPage(members: await member.future);
       final receipt = jsonEncode([
         {
           'fileDisplay': {
@@ -839,7 +887,7 @@ void main() {
         () => feed.memberRequests.isNotEmpty,
         'work group disclosed',
       );
-      expect(feed.memberRequests, [(afterSeq: 1, beforeSeq: 4)]);
+      expect(feed.memberRequests, [(afterSeq: 1, beforeSeq: 4, cursor: null)]);
       await tester.tap(disclosure);
       await tester.pump();
       member.complete(const [
@@ -854,15 +902,17 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Retired summary', findRichText: true), findsNothing);
 
-      feed.onLoadMembers = (_, _) async => const [
-        WorkGroupReasoning(
-          id: 'reasoning-2',
-          seq: 2,
-          text: 'Sealed body',
-          summary: 'Sealed reasoning',
-          outcome: 'completed',
-        ),
-      ];
+      feed.onLoadMembers = (_, _, _) async => WorkGroupMemberPage(
+        members: const [
+          WorkGroupReasoning(
+            id: 'reasoning-2',
+            seq: 2,
+            text: 'Sealed body',
+            summary: 'Sealed reasoning',
+            outcome: 'completed',
+          ),
+        ],
+      );
       await tester.tap(disclosure);
       await pumpClientUntil(
         tester,
@@ -873,8 +923,8 @@ void main() {
         'fresh work member visible',
       );
       expect(feed.memberRequests, [
-        (afterSeq: 1, beforeSeq: 4),
-        (afterSeq: 1, beforeSeq: 4),
+        (afterSeq: 1, beforeSeq: 4, cursor: null),
+        (afterSeq: 1, beforeSeq: 4, cursor: null),
       ]);
       expect(
         find.text('Final answer from turn 1', findRichText: true),

@@ -5908,7 +5908,7 @@ class DemoStudioTransport extends StudioTransport
     final fields = <String, String>{};
     for (var i = 0; i < payload.questions.length; i++) {
       final question = payload.questions[i];
-      if (question.isSecret) continue;
+
       final prefix = 'tool.user-input.question.$i';
       fields['$prefix.header'] = question.header;
       fields['$prefix.body'] = question.question;
@@ -5955,21 +5955,17 @@ class DemoStudioTransport extends StudioTransport
                 'interactionId': interaction.id,
                 'questions': [
                   for (final question in payload.questions)
-                    {
-                      'id': question.id,
-                      'isSecret': question.isSecret,
-                      'optionCount': question.options.length,
-                    },
+                    {'id': question.id, 'optionCount': question.options.length},
                 ],
                 'state': {
                   'kind': 'resolved',
                   'answers': [
                     for (final question in payload.questions)
-                      {
-                        'questionId': question.id,
-                        'answerCount': answers[question.id]?.length ?? 0,
-                        'redacted': question.isSecret,
-                      },
+                      if (answers[question.id]?.isNotEmpty ?? false)
+                        {
+                          'questionId': question.id,
+                          'answerCount': answers[question.id]!.length,
+                        },
                   ],
                 },
               },
@@ -7580,7 +7576,7 @@ final theme = pureStudioTheme();
               id: agentSessionPlanConfirmationQuestionId,
               header: 'Plan',
               question: document.markdown,
-              isSecret: false,
+
               options: [
                 UserQuestionOptionView(
                   label: agentSessionPlanApproveAnswer,
@@ -7664,7 +7660,7 @@ final theme = pureStudioTheme();
                       id: 'driver-question',
                       header: 'Driver',
                       question: 'Continue?',
-                      isSecret: false,
+
                       options: [],
                     ),
                   ],

@@ -4,7 +4,8 @@
 use crate::ChatTerminalOutcome;
 use crate::history::{
     EventPayloadEnvelope, HistoryBodyManifestEntry, HistoryBodyRole, HistoryEntityKind,
-    HistoryEntityState, HistoryEventKind, HistoryEventRecord, decode_event_envelope,
+    HistoryEntityState, HistoryEventKind, HistoryEventMeta, HistoryEventRecord,
+    decode_event_envelope,
 };
 
 use super::models::{BodyRef, WorkGroupMember};
@@ -108,12 +109,13 @@ fn non_empty_str(value: Option<&serde_json::Value>) -> Option<&str> {
 }
 
 #[must_use]
-pub fn fallback_work_group_member(record: &HistoryEventRecord, reason: String) -> WorkGroupMember {
+pub fn fallback_work_group_member(
+    record: &HistoryEventRecord,
+    id: String,
+    reason: String,
+) -> WorkGroupMember {
     WorkGroupMember::Fallback {
-        id: record
-            .entity_id
-            .clone()
-            .unwrap_or_else(|| record.event_id.clone()),
+        id,
         seq: record.seq,
         event_id: record.event_id.clone(),
         event_kind: record.kind.as_str().to_owned(),
@@ -137,29 +139,13 @@ fn decode_reasoning_member(
     )
     .unwrap_or_else(|| text.chars().take(120).collect());
     let body_ref = find_primary_body_ref(envelope, &record.event_id, &["body"]);
-    let outcome = match non_empty_str(envelope.data.get("outcome").and_then(|o| o.get("kind"))) {
-        Some("succeeded" | "completed") => "completed".to_owned(),
-        Some("failed") => "failed".to_owned(),
-        Some("cancelled") => "cancelled".to_owned(),
-        Some("streaming") => "running".to_owned(),
-        _ => {
-            let label = outcome_label(&envelope.meta.state);
-            if record.kind == HistoryEventKind::ReasoningCompleted
-                && matches!(label, "active" | "unknown")
-            {
-                "completed".to_owned()
-            } else {
-                label.to_owned()
-            }
-        }
-    };
     WorkGroupMember::Reasoning {
         id: entity_id,
         seq: record.seq,
         text,
         summary,
         body_ref,
-        outcome,
+        outcome: reasoning_outcome(&record.kind, &envelope.meta.state, &envelope.data).to_owned(),
         started_at_ms: envelope.meta.started_at.or(occurred_at_ms),
         finished_at_ms: envelope.meta.finished_at,
     }
@@ -176,29 +162,9 @@ fn decode_tool_call_member(
     entity_id: String,
     occurred_at_ms: Option<i64>,
 ) -> WorkGroupMember {
-    let call_id = record
-        .call_id
-        .clone()
-        .or_else(|| envelope.meta.tool.as_ref().map(|t| t.call_id.clone()))
-        .unwrap_or(entity_id);
-    let tool_name = record
-        .tool_name
-        .clone()
-        .or_else(|| envelope.meta.tool.as_ref().map(|t| t.name.clone()))
-        .unwrap_or_else(|| "tool".into());
-    let status = match record.kind {
-        HistoryEventKind::ToolCalled => "running".to_owned(),
-        HistoryEventKind::ToolWaitingApproval => "awaitingApproval".to_owned(),
-        HistoryEventKind::ToolBackgrounded => "backgrounded".to_owned(),
-        HistoryEventKind::ToolCancelRequested => "cancelling".to_owned(),
-        _ => envelope
-            .data
-            .get("state")
-            .and_then(|s| s.get("kind"))
-            .and_then(|v| v.as_str())
-            .unwrap_or_else(|| outcome_label(&envelope.meta.state))
-            .to_owned(),
-    };
+    let (call_id, tool_name) = tool_identity(record, &envelope.meta, &entity_id);
+    let call_id = call_id.to_owned();
+    let tool_name = tool_name.to_owned();
     let arguments = find_inline_text(
         envelope,
         &[HistoryBodyRole::ToolArguments.as_str()],
@@ -226,7 +192,7 @@ fn decode_tool_call_member(
             .get("execution")
             .and_then(decode_execution)
             .map(Box::new),
-        status,
+        status: tool_status(&record.kind, &envelope.meta.state, &envelope.data).to_owned(),
         summary: tool_name,
         arguments,
         result_preview,
@@ -287,33 +253,12 @@ fn decode_agent_member(
         .unwrap_or(&name)
         .to_owned();
 
-    let status = match non_empty_str(envelope.data.get("outcome").and_then(|o| o.get("kind"))) {
-        Some("queued" | "running") => "running",
-        Some("succeeded" | "completed") => "completed",
-        Some("failed" | "denied") => "failed",
-        Some("cancelled") => "cancelled",
-        _ => match record.kind {
-            HistoryEventKind::AgentSpawned => "running",
-            _ => match &envelope.meta.state {
-                HistoryEntityState::Unknown | HistoryEntityState::KnownActive { .. } => "running",
-                HistoryEntityState::KnownTerminal { outcome } => match outcome {
-                    ChatTerminalOutcome::Completed | ChatTerminalOutcome::Transferred => {
-                        "completed"
-                    }
-                    ChatTerminalOutcome::Failed => "failed",
-                    ChatTerminalOutcome::Cancelled => "cancelled",
-                },
-            },
-        },
-    }
-    .to_owned();
-
     WorkGroupMember::Agent {
         id: entity_id,
         seq: record.seq,
         agent_id,
         name,
-        status,
+        status: agent_status(&record.kind, &envelope.meta.state, &envelope.data).to_owned(),
         summary,
         payload_json: record.payload_json.clone(),
         started_at_ms: envelope.meta.started_at.or(occurred_at_ms),
@@ -367,42 +312,296 @@ fn decode_skill_member(
     }
 }
 
+fn tool_identity<'a>(
+    record: &'a HistoryEventRecord,
+    meta: &'a HistoryEventMeta,
+    entity_id: &'a str,
+) -> (&'a str, &'a str) {
+    let call = record
+        .call_id
+        .as_deref()
+        .or_else(|| meta.tool.as_ref().map(|tool| tool.call_id.as_str()))
+        .unwrap_or(entity_id);
+    let name = record
+        .tool_name
+        .as_deref()
+        .or_else(|| meta.tool.as_ref().map(|tool| tool.name.as_str()))
+        .unwrap_or("tool");
+    (call, name)
+}
+
+fn reasoning_outcome<'a>(
+    kind: &HistoryEventKind,
+    state: &HistoryEntityState,
+    data: &'a serde_json::Value,
+) -> &'a str {
+    match non_empty_str(data.get("outcome").and_then(|o| o.get("kind"))) {
+        Some("succeeded" | "completed") => "completed",
+        Some("failed") => "failed",
+        Some("cancelled") => "cancelled",
+        Some("streaming") => "running",
+        _ => {
+            let label = outcome_label(state);
+            if *kind == HistoryEventKind::ReasoningCompleted
+                && matches!(label, "active" | "unknown")
+            {
+                "completed"
+            } else {
+                label
+            }
+        }
+    }
+}
+
+fn tool_status<'a>(
+    kind: &HistoryEventKind,
+    state: &HistoryEntityState,
+    data: &'a serde_json::Value,
+) -> &'a str {
+    match kind {
+        HistoryEventKind::ToolCalled => "running",
+        HistoryEventKind::ToolWaitingApproval => "awaitingApproval",
+        HistoryEventKind::ToolBackgrounded => "backgrounded",
+        HistoryEventKind::ToolCancelRequested => "cancelling",
+        _ => data
+            .get("state")
+            .and_then(|s| s.get("kind"))
+            .and_then(|v| v.as_str())
+            .unwrap_or_else(|| outcome_label(state)),
+    }
+}
+
+fn agent_status(
+    kind: &HistoryEventKind,
+    state: &HistoryEntityState,
+    data: &serde_json::Value,
+) -> &'static str {
+    match non_empty_str(data.get("outcome").and_then(|o| o.get("kind"))) {
+        Some("queued" | "running") => "running",
+        Some("succeeded" | "completed") => "completed",
+        Some("failed" | "denied") => "failed",
+        Some("cancelled") => "cancelled",
+        _ => match kind {
+            HistoryEventKind::AgentSpawned => "running",
+            _ => match state {
+                HistoryEntityState::Unknown | HistoryEntityState::KnownActive { .. } => "running",
+                HistoryEntityState::KnownTerminal { outcome } => match outcome {
+                    ChatTerminalOutcome::Completed | ChatTerminalOutcome::Transferred => {
+                        "completed"
+                    }
+                    ChatTerminalOutcome::Failed => "failed",
+                    ChatTerminalOutcome::Cancelled => "cancelled",
+                },
+            },
+        },
+    }
+}
+
+fn work_kind_matches(record: &HistoryEventRecord, kind: &HistoryEntityKind) -> bool {
+    !matches!(
+        record.kind,
+        HistoryEventKind::ToolCalled
+            | HistoryEventKind::ToolWaitingApproval
+            | HistoryEventKind::ToolBackgrounded
+            | HistoryEventKind::ToolCancelRequested
+            | HistoryEventKind::ToolCompleted
+    ) || matches!(
+        kind,
+        HistoryEntityKind::ToolCall | HistoryEntityKind::Interaction
+    )
+}
+
+#[derive(Debug)]
+pub(super) enum WorkGroupMemberHead {
+    Tool {
+        name: String,
+        failed: bool,
+        cancelled: bool,
+        start: i64,
+        end: Option<i64>,
+    },
+    Reasoning {
+        failed: bool,
+        cancelled: bool,
+    },
+    Agent {
+        failed: bool,
+        cancelled: bool,
+    },
+    Other,
+    Invalid,
+}
+
+impl WorkGroupMemberHead {
+    pub(super) fn merge(&mut self, mut next: Self) {
+        if matches!(next, Self::Invalid) {
+            return;
+        }
+        if let (
+            Self::Tool {
+                name, start, end, ..
+            },
+            Self::Tool {
+                name: next_name,
+                start: next_start,
+                end: next_end,
+                ..
+            },
+        ) = (&*self, &mut next)
+        {
+            next_name.clone_from(name);
+            *next_start = *start;
+            *next_end = next_end.or(*end);
+        }
+        *self = next;
+    }
+}
+
+// Read display state without deserializing the body manifest or constructing detail DTOs.
+pub(super) fn work_group_member_head(
+    record: &HistoryEventRecord,
+    member_id: Option<String>,
+) -> (String, WorkGroupMemberHead) {
+    #[derive(serde::Deserialize)]
+    struct HeadEnvelope {
+        #[serde(rename = "contract")]
+        _contract: String,
+        #[serde(rename = "type")]
+        _item_type: String,
+        meta: HistoryEventMeta,
+        data: serde_json::Value,
+    }
+    use WorkGroupMemberHead as Head;
+    let fallback = || {
+        (
+            member_id
+                .clone()
+                .or_else(|| record.entity_id.clone())
+                .unwrap_or_else(|| record.event_id.clone()),
+            Head::Invalid,
+        )
+    };
+    if record.payload_schema != "anywork.event/1" {
+        return fallback();
+    }
+    let Ok(HeadEnvelope { meta, data, .. }) = serde_json::from_str(&record.payload_json) else {
+        return fallback();
+    };
+    if member_id.is_some() && !work_kind_matches(record, &meta.entity_kind) {
+        return fallback();
+    }
+    let entity = member_id
+        .as_deref()
+        .or(record.entity_id.as_deref())
+        .unwrap_or(&meta.entity_id);
+    match meta.entity_kind {
+        HistoryEntityKind::ToolCall | HistoryEntityKind::Interaction => {
+            let (call, name) = tool_identity(record, &meta, &meta.entity_id);
+            if member_id
+                .as_deref()
+                .is_some_and(|id| id.strip_prefix("call:") != Some(call))
+            {
+                return fallback();
+            }
+            let status = tool_status(&record.kind, &meta.state, &data);
+            (
+                format!("call:{call}"),
+                Head::Tool {
+                    name: name.to_owned(),
+                    failed: matches!(status, "failed" | "denied"),
+                    cancelled: matches!(status, "cancelled" | "interrupted"),
+                    start: meta
+                        .started_at
+                        .or(record.occurred_at)
+                        .unwrap_or(record.recorded_at),
+                    end: meta.finished_at,
+                },
+            )
+        }
+        HistoryEntityKind::Reasoning => {
+            let status = reasoning_outcome(&record.kind, &meta.state, &data);
+            (
+                entity.to_owned(),
+                Head::Reasoning {
+                    failed: status == "failed",
+                    cancelled: status == "cancelled",
+                },
+            )
+        }
+        HistoryEntityKind::Agent => {
+            let status = agent_status(&record.kind, &meta.state, &data);
+            (
+                entity.to_owned(),
+                Head::Agent {
+                    failed: matches!(status, "failed" | "denied"),
+                    cancelled: status == "cancelled",
+                },
+            )
+        }
+        HistoryEntityKind::FileChange | HistoryEntityKind::Skill => {
+            (entity.to_owned(), Head::Other)
+        }
+        _ => fallback(),
+    }
+}
+
 /// Decodes one `HistoryEventRecord` into a `WorkGroupMember`. Returns `None` when the record
 /// has no valid `anywork.event/1` envelope or represents a non-member entity kind.
 #[must_use]
 pub fn decode_work_group_member(record: &HistoryEventRecord) -> Option<WorkGroupMember> {
+    decode_member(record, &decode_event_envelope(record).ok()?, None)
+}
+
+pub(crate) fn decode_history_work_member(
+    record: &HistoryEventRecord,
+    envelope: &EventPayloadEnvelope,
+    id: &str,
+) -> Option<WorkGroupMember> {
+    decode_member(record, envelope, Some(id))
+}
+
+fn decode_member(
+    record: &HistoryEventRecord,
+    envelope: &EventPayloadEnvelope,
+    member_id: Option<&str>,
+) -> Option<WorkGroupMember> {
+    if member_id.is_some() && !work_kind_matches(record, &envelope.meta.entity_kind) {
+        return None;
+    }
     let occurred_at_ms = record.occurred_at.or(Some(record.recorded_at));
-    let envelope = decode_event_envelope(record).ok()?;
-    let entity_id = record
-        .entity_id
-        .clone()
+    let entity_id = member_id
+        .map(str::to_owned)
+        .or_else(|| record.entity_id.clone())
         .unwrap_or_else(|| envelope.meta.entity_id.clone());
 
     match envelope.meta.entity_kind {
         HistoryEntityKind::Reasoning => Some(decode_reasoning_member(
             record,
-            &envelope,
+            envelope,
             entity_id,
             occurred_at_ms,
         )),
-        HistoryEntityKind::ToolCall | HistoryEntityKind::Interaction => Some(
-            decode_tool_call_member(record, &envelope, entity_id, occurred_at_ms),
-        ),
+        HistoryEntityKind::ToolCall | HistoryEntityKind::Interaction => {
+            let member = decode_tool_call_member(record, envelope, entity_id, occurred_at_ms);
+            member_id
+                .is_none_or(|id| id == member.id())
+                .then_some(member)
+        }
         HistoryEntityKind::Agent => Some(decode_agent_member(
             record,
-            &envelope,
+            envelope,
             entity_id,
             occurred_at_ms,
         )),
         HistoryEntityKind::FileChange => Some(decode_file_change_member(
             record,
-            &envelope,
+            envelope,
             entity_id,
             occurred_at_ms,
         )),
         HistoryEntityKind::Skill => Some(decode_skill_member(
             record,
-            &envelope,
+            envelope,
             entity_id,
             occurred_at_ms,
         )),
@@ -413,6 +612,11 @@ pub fn decode_work_group_member(record: &HistoryEventRecord) -> Option<WorkGroup
 /// Merges an incoming `WorkGroupMember` update into an existing folded member entry,
 /// preserving initial discovery fields (`started_at_ms`, `arguments`, `bodies`, etc.).
 pub fn merge_work_group_member(existing: &mut WorkGroupMember, incoming: WorkGroupMember) {
+    if matches!(incoming, WorkGroupMember::Fallback { .. })
+        && !matches!(existing, WorkGroupMember::Fallback { .. })
+    {
+        return;
+    }
     match (existing, incoming) {
         (
             WorkGroupMember::ToolCall {

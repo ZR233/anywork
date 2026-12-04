@@ -160,8 +160,8 @@ async fn cold_recovery_interrupts_a_suspended_plan_without_replaying_its_program
 #[tokio::test]
 async fn ordinary_question_answer_resumes_the_original_program_and_turn() -> Result<()> {
     use pl_provider_fixture::{
-        GUI_QUESTION_HISTORY_NOTES_ANSWER, GUI_QUESTION_HISTORY_PROMPT,
-        GUI_QUESTION_HISTORY_STYLE_ANSWER, GUI_QUESTION_HISTORY_TOKEN_ANSWER, RequestMatch,
+        GUI_QUESTION_HISTORY_LABEL_ANSWER, GUI_QUESTION_HISTORY_NOTES_ANSWER,
+        GUI_QUESTION_HISTORY_PROMPT, GUI_QUESTION_HISTORY_STYLE_ANSWER, RequestMatch,
     };
     use pl_studio_runtime::{InteractionResolution, UserInputResolution};
     let continuation = pl_provider_fixture::ReplyStage::new();
@@ -215,11 +215,6 @@ async fn ordinary_question_answer_resumes_the_original_program_and_turn() -> Res
         let mut saw_program = false;
         while !saw_question || !saw_program {
             let event = feed.next_event().await.context("feed ended before tool history")?;
-            ensure!(
-                !serde_json::to_string(&event)?.contains(GUI_QUESTION_HISTORY_TOKEN_ANSWER),
-                "the live conversation feed disclosed the sensitive answer in {:?}",
-                std::mem::discriminant(&event)
-            );
             if let ConversationEvent::Timeline(TimelinePatch::Append { items }) = event {
                 for item in items {
                     match item {
@@ -231,6 +226,7 @@ async fn ordinary_question_answer_resumes_the_original_program_and_turn() -> Res
                             for (position, expected) in [
                                 GUI_QUESTION_HISTORY_STYLE_ANSWER,
                                 GUI_QUESTION_HISTORY_NOTES_ANSWER,
+                                GUI_QUESTION_HISTORY_LABEL_ANSWER,
                             ]
                             .into_iter()
                             .enumerate()
@@ -246,13 +242,8 @@ async fn ordinary_question_answer_resumes_the_original_program_and_turn() -> Res
                         }
                         TimelineItem::WorkGroup { after_boundary_seq, before_boundary_seq, .. } => {
                             let members = feed
-                                .load_work_group_members(after_boundary_seq, before_boundary_seq)
-                                .await?;
-                            ensure!(
-                                !serde_json::to_string(&members)?
-                                    .contains(GUI_QUESTION_HISTORY_TOKEN_ANSWER),
-                                "the public work group disclosed the sensitive answer"
-                            );
+                                .load_work_group_members(after_boundary_seq, before_boundary_seq, None, 32)
+                                .await?.members;
                             saw_program |= members.iter().any(|member| {
                                 matches!(member, pl_studio_runtime::timeline::WorkGroupMember::ToolCall {
                                     tool_name, status, ..
@@ -276,19 +267,15 @@ async fn ordinary_question_answer_resumes_the_original_program_and_turn() -> Res
             let detail = reader.read_event(original.event_id.clone(), demand()).await?;
             let envelope = decode_event_envelope(&detail)?;
             ensure!(
-                !detail.payload_json.contains(GUI_QUESTION_HISTORY_TOKEN_ANSWER),
-                "the public {tool} event disclosed the sensitive answer"
-            );
-            ensure!(
                 envelope.bodies.iter().all(|body|
-                    body.key != "native.tool-task.v2" && body.key != "tool.output-artifacts"
+                    body.key != "native.tool-task.v2"
                 ),
                 "the public {tool} event advertised a private body"
             );
             let listed = reader.list_bodies(original.event_id.clone(), None, demand()).await?;
             ensure!(
-                listed.entries.iter().all(|entry| entry.reference.body_key != "tool.output-artifacts"),
-                "the public {tool} body list advertised the private artifacts"
+                listed.entries.iter().all(|entry| entry.reference.body_key != "native.tool-task.v2"),
+                "the public {tool} body list advertised an internal receipt"
             );
         }
         reader.close().await;
@@ -311,15 +298,14 @@ async fn transparent_program_forwarding_preserves_each_questions_public_result()
 
     const PROMPT: &str = "Resolve two question fixtures";
     const CALL: &str = "forward-two-questions";
-    const SECRET: &str = "synthetic-first-question-secret";
-    const PUBLIC: &str = "synthetic-second-question-public";
+    const FIRST: &str = "synthetic-first-question-answer";
+    const SECOND: &str = "synthetic-second-question-answer";
     let pause = ReplyStage::new();
     let arguments = json!({"input": r#"--! wake_ms=-1
-local args = {questions={{id="answer", header="Fixture", question="Value?", isSecret=true}}}
-local secret = tools.request_user_input(args)
-args.questions[1].isSecret = false
-local ordinary = tools.request_user_input(args)
-return {secret, ordinary}"#});
+local args = {questions={{id="answer", header="Fixture", question="Value?"}}}
+local first = tools.request_user_input(args)
+local second = tools.request_user_input(args)
+return {first, second}"#});
     let env = Environment::new(
         vec![
             prompt_step(
@@ -340,7 +326,7 @@ return {secret, ordinary}"#});
                 protocol: Protocol::ResponsesHttp,
                 request: RequestMatch::ToolOutput {
                     call_id: CALL.into(),
-                    marker: SECRET.into(),
+                    marker: FIRST.into(),
                     step: 1,
                 },
                 reply: support::held_reply(&pause, "forwarded-questions-accepted"),
@@ -360,7 +346,7 @@ return {secret, ordinary}"#});
         let feed = env.runtime.open_conversation_feed(&id, 64).await?;
         let (original, first) = pending_interaction(&feed, &input).await?;
         let first_id = first.interaction_id.clone();
-        for (index, answer) in [SECRET, PUBLIC].into_iter().enumerate() {
+        for (index, answer) in [FIRST, SECOND].into_iter().enumerate() {
             let pending = loop {
                 let (turn, pending) = pending_interaction(&feed, &input).await?;
                 ensure!(turn.id == original.id, "question moved to another Turn");
@@ -389,7 +375,7 @@ return {secret, ordinary}"#});
             .cloned()
             .context("private Program did not return both results")?;
         ensure!(private.len() == 2, "private Program lost a child result");
-        for (result, value) in private.iter().zip([SECRET, PUBLIC]) {
+        for (result, value) in private.iter().zip([FIRST, SECOND]) {
             ensure!(
                 result["answers"] == json!({"answer": {"answers": [value]}}),
                 "private provider result differed from the submitted answer"
@@ -410,8 +396,8 @@ return {secret, ordinary}"#});
                 })
             {
                 ensure!(
-                    !serde_json::to_string(&items)?.contains(SECRET),
-                    "live parent leaked the sensitive answer"
+                    !serde_json::to_string(&items)?.contains("native.tool-task.v2"),
+                    "live work advertised an internal receipt"
                 );
                 break;
             }
@@ -420,7 +406,10 @@ return {secret, ordinary}"#});
         pause.release();
         let terminal = support::terminal(&env.runtime, &id, Some(&input)).await?;
         ensure!(terminal.id == original.id && matches!(terminal.state, TurnState::Completed(_)));
-        let members = feed.load_work_group_members(None, None).await?;
+        let members = feed
+            .load_work_group_members(None, None, None, 32)
+            .await?
+            .members;
         ensure!(
             members.iter().any(|member| matches!(member,
                 WorkGroupMember::ToolCall { tool_name, status, .. }
@@ -428,8 +417,8 @@ return {secret, ordinary}"#});
             "work group lost the parent completion"
         );
         ensure!(
-            !serde_json::to_string(&members)?.contains(SECRET),
-            "work group leaked the sensitive answer"
+            !serde_json::to_string(&members)?.contains("native.tool-task.v2"),
+            "work group advertised an internal receipt"
         );
         feed.close().await;
         env.runtime.shutdown_runtime().await?;
@@ -445,7 +434,7 @@ return {secret, ordinary}"#});
             .events_page(HistoryEventsQuery::AllEvents, None, None, demand())
             .await?;
         let mut questions = 0;
-        let mut ordinary_visible = false;
+        let mut visible_answers = std::collections::BTreeSet::new();
         let mut parent_seen = false;
         for event in page
             .entries
@@ -453,11 +442,14 @@ return {secret, ordinary}"#});
             .filter(|event| event.kind == HistoryEventKind::ToolCompleted)
         {
             let detail = reader.read_event(event.event_id.clone(), demand()).await?;
-            ensure!(
-                !event.payload_json.contains(SECRET) && !detail.payload_json.contains(SECRET),
-                "cold history leaked the sensitive answer"
-            );
             let payload = decode_event_envelope(&detail)?;
+            ensure!(
+                payload
+                    .bodies
+                    .iter()
+                    .all(|entry| entry.key != "native.tool-task.v2"),
+                "cold history advertised an internal execution receipt"
+            );
             match event.tool_name.as_deref() {
                 Some("run_code") => {
                     ensure!(
@@ -467,41 +459,43 @@ return {secret, ordinary}"#});
                         "the real Program did not produce both forwarding identities"
                     );
                     ensure!(
-                        payload.bodies.iter().all(|entry| !matches!(
-                            entry.key.as_str(),
-                            "tool.result" | "tool.output-artifacts"
-                        )),
-                        "the cold parent advertised a duplicate result"
+                        payload
+                            .bodies
+                            .iter()
+                            .any(|entry| entry.key == "tool.output-artifacts"),
+                        "the cold parent lost its ordinary forwarded artifacts"
                     );
                     parent_seen = true;
                 }
                 Some("request_user_input") => {
                     questions += 1;
-                    if payload
-                        .bodies
-                        .iter()
-                        .any(|entry| entry.inline_text.as_deref() == Some(PUBLIC))
-                    {
-                        let artifacts = payload
+                    for answer in [FIRST, SECOND] {
+                        if payload
                             .bodies
                             .iter()
-                            .find(|entry| entry.key == "tool.output-artifacts")
-                            .and_then(|entry| entry.reference.clone())
-                            .context("the ordinary sibling lost its public artifact")?;
-                        let body = reader.read_body(artifacts.clone(), 0, 1024).await?;
-                        reader.verify_body(artifacts).await?;
-                        ensure!(
-                            std::str::from_utf8(&body.bytes)?.contains(PUBLIC),
-                            "ordinary artifact lost its answer"
-                        );
-                        ordinary_visible = true;
+                            .any(|entry| entry.inline_text.as_deref() == Some(answer))
+                        {
+                            let artifacts = payload
+                                .bodies
+                                .iter()
+                                .find(|entry| entry.key == "tool.output-artifacts")
+                                .and_then(|entry| entry.reference.clone())
+                                .context("the ordinary sibling lost its public artifact")?;
+                            let body = reader.read_body(artifacts.clone(), 0, 1024).await?;
+                            reader.verify_body(artifacts).await?;
+                            ensure!(
+                                std::str::from_utf8(&body.bytes)?.contains(answer),
+                                "ordinary artifact lost its answer"
+                            );
+                            visible_answers.insert(answer);
+                        }
                     }
                 }
                 _ => {}
             }
         }
         ensure!(
-            questions == 2 && ordinary_visible && parent_seen,
+            questions == 2 && visible_answers.len() == 2 && parent_seen,
             "cold history lost a tool result"
         );
         reader.close().await;
