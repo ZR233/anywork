@@ -319,6 +319,13 @@ struct Environment {
 
 impl Environment {
     fn new(endpoint: &str) -> Result<Self> {
+        Self::new_with_config(endpoint, |_| Ok(()))
+    }
+
+    fn new_with_config(
+        endpoint: &str,
+        configure: impl FnOnce(&mut StudioConfig) -> Result<()>,
+    ) -> Result<Self> {
         let temporary = tempfile::tempdir()?;
         let home = temporary.path().join("profile");
         let task = temporary.path().join("task");
@@ -354,6 +361,7 @@ impl Environment {
         config.runtime.tool_capabilities.mcp = false;
         config.skills.auto_learn = false;
         config.skills.system.enabled = false;
+        configure(&mut config)?;
         ConfigStore::new(ConfigPaths::from_config_dir(&home)).save(&config)?;
         std::fs::write(temporary.path().join("prompt.txt"), PROMPT)?;
         Ok(Self {
@@ -875,21 +883,22 @@ async fn acp_cli_uses_the_peer_with_missing_native_credentials() -> Result<()> {
     )
     .await?;
     // The compatible account is eligible for a real /models request without a key.
-    let environment = Environment::new(&format!("{}/openai", server.base_url()))?;
-    let store = ConfigStore::new(ConfigPaths::from_config_dir(&environment.home));
-    let mut config = store.load()?;
-    let mut native = AccountConfig::from_explicit_models(
-        pl_model::protocol::providers::deepseek::endpoint(Some(server.base_url())),
-        vec![ModelDefinition::compatible(MODEL)],
-    );
     const MISSING_TOKEN: &str = "ANYWK_REQUIRED_ACP_TEST_TOKEN";
-    native.bearer_token_env = Some(MISSING_TOKEN.into());
     let native_id = AccountId::new(format!("cli-native-{}", uuid::Uuid::new_v4()))?;
-    config.models.accounts.insert(native_id.clone(), native);
-    for route in config.mode_model_routes.values_mut() {
-        route.account_id = native_id.clone();
-    }
-    store.save(&config)?;
+    let environment =
+        Environment::new_with_config(&format!("{}/openai", server.base_url()), |config| {
+            let mut native = AccountConfig::from_explicit_models(
+                pl_model::protocol::providers::deepseek::endpoint(Some(server.base_url())),
+                vec![ModelDefinition::compatible(MODEL)],
+            );
+            native.bearer_token_env = Some(MISSING_TOKEN.into());
+            config.models.accounts.insert(native_id.clone(), native);
+            for route in config.mode_model_routes.values_mut() {
+                route.account_id = native_id.clone();
+            }
+            Ok(())
+        })?;
+    let store = ConfigStore::new(ConfigPaths::from_config_dir(&environment.home));
     let canonical = std::fs::read_to_string(store.paths().config_file())?;
 
     let root = environment.temporary.path();
