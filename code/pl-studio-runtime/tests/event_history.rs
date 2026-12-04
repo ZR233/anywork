@@ -13,35 +13,10 @@ use pl_studio_runtime::timeline::{
 };
 use pl_studio_runtime::{StudioProductFrame, StudioProductTopic, ThreadWorkspaceMode, TurnState};
 use std::path::Path;
-use support::{Environment, prompt_step, reached};
+use support::{Environment, pending_interaction, prompt_step, reached};
 
 fn demand() -> HistoryDemand {
     HistoryDemand::default()
-}
-
-async fn pending_interaction(
-    feed: &ConversationFeed,
-    input: &str,
-) -> Result<(
-    pl_studio_runtime::Turn,
-    pl_studio_runtime::InteractionRequest,
-)> {
-    loop {
-        let meta = feed.session_meta_snapshot();
-        if let Some(interaction) = meta.interactions.into_iter().find(|interaction| {
-            interaction.status() == pl_studio_runtime::InteractionStatus::Pending
-        }) && let Some(turn) = meta.active_turn
-            && turn.id == interaction.scope.turn_id
-            && turn.input_id.as_deref() == Some(input)
-            && matches!(turn.state, TurnState::Running(_))
-        {
-            return Ok((turn, interaction));
-        }
-        ensure!(
-            feed.next_event().await.is_some(),
-            "ConversationFeed ended before the original Turn suspended: {input}"
-        );
-    }
 }
 
 #[tokio::test]

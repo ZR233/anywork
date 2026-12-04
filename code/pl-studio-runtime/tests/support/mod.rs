@@ -178,6 +178,31 @@ fn ensure_completed(prompt: &str, turn: &pl_studio_runtime::Turn) -> Result<()> 
     Ok(())
 }
 
+pub async fn pending_interaction(
+    feed: &pl_studio_runtime::timeline::ConversationFeed,
+    input: &str,
+) -> Result<(
+    pl_studio_runtime::Turn,
+    pl_studio_runtime::InteractionRequest,
+)> {
+    loop {
+        let meta = feed.session_meta_snapshot();
+        if let Some(interaction) = meta.interactions.into_iter().find(|interaction| {
+            interaction.status() == pl_studio_runtime::InteractionStatus::Pending
+        }) && let Some(turn) = meta.active_turn
+            && turn.id == interaction.scope.turn_id
+            && turn.input_id.as_deref() == Some(input)
+            && matches!(turn.state, pl_studio_runtime::TurnState::Running(_))
+        {
+            return Ok((turn, interaction));
+        }
+        ensure!(
+            feed.next_event().await.is_some(),
+            "ConversationFeed ended before the original Turn suspended: {input}"
+        );
+    }
+}
+
 pub async fn terminal(
     runtime: &StudioRuntime,
     id: &str,
