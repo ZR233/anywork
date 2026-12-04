@@ -232,6 +232,13 @@ class _HistoricalWorkMemberState extends State<HistoricalWorkMemberView> {
   @override
   Widget build(BuildContext context) {
     _scheduleVisibility();
+    return TimelinePaintObserver(
+      onComposition: _scheduleVisibility,
+      child: _buildMember(context),
+    );
+  }
+
+  Widget _buildMember(BuildContext context) {
     final head = widget.head;
     final l10n = context.l10n;
     final body = _detail == null

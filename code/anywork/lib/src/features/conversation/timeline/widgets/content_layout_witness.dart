@@ -270,3 +270,50 @@ bool timelinePaintRectVisible(RenderBox content, Rect region) {
   }
   return true;
 }
+
+/// Notifies a mounted row when an animated disclosure or a retained layer is
+/// composited. Consumers defer state changes until after the frame.
+class TimelinePaintObserver extends SingleChildRenderObjectWidget {
+  const TimelinePaintObserver({
+    required this.onComposition,
+    required super.child,
+    super.key,
+  });
+
+  final VoidCallback onComposition;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _TimelinePaintObserverRender(onComposition);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    covariant _TimelinePaintObserverRender renderObject,
+  ) {
+    renderObject.onComposition = onComposition;
+  }
+}
+
+class _TimelinePaintObserverRender extends RenderProxyBox {
+  _TimelinePaintObserverRender(this.onComposition);
+
+  VoidCallback onComposition;
+  VoidCallback? _unregister;
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    super.paint(context, offset);
+    _unregister?.call();
+    _unregister = context.addCompositionCallback((layer) {
+      if (attached && layer.attached) onComposition();
+    });
+  }
+
+  @override
+  void detach() {
+    _unregister?.call();
+    _unregister = null;
+    super.detach();
+  }
+}
