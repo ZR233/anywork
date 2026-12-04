@@ -967,6 +967,25 @@ async fn agy_measurement_upgrades_the_estimated_terminal_in_place() -> Result<()
     assert_eq!(sample.reported_model.as_deref(), Some("gemini-4-neon"));
     assert_eq!(sample.model_id, None);
     assert_eq!(sample.sent_model, None);
+    let [summary] = global.summaries.as_slice() else {
+        panic!("expected measured AGY summary, got {:?}", global.summaries);
+    };
+    assert_eq!(
+        (&*summary.account_id, &*summary.model_id),
+        ("agy", "gemini-4-neon")
+    );
+    assert_eq!(summary.sample_count, 1);
+    assert_eq!(summary.completion_tokens, 120);
+    assert_eq!(summary.total_response_millis, 1_000);
+    assert_eq!(summary.tokens_per_second, 120.0);
+    assert!(
+        fixture
+            .service
+            .global()
+            .model_summary("agy", "gemini-4-neon")
+            .await
+            .is_none()
+    );
     assert_eq!(
         page.items[0].observation.usage_status,
         UsageReportStatus::Partial
@@ -1017,6 +1036,24 @@ async fn agy_measurement_upgrades_the_estimated_terminal_in_place() -> Result<()
         sink.try_submit(StatisticsInput::Terminal(Box::new(native))),
         Err(StatisticsAdmissionError::Invalid { .. })
     ));
+    // A cancelled prompt is not retained for measurement and never becomes a speed sample.
+    let mut cancelled = terminal("acp:cancelled", 90, 2_000);
+    cancelled.outcome = Outcome::Cancelled;
+    sink.try_submit(StatisticsInput::Terminal(Box::new(cancelled)))?;
+    settle(&fixture.store).await?;
+    let mut cancelled_measurement = measurement(&member.agent, "acp:cancelled", 500);
+    cancelled_measurement.prompt_index = 2;
+    assert!(matches!(
+        sink.try_submit(StatisticsInput::AcpMeasurement(cancelled_measurement)),
+        Err(StatisticsAdmissionError::Conflict { .. })
+    ));
+    settle(&fixture.store).await?;
+    fixture.service.global().initialize_projection().await;
+    let after_cancel = fixture.service.global().snapshot().await;
+    assert_eq!(after_cancel.history.len(), 1);
+    assert_eq!(after_cancel.summaries[0].sample_count, 1);
+    assert_eq!(after_cancel.summaries[0].completion_tokens, 120);
+
     drop(sink);
     drop(other);
     drop(invalid);

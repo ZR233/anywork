@@ -50,6 +50,7 @@ class _StatisticsConnectorState extends ConsumerState<StatisticsConnector> {
       onRefresh: viewModel.refresh,
       onSectionChanged: viewModel.selectSection,
       onPageChanged: viewModel.selectPage,
+      onOpenHistoryForModel: viewModel.openHistoryForModel,
     );
   }
 }
