@@ -116,6 +116,8 @@ struct DraftScope {
     discarding: bool,
     #[serde(default)]
     reopening: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reopen_workspace: Option<crate::studio::worktree::worktree_lease::WorkspaceIdentity>,
     #[serde(default)]
     start: Option<DraftStartRequest>,
 }
@@ -156,7 +158,7 @@ impl StudioRuntime {
                         .clone()
                         .context("reopening draft lacks its original operation")?;
                     let start = DraftStart::bind(paths.clone(), request)?;
-                    return studio.finish_reopening_local_draft(start, scope).await;
+                    return studio.finish_reopening_draft(start, scope).await;
                 }
                 active => active,
             };
@@ -202,6 +204,7 @@ impl StudioRuntime {
                         thread_id: draft.identity.thread_id.clone(),
                         discarding: false,
                         reopening: false,
+                        reopen_workspace: None,
                         start: None,
                     },
                 )?;
@@ -359,7 +362,7 @@ impl StudioRuntime {
         .await
     }
 
-    /// Returns an explicitly rejected local start to its original editable draft.
+    /// Reopens the input of an explicitly rejected attempt without removing its workspace.
     pub async fn reopen_session_draft(&self, request: DraftStartRequest) -> Result<SessionDraft> {
         let studio = self.clone();
         self.run_draft_command(async move {
@@ -409,19 +412,7 @@ impl StudioRuntime {
                                 .product_events
                                 .directory_facts(request.thread_id.as_str())
                                 .is_none()
-                            && (match draft.content.workspace_mode {
-                                ThreadWorkspaceMode::Local =>
-                                    lease.is_none()
-                                        && project.is_some_and(|project| {
-                                            project.kind == crate::WorkspaceKind::Project
-                                                && project.ssh_alias.is_none()
-                                        }),
-                                ThreadWorkspaceMode::Worktree =>
-                                    lease.as_ref().is_some_and(|lease| studio
-                                        .agent_facility
-                                        .worktrees
-                                        .is_durable(lease)),
-                            }),
+                            && (draft.content.workspace_mode == ThreadWorkspaceMode::Worktree || lease.is_none()),
                         StudioError::new(
                             StudioErrorCode::Conflict,
                             "first input still owns workspace or session resources",
@@ -433,24 +424,28 @@ impl StudioRuntime {
             })
             .await??;
 
-            if let Some(lease) = lease {
-                use crate::studio::worktree::worktree_lease::WorktreeLeaseState;
-                // A retained lease belongs to the old root. Publish a new editable
-                // draft only after copying its verified attachment resources.
-                if lease.state != WorktreeLeaseState::Preserved {
-                    studio
-                        .agent_facility
-                        .worktrees
-                        .preserve_failed_session_binding(&lease)
-                        .await?;
+            if scope.reopening {
+                return studio.finish_reopening_draft(start, scope).await;
+            }
+            let binding = if lease.is_none() && let Some(project) = project.filter(|project| project.kind == crate::WorkspaceKind::Project) {
+                match studio.rejected_draft_workspace(&start, project.ssh_alias.is_some(), scope.thread_id.as_str()).await {
+                    Ok(binding) => Some(binding),
+                    Err(error) => {
+                        tracing::warn!(%error, "preserving the rejected ACP workspace while reopening input");
+                        None
+                    }
                 }
-                studio
-                    .settle_session_worktree_failure(
-                        &lease.owner_thread_id,
-                        Some("The rejected draft was reopened with its worktree retained"),
-                    )
-                    .await;
-                let mut draft = draft.context("rejected worktree draft is missing")?;
+            } else { None };
+            if binding.is_none() {
+                if let Some(lease) = lease {
+                    let retained = studio.agent_facility.worktrees.preserve_failed_session_binding(&lease).await?;
+                    studio.settle_session_worktree_failure(
+                        &retained.owner_thread_id, Some("The rejected draft was reopened with its worktree retained"),
+                    ).await;
+                }
+                // Keep the original workspace and publish a new editable draft
+                // after copying its verified attachment resources.
+                let mut draft = draft.context("rejected draft is missing")?;
                 let original = FileResourceStore::new(start.root()?.join("resources"));
                 draft.identity = new_root_identity()?;
                 let root = paths.draft_session_dir(&draft.identity.thread_id)?;
@@ -476,24 +471,47 @@ impl StudioRuntime {
                 .await?;
             }
             let scope = tokio::task::spawn_blocking(move || {
-                if !scope.reopening {
-                    scope.reopening = true;
-                    write_json(&paths, &paths.draft_scope_file()?, &scope)?;
-                }
+                scope.reopening = true;
+                scope.reopen_workspace = binding.flatten();
+                write_json(&paths, &paths.draft_scope_file()?, &scope)?;
                 Ok::<_, anyhow::Error>(scope)
             })
             .await??;
-            studio.finish_reopening_local_draft(start, scope).await
+            studio.finish_reopening_draft(start, scope).await
         })
         .await
     }
 
-    async fn finish_reopening_local_draft(
+    async fn rejected_draft_workspace(
+        &self,
+        start: &DraftStart,
+        remote: bool,
+        owner: &str,
+    ) -> Result<Option<crate::studio::worktree::worktree_lease::WorkspaceIdentity>> {
+        use crate::studio::worktree::worktree_lease::WorkspaceEndpoint;
+        let binding = self.store.workspace_identity(owner).await?;
+        if let Some(binding) = &binding {
+            ensure!(
+                if remote {
+                    matches!(binding.endpoint, WorkspaceEndpoint::Ssh { .. })
+                } else {
+                    binding.endpoint == WorkspaceEndpoint::Local
+                        && start.prepared_workspace()?.as_deref() == Some(binding.root.as_str())
+                },
+                "the rejected attempt's workspace binding could not be confirmed"
+            );
+        }
+        self.agent_facility
+            .worktrees
+            .settle_rejected_workspace_resources(owner, binding.as_ref(), false)?;
+        Ok(binding)
+    }
+
+    async fn finish_reopening_draft(
         &self,
         start: DraftStart,
         scope: DraftScope,
     ) -> Result<SessionDraft> {
-        use crate::studio::worktree::worktree_lease::{WorkspaceEndpoint, WorkspaceIdentity};
         let owner = scope.thread_id.as_str();
         ensure!(
             self.agent_facility
@@ -504,22 +522,20 @@ impl StudioRuntime {
             "a published session or worktree owns the rejected attempt"
         );
         let start = std::sync::Arc::new(start);
-        let workspace = start
-            .update_preparation(DraftStart::prepared_workspace)
-            .await?;
-        if let Some(workspace) = workspace {
-            let identity = WorkspaceIdentity::canonical(WorkspaceEndpoint::Local, workspace)?;
-            self.agent_facility
-                .worktrees
-                .release_workspace_resources(owner, &identity)?;
+        let stored = self.store.workspace_identity(owner).await?;
+        ensure!(
+            stored
+                .as_ref()
+                .is_none_or(|identity| scope.reopen_workspace.as_ref() == Some(identity)),
+            "draft recovery cannot verify its previous workspace identity"
+        );
+        self.agent_facility
+            .worktrees
+            .settle_rejected_workspace_resources(owner, scope.reopen_workspace.as_ref(), true)?;
+        if let Some(identity) = stored {
             self.store
                 .clear_rejected_workspace_identity(owner, &identity)
                 .await?;
-        } else {
-            ensure!(
-                self.store.workspace_identity(owner).await?.is_none(),
-                "draft recovery cannot verify its previous workspace identity"
-            );
         }
         start
             .update_preparation(move |start| start.finish_reopen(scope))

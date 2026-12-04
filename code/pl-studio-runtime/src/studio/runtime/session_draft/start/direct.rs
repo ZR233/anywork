@@ -146,7 +146,7 @@ impl StudioRuntime {
             parent_agent_id: None,
             thread_id: ThreadId::new(id)?,
         };
-        let start = DraftStart::bind(
+        let mut start = DraftStart::bind(
             self.store.paths().clone(),
             DraftStartRequest {
                 thread_id: identity.thread_id.clone(),
@@ -155,6 +155,7 @@ impl StudioRuntime {
                 operation_id: input.input_id.clone(),
             },
         )?;
+        start.fingerprint = Some(fingerprint.clone());
         Ok((
             start,
             DirectStartInput {

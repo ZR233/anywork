@@ -90,12 +90,46 @@ pub(in crate::studio::runtime) struct DraftStart {
     source: PathBuf,
     target: PathBuf,
     finished: CancellationToken,
+    outcome: std::sync::OnceLock<StartOutcome>,
+    fingerprint: Option<String>,
     scope_lock: Option<Arc<tokio::sync::Mutex<()>>>,
     pub(in crate::studio::runtime) cancellation: CancellationToken,
 }
 
 pub(in crate::studio::runtime) type RunningStarts =
     Arc<Mutex<std::collections::HashMap<ThreadId, Arc<DraftStart>>>>;
+
+type StartOutcome = Result<Box<dyn std::any::Any + Send + Sync>, Arc<anyhow::Error>>;
+
+#[derive(Debug)]
+struct SharedStartError(Arc<anyhow::Error>);
+
+impl std::fmt::Display for SharedStartError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(formatter)
+    }
+}
+
+impl std::error::Error for SharedStartError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.0.as_ref().as_ref())
+    }
+}
+
+fn shared_start_error(error: Arc<anyhow::Error>) -> anyhow::Error {
+    if let Some(error) = error.downcast_ref::<crate::AcpBusinessFailure>() {
+        return error.clone().into();
+    }
+    if let Some(error) = error.downcast_ref::<StudioError>() {
+        return error.clone().into();
+    }
+    SharedStartError(error).into()
+}
+
+enum StartClaim {
+    New(RunningStart),
+    Existing(Arc<DraftStart>),
+}
 
 struct RunningStart {
     running: RunningStarts,
@@ -125,6 +159,8 @@ impl DraftStart {
             source,
             target,
             finished: CancellationToken::new(),
+            outcome: std::sync::OnceLock::new(),
+            fingerprint: None,
             scope_lock: None,
             cancellation: CancellationToken::new(),
         })
@@ -397,6 +433,7 @@ impl DraftStart {
         }
         scope.start = None;
         scope.reopening = false;
+        scope.reopen_workspace = None;
         write_json(&self.paths, &self.paths.draft_scope_file()?, &scope)?;
         Ok(draft)
     }
@@ -497,57 +534,83 @@ impl Journal {
 }
 
 impl StudioRuntime {
-    async fn claim_first_input(&self, start: Arc<DraftStart>) -> Result<RunningStart> {
-        loop {
-            let finished = {
-                use std::collections::hash_map::Entry;
-                let mut running = self
-                    .draft_start
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
-                match running.entry(start.request.thread_id.clone()) {
-                    Entry::Occupied(entry) => {
-                        ensure!(
-                            entry.get().request == start.request,
-                            StudioError::new(
-                                StudioErrorCode::Busy,
-                                "another first input is running",
-                                true,
-                            )
-                        );
-                        entry.get().finished.clone()
-                    }
-                    Entry::Vacant(entry) => {
-                        entry.insert(start.clone());
-                        return Ok(RunningStart {
-                            running: self.draft_start.clone(),
-                            start,
-                        });
-                    }
-                }
-            };
-            tokio::select! {
-                biased;
-                () = self.shutdown_latch.committed() => return Err(StudioError::new(
-                    StudioErrorCode::RuntimeStopped, "Studio runtime is closing", false,
-                ).into()),
-                () = finished.cancelled() => {}
+    fn claim_first_input(&self, start: Arc<DraftStart>) -> Result<StartClaim> {
+        use std::collections::hash_map::Entry;
+        let mut running = self
+            .draft_start
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match running.entry(start.request.thread_id.clone()) {
+            Entry::Occupied(entry) => {
+                let current = entry.get();
+                ensure!(
+                    current.request == start.request,
+                    StudioError::new(
+                        StudioErrorCode::Busy,
+                        "another first input is running",
+                        true,
+                    )
+                );
+                ensure!(
+                    current.fingerprint == start.fingerprint,
+                    StudioError::new(
+                        StudioErrorCode::Conflict,
+                        "first input request content changed",
+                        false,
+                    )
+                );
+                Ok(StartClaim::Existing(current.clone()))
+            }
+            Entry::Vacant(entry) => {
+                entry.insert(start.clone());
+                Ok(StartClaim::New(RunningStart {
+                    running: self.draft_start.clone(),
+                    start,
+                }))
             }
         }
     }
 
-    async fn run_first_input<T: Send + 'static>(
+    async fn run_first_input<T: Clone + Send + Sync + 'static>(
         &self,
         start: Arc<DraftStart>,
         command: impl Future<Output = Result<T>> + Send + 'static,
     ) -> Result<T> {
-        let studio = self.clone();
-        self.composer_staging
-            .spawn_publication(async move {
-                let _running = studio.claim_first_input(start).await?;
-                command.await
-            })?
-            .await?
+        match self.claim_first_input(start)? {
+            StartClaim::New(owner) => {
+                self.composer_staging
+                    .spawn_publication(async move {
+                        match command.await {
+                            Ok(value) => {
+                                let shared: Box<dyn std::any::Any + Send + Sync> =
+                                    Box::new(value.clone());
+                                let _ = owner.start.outcome.set(Ok(shared));
+                                Ok(value)
+                            }
+                            Err(error) => {
+                                let error = Arc::new(error);
+                                let _ = owner.start.outcome.set(Err(error.clone()));
+                                Err(shared_start_error(error))
+                            }
+                        }
+                    })?
+                    .await?
+            }
+            StartClaim::Existing(attempt) => {
+                attempt.finished.cancelled().await;
+                match attempt
+                    .outcome
+                    .get()
+                    .context("first input owner stopped before returning its result")?
+                {
+                    Ok(value) => value
+                        .downcast_ref::<T>()
+                        .cloned()
+                        .context("first input result type changed"),
+                    Err(error) => Err(shared_start_error(error.clone())),
+                }
+            }
+        }
     }
 
     /// The original frozen input of a published session that still needs user input.
@@ -1014,7 +1077,10 @@ impl StudioRuntime {
                 if journal.can_prepare() {
                     return Ok(Some(journal.state));
                 }
-                let _running = studio.claim_first_input(start.clone()).await?;
+                let _running = match studio.claim_first_input(start.clone())? {
+                    StartClaim::New(owner) => owner,
+                    StartClaim::Existing(_) => return Ok(Some(journal.state)),
+                };
                 // An attempt could have advanced the journal before the claim.
                 let latest = start.update_preparation(|start| start.journal()).await?;
                 match latest {

@@ -456,3 +456,74 @@ async fn standalone_draft_recovers_the_same_workspace_after_interrupted_promotio
     reopened.shutdown_runtime().await?;
     Ok(())
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn rejected_standalone_acp_draft_can_edit_without_removing_its_workspace() -> Result<()> {
+    let fixture =
+        crate::acp_transport_fixture::AcpTransportFixture::new("first-open-rejected").await?;
+    let runtime = &fixture.runtime;
+    let project = runtime
+        .prepare_standalone_workspace_at(Some(fixture.home.path().join("standalone")))
+        .await?;
+    let original = runtime.get_or_create_session_draft().await?;
+    let saved = runtime
+        .save_session_draft(
+            original.identity.thread_id,
+            original.revision,
+            crate::SessionDraftContent {
+                workspace_id: Some(project.id.clone()),
+                backend: crate::DraftBackend::Acp {
+                    account_id: "business-peer".into(),
+                    expected_connection_revision: fixture.revision,
+                    selections: Vec::new(),
+                    legacy_mode: None,
+                },
+                text: "standalone retry input".into(),
+                ..Default::default()
+            },
+        )
+        .await?;
+    let saved = runtime
+        .add_session_draft_attachments(
+            saved.identity.thread_id,
+            saved.revision,
+            "standalone-rejected-attachment".into(),
+            vec![crate::ComposerAttachmentSource::Bytes {
+                filename: "keep.txt".into(),
+                bytes: b"preserved standalone attachment".as_slice().into(),
+            }],
+        )
+        .await?;
+    let request = crate::DraftStartRequest {
+        thread_id: saved.identity.thread_id.clone(),
+        expected_revision: saved.revision,
+        workspace_id: project.id,
+        operation_id: "standalone-rejected".into(),
+    };
+    assert!(
+        runtime
+            .submit_session_draft(request.clone(), None)
+            .await
+            .is_err()
+    );
+    let individual_root = std::path::Path::new(&project.path).join(request.thread_id.as_str());
+    assert!(individual_root.is_dir());
+    let sentinel = individual_root.join("user-content.txt");
+    std::fs::write(&sentinel, b"keep workspace data")?;
+    let reopened = runtime.reopen_session_draft(request).await?;
+    assert_ne!(reopened.identity, saved.identity);
+    assert_eq!(reopened.content, saved.content);
+    assert_eq!(std::fs::read(sentinel)?, b"keep workspace data");
+    assert_eq!(
+        runtime
+            .read_session_draft_attachment(
+                reopened.identity.thread_id,
+                reopened.attachments[0].id.clone(),
+            )
+            .await?,
+        b"preserved standalone attachment"
+    );
+    runtime.shutdown_runtime().await?;
+    Ok(())
+}

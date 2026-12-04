@@ -85,6 +85,12 @@ for line in sys.stdin:
             emit({'jsonrpc':'2.0','id':rid,'error':{'code':-32000,'message':'Authentication required',
                   'data':{'instruction':'Use server login'}}})
             continue
+        if mode == 'held-open-rejection' and method == 'session/new' and msg['params'].get('mcpServers', []):
+            (root / 'opening').write_text('received')
+            while not (root / 'release-rejection').exists():
+                time.sleep(0.002)
+            emit({'jsonrpc':'2.0','id':rid,'error':{'code':-32602,'message':'fixture rejected the held business open'}})
+            continue
         if mode == 'first-open-rejected' and method == 'session/new' and msg['params'].get('mcpServers', []):
             emit({'jsonrpc':'2.0','id':rid,'error':{'code':-32602,'message':'fixture rejected business open'}})
             continue

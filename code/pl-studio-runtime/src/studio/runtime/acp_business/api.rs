@@ -175,6 +175,11 @@ impl StudioRuntime {
             journal
                 .update_preparation(move |journal| journal.promote(workspace_path))
                 .await?;
+            report(
+                crate::ThreadPreparationStage::InitializingSession,
+                Some(&business_root),
+                None,
+            );
             let session_record = SessionDirectoryRecord {
                 session_id: identity.session_id.to_string(),
                 root_agent_id: identity.agent_id.to_string(),
@@ -240,8 +245,30 @@ impl StudioRuntime {
         }
         .await;
         drop(admission);
+        // Before begin_member_open succeeds there is no SDK task that could
+        // have dispatched session/new. Later errors are classified by its owner.
+        let (pending, configured) = match preparation {
+            Ok(preparation) => preparation,
+            Err(error) => {
+                self.settle_session_worktree_failure(
+                    thread_id.as_str(),
+                    Some("ACP preparation ended before protocol dispatch"),
+                )
+                .await;
+                let mut failure = projection::preparation(&error.to_string());
+                if error
+                    .downcast_ref::<crate::StudioError>()
+                    .is_some_and(|error| error.code == crate::StudioErrorCode::Cancelled)
+                {
+                    failure.kind = crate::AcpBusinessFailureKind::Cancelled;
+                }
+                draft
+                    .update_preparation(move |draft| draft.reject_acp_open(failure))
+                    .await?;
+                return Err(error);
+            }
+        };
         let opened = async {
-            let (pending, configured) = preparation?;
             let mut open = pending.observe().await?;
             open.completion.wait().await?;
             if let Some(observation) = open.observation.take() {
