@@ -298,6 +298,7 @@ impl Owner {
         self.retire_received_process_notices();
         let mut state = ThreadCurrentState::from_snapshot(&self.state, self.runtime_epoch)?;
         state.tasks = self.state.tasks.clone();
+        self.attach_active_program_nested_facts(&mut state);
         state.task_start_ordinal = self.current_task_start_ordinal;
         state.pending_process_notices = self.process_delivery.pending_notices();
         state.process_observation_saves = self.process_delivery.observation_saves();
@@ -324,6 +325,107 @@ impl Owner {
             model_call,
         };
         Ok(CurrentRead::Complete(Box::new(current)))
+    }
+
+    fn attach_active_program_nested_facts(&self, state: &mut ThreadCurrentState) {
+        let active_programs: Vec<(String, bool)> = state
+            .tasks
+            .iter()
+            .filter(|(_, task)| task.kind == task::TaskKind::Program && !task.status.is_terminal())
+            .map(|(id, task)| {
+                (
+                    id.clone(),
+                    crate::thread::tool_execution::program_uses_raw_args(task.invocation.as_ref()),
+                )
+            })
+            .collect();
+        if active_programs.is_empty() {
+            return;
+        }
+        let completed = self
+            .completed_tasks
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut deliveries = state.deliveries.to_vec();
+        let mut deliveries_changed = false;
+        for (program_id, raw_args) in active_programs {
+            let Some(scope) = self.nested_plans.get(&program_id) else {
+                continue;
+            };
+            let invocations = scope
+                .invocations
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            // Filter completed nested deliveries first, then keep only the most recent
+            // MAX_NESTED_FAILURE_SUMMARY_CHILDREN (16) so 16 still-running children never
+            // crowd out an earlier completed child from Current.
+            let mut completed_candidates = Vec::new();
+            for child_call_id in &invocations {
+                let id = format!("task:{child_call_id}");
+                if state.tasks.contains_key(&id) {
+                    continue;
+                }
+                if let Some(delivery) = completed.get(&id).and_then(|fact| fact.delivery)
+                    && matches!(delivery.target, ToolDeliveryTarget::Nested { .. })
+                    && !deliveries
+                        .iter()
+                        .any(|existing| existing.call_id == delivery.call_id)
+                {
+                    completed_candidates.push(delivery);
+                }
+            }
+            let start = completed_candidates
+                .len()
+                .saturating_sub(crate::thread::tool_execution::MAX_NESTED_FAILURE_SUMMARY_CHILDREN);
+            for delivery in completed_candidates.into_iter().skip(start) {
+                // Retain only a tiny bounded summary delivery in Current so periodic
+                // saves never duplicate full child bodies or error chains; authoritative
+                // originals remain in History. Cap matches MAX_NESTED_FAILURE_SUMMARY_CHILDREN (16).
+                let compact_output = if raw_args {
+                    crate::tool::ToolOutput::text(String::new())
+                } else if let Some(first_text) = delivery.output.content().iter().find_map(|part| {
+                    if let ContextContent::Text { text } = part {
+                        Some(text.as_ref())
+                    } else {
+                        None
+                    }
+                }) {
+                    crate::tool::ToolOutput::text(
+                        crate::thread::background::utf8_prefix(first_text, 64).to_owned(),
+                    )
+                } else {
+                    crate::tool::ToolOutput::text(String::new())
+                };
+                let compact_outcome = match &delivery.outcome {
+                    crate::thread::types::ToolOutcome::Failed(error) => {
+                        let message = if raw_args {
+                            "failed".to_owned()
+                        } else {
+                            crate::thread::background::utf8_prefix(&error.to_string(), 64)
+                                .to_owned()
+                        };
+                        crate::thread::types::ToolOutcome::Failed(Arc::new(
+                            crate::tool::opaque::ToolError::new(std::io::Error::other(message)),
+                        ))
+                    }
+                    other => other.clone(),
+                };
+                deliveries.push(ToolDelivery {
+                    call_id: delivery.call_id,
+                    tool_id: delivery.tool_id,
+                    outcome: compact_outcome,
+                    output: compact_output,
+                    delivered_context: Vec::new(),
+                    target: delivery.target,
+                    cancellation_cause: None,
+                });
+                deliveries_changed = true;
+            }
+        }
+        if deliveries_changed {
+            state.deliveries = deliveries.into();
+        }
     }
 
     pub(in crate::thread) fn handoff_final_current(&mut self) {

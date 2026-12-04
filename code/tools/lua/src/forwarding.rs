@@ -34,12 +34,13 @@ impl Forwarding {
         Some(index)
     }
 
-    pub(super) fn complete(&mut self, index: usize, value: Option<Value>) {
-        if value
+    /// `lua_view` is what the script actually received, not the host's durable JSON.
+    pub(super) fn complete(&mut self, index: usize, lua_view: Option<Value>) {
+        if lua_view
             .as_ref()
             .is_none_or(|value| fits(value, &mut self.remaining_bytes, MAX_VALUE_DEPTH))
         {
-            self.calls[index] = value;
+            self.calls[index] = lua_view;
             self.completed += 1;
         } else {
             self.invalidate();

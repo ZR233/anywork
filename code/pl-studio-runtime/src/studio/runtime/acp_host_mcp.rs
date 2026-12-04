@@ -502,7 +502,8 @@ impl HostMcp {
              interruption and closing with `anywork_discover_tools`. Call the discovered \
              tools in a Program. Use the returned agent and profile IDs. A spawn receipt \
              confirms acceptance; use `tools.wait_agent` and its report cursor to observe \
-             the child's actual completion.\n",
+             the child's actual completion. In Lua, check optional result fields before use; \
+             absent optional fields are nil.\n",
         );
         if self.tools.contains_key("anywork_plan_current") {
             instructions.push_str(

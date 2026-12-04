@@ -361,6 +361,8 @@ async fn run_code_validates_submission_before_admission_and_reports_compile_fail
         "--! max_output_bytes=0\nreturn 1",
         "--! background=true\nreturn 1",
         "--! wake_ms=-1",
+        "--! args=raw\nreturn 1",
+        "--! args=raw\nreturn 1\n--! arg bad name",
     ]
     .map(|source| ("run_code".into(), source.to_string()))
     .into_iter()
@@ -396,7 +398,12 @@ async fn run_code_validates_submission_before_admission_and_reports_compile_fail
     assert_eq!(receipts.len(), invalid_count + 1);
     for (call_id, rejection) in &receipts[..invalid_count] {
         assert_eq!(rejection["notStarted"], true, "{call_id}: {rejection}");
-        assert!(rejection["error"]["message"].as_str().is_some());
+        assert!(
+            rejection["error"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("0 child operations started")),
+            "{rejection}"
+        );
     }
     let (call_id, receipt) = &receipts[invalid_count];
     let id = receipt["id"].as_str().unwrap();
@@ -428,8 +435,8 @@ async fn run_code_validates_submission_before_admission_and_reports_compile_fail
         diagnostic.contains(r#"[string "run_code"]:4:"#),
         "{diagnostic}"
     );
-    assert!(diagnostic.contains("Resubmit the corrected Lua source."));
-    assert!(diagnostic.contains("json.decode"));
+    assert!(diagnostic.contains("compilation error at line 4; 0 child operations started"));
+    assert!(diagnostic.contains("resubmit explicitly"));
     assert!(diagnostic.contains("for a missing }"));
     assert!(!diagnostic.contains("JSON args object"));
 
@@ -487,6 +494,168 @@ impl Tool for CatalogQuery {
                 text: self.result.to_string().into(),
             }],
         ))
+    }
+}
+
+#[tokio::test]
+async fn thread_forwards_projected_native_returns_but_preserves_the_original_delivery() {
+    for builtin in [false, true] {
+        let original = json!([{"id":"waiting","lastTurn":null}, null]);
+        let definition =
+            ToolDefinition::json("list_agents", "List child agents", json!({"type":"object"}))
+                .expect("test declaration");
+        let mut registration =
+            prepare_registration("list_agents", &definition, ToolCallPolicy::DirectOnly)
+                .expect("test registration")
+                .attach(ToolHandle::new(CatalogQuery {
+                    definition,
+                    expected_input: json!({"probe":true}),
+                    result: original.clone(),
+                    search_barrier: None,
+                }))
+                .with_exposure(ToolExposure::Program { parallel: false });
+        if builtin {
+            registration = registration.with_presentation_contract(
+                any_agent::model::ToolPresentationContract::new("builtin.list_agents@1"),
+            );
+        }
+        let thread = AgentHost::start(
+            "lua-null-projection".into(),
+            DynModelSession::new(host::Calls {
+                calls: [(
+                    "run_code".into(),
+                    "return tools.list_agents{probe=true}".into(),
+                )]
+                .into(),
+                requests: Default::default(),
+            }),
+        )
+        .expect("test Thread");
+        thread
+            .register_tools(lua_tools([registration]))
+            .await
+            .expect("tool catalog");
+        let turn = tokio::time::timeout(
+            Duration::from_secs(10),
+            thread.run_turn(host::turn("projection")),
+        )
+        .await;
+        let effects = thread.effects().await.expect("Thread effects");
+        thread.close().await.expect("Thread stopped");
+        turn.expect("turn settled").expect("successful program");
+        let deliveries: Vec<_> = effects
+            .iter()
+            .flat_map(|effect| effect.deliveries.iter())
+            .collect();
+        let child = deliveries
+            .iter()
+            .find(|delivery| delivery.tool_id == "list_agents")
+            .expect("child result");
+        let parent = deliveries
+            .iter()
+            .find(|delivery| delivery.tool_id == "run_code")
+            .expect("Program result");
+        assert_eq!(child.output.data(), Some(&original));
+        let data = parent.output.data().expect("program data");
+        assert_eq!(data["error"], Value::Null);
+        let view: Value = serde_json::from_str(data["output"].as_str().expect("Lua JSON"))
+            .expect("decoded Lua JSON");
+        assert_eq!(
+            view,
+            if builtin {
+                json!([{"id":"waiting"},null])
+            } else {
+                original
+            }
+        );
+        assert_eq!(
+            pl_tool::lua::saved_forwarded_call_ids(parent.output.details()).as_slice(),
+            std::slice::from_ref(&child.call_id)
+        );
+    }
+}
+
+#[tokio::test]
+async fn custom_skill_view_with_identical_definition_preserves_json_null_without_builtin_contract()
+{
+    for builtin in [false, true] {
+        let original = json!({
+            "skill": {
+                "name": "demo",
+                "category": null
+            },
+            "uncontracted": null
+        });
+        let definition = pl_tool::skill::ThreadSkillKind::View.declaration();
+        let mut registration =
+            prepare_registration("skill_view", &definition, ToolCallPolicy::DirectOnly)
+                .expect("test registration")
+                .attach(ToolHandle::new(CatalogQuery {
+                    definition,
+                    expected_input: json!({"name":"demo"}),
+                    result: original.clone(),
+                    search_barrier: None,
+                }))
+                .with_exposure(ToolExposure::Program { parallel: false });
+        if builtin {
+            registration = registration.with_presentation_contract(
+                any_agent::model::ToolPresentationContract::new(
+                    pl_tool::skill::SKILL_VIEW_PRESENTATION,
+                ),
+            );
+        }
+        let thread = AgentHost::start(
+            "lua-skill-view-contract".into(),
+            DynModelSession::new(host::Calls {
+                calls: [(
+                    "run_code".into(),
+                    "local r = tools.skill_view{name=\"demo\"}; return {cat_is_nil = r.skill.category == nil, cat_is_null = r.skill.category == json.null, extra_is_nil = r.uncontracted == nil, extra_is_null = r.uncontracted == json.null}".into(),
+                )]
+                .into(),
+                requests: Default::default(),
+            }),
+        )
+        .expect("test Thread");
+        thread
+            .register_tools(lua_tools([registration]))
+            .await
+            .expect("tool catalog");
+        let turn = tokio::time::timeout(
+            Duration::from_secs(10),
+            thread.run_turn(host::turn("skill_view")),
+        )
+        .await;
+        let effects = thread.effects().await.expect("Thread effects");
+        thread.close().await.expect("Thread stopped");
+        turn.expect("turn settled").expect("successful program");
+        let deliveries: Vec<_> = effects
+            .iter()
+            .flat_map(|effect| effect.deliveries.iter())
+            .collect();
+        let child = deliveries
+            .iter()
+            .find(|delivery| delivery.tool_id == "skill_view")
+            .expect("child result");
+        let parent = deliveries
+            .iter()
+            .find(|delivery| delivery.tool_id == "run_code")
+            .expect("Program result");
+        assert_eq!(child.output.data(), Some(&original));
+        let data = parent.output.data().expect("program data");
+        assert_eq!(data["error"], Value::Null);
+        let view: Value = serde_json::from_str(data["output"].as_str().expect("Lua JSON"))
+            .expect("decoded Lua JSON");
+        if builtin {
+            assert_eq!(
+                view,
+                json!({"cat_is_nil":true,"cat_is_null":false,"extra_is_nil":false,"extra_is_null":true})
+            );
+        } else {
+            assert_eq!(
+                view,
+                json!({"cat_is_nil":false,"cat_is_null":true,"extra_is_nil":false,"extra_is_null":true})
+            );
+        }
     }
 }
 
@@ -772,7 +941,11 @@ async fn discovery_thread(fixture: &FixtureServer) -> AgentHost {
 
 #[tokio::test]
 async fn program_source_survives_fragmented_responses_http_and_websocket() {
-    const SOURCE: &str = "--! wake_ms=-1\r\nassert(args == nil and args_json == nil and raw_args == nil)\r\nreturn [=[雪 \\ \"quoted\"]=]\r\n";
+    const SOURCE: &str = concat!(
+        "--! wake_ms=-1\r\n--! args=raw\r\nassert(args_json == nil and raw_args == nil)\r\n",
+        "return args.payload\r\n--! arg payload\r\n",
+        "雪 \\ \"quoted\" ]] {\"n\":null}\r\n",
+    );
     for (protocol, custom) in [
         (Protocol::ResponsesHttp, false),
         (Protocol::ResponsesHttp, true),
@@ -794,9 +967,25 @@ async fn program_source_survives_fragmented_responses_http_and_websocket() {
             .iter()
             .position(|event| event["type"] == "response.function_call_arguments.delta")
             .unwrap();
+        if custom {
+            events[delta_index]["type"] = json!("response.custom_tool_call_input.delta");
+            events[delta_index]["delta"] = json!(SOURCE);
+            for event in &mut events {
+                if let Some(item) = event.get_mut("item") {
+                    let item = item.as_object_mut().expect("tool call object");
+                    item.insert("type".into(), json!("custom_tool_call"));
+                    if item.remove("arguments").is_some() {
+                        item.insert("input".into(), json!(SOURCE));
+                    }
+                }
+            }
+        }
         let mut first = events[delta_index].clone();
         let arguments = first["delta"].as_str().unwrap();
-        let split = arguments.find(r"\r").unwrap() + 1;
+        let split = arguments
+            .find(if custom { "\r" } else { r"\r" })
+            .expect("fixture contains a CRLF boundary")
+            + 1;
         let (prefix, suffix) = arguments.split_at(split);
         events[delta_index]["delta"] = json!(suffix);
         first["delta"] = json!(prefix);
@@ -917,7 +1106,10 @@ async fn program_source_survives_fragmented_responses_http_and_websocket() {
                         .is_some_and(|data| data.get("output").is_some())
             })
             .unwrap();
-        assert_eq!(parent.output.data().unwrap()["output"], r#"雪 \ "quoted""#);
+        assert_eq!(
+            parent.output.data().expect("committed Program data")["output"],
+            "雪 \\ \"quoted\" ]] {\"n\":null}\r\n"
+        );
     }
 }
 
