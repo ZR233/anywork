@@ -135,6 +135,10 @@ void main() {
       await tester.tap(find.byKey(StudioDriverKeys.statusAgentInfoButton));
       await tester.pump();
       late ThreadActivityToolEntry process;
+      final statusActivity = find.descendant(
+        of: find.byType(LiveStatusSurfaceView),
+        matching: find.byKey(const ValueKey('conversation-activity')),
+      );
       await _until(
         tester,
         () {
@@ -150,12 +154,15 @@ void main() {
           }
           process = running;
           return find
-                  .byKey(
-                    ValueKey('agent-info-background-task:${process.taskId}'),
-                  )
-                  .evaluate()
-                  .length ==
-              1;
+                      .byKey(
+                        ValueKey(
+                          'agent-info-background-task:${process.taskId}',
+                        ),
+                      )
+                      .evaluate()
+                      .length ==
+                  1 &&
+              statusActivity.evaluate().isEmpty;
         },
         'Idle hides detached process in status bar and shows it in Agent Info sidebar',
       );
@@ -166,13 +173,7 @@ void main() {
         ValueKey('agent-info-background-task:${process.taskId}'),
       );
       expect(processRow, findsOneWidget);
-      expect(
-        find.descendant(
-          of: find.byType(LiveStatusSurfaceView),
-          matching: find.byKey(const ValueKey('conversation-activity')),
-        ),
-        findsNothing,
-      );
+      expect(statusActivity, findsNothing);
 
       await send('[[process_across_turns_close]]');
       final finished = await waitForCompletedTurn(

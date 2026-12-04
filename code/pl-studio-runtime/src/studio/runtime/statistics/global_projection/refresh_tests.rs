@@ -169,9 +169,18 @@ async fn retry_receipts_reach_the_periodic_session_costs() -> anyhow::Result<()>
     assert_eq!(provider.finish().await?.len(), 2);
     thread_owner.close().await?;
     let channel = store.thread_persistence().history_channel(id);
-    channel
-        .await_handoff_durable(id, thread_owner.snapshot().commit_sequence)
-        .await?;
+    let sequence = thread_owner.snapshot().commit_sequence;
+    // Core close ensures admission, but the live projector hands off the batch asynchronously.
+    assert!(
+        channel.subscribe().borrow().admitted_sequence >= sequence,
+        "Core close must admit history through commit {sequence}"
+    );
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        channel.await_admitted_durable(id, sequence),
+    )
+    .await
+    .with_context(|| format!("waiting for {id} history through commit {sequence}"))??;
     channel.stop_and_join().await?;
     projector.await?;
     store.calls().stop_best_effort();
