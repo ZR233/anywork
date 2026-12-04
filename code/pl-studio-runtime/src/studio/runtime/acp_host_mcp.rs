@@ -360,8 +360,13 @@ impl HostMcp {
                 .await?,
             );
         }
+        let resources = workspace.as_ref().map(|workspace| {
+            any_agent::context::ResourceAccess::new(workspace.binding.store.clone())
+        });
+        if let Some(resources) = &resources {
+            program_owner.set_resources(resources.clone()).await?;
+        }
         let mut registrations = if let Some(workspace) = workspace.as_ref() {
-            workspace.attach_program_resources(&program_owner).await?;
             workspace.registrations().await?
         } else {
             vec![pl_tool::lua::LuaTool::new().registration()?]
@@ -379,13 +384,7 @@ impl HostMcp {
         }));
         registrations.push(crate::agent_host::tools::discovery()?);
         program_owner.register_tools(registrations).await?;
-        program::attach(
-            tools,
-            program_owner.clone(),
-            workspace
-                .as_ref()
-                .map(|w| any_agent::context::ResourceAccess::new(w.binding.store.clone())),
-        )?;
+        program::attach(tools, program_owner.clone(), resources)?;
         let allow_interaction = is_root
             && workspace
                 .as_deref()
@@ -2250,10 +2249,25 @@ mod tests {
             pl_tool::workspace::prepare_session_files(&execution.files(), &files).await?;
             let mut config = fixture.runtime.config_runtime.read()?.config;
             config.runtime.tool_capabilities.git = true;
+            let profile = Arc::new(SshServerProfile {
+                alias: "in-process-helper".into(),
+                host_name: "fixture".into(),
+                port: 22,
+                username: "fixture".into(),
+                identity_file: None,
+            });
+            let workspace_identity =
+                crate::studio::worktree::worktree_lease::WorkspaceIdentity::canonical(
+                    crate::studio::worktree::worktree_lease::WorkspaceEndpoint::from_profile(Some(
+                        &profile,
+                    )),
+                    execution.root().into(),
+                )?;
             let binding = PreparedAcpWorkspace {
                 workspace: ToolWorkspace::new(
                     AgentWorkspace::local(&root).with_session_files(files),
                 ),
+                identity: workspace_identity,
                 execution: execution.clone(),
                 environment: ExecutionEnvironment::for_ssh(
                     ExecutionOs::Linux,
@@ -2263,13 +2277,7 @@ mod tests {
                 skills: None,
                 lsp: None,
                 remote: Some(SshWorkspaceBinding {
-                    profile: Arc::new(SshServerProfile {
-                        alias: "in-process-helper".into(),
-                        host_name: "fixture".into(),
-                        port: 22,
-                        username: "fixture".into(),
-                        identity_file: None,
-                    }),
+                    profile,
                     execution: execution.clone(),
                     execution_environment: ExecutionEnvironment::for_ssh(
                         ExecutionOs::Linux,
@@ -2338,6 +2346,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn acp_lsp_leases_share_the_native_endpoint_partition() -> Result<()> {
+        with_ssh_workspace(|fixture| {
+            Box::pin(async move {
+                let factory = &fixture.fixture.runtime.thread_factory;
+                let workspace = &fixture.binding.workspace;
+                let execution = &fixture.binding.execution;
+                let acp = factory
+                    .prepare_acp_lsp(workspace, execution, Some("same"))
+                    .await?;
+                let sibling = factory
+                    .prepare_acp_lsp(workspace, execution, Some("same"))
+                    .await?;
+                let other = factory
+                    .prepare_acp_lsp(workspace, execution, Some("different"))
+                    .await?;
+
+                acp.lease.close().await?;
+                assert!(
+                    !sibling.lease.is_closed(),
+                    "closing a member must retain its sibling"
+                );
+                fixture
+                    .fixture
+                    .runtime
+                    .external_runtimes
+                    .lsp
+                    .execution_scope("ssh:same")
+                    .shutdown()
+                    .await?;
+                assert!(
+                    sibling.lease.is_closed(),
+                    "the Native endpoint must own the ACP directory"
+                );
+                assert!(
+                    !other.lease.is_closed(),
+                    "an equal path on another endpoint must stay live"
+                );
+                other.lease.close().await?;
+                Ok(())
+            })
+        })
+        .await
+    }
+
+    #[tokio::test]
     async fn acp_delivers_workspace_images_without_exposing_image_inspection() -> Result<()> {
         for remote in [false, true] {
             with_ssh_workspace(|workspace| {
@@ -2351,6 +2404,11 @@ mod tests {
                         )?;
                         workspace.binding.environment = ExecutionEnvironment::detect_local();
                         workspace.binding.remote = None;
+                        workspace.binding.identity =
+                            crate::studio::worktree::worktree_lease::WorkspaceIdentity::canonical(
+                                crate::studio::worktree::worktree_lease::WorkspaceEndpoint::Local,
+                                workspace.binding.execution.root().into(),
+                            )?;
                     }
                     let mut png = std::io::Cursor::new(Vec::new());
                     image::DynamicImage::new_rgb8(2, 2)

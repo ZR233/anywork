@@ -126,6 +126,11 @@ impl LspWorkspaceLease {
         &self.0.root
     }
 
+    /// Tests whether both handles belong to the same registered directory user.
+    pub fn is_same_lease(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     pub fn is_closed(&self) -> bool {
         self.0.closed.load(Ordering::Acquire)
             || self

@@ -5,8 +5,15 @@ use pl_lsp::{
     host::LspHostBackend,
     runtime::{LspResult, LspRuntimeRegistry, LspWorkspaceLease},
 };
-use pl_tool::{command::WorkspaceExecutionBinding, workspace::ToolWorkspace};
+use pl_tool::{command::WorkspaceExecutionBinding, lsp::LspPathBinding, workspace::ToolWorkspace};
 use std::{path::PathBuf, sync::Arc};
+
+#[derive(Clone)]
+pub(in crate::studio) struct PreparedAcpLsp {
+    pub registry: LspRuntimeRegistry,
+    pub paths: LspPathBinding,
+    pub lease: LspWorkspaceLease,
+}
 
 /// The language-service host of one workspace execution. Local members inherit the host's
 /// configuration defaults; remote members configure only their own workspace.
@@ -16,6 +23,30 @@ pub(super) struct LspHostBinding {
 }
 
 impl StudioThreadFactory {
+    pub(super) fn workspace_lsp_registry(&self, ssh_alias: Option<&str>) -> LspRuntimeRegistry {
+        self.services
+            .lsp_runtime
+            .execution_scope(&crate::studio::runtime::lsp::execution_endpoint(ssh_alias))
+    }
+
+    pub(in crate::studio) async fn prepare_acp_lsp(
+        &self,
+        workspace: &ToolWorkspace,
+        execution: &WorkspaceExecutionBinding,
+        ssh_alias: Option<&str>,
+    ) -> Result<PreparedAcpLsp> {
+        let registry = self.workspace_lsp_registry(ssh_alias);
+        let lease = self
+            .lsp_host_binding(execution, ssh_alias.is_some())?
+            .acquire(&registry, workspace)
+            .await?;
+        Ok(PreparedAcpLsp {
+            registry,
+            paths: LspPathBinding::new(workspace.clone(), execution.files()),
+            lease,
+        })
+    }
+
     /// Fails only when the executor cannot address the workspace root.
     pub(super) fn lsp_host_binding(
         &self,

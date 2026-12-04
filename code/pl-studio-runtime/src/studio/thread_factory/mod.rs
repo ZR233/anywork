@@ -1,7 +1,5 @@
 //! Product configuration and shared service leases used to construct core Threads.
 mod acp_child;
-mod acp_lsp;
-pub(in crate::studio) use acp_lsp::PreparedAcpLsp;
 mod acp_workspace;
 pub(in crate::studio) use acp_workspace::{AcpWorkspaceRequest, PreparedAcpWorkspace};
 mod child_resources;
@@ -11,6 +9,7 @@ pub(in crate::studio) use errors::is_workspace_preparation_failure;
 mod execution_admission;
 mod execution_cleanup;
 mod lsp_binding;
+pub(in crate::studio) use lsp_binding::PreparedAcpLsp;
 pub(crate) mod mcp;
 mod mcp_reconnect_tool;
 mod mcp_refresh_tool;

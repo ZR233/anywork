@@ -560,44 +560,18 @@ impl StudioThreadFactory {
                     )?);
             crate::thread_assembler::AgentControlExposure::Enabled
         };
-        let next_lsp_lease = prepared.lsp_lease.clone();
-        let next_lsp_binding_id = next_lsp_lease
-            .as_ref()
-            .filter(|lease| !lease.is_closed())
-            .map(|lease| {
-                let same_lease = binding.lsp_lease.as_ref().is_some_and(|previous| {
-                    !previous.is_closed()
-                        && previous.workspace_root() == lease.workspace_root()
-                        && binding.project.ssh_alias == project.ssh_alias
-                });
-                if same_lease {
-                    binding
-                        .lsp_binding_id
-                        .clone()
-                        .unwrap_or_else(|| crate::studio::ids::new_id("lsp-binding"))
-                } else {
-                    crate::studio::ids::new_id("lsp-binding")
-                }
-            });
-        let candidate = ToolBinding {
-            lsp_lease: next_lsp_lease,
-            lsp_binding_id: next_lsp_binding_id,
+        let candidate = prepared.prepare_binding(ToolBinding {
             incarnation: std::sync::Arc::new(()),
             authorization: if binding.authorization.is_active() {
                 binding.authorization.clone()
             } else {
                 any_agent::tool::opaque::ToolAuthorization::unique()
             },
-            execution_facts: prepared.tools.execution_facts.clone(),
-            workspace: prepared.workspace.clone(),
             workspace_unavailable: workspace_unavailable.is_some(),
             workspace_authorization,
-            remote: prepared.remote.clone(),
-            catalog: prepared.catalog.clone(),
             policy_key: super::thread_tools::approval_policy_key(config, route),
-            policies: prepared.tools.approval_policies.clone(),
             ..binding
-        };
+        });
         Ok((prepared.tools, exposure, candidate))
     }
 }

@@ -299,6 +299,8 @@ initialize 后，真实声明 `mcpCapabilities.http` 时准备实例独占的 rm
 
 一个 ACP 成员拥有一个无模型的 External `AgentHost`。HTTP 会话、stdio 前端和每轮 prompt 复用该所有者。宿主根据实例、工作区和授权注册普通工具，MCP 只提供四个常规入口。
 
+Host MCP 对外开放前，External AgentHost 将共用工作区作者和成员控制工具送入 Core 的原子注册入口。工作区绑定保留业务根、执行环境、端点身份和成员授权。传输层沿用原 Program 受理、取消和查询身份。
+
 | 入口 | 契约 |
 | --- | --- |
 | `anywork_discover_tools` | 列举或查询当前授权的 Lua 调用形式及输入。 |
