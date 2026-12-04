@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, watch};
 use tokio_util::sync::CancellationToken;
 
+use crate::CostSummary;
+
 use super::models::{
     StudioModelPerformanceEffortSummary, StudioModelPerformanceSample,
     StudioModelPerformanceSnapshot, StudioModelPerformanceSummary,
@@ -29,6 +31,7 @@ pub struct StatisticsFeedHeader {
     pub publication_revision: u64,
     pub summaries_revision: u64,
     pub history_revision: u64,
+    pub costs_revision: u64,
     pub summary_count: u64,
     pub history_count: u64,
     pub statistics_pending: bool,
@@ -103,13 +106,15 @@ pub struct StatisticsEffortPage {
     pub items: Vec<StudioModelPerformanceEffortSummary>,
 }
 
-/// An immutable runtime publication; only its status/revision header changes between updates.
+/// One immutable runtime publication, including costs and performance at the same revision.
 #[derive(Debug)]
 struct StatisticsPublication {
     owner_epoch: String,
     publication_revision: u64,
     summaries_revision: u64,
     history_revision: u64,
+    costs_revision: u64,
+    costs: Arc<CostSummary>,
     summaries: Arc<Vec<StudioModelPerformanceSummary>>,
     history: Arc<Vec<StudioModelPerformanceSample>>,
     statistics_pending: bool,
@@ -135,6 +140,8 @@ impl StatisticsPublisher {
             publication_revision: snapshot.revision,
             summaries_revision: 0,
             history_revision: 0,
+            costs_revision: 0,
+            costs: Arc::clone(&snapshot.costs),
             summaries: Arc::clone(&snapshot.summaries),
             history: Arc::clone(&snapshot.history),
             statistics_pending: snapshot.statistics_pending,
@@ -151,12 +158,13 @@ impl StatisticsPublisher {
     /// Publishes the exact materials and flags already adopted by the owner.
     ///
     /// The owner preserves equal material identities before calling this method. The feed only
-    /// shares those frozen arrays; it neither compares their contents nor clones their rows.
+    /// shares frozen material; it neither compares its contents nor clones its rows.
     /// `send_replace` retains the latest publication even when no feed has a receiver.
     pub fn publish(&self, snapshot: &StudioModelPerformanceSnapshot) {
         let previous = self.latest.borrow().clone();
         let summaries_changed = !Arc::ptr_eq(&previous.summaries, &snapshot.summaries);
         let history_changed = !Arc::ptr_eq(&previous.history, &snapshot.history);
+        let costs_changed = !Arc::ptr_eq(&previous.costs, &snapshot.costs);
         let next = StatisticsPublication {
             owner_epoch: self.owner_epoch.clone(),
             publication_revision: snapshot.revision,
@@ -166,6 +174,10 @@ impl StatisticsPublisher {
             history_revision: previous
                 .history_revision
                 .saturating_add(u64::from(history_changed)),
+            costs_revision: previous
+                .costs_revision
+                .saturating_add(u64::from(costs_changed)),
+            costs: Arc::clone(&snapshot.costs),
             summaries: Arc::clone(&snapshot.summaries),
             history: Arc::clone(&snapshot.history),
             statistics_pending: snapshot.statistics_pending,
@@ -175,6 +187,7 @@ impl StatisticsPublisher {
         let unchanged = previous.publication_revision == next.publication_revision
             && previous.summaries_revision == next.summaries_revision
             && previous.history_revision == next.history_revision
+            && previous.costs_revision == next.costs_revision
             && previous.statistics_pending == next.statistics_pending
             && previous.statistics_gap == next.statistics_gap
             && previous.read_failed == next.read_failed;
@@ -411,6 +424,7 @@ fn header_from_publication(
         publication_revision: publication.publication_revision,
         summaries_revision: publication.summaries_revision,
         history_revision: publication.history_revision,
+        costs_revision: publication.costs_revision,
         summary_count: publication.summaries.len() as u64,
         history_count: publication.history.len() as u64,
         statistics_pending: publication.statistics_pending,

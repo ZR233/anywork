@@ -4570,6 +4570,7 @@ dependencies = [
 name = "pl-studio-statistics"
 version = "0.1.0"
 dependencies = [
+ "pl-model-types",
  "pl-protocol",
  "serde",
  "serde_json",
