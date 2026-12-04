@@ -59,16 +59,17 @@ final class AgentStatisticsRepositoryImpl implements AgentStatisticsRepository {
   }
 
   @override
-  Future<AgentStatisticsQueryResult<AgentCostSummary>> queryCost(
+  Future<AgentStatisticsQueryResult<CostSummary>> queryCost(
     AgentKey agent,
   ) async {
     _ensureOpen();
     try {
       final result = await _port.readCost(agent);
       return switch (result) {
-        AgentStatisticsFound<AgentCostSummary>(:final value) =>
-          AgentStatisticsFound(value),
-        AgentStatisticsNotFound<AgentCostSummary>() => AgentStatisticsNotFound(
+        AgentStatisticsFound<CostSummary>(:final value) => AgentStatisticsFound(
+          value,
+        ),
+        AgentStatisticsNotFound<CostSummary>() => AgentStatisticsNotFound(
           agent,
         ),
       };

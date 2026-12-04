@@ -1,7 +1,8 @@
+import '../../statistics/agent/domain/agent_statistics_models.dart'
+    show BillingPolicy;
 import '../../contracts/stamps.dart';
 import '../../commands/mutation_board.dart';
 import '../../lifecycle/client_resource.dart';
-import '../../models/delegation_models.dart';
 import '../../observation/latest_value.dart';
 import 'account_identity.dart';
 import 'account_intents.dart';
@@ -53,8 +54,8 @@ abstract interface class AccountsRepository {
     NativeAccountIdentity? replacement,
   });
   Future<OperationState> setDefault(NativeAccountIdentity identity);
-  Future<OperationState> setBillingKind(
+  Future<OperationState> setBillingPolicy(
     NativeAccountIdentity identity,
-    BillingKind? kind,
+    BillingPolicy? policy,
   );
 }

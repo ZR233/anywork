@@ -24,7 +24,6 @@ ThreadWorkspace emptyConversationWorkspace(String threadId) => ThreadWorkspace(
     contextTokens: 0,
     contextWindow: 1,
     totalTokens: 0,
-    costLabel: '',
     activeSkills: [],
     activeMcpServers: [],
     activeLspServers: [],
@@ -69,11 +68,7 @@ SessionUsageSummary emptySessionUsage() => SessionUsageSummary(
     legacyIncomplete: false,
     countsOverflowed: false,
   ),
-  pricing: SessionUsagePricing(
-    incomplete: false,
-    estimatedCosts: [],
-    estimatedCacheSavings: [],
-  ),
+  pricing: UsagePricingSummary.empty,
 );
 
 SessionMetaSnapshot sessionMetaForWorkspace(ThreadWorkspace workspace) =>
@@ -326,9 +321,7 @@ ConversationRuntimeUsage usageForRuntime(ThreadRuntimeView usage) =>
       inferenceCount: usage.inferenceCount,
       totalTokens: usage.totalTokens,
       cacheUsage: usage.cacheUsage,
-      estimatedCosts: usage.estimatedCosts,
-      estimatedCacheSavings: usage.estimatedCacheSavings,
-      hasUnpricedUsage: usage.hasUnpricedUsage,
+      costs: usage.costs,
       promptGeneration: usage.promptGeneration,
       promptCachePolicy: usage.promptCachePolicy,
       prefixChangedReason: null,

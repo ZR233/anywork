@@ -112,7 +112,7 @@ final class AcpConversationUpdateItem extends AcpConversationContentItem {
 typedef AcpConversationUsage = ({
   BigInt used,
   BigInt size,
-  ({double amount, String currency})? cost,
+  ({String amount, String currency})? cost,
 });
 
 final class AcpConversationState {
@@ -187,7 +187,7 @@ final class AcpConversationState {
   final List<String> activeSkills;
   final AcpConversationUsage? latestUsage;
   final BigInt? previousContextUsed;
-  final ({double amount, String currency})? latestCost;
+  final ({String amount, String currency})? latestCost;
   final AcpTextPerformanceView? textPerformance;
 
   final bool metricsLive;
@@ -304,7 +304,7 @@ final class AcpConversationSession {
   AcpConversationUsage? _latestUsage;
   bool _usageFromAccepted = false;
   BigInt? _previousContextUsed;
-  ({double amount, String currency})? _latestCost;
+  ({String amount, String currency})? _latestCost;
   AcpTextPerformanceView? _textPerformance;
   AcpRunIdView? _textPerformanceRun;
   bool _metricsLive = false;

@@ -13,9 +13,8 @@ use axum::extract::{Path, State};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use futures::Stream;
 use pl_studio_runtime::{
-    AgentCostSummary, AgentId, AgentKey, AgentStatisticsEvent, AgentStatisticsPage,
-    AgentStatisticsSnapshot, DEFAULT_HISTORY_LIMIT, HistoryCursor, HistoryQuery, SessionId,
-    StudioError,
+    AgentId, AgentKey, AgentStatisticsEvent, AgentStatisticsPage, AgentStatisticsSnapshot,
+    CostSummary, DEFAULT_HISTORY_LIMIT, HistoryCursor, HistoryQuery, SessionId, StudioError,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
@@ -37,6 +36,7 @@ pub(crate) fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(agent_statistics))
         .routes(routes!(agent_cost))
+        .routes(routes!(usage_costs))
         .routes(routes!(agent_history))
         .routes(routes!(agent_feed))
 }
@@ -100,7 +100,7 @@ fn history_query(query: &AgentHistoryQuery) -> Result<HistoryQuery, ApiError> {
     path = "/api/v1/statistics/agents/{session_id}/{agent_id}",
     operation_id = "statistics.readAgent",
     params(("session_id" = String, Path), ("agent_id" = String, Path)),
-    responses(StudioApiErrors, (status = 200, body = Object, description = "AgentStatisticsSnapshot"))
+    responses(StudioApiErrors, (status = 200, body = ref("#/components/schemas/AgentStatisticsSnapshot")))
 )]
 pub(crate) async fn agent_statistics(
     State(state): State<AppState>,
@@ -120,17 +120,37 @@ pub(crate) async fn agent_statistics(
     path = "/api/v1/statistics/agents/{session_id}/{agent_id}/cost",
     operation_id = "statistics.readAgentCost",
     params(("session_id" = String, Path), ("agent_id" = String, Path)),
-    responses(StudioApiErrors, (status = 200, body = Object, description = "AgentCostSummary"))
+    responses(StudioApiErrors, (status = 200, body = ref("#/components/schemas/CostSummary")))
 )]
 pub(crate) async fn agent_cost(
     State(state): State<AppState>,
     Path((session_id, agent_id)): Path<(String, String)>,
-) -> Result<Json<AgentCostSummary>, ApiError> {
+) -> Result<Json<CostSummary>, ApiError> {
     Ok(Json(
         state
             .runtime
             .query_agent_cost(agent_key(session_id, agent_id)?)
             .await?,
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct UnfilteredUsageCostQuery {}
+
+/// Unfiltered committed SQLite costs. Does not activate Agents or contact providers.
+#[utoipa::path(
+    get,
+    path = "/api/v1/statistics/usage/costs",
+    operation_id = "statistics.queryUsageCosts",
+    responses(StudioApiErrors, (status = 200, body = ref("#/components/schemas/GlobalCostProjection")))
+)]
+pub(crate) async fn usage_costs(
+    State(state): State<AppState>,
+    ApiQuery(_): ApiQuery<UnfilteredUsageCostQuery>,
+) -> Result<impl axum::response::IntoResponse, ApiError> {
+    Ok(Json(
+        state.runtime.query_usage_costs(&Default::default()).await?,
     ))
 }
 
@@ -181,7 +201,7 @@ struct AgentDeleted<'a> {
     params(("session_id" = String, Path), ("agent_id" = String, Path)),
     responses(
         StudioApiErrors,
-        (status = 200, body = String, content_type = "text/event-stream", description = "Agent statistics event stream")
+        (status = 200, body = String, content_type = "text/event-stream", description = "Agent statistics event stream; snapshot data uses AgentStatisticsSnapshot")
     )
 )]
 pub(crate) async fn agent_feed(
@@ -261,7 +281,7 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     #[test]
-    fn openapi_exposes_only_the_agent_statistics_read_routes() -> Result<()> {
+    fn openapi_exposes_only_statistics_read_routes() -> Result<()> {
         let document = serde_json::to_value(crate::openapi_document())?;
         let paths = document["paths"].as_object().context("missing paths")?;
         for path in [
@@ -269,6 +289,7 @@ mod tests {
             "/api/v1/statistics/agents/{session_id}/{agent_id}/cost",
             "/api/v1/statistics/agents/{session_id}/{agent_id}/history",
             "/api/v1/statistics/agents/{session_id}/{agent_id}/feed",
+            "/api/v1/statistics/usage/costs",
         ] {
             assert!(paths[path]["get"].is_object(), "{path}");
         }
@@ -302,6 +323,49 @@ mod tests {
                 "limit",
             ]
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn global_usage_costs_are_read_from_the_empty_ledger() -> Result<()> {
+        use axum::body::{Body, to_bytes};
+        use axum::http::Request;
+        use tower::ServiceExt;
+
+        let home = tempfile::tempdir()?;
+        let (runtime, state) = idle_runtime(home.path()).await?;
+        let result: Result<()> = async {
+            let (router, _) = crate::routes::api_router()
+                .with_state(state)
+                .split_for_parts();
+            let uri = "/api/v1/statistics/usage/costs";
+            let response = router
+                .clone()
+                .oneshot(Request::builder().uri(uri).body(Body::empty())?)
+                .await?;
+            assert_eq!(response.status(), StatusCode::OK);
+            let wire: serde_json::Value =
+                serde_json::from_slice(&to_bytes(response.into_body(), 16_384).await?)?;
+            assert_eq!(wire["revision"], 0);
+            assert_eq!(wire["groups"], serde_json::json!([]));
+            for dimension in ["standard", "actual"] {
+                assert_eq!(wire["costs"][dimension]["completeness"], "empty");
+                assert_eq!(wire["costs"][dimension]["amounts"], serde_json::json!([]));
+            }
+            let unsupported = router
+                .oneshot(
+                    Request::builder()
+                        .uri(format!("{uri}?accountId=unsupported"))
+                        .body(Body::empty())?,
+                )
+                .await?;
+            assert_eq!(unsupported.status(), StatusCode::BAD_REQUEST);
+            Ok(())
+        }
+        .await;
+        let shutdown = runtime.shutdown_runtime().await;
+        result?;
+        shutdown?;
         Ok(())
     }
 
@@ -634,7 +698,8 @@ mod tests {
 
             let Json(cost) = accepted(agent_cost(State(state.clone()), Path(agent.clone())).await)?;
             ensure!(
-                cost.observations_without_cost <= snapshot.totals.native_api_attempts.succeeded
+                cost.standard.coverage.native_attempts.unknown_records
+                    <= snapshot.totals.native_api_attempts.succeeded
             );
 
             // keyset 分页：limit 1 逐页读完，页与页之间无重复；满页总带下一游标，游标之后

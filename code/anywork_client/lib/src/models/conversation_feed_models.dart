@@ -1,3 +1,4 @@
+import '../statistics/agent/domain/agent_statistics_models.dart';
 import 'runtime_models.dart';
 import 'agent_models.dart';
 import 'current_state_field.dart';
@@ -1223,7 +1224,7 @@ final class SessionUsageSummary {
   final SessionUsageContext context;
   final SessionUsageThroughput throughput;
   final SessionUsageDiagnostics diagnostics;
-  final SessionUsagePricing pricing;
+  final UsagePricingSummary pricing;
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -1392,32 +1393,6 @@ final class SessionModelUsageBinding {
   ]);
 }
 
-final class SessionUsagePricing {
-  SessionUsagePricing({
-    required this.incomplete,
-    required Iterable<RuntimeCostView> estimatedCosts,
-    required Iterable<RuntimeCostView> estimatedCacheSavings,
-  }) : estimatedCosts = List.unmodifiable(estimatedCosts),
-       estimatedCacheSavings = List.unmodifiable(estimatedCacheSavings);
-  final bool incomplete;
-  final List<RuntimeCostView> estimatedCosts;
-  final List<RuntimeCostView> estimatedCacheSavings;
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is SessionUsagePricing &&
-          incomplete == other.incomplete &&
-          listEquals(estimatedCosts, other.estimatedCosts) &&
-          listEquals(estimatedCacheSavings, other.estimatedCacheSavings);
-  @override
-  int get hashCode => Object.hashAll([
-    SessionUsagePricing,
-    incomplete,
-    Object.hashAll(estimatedCosts),
-    Object.hashAll(estimatedCacheSavings),
-  ]);
-}
-
 final class SessionUsageDiagnostics {
   SessionUsageDiagnostics({
     required this.incompleteCalls,
@@ -1538,15 +1513,12 @@ final class ConversationRuntimeUsage {
     required this.inferenceCount,
     required this.totalTokens,
     required this.cacheUsage,
-    required Iterable<RuntimeCostView> estimatedCosts,
-    required Iterable<RuntimeCostView> estimatedCacheSavings,
-    required this.hasUnpricedUsage,
+    required this.costs,
     this.promptGeneration,
     this.promptCachePolicy,
     this.prefixChangedReason,
     required this.updatedAt,
-  }) : estimatedCosts = List.unmodifiable(estimatedCosts),
-       estimatedCacheSavings = List.unmodifiable(estimatedCacheSavings);
+  });
   final ThreadUsageDiagnostics diagnostics;
   final bool hasIncompleteUsage;
   final String modelId;
@@ -1562,9 +1534,7 @@ final class ConversationRuntimeUsage {
   final int inferenceCount;
   final int totalTokens;
   final CacheUsageView cacheUsage;
-  final List<RuntimeCostView> estimatedCosts;
-  final List<RuntimeCostView> estimatedCacheSavings;
-  final bool hasUnpricedUsage;
+  final CostSummary costs;
   final int? promptGeneration;
   final String? promptCachePolicy;
   final ConversationPromptPrefixChangedReason? prefixChangedReason;
@@ -1588,9 +1558,7 @@ final class ConversationRuntimeUsage {
           inferenceCount == other.inferenceCount &&
           totalTokens == other.totalTokens &&
           cacheUsage == other.cacheUsage &&
-          listEquals(estimatedCosts, other.estimatedCosts) &&
-          listEquals(estimatedCacheSavings, other.estimatedCacheSavings) &&
-          hasUnpricedUsage == other.hasUnpricedUsage &&
+          costs == other.costs &&
           promptGeneration == other.promptGeneration &&
           promptCachePolicy == other.promptCachePolicy &&
           prefixChangedReason == other.prefixChangedReason &&
@@ -1613,9 +1581,7 @@ final class ConversationRuntimeUsage {
     inferenceCount,
     totalTokens,
     cacheUsage,
-    Object.hashAll(estimatedCosts),
-    Object.hashAll(estimatedCacheSavings),
-    hasUnpricedUsage,
+    costs,
     promptGeneration,
     promptCachePolicy,
     prefixChangedReason,

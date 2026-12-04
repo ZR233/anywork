@@ -1,3 +1,4 @@
+import 'agent/domain/agent_statistics_models.dart' show GlobalCostProjection;
 import 'data/statistics_repository_impl.dart';
 import 'domain/statistics_failure.dart';
 import 'domain/statistics_models.dart';
@@ -134,3 +135,8 @@ StatisticsRepository createStatisticsRepository({
   required StatisticsFeedPort feed,
   required String owner,
 }) => StatisticsRepositoryImpl(feed: feed, owner: owner);
+
+/// Unfiltered committed ledger read, separate from the performance observation feed.
+abstract interface class UsageCostQueryPort {
+  Future<GlobalCostProjection> queryUsageCosts();
+}

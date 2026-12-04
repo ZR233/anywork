@@ -234,7 +234,7 @@ final class AcpCostSnapshotView {
     required this.updatedAt,
   });
 
-  final double amount;
+  final String amount;
   final String currency;
   final int updatedAt;
 

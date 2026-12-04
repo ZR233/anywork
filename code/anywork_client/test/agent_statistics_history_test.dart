@@ -17,6 +17,7 @@ List<AgentStatisticsRecord> _tiedHistory() => [
       recordedAt: 1700000000 - index ~/ 3,
       kind: StatisticsRecordKind.values[index % 3],
       observation: TerminalObservation(
+        costs: UsageCosts.empty,
         recordId: index % 2 == 0
             ? 'acp:gen-1:${100 - index}'
             : 'inference-${100 - index}',

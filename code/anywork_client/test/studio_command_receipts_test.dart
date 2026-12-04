@@ -591,7 +591,6 @@ ThreadRuntimeView _runtime({
   contextTokens: 0,
   contextWindow: 100,
   totalTokens: 0,
-  costLabel: '',
   activeSkills: const [],
   activeMcpServers: const [],
   activeLspServers: const [],

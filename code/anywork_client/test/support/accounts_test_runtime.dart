@@ -310,7 +310,8 @@ List<AccountDomainFrame> accountFrames(
           brandKey: account.templateId,
           isDefault: account.id == snapshot.defaultAccountId,
           billingKind: account.billingKind,
-          billingKindOverride: account.billingKindOverride,
+          billingPolicy: account.billingPolicy,
+          billingPolicyOverride: account.billingPolicyOverride,
           credentialReady:
               account.hasBearerToken || !account.credentialRequired,
           usageQueryRevision: account.usageQueryRevision,
