@@ -808,9 +808,11 @@ async fn known_open_failures_retry_the_promoted_manifest_after_restart() -> Resu
                 .is_err(),
             "{mode}"
         );
-        assert_eq!(
-            fixture.runtime.read_draft_start(request.clone()).await?,
-            Some(crate::DraftStartState::Promoted),
+        assert!(
+            matches!(
+                fixture.runtime.read_draft_start(request.clone()).await?,
+                Some(crate::DraftStartState::BackendRejected { .. })
+            ),
             "{mode}"
         );
         assert!(
@@ -991,6 +993,120 @@ async fn changed_formal_defaults_expire_only_the_observed_account_snapshot() -> 
 }
 
 #[tokio::test]
+async fn rejected_acp_start_can_be_reopened_without_losing_its_draft() -> Result<()> {
+    for (workspace_mode, interrupt_reopen) in [
+        (crate::ThreadWorkspaceMode::Local, false),
+        (crate::ThreadWorkspaceMode::Local, true),
+        (crate::ThreadWorkspaceMode::Worktree, false),
+    ] {
+        let fixture = Fixture::new("first-open-rejected").await?;
+        let runtime = &fixture.runtime;
+        if workspace_mode == crate::ThreadWorkspaceMode::Worktree {
+            init_local_git(&fixture)?;
+        }
+        let draft = save_start_draft(&fixture, workspace_mode).await?;
+        let draft = runtime
+            .add_session_draft_attachments(
+                draft.identity.thread_id,
+                draft.revision,
+                "reopen-attachment".into(),
+                vec![crate::ComposerAttachmentSource::Bytes {
+                    filename: "original.txt".into(),
+                    bytes: b"preserved input".as_slice().into(),
+                }],
+            )
+            .await?;
+        let request = draft_request(&fixture, &draft, "rejected-open");
+        assert!(
+            runtime
+                .submit_session_draft(request.clone(), None)
+                .await
+                .is_err()
+        );
+        assert!(matches!(
+            runtime.read_draft_start(request.clone()).await?,
+            Some(crate::DraftStartState::BackendRejected { .. })
+        ));
+        let sentinel = runtime
+            .agent_facility
+            .worktrees
+            .get(request.thread_id.as_str())
+            .map(|lease| {
+                let path = PathBuf::from(lease.path).join("keep.txt");
+                std::fs::write(&path, b"dirty worktree").unwrap();
+                path
+            });
+        runtime.shutdown_runtime().await?;
+        let runtime = restart_fixture(&fixture).await?;
+        let reopened = if interrupt_reopen {
+            let paths = runtime.store.paths();
+            let scope = paths.draft_scope_file()?;
+            let mut value: serde_json::Value = serde_json::from_slice(&std::fs::read(&scope)?)?;
+            value["reopening"] = true.into();
+            pl_tool::workspace::write_file_atomically(&scope, &serde_json::to_vec(&value)?)?;
+            let session = paths.session_paths(&request.workspace_id, request.thread_id.as_str())?;
+            let source = paths.draft_session_dir(&request.thread_id)?;
+            pl_tool::workspace::move_owned_path(session.root(), &source)?;
+            runtime.shutdown_runtime().await?;
+            let reopened = restart_fixture(&fixture).await?;
+            let draft = reopened.get_or_create_session_draft().await?;
+            reopened.shutdown_runtime().await?;
+            draft
+        } else {
+            runtime.reopen_session_draft(request.clone()).await?
+        };
+        let runtime = if interrupt_reopen {
+            restart_fixture(&fixture).await?
+        } else {
+            runtime
+        };
+        assert_eq!(reopened.content, draft.content);
+        assert!(reopened.active_start.is_none());
+        assert_eq!(reopened.attachments.len(), 1);
+        assert_eq!(
+            runtime
+                .read_session_draft_attachment(
+                    reopened.identity.thread_id.clone(),
+                    reopened.attachments[0].id.clone()
+                )
+                .await?,
+            b"preserved input"
+        );
+        if let Some(path) = sentinel {
+            assert_eq!(std::fs::read(path)?, b"dirty worktree");
+            assert_ne!(reopened.identity, draft.identity);
+        } else {
+            assert_eq!(reopened.identity, draft.identity);
+            assert!(runtime.read_draft_start(request.clone()).await?.is_none());
+        }
+        let next_project = fixture.home.path().join("new-project");
+        std::fs::create_dir(&next_project)?;
+        let project = runtime.open_project(&next_project).await?;
+        let mut edited = reopened.content;
+        edited.workspace_id = Some(project.id.clone());
+        edited.workspace_mode = crate::ThreadWorkspaceMode::Local;
+        let edited = runtime
+            .save_session_draft(reopened.identity.thread_id, reopened.revision, edited)
+            .await?;
+        std::fs::write(fixture.home.path().join("mode"), "normal")?;
+        let mut request = draft_request(&fixture, &edited, "edited-open");
+        request.workspace_id = project.id;
+        let crate::DraftStartState::AcpSettled { target, .. } =
+            runtime.submit_session_draft(request, None).await?
+        else {
+            anyhow::bail!("the edited draft did not submit");
+        };
+        assert_eq!(target.thread_id, edited.identity.thread_id.as_str());
+        assert_eq!(
+            runtime.read_thread(&target.thread_id).await?.workspace_path,
+            project.path
+        );
+        runtime.shutdown_runtime().await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn first_open_with_lost_reply_is_never_replayed_even_after_restart() -> Result<()> {
     let fixture = Fixture::new("first-open-reply-lost").await?;
     let draft = save_start_draft(&fixture, crate::ThreadWorkspaceMode::Local).await?;
@@ -1018,6 +1134,12 @@ async fn first_open_with_lost_reply_is_never_replayed_even_after_restart() -> Re
     assert_eq!(original.identity, draft.identity);
     assert_eq!(original.content.text, draft.content.text);
     assert_eq!(original.active_start.as_ref(), Some(&request));
+    assert!(
+        restarted
+            .reopen_session_draft(request.clone())
+            .await
+            .is_err()
+    );
     assert_eq!(
         restarted
             .submit_session_draft(request.clone(), None)
@@ -1041,6 +1163,72 @@ async fn first_open_with_lost_reply_is_never_replayed_even_after_restart() -> Re
         original.identity
     );
     restarted.shutdown_runtime().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn blocked_direct_acp_open_does_not_hold_desktop_draft_or_other_root() -> Result<()> {
+    let fixture = Fixture::new("load-hold").await?;
+    let runtime = &fixture.runtime;
+    let cancellation = tokio_util::sync::CancellationToken::new();
+    let make_request = |cancellation| crate::StudioStartAcpThreadRequest {
+        workspace_id: fixture.workspace.id.clone(),
+        account_id: "business-peer".into(),
+        expected_connection_revision: fixture.revision,
+        input: crate::StudioPromptInput {
+            input_id: "blocked-direct".into(),
+            text: "blocked".into(),
+            attachments: Vec::new(),
+        },
+        config: Vec::new(),
+        cancellation,
+    };
+    let launch = |request| {
+        let runtime = runtime.clone();
+        tokio::spawn(async move { runtime.start_acp_thread(request).await })
+    };
+    let start = launch(make_request(cancellation.clone()));
+    let opening = fixture.home.path().join("opening");
+    timeout(Duration::from_secs(10), async {
+        while !opening.exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await?;
+    let duplicate = launch(make_request(Default::default()));
+    let progress = timeout(Duration::from_secs(3), async {
+        let draft = save_start_draft(&fixture, crate::ThreadWorkspaceMode::Local).await?;
+        assert!(draft.active_start.is_none());
+        let second = crate::StudioStartAcpThreadRequest {
+            workspace_id: fixture.workspace.id.clone(),
+            account_id: "invalid-second-account".into(),
+            expected_connection_revision: 1,
+            input: crate::StudioPromptInput {
+                input_id: "second-direct".into(),
+                text: "independent".into(),
+                attachments: Vec::new(),
+            },
+            config: Vec::new(),
+            cancellation: Default::default(),
+        };
+        assert!(runtime.start_acp_thread(second).await.is_err());
+        Ok::<_, anyhow::Error>(())
+    })
+    .await;
+    cancellation.cancel();
+    std::fs::write(fixture.home.path().join("release"), "released")?;
+    let _outcome = timeout(Duration::from_secs(15), start).await??;
+    let _duplicate_outcome = timeout(Duration::from_secs(15), duplicate).await??;
+    let calls = std::fs::read_to_string(fixture.home.path().join("business-calls"))?;
+    assert_eq!(
+        calls
+            .lines()
+            .filter(|method| *method == "session/new")
+            .count(),
+        1
+    );
+    progress??;
+    runtime.shutdown_runtime().await?;
     Ok(())
 }
 

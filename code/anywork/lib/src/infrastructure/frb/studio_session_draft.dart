@@ -30,6 +30,17 @@ mixin _FrbSessionDraftTransport implements SessionDraftTransport {
       );
 
   @override
+  Future<SavedSessionDraft> reopenSessionDraft(
+    SessionDraftStartRequest request,
+  ) async => _savedDraftFromFrb(
+    await _draftCall(
+      () => frb_draft.studioReopenSessionDraft(
+        request: _startRequestToFrb(request),
+      ),
+    ),
+  );
+
+  @override
   Future<SavedSessionDraft> saveSessionDraft(
     String threadId,
     int expectedRevision,
@@ -212,6 +223,8 @@ SessionDraftStartResult _draftStartFromFrb(
 ) => switch (state) {
   frb_draft.BridgeDraftStartState_Starting(:final phase) =>
     SessionDraftStartPending(SessionDraftStartPhase.values.byName(phase.name)),
+  frb_draft.BridgeDraftStartState_BackendRejected(:final error) =>
+    SessionDraftBackendRejected(acp_mapper.acpFailureFromFrb(error)),
   frb_draft.BridgeDraftStartState_NativeSubmitted(:final response) =>
     SessionDraftNativeSubmitted(
       StartNewThreadResult(

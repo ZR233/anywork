@@ -11,6 +11,9 @@ abstract interface class SessionDraftTransport {
 
   Future<SavedSessionDraft> openSessionDraft();
 
+  Future<SavedSessionDraft> reopenSessionDraft(
+    SessionDraftStartRequest request,
+  );
   Future<SavedSessionDraft> saveSessionDraft(
     String threadId,
     int expectedRevision,
@@ -214,6 +217,12 @@ final class SessionDraftStartPending extends SessionDraftStartResult {
   const SessionDraftStartPending(this.phase);
 
   final SessionDraftStartPhase phase;
+}
+
+final class SessionDraftBackendRejected extends SessionDraftStartResult {
+  const SessionDraftBackendRejected(this.error);
+
+  final Object error;
 }
 
 final class SessionDraftNativeSubmitted extends SessionDraftStartResult {

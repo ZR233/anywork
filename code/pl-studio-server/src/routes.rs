@@ -361,6 +361,7 @@ pub(crate) fn api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(read_session_draft_start))
         .routes(routes!(cancel_session_draft_start))
         .routes(routes!(save_session_draft, discard_session_draft))
+        .routes(routes!(reopen_session_draft))
         .routes(routes!(add_session_draft_attachments))
         .routes(routes!(
             read_session_draft_attachment,
@@ -728,6 +729,14 @@ async fn save_session_draft(
             )
             .await?,
     ))
+}
+
+#[utoipa::path(post, path = "/api/v1/session-drafts/reopen", operation_id = "sessionDraft.reopen", request_body = pl_studio_runtime::DraftStartRequest, responses(StudioApiErrors, (status = 200, body = SessionDraft)))]
+async fn reopen_session_draft(
+    State(state): State<AppState>,
+    ApiJson(request): ApiJson<pl_studio_runtime::DraftStartRequest>,
+) -> Result<Json<SessionDraft>, ApiError> {
+    Ok(Json(state.runtime.reopen_session_draft(request).await?))
 }
 
 #[utoipa::path(delete, path = "/api/v1/session-drafts/{thread_id}", operation_id = "sessionDraft.discard", params(("thread_id" = String, Path)), request_body = ExpectedRevisionRequest, responses(StudioApiErrors, (status = 204)))]

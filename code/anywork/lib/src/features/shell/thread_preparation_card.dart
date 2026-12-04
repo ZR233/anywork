@@ -37,6 +37,7 @@ class ThreadPreparationCard extends StatelessWidget {
     this.onCancel,
     this.onRecover,
     this.onAbandon,
+    this.onReopen,
     super.key,
   });
 
@@ -46,6 +47,7 @@ class ThreadPreparationCard extends StatelessWidget {
   final VoidCallback? onCancel;
   final VoidCallback? onRecover;
   final VoidCallback? onAbandon;
+  final VoidCallback? onReopen;
 
   @override
   Widget build(BuildContext context) {
@@ -196,7 +198,10 @@ class ThreadPreparationCard extends StatelessWidget {
                       child: Text(l10n.composerWorkspaceModeLocal),
                     ),
                 ],
-                if (onCancel != null || onRecover != null || onAbandon != null)
+                if (onCancel != null ||
+                    onRecover != null ||
+                    onAbandon != null ||
+                    onReopen != null)
                   Wrap(
                     spacing: 8,
                     children: [
@@ -209,6 +214,11 @@ class ThreadPreparationCard extends StatelessWidget {
                         TextButton(
                           onPressed: onRecover,
                           child: Text(l10n.sessionDraftRecover),
+                        ),
+                      if (onReopen != null)
+                        TextButton(
+                          onPressed: onReopen,
+                          child: Text(l10n.sessionDraftReopen),
                         ),
                       if (onAbandon != null)
                         TextButton(

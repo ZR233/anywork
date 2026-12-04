@@ -126,6 +126,13 @@ mixin _DemoSessionDraft on StudioTransport implements SessionDraftTransport {
       (throw StateError('Unknown demo attachment'));
 
   @override
+  Future<SavedSessionDraft> reopenSessionDraft(
+    SessionDraftStartRequest request,
+  ) async {
+    throw StateError('The preview has no rejected first submission');
+  }
+
+  @override
   Future<void> discardSessionDraft(
     String threadId,
     int expectedRevision,

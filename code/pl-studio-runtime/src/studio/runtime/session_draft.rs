@@ -16,7 +16,7 @@ use crate::{
 };
 
 mod start;
-pub(super) use start::DraftStart;
+pub(super) use start::{DraftStart, RunningStarts};
 pub use start::{DraftStartRequest, DraftStartState};
 
 const DRAFT_SCHEMA_VERSION: u32 = 1;
@@ -115,6 +115,8 @@ struct DraftScope {
     thread_id: ThreadId,
     discarding: bool,
     #[serde(default)]
+    reopening: bool,
+    #[serde(default)]
     start: Option<DraftStartRequest>,
 }
 
@@ -145,8 +147,11 @@ impl StudioRuntime {
                 let scope = paths.draft_scope_file()?;
                 if let Some(active) = read_json::<DraftScope>(&paths, &scope)? {
                     if !active.discarding {
-                        if let Some(request) = active.start {
+                        if let Some(request) = active.start.clone() {
                             let start = DraftStart::bind(paths.clone(), request.clone())?;
+                            if active.reopening {
+                                return start.finish_reopen(active);
+                            }
                             if start.is_settled()? {
                                 std::fs::remove_file(&scope)?;
                             } else {
@@ -182,6 +187,7 @@ impl StudioRuntime {
                     &DraftScope {
                         thread_id: draft.identity.thread_id.clone(),
                         discarding: false,
+                        reopening: false,
                         start: None,
                     },
                 )?;
@@ -339,14 +345,150 @@ impl StudioRuntime {
         .await
     }
 
+    /// Returns an explicitly rejected local start to its original editable draft.
+    pub async fn reopen_session_draft(&self, request: DraftStartRequest) -> Result<SessionDraft> {
+        let studio = self.clone();
+        self.run_draft_command(async move {
+            let paths = studio.store.paths().clone();
+            let project = studio
+                .agent_facility
+                .product_events
+                .project_snapshot()
+                .await
+                .into_iter()
+                .find(|project| project.id == request.workspace_id);
+            let (start, mut scope, lease, draft) = tokio::task::spawn_blocking({
+                let studio = studio.clone();
+                let paths = paths.clone();
+                move || {
+                    let scope = active_scope(&paths, &request.thread_id)?;
+                    let start = DraftStart::bind(paths, request.clone())?;
+                    ensure!(
+                        !scope.discarding && scope.start.as_ref() == Some(&request),
+                        StudioError::new(
+                            StudioErrorCode::StaleRevision,
+                            "first input changed",
+                            false
+                        )
+                    );
+                    ensure!(
+                        !studio
+                            .draft_start
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .contains_key(&request.thread_id),
+                        StudioError::new(StudioErrorCode::Busy, "first input is running", true)
+                    );
+                    if scope.reopening {
+                        return Ok((start, scope, None, None));
+                    }
+                    let draft = start.read_draft()?;
+                    let lease = studio
+                        .agent_facility
+                        .worktrees
+                        .get(request.thread_id.as_str());
+                    ensure!(
+                        draft.revision == request.expected_revision
+                            && start.can_reopen()?
+                            && studio
+                                .agent_facility
+                                .product_events
+                                .directory_facts(request.thread_id.as_str())
+                                .is_none()
+                            && (match draft.content.workspace_mode {
+                                ThreadWorkspaceMode::Local =>
+                                    lease.is_none()
+                                        && project.is_some_and(|project| {
+                                            project.kind == crate::WorkspaceKind::Project
+                                                && project.ssh_alias.is_none()
+                                        }),
+                                ThreadWorkspaceMode::Worktree =>
+                                    lease.as_ref().is_some_and(|lease| studio
+                                        .agent_facility
+                                        .worktrees
+                                        .is_durable(lease)),
+                            }),
+                        StudioError::new(
+                            StudioErrorCode::Conflict,
+                            "first input still owns workspace or session resources",
+                            false
+                        )
+                    );
+                    Ok::<_, anyhow::Error>((start, scope, lease, Some(draft)))
+                }
+            })
+            .await??;
+
+            if let Some(lease) = lease {
+                use crate::studio::worktree::worktree_lease::WorktreeLeaseState;
+                // A retained lease belongs to the old root. Publish a new editable
+                // draft only after copying its verified attachment resources.
+                if lease.state != WorktreeLeaseState::Preserved {
+                    studio
+                        .agent_facility
+                        .worktrees
+                        .preserve_failed_session_binding(&lease)
+                        .await?;
+                }
+                studio
+                    .settle_session_worktree_failure(
+                        &lease.owner_thread_id,
+                        Some("The rejected draft was reopened with its worktree retained"),
+                    )
+                    .await;
+                let mut draft = draft.context("rejected worktree draft is missing")?;
+                let original = FileResourceStore::new(start.root()?.join("resources"));
+                draft.identity = new_root_identity()?;
+                let root = paths.draft_session_dir(&draft.identity.thread_id)?;
+                crate::studio::store::session_layout::safe_path(&paths, &root).await?;
+                let resources = FileResourceStore::new(root.join("resources"));
+                let cancellation = tokio_util::sync::CancellationToken::new();
+                for attachment in &mut draft.attachments {
+                    let file = original
+                        .verified_file(attachment.resource.clone(), cancellation.clone())
+                        .await?;
+                    let media = attachment.resource.media_type().to_owned();
+                    attachment.resource = resources
+                        .retain_open_file(file, media, cancellation.clone())
+                        .await?;
+                }
+                return tokio::task::spawn_blocking(move || {
+                    save_edit(&paths, &mut draft)?;
+                    scope.thread_id = draft.identity.thread_id.clone();
+                    scope.start = None;
+                    write_json(&paths, &paths.draft_scope_file()?, &scope)?;
+                    Ok(draft)
+                })
+                .await?;
+            }
+            tokio::task::spawn_blocking(move || {
+                if !scope.reopening {
+                    scope.reopening = true;
+                    write_json(&paths, &paths.draft_scope_file()?, &scope)?;
+                }
+                start.finish_reopen(scope)
+            })
+            .await?
+        })
+        .await
+    }
+
     pub async fn discard_session_draft(
         &self,
         thread_id: ThreadId,
         expected_revision: u64,
     ) -> Result<()> {
         let paths = self.store.paths().clone();
+        let running = self.draft_start.clone();
         self.run_draft_command(async move {
             tokio::task::spawn_blocking(move || {
+                ensure!(
+                    !running
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .contains_key(&thread_id),
+                    StudioError::new(StudioErrorCode::Busy, "first input is running", true)
+                );
                 let mut scope = active_scope(&paths, &thread_id)?;
                 let path = paths.draft_scope_file()?;
                 if !scope.discarding {
@@ -430,6 +572,14 @@ fn save_edit(paths: &StudioPaths, draft: &mut SessionDraft) -> Result<()> {
         .checked_add(1)
         .context("draft revision exhausted")?;
     write_draft(paths, draft)
+}
+
+fn remove_if_present(path: &Path) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
 }
 
 fn finish_discard(paths: &StudioPaths, scope: &Path, thread_id: &ThreadId) -> Result<()> {

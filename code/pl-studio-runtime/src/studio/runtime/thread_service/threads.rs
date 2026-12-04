@@ -230,7 +230,9 @@ impl StudioRuntime {
         // 再记录 `active` lease；任一阶段失败都让命令失败且不留下已发布 Thread。
         let defaults = config.config.delegation;
         let journal = draft_start.clone();
-        let root = tokio::task::spawn_blocking(move || journal.begin(defaults)).await??;
+        let root = journal
+            .update_preparation(move |journal| journal.begin(defaults))
+            .await?;
         let thread_id = root.identity.thread_id.to_string();
         let workspace_started = std::time::Instant::now();
         let (workspace_path, mut session_lease) = self
@@ -251,7 +253,10 @@ impl StudioRuntime {
         {
             let start = draft_start.clone();
             let path = workspace_path.clone();
-            if let Err(error) = tokio::task::spawn_blocking(move || start.promote(path)).await? {
+            if let Err(error) = start
+                .update_preparation(move |start| start.promote(path))
+                .await
+            {
                 self.settle_session_worktree_failure(
                     &thread_id,
                     Some("the session draft could not be promoted"),
@@ -417,7 +422,9 @@ impl StudioRuntime {
         {
             let draft = draft.clone();
             if self.agent_facility.worktrees.get(thread_id).is_none() {
-                tokio::task::spawn_blocking(move || draft.release_unprepared_if_frozen()).await??;
+                draft
+                    .update_preparation(DraftStart::release_unprepared_if_frozen)
+                    .await?;
             }
             return Err(error);
         }
@@ -434,7 +441,9 @@ impl StudioRuntime {
                 && let Some(draft) = draft
             {
                 let draft = draft.clone();
-                tokio::task::spawn_blocking(move || draft.release_unprepared_if_frozen()).await??;
+                draft
+                    .update_preparation(DraftStart::release_unprepared_if_frozen)
+                    .await?;
             }
             return Ok((workspace?, None));
         }

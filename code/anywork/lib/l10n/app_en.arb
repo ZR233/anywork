@@ -2513,6 +2513,7 @@
   "acpAuthUnchecked": "Connection not checked yet.",
   "acpAuthChecking": "Checking connection…",
   "acpInitialConfigurationStale": "Showing the last available configuration",
+  "sessionDraftReopen": "Edit draft configuration",
   "sessionDraftRecover": "Recover first submission",
   "sessionDraftAbandon": "Abandon submission",
   "sessionDraftAbandonDetails": "You can start a new draft after abandoning this submission. The provider may already have created a session or received the message. Its workspace and session files will be kept.",

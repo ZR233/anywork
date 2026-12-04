@@ -659,6 +659,22 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
     SessionDraftStartResult result,
     int? navigation,
   ) async {
+    if (result case SessionDraftBackendRejected(:final error)) {
+      _updateSubmission(
+        request.workspaceId,
+        request.operationId,
+        ComposerSubmissionPhase.failed,
+        error,
+      );
+      final current = state.preparations[request.workspaceId];
+      if (current != null) {
+        _preparation(
+          request.workspaceId,
+          current.withFailure(error, known: true, canReopen: true),
+        );
+      }
+      return false;
+    }
     if (result is SessionDraftStartPending) {
       final failure = StateError('The first input is still unresolved');
       _updateSubmission(
@@ -679,9 +695,8 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
       SessionDraftNativeSubmitted(:final result) => result.thread.id,
       SessionDraftAcpSubmitted(:final target) => target.threadId,
       SessionDraftNeedsInput(:final threadId) => threadId,
-      SessionDraftStartPending() => throw StateError(
-        'The first input has no terminal result',
-      ),
+      SessionDraftStartPending() || SessionDraftBackendRejected() =>
+        throw StateError('The first input has no terminal result'),
     };
     if (threadId != saved.threadId)
       throw StateError(
@@ -851,6 +866,22 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
     } else {
       _publish();
     }
+  }
+
+  @override
+  Future<void> reopenRejectedStart() {
+    if (_closed || _exitRequested || _submission != null) return Future.value();
+    return _writes.enqueue(() async {
+      final pending = _pendingStart;
+      if (pending == null) return;
+      final draft = await _transport.reopenSessionDraft(pending);
+      _saved = draft;
+      _pendingStart = null;
+      _preparation(pending.workspaceId, null);
+      markInputsPresented([pending.operationId]);
+      _showAttachments(draft);
+      _publish();
+    });
   }
 
   @override

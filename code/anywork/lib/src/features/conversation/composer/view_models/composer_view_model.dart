@@ -222,6 +222,9 @@ class ComposerViewModel extends _$ComposerViewModel implements ComposerActions {
     }
   }
 
+  void reopenFirstInput() =>
+      _run(_client.drafts.startDraft.reopenRejectedStart);
+
   void abandonFirstInput() => _run(_client.drafts.startDraft.discard);
 
   @override

@@ -35,6 +35,9 @@ pub enum DraftStartState {
     },
     Promoted,
     BackendOpening,
+    BackendRejected {
+        error: crate::AcpBusinessFailure,
+    },
     BackendReady {
         reference: crate::AcpSessionReference,
     },
@@ -86,14 +89,26 @@ pub(in crate::studio::runtime) struct DraftStart {
     request: DraftStartRequest,
     source: PathBuf,
     target: PathBuf,
+    finished: CancellationToken,
+    scope_lock: Option<Arc<tokio::sync::Mutex<()>>>,
     pub(in crate::studio::runtime) cancellation: CancellationToken,
 }
 
-struct RunningStart(Arc<Mutex<Option<Arc<DraftStart>>>>);
+pub(in crate::studio::runtime) type RunningStarts =
+    Arc<Mutex<std::collections::HashMap<ThreadId, Arc<DraftStart>>>>;
+
+struct RunningStart {
+    running: RunningStarts,
+    start: Arc<DraftStart>,
+}
 
 impl Drop for RunningStart {
     fn drop(&mut self) {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).take();
+        self.running
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.start.request.thread_id);
+        self.start.finished.cancel();
     }
 }
 
@@ -109,8 +124,22 @@ impl DraftStart {
             request,
             source,
             target,
+            finished: CancellationToken::new(),
+            scope_lock: None,
             cancellation: CancellationToken::new(),
         })
+    }
+
+    pub(in crate::studio::runtime) async fn update_preparation<T: Send + 'static>(
+        self: &Arc<Self>,
+        operation: impl FnOnce(&Self) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let _scope = match &self.scope_lock {
+            Some(lock) => Some(lock.lock().await),
+            None => None,
+        };
+        let start = self.clone();
+        tokio::task::spawn_blocking(move || operation(&start)).await?
     }
 
     pub(super) fn root(&self) -> Result<&Path> {
@@ -164,6 +193,7 @@ impl DraftStart {
                 matches!(
                     journal.state,
                     DraftStartState::Promoted
+                        | DraftStartState::BackendRejected { .. }
                         | DraftStartState::BackendOpening
                         | DraftStartState::InputDispatching
                 )
@@ -218,6 +248,7 @@ impl DraftStart {
             let scope = active_scope(&self.paths, &self.request.thread_id)?;
             ensure!(
                 !scope.discarding
+                    && !scope.reopening
                     && scope
                         .start
                         .as_ref()
@@ -313,7 +344,7 @@ impl DraftStart {
                 && self.root()? == self.source
                 && self
                     .journal()?
-                    .is_some_and(|journal| matches!(journal.state, DraftStartState::Frozen)),
+                    .is_some_and(|journal| journal.is_unprepared()),
             "first input already has workspace obligations"
         );
         std::fs::remove_file(self.source.join("first-input.json"))?;
@@ -324,11 +355,50 @@ impl DraftStart {
     pub(in crate::studio::runtime) fn release_unprepared_if_frozen(&self) -> Result<()> {
         if self
             .journal()?
-            .is_some_and(|journal| matches!(journal.state, DraftStartState::Frozen))
+            .is_some_and(|journal| journal.is_unprepared())
         {
             self.release_unprepared()?;
         }
         Ok(())
+    }
+
+    pub(super) fn can_reopen(&self) -> Result<bool> {
+        Ok(self.root()? == self.target
+            && self.journal()?.is_some_and(|journal| {
+                matches!(journal.state, DraftStartState::BackendRejected { .. })
+                    && journal.acp_reference.is_none()
+            }))
+    }
+
+    pub(super) fn finish_reopen(&self, mut scope: DraftScope) -> Result<SessionDraft> {
+        let root = self.root()?;
+        let manifest = self
+            .paths
+            .session_paths(&self.request.workspace_id, self.request.thread_id.as_str())?
+            .session_manifest();
+        let manifest_name = manifest.file_name().context("session manifest name")?;
+        if root == self.target {
+            ensure!(
+                self.can_reopen()?,
+                "first input still has a remote association"
+            );
+            pl_tool::workspace::move_owned_path(&self.target, &self.source)?;
+        }
+        remove_if_present(&self.source.join(manifest_name))?;
+        remove_if_present(&self.source.join("first-input.json"))?;
+        let mut draft = self.read_draft()?;
+        if draft.revision == self.request.expected_revision {
+            save_edit(&self.paths, &mut draft)?;
+        } else {
+            ensure!(
+                self.request.expected_revision.checked_add(1) == Some(draft.revision),
+                "draft revision changed during reopen"
+            );
+        }
+        scope.start = None;
+        scope.reopening = false;
+        write_json(&self.paths, &self.paths.draft_scope_file()?, &scope)?;
+        Ok(draft)
     }
 
     pub(in crate::studio::runtime) fn advance(&self, state: DraftStartState) -> Result<()> {
@@ -365,12 +435,17 @@ impl DraftStart {
         )
     }
 
-    pub(in crate::studio::runtime) fn reject_acp_open(&self) -> Result<()> {
+    pub(in crate::studio::runtime) fn reject_acp_open(
+        &self,
+        error: crate::AcpBusinessFailure,
+    ) -> Result<()> {
         let journal = self.journal()?.context("first input journal is missing")?;
-        if matches!(journal.state, DraftStartState::BackendOpening)
-            && journal.acp_reference.is_none()
+        if matches!(
+            journal.state,
+            DraftStartState::BackendOpening | DraftStartState::Promoted
+        ) && journal.acp_reference.is_none()
         {
-            self.advance(DraftStartState::Promoted)?;
+            self.advance(DraftStartState::BackendRejected { error })?;
         }
         Ok(())
     }
@@ -399,23 +474,80 @@ impl DraftStart {
 }
 
 impl Journal {
+    fn is_unprepared(&self) -> bool {
+        match &self.state {
+            DraftStartState::Frozen => true,
+            DraftStartState::WorkspacePrepared { workspace_path } => {
+                std::fs::symlink_metadata(workspace_path)
+                    .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+            }
+            _ => false,
+        }
+    }
+
     fn can_prepare(&self) -> bool {
         matches!(
             self.state,
             DraftStartState::Frozen
                 | DraftStartState::WorkspacePrepared { .. }
                 | DraftStartState::Promoted
+                | DraftStartState::BackendRejected { .. }
         )
     }
 }
 
 impl StudioRuntime {
-    fn claim_first_input(&self, start: Arc<DraftStart>) -> RunningStart {
-        *self
-            .draft_start
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(start);
-        RunningStart(self.draft_start.clone())
+    async fn claim_first_input(&self, start: Arc<DraftStart>) -> Result<RunningStart> {
+        loop {
+            let finished = {
+                use std::collections::hash_map::Entry;
+                let mut running = self
+                    .draft_start
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                match running.entry(start.request.thread_id.clone()) {
+                    Entry::Occupied(entry) => {
+                        ensure!(
+                            entry.get().request == start.request,
+                            StudioError::new(
+                                StudioErrorCode::Busy,
+                                "another first input is running",
+                                true,
+                            )
+                        );
+                        entry.get().finished.clone()
+                    }
+                    Entry::Vacant(entry) => {
+                        entry.insert(start.clone());
+                        return Ok(RunningStart {
+                            running: self.draft_start.clone(),
+                            start,
+                        });
+                    }
+                }
+            };
+            tokio::select! {
+                biased;
+                () = self.shutdown_latch.committed() => return Err(StudioError::new(
+                    StudioErrorCode::RuntimeStopped, "Studio runtime is closing", false,
+                ).into()),
+                () = finished.cancelled() => {}
+            }
+        }
+    }
+
+    async fn run_first_input<T: Send + 'static>(
+        &self,
+        start: Arc<DraftStart>,
+        command: impl Future<Output = Result<T>> + Send + 'static,
+    ) -> Result<T> {
+        let studio = self.clone();
+        self.composer_staging
+            .spawn_publication(async move {
+                let _running = studio.claim_first_input(start).await?;
+                command.await
+            })?
+            .await?
     }
 
     /// The original frozen input of a published session that still needs user input.
@@ -545,10 +677,12 @@ impl StudioRuntime {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         ensure!(
-            !running.as_ref().is_some_and(|start| {
-                start.request.thread_id.as_str() == thread_id
-                    && !first.is_some_and(|first| std::ptr::eq(first, start.as_ref()))
-            }),
+            !running
+                .values()
+                .find(|start| start.request.thread_id.as_str() == thread_id)
+                .is_some_and(|start| {
+                    !first.is_some_and(|first| std::ptr::eq(first, start.as_ref()))
+                }),
             StudioError::new(
                 StudioErrorCode::Busy,
                 "first input is being submitted",
@@ -565,11 +699,13 @@ impl StudioRuntime {
             .draft_start
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let Some(start) = running.as_ref().filter(|start| &start.request == request) else {
+        let Some(start) = running
+            .get(&request.thread_id)
+            .filter(|start| &start.request == request)
+        else {
             return false;
         };
         start.cancellation.cancel();
-        self.cancel_composer_operation(&request.operation_id);
         true
     }
 
@@ -824,49 +960,72 @@ impl StudioRuntime {
         &self,
         request: DraftStartRequest,
     ) -> Result<Option<DraftStartState>> {
-        let start = std::sync::Arc::new(DraftStart::bind(self.store.paths().clone(), request)?);
-        let running = self
-            .draft_start
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .is_some_and(|current| current.request == start.request);
-        if running {
-            return tokio::task::spawn_blocking(move || {
-                start
-                    .journal()
-                    .map(|journal| journal.map(|journal| journal.state))
-            })
-            .await?;
-        }
+        let mut start = DraftStart::bind(self.store.paths().clone(), request)?;
+        start.scope_lock = Some(self.draft_lock.clone());
+        let start = Arc::new(start);
         let studio = self.clone();
-        self.run_draft_command(async move {
-            let storage = start.clone();
-            let journal = tokio::task::spawn_blocking(move || {
-                let journal = storage.journal()?;
-                if journal.is_none() && storage.root()? == storage.source {
-                    let path = storage.paths.draft_scope_file()?;
-                    if let Some(mut scope) = read_json::<DraftScope>(&storage.paths, &path)?
-                        && scope.start.as_ref() == Some(&storage.request)
-                    {
-                        // The pointer is written before the journal and therefore before
-                        // any workspace preparation. An interrupted freeze is editable.
-                        scope.start = None;
-                        write_json(&storage.paths, &path, &scope)?;
-                    }
+        self.composer_staging
+            .spawn_publication(async move {
+                // A read can report an active attempt, but cannot reconcile it while its
+                // owner is still responsible for publishing the remote/session result.
+                let (running, journal) = {
+                    let _scope = studio.draft_lock.lock().await;
+                    let running = studio
+                        .draft_start
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .get(&start.request.thread_id)
+                        .cloned();
+                    let storage = start.clone();
+                    let active = running.is_some();
+                    let journal = tokio::task::spawn_blocking(move || {
+                        let journal = storage.journal()?;
+                        if !active && journal.is_none() && storage.root()? == storage.source {
+                            let path = storage.paths.draft_scope_file()?;
+                            if let Some(mut scope) = read_json::<DraftScope>(&storage.paths, &path)?
+                                && scope.start.as_ref() == Some(&storage.request)
+                                && !scope.reopening
+                            {
+                                scope.start = None;
+                                write_json(&storage.paths, &path, &scope)?;
+                            }
+                        }
+                        Ok::<_, anyhow::Error>(journal)
+                    })
+                    .await??;
+                    (running, journal)
+                };
+                if let Some(running) = running {
+                    ensure!(
+                        running.request == start.request,
+                        StudioError::new(
+                            StudioErrorCode::Busy,
+                            "another first input is running",
+                            true
+                        )
+                    );
+                    return Ok(Some(
+                        journal.map_or(DraftStartState::Frozen, |journal| journal.state),
+                    ));
                 }
-                Ok::<_, anyhow::Error>(journal)
-            })
-            .await??;
-            if let Some(journal) = journal {
-                return studio
-                    .reconcile_draft_start(&start, journal)
-                    .await
-                    .map(Some);
-            }
-            Ok(None)
-        })
-        .await
+                let Some(journal) = journal else {
+                    return Ok(None);
+                };
+                if journal.can_prepare() {
+                    return Ok(Some(journal.state));
+                }
+                let _running = studio.claim_first_input(start.clone()).await?;
+                // An attempt could have advanced the journal before the claim.
+                let latest = start.update_preparation(|start| start.journal()).await?;
+                match latest {
+                    Some(journal) => studio
+                        .reconcile_draft_start(&start, journal)
+                        .await
+                        .map(Some),
+                    None => Ok(None),
+                }
+            })?
+            .await?
     }
 
     pub async fn submit_session_draft(
@@ -875,36 +1034,21 @@ impl StudioRuntime {
         observer: Option<ThreadPreparationObserver>,
     ) -> Result<DraftStartState> {
         Self::validate_operation_id(&request.operation_id)?;
-        {
-            let running = self
-                .draft_start
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            ensure!(
-                running
-                    .as_ref()
-                    .is_none_or(|start| start.request == request),
-                StudioError::new(
-                    StudioErrorCode::Busy,
-                    "another first input is running",
-                    true
-                )
-            );
-        }
-        let start = std::sync::Arc::new(DraftStart::bind(self.store.paths().clone(), request)?);
+        let mut start = DraftStart::bind(self.store.paths().clone(), request)?;
+        start.scope_lock = Some(self.draft_lock.clone());
+        let start = Arc::new(start);
         let studio = self.clone();
-        self.run_draft_command(async move {
-            let _running = studio.claim_first_input(start.clone());
-            let storage = start.clone();
-            let draft = match tokio::task::spawn_blocking(move || {
-                if let Some(journal) = storage.journal()?
-                    && !journal.can_prepare()
-                {
-                    return Ok::<_, anyhow::Error>(Err(journal));
-                }
-                Ok(Ok(storage.read_draft()?))
-            })
-            .await??
+        self.run_first_input(start.clone(), async move {
+            let draft = match start
+                .update_preparation(|storage| {
+                    if let Some(journal) = storage.journal()?
+                        && !journal.can_prepare()
+                    {
+                        return Ok::<_, anyhow::Error>(Err(journal));
+                    }
+                    Ok(Ok(storage.read_draft()?))
+                })
+                .await?
             {
                 Ok(draft) => draft,
                 Err(journal) => return studio.reconcile_draft_start(&start, journal).await,

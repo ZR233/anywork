@@ -143,7 +143,9 @@ impl StudioRuntime {
             .await?;
         let journal = draft.clone();
         let defaults = self.config_runtime.read()?.config.delegation;
-        let root = tokio::task::spawn_blocking(move || journal.begin(defaults)).await??;
+        let root = journal
+            .update_preparation(move |journal| journal.begin(defaults))
+            .await?;
         let identity = root.identity;
         let input_id = input.input_id.clone();
         let report = |stage, path: Option<&str>, branch: Option<&str>| {
@@ -170,7 +172,9 @@ impl StudioRuntime {
         let preparation = async {
             let journal = draft.clone();
             let workspace_path = business_root.clone();
-            tokio::task::spawn_blocking(move || journal.promote(workspace_path)).await??;
+            journal
+                .update_preparation(move |journal| journal.promote(workspace_path))
+                .await?;
             let session_record = SessionDirectoryRecord {
                 session_id: identity.session_id.to_string(),
                 root_agent_id: identity.agent_id.to_string(),

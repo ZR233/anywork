@@ -25,6 +25,7 @@ import 'package:anywork_client/drafts_ports.dart'
         SessionDraftStartResult,
         SessionDraftStartRequest,
         SessionDraftStartPending,
+        SessionDraftBackendRejected,
         SessionDraftStartPhase,
         SessionDraftNativeSubmitted,
         SessionDraftAcpSubmitted,

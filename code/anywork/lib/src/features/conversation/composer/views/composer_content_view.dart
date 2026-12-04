@@ -118,6 +118,13 @@ class _ComposerContentViewState extends State<ComposerContentView> {
                   !start.sessionDraft.submitting && start.sessionDraft.frozen
                   ? () => actions.retrySubmission(preparation.inputId)
                   : null,
+              onReopen:
+                  !start.sessionDraft.submitting &&
+                      preparation.canReopen &&
+                      (preparation.workspaceMode.isWorktree ||
+                          (!project.isStandalone && project.sshAlias == null))
+                  ? actions.reopenFirstInput
+                  : null,
               onAbandon:
                   !start.sessionDraft.submitting && start.sessionDraft.frozen
                   ? () async {

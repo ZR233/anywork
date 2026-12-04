@@ -562,26 +562,32 @@ impl AcpBusinessOwner {
                 .unwrap_or_else(|_| Err(projection::preparation("ACP preparation panicked")));
             if result.is_err() {
                 let outcome = resources.close().await;
-                if outcome.local_complete
-                    && let Some(root) = &initial
-                    && let Ok(session) = resources.session()
-                    && matches!(
-                        session.open_outcome().await,
-                        sdk::OpenOutcome::NotDispatched(_)
-                            | sdk::OpenOutcome::ExplicitlyRejected(_)
-                    )
-                {
-                    let draft = root.draft.clone();
-                    if let Err(error) = tokio::task::spawn_blocking(move || draft.reject_acp_open())
-                        .await
-                        .map_err(anyhow::Error::from)
-                        .and_then(|result| result)
-                    {
-                        tracing::warn!(%error, "unable to record the rejected ACP session open");
-                    }
-                }
                 if let (Err(error), Some(exit)) = (&mut result, outcome.exit) {
                     error.auth_methods = projection::methods(exit.auth_methods);
+                }
+                if outcome.local_complete
+                    && let (Some(root), Err(error)) = (&initial, &result)
+                {
+                    let known = match resources.session() {
+                        Ok(session) => matches!(
+                            session.open_outcome().await,
+                            sdk::OpenOutcome::NotDispatched(_)
+                                | sdk::OpenOutcome::ExplicitlyRejected(_)
+                        ),
+                        Err(_) => true,
+                    };
+                    if known {
+                        let draft = root.draft.clone();
+                        let failure = error.clone();
+                        if let Err(error) =
+                            tokio::task::spawn_blocking(move || draft.reject_acp_open(failure))
+                                .await
+                                .map_err(anyhow::Error::from)
+                                .and_then(|result| result)
+                        {
+                            tracing::warn!(%error, "unable to record the rejected ACP session open");
+                        }
+                    }
                 }
             }
             // A settled attempt can be retried after its original reservation has drained.

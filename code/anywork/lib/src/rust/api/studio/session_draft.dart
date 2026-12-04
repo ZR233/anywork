@@ -64,6 +64,12 @@ Future<BridgeSessionDraft> studioSaveSessionDraft({
   content: content,
 );
 
+Future<BridgeSessionDraft> studioReopenSessionDraft({
+  required BridgeDraftStartRequest request,
+}) => RustLib.instance.api.crateApiStudioSessionDraftStudioReopenSessionDraft(
+  request: request,
+);
+
 Future<void> studioDiscardSessionDraft({
   required String threadId,
   required BigInt expectedRevision,
@@ -299,6 +305,9 @@ sealed class BridgeDraftStartState with _$BridgeDraftStartState {
   const factory BridgeDraftStartState.starting({
     required BridgeDraftStartPhase phase,
   }) = BridgeDraftStartState_Starting;
+  const factory BridgeDraftStartState.backendRejected({
+    required BridgeAcpBusinessFailure error,
+  }) = BridgeDraftStartState_BackendRejected;
   const factory BridgeDraftStartState.nativeSubmitted({
     required StartNewThreadResponse response,
   }) = BridgeDraftStartState_NativeSubmitted;

@@ -137,7 +137,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => -566296535;
+  int get rustContentHash => -95989445;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -1183,6 +1183,11 @@ abstract class RustLibApi extends BaseApi {
     required String threadId,
     required BigInt expectedRevision,
     required String attachmentId,
+  });
+
+  Future<BridgeSessionDraft>
+  crateApiStudioSessionDraftStudioReopenSessionDraft({
+    required BridgeDraftStartRequest request,
   });
 
   Future<BridgeSessionDraft> crateApiStudioSessionDraftStudioSaveSessionDraft({
@@ -9160,6 +9165,44 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<BridgeSessionDraft>
+  crateApiStudioSessionDraftStudioReopenSessionDraft({
+    required BridgeDraftStartRequest request,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_box_autoadd_bridge_draft_start_request(
+            request,
+            serializer,
+          );
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 211,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bridge_session_draft,
+          decodeErrorData: sse_decode_bridge_error,
+        ),
+        constMeta: kCrateApiStudioSessionDraftStudioReopenSessionDraftConstMeta,
+        argValues: [request],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta
+  get kCrateApiStudioSessionDraftStudioReopenSessionDraftConstMeta =>
+      const TaskConstMeta(
+        debugName: "studio_reopen_session_draft",
+        argNames: ["request"],
+      );
+
+  @override
   Future<BridgeSessionDraft> crateApiStudioSessionDraftStudioSaveSessionDraft({
     required String threadId,
     required BigInt expectedRevision,
@@ -9178,7 +9221,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 211,
+            funcId: 212,
             port: port_,
           );
         },
@@ -9222,7 +9265,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             pdeCallFfi(
               generalizedFrbRustBinding,
               serializer,
-              funcId: 212,
+              funcId: 213,
               port: port_,
             );
           },
@@ -9263,7 +9306,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 213,
+            funcId: 214,
             port: port_,
           );
         },
@@ -9294,7 +9337,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 214,
+            funcId: 215,
             port: port_,
           );
         },
@@ -9331,7 +9374,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 215,
+            funcId: 216,
             port: port_,
           );
         },
@@ -9370,7 +9413,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 216,
+            funcId: 217,
             port: port_,
           );
         },
@@ -9403,7 +9446,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 217,
+            funcId: 218,
             port: port_,
           );
         },
@@ -9439,7 +9482,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 218,
+            funcId: 219,
             port: port_,
           );
         },
@@ -9472,7 +9515,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 219,
+            funcId: 220,
             port: port_,
           );
         },
@@ -9511,7 +9554,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 220,
+            funcId: 221,
             port: port_,
           );
         },
@@ -9547,7 +9590,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 221,
+            funcId: 222,
             port: port_,
           );
         },
@@ -17531,20 +17574,24 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           phase: dco_decode_bridge_draft_start_phase(raw[1]),
         );
       case 1:
+        return BridgeDraftStartState_BackendRejected(
+          error: dco_decode_box_autoadd_bridge_acp_business_failure(raw[1]),
+        );
+      case 2:
         return BridgeDraftStartState_NativeSubmitted(
           response: dco_decode_box_autoadd_start_new_thread_response(raw[1]),
         );
-      case 2:
+      case 3:
         return BridgeDraftStartState_NativeNeedsInput(
           thread: dco_decode_box_autoadd_bridge_thread(raw[1]),
           error: dco_decode_box_autoadd_bridge_error(raw[2]),
         );
-      case 3:
+      case 4:
         return BridgeDraftStartState_AcpSubmitted(
           target: dco_decode_box_autoadd_bridge_acp_session_target(raw[1]),
           receipt: dco_decode_box_autoadd_bridge_acp_composer_receipt(raw[2]),
         );
-      case 4:
+      case 5:
         return BridgeDraftStartState_AcpNeedsInput(
           threadId: dco_decode_String(raw[1]),
           error: dco_decode_box_autoadd_bridge_acp_business_failure(raw[2]),
@@ -35958,18 +36005,23 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         var var_phase = sse_decode_bridge_draft_start_phase(deserializer);
         return BridgeDraftStartState_Starting(phase: var_phase);
       case 1:
+        var var_error = sse_decode_box_autoadd_bridge_acp_business_failure(
+          deserializer,
+        );
+        return BridgeDraftStartState_BackendRejected(error: var_error);
+      case 2:
         var var_response = sse_decode_box_autoadd_start_new_thread_response(
           deserializer,
         );
         return BridgeDraftStartState_NativeSubmitted(response: var_response);
-      case 2:
+      case 3:
         var var_thread = sse_decode_box_autoadd_bridge_thread(deserializer);
         var var_error = sse_decode_box_autoadd_bridge_error(deserializer);
         return BridgeDraftStartState_NativeNeedsInput(
           thread: var_thread,
           error: var_error,
         );
-      case 3:
+      case 4:
         var var_target = sse_decode_box_autoadd_bridge_acp_session_target(
           deserializer,
         );
@@ -35980,7 +36032,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           target: var_target,
           receipt: var_receipt,
         );
-      case 4:
+      case 5:
         var var_threadId = sse_decode_String(deserializer);
         var var_error = sse_decode_box_autoadd_bridge_acp_business_failure(
           deserializer,
@@ -56485,28 +56537,31 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       case BridgeDraftStartState_Starting(phase: final phase):
         sse_encode_i_32(0, serializer);
         sse_encode_bridge_draft_start_phase(phase, serializer);
-      case BridgeDraftStartState_NativeSubmitted(response: final response):
+      case BridgeDraftStartState_BackendRejected(error: final error):
         sse_encode_i_32(1, serializer);
+        sse_encode_box_autoadd_bridge_acp_business_failure(error, serializer);
+      case BridgeDraftStartState_NativeSubmitted(response: final response):
+        sse_encode_i_32(2, serializer);
         sse_encode_box_autoadd_start_new_thread_response(response, serializer);
       case BridgeDraftStartState_NativeNeedsInput(
         thread: final thread,
         error: final error,
       ):
-        sse_encode_i_32(2, serializer);
+        sse_encode_i_32(3, serializer);
         sse_encode_box_autoadd_bridge_thread(thread, serializer);
         sse_encode_box_autoadd_bridge_error(error, serializer);
       case BridgeDraftStartState_AcpSubmitted(
         target: final target,
         receipt: final receipt,
       ):
-        sse_encode_i_32(3, serializer);
+        sse_encode_i_32(4, serializer);
         sse_encode_box_autoadd_bridge_acp_session_target(target, serializer);
         sse_encode_box_autoadd_bridge_acp_composer_receipt(receipt, serializer);
       case BridgeDraftStartState_AcpNeedsInput(
         threadId: final threadId,
         error: final error,
       ):
-        sse_encode_i_32(4, serializer);
+        sse_encode_i_32(5, serializer);
         sse_encode_String(threadId, serializer);
         sse_encode_box_autoadd_bridge_acp_business_failure(error, serializer);
     }

@@ -148,3 +148,65 @@ async fn direct_start_returns_its_original_receipt_without_using_desktop_scope()
     runtime.shutdown_runtime().await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn absent_standalone_reservation_can_be_edited_and_discarded() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let home = temp.path().join("studio");
+    let _provider = configure(&home).await?;
+    let runtime = StudioRuntime::initialize(options(&home)).await?;
+    let draft = runtime.get_or_create_session_draft().await?;
+    let workspace = temp.path().join("workspace");
+    std::fs::create_dir(&workspace)?;
+    let project = runtime.open_project(&workspace).await?;
+    let draft = runtime
+        .save_session_draft(
+            draft.identity.thread_id,
+            draft.revision,
+            SessionDraftContent {
+                workspace_id: Some(project.id.clone()),
+                text: "retain the unsent input".into(),
+                ..Default::default()
+            },
+        )
+        .await?;
+    let request = DraftStartRequest {
+        thread_id: draft.identity.thread_id.clone(),
+        workspace_id: project.id,
+        expected_revision: draft.revision,
+        operation_id: "reserved-directory".into(),
+    };
+    let start = DraftStart::bind(runtime.store.paths().clone(), request.clone())?;
+    start.begin(crate::DelegationSettings::default())?;
+    let path = workspace.join("reserved");
+    start.advance(DraftStartState::WorkspacePrepared {
+        workspace_path: path.to_str().context("test reservation")?.to_owned(),
+    })?;
+    // An existing entry is an unresolved resource and cannot be discarded on
+    // the assumption that the failed mkdir owned it.
+    std::fs::write(&path, b"unknown entry")?;
+    start.release_unprepared_if_frozen()?;
+    assert_eq!(
+        runtime.get_or_create_session_draft().await?.active_start,
+        Some(request.clone())
+    );
+    assert_eq!(std::fs::read(&path)?, b"unknown entry");
+
+    std::fs::remove_file(&path)?;
+    start.release_unprepared_if_frozen()?;
+    assert_eq!(runtime.get_or_create_session_draft().await?, draft);
+    let mut content = draft.content;
+    content.text.push_str(" after changing settings");
+    let next = runtime
+        .save_session_draft(draft.identity.thread_id, draft.revision, content)
+        .await?;
+    runtime
+        .discard_session_draft(next.identity.thread_id.clone(), next.revision)
+        .await?;
+    assert_ne!(
+        runtime.get_or_create_session_draft().await?.identity,
+        next.identity
+    );
+    runtime.shutdown_runtime().await?;
+    Ok(())
+}

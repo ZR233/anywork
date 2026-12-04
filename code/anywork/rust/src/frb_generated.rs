@@ -49,7 +49,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -566296535;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -95989445;
 
 // Section: executor
 
@@ -7963,6 +7963,49 @@ let api_attachment_id = <String>::sse_decode(&mut deserializer);deserializer.end
                          let output_ok = crate::api::studio::session_draft::studio_remove_session_draft_attachment(api_thread_id, api_expected_revision, api_attachment_id).await?;   std::result::Result::Ok(output_ok)
                     })().await)
                 } })
+}
+fn wire__crate__api__studio__session_draft__studio_reopen_session_draft_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "studio_reopen_session_draft",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_request =
+                <crate::api::studio::session_draft::BridgeDraftStartRequest>::sse_decode(
+                    &mut deserializer,
+                );
+            deserializer.end();
+            move |context| async move {
+                transform_result_sse::<_, crate::api::studio::types::error::BridgeError>(
+                    (move || async move {
+                        let output_ok =
+                            crate::api::studio::session_draft::studio_reopen_session_draft(
+                                api_request,
+                            )
+                            .await?;
+                        std::result::Result::Ok(output_ok)
+                    })()
+                    .await,
+                )
+            }
+        },
+    )
 }
 fn wire__crate__api__studio__session_draft__studio_save_session_draft_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
@@ -16594,6 +16637,15 @@ impl SseDecode for crate::api::studio::session_draft::BridgeDraftStartState {
                 };
             }
             1 => {
+                let mut var_error =
+                    <crate::api::studio::types::acp_business::BridgeAcpBusinessFailure>::sse_decode(
+                        deserializer,
+                    );
+                return crate::api::studio::session_draft::BridgeDraftStartState::BackendRejected {
+                    error: var_error,
+                };
+            }
+            2 => {
                 let mut var_response =
                     <crate::api::studio::types::response::StartNewThreadResponse>::sse_decode(
                         deserializer,
@@ -16602,7 +16654,7 @@ impl SseDecode for crate::api::studio::session_draft::BridgeDraftStartState {
                     response: var_response,
                 };
             }
-            2 => {
+            3 => {
                 let mut var_thread =
                     <crate::api::studio::types::thread_stream::BridgeThread>::sse_decode(
                         deserializer,
@@ -16611,7 +16663,7 @@ impl SseDecode for crate::api::studio::session_draft::BridgeDraftStartState {
                     <crate::api::studio::types::error::BridgeError>::sse_decode(deserializer);
                 return crate::api::studio::session_draft::BridgeDraftStartState::NativeNeedsInput{thread: var_thread, error: var_error};
             }
-            3 => {
+            4 => {
                 let mut var_target =
                     <crate::api::studio::types::acp_business::BridgeAcpSessionTarget>::sse_decode(
                         deserializer,
@@ -16625,7 +16677,7 @@ impl SseDecode for crate::api::studio::session_draft::BridgeDraftStartState {
                     receipt: var_receipt,
                 };
             }
-            4 => {
+            5 => {
                 let mut var_threadId = <String>::sse_decode(deserializer);
                 let mut var_error =
                     <crate::api::studio::types::acp_business::BridgeAcpBusinessFailure>::sse_decode(
@@ -29901,17 +29953,18 @@ fn pde_ffi_dispatcher_primary_impl(
 208 => wire__crate__api__studio__session_draft__studio_read_session_retry_input_impl(port, ptr, rust_vec_len, data_len),
 209 => wire__crate__api__studio__handlers__agent_info__studio_read_thread_agent_info_impl(port, ptr, rust_vec_len, data_len),
 210 => wire__crate__api__studio__session_draft__studio_remove_session_draft_attachment_impl(port, ptr, rust_vec_len, data_len),
-211 => wire__crate__api__studio__session_draft__studio_save_session_draft_impl(port, ptr, rust_vec_len, data_len),
-212 => wire__crate__api__studio__session_draft__studio_submit_session_draft_impl(port, ptr, rust_vec_len, data_len),
-213 => wire__crate__api__studio__handlers__prompt__submit_prompt_impl(port, ptr, rust_vec_len, data_len),
-214 => wire__crate__api__studio__subscription__shutdown__subscribe_shutdown_progress_impl(port, ptr, rust_vec_len, data_len),
-215 => wire__crate__api__studio__subscription__startup__subscribe_startup_progress_impl(port, ptr, rust_vec_len, data_len),
-216 => wire__crate__api__studio__accounts__commands__sync_account_models_impl(port, ptr, rust_vec_len, data_len),
-217 => wire__crate__api__studio__handlers__ssh__test_ssh_connection_impl(port, ptr, rust_vec_len, data_len),
-218 => wire__crate__api__studio__handlers__attachment__thread_attachment_location_impl(port, ptr, rust_vec_len, data_len),
-219 => wire__crate__api__studio__handlers__mode_editor__thread_mode_definition_schema_impl(port, ptr, rust_vec_len, data_len),
-220 => wire__crate__api__studio__handlers__external_state__update_mcp_document_impl(port, ptr, rust_vec_len, data_len),
-221 => wire__crate__api__studio__handlers__mode_editor__validate_thread_mode_definition_impl(port, ptr, rust_vec_len, data_len),
+211 => wire__crate__api__studio__session_draft__studio_reopen_session_draft_impl(port, ptr, rust_vec_len, data_len),
+212 => wire__crate__api__studio__session_draft__studio_save_session_draft_impl(port, ptr, rust_vec_len, data_len),
+213 => wire__crate__api__studio__session_draft__studio_submit_session_draft_impl(port, ptr, rust_vec_len, data_len),
+214 => wire__crate__api__studio__handlers__prompt__submit_prompt_impl(port, ptr, rust_vec_len, data_len),
+215 => wire__crate__api__studio__subscription__shutdown__subscribe_shutdown_progress_impl(port, ptr, rust_vec_len, data_len),
+216 => wire__crate__api__studio__subscription__startup__subscribe_startup_progress_impl(port, ptr, rust_vec_len, data_len),
+217 => wire__crate__api__studio__accounts__commands__sync_account_models_impl(port, ptr, rust_vec_len, data_len),
+218 => wire__crate__api__studio__handlers__ssh__test_ssh_connection_impl(port, ptr, rust_vec_len, data_len),
+219 => wire__crate__api__studio__handlers__attachment__thread_attachment_location_impl(port, ptr, rust_vec_len, data_len),
+220 => wire__crate__api__studio__handlers__mode_editor__thread_mode_definition_schema_impl(port, ptr, rust_vec_len, data_len),
+221 => wire__crate__api__studio__handlers__external_state__update_mcp_document_impl(port, ptr, rust_vec_len, data_len),
+222 => wire__crate__api__studio__handlers__mode_editor__validate_thread_mode_definition_impl(port, ptr, rust_vec_len, data_len),
                         _ => unreachable!(),
                     }
 }
@@ -39238,14 +39291,17 @@ impl flutter_rust_bridge::IntoDart for crate::api::studio::session_draft::Bridge
             crate::api::studio::session_draft::BridgeDraftStartState::Starting { phase } => {
                 [0.into_dart(), phase.into_into_dart().into_dart()].into_dart()
             }
+            crate::api::studio::session_draft::BridgeDraftStartState::BackendRejected { error } => {
+                [1.into_dart(), error.into_into_dart().into_dart()].into_dart()
+            }
             crate::api::studio::session_draft::BridgeDraftStartState::NativeSubmitted {
                 response,
-            } => [1.into_dart(), response.into_into_dart().into_dart()].into_dart(),
+            } => [2.into_dart(), response.into_into_dart().into_dart()].into_dart(),
             crate::api::studio::session_draft::BridgeDraftStartState::NativeNeedsInput {
                 thread,
                 error,
             } => [
-                2.into_dart(),
+                3.into_dart(),
                 thread.into_into_dart().into_dart(),
                 error.into_into_dart().into_dart(),
             ]
@@ -39254,7 +39310,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::studio::session_draft::Bridge
                 target,
                 receipt,
             } => [
-                3.into_dart(),
+                4.into_dart(),
                 target.into_into_dart().into_dart(),
                 receipt.into_into_dart().into_dart(),
             ]
@@ -39263,7 +39319,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::studio::session_draft::Bridge
                 thread_id,
                 error,
             } => [
-                4.into_dart(),
+                5.into_dart(),
                 thread_id.into_into_dart().into_dart(),
                 error.into_into_dart().into_dart(),
             ]
@@ -56330,10 +56386,16 @@ impl SseEncode for crate::api::studio::session_draft::BridgeDraftStartState {
                     phase, serializer,
                 );
             }
+            crate::api::studio::session_draft::BridgeDraftStartState::BackendRejected { error } => {
+                <i32>::sse_encode(1, serializer);
+                <crate::api::studio::types::acp_business::BridgeAcpBusinessFailure>::sse_encode(
+                    error, serializer,
+                );
+            }
             crate::api::studio::session_draft::BridgeDraftStartState::NativeSubmitted {
                 response,
             } => {
-                <i32>::sse_encode(1, serializer);
+                <i32>::sse_encode(2, serializer);
                 <crate::api::studio::types::response::StartNewThreadResponse>::sse_encode(
                     response, serializer,
                 );
@@ -56342,7 +56404,7 @@ impl SseEncode for crate::api::studio::session_draft::BridgeDraftStartState {
                 thread,
                 error,
             } => {
-                <i32>::sse_encode(2, serializer);
+                <i32>::sse_encode(3, serializer);
                 <crate::api::studio::types::thread_stream::BridgeThread>::sse_encode(
                     thread, serializer,
                 );
@@ -56352,7 +56414,7 @@ impl SseEncode for crate::api::studio::session_draft::BridgeDraftStartState {
                 target,
                 receipt,
             } => {
-                <i32>::sse_encode(3, serializer);
+                <i32>::sse_encode(4, serializer);
                 <crate::api::studio::types::acp_business::BridgeAcpSessionTarget>::sse_encode(
                     target, serializer,
                 );
@@ -56364,7 +56426,7 @@ impl SseEncode for crate::api::studio::session_draft::BridgeDraftStartState {
                 thread_id,
                 error,
             } => {
-                <i32>::sse_encode(4, serializer);
+                <i32>::sse_encode(5, serializer);
                 <String>::sse_encode(thread_id, serializer);
                 <crate::api::studio::types::acp_business::BridgeAcpBusinessFailure>::sse_encode(
                     error, serializer,

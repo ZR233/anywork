@@ -47,6 +47,7 @@ abstract interface class StartSessionDraftOwner {
   );
   Future<void> removeAttachment(String workspaceId, String attachmentId);
   Future<void> discard();
+  Future<void> reopenRejectedStart();
   void setMode(String workspaceId, ThreadModeId mode);
   void setWorkspaceMode(String workspaceId, ThreadWorkspaceMode mode);
   void setDelegationModeOverride(String workspaceId, DelegationMode? mode);

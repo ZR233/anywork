@@ -1209,11 +1209,12 @@ extension BridgeDraftStartStatePatterns on BridgeDraftStartState {
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( BridgeDraftStartState_Starting value)?  starting,TResult Function( BridgeDraftStartState_NativeSubmitted value)?  nativeSubmitted,TResult Function( BridgeDraftStartState_NativeNeedsInput value)?  nativeNeedsInput,TResult Function( BridgeDraftStartState_AcpSubmitted value)?  acpSubmitted,TResult Function( BridgeDraftStartState_AcpNeedsInput value)?  acpNeedsInput,required TResult orElse(),}){
+@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( BridgeDraftStartState_Starting value)?  starting,TResult Function( BridgeDraftStartState_BackendRejected value)?  backendRejected,TResult Function( BridgeDraftStartState_NativeSubmitted value)?  nativeSubmitted,TResult Function( BridgeDraftStartState_NativeNeedsInput value)?  nativeNeedsInput,TResult Function( BridgeDraftStartState_AcpSubmitted value)?  acpSubmitted,TResult Function( BridgeDraftStartState_AcpNeedsInput value)?  acpNeedsInput,required TResult orElse(),}){
 final _that = this;
 switch (_that) {
 case BridgeDraftStartState_Starting() when starting != null:
-return starting(_that);case BridgeDraftStartState_NativeSubmitted() when nativeSubmitted != null:
+return starting(_that);case BridgeDraftStartState_BackendRejected() when backendRejected != null:
+return backendRejected(_that);case BridgeDraftStartState_NativeSubmitted() when nativeSubmitted != null:
 return nativeSubmitted(_that);case BridgeDraftStartState_NativeNeedsInput() when nativeNeedsInput != null:
 return nativeNeedsInput(_that);case BridgeDraftStartState_AcpSubmitted() when acpSubmitted != null:
 return acpSubmitted(_that);case BridgeDraftStartState_AcpNeedsInput() when acpNeedsInput != null:
@@ -1235,11 +1236,12 @@ return acpNeedsInput(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( BridgeDraftStartState_Starting value)  starting,required TResult Function( BridgeDraftStartState_NativeSubmitted value)  nativeSubmitted,required TResult Function( BridgeDraftStartState_NativeNeedsInput value)  nativeNeedsInput,required TResult Function( BridgeDraftStartState_AcpSubmitted value)  acpSubmitted,required TResult Function( BridgeDraftStartState_AcpNeedsInput value)  acpNeedsInput,}){
+@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( BridgeDraftStartState_Starting value)  starting,required TResult Function( BridgeDraftStartState_BackendRejected value)  backendRejected,required TResult Function( BridgeDraftStartState_NativeSubmitted value)  nativeSubmitted,required TResult Function( BridgeDraftStartState_NativeNeedsInput value)  nativeNeedsInput,required TResult Function( BridgeDraftStartState_AcpSubmitted value)  acpSubmitted,required TResult Function( BridgeDraftStartState_AcpNeedsInput value)  acpNeedsInput,}){
 final _that = this;
 switch (_that) {
 case BridgeDraftStartState_Starting():
-return starting(_that);case BridgeDraftStartState_NativeSubmitted():
+return starting(_that);case BridgeDraftStartState_BackendRejected():
+return backendRejected(_that);case BridgeDraftStartState_NativeSubmitted():
 return nativeSubmitted(_that);case BridgeDraftStartState_NativeNeedsInput():
 return nativeNeedsInput(_that);case BridgeDraftStartState_AcpSubmitted():
 return acpSubmitted(_that);case BridgeDraftStartState_AcpNeedsInput():
@@ -1257,11 +1259,12 @@ return acpNeedsInput(_that);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( BridgeDraftStartState_Starting value)?  starting,TResult? Function( BridgeDraftStartState_NativeSubmitted value)?  nativeSubmitted,TResult? Function( BridgeDraftStartState_NativeNeedsInput value)?  nativeNeedsInput,TResult? Function( BridgeDraftStartState_AcpSubmitted value)?  acpSubmitted,TResult? Function( BridgeDraftStartState_AcpNeedsInput value)?  acpNeedsInput,}){
+@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( BridgeDraftStartState_Starting value)?  starting,TResult? Function( BridgeDraftStartState_BackendRejected value)?  backendRejected,TResult? Function( BridgeDraftStartState_NativeSubmitted value)?  nativeSubmitted,TResult? Function( BridgeDraftStartState_NativeNeedsInput value)?  nativeNeedsInput,TResult? Function( BridgeDraftStartState_AcpSubmitted value)?  acpSubmitted,TResult? Function( BridgeDraftStartState_AcpNeedsInput value)?  acpNeedsInput,}){
 final _that = this;
 switch (_that) {
 case BridgeDraftStartState_Starting() when starting != null:
-return starting(_that);case BridgeDraftStartState_NativeSubmitted() when nativeSubmitted != null:
+return starting(_that);case BridgeDraftStartState_BackendRejected() when backendRejected != null:
+return backendRejected(_that);case BridgeDraftStartState_NativeSubmitted() when nativeSubmitted != null:
 return nativeSubmitted(_that);case BridgeDraftStartState_NativeNeedsInput() when nativeNeedsInput != null:
 return nativeNeedsInput(_that);case BridgeDraftStartState_AcpSubmitted() when acpSubmitted != null:
 return acpSubmitted(_that);case BridgeDraftStartState_AcpNeedsInput() when acpNeedsInput != null:
@@ -1282,10 +1285,11 @@ return acpNeedsInput(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( BridgeDraftStartPhase phase)?  starting,TResult Function( StartNewThreadResponse response)?  nativeSubmitted,TResult Function( BridgeThread thread,  BridgeError error)?  nativeNeedsInput,TResult Function( BridgeAcpSessionTarget target,  BridgeAcpComposerReceipt receipt)?  acpSubmitted,TResult Function( String threadId,  BridgeAcpBusinessFailure error)?  acpNeedsInput,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( BridgeDraftStartPhase phase)?  starting,TResult Function( BridgeAcpBusinessFailure error)?  backendRejected,TResult Function( StartNewThreadResponse response)?  nativeSubmitted,TResult Function( BridgeThread thread,  BridgeError error)?  nativeNeedsInput,TResult Function( BridgeAcpSessionTarget target,  BridgeAcpComposerReceipt receipt)?  acpSubmitted,TResult Function( String threadId,  BridgeAcpBusinessFailure error)?  acpNeedsInput,required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case BridgeDraftStartState_Starting() when starting != null:
-return starting(_that.phase);case BridgeDraftStartState_NativeSubmitted() when nativeSubmitted != null:
+return starting(_that.phase);case BridgeDraftStartState_BackendRejected() when backendRejected != null:
+return backendRejected(_that.error);case BridgeDraftStartState_NativeSubmitted() when nativeSubmitted != null:
 return nativeSubmitted(_that.response);case BridgeDraftStartState_NativeNeedsInput() when nativeNeedsInput != null:
 return nativeNeedsInput(_that.thread,_that.error);case BridgeDraftStartState_AcpSubmitted() when acpSubmitted != null:
 return acpSubmitted(_that.target,_that.receipt);case BridgeDraftStartState_AcpNeedsInput() when acpNeedsInput != null:
@@ -1307,10 +1311,11 @@ return acpNeedsInput(_that.threadId,_that.error);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( BridgeDraftStartPhase phase)  starting,required TResult Function( StartNewThreadResponse response)  nativeSubmitted,required TResult Function( BridgeThread thread,  BridgeError error)  nativeNeedsInput,required TResult Function( BridgeAcpSessionTarget target,  BridgeAcpComposerReceipt receipt)  acpSubmitted,required TResult Function( String threadId,  BridgeAcpBusinessFailure error)  acpNeedsInput,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( BridgeDraftStartPhase phase)  starting,required TResult Function( BridgeAcpBusinessFailure error)  backendRejected,required TResult Function( StartNewThreadResponse response)  nativeSubmitted,required TResult Function( BridgeThread thread,  BridgeError error)  nativeNeedsInput,required TResult Function( BridgeAcpSessionTarget target,  BridgeAcpComposerReceipt receipt)  acpSubmitted,required TResult Function( String threadId,  BridgeAcpBusinessFailure error)  acpNeedsInput,}) {final _that = this;
 switch (_that) {
 case BridgeDraftStartState_Starting():
-return starting(_that.phase);case BridgeDraftStartState_NativeSubmitted():
+return starting(_that.phase);case BridgeDraftStartState_BackendRejected():
+return backendRejected(_that.error);case BridgeDraftStartState_NativeSubmitted():
 return nativeSubmitted(_that.response);case BridgeDraftStartState_NativeNeedsInput():
 return nativeNeedsInput(_that.thread,_that.error);case BridgeDraftStartState_AcpSubmitted():
 return acpSubmitted(_that.target,_that.receipt);case BridgeDraftStartState_AcpNeedsInput():
@@ -1328,10 +1333,11 @@ return acpNeedsInput(_that.threadId,_that.error);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( BridgeDraftStartPhase phase)?  starting,TResult? Function( StartNewThreadResponse response)?  nativeSubmitted,TResult? Function( BridgeThread thread,  BridgeError error)?  nativeNeedsInput,TResult? Function( BridgeAcpSessionTarget target,  BridgeAcpComposerReceipt receipt)?  acpSubmitted,TResult? Function( String threadId,  BridgeAcpBusinessFailure error)?  acpNeedsInput,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( BridgeDraftStartPhase phase)?  starting,TResult? Function( BridgeAcpBusinessFailure error)?  backendRejected,TResult? Function( StartNewThreadResponse response)?  nativeSubmitted,TResult? Function( BridgeThread thread,  BridgeError error)?  nativeNeedsInput,TResult? Function( BridgeAcpSessionTarget target,  BridgeAcpComposerReceipt receipt)?  acpSubmitted,TResult? Function( String threadId,  BridgeAcpBusinessFailure error)?  acpNeedsInput,}) {final _that = this;
 switch (_that) {
 case BridgeDraftStartState_Starting() when starting != null:
-return starting(_that.phase);case BridgeDraftStartState_NativeSubmitted() when nativeSubmitted != null:
+return starting(_that.phase);case BridgeDraftStartState_BackendRejected() when backendRejected != null:
+return backendRejected(_that.error);case BridgeDraftStartState_NativeSubmitted() when nativeSubmitted != null:
 return nativeSubmitted(_that.response);case BridgeDraftStartState_NativeNeedsInput() when nativeNeedsInput != null:
 return nativeNeedsInput(_that.thread,_that.error);case BridgeDraftStartState_AcpSubmitted() when acpSubmitted != null:
 return acpSubmitted(_that.target,_that.receipt);case BridgeDraftStartState_AcpNeedsInput() when acpNeedsInput != null:
@@ -1405,6 +1411,74 @@ class _$BridgeDraftStartState_StartingCopyWithImpl<$Res>
   return _then(BridgeDraftStartState_Starting(
 phase: null == phase ? _self.phase : phase // ignore: cast_nullable_to_non_nullable
 as BridgeDraftStartPhase,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class BridgeDraftStartState_BackendRejected extends BridgeDraftStartState {
+  const BridgeDraftStartState_BackendRejected({required this.error}): super._();
+
+
+ final  BridgeAcpBusinessFailure error;
+
+/// Create a copy of BridgeDraftStartState
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$BridgeDraftStartState_BackendRejectedCopyWith<BridgeDraftStartState_BackendRejected> get copyWith => _$BridgeDraftStartState_BackendRejectedCopyWithImpl<BridgeDraftStartState_BackendRejected>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeDraftStartState_BackendRejected&&(identical(other.error, error) || other.error == error));
+}
+
+
+@override
+int get hashCode {
+    return Object.hash(runtimeType,error);
+}
+
+@override
+String toString() {
+    return 'BridgeDraftStartState.backendRejected(error: $error)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $BridgeDraftStartState_BackendRejectedCopyWith<$Res> implements $BridgeDraftStartStateCopyWith<$Res> {
+  factory $BridgeDraftStartState_BackendRejectedCopyWith(BridgeDraftStartState_BackendRejected value, $Res Function(BridgeDraftStartState_BackendRejected) _then) = _$BridgeDraftStartState_BackendRejectedCopyWithImpl;
+@useResult
+$Res call({
+ BridgeAcpBusinessFailure error
+});
+
+
+
+
+}
+/// @nodoc
+class _$BridgeDraftStartState_BackendRejectedCopyWithImpl<$Res>
+    implements $BridgeDraftStartState_BackendRejectedCopyWith<$Res> {
+  _$BridgeDraftStartState_BackendRejectedCopyWithImpl(this._self, this._then);
+
+  final BridgeDraftStartState_BackendRejected _self;
+  final $Res Function(BridgeDraftStartState_BackendRejected) _then;
+
+/// Create a copy of BridgeDraftStartState
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? error = null,}) {
+  return _then(BridgeDraftStartState_BackendRejected(
+error: null == error ? _self.error : error // ignore: cast_nullable_to_non_nullable
+as BridgeAcpBusinessFailure,
   ));
 }
 

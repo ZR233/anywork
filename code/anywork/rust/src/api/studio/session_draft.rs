@@ -117,6 +117,9 @@ pub enum BridgeDraftStartState {
     Starting {
         phase: BridgeDraftStartPhase,
     },
+    BackendRejected {
+        error: BridgeAcpBusinessFailure,
+    },
     NativeSubmitted {
         response: StartNewThreadResponse,
     },
@@ -210,6 +213,11 @@ fn start_state(
         WorkspacePrepared { .. } => BridgeDraftStartPhase::WorkspacePrepared,
         Promoted => BridgeDraftStartPhase::Promoted,
         BackendOpening => BridgeDraftStartPhase::BackendOpening,
+        BackendRejected { error } => {
+            return Ok(BridgeDraftStartState::BackendRejected {
+                error: failure(error)?,
+            });
+        }
         BackendReady { .. } => BridgeDraftStartPhase::BackendReady,
         Published => BridgeDraftStartPhase::Published,
         InputDispatching => BridgeDraftStartPhase::InputDispatching,
@@ -292,6 +300,17 @@ pub async fn studio_save_session_draft(
             expected_revision,
             content.try_into()?,
         )
+        .await?;
+    draft_view(draft)
+}
+
+pub async fn studio_reopen_session_draft(
+    request: BridgeDraftStartRequest,
+) -> Result<BridgeSessionDraft, BridgeError> {
+    let draft = active_bridge()
+        .await?
+        .studio
+        .reopen_session_draft(request.try_into()?)
         .await?;
     draft_view(draft)
 }

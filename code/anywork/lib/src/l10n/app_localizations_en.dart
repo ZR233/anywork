@@ -5158,6 +5158,9 @@ class AppLocalizationsEn extends AppLocalizations {
       'Showing the last available configuration';
 
   @override
+  String get sessionDraftReopen => 'Edit draft configuration';
+
+  @override
   String get sessionDraftRecover => 'Recover first submission';
 
   @override

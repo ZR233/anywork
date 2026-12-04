@@ -78,6 +78,13 @@ mixin MemorySessionDraftFixture on StudioTransport
   }
 
   @override
+  Future<SavedSessionDraft> reopenSessionDraft(
+    SessionDraftStartRequest request,
+  ) => throw UnsupportedError(
+    'This fixture does not simulate root creation rejection',
+  );
+
+  @override
   Future<SavedSessionDraft> saveSessionDraft(
     String threadId,
     int expectedRevision,

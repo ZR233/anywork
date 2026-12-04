@@ -9261,6 +9261,12 @@ abstract class AppLocalizations {
   /// **'Showing the last available configuration'**
   String get acpInitialConfigurationStale;
 
+  /// No description provided for @sessionDraftReopen.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit draft configuration'**
+  String get sessionDraftReopen;
+
   /// No description provided for @sessionDraftRecover.
   ///
   /// In en, this message translates to:

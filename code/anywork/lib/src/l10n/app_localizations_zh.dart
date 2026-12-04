@@ -4891,6 +4891,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get acpInitialConfigurationStale => '显示上一次可用的配置';
 
   @override
+  String get sessionDraftReopen => '修改草稿配置';
+
+  @override
   String get sessionDraftRecover => '恢复首次提交';
 
   @override

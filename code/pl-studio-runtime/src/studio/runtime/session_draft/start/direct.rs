@@ -65,8 +65,7 @@ impl StudioRuntime {
             self.bind_direct_start(content, &request.input, request_fingerprint(&request)?)?;
         let start = Arc::new(start);
         let studio = self.clone();
-        self.run_draft_command(async move {
-            let _running = studio.claim_first_input(start.clone());
+        self.run_first_input(start.clone(), async move {
             let draft = match studio.load_direct_start(&start, seed, None).await? {
                 Ok(draft) => draft,
                 Err(journal) => {
@@ -107,8 +106,7 @@ impl StudioRuntime {
         start.cancellation = request.cancellation;
         let start = Arc::new(start);
         let studio = self.clone();
-        self.run_draft_command(async move {
-            let _running = studio.claim_first_input(start.clone());
+        self.run_first_input(start.clone(), async move {
             let draft = match studio
                 .load_direct_start(&start, seed, Some(&request.input))
                 .await?
