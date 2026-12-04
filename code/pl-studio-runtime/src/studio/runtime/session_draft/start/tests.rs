@@ -331,6 +331,81 @@ async fn startup_quarantines_an_orphan_but_preserves_directories_and_obligations
 }
 
 #[tokio::test]
+async fn unavailable_worktree_root_leaves_the_draft_editable_and_unpublished() -> Result<()> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let temp = tempfile::tempdir()?;
+    let home = temp.path().join("studio");
+    let _provider = configure(&home).await?;
+    let runtime = StudioRuntime::initialize(options(&home)).await?;
+    let workspace = temp.path().join("workspace");
+    std::fs::create_dir(&workspace)?;
+    let project = runtime.open_project(&workspace).await?;
+    let mut draft = save_native_draft(&runtime, &project.id, "keep this input").await?;
+    draft.content.workspace_mode = ThreadWorkspaceMode::Worktree;
+    let draft = runtime
+        .save_session_draft(draft.identity.thread_id, draft.revision, draft.content)
+        .await?;
+    let request = DraftStartRequest {
+        thread_id: draft.identity.thread_id.clone(),
+        workspace_id: project.id,
+        expected_revision: draft.revision,
+        operation_id: "native-worktree-unavailable".into(),
+    };
+    let unavailable = temp.path().join("workspace-offline");
+    let resolving_events = Arc::new(AtomicUsize::new(0));
+    let observer: ThreadPreparationObserver = {
+        let workspace = workspace.clone();
+        let unavailable = unavailable.clone();
+        let resolving_events = resolving_events.clone();
+        Arc::new(move |progress| {
+            if progress.stage == crate::ThreadPreparationStage::ResolvingRepository
+                && resolving_events.fetch_add(1, Ordering::Relaxed) == 0
+            {
+                std::fs::rename(&workspace, &unavailable)
+                    .expect("move the isolated workspace after preflight");
+            }
+        })
+    };
+    let error = runtime
+        .submit_session_draft(request.clone(), Some(observer))
+        .await
+        .expect_err("worktree preparation must fail when the root becomes unavailable");
+    assert_eq!(
+        resolving_events.load(Ordering::Relaxed),
+        1,
+        "the workspace fault must be triggered by exactly one ResolvingRepository event"
+    );
+    assert!(format!("{error:#}").contains("workspace directory not found"));
+    std::fs::rename(unavailable, workspace)?;
+    let paths = runtime.store.paths();
+    assert!(
+        !paths
+            .session_paths(&request.workspace_id, request.thread_id.as_str())?
+            .root()
+            .try_exists()?
+    );
+    assert!(
+        runtime
+            .find_owned_thread(request.thread_id.as_str())?
+            .is_none()
+    );
+    let worktrees = &runtime.agent_facility.worktrees;
+    assert!(worktrees.get(request.thread_id.as_str()).is_none());
+    assert!(!worktrees.is_creating(request.thread_id.as_str()));
+    assert!(runtime.read_draft_start(request).await?.is_none());
+    assert_eq!(runtime.get_or_create_session_draft().await?, draft);
+    let mut edited = draft.content;
+    edited.text.push_str(" after fixing the workspace");
+    let saved = runtime
+        .save_session_draft(draft.identity.thread_id, draft.revision, edited.clone())
+        .await?;
+    assert_eq!(saved.content, edited);
+    runtime.shutdown_runtime().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn native_restart_after_manifest_write_reuses_the_frozen_root() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let home = temp.path().join("studio");
@@ -378,9 +453,12 @@ async fn native_restart_after_manifest_write_reuses_the_frozen_root() -> Result<
     );
     assert_eq!(runtime.get_or_create_session_draft().await?, draft);
     assert!(runtime.read_draft_start(request.clone()).await?.is_none());
-    let start = DraftStart::bind(runtime.store.paths().clone(), request.clone())?;
+    let start = Arc::new(DraftStart::bind(
+        runtime.store.paths().clone(),
+        request.clone(),
+    )?);
     let root = start.begin(crate::DelegationSettings::default())?;
-    start.promote(project.path.clone())?;
+    start.promote(&project.path).await?;
     let (_, session, _) = DirectoryDelta::register_session_with_identity(
         SessionDirectoryUpsert {
             session_id: root.identity.session_id.to_string(),

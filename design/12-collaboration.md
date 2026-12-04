@@ -29,6 +29,8 @@ Studio 的普通桌面根智能体（`root`）、外部机器人根智能体、�
 - **后端绑定（`AgentBinding`）**：封闭枚举 `Native(NativeAgentConfig)`/`Acp(AcpAgentConfig)`。`NativeAgentConfig` 复用既有 `NewThreadModelRoute` 承载 child 创建期冻结的模型路由（root 为 `None`）；当前 Profile 的指令正文位于 Native 分支，执行历史继续按既有格式冻结。`AcpAgentConfig` 引用既有 ACP 账号 ID。连接修订用于运行期准入，活动实例冻结实际定义。目录保存实际后端值及对端会话引用。支持的混合派发由根成员的实际工具目录和 Profile 资格决定，结果与关闭仍由原会话所有者处理。存储见 [17](./17-studio-storage.md#171-数据布局)。
 - **当前配置与历史分界**：配置 owner 发布 `AgentProfile { definition, binding, system, enabled, workspace_mode }`；Profile schema 2 把原 Native 路由与指令完整移入 binding，schema 3 移除 ACP 持久连接修订并保留账号引用。当前配置、设置与派发消费者读取这份描述，不把所有后端强制解析成 Native。仅在 Native 实例创建期通过 `freeze_native` 生成原 `AgentProfileSnapshot` 历史载荷；恢复消费保存的冻结值，不跟随当前定义变化。
 - **Native 装配身份**：目录 owner 解析并校验 `SessionId/AgentId/ThreadId/parent AgentId` 后交给 Native factory；后端准入先于历史、工作区、工具和模型资源准备。恢复同样读取目录 binding，不以缺少模型字段猜 Native。活动资源归会话作用域内的唯一成员登记，协作工具只弱引用该 owner；登记不改写目录成员关系，所有权与关闭见 [14](./14-runtime-host.md#141-统一装配与激活)。
+
+派发先确定后端并冻结本次使用的配置，再向原 Session 申请成员准备资格。Native 资源装配消费该份冻结配置，不在工作区或工具准备期间再次选取 Profile。支持的 ACP 派发由其真实业务会话接管。新建子成员的目录登记与本次运行实例就绪是两个可区分的完成点；恢复使用原目录身份和已保存的工作区绑定，不再次创建目录成员或 Git 工作树。
 - **派发准入切面**：新 child 的 factory 先解析并冻结配置准入值，确认后端可执行，再建立 reservation 与私有 preparation 责任；实际 `prepare` 消费同一准入值，不二次读取当前配置。已有 child 的恢复先取得目录 activation 身份并拒绝不支持后端，之后核验 Native 工作区与完整 Current，所有入口具有相同拒绝顺序。
 
 冻结 Profile（`AgentProfileSnapshot`）是上述定义与 Native 绑定在 child 创建期的联合冻结来源：当前 Profile 的配置消费者改读定义与 binding；Current 或冻结 History 中已有的 `AgentProfileSnapshot` 按原语义只读使用，不为重命名重写已完成对话。实例 backend 与会话归属在运行期固定；根 Native 模型路由由既有命令修改并在下一 Turn 冻结，child 的模型与 Profile 仍按创建期 spawn 冻结规则。根模型路由只有既有产品命令一个写入口，descriptor/binding 只读其提交事实。

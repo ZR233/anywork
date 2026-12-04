@@ -18,20 +18,11 @@ use pl_tool::workspace::ToolWorkspace;
 use std::{collections::BTreeMap, path::PathBuf};
 
 impl StudioThreadFactory {
-    pub(super) async fn prepare_restored_child(
-        &self,
-        request: ThreadPreparation,
-    ) -> Result<StudioThreadSpec, ThreadAssemblyError> {
-        super::native_assembly::NativeThreadAssemblyBuilder::restored_child(self, request)
-            .assemble()
-            .await
-    }
-
     /// Restored-child pipeline. Shared steps are reservation, canonical root resolution,
     /// assignment, session resources, tool binding, persistence, model binding, spec
     /// composition, and worktree confirmation. Cancellation after tools is `Closed`, not
     /// the new-child `Cancelled` result, and this path does not enroll a new export member.
-    pub(super) async fn assemble_native_restored_child(
+    pub(super) async fn prepare_restored_child(
         &self,
         request: ThreadPreparation,
     ) -> Result<StudioThreadSpec, ThreadAssemblyError> {

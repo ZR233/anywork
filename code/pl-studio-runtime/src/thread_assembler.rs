@@ -55,7 +55,7 @@ pub(crate) enum ClosePurpose {
     Delete,
 }
 pub(crate) mod published_resources;
-pub use children::{ChildThreadRequest, StudioChildFactory, StudioChildResources};
+pub use children::{ChildThreadRequest, StudioChildFactory};
 pub(crate) use published_resources::ArchiveScopeSeal;
 pub(crate) mod mcp;
 pub(crate) mod media;

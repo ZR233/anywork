@@ -39,7 +39,7 @@ async fn cancelled_unpublished_cleanup_keeps_the_real_preparer_until_disposal_jo
         ) -> Result<(), ThreadAssemblyError> {
             self.entered.send_replace(true);
             let _permit = self.release.acquire().await.map_err(storage_error)?;
-            super::super::StudioChildResources::discard_unpublished(
+            super::super::StudioChildFactory::discard_unpublished(
                 &self.factory,
                 id,
                 usage,

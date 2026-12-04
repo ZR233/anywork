@@ -21,29 +21,21 @@ impl super::WorkspaceBindingAdmission for AcpPreparation {
         handoff: impl FnOnce() -> anyhow::Result<T>,
     ) -> anyhow::Result<T> {
         let state = self.owner.0.state();
-        if self.identity.thread_id.as_str() != id
-            || state.close.closing
-            || state.close.sealed_agents.contains_key(id)
-            || self.resources.cancellation.is_cancelled()
-            || !state
-                .activation
-                .creating
-                .get(id)
-                .is_some_and(|preparation| {
-                    matches!(&preparation.resources, PreparedResources::Acp(acp)
-                    if Arc::ptr_eq(acp, &self.resources))
-                })
-        {
+        if self.identity.thread_id.as_str() != id {
             return Err(ThreadAssemblyError::Closed.into());
         }
+        // Binding admission has always reported a stale preparation as Closed; publication
+        // retains its Identity diagnostic. Both validate the same original resource owner.
+        self.validate_preparation(&state)
+            .map_err(|_| ThreadAssemblyError::Closed)?;
         handoff()
     }
 }
 
 impl AcpPreparation {
-    /// Publication returns product membership, never a fabricated Native handle.
-    pub(crate) fn publish(&self) -> Result<crate::AgentThreadIdentity, ThreadAssemblyError> {
-        let mut state = self.owner.0.state();
+    /// Checks this reservation's original ACP resources under the session transaction lock.
+    /// Successful task completion alone does not grant permission to hand off or publish.
+    fn validate_preparation(&self, state: &super::State) -> Result<(), ThreadAssemblyError> {
         let id = self.identity.thread_id.as_str();
         if state.close.closing
             || state.close.sealed_agents.contains_key(id)
@@ -63,6 +55,14 @@ impl AcpPreparation {
         if !original {
             return Err(ThreadAssemblyError::Identity(id.into()));
         }
+        Ok(())
+    }
+
+    /// Publication returns product membership, never a fabricated Native handle.
+    pub(crate) fn publish(&self) -> Result<crate::AgentThreadIdentity, ThreadAssemblyError> {
+        let mut state = self.owner.0.state();
+        let id = self.identity.thread_id.as_str();
+        self.validate_preparation(&state)?;
         state.members.insert_entry(
             id.into(),
             AgentInstance {

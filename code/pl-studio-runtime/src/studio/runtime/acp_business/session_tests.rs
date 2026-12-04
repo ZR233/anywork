@@ -719,6 +719,124 @@ async fn acp_first_input_releases_scope_before_session_deletion() -> Result<()> 
 }
 
 #[tokio::test]
+async fn acp_conflicting_first_manifest_never_dispatches_and_can_retry() -> Result<()> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use crate::studio::store::session_layout::{SESSION_MANIFEST_SCHEMA_VERSION, SessionManifest};
+
+    let fixture = Fixture::new("config").await?;
+    let runtime = &fixture.runtime;
+    let draft = save_start_draft(&fixture, crate::ThreadWorkspaceMode::Local).await?;
+    let request = draft_request(&fixture, &draft, "acp-first-manifest-conflict");
+    let paths = runtime.store.paths();
+    let source = paths.draft_session_dir(&request.thread_id)?;
+    let manifest = paths
+        .session_paths(&request.workspace_id, request.thread_id.as_str())?
+        .session_manifest();
+    let conflict = toml::to_string(&SessionManifest {
+        schema_version: SESSION_MANIFEST_SCHEMA_VERSION,
+        thread_id: request.thread_id.to_string(),
+        workspace_id: request.workspace_id.clone(),
+        parent_thread_id: None,
+        root_thread_id: request.thread_id.to_string(),
+        workspace_mode: crate::ThreadWorkspaceMode::Local,
+        workspace_path: fixture
+            .home
+            .path()
+            .join("different-workspace")
+            .display()
+            .to_string(),
+        created_at: 1,
+    })?;
+    let initializing_events = std::sync::Arc::new(AtomicUsize::new(0));
+    let observer: crate::studio::ThreadPreparationObserver = {
+        let manifest = manifest.clone();
+        let conflict = conflict.clone();
+        let initializing_events = initializing_events.clone();
+        std::sync::Arc::new(move |progress| {
+            if progress.stage == crate::ThreadPreparationStage::InitializingSession
+                && initializing_events.fetch_add(1, Ordering::Relaxed) == 0
+            {
+                // The formal root must already exist at this ACP progress boundary.
+                std::fs::write(&manifest, &conflict).expect("inject a formal manifest conflict");
+            }
+        })
+    };
+    let error = runtime
+        .submit_session_draft(request.clone(), Some(observer))
+        .await
+        .expect_err("conflicting manifest must stop the first input");
+    assert_eq!(
+        initializing_events.load(Ordering::Relaxed),
+        1,
+        "the manifest fault must be triggered by exactly one InitializingSession event"
+    );
+    assert!(format!("{error:#}").contains("conflicting session manifest"));
+    assert_eq!(std::fs::read_to_string(&manifest)?, conflict);
+    assert!(!source.try_exists()?);
+    assert!(matches!(
+        runtime.read_draft_start(request.clone()).await?,
+        Some(crate::DraftStartState::BackendRejected { error })
+            if error.kind == AcpBusinessFailureKind::Preparation
+    ));
+    assert!(!fixture.home.path().join("business-calls").exists());
+    assert!(
+        runtime
+            .agent_facility
+            .product_events
+            .directory_facts(request.thread_id.as_str())
+            .is_none()
+    );
+    assert_eq!(
+        runtime.get_or_create_session_draft().await?.active_start,
+        Some(request.clone())
+    );
+
+    std::fs::remove_file(&manifest)?;
+    let outcome = runtime.submit_session_draft(request.clone(), None).await?;
+    let crate::DraftStartState::AcpSettled { target, receipt } = &outcome else {
+        anyhow::bail!("known pre-dispatch failure did not resume: {outcome:?}");
+    };
+    assert_eq!(target.session_id, draft.identity.session_id.as_str());
+    assert_eq!(target.agent_id, draft.identity.agent_id.as_str());
+    assert_eq!(target.thread_id, draft.identity.thread_id.as_str());
+    let saved: SessionManifest = toml::from_str(&std::fs::read_to_string(&manifest)?)?;
+    assert_eq!(saved.workspace_path, fixture.workspace.path);
+    assert_eq!(saved.thread_id, target.thread_id);
+    assert_eq!(runtime.submit_session_draft(request, None).await?, outcome);
+
+    let mut observer = runtime.take_started_acp_observation(target.clone()).await?;
+    timeout(Duration::from_secs(15), async {
+        loop {
+            if let AcpSessionEvent::Completed { completed } = observer
+                .recv()
+                .await
+                .context("first input observation ended")?
+            {
+                assert_eq!(completed.run, receipt.run);
+                assert!(completed.result.is_ok());
+                return Ok::<_, anyhow::Error>(());
+            }
+        }
+    })
+    .await??;
+    let calls = std::fs::read_to_string(fixture.home.path().join("business-calls"))?;
+    assert_eq!(
+        calls.lines().filter(|call| *call == "session/new").count(),
+        1
+    );
+    assert_eq!(
+        calls
+            .lines()
+            .filter(|call| *call == "session/prompt")
+            .count(),
+        1
+    );
+    runtime.shutdown_runtime().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn invalid_explicit_first_configuration_preserves_input_and_never_sends_prompt() -> Result<()>
 {
     let fixture = Fixture::new("config").await?;

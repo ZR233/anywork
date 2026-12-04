@@ -15,8 +15,8 @@ use crate::{
         worktree::worktree_lease::{WorkspaceEndpoint, WorkspaceIdentity},
     },
     thread_assembler::{
-        ChildThreadRequest, StudioChildFactory, StudioChildResources, StudioThreadSpec,
-        ThreadAssemblyError, spawn_failed_archive_fixture,
+        ChildThreadRequest, StudioChildFactory, StudioThreadSpec, ThreadAssemblyError,
+        spawn_failed_archive_fixture,
     },
 };
 use any_agent::thread::{
@@ -65,7 +65,7 @@ impl StudioChildFactory for FailingPreparer {
         usage: Option<&crate::studio::WorkspaceUsageLease>,
         disposition: pl_tool::collaboration::thread::WorkspaceRelease,
     ) -> Result<(), ThreadAssemblyError> {
-        StudioChildResources::discard_unpublished(&self.physical, id, usage, disposition).await
+        StudioChildFactory::discard_unpublished(&self.physical, id, usage, disposition).await
     }
 }
 
