@@ -11,6 +11,7 @@ import '../../observation/read_model.dart';
 import '../../../models.dart';
 import 'drafts_dependencies.dart';
 import '../domain/draft_owners.dart';
+import '../domain/session_draft_transport.dart';
 import 'draft_attachment_operations.dart';
 import 'submission_observation.dart';
 
@@ -20,10 +21,14 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
   ComposerDraftImpl(this._dependencies, this.threadId)
     : super(const ComposerThreadState.idle()) {
     _observeAcpMetadata();
+    _retryInputRestore = _restoreRetryInput();
   }
 
   final DraftsDependencies _dependencies;
   final String threadId;
+  late final Future<void> _retryInputRestore;
+  Future<void>? _retryInputDiscard;
+  String? _retryInputOperationId;
   final LatestValue<List<ComposerSubmission>> _submissions =
       LatestValue<List<ComposerSubmission>>(const <ComposerSubmission>[]);
   final Map<String, ComposerSubmission> _submissionById = {};
@@ -34,13 +39,12 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
   final _cancelledInputs = <String>{};
   final _confirmedCancellations = <String>{};
   Future<void>? _cancelling;
-  String? _initialAcpOperationId;
 
   @override
   Future<void> cancelSubmission() => _cancelling ??= _cancelSubmission()
       .whenComplete(() => _cancelling = null);
   Future<void> _cancelSubmission() async {
-    if (_acpPending != null || _initialAcpPending != null) {
+    if (_acpPending != null) {
       await _cancelAcpSubmission();
       return;
     }
@@ -79,12 +83,9 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
 
   Future<void> _cancelAcpSubmission() async {
     final pending = _acpPending;
-    final initial = _initialAcpPending;
-    final id = _acpPreparationId ?? _initialAcpOperationId;
+    final id = _acpPreparationId;
     if (id == null) return;
     _cancelledInputs.add(id);
-    final initialWait = _initialAcpReadyWait;
-    if (initialWait != null && !initialWait.isCompleted) initialWait.complete();
     final wait = _acpReadyWait;
     if (wait != null && !wait.isCompleted) {
       wait.completeError(StateError('Composer preparation cancelled'));
@@ -96,10 +97,8 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
     } finally {
       try {
         await pending;
-        await initial;
       } finally {
         _cancelledInputs.remove(id);
-        if (_initialAcpOperationId == id) _initialAcpOperationId = null;
         if (confirmed && _acpUnknown?.operationId == id) _acpUnknown = null;
       }
     }
@@ -126,12 +125,35 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
     List<AttachmentRef> attachments,
   })?
   _acpUnknown;
-  Future<bool>? _initialAcpPending;
-  Completer<void>? _initialAcpReadyWait;
   Future<void>? _acpPending;
   Completer<void>? _acpReadyWait;
   String? _acpPreparationId;
   AcpConversationSession? _acpDispatchOwner;
+
+  Future<void> _restoreRetryInput() async {
+    final transport = _dependencies.transport;
+    if (transport is! SessionDraftTransport) return;
+    final drafts = transport as SessionDraftTransport;
+    final original = stamp;
+    try {
+      final saved = await drafts.readSessionRetryInput(threadId);
+      _retryInputOperationId = saved?.activeStart?.operationId;
+      if (saved != null &&
+          !_closed &&
+          stamp == original &&
+          state.draft.isEmpty &&
+          state.attachments.isEmpty) {
+        apply(
+          ComposerThreadState.idle(
+            draft: saved.edit.project.text,
+            attachments: saved.attachmentReferences(drafts),
+          ),
+        );
+      }
+    } catch (error) {
+      if (!_closed && stamp == original) reportFailure(error);
+    }
+  }
 
   void _observeAcpMetadata() {
     if (_closed || _metadata != null) return;
@@ -232,109 +254,15 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
     state = next;
   }
 
-  void updateDraft(String value) => apply(state.updateDraft(value));
-  void reportFailure(Object error) => apply(state.reportFailure(error));
-
-  /// The start-draft owner has already handed off this frozen first input.
-  /// Directory readiness is independent of ACP's original Ready observation.
-  String freezeInitialAcpOperationId([String? operationId]) =>
-      _initialAcpOperationId ??= operationId ?? newPromptInputId();
-
-  Future<bool> submitInitialAcp({String? operationId}) {
-    freezeInitialAcpOperationId(operationId);
-    final pending = _initialAcpPending;
-    if (pending != null) return pending;
-    final completion = Completer<bool>();
-    final task = completion.future.whenComplete(
-      () => _initialAcpPending = null,
-    );
-    _initialAcpPending = task;
-    unawaited(
-      _submitInitialAcp().then(
-        completion.complete,
-        onError: completion.completeError,
-      ),
-    );
-    return task;
-  }
-
-  Future<bool> _submitInitialAcp() async {
-    final operationId = _initialAcpOperationId!;
-    final initialText = state.draft;
-    final initialAttachments = List<AttachmentRef>.unmodifiable(
-      state.attachments,
-    );
-    final initialStamp = stamp;
-    final initialGeneration = _generation;
-    if (initialText.trim().isEmpty && initialAttachments.isEmpty) return false;
-    try {
-      _observeAcpMetadata();
-      final metadata = _metadata;
-      if (metadata == null) {
-        throw StateError('Thread directory metadata is unavailable');
-      }
-      Future<void> waitForMetadata() async {
-        if (_cancelledInputs.contains(operationId)) return;
-        final ready = Completer<void>();
-        _initialAcpReadyWait = ready;
-        void check() {
-          final value = metadata.state.value;
-          if (!ready.isCompleted &&
-              ((value.frame != null && !value.isLoading) ||
-                  value.closed ||
-                  value.error != null)) {
-            ready.complete();
-          }
-        }
-
-        final observation = metadata.state.watch((_) => check());
-        check();
-        try {
-          await ready.future;
-        } finally {
-          observation.cancel();
-          _initialAcpReadyWait = null;
-        }
-      }
-
-      await waitForMetadata();
-      var snapshot = metadata.state.value;
-      if (!_closed &&
-          !_dependencies.isClosed &&
-          !_cancelledInputs.contains(operationId) &&
-          snapshot.frame?.row == null &&
-          !snapshot.closed &&
-          snapshot.error == null) {
-        // The draft may have been observed before product publication. Confirm
-        // an empty cached snapshot through the existing exact-ID observation.
-        await metadata.refresh();
-        await waitForMetadata();
-        snapshot = metadata.state.value;
-      }
-      if (_closed ||
-          _dependencies.isClosed ||
-          _cancelledInputs.contains(operationId))
-        return false;
-      final row = snapshot.frame?.row;
-      if (snapshot.closed ||
-          snapshot.error != null ||
-          row?.backend is! AcpAgentBackendView) {
-        throw snapshot.error ??
-            StateError('Thread directory metadata is unavailable');
-      }
-      return await _submitAcp(
-        row!,
-        initialText: initialText,
-        initialAttachments: initialAttachments,
-        initialStamp: initialStamp,
-        initialGeneration: initialGeneration,
-        initialOperationId: operationId,
-      );
-    } catch (error) {
-      if (!_closed) reportFailure(error);
-      return false;
+  void updateDraft(String value) {
+    final cleared = value.isEmpty && state.draft.isNotEmpty;
+    apply(state.updateDraft(value));
+    if (cleared && state.attachments.isEmpty) {
+      unawaited(_discardRetryInput().catchError(reportFailure));
     }
   }
+
+  void reportFailure(Object error) => apply(state.reportFailure(error));
 
   Future<void> addLocalAttachments(List<String> paths) =>
       _dependencies.attachments.admitThread(
@@ -369,13 +297,17 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
         pngBytes: pngBytes,
       );
 
-  Future<void> removeAttachment(String draftId) =>
-      _dependencies.attachments.removeThreadDraft(
-        threadId: threadId,
-        binding: binding,
-        workspaceId: _workspaceId,
-        draftId: draftId,
-      );
+  Future<void> removeAttachment(String draftId) async {
+    await _dependencies.attachments.removeThreadDraft(
+      threadId: threadId,
+      binding: binding,
+      workspaceId: _workspaceId,
+      draftId: draftId,
+    );
+    if (state.draft.isEmpty && state.attachments.isEmpty) {
+      await _discardRetryInput();
+    }
+  }
 
   /// Capture every payload field and stable identity before the first await.
   FrozenComposerSubmission _freezeForSubmit() {
@@ -459,8 +391,6 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
 
   /// 提交一次已冻结的输入。
   Future<void> submit() {
-    final initial = _initialAcpPending;
-    if (initial != null) return initial.then<void>((_) {});
     final acpPending = _acpPending;
     if (acpPending != null) return acpPending;
     if (_closed || (state.draft.trim().isEmpty && state.attachments.isEmpty))
@@ -706,32 +636,22 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
     }
   }
 
-  Future<bool> _submitAcp(
-    SessionDirectoryRow row, {
-    String? initialText,
-    List<AttachmentRef>? initialAttachments,
-    DraftStamp? initialStamp,
-    int? initialGeneration,
-    String? initialOperationId,
-  }) async {
+  Future<void> _submitAcp(SessionDirectoryRow row) async {
     OperationId? operationId;
     var accepted = false;
     var clear = false;
-    var consumeInitialAttachments = false;
     var dispatched = false;
     AcpSessionTargetView? dispatchedTarget;
     AcpConversationSession? dispatchedOwner;
     AcpCompletedRunView? completionBeforeSend;
-    final frozenStamp = initialStamp ?? stamp;
-    final generation = initialGeneration ?? _generation;
-    final text = initialText ?? state.draft;
-    final attachments = ComposerSubmission.freezeAttachments(
-      initialAttachments ?? state.attachments,
-    );
+    final frozenStamp = stamp;
+    final generation = _generation;
+    final text = state.draft;
+    final attachments = ComposerSubmission.freezeAttachments(state.attachments);
     try {
       _requireAcpAssociation(row, generation);
       _requireAcpInput(frozenStamp, text, attachments);
-      operationId = OperationId(initialOperationId ?? newPromptInputId());
+      operationId = OperationId(newPromptInputId());
       _acpPreparationId = operationId.value;
       _dependencies.attachments.retainFrozen(
         operationId: operationId,
@@ -751,17 +671,15 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
         throw StateError('Composer preparation cancelled');
       }
       _requireAcpAssociation(row, generation);
-      // The initial uncommitted draft keeps its original admission. Only a
-      // published member may explicitly recover on this new Send gesture.
       var owner = _dependencies.acpSessions?.conversationForThread(threadId);
-      if (initialStamp == null && (owner == null || owner.canRecover)) {
+      if (owner == null || owner.canRecover) {
         owner = await _recoverAcp(row, generation);
       }
       if (_cancelledInputs.contains(operationId.value)) {
         throw StateError('Composer preparation cancelled');
       }
-      final target = owner?.state.target;
-      if (owner == null || target == null) {
+      final target = owner.state.target;
+      if (target == null) {
         throw StateError('The ACP conversation has not been opened');
       }
       if (!owner.state.ready || owner.state.openPending) {
@@ -781,21 +699,11 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
       await owner.submitComposer(operationId.value, text, attachments);
       accepted = true;
       clear = !_closed && stamp == frozenStamp && _generation == generation;
-      consumeInitialAttachments =
-          initialStamp != null && !_closed && _generation == generation;
-      final sentIds = attachments.map((item) => item.id).toSet();
       if (!_closed) {
         apply(
           ComposerThreadState.idle(
             draft: clear ? '' : state.draft,
-            attachments: clear
-                ? const []
-                : [
-                    for (final attachment in state.attachments)
-                      if (!consumeInitialAttachments ||
-                          !sentIds.contains(attachment.id))
-                        attachment,
-                  ],
+            attachments: clear ? const [] : state.attachments,
             submissionRevision: state.submissionRevision,
             attachmentGeneration: state.attachmentGeneration,
           ),
@@ -831,7 +739,7 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
           await _dependencies.attachments.completeFrozen(
             operationId: operationId,
             accepted: accepted,
-            clearCurrent: clear || consumeInitialAttachments,
+            clearCurrent: clear,
             workspaceId: row.workspaceId,
             threadId: threadId,
           );
@@ -841,7 +749,6 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
         _acpDispatchOwner = null;
       }
     }
-    return accepted;
   }
 
   Future<void> _prepareAndSubmit(FrozenComposerSubmission frozen) async {
@@ -1032,11 +939,29 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
     if (_closed) return;
     _generation += 1;
     _revision += 1;
+    await _discardRetryInput();
     await _dependencies.attachments.discard(
       binding: binding,
       workspaceId: _workspaceId,
       threadId: threadId,
     );
+  }
+
+  Future<void> _discardRetryInput() =>
+      _retryInputDiscard ??= _consumeRetryInput().whenComplete(() {
+        _retryInputDiscard = null;
+      });
+
+  Future<void> _consumeRetryInput() async {
+    await _retryInputRestore;
+    final operation = _retryInputOperationId;
+    final transport = _dependencies.transport;
+    if (operation == null || transport is! SessionDraftTransport) return;
+    await (transport as SessionDraftTransport).discardSessionRetryInput(
+      threadId,
+      operation,
+    );
+    if (_retryInputOperationId == operation) _retryInputOperationId = null;
   }
 
   @override
@@ -1184,10 +1109,6 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
 
   Future<void> _close() async {
     _closed = true;
-    final initialWait = _initialAcpReadyWait;
-    if (initialWait != null && !initialWait.isCompleted) {
-      initialWait.completeError(StateError('The composer is closed'));
-    }
     final acpWait = _acpReadyWait;
     if (acpWait != null && !acpWait.isCompleted) {
       acpWait.completeError(StateError('The composer is closed'));
@@ -1203,12 +1124,13 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
       }
     }
 
-    final initial = _initialAcpPending;
-    if (initial != null) await waitFor([initial.then<void>((_) {})]);
     await waitFor(_pendingByStamp.values);
     await waitFor(_retryByInput.values);
     await waitFor(_removeTasks.values);
     await waitFor(_presentationTasks.values);
+    if (_retryInputDiscard case final discard?) {
+      await waitFor([discard]);
+    }
     for (final frozen in _frozenByInput.values.toList()) {
       try {
         await _releaseFrozen(frozen);

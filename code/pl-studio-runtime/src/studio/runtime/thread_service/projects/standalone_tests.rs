@@ -376,3 +376,154 @@ async fn standalone_start_directory_creation_failure_is_not_published() -> Resul
     runtime.shutdown_runtime().await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn standalone_draft_recovers_the_same_workspace_after_interrupted_promotion() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let home = temp.path().join("home");
+    let _endpoint = configure(&home).await?;
+    let runtime = StudioRuntime::initialize(options(&home)).await?;
+    let project = runtime
+        .prepare_standalone_workspace_at(Some(temp.path().join("standalone")))
+        .await?;
+    let draft = runtime.get_or_create_session_draft().await?;
+    let draft = runtime
+        .save_session_draft(
+            draft.identity.thread_id.clone(),
+            draft.revision,
+            crate::SessionDraftContent {
+                workspace_id: Some(project.id.clone()),
+                text: "first input".into(),
+                backend: crate::DraftBackend::Native {
+                    route: Some(request(crate::ThreadWorkspaceMode::Local).route),
+                    service_tier: None,
+                },
+                ..Default::default()
+            },
+        )
+        .await?;
+    let submission = crate::DraftStartRequest {
+        thread_id: draft.identity.thread_id.clone(),
+        expected_revision: draft.revision,
+        operation_id: "standalone-first-input".into(),
+        workspace_id: project.id.clone(),
+    };
+    let target = runtime
+        .store
+        .paths()
+        .session_paths(&project.id, draft.identity.thread_id.as_str())?
+        .root()
+        .to_owned();
+    let collision = target.clone();
+    let observer = std::sync::Arc::new(move |progress: crate::ThreadPreparationProgress| {
+        if matches!(
+            progress.stage,
+            crate::ThreadPreparationStage::InitializingSession
+        ) {
+            std::fs::create_dir_all(&collision).expect("inject a promotion collision");
+        }
+    });
+    assert!(
+        runtime
+            .submit_session_draft(submission.clone(), Some(observer))
+            .await
+            .is_err()
+    );
+    let workspace = Path::new(&project.path).join(draft.identity.thread_id.as_str());
+    assert!(workspace.is_dir());
+    assert!(
+        runtime
+            .find_owned_thread(draft.identity.thread_id.as_str())?
+            .is_none()
+    );
+    std::fs::remove_dir(&target)?;
+    let sentinel = workspace.join("keep.txt");
+    std::fs::write(&sentinel, b"existing workspace")?;
+    runtime.shutdown_runtime().await?;
+
+    let reopened = StudioRuntime::initialize(options(&home)).await?;
+    let state = reopened
+        .submit_session_draft(submission.clone(), None)
+        .await?;
+    let crate::DraftStartState::Settled { receipt } = state else {
+        anyhow::bail!("interrupted draft did not resume: {state:?}");
+    };
+    assert_eq!(receipt.thread.id, draft.identity.thread_id.as_str());
+    assert_eq!(Path::new(&receipt.thread.workspace_path), workspace);
+    assert_eq!(receipt.submission.input_id, submission.operation_id);
+    assert_eq!(std::fs::read(&sentinel)?, b"existing workspace");
+    assert_eq!(std::fs::read_dir(project.path)?.count(), 1);
+    reopened.shutdown_runtime().await?;
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn rejected_standalone_acp_draft_can_edit_without_removing_its_workspace() -> Result<()> {
+    let fixture =
+        crate::acp_transport_fixture::AcpTransportFixture::new("first-open-rejected").await?;
+    let runtime = &fixture.runtime;
+    let project = runtime
+        .prepare_standalone_workspace_at(Some(fixture.home.path().join("standalone")))
+        .await?;
+    let original = runtime.get_or_create_session_draft().await?;
+    let saved = runtime
+        .save_session_draft(
+            original.identity.thread_id,
+            original.revision,
+            crate::SessionDraftContent {
+                workspace_id: Some(project.id.clone()),
+                backend: crate::DraftBackend::Acp {
+                    account_id: "business-peer".into(),
+                    expected_connection_revision: fixture.revision,
+                    selections: Vec::new(),
+                    legacy_mode: None,
+                },
+                text: "standalone retry input".into(),
+                ..Default::default()
+            },
+        )
+        .await?;
+    let saved = runtime
+        .add_session_draft_attachments(
+            saved.identity.thread_id,
+            saved.revision,
+            "standalone-rejected-attachment".into(),
+            vec![crate::ComposerAttachmentSource::Bytes {
+                filename: "keep.txt".into(),
+                bytes: b"preserved standalone attachment".as_slice().into(),
+            }],
+        )
+        .await?;
+    let request = crate::DraftStartRequest {
+        thread_id: saved.identity.thread_id.clone(),
+        expected_revision: saved.revision,
+        workspace_id: project.id,
+        operation_id: "standalone-rejected".into(),
+    };
+    assert!(
+        runtime
+            .submit_session_draft(request.clone(), None)
+            .await
+            .is_err()
+    );
+    let individual_root = std::path::Path::new(&project.path).join(request.thread_id.as_str());
+    assert!(individual_root.is_dir());
+    let sentinel = individual_root.join("user-content.txt");
+    std::fs::write(&sentinel, b"keep workspace data")?;
+    let reopened = runtime.reopen_session_draft(request).await?;
+    assert_ne!(reopened.identity, saved.identity);
+    assert_eq!(reopened.content, saved.content);
+    assert_eq!(std::fs::read(sentinel)?, b"keep workspace data");
+    assert_eq!(
+        runtime
+            .read_session_draft_attachment(
+                reopened.identity.thread_id,
+                reopened.attachments[0].id.clone(),
+            )
+            .await?,
+        b"preserved standalone attachment"
+    );
+    runtime.shutdown_runtime().await?;
+    Ok(())
+}

@@ -66,6 +66,14 @@ final class BytesAttachmentSource extends AttachmentSource {
   final Uint8List bytes;
 }
 
+/// A saved resource is read only when a formal composer retries its input.
+final class SavedDraftAttachmentSource extends AttachmentSource {
+  const SavedDraftAttachmentSource(this.filename, this.read);
+
+  final String filename;
+  final Future<Uint8List> Function() read;
+}
+
 /// Frontend identity and optional hints, never a backend draft or admission.
 final class AttachmentRef {
   const AttachmentRef({
@@ -126,7 +134,7 @@ final class AttachmentRef {
               : Uint8List.fromList(securityBookmark).asUnmodifiableView(),
           lease: lease,
         ),
-      RemoteUrlAttachmentSource() => source,
+      RemoteUrlAttachmentSource() || SavedDraftAttachmentSource() => source,
     };
     final preview = previewBytes == null
         ? null

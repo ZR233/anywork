@@ -1,7 +1,5 @@
 import 'dart:convert' show utf8;
 
-import '../../models/studio_enums.dart';
-import '../../models/delegation_models.dart';
 import '../../models/interaction_models.dart' show UserQuestionView;
 import '../../models/runtime_models.dart'
     show PlanRuntimeView, WorkflowRunView, WorkflowRuntimeGraphSnapshotView;
@@ -18,19 +16,6 @@ sealed class AcpOpenIntentView {
 
 final class AcpNewIntentView extends AcpOpenIntentView {
   const AcpNewIntentView();
-}
-
-final class AcpDraftIntentView extends AcpOpenIntentView {
-  const AcpDraftIntentView({
-    required this.workspaceMode,
-    this.delegationMode,
-    this.delegationPreference,
-    this.mode,
-  });
-  final ThreadWorkspaceMode workspaceMode;
-  final DelegationMode? delegationMode;
-  final DelegationPreference? delegationPreference;
-  final String? mode;
 }
 
 final class AcpLoadIntentView extends AcpOpenIntentView {

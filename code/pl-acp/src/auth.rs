@@ -36,6 +36,8 @@ pub use tokio_util::sync::CancellationToken;
 pub enum AuthAction {
     /// 只协商并探测，不触发任何登录流程。
     Check,
+    /// 读取初始配置，仅限制临时会话的打开等待时间。
+    ReadConfiguration { open_timeout: Duration },
     /// 宿主策略提供的受限文本探测；协议层不解释供应商命令。
     Probe(ProbeRequest),
 }
@@ -122,9 +124,18 @@ pub enum AuthOutcome {
     Verified {
         /// 协商出的服务端身份。
         server: Option<ServerInfo>,
+        /// 空工作目录中建立的会话及其初始选项，早于任何策略探测输入。
+        initial_configuration: ProbeConfiguration,
         /// 仅显式探测动作返回报告；普通检查、登录不发送 prompt。
         report: Option<ProbeReport>,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProbeConfiguration {
+    pub session_id: crate::session::schema::SessionId,
+    pub config_options: Option<Vec<crate::session::schema::SessionConfigOption>>,
+    pub modes: Option<crate::session::schema::SessionModeState>,
 }
 
 /// 宿主探测请求的文本报告或安全失败类别；由宿主策略解释文本。
@@ -267,10 +278,16 @@ impl fmt::Display for AuthStage {
 pub struct AuthError {
     kind: AuthFailureKind,
     stage: AuthStage,
-    source: Option<RedactedRpcFailure>,
+    source: Option<Box<RedactedRpcFailure>>,
+    probe_session_id: Option<crate::session::schema::SessionId>,
 }
 
 impl AuthError {
+    /// A real probe identity confirmed before the failure, including a failed close.
+    #[must_use]
+    pub fn probe_session_id(&self) -> Option<&crate::session::schema::SessionId> {
+        self.probe_session_id.as_ref()
+    }
     /// 失败类别。
     #[must_use]
     pub fn kind(&self) -> AuthFailureKind {
@@ -286,13 +303,13 @@ impl AuthError {
     /// 服务端 JSON-RPC 错误码，仅用于安全诊断，不参与恢复决策。
     #[must_use]
     pub fn rpc_code(&self) -> Option<i32> {
-        self.source.as_ref().map(RedactedRpcFailure::code)
+        self.source.as_deref().map(RedactedRpcFailure::code)
     }
 
     /// 本次失败是否是服务端要求登录。
     pub(crate) fn is_auth_required(&self) -> bool {
         self.source
-            .as_ref()
+            .as_deref()
             .is_some_and(RedactedRpcFailure::is_auth_required)
     }
 
@@ -301,6 +318,7 @@ impl AuthError {
             kind,
             stage,
             source: None,
+            probe_session_id: None,
         }
     }
 
@@ -335,7 +353,8 @@ impl AuthError {
         Self {
             kind,
             stage,
-            source: Some(RedactedRpcFailure { error }),
+            source: Some(Box::new(RedactedRpcFailure { error })),
+            probe_session_id: None,
         }
     }
 }
@@ -367,7 +386,7 @@ impl fmt::Display for AuthError {
 impl std::error::Error for AuthError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         self.source
-            .as_ref()
+            .as_deref()
             .map(|source| source as &(dyn std::error::Error + 'static))
     }
 }

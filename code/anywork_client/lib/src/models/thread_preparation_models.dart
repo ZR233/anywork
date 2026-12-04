@@ -83,6 +83,7 @@ final class NewThreadPreparation {
     this.progress,
     this.phase = NewThreadPreparationPhase.preparing,
     this.failure,
+    this.canReopen = false,
   });
 
   final String workspaceId;
@@ -91,6 +92,7 @@ final class NewThreadPreparation {
   final ThreadPreparationProgress? progress;
   final NewThreadPreparationPhase phase;
   final Object? failure;
+  final bool canReopen;
 
   NewThreadPreparation withProgress(ThreadPreparationProgress value) =>
       NewThreadPreparation(
@@ -100,17 +102,21 @@ final class NewThreadPreparation {
         progress: value,
       );
 
-  NewThreadPreparation withFailure(Object error, {required bool known}) =>
-      NewThreadPreparation(
-        workspaceId: workspaceId,
-        inputId: inputId,
-        workspaceMode: workspaceMode,
-        progress: progress,
-        phase: known
-            ? NewThreadPreparationPhase.failed
-            : NewThreadPreparationPhase.unknownOutcome,
-        failure: error,
-      );
+  NewThreadPreparation withFailure(
+    Object error, {
+    required bool known,
+    bool canReopen = false,
+  }) => NewThreadPreparation(
+    workspaceId: workspaceId,
+    inputId: inputId,
+    workspaceMode: workspaceMode,
+    progress: progress,
+    phase: known
+        ? NewThreadPreparationPhase.failed
+        : NewThreadPreparationPhase.unknownOutcome,
+    failure: error,
+    canReopen: canReopen,
+  );
 
   @override
   bool operator ==(Object other) =>
@@ -120,7 +126,8 @@ final class NewThreadPreparation {
       workspaceMode == other.workspaceMode &&
       progress == other.progress &&
       phase == other.phase &&
-      failure == other.failure;
+      failure == other.failure &&
+      canReopen == other.canReopen;
 
   @override
   int get hashCode => Object.hash(
@@ -130,5 +137,6 @@ final class NewThreadPreparation {
     progress,
     phase,
     failure,
+    canReopen,
   );
 }

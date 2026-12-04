@@ -10,6 +10,45 @@ pub use pl_acp::session::schema::{
     SessionModeState, SessionNotification, SetSessionConfigOptionResponse,
 };
 
+/// Initial choices obtained in the account's probe directory before any input.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AcpConfigSnapshot {
+    pub account_id: String,
+    pub connection_revision: u64,
+    pub server_version: Option<String>,
+    pub fetched_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<Object>)]
+    pub capabilities: Option<AgentCapabilities>,
+    #[schema(value_type = Option<Vec<Object>>)]
+    pub config_options: Option<Vec<SessionConfigOption>>,
+    #[schema(value_type = Option<Object>)]
+    pub modes: Option<SessionModeState>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum AcpConfigCacheState {
+    Loading,
+    Ready {
+        snapshot: Box<AcpConfigSnapshot>,
+    },
+    Stale {
+        snapshot: Box<AcpConfigSnapshot>,
+        refreshing: bool,
+        failure: Option<super::AcpAuthFailure>,
+    },
+    Failed {
+        failure: super::AcpAuthFailure,
+    },
+    AuthenticationRequired,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
 #[serde(
     tag = "kind",
@@ -18,15 +57,6 @@ pub use pl_acp::session::schema::{
 )]
 pub enum AcpOpenIntent {
     New,
-    /// A real protocol session whose product association is published on first submission.
-    Draft {
-        workspace_mode: crate::ThreadWorkspaceMode,
-        delegation_mode: Option<crate::DelegationMode>,
-        delegation_preference: Option<crate::DelegationPreference>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[schema(value_type = Option<String>)]
-        mode: Option<crate::mode::ThreadModeId>,
-    },
     Load {
         session_id: String,
     },
@@ -152,7 +182,7 @@ pub enum AcpBusinessFailureKind {
     Publication,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AcpBusinessFailure {
     pub kind: AcpBusinessFailureKind,

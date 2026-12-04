@@ -59,4 +59,4 @@ final class StartSessionControllerProvider
 }
 
 String _$startSessionControllerHash() =>
-    r'e47d9b82b5de02c27b1f714ed739de49c49d4fff';
+    r'c0e83f60dc14b834d883db706cd5988fac0d809f';

@@ -120,6 +120,28 @@ impl StudioStore {
         tokio::fs::create_dir_all(manifest.temp_dir()).await?;
         Ok(manifest)
     }
+
+    pub(in crate::studio) async fn prepare_root_session_manifest(
+        &self,
+        thread_id: &crate::ThreadId,
+        session: &crate::studio::records::SessionDirectoryRecord,
+    ) -> Result<()> {
+        persist_session_manifest(
+            &self.paths,
+            &SessionManifest {
+                schema_version: SESSION_MANIFEST_SCHEMA_VERSION,
+                thread_id: thread_id.to_string(),
+                workspace_id: session.workspace_id.clone(),
+                parent_thread_id: None,
+                root_thread_id: thread_id.to_string(),
+                workspace_mode: session.workspace_mode,
+                workspace_path: session.workspace_path.clone(),
+                created_at: session.created_at,
+            },
+        )
+        .await?;
+        Ok(())
+    }
 }
 
 pub(crate) async fn persist_workspace_manifest(

@@ -206,6 +206,8 @@ impl StudioRuntime {
             updater,
             activation: Default::default(),
             composer_staging: Default::default(),
+            draft_lock: Default::default(),
+            draft_start: Default::default(),
             ssh_manager,
             service_stops: Default::default(),
             thread_lifecycle_task: Default::default(),

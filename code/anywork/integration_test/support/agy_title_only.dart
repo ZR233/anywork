@@ -18,7 +18,7 @@ const _prompt =
 // sessions, and the same sidebar row must display it.
 Future<void> runAgyTitleOnly({
   required ProductionStudioScene scene,
-  required AcpConversationSession owner,
+  required String draftThreadId,
   required StudioProject project,
   required Map<String, Object?> evidence,
   required Future<void> Function(String) record,
@@ -26,6 +26,28 @@ Future<void> runAgyTitleOnly({
 }) async {
   final tester = scene.tester;
   final client = scene.graph.client;
+  expect(client.acpSessions.conversationForThread(draftThreadId), isNull);
+  await record('title-draft-ready');
+  await tester.enterText(
+    find.descendant(
+      of: find.byType(AcpStartComposerView),
+      matching: find.byType(TextField),
+    ),
+    _prompt,
+  );
+  await tester.pumpAndSettle();
+  evidence['promptCount'] = 1;
+  await tester.tap(
+    find.byKey(ValueKey(AcpViewKeyValues.startSubmit(project.id))),
+  );
+  await scene.until(
+    () =>
+        client.acpSessions.conversationForThread(draftThreadId)?.state.ready ==
+        true,
+    'title first-submit creates original session',
+    timeout: const Duration(seconds: 90),
+  );
+  final owner = client.acpSessions.conversationForThread(draftThreadId)!;
   final target = owner.state.target!;
   final remoteId = owner.state.remoteSessionId!;
   final metadata = client.threadDirectory.observeThread(target.threadId);
@@ -152,22 +174,6 @@ Future<void> runAgyTitleOnly({
   final directoryWatch = metadata.state.watch((_) => inspectDirectory());
   try {
     check();
-    expect(owner.state.lastCompleted, isNull);
-    expect(owner.state.activeRun, isNull);
-    expect(owner.state.sendPending, isFalse);
-    await record('title-draft-ready');
-    await tester.enterText(
-      find.descendant(
-        of: find.byType(AcpStartComposerView),
-        matching: find.byType(TextField),
-      ),
-      _prompt,
-    );
-    await tester.pumpAndSettle();
-    evidence['promptCount'] = 1;
-    await tester.tap(
-      find.byKey(ValueKey(AcpViewKeyValues.startSubmit(project.id))),
-    );
     await scene.until(
       () {
         check();

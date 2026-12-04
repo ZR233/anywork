@@ -29,6 +29,11 @@ pub(super) struct Slot {
     pub(super) state: AcpAuthState,
     /// 当前连接代次最近一次额度观察；只存在内存中。
     pub(super) usage: Option<AcpUsageObservation>,
+    pub(super) initial_configuration: Option<super::config_cache::ConfigurationObservation>,
+    pub(super) config_cache_loaded: bool,
+    pub(super) configuration_stale: bool,
+    pub(super) configuration_retry_at: i64,
+    pub(super) connection_requested: bool,
     /// 已从配置删除但仍持有资源责任的退役记录；不进入已发布快照。
     pub(super) retired: bool,
     pub(super) operation: Option<Arc<Operation>>,
@@ -358,6 +363,11 @@ impl AcpAccountInner {
                             revision,
                             state: AcpAuthState::Unchecked,
                             usage: None,
+                            initial_configuration: None,
+                            config_cache_loaded: false,
+                            configuration_stale: false,
+                            configuration_retry_at: 0,
+                            connection_requested: false,
                             retired: false,
                             operation: None,
                             connection: None,
@@ -395,6 +405,10 @@ impl AcpAccountInner {
                 slot.retired = false;
                 slot.revision = revision;
                 slot.usage = None;
+                slot.initial_configuration = None;
+                slot.config_cache_loaded = false;
+                slot.configuration_stale = false;
+                slot.configuration_retry_at = 0;
                 // 旧 owner 仍被占用时，新代次显示为 busy 非终态，不能谎称空闲。
                 slot.state = match pending.as_ref() {
                     Some(operation_id) => AcpAuthState::Closing {
@@ -495,6 +509,13 @@ impl AcpAccountInner {
             if slot.state == next {
                 return;
             }
+            if matches!(
+                next,
+                AcpAuthState::Required { .. } | AcpAuthState::Authenticating { .. }
+            ) {
+                slot.initial_configuration = None;
+                slot.config_cache_loaded = true;
+            }
             slot.state = next;
             registry.bump();
             registry.snapshot()
@@ -567,12 +588,17 @@ impl AcpAccountInner {
         connection_revision: u64,
         terminal: AcpAuthState,
         usage_update: Option<AcpUsageObservation>,
+        configuration: Option<super::config_cache::ConfigurationObservation>,
     ) {
         let snapshot = {
             let mut registry = self.lock();
             let Some(slot) = registry.slots.get_mut(account_id) else {
                 return;
             };
+            let checking_config = slot
+                .operation
+                .as_ref()
+                .is_some_and(|operation| matches!(operation.action, crate::AcpAuthAction::Check));
             let Some(retired) =
                 slot.finish_operation(generation, connection_revision, terminal, usage_update)
             else {
@@ -581,6 +607,27 @@ impl AcpAccountInner {
             // 退役记录不再回显，资源确认停止后直接移除。
             if retired {
                 registry.slots.remove(account_id);
+            } else if slot.revision == connection_revision {
+                if checking_config && matches!(slot.state, AcpAuthState::Failed { .. }) {
+                    slot.configuration_retry_at =
+                        unix_seconds() + super::config_cache::FAILURE_BACKOFF_SECONDS;
+                }
+                match &slot.state {
+                    AcpAuthState::Verified { .. } => {
+                        if let Some(configuration) = configuration {
+                            slot.initial_configuration = Some(configuration);
+                            slot.config_cache_loaded = true;
+                            slot.configuration_stale = false;
+                            slot.configuration_retry_at = 0;
+                        }
+                    }
+                    AcpAuthState::Failed { failure }
+                        if failure.code == crate::AcpAuthFailureCode::Authentication =>
+                    {
+                        slot.initial_configuration = None;
+                    }
+                    _ => {}
+                }
             }
             registry.bump();
             registry.snapshot()
@@ -623,6 +670,11 @@ mod tests {
             revision: 7,
             state,
             usage,
+            initial_configuration: None,
+            config_cache_loaded: false,
+            configuration_stale: false,
+            configuration_retry_at: 0,
+            connection_requested: false,
             retired: false,
             connection: None,
             background_scheduled: false,
@@ -651,6 +703,11 @@ mod tests {
                         operation_id: "op".into(),
                     },
                     usage: None,
+                    initial_configuration: None,
+                    config_cache_loaded: false,
+                    configuration_stale: false,
+                    configuration_retry_at: 0,
+                    connection_requested: false,
                     retired: false,
                     connection: None,
                     background_scheduled: false,
@@ -691,6 +748,11 @@ mod tests {
                     failure: None,
                 },
                 usage: None,
+                initial_configuration: None,
+                config_cache_loaded: false,
+                configuration_stale: false,
+                configuration_retry_at: 0,
+                connection_requested: false,
                 retired: false,
                 connection: None,
                 background_scheduled: false,

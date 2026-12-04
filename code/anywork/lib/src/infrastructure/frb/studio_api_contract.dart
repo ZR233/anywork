@@ -1,18 +1,21 @@
 part of 'studio_api.dart';
 
-frb_attachment_types.BridgeStudioPromptInput _bridgePromptInput(
+Future<frb_attachment_types.BridgeStudioPromptInput> _bridgePromptInput(
   StudioPromptInput input,
-) {
+) async {
   return frb_attachment_types.BridgeStudioPromptInput(
     inputId: input.inputId,
     text: input.text,
-    attachments: input.attachments.map(_bridgeAttachment).toList(),
+    attachments: await Future.wait(input.attachments.map(_bridgeAttachment)),
   );
 }
 
-frb_attachment_types.BridgeComposerAttachmentSource _bridgeAttachment(
+Future<frb_attachment_types.BridgeComposerAttachmentSource> _bridgeAttachment(
   AttachmentRef ref,
-) => switch (ref.source) {
+) => _bridgeAttachmentSource(ref.source);
+
+Future<frb_attachment_types.BridgeComposerAttachmentSource>
+_bridgeAttachmentSource(AttachmentSource source) async => switch (source) {
   LocalFileAttachmentSource(:final path, :final securityBookmark) =>
     frb_attachment_types.BridgeComposerAttachmentSource.localFile(
       path: path,
@@ -22,6 +25,11 @@ frb_attachment_types.BridgeComposerAttachmentSource _bridgeAttachment(
     frb_attachment_types.BridgeComposerAttachmentSource.bytes(
       filename: filename,
       bytes: bytes,
+    ),
+  SavedDraftAttachmentSource(:final filename, :final read) =>
+    frb_attachment_types.BridgeComposerAttachmentSource.bytes(
+      filename: filename,
+      bytes: await read(),
     ),
   RemoteUrlAttachmentSource(:final url, :final filename) =>
     frb_attachment_types.BridgeComposerAttachmentSource.remoteUrl(
@@ -363,6 +371,7 @@ final class _FrbAccountDomainObservation
 
 /// Adapts native ports with independently injected content and progress owners.
 class FrbStudioTransport
+    with _FrbSessionDraftTransport
     implements
         StudioTransport,
         AccountFeedPort,
@@ -631,6 +640,7 @@ class FrbStudioTransport
     (catalog) => catalog.isUsable,
   );
 
+  @override
   Future<void> _ensureReady() async {
     await runtime.ensureReady();
     if (runtime._closing) throw const ClientResourceClosed();
@@ -1197,7 +1207,7 @@ class FrbStudioTransport
       await for (final event in frb.startNewThread(
         request: frb.BridgeStartNewThreadRequest(
           workspaceId: workspaceId,
-          input: _bridgePromptInput(input),
+          input: await _bridgePromptInput(input),
           mode: mode.id,
           accountId: route.accountId,
           modelId: route.modelId,
@@ -1772,9 +1782,9 @@ class FrbStudioTransport
   }) async {
     await _ensureReady();
     final response = await _bridgeCall(
-      () => frb.submitPrompt(
+      () async => frb.submitPrompt(
         threadId: threadId,
-        input: _bridgePromptInput(input),
+        input: await _bridgePromptInput(input),
         expectedModelRouteRevision: BigInt.from(expectedModelRouteRevision),
       ),
     );

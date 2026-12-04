@@ -30,9 +30,6 @@ final class ControlledAcpBusinessPort implements AcpBusinessPort {
   final enteredComposer = Completer<void>();
   final enteredComposerCancel = Completer<void>();
   Completer<void>? configureResult;
-  final enteredCommit = Completer<void>();
-  Completer<void>? commitDraftResult;
-  Object? commitDraftError;
   Completer<void>? modeResult;
   Completer<void>? threadModeResult;
   AcpWorkflowStateView? threadModeValue;
@@ -62,20 +59,6 @@ final class ControlledAcpBusinessPort implements AcpBusinessPort {
     calls.add(('open', request));
     if (!enteredOpen.isCompleted) enteredOpen.complete();
     return admission == null ? sources.removeFirst() : await admission!.future;
-  }
-
-  @override
-  Future<void> commitDraft(
-    AcpSessionTargetView target, {
-    required String firstPromptText,
-  }) async {
-    calls.add((
-      'commitDraft',
-      (target: target, firstPromptText: firstPromptText),
-    ));
-    if (!enteredCommit.isCompleted) enteredCommit.complete();
-    if (commitDraftError case final error?) throw error;
-    await commitDraftResult?.future;
   }
 
   @override

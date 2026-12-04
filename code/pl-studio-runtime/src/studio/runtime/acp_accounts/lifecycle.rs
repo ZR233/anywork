@@ -163,6 +163,9 @@ impl AcpAccountInner {
                 slot.connection.take();
             }
             slot.usage = None;
+            if intentional_upgrade {
+                slot.initial_configuration = None;
+            }
             if slot.operation.is_none() {
                 slot.state = AcpAuthState::Unchecked;
             }
@@ -484,6 +487,7 @@ impl AcpAccountRuntime {
                     let slot = registry.slots.get_mut(id)?;
                     if !entry.definition.enabled
                         || slot.retired
+                        || !slot.connection_requested
                         || slot.background_scheduled
                         || slot.operation.is_some()
                         || matches!(

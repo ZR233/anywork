@@ -255,7 +255,9 @@ fn bridge_acp_auth_state(state: pl_studio_runtime::AcpAuthState) -> BridgeAcpAut
     }
 }
 
-fn bridge_acp_auth_failure(failure: pl_studio_runtime::AcpAuthFailure) -> BridgeAcpAuthFailure {
+pub(crate) fn bridge_acp_auth_failure(
+    failure: pl_studio_runtime::AcpAuthFailure,
+) -> BridgeAcpAuthFailure {
     BridgeAcpAuthFailure {
         code: bridge_acp_failure_code(failure.code),
         stage: bridge_acp_failure_stage(failure.stage),

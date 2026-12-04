@@ -8,7 +8,6 @@ import '../types/acp.dart';
 import '../types/acp_business.dart';
 import '../types/acp_business/content.dart';
 import '../types/attachment.dart';
-import '../types/delegation.dart';
 import '../types/error.dart';
 import '../types/mode_editor.dart';
 import '../types/thread_stream.dart';
@@ -22,14 +21,6 @@ Future<BridgeAcpSessionObservation> openAcpSession({
   required BridgeOpenAcpSessionRequest request,
 }) => RustLib.instance.api.crateApiStudioHandlersAcpBusinessOpenAcpSession(
   request: request,
-);
-
-Future<void> commitAcpDraft({
-  required BridgeAcpSessionTarget target,
-  required String firstPromptText,
-}) => RustLib.instance.api.crateApiStudioHandlersAcpBusinessCommitAcpDraft(
-  target: target,
-  firstPromptText: firstPromptText,
 );
 
 Future<BridgeAcpRunId> promptAcpSession({

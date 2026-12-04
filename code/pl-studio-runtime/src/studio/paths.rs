@@ -208,6 +208,23 @@ impl StudioPaths {
         self.data_dir.join("temp").join("composer-staging")
     }
 
+    pub(in crate::studio) fn draft_scope_file(&self) -> Result<PathBuf> {
+        Ok(self
+            .data_dir
+            .join("drafts/scopes")
+            .join(format!("{}.json", storage_key("studio", "draft scope")?)))
+    }
+
+    pub(in crate::studio) fn draft_session_dir(
+        &self,
+        thread_id: &crate::ThreadId,
+    ) -> Result<PathBuf> {
+        Ok(self
+            .data_dir
+            .join("drafts/sessions")
+            .join(storage_key(thread_id.as_str(), "Thread")?))
+    }
+
     /// ACP 认证探测工作区根：产品数据根下按接入稳定 key 隔离，不使用用户项目目录。
     ///
     /// 目录只作为外部 Agent 的空 `cwd`；它不承载凭据、会话历史或供应商状态，删除它不撤销
@@ -221,6 +238,13 @@ impl StudioPaths {
         Ok(self
             .acp_probe_root()
             .join(storage_key(account_id, "ACP account")?))
+    }
+
+    pub(in crate::studio) fn acp_config_cache_file(&self, account_id: &str) -> Result<PathBuf> {
+        Ok(self
+            .data_dir
+            .join("acp-config-cache")
+            .join(format!("{}.json", storage_key(account_id, "ACP account")?,)))
     }
 
     /// 官方 ACP server 安装根：`<Studio home>/studio/acp-servers`。

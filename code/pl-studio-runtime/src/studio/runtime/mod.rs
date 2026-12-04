@@ -59,7 +59,12 @@ mod pull_observation;
 pub(crate) mod rejected_tools;
 mod residency;
 pub(in crate::studio) mod run_export;
+mod session_draft;
 mod session_entry;
+pub use session_draft::{
+    DraftAcpSelection, DraftAttachment, DraftBackend, DraftStartRequest, DraftStartState,
+    SessionDraft, SessionDraftContent,
+};
 pub(crate) mod session_tools;
 mod settings_api;
 mod shutdown_progress;
@@ -127,6 +132,17 @@ pub struct StudioStartNewThreadRequest {
     pub workspace_mode: crate::ThreadWorkspaceMode,
     pub options: StudioSubmitPromptOptions,
     pub preparation_observer: Option<ThreadPreparationObserver>,
+}
+
+/// A noninteractive ACP root start. Textual configuration values are interpreted
+/// against the official options of the newly opened peer session.
+pub struct StudioStartAcpThreadRequest {
+    pub workspace_id: String,
+    pub account_id: String,
+    pub expected_connection_revision: u64,
+    pub input: StudioPromptInput,
+    pub config: Vec<(String, String)>,
+    pub cancellation: tokio_util::sync::CancellationToken,
 }
 
 /// Studio UI 提交 prompt 的附加选项。
@@ -256,6 +272,8 @@ pub struct StudioRuntime {
     updater: StudioUpdateRuntime,
     activation: ProjectActivationRuntime,
     composer_staging: composer::AttachmentStaging,
+    draft_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
+    draft_start: session_draft::RunningStarts,
     ssh_manager: std::sync::Arc<pl_tool::remote::SshManager>,
     /// 外部服务（MCP/LSP/SSH）关闭 job 的常驻槽位；跨阶段与跨重试保留，超时不丢句柄。
     service_stops: lifecycle::shutdown::ServiceStopSlots,

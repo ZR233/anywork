@@ -4888,6 +4888,22 @@ class AppLocalizationsZh extends AppLocalizations {
   String get acpAuthChecking => '正在检查连接…';
 
   @override
+  String get acpInitialConfigurationStale => '显示上一次可用的配置';
+
+  @override
+  String get sessionDraftReopen => '修改草稿配置';
+
+  @override
+  String get sessionDraftRecover => '恢复首次提交';
+
+  @override
+  String get sessionDraftAbandon => '放弃本次提交';
+
+  @override
+  String get sessionDraftAbandonDetails =>
+      '放弃后可开始新的草稿。供应商可能已创建会话或收到消息，原工作区和会话资料会保留。';
+
+  @override
   String get acpAuthRequiredTitle => '需要登录';
 
   @override

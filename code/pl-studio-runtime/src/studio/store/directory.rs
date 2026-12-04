@@ -70,6 +70,33 @@ impl DirectoryDelta {
     pub(in crate::studio) fn register_session(
         upsert: SessionDirectoryUpsert<'_>,
     ) -> (Self, SessionDirectoryRecord, AgentDirectoryRecord) {
+        let id = upsert.session_id.clone();
+        Self::register_root(upsert, id.clone(), id, unix_seconds())
+    }
+
+    pub(in crate::studio) fn register_session_with_identity(
+        upsert: SessionDirectoryUpsert<'_>,
+        identity: crate::AgentThreadIdentity,
+        created_at: i64,
+    ) -> Result<(Self, SessionDirectoryRecord, AgentDirectoryRecord)> {
+        anyhow::ensure!(
+            identity.parent_agent_id.is_none() && identity.session_id.as_str() == upsert.session_id,
+            "root session identity does not match directory registration"
+        );
+        Ok(Self::register_root(
+            upsert,
+            identity.agent_id.into_string(),
+            identity.thread_id.into_string(),
+            created_at,
+        ))
+    }
+
+    fn register_root(
+        upsert: SessionDirectoryUpsert<'_>,
+        agent_id: String,
+        thread_id: String,
+        now: i64,
+    ) -> (Self, SessionDirectoryRecord, AgentDirectoryRecord) {
         let SessionDirectoryUpsert {
             session_id,
             workspace_id,
@@ -79,10 +106,9 @@ impl DirectoryDelta {
             workspace_path,
             role,
         } = upsert;
-        let now = unix_seconds();
         let session = SessionDirectoryRecord {
             session_id: session_id.clone(),
-            root_agent_id: session_id.clone(),
+            root_agent_id: agent_id.clone(),
             workspace_id: workspace_id.to_string(),
             title: non_empty_title(title),
             acp_title: None,
@@ -97,10 +123,10 @@ impl DirectoryDelta {
             archived: false,
         };
         let agent = AgentDirectoryRecord {
-            agent_id: session_id.clone(),
-            session_id: session_id.clone(),
+            agent_id,
+            session_id,
             parent_agent_id: None,
-            thread_id: session_id,
+            thread_id,
             role: role.to_string(),
             title: None,
             backend: crate::AgentBackend::Native {

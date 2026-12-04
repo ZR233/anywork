@@ -58,7 +58,7 @@ abstract class StartPageComposerViewState with _$StartPageComposerViewState {
   ThreadWorkspaceMode get workspaceMode =>
       sessionDraft.forProject(project?.id).workspaceMode;
   String get draftText => sessionDraft.forProject(project?.id).text;
-  bool get submitting => sessionDraft.submitting;
+  bool get submitting => sessionDraft.locked;
   NewThreadPreparation? get preparation =>
       sessionDraft.preparations[project?.id];
 

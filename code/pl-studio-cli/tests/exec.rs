@@ -964,15 +964,20 @@ async fn acp_cli_uses_the_peer_with_missing_native_credentials() -> Result<()> {
     assert_eq!(std::fs::read_to_string(&calls)?, methods);
 
     std::fs::write(store.paths().config_file(), canonical)?;
+    std::fs::write(&mode, "auth")?;
+    let cached = output(&mut command("acp-options")).await?;
+    assert!(cached.status.success());
+    assert_eq!(cached.stdout, discovered.stdout);
+    assert_eq!(std::fs::read_to_string(&calls)?, methods);
+
+    // Rewriting the account definition invalidates the persisted configuration.
+    environment.configure_acp_peer()?;
     std::fs::write(mode, "auth")?;
     let auth = output(&mut command("acp-options")).await?;
     let diagnostic = String::from_utf8_lossy(&auth.stderr);
     assert_eq!(auth.status.code(), Some(10), "{diagnostic}");
     assert!(auth.stdout.is_empty());
-    assert!(
-        diagnostic.contains("Authentication required"),
-        "{diagnostic}"
-    );
+    assert!(diagnostic.contains("ACP 账号需要登录"), "{diagnostic}");
     assert!(
         diagnostic.contains("Use the official server login"),
         "{diagnostic}"
@@ -1242,14 +1247,13 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
                 }),
             ),
         ),
+        // Gate on the spawn receipt. Discovering wait_agent would make this export
+        // scenario also depend on when the parent sees the child in its tool catalog.
         Step::tool_output(
             Protocol::ResponsesHttp,
             "spawn",
             "agentId",
             3,
-            // The export needs concurrent root and child responses. Gate
-            // directly on the spawn result so it does not depend on when the
-            // asynchronous catalog refresh first makes wait_agent visible.
             root_stage.gated(
                 vec![serde_json::json!({"type":"response.created","response":{"id":"root-done","model":MODEL}})],
                 pl_provider_fixture::responses_text(&huge_answer, "root-done", MODEL)
@@ -1359,13 +1363,13 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
             }
             exited = &mut process => {
                 let output = exited?;
-                let rejection = fixture
-                    .recorded()
-                    .into_iter()
-                    .find_map(|request| request.diagnostic);
                 anyhow::bail!(
-                    "CLI exited before the {name} export reply reached its gate ({}): {rejection:?}: {}",
+                    "CLI exited before the {name} export reply reached its gate ({}). Root fixture: {:?}, rejection: {:?}. Child fixture: {:?}, rejection: {:?}. stderr: {}",
                     output.status,
+                    root.live_status(),
+                    root.recorded().into_iter().find_map(|request| request.diagnostic),
+                    child.live_status(),
+                    child.recorded().into_iter().find_map(|request| request.diagnostic),
                     String::from_utf8_lossy(&output.stderr),
                 );
             }

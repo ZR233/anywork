@@ -362,12 +362,17 @@ mod tests {
     use pl_lifecycle::ScopeOwner;
     use std::time::Duration;
 
-    /// 目录首版：成员 id 复用其 thread id 字节，会话 id 复用 root thread id 字节。
-    fn root_agent(thread_id: &str) -> BridgeAgentKey {
-        BridgeAgentKey {
-            session_id: thread_id.into(),
-            agent_id: thread_id.into(),
-        }
+    async fn root_agent(env: &Environment) -> Result<BridgeAgentKey> {
+        let metadata = env.runtime.observe_thread(env.thread_id.clone())?;
+        let frame = metadata.next().await;
+        metadata.close().await?;
+        let row = frame?
+            .and_then(|frame| frame.row)
+            .context("fixture root is missing from the thread directory")?;
+        Ok(BridgeAgentKey {
+            session_id: row.session_id,
+            agent_id: row.agent_id,
+        })
     }
 
     #[tokio::test]
@@ -375,7 +380,7 @@ mod tests {
     -> Result<()> {
         let env = Environment::new().await?;
         let result = async {
-            let agent = root_agent(&env.thread_id);
+            let agent = root_agent(&env).await?;
             let snapshot = query_agent_statistics_on(&env.runtime, agent.clone()).await?;
             ensure!(snapshot.agent == agent);
             ensure!(!snapshot.owner_epoch.is_empty());
@@ -428,7 +433,7 @@ mod tests {
             let unknown = query_agent_statistics_on(
                 &env.runtime,
                 BridgeAgentKey {
-                    session_id: env.thread_id.clone(),
+                    session_id: agent.session_id.clone(),
                     agent_id: "unknown-agent".into(),
                 },
             )
@@ -440,7 +445,7 @@ mod tests {
                 &env.runtime,
                 BridgeAgentKey {
                     session_id: " ".into(),
-                    agent_id: env.thread_id.clone(),
+                    agent_id: agent.agent_id.clone(),
                 },
             )
             .await
@@ -472,7 +477,7 @@ mod tests {
         let result = async {
             let scope = ScopeOwner::new("bridge", tokio::runtime::Handle::current());
             let factory = BridgeObservationFactory::new(env.runtime.clone(), scope.handle());
-            let agent = root_agent(&env.thread_id);
+            let agent = root_agent(&env).await?;
             let feed = open_agent_statistics_feed_on(&factory, agent.clone()).await?;
             ensure!(feed.agent() == agent);
             let queried = env
@@ -497,7 +502,7 @@ mod tests {
             let unknown = match open_agent_statistics_feed_on(
                 &factory,
                 BridgeAgentKey {
-                    session_id: env.thread_id.clone(),
+                    session_id: agent.session_id.clone(),
                     agent_id: "unknown-agent".into(),
                 },
             )

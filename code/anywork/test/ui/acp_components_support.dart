@@ -4,12 +4,14 @@ import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork_client/acp_sessions.dart';
 import 'package:anywork_client/statistics.dart' show AgentKey;
 import 'package:anywork_client/studio_client.dart';
+import 'package:anywork_client/drafts_ports.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../anywork_client/test/support/acp_business_port.dart';
 import '../../../anywork_client/test/support/agent_statistics_fake_port.dart';
+import '../../../anywork_client/test/support/session_draft_fixture.dart';
 import '../../../anywork_client/test/support/timeline_transport.dart'
     show TestConversationTransport;
 import '../support/pump_client_future.dart';
@@ -70,6 +72,16 @@ AcpMessageEntryChangeView acpTextEntry(
   chunks: [AcpContentChunkView(content: AcpTextContentView(text: text))],
 );
 
+final class _AcpComponentTransport extends TestConversationTransport
+    with MemorySessionDraftFixture {
+  @override
+  Future<SessionDraftStartResult> startDraftAtHost(
+    SavedSessionDraft draft,
+    SessionDraftStartRequest request,
+    void Function(ThreadPreparationProgress) onProgress,
+  ) async => throw StateError('This fixture observes formal conversations');
+}
+
 final class AcpComponentHarness {
   AcpComponentHarness(
     this.graph,
@@ -128,7 +140,7 @@ final class AcpComponentHarness {
     ]);
     final port = ControlledAcpBusinessPort()..sources.add(source);
     final agentStatistics = FakeAgentStatisticsPort();
-    transport ??= TestConversationTransport();
+    transport ??= _AcpComponentTransport();
     transport.seedThread(
       SessionDirectoryRow(
         sessionId: 'session',

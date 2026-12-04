@@ -180,8 +180,21 @@ void main() {
     ),
   );
 
+  void testStartPage(
+    String description,
+    Future<void> Function(WidgetTester) body,
+  ) {
+    testWidgets(description, (tester) async {
+      try {
+        await body(tester);
+      } finally {
+        await closeStartPageFixture(tester);
+      }
+    });
+  }
+
   for (final language in ['zh', 'en']) {
-    testWidgets('环境菜单本地化 $language：目标、工作区、分发与锁定说明使用当前语言', (tester) async {
+    testStartPage('环境菜单本地化 $language：目标、工作区、分发与锁定说明使用当前语言', (tester) async {
       final locale = Locale(language);
       final l10n = await AppLocalizations.delegate.load(locale);
       final originalId = container
@@ -299,11 +312,10 @@ void main() {
       expect(find.text(l10n.settingsUsageUnsupported), findsOneWidget);
       expect(find.byTooltip(l10n.composerEffortUnsupported), findsOneWidget);
       expect(tester.takeException(), isNull);
-      await closeStartPageFixture(tester);
     });
   }
 
-  testWidgets('公开 Composer 目标独立于全局选择，切换后迟到粘贴不污染新目标', (tester) async {
+  testStartPage('Composer 切换项目保留同一份草稿，旧输入控件的粘贴结果失效', (tester) async {
     final firstId = container.read(selectionStoreProvider).selectedProjectId!;
     await pumpClientFuture(
       tester,
@@ -313,8 +325,7 @@ void main() {
     final secondId = container.read(selectionStoreProvider).selectedProjectId!;
     expect(secondId, isNot(firstId));
     final drafts = graph.client.drafts.startDraft;
-    drafts.updateDraft(firstId, 'first draft');
-    drafts.updateDraft(secondId, 'second draft');
+    drafts.updateDraft(firstId, 'shared draft');
     final reader = clipboardReader;
     Widget composerFor(String id) =>
         harness(Composer(target: ComposerTarget.start(workspaceId: id)));
@@ -323,8 +334,8 @@ void main() {
     final input = find.byKey(StudioDriverKeys.composerInput);
     expect(
       tester.widget<TextField>(input).controller!.text,
-      'first draft',
-      reason: '挂载目标与全局选中的第二个工作区不同',
+      'shared draft',
+      reason: '目标切换时继续呈现同一份草稿',
     );
     await tester.enterText(input, 'first edited');
     await tester.pump();
@@ -333,20 +344,19 @@ void main() {
     expect(reader.calls, 1);
     await tester.pumpWidget(composerFor(secondId));
     await tester.pumpAndSettle();
-    expect(tester.widget<TextField>(input).controller!.text, 'second draft');
+    expect(tester.widget<TextField>(input).controller!.text, 'first edited');
     reader.result.complete(null);
     await tester.pump();
     expect(
       tester.widget<TextField>(input).controller!.text,
-      'second draft',
+      'first edited',
       reason: '旧 editor 的官方 paste 委托已经失效',
     );
     expect(drafts.state.forProject(firstId).text, 'first edited');
-    expect(drafts.state.forProject(secondId).text, 'second draft');
-    await closeStartPageFixture(tester);
+    expect(drafts.state.forProject(secondId).text, 'first edited');
   });
 
-  testWidgets('BMP 粘贴进入本目标附件，保留文本和编辑焦点', (tester) async {
+  testStartPage('BMP 粘贴进入本目标附件，保留文本和编辑焦点', (tester) async {
     final workspaceId = container
         .read(selectionStoreProvider)
         .selectedProjectId!;
@@ -409,10 +419,9 @@ void main() {
           .hasFocus,
       isTrue,
     );
-    await closeStartPageFixture(tester);
   });
 
-  testWidgets('Native Ctrl+V 批量保留文件路径与名称，无附件时替换选中文本', (tester) async {
+  testStartPage('Native Ctrl+V 批量保存附件名称，无附件时替换选中文本', (tester) async {
     final workspaceId = container
         .read(selectionStoreProvider)
         .selectedProjectId!;
@@ -446,8 +455,8 @@ void main() {
       graph.client.drafts.attachments.state
           .newThread(workspaceId)
           .attachments
-          .map((item) => item.localPath),
-      paths,
+          .map((item) => item.filename),
+      ['项目说明.txt', 'diagram.png'],
     );
     expect(
       graph.client.drafts.attachments.state
@@ -501,10 +510,9 @@ void main() {
       reason: '失焦后重新进入原输入框也不能恢复旧文本粘贴资格',
     );
     expect(controller.selection, const TextSelection.collapsed(offset: 7));
-    await closeStartPageFixture(tester);
   });
 
-  testWidgets('失败项操作呈现 owner 的真实资格错误，未知结果不提供重发', (tester) async {
+  testStartPage('失败项操作呈现 owner 的真实资格错误，未知结果不提供重发', (tester) async {
     final workspaceId = container
         .read(selectionStoreProvider)
         .selectedProjectId!;
@@ -546,10 +554,9 @@ void main() {
     await tester.pump();
     expect(find.text(l10n.composerRetrySubmission), findsNothing);
     expect(find.text(l10n.composerRemoveSubmission), findsNothing);
-    await closeStartPageFixture(tester);
   });
 
-  testWidgets('新建失败保留可复制正文，恢复仅重试原冻结设置或移除本项', (tester) async {
+  testStartPage('新建失败保留可复制正文，修改草稿后旧失败项不能重试', (tester) async {
     transport.failPreparation = true;
     final workspaceId = container
         .read(selectionStoreProvider)
@@ -572,7 +579,6 @@ void main() {
       ),
       isFalse,
     );
-    final firstInputId = owner.submissions.value[workspaceId]!.single.inputId;
     final l10n = await AppLocalizations.delegate.load(const Locale('zh'));
     await tester.pumpWidget(
       harness(SingleChildScrollView(child: Composer(target: target))),
@@ -591,7 +597,7 @@ void main() {
           .widget<TextField>(find.byKey(StudioDriverKeys.composerInput))
           .controller!
           .text,
-      isEmpty,
+      source,
     );
 
     final body = find.byType(ComposerSubmissionBody);
@@ -657,14 +663,13 @@ void main() {
     await tester.pump();
     await tester.ensureVisible(find.text(l10n.composerRetrySubmission));
     await tester.tap(find.text(l10n.composerRetrySubmission));
-    await pumpClientUntil(tester, () {
-      final item = owner.submissions.value[workspaceId]?.firstOrNull;
-      return transport.failedWorkspaceModes.length == 2 &&
-          item?.phase == ComposerSubmissionPhase.failed &&
-          item?.inputId != firstInputId;
-    }, 'retry retains frozen worktree');
-    expect(transport.failedWorkspaceModes, ['worktree', 'worktree']);
-    expect(transport.failedTexts, [source, source]);
+    await pumpClientUntil(
+      tester,
+      () => find.textContaining('not retryable').evaluate().isNotEmpty,
+      'edited draft cannot be dispatched by the old retry gesture',
+    );
+    expect(transport.failedWorkspaceModes, ['worktree']);
+    expect(transport.failedTexts, [source]);
     expect(owner.state.forProject(workspaceId).text, 'new independent draft');
     expect(
       owner.state.forProject(workspaceId).workspaceMode,
@@ -678,10 +683,9 @@ void main() {
       'remove frozen failed input',
     );
     expect(owner.state.forProject(workspaceId).text, 'new independent draft');
-    await closeStartPageFixture(tester);
   });
 
-  testWidgets('切换会话模式后触发器与菜单选中态立即更新，无需页面往返', (tester) async {
+  testStartPage('切换会话模式后触发器与菜单选中态立即更新，无需页面往返', (tester) async {
     final reply = await transport.saveThreadModeDefinition(
       const ModeDocument(
         definition: ModeDefinition(
@@ -728,7 +732,7 @@ void main() {
     expect(selectedRow(autoKey), findsNothing, reason: '旧选中行不得保持深色选中态');
   });
 
-  testWidgets('修改思考强度后选择器立即显示新值，无需页面往返', (tester) async {
+  testStartPage('修改思考强度后选择器立即显示新值，无需页面往返', (tester) async {
     await tester.pumpWidget(harness(const _EffortSelectorHost()));
     await tester.pumpAndSettle();
 
@@ -774,7 +778,7 @@ void main() {
     );
   });
 
-  testWidgets('切换模型后触发器与菜单选中态立即更新，无需页面往返', (tester) async {
+  testStartPage('切换模型后触发器与菜单选中态立即更新，无需页面往返', (tester) async {
     final initial = container.read(_startProjectionProvider).requireValue;
     final route = initial.displayRoute(initial.mode);
     expect(route, isNotNull);
@@ -832,7 +836,7 @@ void main() {
     expect(selectedRow(nextKey), findsOneWidget, reason: '模型选中态必须随草稿事实移动');
   });
 
-  testWidgets('目标工作区尚未解析时输入禁用，路由选择仍可配置', (tester) async {
+  testStartPage('目标工作区尚未解析时输入禁用，路由选择仍可配置', (tester) async {
     const target = ComposerTarget.start(workspaceId: 'unresolved-workspace');
     await tester.runAsync(() async {
       // This is fixture setup, not a widget action. Retire the project topics
@@ -967,7 +971,7 @@ void main() {
     );
   });
 
-  testWidgets('选择器被锁定时点击给出可见原因，不静默吞掉点击', (tester) async {
+  testStartPage('选择器被锁定时点击给出可见原因，不静默吞掉点击', (tester) async {
     final accounts = container.read(modelSelectionAccountsProvider);
     final option = modelOptions(accounts).first;
 
@@ -1003,7 +1007,7 @@ void main() {
     expect(find.text(reason), findsOneWidget);
   });
 
-  testWidgets('打开项目后原生输入框与工作区选择都更新新会话草稿', (tester) async {
+  testStartPage('打开项目后原生输入框与工作区选择都更新新会话草稿', (tester) async {
     final workspaceId = container
         .read(selectionStoreProvider)
         .selectedProjectId!;
@@ -1115,22 +1119,14 @@ void main() {
     );
   });
 
-  testWidgets('创建栏切换项目与无项目时恢复各自草稿和配置，不迁移正文', (tester) async {
+  testStartPage('创建栏切换项目与无项目时保留同一份草稿与可移植附件', (tester) async {
     final firstId = container.read(selectionStoreProvider).selectedProjectId!;
-    graph.client.drafts.attachments.seedNewThreadIfEmpty(
-      firstId,
-      const ComposerThreadState.idle(
-        attachments: [
-          AttachmentRef(
-            source: AttachmentSource.localFile('/fixture/file.png'),
-            id: 'project-attachment',
-            modality: AttachmentModalityView.file,
-            mediaType: 'text/plain',
-            filename: 'project-context.txt',
-            byteSize: 12,
-          ),
-        ],
-      ),
+    await pumpClientFuture(
+      tester,
+      graph.client.drafts.startDraft.addAttachments(firstId, [
+        const AttachmentSource.localFile('/fixture/project-context.txt'),
+      ]),
+      '保存新会话附件',
     );
     var addProjectCalls = 0;
     await tester.pumpWidget(
@@ -1138,7 +1134,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     final input = find.byKey(StudioDriverKeys.composerInput);
-    await tester.enterText(input, '项目自己的草稿');
+    await tester.enterText(input, '切换前的草稿');
     graph.client.drafts.startDraft.setWorkspaceMode(
       firstId,
       ThreadWorkspaceMode.worktree,
@@ -1158,7 +1154,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(addProjectCalls, 1);
     expect(container.read(selectionStoreProvider).selectedProjectId, firstId);
-    expect(tester.widget<TextField>(input).controller!.text, '项目自己的草稿');
+    expect(tester.widget<TextField>(input).controller!.text, '切换前的草稿');
     await tester.tap(find.byKey(const ValueKey('start-project-selector')));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('start-project-standalone')));
@@ -1172,10 +1168,10 @@ void main() {
         .read(selectionStoreProvider)
         .selectedProjectId!;
     expect(standaloneId, isNot(firstId));
-    expect(tester.widget<TextField>(input).controller!.text, isEmpty);
-    expect(find.text('project-context.txt'), findsNothing);
+    expect(tester.widget<TextField>(input).controller!.text, '切换前的草稿');
+    expect(find.text('project-context.txt'), findsOneWidget);
     expect(find.text('固定项目目录'), findsOneWidget);
-    await tester.enterText(input, '无项目自己的草稿');
+    await tester.enterText(input, '切换后编辑的草稿');
 
     await tester.tap(find.byKey(const ValueKey('start-project-selector')));
     await tester.pumpAndSettle();
@@ -1186,21 +1182,21 @@ void main() {
       'restore project target',
     );
     await tester.pumpAndSettle();
-    expect(tester.widget<TextField>(input).controller!.text, '项目自己的草稿');
+    expect(tester.widget<TextField>(input).controller!.text, '切换后编辑的草稿');
     expect(find.text('project-context.txt'), findsOneWidget);
     expect(
       container
           .read(startSessionControllerProvider)
           .forProject(firstId)
           .workspaceMode,
-      ThreadWorkspaceMode.worktree,
+      ThreadWorkspaceMode.local,
     );
     expect(
       container
           .read(startSessionControllerProvider)
           .forProject(standaloneId)
           .text,
-      '无项目自己的草稿',
+      '切换后编辑的草稿',
     );
 
     await tester.tap(find.byKey(const ValueKey('start-project-selector')));
@@ -1218,12 +1214,11 @@ void main() {
       container.read(selectionStoreProvider).selectedProjectId,
       standaloneId,
     );
-    expect(tester.widget<TextField>(input).controller!.text, '无项目自己的草稿');
-    expect(find.text('project-context.txt'), findsNothing);
-    await closeStartPageFixture(tester);
+    expect(tester.widget<TextField>(input).controller!.text, '切换后编辑的草稿');
+    expect(find.text('project-context.txt'), findsOneWidget);
   });
 
-  testWidgets('窄窗长名称及两倍文字时输入、选择器与主按钮不发生布局溢出', (tester) async {
+  testStartPage('窄窗长名称及两倍文字时输入、选择器与主按钮不发生布局溢出', (tester) async {
     final workspaceId = container
         .read(selectionStoreProvider)
         .selectedProjectId!;
@@ -1281,7 +1276,7 @@ void main() {
     expect(find.byType(StartEnvironmentView), findsOneWidget);
   });
 
-  testWidgets('起始页Recovery诊断完整可滚动且附件错误不被遮蔽', (tester) async {
+  testStartPage('起始页Recovery诊断完整可滚动且附件错误不被遮蔽', (tester) async {
     final workspaceId = container
         .read(selectionStoreProvider)
         .selectedProjectId!;
@@ -1342,7 +1337,7 @@ void main() {
     );
   });
 
-  testWidgets(
+  testStartPage(
     'composer keeps Shift+Enter editing and official Enter submission',
     (tester) async {
       await tester.pumpWidget(harness(const _SelectedComposerHost()));
@@ -1440,9 +1435,7 @@ void main() {
         );
         expect(button.onPressed, isNull, reason: '创建在途时冻结目标和外层配置');
       }
-      expect(tester.widget<TextField>(input).enabled, isTrue);
-      await tester.enterText(input, '准备时编辑的下一条草稿');
-      await tester.pump();
+      expect(tester.widget<TextField>(input).enabled, isFalse);
       await pumpClientFuture(
         tester,
         graph.client.drafts.startDraft.source.waitFor(
@@ -1454,7 +1447,7 @@ void main() {
         graph.client.drafts.startDraft.state
             .forProject(graph.client.selection.state.selectedProjectId!)
             .text,
-        '准备时编辑的下一条草稿',
+        isEmpty,
       );
       final createdThreadId = graph.client.selection.state.selectedThreadId!;
       await pumpClientUntil(
@@ -1507,7 +1500,6 @@ void main() {
           'release submitted thread metadata',
         );
       }
-      await closeStartPageFixture(tester);
     },
   );
 

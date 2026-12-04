@@ -26,6 +26,20 @@ pub(in crate::studio::runtime) async fn test_runtime(
 }
 
 #[cfg(target_os = "linux")]
+pub(super) async fn request_fixture_configuration(runtime: &StudioRuntime) -> Result<()> {
+    let account = runtime
+        .read_acp_auth_state()
+        .accounts
+        .into_iter()
+        .find(|account| account.account_id == "business-peer")
+        .expect("fixture account");
+    runtime
+        .read_acp_initial_configuration(&account.account_id, account.connection_revision, true)
+        .await?;
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
 pub(super) async fn wait_account_state(
     runtime: &StudioRuntime,
     account: &str,

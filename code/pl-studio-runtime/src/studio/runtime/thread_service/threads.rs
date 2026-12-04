@@ -7,6 +7,7 @@ use crate::studio::records::ThreadRecord;
 use crate::studio::store::directory::DirectoryDelta;
 use crate::studio::store::thread_archive::ArchiveScope;
 
+use super::super::session_draft::{DraftStart, DraftStartState};
 use super::super::thread_title::{ThreadTitleCancellationCause, manual_title, provisional_title};
 use super::super::{ARCHIVE_TREE_SETTLE_TIMEOUT, StudioRuntime};
 use super::super::{
@@ -89,7 +90,7 @@ impl StudioRuntime {
         self.thread_factory
             .verify_project_workspace(&project)
             .await?;
-        let workspace_path = local_thread_workspace(&project, &thread_id).await?;
+        let workspace_path = local_thread_workspace(&project, &thread_id, None, None).await?;
         let (mut delta, session, agent) = DirectoryDelta::register_session(
             crate::studio::store::directory::SessionDirectoryUpsert {
                 session_id: thread_id,
@@ -144,9 +145,10 @@ impl StudioRuntime {
         skip_all,
         fields(workspace_id = %request.workspace_id, input_id = %request.input.input_id)
     )]
-    pub async fn start_new_thread(
+    pub(in crate::studio::runtime) async fn start_native_thread(
         &self,
         request: StudioStartNewThreadRequest,
+        draft_start: std::sync::Arc<DraftStart>,
     ) -> Result<StudioStartNewThreadResponse> {
         let workspace_id = request.workspace_id.clone();
         let input_id = request.input.input_id.clone();
@@ -226,72 +228,68 @@ impl StudioRuntime {
 
         // D4：会话工作区在发布 Thread 之前就已确定。`worktree` 先做前置校验与物理创建，
         // 再记录 `active` lease；任一阶段失败都让命令失败且不留下已发布 Thread。
-        let thread_id = crate::studio::ids::new_id("thread");
-        let mut session_lease = None;
-        report(
-            ThreadPreparationStage::PreparingWorkspace,
-            (request.workspace_mode == crate::ThreadWorkspaceMode::Local)
-                .then_some(project.path.as_str()),
-            None,
-        );
+        let defaults = config.config.delegation;
+        let journal = draft_start.clone();
+        let root = journal
+            .update_preparation(move |journal| journal.begin(defaults))
+            .await?;
+        let thread_id = root.identity.thread_id.to_string();
         let workspace_started = std::time::Instant::now();
-        tracing::debug!(target: "thread_preparation", stage = "workspace", "starting");
-        if request.workspace_mode == crate::ThreadWorkspaceMode::Worktree {
-            // 创建窗口内的 lease 由进程内「创建中」标记保护：在记录 `prepared` 之前设置，
-            // 直到 owner Thread 目录事实提交（或失败 settle 并发布）之后才清除。
-            self.agent_facility.worktrees.mark_creating(&thread_id);
-            let created =
-                crate::studio::worktree::workspace_preparation::create_root_session_worktree(
-                    &self.store,
-                    &self.agent_facility.worktrees,
-                    &self.ssh_manager,
-                    &project,
-                    &thread_id,
-                    &report,
-                )
-                .await;
-            let lease = match created {
-                Ok(lease) => lease,
-                Err(error) => {
-                    self.settle_session_worktree_failure(
-                        &thread_id,
-                        Some("the session worktree could not be created"),
-                    )
-                    .await;
-                    return Err(error);
-                }
-            };
-            session_lease = Some(lease);
-        }
-
-        // Standalone roots own an exclusive per-Thread local directory, never the shared owner root.
-        let workspace_path = match &session_lease {
-            Some(lease) => lease.path.clone(),
-            None => local_thread_workspace(&project, &thread_id).await?,
-        };
+        let (workspace_path, mut session_lease) = self
+            .prepare_first_workspace(
+                &project,
+                &thread_id,
+                request.workspace_mode,
+                &report,
+                Some(&draft_start),
+            )
+            .await?;
         tracing::debug!(target: "thread_preparation", stage = "workspace", elapsed_ms = workspace_started.elapsed().as_millis() as u64, "completed");
         report(
             ThreadPreparationStage::InitializingSession,
             Some(&workspace_path),
             None,
         );
-        let (mut delta, mut session, agent) = DirectoryDelta::register_session(
-            crate::studio::store::directory::SessionDirectoryUpsert {
-                session_id: thread_id,
-                workspace_id: &request.workspace_id,
-                title: &provisional,
-                mode: request.mode,
-                workspace_mode: request.workspace_mode,
-                workspace_path,
-                role: crate::config::ROOT_AGENT_ROUTE_KEY,
-            },
-        );
-        session.delegation_mode = request
-            .delegation_mode
-            .unwrap_or(config.config.delegation.mode);
-        session.delegation_preference = request
-            .delegation_preference
-            .unwrap_or(config.config.delegation.preference);
+        {
+            let start = draft_start.clone();
+            let path = workspace_path.clone();
+            if let Err(error) = start
+                .update_preparation(move |start| start.promote(path))
+                .await
+            {
+                self.settle_session_worktree_failure(
+                    &thread_id,
+                    Some("the session draft could not be promoted"),
+                )
+                .await;
+                return Err(error);
+            }
+        }
+        let upsert = crate::studio::store::directory::SessionDirectoryUpsert {
+            session_id: root.identity.session_id.to_string(),
+            workspace_id: &request.workspace_id,
+            title: &provisional,
+            mode: request.mode,
+            workspace_mode: request.workspace_mode,
+            workspace_path,
+            role: crate::config::ROOT_AGENT_ROUTE_KEY,
+        };
+        let (mut delta, mut session, agent) =
+            DirectoryDelta::register_session_with_identity(upsert, root.identity, root.created_at)?;
+        session.delegation_mode = root.delegation.mode;
+        session.delegation_preference = root.delegation.preference;
+        if let Err(error) = self
+            .store
+            .prepare_root_session_manifest(&crate::ThreadId::new(&agent.thread_id)?, &session)
+            .await
+        {
+            self.settle_session_worktree_failure(
+                &agent.thread_id,
+                Some("the session manifest could not be saved"),
+            )
+            .await;
+            return Err(error);
+        }
         let thread = crate::studio::records::thread_projection(&session, &agent, |id| {
             (id == agent.agent_id).then(|| agent.thread_id.clone())
         })?;
@@ -342,50 +340,166 @@ impl StudioRuntime {
         let submission_started = std::time::Instant::now();
         tracing::debug!(target: "thread_preparation", thread_id = %thread.id, stage = "first_input", "starting");
         drop(_lifecycle_guard);
-        let submission = self
-            .submit_prompt(StudioSubmitPromptRequest {
-                thread_id: thread.id.clone(),
-                input: request.input,
-                options: request.options,
-            })
-            .await;
+        let journal = draft_start.clone();
+        tokio::task::spawn_blocking(move || journal.advance(DraftStartState::Published)).await??;
+        let prompt = StudioSubmitPromptRequest {
+            thread_id: thread.id.clone(),
+            input: request.input,
+            options: request.options,
+        };
+        let submission = self.submit_native_draft_input(prompt, &draft_start).await;
         self.thread_factory.clear_initial_route(&thread.id);
         tracing::debug!(target: "thread_preparation", thread_id = %thread.id, stage = "first_input", elapsed_ms = submission_started.elapsed().as_millis() as u64, success = submission.is_ok(), total_elapsed_ms = started.elapsed().as_millis() as u64, "completed");
         let submission = match submission {
             Ok(submission) => submission,
             Err(error) => {
-                let _lifecycle_guard = self.lifecycle_lock.lock().await;
-                if self.shutdown_committed() {
-                    return Err(error);
-                }
-                // 已发布 Thread 的补偿归档后，会话自身 worktree 仍按 D6 保留现场等待显式清理。
-                let error = match self
-                    .preserve_session_worktree(
-                        session_lease.take(),
-                        Some("the first prompt of the new session was rejected"),
+                let failure = crate::studio_error_from_anyhow_ref(&error);
+                let journal = draft_start.clone();
+                let before_input =
+                    tokio::task::spawn_blocking(move || journal.is_before_input()).await??;
+                if before_input
+                    || matches!(
+                        failure.code,
+                        crate::StudioErrorCode::InvalidArgument
+                            | crate::StudioErrorCode::PermissionDenied
+                            | crate::StudioErrorCode::Busy
+                            | crate::StudioErrorCode::StaleRevision
+                            | crate::StudioErrorCode::Cancelled
                     )
-                    .await
                 {
-                    Ok(()) => error,
-                    Err(retention) => error.context(format!(
-                        "failed to preserve new session worktree: {retention:#}"
-                    )),
-                };
-                if let Err(cleanup_error) = self.compensate_unstarted_thread(&thread.id).await {
-                    return Err(error.context(format!(
-                        "failed to compensate new Thread {}: {cleanup_error:#}",
-                        thread.id
-                    )));
+                    let thread = thread.clone();
+                    tokio::task::spawn_blocking(move || {
+                        draft_start.advance(DraftStartState::NativeNeedsInput {
+                            thread: Box::new(thread),
+                            error: failure,
+                        })
+                    })
+                    .await??;
                 }
                 return Err(error);
             }
         };
+        let response = StudioStartNewThreadResponse { thread, submission };
+        let receipt = Box::new(response.clone());
+        tokio::task::spawn_blocking(move || {
+            draft_start.advance(DraftStartState::Settled { receipt })
+        })
+        .await??;
         if auto_title {
             self.title_tasks
-                .spawn(self.clone(), thread.id.clone(), provisional, title_prompt)
+                .spawn(
+                    self.clone(),
+                    response.thread.id.clone(),
+                    provisional,
+                    title_prompt,
+                )
                 .await;
         }
-        Ok(StudioStartNewThreadResponse { thread, submission })
+        Ok(response)
+    }
+
+    pub(in crate::studio::runtime) async fn prepare_first_workspace(
+        &self,
+        project: &crate::studio::WorkspaceRecord,
+        thread_id: &str,
+        mode: crate::ThreadWorkspaceMode,
+        report: &(
+             impl Fn(super::super::ThreadPreparationStage, Option<&str>, Option<&str>) + Send + Sync
+         ),
+        draft: Option<&std::sync::Arc<DraftStart>>,
+    ) -> Result<(
+        String,
+        Option<crate::studio::worktree::worktree_lease::WorktreeLease>,
+    )> {
+        use super::super::ThreadPreparationStage;
+        report(
+            ThreadPreparationStage::PreparingWorkspace,
+            (mode == crate::ThreadWorkspaceMode::Local).then_some(project.path.as_str()),
+            None,
+        );
+        if let Some(draft) = draft
+            && let Err(error) = draft.check_cancelled()
+        {
+            let draft = draft.clone();
+            if self.agent_facility.worktrees.get(thread_id).is_none() {
+                draft
+                    .update_preparation(DraftStart::release_unprepared_if_frozen)
+                    .await?;
+            }
+            return Err(error);
+        }
+        let saved_path = if let Some(draft) = draft {
+            let draft = draft.clone();
+            tokio::task::spawn_blocking(move || draft.prepared_workspace()).await??
+        } else {
+            None
+        };
+        if mode == crate::ThreadWorkspaceMode::Local {
+            let workspace =
+                local_thread_workspace(project, thread_id, saved_path.as_deref(), draft).await;
+            if workspace.is_err()
+                && let Some(draft) = draft
+            {
+                let draft = draft.clone();
+                draft
+                    .update_preparation(DraftStart::release_unprepared_if_frozen)
+                    .await?;
+            }
+            return Ok((workspace?, None));
+        }
+        anyhow::ensure!(
+            project.kind != crate::WorkspaceKind::Standalone,
+            "standalone sessions only support local workspaces"
+        );
+        if draft.is_some() {
+            if let Some(lease) = self.agent_facility.worktrees.get(thread_id) {
+                crate::studio::worktree::workspace_preparation::validate_root_session_lease(
+                    &lease, project, thread_id,
+                )?;
+                anyhow::ensure!(
+                    self.agent_facility.worktrees.is_durable(&lease)
+                        && saved_path.as_ref().is_none_or(|saved| saved == &lease.path),
+                    "the frozen worktree binding is no longer available"
+                );
+                self.agent_facility.worktrees.mark_creating(thread_id);
+                return Ok((lease.path.clone(), Some(lease)));
+            }
+            anyhow::ensure!(saved_path.is_none(), "the frozen worktree lease is missing");
+        }
+        self.agent_facility.worktrees.mark_creating(thread_id);
+        match crate::studio::worktree::workspace_preparation::create_root_session_worktree(
+            &self.store,
+            &self.agent_facility.worktrees,
+            &self.ssh_manager,
+            project,
+            thread_id,
+            report,
+        )
+        .await
+        {
+            Ok(lease) => Ok((lease.path.clone(), Some(lease))),
+            Err(error) => {
+                self.settle_session_worktree_failure(
+                    thread_id,
+                    Some("the session worktree could not be created"),
+                )
+                .await;
+                if let Some(draft) = draft
+                    && self.agent_facility.worktrees.get(thread_id).is_none()
+                {
+                    let draft = draft.clone();
+                    if let Err(release) =
+                        tokio::task::spawn_blocking(move || draft.release_unprepared_if_frozen())
+                            .await?
+                    {
+                        return Err(
+                            error.context(format!("could not unlock failed draft: {release:#}"))
+                        );
+                    }
+                }
+                Err(error)
+            }
+        }
     }
 
     /// Renames a root Thread and publishes the canonical directory update.
@@ -636,27 +750,6 @@ impl StudioRuntime {
         Ok(restored.row())
     }
 
-    async fn compensate_unstarted_thread(&self, thread_id: &str) -> Result<()> {
-        if let Some(session) = self.session_of(thread_id) {
-            session.close(thread_id).await?;
-        }
-        self.residency.remove(thread_id);
-        self.agent_facility
-            .product_events
-            .commit_directory(DirectoryDelta::archive_sessions(vec![
-                thread_id.to_string(),
-            ]))
-            .await?;
-        self.title_tasks
-            .cancel(
-                thread_id,
-                ThreadTitleCancellationCause::NewThreadCompensation,
-            )
-            .await;
-        self.model_performance.remove_session(thread_id).await?;
-        Ok(())
-    }
-
     /// 会话自身 worktree 从不随 Thread 生命周期删除：失败路径只把它收束为 `preserved`，
     /// 由 Recovery 显式清理（design/12 §12.5）。
     ///
@@ -684,7 +777,11 @@ impl StudioRuntime {
     ///
     /// 顺序固定为「调用方已完成 settle → 清除标记 → 发布」：清除标记使并发的周期审计也能
     /// 把该资源算作需要人工处置，避免审计的 `replace` 与本次显式发布互相覆盖导致条目丢失。
-    async fn settle_session_worktree_failure(&self, thread_id: &str, reason: Option<&str>) {
+    pub(in crate::studio::runtime) async fn settle_session_worktree_failure(
+        &self,
+        thread_id: &str,
+        reason: Option<&str>,
+    ) {
         use crate::studio::worktree::worktree_lease::WorktreeLeaseState;
         self.agent_facility.worktrees.clear_creating(thread_id);
         let Some(lease) = self.agent_facility.worktrees.get(thread_id) else {
@@ -697,7 +794,7 @@ impl StudioRuntime {
     }
 
     /// 会话 worktree 的创建窗口结束：owner Thread 目录事实已提交（或失败路径已自行清除）。
-    fn clear_creating_session_worktree(
+    pub(in crate::studio::runtime) fn clear_creating_session_worktree(
         &self,
         lease: &Option<crate::studio::worktree::worktree_lease::WorktreeLease>,
     ) {
@@ -943,6 +1040,8 @@ impl StudioRuntime {
 async fn local_thread_workspace(
     project: &crate::studio::WorkspaceRecord,
     thread_id: &str,
+    saved_path: Option<&str>,
+    draft: Option<&std::sync::Arc<DraftStart>>,
 ) -> Result<String> {
     if project.kind == crate::WorkspaceKind::Project {
         return Ok(project.path.clone());
@@ -962,11 +1061,45 @@ async fn local_thread_workspace(
         .await?
         .context("resolve standalone workspace root")?;
     let path = root.join(thread_id);
-    // Exclusive creation intentionally rejects unknown leftovers, including links. A failure after
-    // this point preserves the owned directory rather than deleting possible user work.
-    tokio::fs::create_dir(&path)
-        .await
-        .with_context(|| format!("create standalone Thread directory {}", path.display()))?;
+    let metadata = match tokio::fs::symlink_metadata(&path).await {
+        Ok(metadata) => Some(metadata),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => {
+            return Err(error)
+                .with_context(|| format!("create standalone Thread directory {}", path.display()));
+        }
+    };
+    if let Some(saved) = saved_path {
+        anyhow::ensure!(
+            std::path::Path::new(saved) == path
+                && metadata
+                    .as_ref()
+                    .is_none_or(|entry| entry.is_dir() && !entry.is_symlink()),
+            "the prepared standalone workspace could not be confirmed"
+        );
+    } else {
+        anyhow::ensure!(
+            metadata.is_none(),
+            "the standalone workspace already exists"
+        );
+        if let Some(draft) = draft {
+            let workspace_path = path
+                .to_str()
+                .context("standalone workspace path is not UTF-8")?
+                .to_owned();
+            let draft = draft.clone();
+            // Save the reserved path before mkdir so recovery covers either side of creation.
+            tokio::task::spawn_blocking(move || {
+                draft.advance(DraftStartState::WorkspacePrepared { workspace_path })
+            })
+            .await??;
+        }
+    }
+    if metadata.is_none() {
+        tokio::fs::create_dir(&path)
+            .await
+            .with_context(|| format!("create standalone Thread directory {}", path.display()))?;
+    }
     let canonical = tokio::task::spawn_blocking(move || dunce::canonicalize(path)).await??;
     anyhow::ensure!(
         canonical.parent() == Some(root.as_path()),

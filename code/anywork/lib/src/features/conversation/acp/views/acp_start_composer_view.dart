@@ -17,7 +17,10 @@ class AcpStartComposerView extends StatelessWidget {
     required this.onSubmit,
     this.configurationBar,
     this.onRetryPreparation,
-    this.onAcceptConfiguration,
+    this.onCancelFirstInput,
+    this.onRecoverFirstInput,
+    this.onAbandonFirstInput,
+    this.onSignIn,
     this.onRemoveAttachment,
     this.localCapabilities = const [],
     this.remoteCapabilities = const [],
@@ -32,7 +35,10 @@ class AcpStartComposerView extends StatelessWidget {
   final VoidCallback onSubmit;
   final Widget? configurationBar;
   final VoidCallback? onRetryPreparation;
-  final VoidCallback? onAcceptConfiguration;
+  final VoidCallback? onCancelFirstInput;
+  final VoidCallback? onRecoverFirstInput;
+  final VoidCallback? onAbandonFirstInput;
+  final VoidCallback? onSignIn;
   final ValueChanged<String>? onRemoveAttachment;
   final List<ModelInputCapabilityView> localCapabilities;
   final List<ModelInputCapabilityView> remoteCapabilities;
@@ -56,8 +62,8 @@ class AcpStartComposerView extends StatelessWidget {
       creationCard: true,
       configuration: configurationBar,
       attachments: state.stagedAttachments,
-      onRemoveAttachment: state.submitting ? null : onRemoveAttachment,
-      canAttach: state.canEditDraft && !state.submitting && onPickLocal != null,
+      onRemoveAttachment: state.canEditDraft ? onRemoveAttachment : null,
+      canAttach: state.canEditDraft && onPickLocal != null,
       localCapabilities: localCapabilities,
       remoteCapabilities: remoteCapabilities,
       onPickLocal: onPickLocal,
@@ -77,6 +83,26 @@ class AcpStartComposerView extends StatelessWidget {
         onPressed: state.canCreate ? onSubmit : null,
       ),
       diagnostics: [
+        if (state.authenticationRequired)
+          Row(
+            children: [
+              Expanded(child: Text(l10n.acpAuthRequiredTitle)),
+              if (onSignIn != null)
+                TextButton(onPressed: onSignIn, child: Text(l10n.acpAuthLogin)),
+            ],
+          ),
+        if (state.configurationStale)
+          Row(
+            children: [
+              Expanded(child: Text(l10n.acpInitialConfigurationStale)),
+              if (onRetryPreparation != null)
+                IconButton(
+                  tooltip: l10n.acpHistoryRefresh,
+                  onPressed: onRetryPreparation,
+                  icon: const Icon(Icons.refresh),
+                ),
+            ],
+          ),
         if (state.failureMessage case final failure?)
           Row(
             children: [
@@ -87,16 +113,37 @@ class AcpStartComposerView extends StatelessWidget {
                   color: context.colors.error,
                 ),
               ),
-              if (onRetryPreparation != null)
+              if (onRetryPreparation != null &&
+                  !state.configurationStale &&
+                  !state.authenticationRequired &&
+                  onRecoverFirstInput == null)
                 IconButton(
                   tooltip: l10n.composerRetrySubmission,
                   onPressed: onRetryPreparation,
                   icon: const Icon(Icons.refresh),
                 ),
-              if (onAcceptConfiguration != null)
+            ],
+          ),
+        if (onCancelFirstInput != null ||
+            onRecoverFirstInput != null ||
+            onAbandonFirstInput != null)
+          Wrap(
+            spacing: 8,
+            children: [
+              if (onCancelFirstInput != null)
                 TextButton(
-                  onPressed: onAcceptConfiguration,
-                  child: Text(l10n.acpDraftUseCurrentConfiguration),
+                  onPressed: onCancelFirstInput,
+                  child: Text(l10n.composerCancelPreparation),
+                ),
+              if (onRecoverFirstInput != null)
+                TextButton(
+                  onPressed: onRecoverFirstInput,
+                  child: Text(l10n.sessionDraftRecover),
+                ),
+              if (onAbandonFirstInput != null)
+                TextButton(
+                  onPressed: onAbandonFirstInput,
+                  child: Text(l10n.sessionDraftAbandon),
                 ),
             ],
           ),

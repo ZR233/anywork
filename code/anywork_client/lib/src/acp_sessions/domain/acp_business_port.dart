@@ -49,10 +49,6 @@ abstract interface class AcpBusinessPort {
 
   /// Admits open and returns its resource before waiting for product Settled.
   Future<AcpSessionObservationPort> open(OpenAcpSessionRequestView request);
-  Future<void> commitDraft(
-    AcpSessionTargetView target, {
-    required String firstPromptText,
-  });
   Future<AcpRunIdView> prompt(AcpPromptRequestView request);
 
   /// Registers the frozen operation. Only the returned handle can submit it.

@@ -160,6 +160,9 @@ fn freeze_accepted(
     descriptor["data"]["acceptedPayload"] = serde_json::json!({
         "format": original.format(), "version": original.version(), "bodyKey": original_key.as_key(),
     });
+    if matches!(source, ChatSourceId::Input { .. }) {
+        descriptor["data"]["acceptedSequence"] = accepted_at.effect_seq.into();
+    }
     let mut metadata = atom(item);
     metadata.source = source;
     metadata.delivery = ChatDeliveryKind::Independent;

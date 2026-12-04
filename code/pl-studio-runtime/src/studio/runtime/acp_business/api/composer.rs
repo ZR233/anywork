@@ -95,6 +95,7 @@ impl PreparedAcpComposer {
                     attachments,
                 },
                 Some(prepared),
+                false,
             )
             .await
             .map_err(composer_failure)
@@ -161,7 +162,16 @@ impl StudioRuntime {
             text,
             attachments,
         };
-        self.submit_acp_composer_request(request, None)
+        self.submit_acp_composer_request(request, None, false)
+            .await
+            .map_err(composer_failure)
+    }
+
+    pub(super) async fn submit_acp_first_composer(
+        &self,
+        request: AcpSubmitComposerRequest,
+    ) -> Result<AcpComposerReceipt, AcpBusinessFailure> {
+        self.submit_acp_composer_request(request, None, true)
             .await
             .map_err(composer_failure)
     }
@@ -170,6 +180,7 @@ impl StudioRuntime {
         &self,
         request: AcpSubmitComposerRequest,
         prepared: Option<ComposerAdmission>,
+        initial: bool,
     ) -> impl std::future::Future<Output = Result<AcpComposerReceipt>> + Send + '_ {
         Box::pin(async move {
             let AcpSubmitComposerRequest {
@@ -236,7 +247,7 @@ impl StudioRuntime {
                 let capabilities = tokio::select! {
                     biased;
                     () = operation.cancellation.cancelled() => return Err(projection::failure(sdk::Error::Cancelled).into()),
-                    capabilities = composer_capabilities(&resources) => capabilities?,
+                    capabilities = composer_capabilities(&resources, initial) => capabilities?,
                 };
                 let prepared_sources = sources(&operation, &attachments).await?;
                 let facts: Vec<_> = prepared_sources
@@ -248,6 +259,7 @@ impl StudioRuntime {
                     operation_id,
                     text,
                     fingerprint,
+                    initial,
                     capabilities,
                     destination,
                     sources: prepared_sources,
@@ -294,10 +306,15 @@ fn composer_failure(error: anyhow::Error) -> AcpBusinessFailure {
 
 async fn composer_capabilities(
     resources: &AcpResources,
+    initial: bool,
 ) -> Result<sdk::schema::PromptCapabilities, AcpBusinessFailure> {
-    resources
-        .ensure_input_ready()
-        .map_err(projection::failure)?;
+    if initial {
+        ensure_first_input_open(resources)?;
+    } else {
+        resources
+            .ensure_input_ready()
+            .map_err(projection::failure)?;
+    }
     if !resources.association_published().await {
         return Err(projection::failure(sdk::Error::NotReady));
     }
@@ -316,7 +333,14 @@ async fn composer_capabilities(
     Ok(snapshot.capabilities.prompt_capabilities)
 }
 
-fn composer_receipt(
+fn ensure_first_input_open(resources: &AcpResources) -> Result<(), AcpBusinessFailure> {
+    if resources.cancellation.is_cancelled() {
+        return Err(projection::failure(sdk::Error::Closed));
+    }
+    Ok(())
+}
+
+pub(super) fn composer_receipt(
     resources: &AcpResources,
     operation: &str,
 ) -> Option<(String, AcpComposerReceipt)> {
@@ -349,6 +373,7 @@ struct AcpIo {
     operation_id: String,
     text: String,
     fingerprint: String,
+    initial: bool,
     capabilities: sdk::schema::PromptCapabilities,
     destination: ComposerDestination,
     sources: Vec<PreparedSource>,
@@ -390,6 +415,7 @@ impl ComposerChannel for AcpChannel<'_> {
         let operation = io.operation.clone();
         let admission = io.admission.clone();
         let capabilities = io.capabilities.clone();
+        let initial = io.initial;
         self.studio
             .composer_staging
             .spawn_publication(async move {
@@ -409,7 +435,7 @@ impl ComposerChannel for AcpChannel<'_> {
                     return matching_receipt(receipt, &fingerprint);
                 }
                 ensure!(
-                    composer_capabilities(&resources).await? == capabilities,
+                    composer_capabilities(&resources, initial).await? == capabilities,
                     "ACP prompt capabilities changed before publication"
                 );
                 ensure!(!cancellation.is_cancelled(), projection::failure(sdk::Error::Cancelled));
@@ -453,7 +479,7 @@ impl ComposerChannel for AcpChannel<'_> {
                     let current_capabilities = tokio::select! {
                         biased;
                         () = cancellation.cancelled() => return Err(projection::failure(sdk::Error::Cancelled).into()),
-                        capabilities = composer_capabilities(&resources) => capabilities?,
+                        capabilities = composer_capabilities(&resources, initial) => capabilities?,
                     };
                     ensure!(
                         current_capabilities == capabilities,
@@ -510,6 +536,9 @@ impl ComposerChannel for AcpChannel<'_> {
                     let _kept = upload.keep();
                 }
                 drop(publication);
+                if first.is_some() {
+                    studio.finish_session_retry_input(&target.thread_id).await;
+                }
                 record_acp_prompt_title(
                     &resources,
                     &studio.agent_facility.product_events,

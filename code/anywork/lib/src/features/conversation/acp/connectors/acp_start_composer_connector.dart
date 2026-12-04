@@ -3,22 +3,28 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../../app/routing/app_route.dart';
 import '../../../../l10n/studio_l10n.dart';
 import '../../../../platform/clipboard_attachments.dart';
 import '../../../../platform/dropped_attachments.dart';
 import '../../../../platform/dropped_file.dart';
 import '../../../../platform/file_picking.dart';
+import '../../../../presentation/providers/account_domains.dart';
 import '../../../../presentation/providers/client_provider.dart';
 import '../../../../presentation/providers/mode_catalog_store.dart';
 import '../../../../presentation/providers/start_session_controller.dart';
 import '../../../../shared/composer_configuration_bar.dart';
 import '../../../status/session_selectors.dart';
+import '../../../shell/thread_preparation_card.dart';
+import '../../../settings/accounts/state/account_presentations.dart';
 import '../../composer/widgets/start_model_selector.dart';
+import '../state/acp_view_state.dart';
 import '../view_models/acp_start_composer_view_model.dart';
 import '../views/acp_start_composer_view.dart';
-import 'acp_configuration_connector.dart';
+import '../widgets/acp_configuration_bar.dart';
 
 import 'package:anywork_client/models.dart';
+import 'package:anywork_client/acp_sessions.dart';
 
 /// Thin Riverpod connector binding [AcpStartComposerViewModel] to the pure
 /// [AcpStartComposerView] start-page creation card.
@@ -36,18 +42,9 @@ class _AcpStartComposerConnectorState
     extends ConsumerState<AcpStartComposerConnector> {
   int _attachmentGeneration = 0;
 
-  @override
-  void initState() {
-    super.initState();
-    _prepare();
-  }
-
-  @override
-  void didUpdateWidget(covariant AcpStartComposerConnector oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.workspaceId != widget.workspaceId) {
-      _attachmentGeneration++;
-      _prepare();
+  Future<void> _confirmAbandon(AcpStartComposerViewModel notifier) async {
+    if (await confirmAbandonFirstInput(context) && mounted) {
+      await notifier.abandonFirstInput();
     }
   }
 
@@ -94,32 +91,11 @@ class _AcpStartComposerConnectorState
     }
   }
 
-  void _prepare() {
-    final workspaceId = widget.workspaceId;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && widget.workspaceId == workspaceId) {
-        unawaited(
-          ref
-              .read(anyworkClientProvider)
-              .drafts
-              .startDraft
-              .prepareAcp(workspaceId),
-        );
-      }
-    });
-  }
-
   @override
   Widget build(BuildContext context) {
     final workspaceId = widget.workspaceId;
     final provider = acpStartComposerViewModelProvider(workspaceId);
     final state = ref.watch(provider);
-    final preparation = ref.watch(
-      startSessionControllerProvider.select(
-        (value) => value.acpPreparations[workspaceId],
-      ),
-    );
-    final needsConfiguration = preparation is AcpDraftNeedsConfiguration;
     final selectedMode = ref.watch(
       startSessionControllerProvider.select(
         (value) => value.forProject(workspaceId).mode,
@@ -128,21 +104,27 @@ class _AcpStartComposerConnectorState
     ref.listen(
       startSessionControllerProvider.select((value) {
         final project = value.forProject(workspaceId);
-        return (project.mode, project.acpAccountId, value.submitting);
+        return (project.mode, project.acpAccountId, value.locked);
       }),
       (_, _) => _attachmentGeneration++,
     );
+    ref.listen(
+      accountsStateProvider.select(
+        (value) => value.accounts
+            .where((account) => account.identity.accountId == state.accountId)
+            .firstOrNull
+            ?.acpConnectionRevision,
+      ),
+      (_, _) => _attachmentGeneration++,
+    );
     final startDraft = ref.read(anyworkClientProvider).drafts.startDraft;
-    final preparationGeneration = preparation?.generation;
     final generation = _attachmentGeneration;
     bool Function() qualify(bool Function() isInputCurrent) =>
         () =>
             mounted &&
             widget.workspaceId == workspaceId &&
             generation == _attachmentGeneration &&
-            preparationGeneration ==
-                startDraft.state.acpPreparations[workspaceId]?.generation &&
-            !state.submitting &&
+            state.canEditDraft &&
             isInputCurrent();
     final modeCatalog =
         ref.watch(modeCatalogStoreProvider).value ??
@@ -151,7 +133,7 @@ class _AcpStartComposerConnectorState
     final inlineModeSelector = SessionModeSelector(
       catalog: modeCatalog,
       mode: selectedMode,
-      enabled: !state.submitting,
+      enabled: state.canEditDraft,
       onSelected: notifier.setMode,
     );
     final modeEntry = ComposerConfigurationEntry(
@@ -162,7 +144,7 @@ class _AcpStartComposerConnectorState
         inMenu: true,
         catalog: modeCatalog,
         mode: selectedMode,
-        enabled: !state.submitting,
+        enabled: state.canEditDraft,
         onSelected: notifier.setMode,
       ),
     );
@@ -202,20 +184,37 @@ class _AcpStartComposerConnectorState
       ),
       onDropFiles: (files, isCurrent) =>
           _drop(notifier, selectedMode, files, qualify(isCurrent)),
-      configurationBar: state.preparedThreadId == null
-          ? ComposerConfigurationBar(
-              entries: [modeEntry, serviceEntry],
-              moreTooltip: context.l10n.acpConfigMoreLabel,
-            )
-          : AcpConfigurationConnector(
-              threadId: state.preparedThreadId!,
-              leadingEntries: [modeEntry, serviceEntry],
-            ),
-      onRetryPreparation: needsConfiguration
-          ? null
-          : () => unawaited(ref.read(provider.notifier).retryPreparation()),
-      onAcceptConfiguration: needsConfiguration
-          ? ref.read(provider.notifier).acceptConfiguration
+      configurationBar: AcpConfigurationBar(
+        leadingEntries: [modeEntry, serviceEntry],
+        state: AcpConfigurationViewState(
+          enabled: state.canEditDraft,
+          controls: state.configurationControls,
+        ),
+        onSelectValue: (id, value) => startDraft.setAcpConfig(
+          AcpConfigId(id),
+          AcpSelectConfigValueView(AcpConfigValueId(value)),
+        ),
+        onBooleanChanged: (id, value) => startDraft.setAcpConfig(
+          AcpConfigId(id),
+          AcpBooleanConfigValueView(value),
+        ),
+        onSelectLegacyMode: (id) => startDraft.setAcpMode(AcpModeId(id)),
+      ),
+      onRetryPreparation: () => unawaited(notifier.refreshConfiguration()),
+      onCancelFirstInput: state.submitting
+          ? () => unawaited(notifier.cancelFirstInput())
+          : null,
+      onRecoverFirstInput: state.retryInputId != null
+          ? () => unawaited(notifier.recoverFirstInput(state.retryInputId!))
+          : null,
+      onAbandonFirstInput: state.retryInputId != null
+          ? () => unawaited(_confirmAbandon(notifier))
+          : null,
+      onSignIn: state.authenticationRequired && state.accountId != null
+          ? () => AccountDetailsRoute(
+              kind: AccountKind.acp,
+              accountId: state.accountId!,
+            ).push<void>(context)
           : null,
       onDraftChanged: ref.read(provider.notifier).updateDraft,
       onSubmit: () => unawaited(ref.read(provider.notifier).submit()),

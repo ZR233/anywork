@@ -2028,10 +2028,6 @@ mod tests {
 
         async fn authorize_transfer_source(&self, path: &std::path::Path) -> Result<String> {
             use crate::studio::store::attachment::authority::FileVersion;
-            self.fixture
-                .runtime
-                .commit_acp_draft(self.target.clone(), "Transfer test")
-                .await?;
             let path = tokio::fs::canonicalize(path).await?;
             let file = tokio::fs::File::open(&path).await?;
             let version = FileVersion::read(&file).await?;
@@ -2346,9 +2342,6 @@ mod tests {
             with_ssh_workspace(|workspace| {
                 Box::pin(async move {
                     if remote {
-                        workspace.fixture.runtime.commit_acp_draft(
-                            workspace.target.clone(), "Image delivery and transfer"
-                        ).await?;
                         workspace.binding = workspace.transfer_binding()?;
                     } else {
                         workspace.binding.execution = WorkspaceExecutionBinding::new(

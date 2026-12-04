@@ -52,8 +52,11 @@ pub(super) async fn negotiate(
 
     loop {
         let outcome = match &action {
-            AuthAction::Check => session.probe_session(None).await?,
-            AuthAction::Probe(request) => session.probe_session(Some(request)).await?,
+            AuthAction::Check => session.probe_session(None, None).await?,
+            AuthAction::ReadConfiguration { open_timeout } => {
+                session.probe_session(None, Some(*open_timeout)).await?
+            }
+            AuthAction::Probe(request) => session.probe_session(Some(request), None).await?,
         };
         if let Some(outcome) = outcome {
             return Ok(outcome);
@@ -187,6 +190,7 @@ impl Session<'_> {
     async fn probe_session(
         &self,
         probe: Option<&super::ProbeRequest>,
+        open_timeout: Option<std::time::Duration>,
     ) -> Result<Option<AuthOutcome>, AuthError> {
         use crate::session::{self, Open, OpenRequest};
         publish(self.progress, AuthProgress::Verifying);
@@ -199,16 +203,35 @@ impl Session<'_> {
             expected_server_version: None,
             prepare: None,
         });
+        let mut known_probe_id = None;
         let foreground = async {
+            let deadline = async {
+                if let Some(timeout) = open_timeout {
+                    tokio::time::sleep(timeout).await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            };
             let opened = tokio::select! {
                 biased;
                 () = self.wire.cancellation.cancelled() => Err(AuthError::cancelled(AuthStage::Probe)),
+                () = deadline => Err(AuthError::timeout(AuthStage::Probe)),
                 result = session.opened() => result.map_err(|error| AuthError::from_session(error, AuthStage::Probe)),
             };
             let outcome = match opened {
                 Err(error) if error.is_auth_required() => Ok(None),
                 Err(error) => Err(error),
-                Ok(_) => {
+                Ok(session_id) => {
+                    known_probe_id = Some(session_id.clone());
+                    let snapshot = session
+                        .snapshot()
+                        .await
+                        .map_err(|error| AuthError::from_session(error, AuthStage::Probe))?;
+                    let initial_configuration = super::ProbeConfiguration {
+                        session_id,
+                        config_options: snapshot.config_options,
+                        modes: snapshot.modes,
+                    };
                     let report = match probe {
                         Some(request) => {
                             Some(self.query_turn(&session, &mut observer, request).await?)
@@ -217,6 +240,7 @@ impl Session<'_> {
                     };
                     Ok(Some(AuthOutcome::Verified {
                         server: self.server.clone(),
+                        initial_configuration,
                         report,
                     }))
                 }
@@ -238,17 +262,21 @@ impl Session<'_> {
             outcome?
         };
         let (exit, outcome) = tokio::join!(driver.run(self.wire.account.clone()), foreground);
-        if exit.cleanup_timed_out {
-            return Err(AuthError::timeout(AuthStage::Close));
-        }
-        if let Some(error) = exit.close_error
+        let result = if exit.cleanup_timed_out {
+            Err(AuthError::timeout(AuthStage::Close))
+        } else if let Some(error) = exit.close_error
             && !matches!(error, crate::session::Error::Unsupported)
         {
-            return Err(AuthError::from_session(error, AuthStage::Close));
-        }
+            Err(AuthError::from_session(error, AuthStage::Close))
+        } else {
+            outcome
+        };
         // Unknown open IDs and unsupported close remain explicit protocol limitations; neither
         // causes account cancellation or a second attempt at session/new.
-        outcome
+        result.map_err(|mut error| {
+            error.probe_session_id = known_probe_id;
+            error
+        })
     }
 
     async fn query_turn(

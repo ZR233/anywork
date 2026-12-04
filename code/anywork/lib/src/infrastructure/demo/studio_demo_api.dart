@@ -7,6 +7,7 @@ import 'package:anywork_client/accounts.dart';
 import 'package:anywork_client/accounts_ports.dart';
 import 'package:anywork_client/acp_ports.dart';
 import 'package:anywork_client/conversation_ports.dart';
+import 'package:anywork_client/drafts_ports.dart';
 import 'package:anywork_client/models.dart';
 import 'package:anywork_client/model_directory.dart';
 import 'package:anywork_client/lifecycle.dart';
@@ -22,6 +23,7 @@ part 'studio_demo_conversation.dart';
 part 'studio_demo_settings.dart';
 part 'studio_demo_timeline.dart';
 part 'studio_demo_resources.dart';
+part 'studio_demo_session_draft.dart';
 
 const _conversationClosedFailure = StudioFailure(
   code: StudioFailureCode.cancelled,
@@ -415,6 +417,7 @@ final class _DemoThreadObservation implements ThreadObservationHandle {
 }
 
 class DemoStudioTransport extends StudioTransport
+    with _DemoSessionDraft
     implements
         AccountFeedPort,
         AccountConfigurationPort,
@@ -3116,7 +3119,10 @@ class DemoStudioTransport extends StudioTransport
       );
       final now = DateTime.now();
       final provisionalTitle = _demoProvisionalThreadTitle(input.text);
-      final threadId = 'thread-created-${++_threadSequence}';
+      final pendingDraft = _demoDraftStart;
+      final threadId = pendingDraft?.operationId == input.inputId
+          ? pendingDraft!.threadId
+          : 'thread-created-${++_threadSequence}';
       final projectPath = projects
           .firstWhere((project) => project.id == workspaceId)
           .path;

@@ -7,7 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'acp_components_support.dart';
 
 void main() {
-  testWidgets('首条消息才可发送，提交期间仍可拟稿且主按钮尺寸不变', (tester) async {
+  testWidgets('首条消息才可发送，提交冻结草稿且主按钮尺寸不变', (tester) async {
     var state = const AcpStartComposerViewState(
       workspaceId: 'workspace',
       text: '',
@@ -59,10 +59,8 @@ void main() {
     await tester.tap(send);
     expect(sends, 1);
     expect(tester.getSize(send), size);
-    expect(tester.widget<TextField>(find.byType(TextField)).enabled, isTrue);
-    await tester.enterText(find.byType(TextField), '接下来检查错误处理');
-    await tester.pump();
-    expect(state.text, '接下来检查错误处理');
+    expect(tester.widget<TextField>(find.byType(TextField)).enabled, isFalse);
+    expect(state.text, '检查当前仓库');
     expect(sends, 1);
     expect(find.textContaining('协议'), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());

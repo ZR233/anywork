@@ -11,8 +11,8 @@ import 'package:anywork/src/shared/widgets/account_brand.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
 import 'package:anywork_client/accounts.dart';
 import 'package:anywork_client/accounts_ports.dart';
-import 'package:anywork_client/acp_sessions.dart';
 import 'package:anywork_client/studio_client.dart';
+import 'package:anywork_client/drafts_ports.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -283,7 +283,7 @@ void main() {
       expect(submission.workspaceId, workspaceId);
       expect(submission.input.text, 'Edited through ACP');
       expect(submission.workspaceMode, ThreadWorkspaceMode.worktree.id);
-      expect(draft.state.forProject(workspaceId).text, isEmpty);
+      expect(draft.state.forProject(workspaceId).text, 'Edited through ACP');
       final failed = draft.submissions.value[workspaceId]!.single;
       expect(failed.text, 'Edited through ACP');
       expect(failed.phase, ComposerSubmissionPhase.failed);
@@ -291,58 +291,34 @@ void main() {
     },
   );
 
-  testWidgets('ACP prepares SSH worktree intent before first submission', (
+  testWidgets('ACP worktree selection never opens a business session', (
     tester,
   ) async {
-    final port = ControlledAcpBusinessPort()
-      ..admission = Completer<AcpSessionObservationPort>();
+    final port = ControlledAcpBusinessPort();
     final fixture = await _mount(tester, port: port, remoteSshProject: true);
     final draft = fixture.graph.client.drafts.startDraft;
     final workspaceId = fixture.workspaceId;
+    final original = await fixture.transport.openSessionDraft();
     draft.setWorkspaceMode(workspaceId, ThreadWorkspaceMode.worktree);
     draft.setAcpService(workspaceId, 'test-acp');
-    await tester.pump();
-    await pumpClientUntil(tester, () => port.calls.isNotEmpty, 'ACP dispatch');
-    final call = port.calls.single;
-    expect(call.$1, 'open');
-    final request = call.$2 as OpenAcpSessionRequestView;
-    expect(request.accountId, 'test-acp');
-    expect(request.expectedConnectionRevision, BigInt.from(29));
-    expect(request.workspaceId, workspaceId);
-    expect(workspaceId, 'remote-acp-project');
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pumpAndSettle();
+    final saved = await fixture.transport.openSessionDraft();
+    expect(saved.threadId, original.threadId);
+    expect(saved.edit.workspaceId, 'remote-acp-project');
+    expect(saved.edit.project.workspaceMode, ThreadWorkspaceMode.worktree);
     expect(
-      request.intent,
-      isA<AcpDraftIntentView>().having(
-        (value) => value.workspaceMode,
-        'workspace mode',
-        ThreadWorkspaceMode.worktree,
-      ),
+      saved.edit.backend,
+      isA<AcpSessionDraftBackend>()
+          .having((value) => value.accountId, 'account', 'test-acp')
+          .having(
+            (value) => value.connectionRevision,
+            'connection revision',
+            29,
+          ),
     );
-    expect(find.textContaining('ACP 服务在本机运行'), findsNothing);
-    expect(find.text('/srv/workspace'), findsNothing);
+    expect(port.calls, isEmpty);
     expect(fixture.transport.submissions, isEmpty);
-    expect(
-      draft.state.forProject(workspaceId).workspaceMode,
-      ThreadWorkspaceMode.worktree,
-    );
-    // End the scripted external operation explicitly before graph shutdown.
-    port.admission!.completeError(StateError('Scripted ACP admission failure'));
-    await pumpClientUntil(
-      tester,
-      () => draft.state.acpPreparations[workspaceId] is AcpDraftFailed,
-      'ACP rejection',
-    );
-    await tester.pumpAndSettle();
-    expect(
-      find.textContaining('Scripted ACP admission failure'),
-      findsOneWidget,
-    );
-    draft.setAcpService(workspaceId, null);
-    await tester.pumpAndSettle();
-    expect(
-      draft.state.forProject(workspaceId).workspaceMode,
-      ThreadWorkspaceMode.worktree,
-    );
     expect(find.byKey(StudioDriverKeys.sessionWorkspaceMode), findsOneWidget);
     await _close(tester, fixture.graph);
   });

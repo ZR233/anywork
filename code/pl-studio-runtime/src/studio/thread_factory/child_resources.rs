@@ -484,7 +484,7 @@ impl StudioChildResources for StudioThreadFactory {
             .product_events
             .thread_snapshot(id)
             .map_err(|error| resource_error("read Native child directory", error))?
-            .is_some()
+            .is_some_and(|thread| thread.parent_thread_id.is_some())
         {
             self.services
                 .product_events

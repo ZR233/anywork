@@ -468,7 +468,7 @@ impl ProductEventBus {
         let mut agent = self
             .store
             .catalog()
-            .get_agent(id)
+            .agent_by_thread(id)
             .ok_or_else(|| anyhow::anyhow!("unregistered child is not resident: {id}"))?;
         let baseline = agent.clone();
         let state = crate::studio::records::DirectoryState {
@@ -479,14 +479,14 @@ impl ProductEventBus {
         agent.updated_at = crate::studio::unix_seconds();
         let delta = DirectoryDelta {
             unregistered_faults: vec![crate::studio::store::directory::UnregisteredChildFault {
-                agent_id: id.into(),
+                agent_id: baseline.agent_id.clone(),
                 state,
             }],
             agent_upserts: vec![agent],
             ..Default::default()
         };
         let mut bases = DirectoryBaselines::default();
-        bases.agents.insert(id.to_owned(), baseline);
+        bases.agents.insert(baseline.agent_id.clone(), baseline);
         self.commit_directory_with_bases(delta, bases).await?;
         Ok(())
     }

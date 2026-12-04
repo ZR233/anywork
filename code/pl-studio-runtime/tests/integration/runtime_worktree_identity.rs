@@ -266,47 +266,8 @@ async fn failed_root_preparation_preserves_original_resources_and_reports_cause(
         ensure!(lease_fact(&env.home, &retained.owner_thread_id, false).await?["state"] == "preserved");
         ensure!(env.runtime.read_thread(&retained.owner_thread_id).await.is_err());
 
-        // Admit a real file draft, then fault only its test-owned spool bytes. Preflight
-        // still sees the valid metadata; promotion fails after factory confirmation.
-        let config_store = pl_studio_runtime::config::ConfigStore::new(
-            pl_studio_runtime::config::ConfigPaths::from_config_dir(&env.home),
-        );
-        let mut config = config_store.load()?;
-        let mut model = pl_model::model::ModelDefinition::compatible(support::MODEL);
-        model
-            .extra.binding
-            .set_transport(pl_model::model::ModelTransportProfile::responses_http());
-        model.extra.capabilities.instruction_snapshot_overrides = true;
-        model.base.model_messages.instructions_template = "Lifecycle fixture model base".into();
-        model
-            .extra.capabilities
-            .input
-            .push(pl_model::model::ModelInputCapability::media(
-                pl_model::model::ModelModality::File,
-                vec![pl_model::model::ModelInputSource::Local],
-            ));
-        model
-            .extra.binding
-            .request
-            .media
-            .push(pl_model::model::ModelMediaInputProfile {
-                modality: pl_model::model::ModelModality::File,
-                wire: pl_model::model::MediaWireFormat::ResponsesInputFile,
-                first_send: vec![pl_model::model::MediaRepresentation::DataUrl],
-                replay: vec![pl_model::model::MediaRepresentation::DataUrl],
-            });
-        config.models.accounts.insert(
-            pl_model::config::AccountId::new("root-fixture")?,
-            pl_model::config::AccountConfig::from_explicit_models(
-                pl_model::protocol::providers::openai::compatible_endpoint(
-                    "root-fixture",
-                    env.root_provider.base_url(),
-                ),
-                vec![model],
-            ),
-        );
-        config_store.save(&config)?;
-        env.restart().await?;
+        // A missing caller-owned attachment fails at first input admission, after
+        // directory publication. The same formal session retains its workspace.
         let source = env.home.join("failed-initial-attachment.txt");
         std::fs::write(&source, "retain the original worktree")?;
         let route = pl_studio_runtime::NewThreadModelRoute {
@@ -360,30 +321,23 @@ async fn failed_root_preparation_preserves_original_resources_and_reports_cause(
             })
             .and_then(|event| event.workspace_path.clone())
             .context("failure occurred before the confirmed root reached initial input")?;
-        let issue = env
-            .runtime
-            .recovery_issues()
-            .into_iter()
-            .find(|issue| {
-                issue
-                    .worktree
-                    .as_ref()
-                    .is_some_and(|preview| preview.path == submitted_path)
-            })
-            .context("confirmed root failure did not immediately publish its preserved site")?;
-        let preview = issue.worktree.context("failed root preview")?;
-        ensure!(
-            preview.state == "preserved" && preview.lease_revision == 3,
-            "Prepared -> Active -> failed retention lost its revision: {preview:?}"
-        );
-        ensure!(preview.inspection == StudioWorktreeInspection::Available);
-        ensure!(
-            issue.message.contains("first prompt"),
-            "wrong failure diagnosis: {}",
-            issue.message
-        );
-        let retained = lease_fact(&env.home, &preview.owner_thread_id, false).await?;
-        ensure!(retained["state"] == "preserved" && retained["revision"] == 3);
+        let directory = env.runtime.list_threads_page(None, 16).await?;
+        let thread = directory
+            .state
+            .value()
+            .context("thread directory")?
+            .rows
+            .iter()
+            .find(|row| row.workspace_path == submitted_path)
+            .context("first input rejection lost the already published session")?;
+        ensure!(!thread.archived && thread.last_user_message_at.is_none());
+        let retained = lease_fact(&env.home, &thread.thread_id, false).await?;
+        ensure!(retained["state"] == "active", "unexpected lease: {retained}");
+        let id = pl_studio_runtime::ThreadId::new(&thread.thread_id)?;
+        let input = env.runtime.read_session_retry_input(id.clone()).await?
+            .context("the rejected input was not retained")?;
+        ensure!(input.content.text == "must not reach a model");
+        ensure!(input.active_start.as_ref().is_some_and(|start| start.operation_id == "input-rejected-initial"));
         ensure!(Path::new(&submitted_path).is_dir());
         ensure!(
             std::fs::read_to_string(Path::new(&submitted_path).join("tracked.txt"))?
@@ -393,26 +347,11 @@ async fn failed_root_preparation_preserves_original_resources_and_reports_cause(
             git(Path::new(&submitted_path), &["rev-parse", "HEAD"])?
                 == git(&env.repo, &["rev-parse", "HEAD"])?
         );
-        recovery_ready(&env.runtime).await?;
-        ensure!(
-            env.runtime.recovery_issues().iter().any(|issue| {
-                issue.worktree.as_ref().is_some_and(|current| {
-                    current.owner_thread_id == preview.owner_thread_id
-                        && current.state == "preserved"
-                        && current.lease_revision == 3
-                })
-            }),
-            "successful factory confirmation hid its later failed-input retention"
-        );
         env.restart().await?;
         recovery_ready(&env.runtime).await?;
-        ensure!(lease_fact(&env.home, &preview.owner_thread_id, false).await? == retained);
-        ensure!(env.runtime.recovery_issues().iter().any(|issue| {
-            issue
-                .worktree
-                .as_ref()
-                .is_some_and(|current| current.owner_thread_id == preview.owner_thread_id)
-        }));
+        ensure!(lease_fact(&env.home, &thread.thread_id, false).await? == retained);
+        ensure!(env.runtime.read_thread(&thread.thread_id).await?.workspace_path == submitted_path);
+        ensure!(env.runtime.read_session_retry_input(id).await? == Some(input));
         ensure!(
             env.root_provider.recorded().is_empty() && env.child_provider.recorded().is_empty()
         );

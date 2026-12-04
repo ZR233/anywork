@@ -211,6 +211,7 @@ class _StudioLifecycleCoordinatorState
         if (mounted) _shutdownProgress.beginExit(version, restart);
       },
       shutdownOverride: widget.shutdown,
+      flushDraft: graph.client.drafts.startDraft.flushForExit,
       closeClient: (budget) => graph.close(budget: budget),
       closeRoot: graph.closeLifecycleRoot,
     );

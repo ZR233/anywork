@@ -5,10 +5,12 @@ import 'package:anywork_client/studio_client.dart';
 
 import '../../../../presentation/providers/attachment_drafts.dart';
 import '../../../../presentation/providers/client_provider.dart';
+import '../../../../presentation/providers/observe_client.dart';
 import '../../../../presentation/providers/start_session_controller.dart';
 import '../state/acp_view_state.dart';
 import '../../composer/view_models/start_backend_view_model.dart';
 import 'acp_session_view_model.dart';
+import 'acp_configuration_view_model.dart';
 
 part 'acp_start_composer_view_model.g.dart';
 
@@ -25,24 +27,21 @@ class AcpStartComposerViewModel extends _$AcpStartComposerViewModel {
         .watch(attachmentReferencesProvider)
         .newThread(workspaceId);
     final failure = composer.failure;
+    final owner = ref.read(anyworkClientProvider).drafts.startDraft;
+    final cache = observeClient(
+      ref,
+      owner.acpConfiguration,
+      (_) => ref.invalidateSelf(),
+    );
     final accountId = draft.project.acpAccountId;
     final service = ref
         .watch(startBackendViewModelProvider(workspaceId))
         .selectedService;
-    final preparation = sessionDraft.acpPreparations[workspaceId];
-    final threadId = switch (preparation) {
-      AcpDraftReady(:final threadId) ||
-      AcpDraftNeedsConfiguration(:final threadId) => threadId,
-      _ => null,
-    };
-    final session = threadId == null
-        ? null
-        : ref.watch(acpConversationStateProvider(threadId)).value;
-    final preparationError = switch (preparation) {
-      AcpDraftFailed(:final error) ||
-      AcpDraftNeedsConfiguration(:final error) => error,
-      _ => null,
-    };
+    final configuration = cache?.snapshot;
+    final phase = cache?.phase;
+    final authenticationRequired =
+        phase == DraftAcpCachePhase.authenticationRequired;
+    final preparation = sessionDraft.preparations[workspaceId];
     return AcpStartComposerViewState(
       workspaceId: workspaceId,
       text: draft.project.text,
@@ -50,24 +49,26 @@ class AcpStartComposerViewModel extends _$AcpStartComposerViewModel {
       serviceName: service?.name,
       brandKey: service?.brandKey,
       submitting: draft.submitting,
+      draftFrozen: sessionDraft.frozen,
+      preparing: phase == DraftAcpCachePhase.loading,
+      configurationStale: phase == DraftAcpCachePhase.stale,
+      authenticationRequired: authenticationRequired,
+      retryInputId: sessionDraft.frozen && !draft.submitting
+          ? preparation?.inputId
+          : null,
       serviceEnabled: service?.enabled == true,
-      preparing: preparation is AcpDraftPreparing,
-      preparedThreadId: threadId,
-      ready:
-          preparation is AcpDraftReady &&
-          session?.ready == true &&
-          session?.configPending == false &&
-          session?.configError == null &&
-          session?.disconnected == false &&
-          session?.observationEnded == false,
-      stagedAttachments: composer.attachments,
-      failureMessage:
-          (preparationError ?? session?.configError ?? session?.error) != null
-          ? formatAcpError(
-              (preparationError ?? session?.configError ?? session?.error)!,
+      ready: service?.enabled == true && !authenticationRequired,
+      configurationControls: configuration?.accountId == accountId
+          ? mapAcpConfigControls(
+              options: configuration?.options,
+              modes: configuration?.modes,
+              selections: owner.acpSelections,
+              legacyMode: owner.acpMode,
             )
-          : failure == null
-          ? null
+          : const [],
+      stagedAttachments: composer.attachments,
+      failureMessage: failure == null
+          ? cache?.failure?.message
           : formatAcpError(failure),
     );
   }
@@ -88,23 +89,40 @@ class AcpStartComposerViewModel extends _$AcpStartComposerViewModel {
         .setMode(workspaceId, mode);
   }
 
-  Future<void> retryPreparation() => ref
+  Future<void> refreshConfiguration() => ref
       .read(anyworkClientProvider)
       .drafts
       .startDraft
-      .prepareAcp(workspaceId, retry: true);
-  void acceptConfiguration() => ref
+      .refreshAcpConfiguration();
+
+  Future<void> cancelFirstInput() => ref
       .read(anyworkClientProvider)
       .drafts
       .startDraft
-      .acceptAcpConfiguration(workspaceId);
+      .cancelSubmission(workspaceId);
+
+  Future<void> recoverFirstInput(String inputId) async {
+    await ref
+        .read(anyworkClientProvider)
+        .drafts
+        .startDraft
+        .retrySubmission(workspaceId, inputId);
+  }
+
+  Future<void> abandonFirstInput() async {
+    final client = ref.read(anyworkClientProvider);
+    try {
+      await client.drafts.startDraft.discard();
+    } catch (error) {
+      client.drafts.attachments.reportNewThreadFailure(workspaceId, error);
+    }
+  }
 
   Future<bool> submit() {
     return ref
         .read(anyworkClientProvider)
-        .drafts
-        .startDraft
-        .submit(workspaceId);
+        .threadCommands
+        .submitSessionDraft(workspaceId);
   }
 
   Future<void> removeAttachment(String draftId) => ref

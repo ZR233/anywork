@@ -36,9 +36,9 @@ anywk exec --no-user-config --base-url https://example.com/v1 \
 
 ### ACP 命令
 
-`acp-options --account <ACP账号ID>` 打开真实会话，读取服务端声明的配置与能力，然后清洁关闭；不发送 prompt、不登录，也不承诺模型可调用或额度充足。HOME 与目录默认规则同 Native。`exec-acp` 使用同一账号参数，另要求任务文字或 `--prompt-file`，支持重复的 `--config <配置ID=值ID>`、`--no-default-user-skills` 与 `--skill-dir`。配置ID和值均来自对端，不把显示名、Native模型路由或推理强度转换成ACP参数；不存在或不接受的选项明确失败，不静默换模。配置成功后核对当前配置再提交任务。
+`acp-options --account <ACP账号ID>` 读取账号级 ACP 配置快照。未命中时通过独立探测会话读取声明的配置与能力，按服务端支持的能力关闭探测。该命令保留选项、模式和能力字段，不公开探测会话标识。HOME 与目录默认规则同 Native。`exec-acp` 使用同一账号参数，另要求任务文字或 `--prompt-file`，支持重复的 `--config <配置ID=值ID>`、`--no-default-user-skills` 与 `--skill-dir`。配置ID和值均来自对端，不把显示名、Native模型路由或推理强度转换成ACP参数；不存在或不接受的选项明确失败，不静默换模。配置成功后核对当前配置再提交任务。
 
-ACP账号仍从所选Studio home的正式用户定义加载，官方程序自行使用现有登录态；不导入凭据或修改账号默认配置。非打包执行沿原 `HostMcpSource::External` 要求 PATH 中存在与源码匹配的 `pl-studio-mcp`，不新增猜测路径或传输回退。`exec-acp` 不提供 Native 的步数预算、工作模式或 Native 运行导出，不伪造ACP未报告的轮次、用量或持久化数据。
+ACP 账号从所选 Studio home 的正式定义加载，官方程序自行使用现有登录态。Native `exec` 和 `exec-acp` 使用独立操作身份进入各自的正式创建与首次输入流程，桌面活动草稿继续归其原作用域。命令行按参数顺序应用 ACP 配置，并消费该次正式启动保留的原始观察。非打包执行沿用 `HostMcpSource::External`，要求 PATH 中存在与源码匹配的 `pl-studio-mcp`。`exec-acp` 的运行结果来自 ACP 对端实际回执和观察。
 
 ACP执行使用原业务会话的打开、配置、prompt、更新观察、取消和关闭端口；终态关联实际 `AcpRunId`，最终文本来自该次原始助手内容更新。业务会话按 [ACP Host MCP 契约](./28-acp.md#2812-host-mcp-与宿主指令) 筛选并即时答复符合条件的权限请求。CLI 收到待用户确认的权限请求、结构化提问或 Plan 确认时，取消该交互并以退出码 `3` 结束。观察缺口、断连、失败和非正常停止明确失败。SIGINT/SIGTERM与初始化及关闭仍沿同一信号锁存和关闭预算，只有实际清洁关闭且排空后才写成功输出。ACP错误诊断保留类型及服务端原始消息，不以通用成功或空文本替代。
 

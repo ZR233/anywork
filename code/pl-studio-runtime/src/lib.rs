@@ -77,14 +77,16 @@ pub use studio::LocationPreviewSnapshot;
 pub(crate) use studio::StudioDatabaseError;
 pub use studio::{
     AgentStatisticsEvent, AgentStatisticsFeed, AttachmentRecord, AttachmentStorage,
-    DisplayDownloadOutcome, DisplayDownloadRequest, PersistenceState, PersistenceStateSnapshot,
-    ProductEventBus, ProductTopicReceiver, ProductTopicRecvError, ProductTopicTryRecvError,
-    SkillSearchResult, SkillsStateSnapshot, SshPasswordUpdate, SshServerRuntimeEntry,
-    StudioConfigurationSource, StudioHostKind, StudioInstance, StudioInstanceLease,
-    StudioProductTopicSubscription, StudioReadyUpdate, StudioRecoveryImpact, StudioRecoveryIssue,
-    StudioRecoveryIssueAction, StudioRecoveryIssueCategory, StudioRecoveryIssueScope,
-    StudioRecoveryWorktreeOwner, StudioRuntime, StudioRuntimeLifecycleState, StudioRuntimeOptions,
-    StudioRuntimeSnapshot, StudioRuntimeStateKind, StudioStartNewThreadRequest,
+    DisplayDownloadOutcome, DisplayDownloadRequest, DraftAcpSelection, DraftAttachment,
+    DraftBackend, PersistenceState, PersistenceStateSnapshot, ProductEventBus,
+    ProductTopicReceiver, ProductTopicRecvError, ProductTopicTryRecvError, SessionDraft,
+    SessionDraftContent, SkillSearchResult, SkillsStateSnapshot, SshPasswordUpdate,
+    SshServerRuntimeEntry, StudioConfigurationSource, StudioHostKind, StudioInstance,
+    StudioInstanceLease, StudioProductTopicSubscription, StudioReadyUpdate, StudioRecoveryImpact,
+    StudioRecoveryIssue, StudioRecoveryIssueAction, StudioRecoveryIssueCategory,
+    StudioRecoveryIssueScope, StudioRecoveryWorktreeOwner, StudioRuntime,
+    StudioRuntimeLifecycleState, StudioRuntimeOptions, StudioRuntimeSnapshot,
+    StudioRuntimeStateKind, StudioStartAcpThreadRequest, StudioStartNewThreadRequest,
     StudioStartNewThreadResponse, StudioStartupError, StudioStartupErrorKind, StudioStartupPolicy,
     StudioStartupRecovery, StudioStore, StudioSubmitPromptOptions, StudioSubmitPromptRequest,
     StudioSubmitPromptResponse, StudioUpdateActivity, StudioUpdatePreparationResult,
@@ -102,6 +104,7 @@ pub use studio::{
     UsageCoverage, UsageExportV3, UsageKnownTotalsV3, UsageMetricKey, UsageTotalsV3,
     export_sha256_hex, format_export_utc_rfc3339, validate_export_output_dir_preflight,
 };
+pub use studio::{DraftStartRequest, DraftStartState};
 pub use timeline::{
     BodyRef, BodyWindow, ConversationEvent, ConversationFeed, LiveStatusPhase, LiveStatusSnapshot,
     SessionDetailKind, SessionDetailWindow, SessionMetaSnapshot, TimelineItem, TimelinePatch,
@@ -135,14 +138,15 @@ pub use pl_model_auth::chatgpt::ChatGptAccountInfo;
 #[cfg(test)]
 pub(crate) use pl_model_auth::chatgpt::CodexAccountInfo;
 pub use pl_protocol::{
-    AgentBackendKind, AgentId, AgentWorkspaceAssignmentSnapshot, AgentWorkspaceMode,
-    DelegationMode, DelegationPreference, DelegationSettings, FirstOutputSource,
-    NewThreadModelRoute, ProviderFailureKind, ProviderFailureStage, ProviderRecovery, PureError,
-    Result, RetryDisposition, SessionId, StateError, UnknownLabelError,
+    AgentBackendKind, AgentId, AgentThreadIdentity, AgentWorkspaceAssignmentSnapshot,
+    AgentWorkspaceMode, DelegationMode, DelegationPreference, DelegationSettings,
+    FirstOutputSource, NewThreadModelRoute, ProviderFailureKind, ProviderFailureStage,
+    ProviderRecovery, PureError, Result, RetryDisposition, SessionId, StateError, ThreadId,
+    UnknownLabelError,
 };
 pub(crate) use pl_protocol::{
-    AgentReviewBaseline, AgentReviewFeedback, AgentReviewTargetSnapshot, AgentThreadIdentity,
-    AgentWorktreeSnapshot, LabeledEnum, ThreadId,
+    AgentReviewBaseline, AgentReviewFeedback, AgentReviewTargetSnapshot, AgentWorktreeSnapshot,
+    LabeledEnum,
 };
 pub use pl_studio_statistics::{
     AgentCostSummary, AgentKey, AgentStatisticsPage, AgentStatisticsSnapshot,

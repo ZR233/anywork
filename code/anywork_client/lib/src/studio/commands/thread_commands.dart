@@ -351,7 +351,11 @@ class ThreadCommands extends ReadModel<ThreadCommandBoard>
     });
   }
 
-  /// Creates a new root thread through the single progress/terminal transport.
+  /// Submits the current Rust-owned new-session draft.
+  Future<bool> submitSessionDraft(String workspaceId) =>
+      _client.drafts.startDraft.submit(workspaceId);
+
+  /// Explicit headless Native start. Desktop creation uses the persisted draft command.
   ///
   /// A Client rejection before transport invocation throws
   /// [SubmissionNotSent]. A backend-emitted [NewThreadStartFailed] remains its

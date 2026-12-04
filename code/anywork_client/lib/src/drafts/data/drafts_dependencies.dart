@@ -1,5 +1,6 @@
 import '../../../models.dart';
 import '../../../acp_sessions.dart';
+import '../../../acp.dart';
 import '../../accounts/domain/account_values.dart';
 import '../../studio/stores/thread_directory_store.dart';
 import '../../../model_directory.dart';
@@ -31,6 +32,7 @@ final class DraftsDependencies {
     this.acpSessions,
     this.directory,
     this.accountSummaries,
+    this.acp,
     this.selectCreatedThread,
     this.selectionNavigationGeneration,
   });
@@ -47,6 +49,7 @@ final class DraftsDependencies {
   final AcpSessionClient? acpSessions;
   final ThreadDirectoryStore? directory;
   final ValueObservation<AccountsState>? accountSummaries;
+  final AcpService? acp;
   final void Function(String workspaceId, String threadId)? selectCreatedThread;
   final int Function()? selectionNavigationGeneration;
   late final DraftAttachmentOperations attachments;
