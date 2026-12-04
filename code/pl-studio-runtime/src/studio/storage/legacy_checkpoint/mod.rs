@@ -686,8 +686,8 @@ impl LegacyThreadCheckpoint {
 
 /// Historical versioned Thread checkpoint, decoded at the migration boundary.
 ///
-/// Its restart form retains live facts and a durable history fence. [`Self::capture_transfer`]
-/// builds the same envelope without pruning for migration and fixtures; [`Self::pruned`] reduces
+/// Its restart form retains live facts and a durable history fence. The fixture encoder
+/// builds the same envelope without pruning; [`Self::pruned`] reduces
 /// it to live facts. Historical files can replace bodies with references in the manifest below.
 /// Production restores those bodies before conversion; only tests produce externalized fixtures.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -777,12 +777,13 @@ impl ThreadCheckpoint {
         }
     }
 
-    /// Captures a legacy restart DTO for migration and fixtures, with history referenced by its fence.
+    /// Captures a legacy restart fixture, with history referenced by its fence.
     ///
     /// This is the pruned form of [`Self::capture_transfer`], not the active persistence format.
     ///
     /// # Errors
     /// Refuses pruning if its changed interaction/permission cut cannot allocate a revision.
+    #[cfg(test)]
     pub fn capture(
         thread_id: String,
         history_fence: u64,
@@ -791,8 +792,9 @@ impl ThreadCheckpoint {
         Self::capture_transfer(thread_id, history_fence, state).pruned()
     }
 
-    /// Builds a legacy checkpoint envelope for migration and fixtures without pruning its facts.
+    /// Builds a legacy checkpoint fixture without pruning its facts.
     /// Ephemeral state is cleared; [`Self::pruned`] can reduce the result to live facts.
+    #[cfg(test)]
     pub fn capture_transfer(
         thread_id: String,
         history_fence: u64,

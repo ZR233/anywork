@@ -225,7 +225,10 @@ async fn read_frozen_owner(
         }
         let db = read_only(&proof.join("history.sqlite")).await?;
         let result = async {
-            crate::studio::storage::history::validate_layout_source(&db, thread_id, source).await?;
+            crate::studio::storage::history_migration::schema24::validate_layout_source(
+                &db, thread_id, source,
+            )
+            .await?;
             // Supported early schemas can predate the checkpoint table. The official preflight
             // above, not table absence alone, proves whether that layout is legitimate.
             if db
@@ -265,11 +268,12 @@ async fn read_frozen_owner(
     // use the recovery owner's frozen DTO/materialization rules in that explicit migration window.
     let payload = match committed {
         Some(payload) => Some(payload),
-        None => crate::studio::storage::state::StateStore::new(source.to_owned(), thread_id)
-            .legacy_checkpoint()
-            .await?
-            .map(serde_json::to_value)
-            .transpose()?,
+        None => {
+            crate::studio::storage::history_migration::read_layout_checkpoint(source, thread_id)
+                .await?
+                .map(serde_json::to_value)
+                .transpose()?
+        }
     };
     let Some(payload) = payload else {
         return Ok(None);

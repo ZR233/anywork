@@ -72,6 +72,10 @@ pub(super) fn migration(path: &str) -> Option<&'static str> {
         "studio/storage/legacy_checkpoint/usage.rs" => {
             Some("module documentation: retired flat accounting layout")
         }
+        "studio/storage/history_migration/toml_checkpoint.rs"
+        | "studio/storage/history_migration/toml_import.rs" => {
+            Some("studio/storage/history_migration.rs: v2 TOML validation and frozen v24 import")
+        }
         _ => None,
     }
 }
@@ -88,8 +92,17 @@ pub(super) fn mixed_production_boundary(path: &str) -> Option<&'static str> {
             Some("current config admission and resumable migration management remain production")
         }
         _ if in_dir(path, "src/config/document_migration") => Some(
-            "current config/profile encoding and admission share these modules with legacy conversion",
+            "config document migration boundary: conservative historical comparison; review leaf reachability before reclassification",
         ),
+        "src/config/document_wire.rs" => {
+            Some("shared persisted fields used by the current codec and frozen config versions")
+        }
+        "src/studio/storage/history_migration.rs" => {
+            Some("exclusive history maintenance orchestration, including current admission")
+        }
+        "src/studio/worktree/worktree_lease/migration.rs" => {
+            Some("startup lease admission validates current records in the same transaction")
+        }
         "src/studio/storage/legacy_checkpoint/mod.rs" => Some(
             "current ThreadCheckpoint and body recovery are used by storage/history/checkpoint.rs",
         ),

@@ -713,7 +713,7 @@ mod frozen_name_tests {
 
     #[test]
     fn placeholder_names_match_the_frozen_v24_migrator() {
-        let migrations = crate::studio::storage::history::frozen_v24_migrations(
+        let migrations = crate::studio::storage::history_migration::frozen_v24_migrations(
             "ledger",
             std::path::Path::new("."),
         );

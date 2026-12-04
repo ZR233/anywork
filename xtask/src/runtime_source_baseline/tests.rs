@@ -213,6 +213,16 @@ fn whole_file_exclusions_have_evidence_and_leave_current_checkpoint_in_productio
     );
     assert!(generated(bridge, b"pub fn handwritten() {}").is_none());
     assert!(migration("src/studio/storage/legacy_checkpoint/usage.rs").is_some());
+    assert!(migration("src/studio/storage/history_migration/toml_checkpoint.rs").is_some());
+    assert!(migration("src/studio/storage/history_migration/toml_import.rs").is_some());
+    for path in [
+        "src/studio/storage/history_migration.rs",
+        "src/studio/worktree/worktree_lease/migration.rs",
+        "src/config/document_wire.rs",
+    ] {
+        assert!(migration(path).is_none());
+        assert!(mixed_production_boundary(path).is_some());
+    }
     let current = "src/studio/storage/legacy_checkpoint/mod.rs";
     assert!(migration(current).is_none());
     assert!(mixed_production_boundary(current).is_some());

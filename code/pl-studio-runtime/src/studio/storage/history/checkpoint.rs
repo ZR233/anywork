@@ -1,15 +1,15 @@
 //! The latest recovery state shares the history transaction; context records are incremental.
 
-use super::{HistoryStore, applied_write_seq, begin_write, integer, statement};
+use super::{FrozenV24Store, applied_write_seq, begin_write, integer, statement};
 use crate::studio::storage::legacy_checkpoint::{ThreadCheckpoint, restore_tool_bodies};
 use any_agent::context::{ContextRecord, content_hash};
 use anyhow::{Context, Result, ensure};
 use sea_orm::{ConnectionTrait, TransactionTrait};
 use std::path::Path;
 
-impl HistoryStore {
+impl FrozenV24Store {
     /// Reads one consistent checkpoint/context/history generation without creating a database.
-    pub(crate) async fn checkpoint(&self) -> Result<Option<ThreadCheckpoint>> {
+    pub(in crate::studio::storage) async fn checkpoint(&self) -> Result<Option<ThreadCheckpoint>> {
         let Some(connection) = self.reader().await? else {
             return Ok(None);
         };
@@ -25,7 +25,7 @@ impl HistoryStore {
     }
 
     /// The only import boundary for a validated, fully materialized v2 TOML checkpoint.
-    pub(crate) async fn import_checkpoint(
+    pub(in crate::studio::storage) async fn import_checkpoint(
         &self,
         checkpoint: &ThreadCheckpoint,
         legacy_costs: &[super::super::calls::PurposeUsageProjection],
@@ -339,7 +339,7 @@ async fn write(tx: &impl ConnectionTrait, checkpoint: &ThreadCheckpoint) -> Resu
 }
 
 // Migration steps and transaction owners keep the decoded state across awaits. Share this
-// heap-owned read boundary; only the outer HistoryStore methods unwrap after committing.
+// heap-owned read boundary; only the outer FrozenV24Store methods unwrap after committing.
 pub(super) async fn read(
     tx: &impl ConnectionTrait,
     thread_id: &str,
@@ -548,5 +548,3 @@ async fn add_cost(
     .await?;
     Ok(())
 }
-
-impl HistoryStore {}

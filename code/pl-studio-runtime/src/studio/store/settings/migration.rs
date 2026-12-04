@@ -94,31 +94,6 @@ impl TryFrom<SettingEntryV1Wire> for SettingEntryV1 {
     }
 }
 
-/// Validate through the same raw DTO/TryFrom before the library's Serde error
-/// stringification. The official loader still owns strict root admission and all steps.
-pub(super) fn preflight(path: &std::path::Path, table: &toml::Table, target: u32) -> Result<()> {
-    let first = crate::toml_schema::integer_version(SettingsV1::VERSION)?;
-    if table.get(VERSION_KEY).and_then(toml::Value::as_integer) != Some(i64::from(first)) {
-        return Ok(());
-    }
-    let mut data = table.clone();
-    data.remove(VERSION_KEY);
-    let validate = || -> Result<()> {
-        let wire: SettingsV1Wire = toml::Value::Table(data).try_into()?;
-        SettingsV1::try_from(wire).map(|_| ())
-    };
-    validate().map_err(|error| {
-        crate::toml_schema::migration_error(
-            path,
-            ENTITY,
-            Some(first),
-            target,
-            "validate payload",
-            error,
-        )
-    })
-}
-
 impl MigratesTo<SettingsDocument> for SettingsV1 {
     fn migrate(self) -> SettingsDocument {
         SettingsDocument {

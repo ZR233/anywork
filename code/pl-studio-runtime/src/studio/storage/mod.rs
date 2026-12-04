@@ -1,6 +1,7 @@
 pub(crate) mod calls;
 pub(crate) mod coordinator;
-pub(crate) mod history;
+mod history;
+pub(crate) mod history_migration;
 pub(crate) mod legacy_checkpoint;
 pub(crate) mod saved_tools;
 pub(crate) mod sqlite_util;
@@ -36,9 +37,12 @@ mod schema_admission_tests {
         };
         use std::sync::Arc;
 
-        let directory = tempfile::tempdir()?;
-        let root = directory.path();
+        let store = crate::studio::StudioStore::open_memory().await?;
+        let workspace = "v2-test-workspace";
         let thread = "v2-toml";
+        let paths = store.session_paths(workspace, thread)?;
+        let root = paths.root();
+        tokio::fs::create_dir_all(root).await?;
         let state = ThreadSnapshot {
             context: ContextSnapshot {
                 revision: 1,
@@ -75,11 +79,10 @@ mod schema_admission_tests {
         let tool_path = reference.path_in(root)?;
         tokio::fs::create_dir_all(tool_path.parent().unwrap()).await?;
         tokio::fs::write(&tool_path, tool).await?;
-        let history_path = root.join("history.sqlite");
-        let legacy = super::history::HistoryStore::open(&history_path, thread).await?;
         let state_store = super::state::StateStore::new(root.to_owned(), thread);
-        assert!(state_store.legacy_prepare(&legacy).await.is_err());
-        assert!(legacy.checkpoint().await?.is_none());
+        assert!(store.history_for(workspace, thread).await.is_err());
+        assert!(!paths.history_database().exists());
+        assert!(state_store.load_current_read_only().await?.is_none());
         let body = &bodies[0];
         let digest = body
             .entry
@@ -91,18 +94,7 @@ mod schema_admission_tests {
         tokio::fs::create_dir_all(&body_dir).await?;
         let body_path = body_dir.join(digest);
         tokio::fs::write(&body_path, &body.bytes).await?;
-        assert_eq!(
-            state_store
-                .legacy_prepare(&legacy)
-                .await?
-                .unwrap()
-                .state
-                .context,
-            state.context
-        );
-        legacy.close_for_deletion().await?;
-        let report = crate::history::upgrade_history(&history_path, thread, root).await?;
-        assert_eq!(report.status, crate::history::UpgradeStatus::Upgraded);
+        store.history_for(workspace, thread).await?.close().await?;
         let current =
             ThreadCurrent::from_json(&tokio::fs::read(root.join("current.json")).await?, thread)?;
         assert_eq!(current.state.context, state.context);
@@ -111,6 +103,63 @@ mod schema_admission_tests {
         assert_eq!(tokio::fs::read(&tool_path).await?, tool.as_slice());
         assert_eq!(tokio::fs::read_to_string(&manifest_path).await?, manifest);
         assert_eq!(tokio::fs::read(&body_path).await?, body.bytes.as_slice());
+        store.close().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn existing_current_prevents_legacy_toml_import() -> Result<()> {
+        use any_agent::thread::current::{RuntimeEpoch, ThreadCurrent};
+
+        let store = crate::studio::StudioStore::open_memory().await?;
+        let workspace = "v2-test-workspace";
+        let thread = "with-current";
+        let paths = store.session_paths(workspace, thread)?;
+        tokio::fs::create_dir_all(paths.root()).await?;
+        let manifest = paths.root().join("state.toml");
+        let invalid_toml = b"schemaVersion = 999\n";
+        tokio::fs::write(&manifest, invalid_toml).await?;
+        let current = serde_json::to_vec(&ThreadCurrent::new(thread.into(), RuntimeEpoch::new()))?;
+        tokio::fs::write(paths.current_file(), &current).await?;
+
+        store.history_for(workspace, thread).await?.close().await?;
+        assert_eq!(tokio::fs::read(paths.current_file()).await?, current);
+        assert_eq!(tokio::fs::read(manifest).await?, invalid_toml.as_slice());
+        assert!(!paths.root().join("migration-backups").exists());
+        store.close().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn v2_empty_schema24_without_import_evidence_is_not_paired_with_toml() -> Result<()> {
+        let store = crate::studio::StudioStore::open_memory().await?;
+        let workspace = "v2-test-workspace";
+        let thread = "unclaimed-schema24";
+        let paths = store.session_paths(workspace, thread)?;
+        tokio::fs::create_dir_all(paths.root()).await?;
+        let checkpoint = ThreadCheckpoint::capture(thread.into(), 0, Default::default())?;
+        let manifest = paths.root().join("state.toml");
+        let source = toml::to_string(&checkpoint)?;
+        tokio::fs::write(&manifest, &source).await?;
+        // An interruption before the checkpoint transaction can leave this exact shape, but
+        // the same shape can also come from an unrelated empty schema-24 store.
+        let db = raw_database(&paths.history_database()).await?;
+        // Match the frozen History writer before testing admission; a generic SQLite
+        // database would start in rollback-journal mode instead.
+        db.execute_unprepared("PRAGMA journal_mode = WAL").await?;
+        super::history_migration::schema24::initialize(&db, thread, paths.root()).await?;
+        db.close().await?;
+
+        store.history_for(workspace, thread).await?.close().await?;
+        assert!(!paths.current_file().exists());
+        assert_eq!(tokio::fs::read_to_string(manifest).await?, source);
+        assert!(
+            paths
+                .root()
+                .join("migration-backups/history-24-to-25")
+                .exists()
+        );
+        store.close().await?;
         Ok(())
     }
 
