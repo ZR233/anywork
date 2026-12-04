@@ -1,9 +1,9 @@
 use crate::types::{
     DEFAULT_HISTORY_LIMIT, MAX_FEEDBACK_BYTES, MAX_HISTORY_RECORDS, MAX_PLAN_BYTES,
-    MAX_REASON_BYTES, MAX_RECEIPT_RECORDS, PlanActor, PlanDocument, PlanErrorCode, PlanHistoryResponse,
-    PlanNextResponse, PlanOperationReceipt, PlanRecord, PlanSnapshot, PlanState,
-    PlanTransitionCommand, PlanTransitionError, PlanTransitionOutcome, PlanTransitionRecord,
-    PlanTransitionRule, content_hash,
+    MAX_REASON_BYTES, MAX_RECEIPT_RECORDS, PlanActor, PlanDocument, PlanErrorCode,
+    PlanHistoryResponse, PlanNextResponse, PlanOperationReceipt, PlanRecord, PlanSnapshot,
+    PlanState, PlanTransitionCommand, PlanTransitionError, PlanTransitionOutcome,
+    PlanTransitionRecord, PlanTransitionRule, content_hash,
 };
 use std::fmt::Write as _;
 use thiserror::Error;

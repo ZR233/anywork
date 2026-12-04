@@ -201,7 +201,8 @@ class _ConversationWorkspaceState extends State<ConversationWorkspace> {
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, constraints) => _buildWorkspace(context, constraints.maxWidth),
+    builder: (context, constraints) =>
+        _buildWorkspace(context, constraints.maxWidth),
   );
 
   Widget _buildWorkspace(BuildContext context, double workspaceWidth) {

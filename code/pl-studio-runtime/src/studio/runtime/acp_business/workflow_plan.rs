@@ -1108,7 +1108,11 @@ mod tests {
 
     fn plan_args(force: bool) -> PlanTransitionArgs {
         PlanTransitionArgs {
-            target_state: if force { PlanState::Drafting } else { PlanState::Approved },
+            target_state: if force {
+                PlanState::Drafting
+            } else {
+                PlanState::Approved
+            },
             content: Some("# Plan\n\n- step".into()),
             feedback: None,
             reason: Some("commit".into()),

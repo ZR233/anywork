@@ -52,9 +52,7 @@ const STATES: &[StaticWorkflowState] = &[
         id: "simple",
         title: "直接处理",
         instructions: "在用户授权范围内直接检查、处理和必要验证。发现复杂度或设计问题需要重新规划时保留现场并进入 planning；未决重要授权仅暂停受影响工作。用户只要求分析时交付分析，不实施。",
-        completion_criteria: &[
-            "已完成用户要求的交付与适用验证，或因需重新规划转入 planning。",
-        ],
+        completion_criteria: &["已完成用户要求的交付与适用验证，或因需重新规划转入 planning。"],
         kind: WorkflowStateKind::Atomic,
     },
     StaticWorkflowState {
@@ -158,7 +156,11 @@ const TRANSITIONS: &[StaticWorkflowTransition] = &[
         "working",
         "适用方案与授权明确，无未决必要授权，可直接实施。",
     ),
-    edge("planning", "completed", "用户仅要求分析或方案，已完成该交付，无需业务实施。"),
+    edge(
+        "planning",
+        "completed",
+        "用户仅要求分析或方案，已完成该交付，无需业务实施。",
+    ),
     edge("planning", "stopped", "任务已取消或方案无法成立。"),
     edge(
         "editing_documents",

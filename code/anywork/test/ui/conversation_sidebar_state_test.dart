@@ -62,53 +62,56 @@ void main() {
       expect(state.isPanelOpen(ConversationSidebarPanelKind.workflow), isTrue);
     });
 
-    test('repeated observation preserves user expansion, switch, and collapse', () {
-      final state = ConversationSidebarState<String>()
-        ..observePlan(identity: 'interaction:1', pending: true)
-        ..toggleLayoutMode(
-          ConversationSidebarPanelKind.plan,
-          defaultMode: ConversationSidebarLayoutMode.split,
+    test(
+      'repeated observation preserves user expansion, switch, and collapse',
+      () {
+        final state = ConversationSidebarState<String>()
+          ..observePlan(identity: 'interaction:1', pending: true)
+          ..toggleLayoutMode(
+            ConversationSidebarPanelKind.plan,
+            defaultMode: ConversationSidebarLayoutMode.split,
+          );
+        expect(
+          state.layoutModeFor(
+            ConversationSidebarPanelKind.plan,
+            defaultMode: ConversationSidebarLayoutMode.split,
+          ),
+          ConversationSidebarLayoutMode.expanded,
         );
-      expect(
-        state.layoutModeFor(
-          ConversationSidebarPanelKind.plan,
-          defaultMode: ConversationSidebarLayoutMode.split,
-        ),
-        ConversationSidebarLayoutMode.expanded,
-      );
 
-      state.observePlan(identity: 'interaction:1', pending: true);
-      expect(state.isOpen, isTrue);
-      expect(
-        state.layoutModeFor(
-          ConversationSidebarPanelKind.plan,
-          defaultMode: ConversationSidebarLayoutMode.split,
-        ),
-        ConversationSidebarLayoutMode.expanded,
-      );
+        state.observePlan(identity: 'interaction:1', pending: true);
+        expect(state.isOpen, isTrue);
+        expect(
+          state.layoutModeFor(
+            ConversationSidebarPanelKind.plan,
+            defaultMode: ConversationSidebarLayoutMode.split,
+          ),
+          ConversationSidebarLayoutMode.expanded,
+        );
 
-      state
-        ..openPanel(ConversationSidebarPanelKind.workflow)
-        ..observePlan(identity: 'interaction:1', pending: true);
-      expect(state.activeKind, ConversationSidebarPanelKind.workflow);
+        state
+          ..openPanel(ConversationSidebarPanelKind.workflow)
+          ..observePlan(identity: 'interaction:1', pending: true);
+        expect(state.activeKind, ConversationSidebarPanelKind.workflow);
 
-      state
-        ..collapse()
-        ..observePlan(identity: 'interaction:1', pending: true);
-      expect(state.isOpen, isFalse);
+        state
+          ..collapse()
+          ..observePlan(identity: 'interaction:1', pending: true);
+        expect(state.isOpen, isFalse);
 
-      // New pending interaction restores split default.
-      state.observePlan(identity: 'interaction:2', pending: true);
-      expect(state.isOpen, isTrue);
-      expect(state.activeKind, ConversationSidebarPanelKind.plan);
-      expect(
-        state.layoutModeFor(
-          ConversationSidebarPanelKind.plan,
-          defaultMode: ConversationSidebarLayoutMode.split,
-        ),
-        ConversationSidebarLayoutMode.split,
-      );
-    });
+        // New pending interaction restores split default.
+        state.observePlan(identity: 'interaction:2', pending: true);
+        expect(state.isOpen, isTrue);
+        expect(state.activeKind, ConversationSidebarPanelKind.plan);
+        expect(
+          state.layoutModeFor(
+            ConversationSidebarPanelKind.plan,
+            defaultMode: ConversationSidebarLayoutMode.split,
+          ),
+          ConversationSidebarLayoutMode.split,
+        );
+      },
+    );
 
     test(
       'read-only plan transition closes pending view and uses split default',
@@ -193,10 +196,7 @@ void main() {
       state.closeTemporaryPanel(history, remainingAvailable: [current]);
       expect(state.activeKind, current);
       expect(state.isOpen, isTrue);
-      expect(
-        state.layoutModeFor(current),
-        ConversationSidebarLayoutMode.split,
-      );
+      expect(state.layoutModeFor(current), ConversationSidebarLayoutMode.split);
 
       state
         ..openTemporaryPanel(history)
