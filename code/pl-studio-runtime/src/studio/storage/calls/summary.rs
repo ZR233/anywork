@@ -98,13 +98,17 @@ pub(super) async fn migrate_from_legacy(db: &impl ConnectionTrait) -> Result<()>
 /// so an unattributed group cannot collide with a literal purpose.
 const ALL_PURPOSES: &str = "";
 
-/// Materialize the affected Agent's cost selection in the writer transaction.
+/// Cold rebuild for paths that replace ledger history outside the batch writer.
 pub(super) async fn refresh_agent_costs(
     db: &impl ConnectionTrait,
     agent: &CallAgentKey,
 ) -> Result<()> {
     let (key, reducer) = agent_read::agent_cost_reducer(db, agent).await?;
-    refresh_costs(db, agent, &key, &reducer).await
+    refresh_costs(db, agent, &key, &reducer).await?;
+    // Thread deletion and identity backfill must invalidate the writer's seeds
+    // in the same transaction as their ledger changes.
+    advance_projection_revision(db).await?;
+    Ok(())
 }
 
 pub(super) async fn refresh_unbound_costs(db: &impl ConnectionTrait, root: &str) -> Result<()> {
@@ -116,7 +120,7 @@ pub(super) async fn refresh_unbound_costs(db: &impl ConnectionTrait, root: &str)
     refresh_costs(db, &material_key, &key, &reducer).await
 }
 
-async fn refresh_costs(
+pub(super) async fn refresh_costs(
     db: &impl ConnectionTrait,
     agent: &CallAgentKey,
     key: &pl_studio_statistics::AgentKey,
@@ -311,14 +315,7 @@ pub(super) async fn query_costs(
     query: &pl_studio_statistics::CostQuery<'_>,
 ) -> Result<pl_studio_statistics::CostProjection> {
     use pl_studio_statistics::{CostGroup, CostGroupBy, CostGroupKey, CostProjection, CostScope};
-    let revision = db
-        .query_one_raw(statement(
-            "SELECT cost_projection_revision FROM calls_meta WHERE id=1",
-            vec![],
-        ))
-        .await?
-        .context("missing calls metadata")?
-        .try_get::<i64>("", "cost_projection_revision")?;
+    let revision = projection_revision(db).await?;
     let mut projection = CostProjection {
         revision: u64::try_from(revision)?,
         costs: CostSummary::default(),
@@ -392,19 +389,28 @@ pub(super) async fn query_costs(
     Ok(projection)
 }
 
-pub(super) async fn advance_projection_revision(db: &impl ConnectionTrait) -> Result<()> {
-    let updates = db
-        .execute_raw(statement(
-            "UPDATE calls_meta SET cost_projection_revision=cost_projection_revision+1
-         WHERE id=1 AND cost_projection_revision < 9223372036854775807",
+pub(super) async fn projection_revision(db: &impl ConnectionTrait) -> Result<i64> {
+    Ok(db
+        .query_one_raw(statement(
+            "SELECT cost_projection_revision FROM calls_meta WHERE id=1",
             vec![],
         ))
-        .await?;
-    ensure!(
-        updates.rows_affected() == 1,
-        "missing or exhausted cost projection revision"
-    );
-    Ok(())
+        .await?
+        .context("missing calls metadata")?
+        .try_get("", "cost_projection_revision")?)
+}
+
+pub(super) async fn advance_projection_revision(db: &impl ConnectionTrait) -> Result<i64> {
+    Ok(db
+        .query_one_raw(statement(
+            "UPDATE calls_meta SET cost_projection_revision=cost_projection_revision+1
+             WHERE id=1 AND cost_projection_revision < 9223372036854775807
+             RETURNING cost_projection_revision",
+            vec![],
+        ))
+        .await?
+        .context("missing or exhausted cost projection revision")?
+        .try_get("", "cost_projection_revision")?)
 }
 
 fn merge_summary(

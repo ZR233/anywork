@@ -211,10 +211,15 @@ fn native_receipt(
 }
 
 fn native_event(attempt: &str, output: u64, amount: f64) -> Result<any_agent::model::ApiCallEvent> {
-    let receipt = native_receipt(attempt, output, amount)?;
+    receipt_event(native_receipt(attempt, output, amount)?)
+}
+
+fn receipt_event(
+    receipt: pl_model::runtime::ModelSubAttemptReceipt,
+) -> Result<any_agent::model::ApiCallEvent> {
     Ok(any_agent::model::ApiCallEvent {
         turn_id: None,
-        attempt_id: attempt.into(),
+        attempt_id: receipt.attempt_id.clone(),
         generation: 0,
         payload: any_agent::context::OpaquePayload::new(
             "pl.model.sub-attempt-settlement",
@@ -1005,6 +1010,208 @@ fn cost(
             coverage_scope: AcpCostCoverageScope::Unspecified,
         },
     })
+}
+
+async fn assert_cold_cost_summary(db: &impl ConnectionTrait, agent: &CallAgentKey) -> Result<()> {
+    use pl_studio_statistics::{CostGroupBy, CostGroupKey, CostQuery, CostScope, CostSummary};
+    let (key, reducer) = agent_read::agent_cost_reducer(db, agent).await?;
+    let projection = reducer.query(&CostQuery {
+        scope: CostScope::Agent(&key),
+        group_by: Some(CostGroupBy::Purpose),
+        ..Default::default()
+    });
+    let key_for = |purpose| (agent.session_id.clone(), agent.agent_id.clone(), purpose);
+    let mut expected = BTreeMap::new();
+    if projection.costs != CostSummary::default() || !projection.groups.is_empty() {
+        expected.insert(key_for(String::new()), projection.costs);
+    }
+    for group in projection.groups {
+        let purpose = match group.key {
+            CostGroupKey::Purpose(purpose) => Some(purpose),
+            CostGroupKey::Unattributed => None,
+            other => panic!("unexpected grouping: {other:?}"),
+        };
+        expected.insert(key_for(serde_json::to_string(&purpose)?), group.costs);
+    }
+    assert_eq!(summary::read_material(db, Some(agent)).await?, expected);
+    Ok(())
+}
+
+async fn flush_cached(store: &CallsStore, cache: &mut AgentCostCache) -> Result<AppliedBatch> {
+    let pending = drain_batch(&store.writer).into();
+    apply_material_batch(&store.writer, &pending, cache).await
+}
+
+#[tokio::test]
+async fn incremental_agent_costs_match_cold_replay_across_batches_and_rollback() -> Result<()> {
+    use pl_model::model::{CostEvidence, CostValue, Currency, ZeroCostReason};
+    use pl_studio_statistics::{AcpCostCoverageScope, AcpCostInterval};
+    let temp = tempfile::tempdir()?;
+    let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
+    let db = &store.writer.db;
+    let agent = agent("session-1", "agent-1")?;
+    let sink = store.native_call_sink_for_agent(
+        "root",
+        "thread",
+        None,
+        Some(CallIdentity::new(agent.clone(), "instance-1")?),
+    );
+    let mut cache = AgentCostCache::default();
+    let known = native_event("known", 12, 0.25)?;
+    sink.publish(known.clone());
+    assert!(flush_cached(&store, &mut cache).await?.failures.is_empty());
+    assert!(cache.contains(&agent));
+    assert_cold_cost_summary(db, &agent).await?;
+
+    let mut zero = native_receipt("zero", 12, 0.0)?;
+    zero.billing.accounting.costs.standard.value = CostValue::Zero {
+        currency: Some(Currency::new("USD")?),
+        reason: ZeroCostReason::NoCharge,
+        evidence: CostEvidence::OfficialTariff,
+    };
+    let mut unknown = native_receipt("unknown", 12, 0.0)?;
+    unknown.billing.accounting.costs = Default::default();
+    sink.publish(receipt_event(zero)?);
+    sink.publish(receipt_event(unknown)?);
+    sink.publish(known);
+    assert!(flush_cached(&store, &mut cache).await?.failures.is_empty());
+    assert_cold_cost_summary(db, &agent).await?;
+    assert_eq!(
+        scalar(db, "SELECT quote(COUNT(*)) FROM api_call_ledger")
+            .await?
+            .as_deref(),
+        Some("3")
+    );
+
+    let report = |amount, sequence, end| -> Result<_> {
+        let mut fact = cost(
+            amount,
+            sequence,
+            AcpCostSessionOrigin::Fresh,
+            "USD",
+            "remote",
+        )?;
+        fact.observation.coverage_scope =
+            AcpCostCoverageScope::LocalInterval(AcpCostInterval { start: 0, end });
+        Ok(fact)
+    };
+    store.admit_acp_cost(report(0.2, 1, 1)?)?;
+    assert!(flush_cached(&store, &mut cache).await?.failures.is_empty());
+    assert_cold_cost_summary(db, &agent).await?;
+
+    // Duplicate reports must not add another delta. Same-value reports still
+    // advance ordering; seq 2 must be rejected after successful seq 3.
+    store.admit_acp_cost(report(0.2, 1, 1)?)?;
+    store.admit_acp_cost(report(0.2, 3, 1)?)?;
+    assert!(flush_cached(&store, &mut cache).await?.failures.is_empty());
+    store.admit_acp_cost(report(0.3, 2, 2)?)?;
+    let batch = flush_cached(&store, &mut cache).await?;
+    assert!(
+        matches!(batch.failures.as_slice(), [(_, message)] if message.contains("out of order"))
+    );
+    assert_cold_cost_summary(db, &agent).await?;
+
+    // A deferred foreign key fails the outer commit, after the reducer and
+    // summary have both been updated inside the transaction.
+    db.execute_unprepared(
+        "CREATE TABLE cost_commit_parent(id INTEGER PRIMARY KEY);
+         CREATE TABLE cost_commit_probe(parent INTEGER REFERENCES cost_commit_parent(id)
+             DEFERRABLE INITIALLY DEFERRED);
+         CREATE TRIGGER reject_cost_commit AFTER INSERT ON acp_cost_reports BEGIN
+             INSERT INTO cost_commit_probe VALUES(1);
+         END;",
+    )
+    .await?;
+    store.admit_acp_cost(report(0.8, 4, 2)?)?;
+    let error = flush_cached(&store, &mut cache)
+        .await
+        .err()
+        .context("expected commit failure")?;
+    assert!(format!("{error:#}").contains("FOREIGN KEY constraint failed"));
+    assert!(!cache.contains(&agent));
+    assert_cold_cost_summary(db, &agent).await?;
+    assert_eq!(
+        cost_state(db, "USD", "remote")
+            .await?
+            .map(|(_, amount, _)| amount)
+            .as_deref(),
+        Some("0.2")
+    );
+
+    db.execute_unprepared("DROP TRIGGER reject_cost_commit")
+        .await?;
+    store.admit_acp_cost(report(0.35, 4, 2)?)?;
+    assert!(flush_cached(&store, &mut cache).await?.failures.is_empty());
+    assert_cold_cost_summary(db, &agent).await?;
+    assert_eq!(
+        cost_state(db, "USD", "remote")
+            .await?
+            .map(|(_, amount, _)| amount)
+            .as_deref(),
+        Some("0.35")
+    );
+
+    let mut terminal = acp_terminal("replaceable", false)?;
+    let mut observation: pl_studio_statistics::TerminalObservation =
+        serde_json::from_str(&terminal.observation_json)?;
+    observation.costs = crate::test_support::estimated_usd("0.1");
+    terminal.observation_json = serde_json::to_string(&observation)?;
+    store.admit_acp_terminal(terminal)?;
+    assert!(flush_cached(&store, &mut cache).await?.failures.is_empty());
+    assert_cold_cost_summary(db, &agent).await?;
+    store.admit_acp_measurement(acp_measurement("replaceable", 100)?)?;
+    assert!(flush_cached(&store, &mut cache).await?.failures.is_empty());
+    assert_cold_cost_summary(db, &agent).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn thread_deletion_and_identity_backfill_invalidate_warmed_costs() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
+    let db = &store.writer.db;
+    let agent = agent("session-1", "agent-1")?;
+    let sink = store.native_call_sink_for_agent(
+        "root",
+        "keep",
+        None,
+        Some(CallIdentity::new(agent.clone(), "instance-1")?),
+    );
+    let mut cache = AgentCostCache::default();
+    sink.publish(native_event("initial", 12, 0.25)?);
+    store
+        .native_call_sink("root", "legacy", None)
+        .publish(native_event("unbound", 12, 0.5)?);
+    assert!(flush_cached(&store, &mut cache).await?.failures.is_empty());
+    assert!(cache.contains(&agent));
+
+    assert!(
+        store
+            .backfill_agent_identity(&[ThreadAgentMapping::new("legacy", agent.clone())?])
+            .await?
+            > 0
+    );
+    sink.publish(native_event("after-backfill", 12, 0.1)?);
+    assert!(flush_cached(&store, &mut cache).await?.failures.is_empty());
+    assert_cold_cost_summary(db, &agent).await?;
+
+    // The test drives the material batches itself, so advance the writer's
+    // normal drain barrier before using the production deletion operation.
+    advance_processed(&store.writer, store.admitted_ticket());
+    store.delete_threads(&["legacy".into()]).await?;
+    sink.publish(native_event("after-delete", 12, 0.05)?);
+    assert!(flush_cached(&store, &mut cache).await?.failures.is_empty());
+    assert_cold_cost_summary(db, &agent).await?;
+    assert_eq!(
+        scalar(
+            db,
+            "SELECT quote(COUNT(*)) FROM api_call_ledger WHERE thread_id='legacy'"
+        )
+        .await?
+        .as_deref(),
+        Some("0")
+    );
+    Ok(())
 }
 
 /// Persisted baseline, effective reported total and latest accepted order.

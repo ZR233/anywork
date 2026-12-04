@@ -457,21 +457,35 @@ mod tests {
         };
         let store = CallsStore::prepare(&path).await?;
         let tx = store.writer.db.begin().await?;
-        assert!(acp::apply_cost(&tx, &fact(1, "0.20", 1)?).await?.costs);
-        assert!(!acp::apply_cost(&tx, &fact(3, "0.20", 1)?).await?.costs);
+        let mut state = None;
+        assert!(
+            acp::apply_cost(&tx, &fact(1, "0.20", 1)?, &mut state)
+                .await?
+                .costs
+        );
+        assert!(
+            !acp::apply_cost(&tx, &fact(3, "0.20", 1)?, &mut state)
+                .await?
+                .costs
+        );
         tx.commit().await?;
         store.close().await?;
 
         let reopened = CallsStore::prepare(&path).await?;
         let tx = reopened.writer.db.begin().await?;
-        let rejected = acp::apply_cost(&tx, &fact(2, "0.30", 2)?).await?;
+        let mut state = None;
+        let rejected = acp::apply_cost(&tx, &fact(2, "0.30", 2)?, &mut state).await?;
         assert!(
             rejected
                 .rejection
                 .as_deref()
                 .is_some_and(|message| message.contains("out of order"))
         );
-        assert!(acp::apply_cost(&tx, &fact(4, "0.35", 2)?).await?.costs);
+        assert!(
+            acp::apply_cost(&tx, &fact(4, "0.35", 2)?, &mut state)
+                .await?
+                .costs
+        );
         let deltas = tx
             .query_all_raw(statement(
                 "SELECT amount_decimal FROM acp_cost_deltas ORDER BY arrival",

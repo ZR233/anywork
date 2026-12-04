@@ -126,7 +126,7 @@ pub(super) async fn apply_batch(
     shared: &CallsWriter,
     pending: &VecDeque<QueuedCallMutation>,
 ) -> Result<(usize, Vec<String>, Option<BatchFailure>)> {
-    let applied = apply_material_batch(shared, pending).await?;
+    let applied = apply_material_batch(shared, pending, &mut AgentCostCache::default()).await?;
     persist_diagnostics(shared, &applied.diagnostics, log::FileSync).await?;
     Ok((
         applied.completed,
@@ -1019,7 +1019,8 @@ async fn diagnostic_sync_failure_keeps_committed_billing_and_sample() -> Result<
         }
     }
     let pending = batch(vec![billing("thread")?]);
-    let applied = apply_material_batch(&store.writer, &pending).await?;
+    let mut cache = AgentCostCache::default();
+    let applied = apply_material_batch(&store.writer, &pending, &mut cache).await?;
     assert_eq!(applied.completed, 1);
     assert!(applied.failures.is_empty());
     let error = persist_diagnostics(&store.writer, &applied.diagnostics, FailingSync)
@@ -1031,7 +1032,7 @@ async fn diagnostic_sync_failure_keeps_committed_billing_and_sample() -> Result<
     assert_eq!(store.subscribe_materials().borrow().versions.performance, 1);
     assert!(!store.statistics_gap());
     assert!(
-        apply_material_batch(&store.writer, &pending)
+        apply_material_batch(&store.writer, &pending, &mut cache)
             .await?
             .diagnostics
             .is_empty()

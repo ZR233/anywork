@@ -150,7 +150,7 @@ pub(super) async fn read_agent_cost_rollups(
         .unwrap_or_default())
 }
 
-/// Rebuild one Agent's selection from indexed facts under private replay leases.
+/// Rebuild one Agent's selection from indexed facts.
 pub(super) async fn agent_cost_reducer(
     db: &impl ConnectionTrait,
     agent: &CallAgentKey,
@@ -158,15 +158,112 @@ pub(super) async fn agent_cost_reducer(
     pl_studio_statistics::AgentKey,
     pl_studio_statistics::CostReducer,
 )> {
-    use pl_studio_statistics::{AgentKey, CostReducer};
-    let key = AgentKey {
-        session_id: pl_protocol::SessionId::new(&agent.session_id)?,
-        agent_id: pl_protocol::AgentId::new(&agent.agent_id)?,
-    };
-    let mut reducer = CostReducer::default();
-    acp::replay_cost_reports(db, agent, &key, &mut reducer).await?;
-    apply_ledger_terminals(db, agent, &key, &mut reducer).await?;
-    Ok((key, reducer))
+    let state = AgentCostState::load(db, agent).await?;
+    Ok((state.key, state.reducer))
+}
+
+const LEDGER_LEASE: &str = "calls-ledger-projection";
+
+/// The execution is the current report lease, if there is one. Ledger facts are
+/// already admitted and only need a current lease for their Agent when replayed.
+pub(super) struct AgentCostState {
+    pub(super) key: pl_studio_statistics::AgentKey,
+    pub(super) reducer: pl_studio_statistics::CostReducer,
+    execution: Option<pl_studio_statistics::AgentExecutionKey>,
+    used_ledger_lease: bool,
+}
+
+impl AgentCostState {
+    fn new(key: pl_studio_statistics::AgentKey) -> Self {
+        Self {
+            key,
+            reducer: Default::default(),
+            execution: None,
+            used_ledger_lease: false,
+        }
+    }
+
+    pub(super) async fn load(db: &impl ConnectionTrait, agent: &CallAgentKey) -> Result<Self> {
+        let mut state = Self::load_reports(db, agent).await?;
+        apply_ledger_terminals(db, agent, &mut state).await?;
+        Ok(state)
+    }
+
+    pub(super) async fn load_reports(
+        db: &impl ConnectionTrait,
+        agent: &CallAgentKey,
+    ) -> Result<Self> {
+        let mut state = Self::new(pl_studio_statistics::AgentKey {
+            session_id: pl_protocol::SessionId::new(&agent.session_id)?,
+            agent_id: pl_protocol::AgentId::new(&agent.agent_id)?,
+        });
+        acp::replay_cost_reports(db, agent, &mut state).await?;
+        Ok(state)
+    }
+
+    pub(super) fn collides_with_ledger_lease(&self, instance_id: &str) -> bool {
+        self.used_ledger_lease && instance_id == LEDGER_LEASE
+    }
+
+    pub(super) fn apply_report(
+        &mut self,
+        thread_id: pl_protocol::ThreadId,
+        report: pl_studio_statistics::AcpCostObservation,
+    ) -> Result<bool, pl_studio_statistics::StatisticsAdmissionError> {
+        use pl_studio_statistics::{AgentExecutionKey, StatisticsInput};
+        let execution = AgentExecutionKey {
+            agent: self.key.clone(),
+            thread_id,
+            instance_id: report.instance_id.clone(),
+        };
+        // Trying a retired lease still records a stale-execution gap, just as on cold replay.
+        if self.reducer.bind_execution(execution.clone()).is_ok() {
+            self.execution = Some(execution.clone());
+        }
+        self.reducer
+            .apply(&execution, StatisticsInput::AcpCost(report))
+    }
+
+    fn apply_terminal(&mut self, terminal: TerminalObservation) -> Result<()> {
+        use pl_studio_statistics::{AgentExecutionKey, StatisticsInput};
+        if self.execution.is_none() {
+            let lease = AgentExecutionKey {
+                agent: self.key.clone(),
+                thread_id: pl_protocol::ThreadId::new(LEDGER_LEASE)?,
+                instance_id: LEDGER_LEASE.into(),
+            };
+            self.reducer.bind_execution(lease.clone())?;
+            self.execution = Some(lease);
+            self.used_ledger_lease = true;
+        }
+        self.reducer.apply(
+            self.execution
+                .as_ref()
+                .expect("terminal replay has a lease"),
+            StatisticsInput::Terminal(Box::new(terminal)),
+        )?;
+        Ok(())
+    }
+
+    /// Only called for an INSERT that really added a row. Reuse the cold
+    /// decoder so raw historical billing and effective observations agree.
+    pub(super) async fn append_ledger(
+        &mut self,
+        db: &impl ConnectionTrait,
+        kind: &str,
+        id: &str,
+    ) -> Result<()> {
+        let row = db
+            .query_one_raw(statement(
+                "SELECT recorded_at,kind,inference_id,run_id,instance_id,billing_json,
+                    COALESCE(effective_observation_json,observation_json) AS observation_json
+                 FROM api_call_ledger WHERE kind=? AND inference_id=?",
+                vec![kind.into(), id.into()],
+            ))
+            .await?
+            .context("inserted ledger terminal is missing")?;
+        self.apply_terminal(ledger_row(&row)?.observation)
+    }
 }
 
 pub(super) async fn unbound_cost_reducer(
@@ -186,18 +283,16 @@ pub(super) async fn unbound_cost_reducer(
         session_id: root.into(),
         agent_id: String::new(),
     };
-    let mut reducer = pl_studio_statistics::CostReducer::default();
-    apply_ledger_terminals(db, &material_key, &key, &mut reducer).await?;
-    Ok((key, reducer))
+    let mut state = AgentCostState::new(key);
+    apply_ledger_terminals(db, &material_key, &mut state).await?;
+    Ok((state.key, state.reducer))
 }
 
 async fn apply_ledger_terminals(
     db: &impl ConnectionTrait,
     agent: &CallAgentKey,
-    key: &pl_studio_statistics::AgentKey,
-    reducer: &mut pl_studio_statistics::CostReducer,
+    state: &mut AgentCostState,
 ) -> Result<()> {
-    use pl_studio_statistics::{AgentExecutionKey, StatisticsInput};
     // Admission already checked receipt identities; this private lease merely reads them.
     let (predicate, values) = if agent.agent_id.is_empty() {
         (
@@ -217,19 +312,8 @@ async fn apply_ledger_terminals(
             values,
         ))
         .await?;
-    if !ledger.is_empty() {
-        let execution = AgentExecutionKey {
-            agent: key.clone(),
-            thread_id: pl_protocol::ThreadId::new("calls-ledger-projection")?,
-            instance_id: "calls-ledger-projection".into(),
-        };
-        reducer.bind_execution(execution.clone())?;
-        for row in ledger {
-            reducer.apply(
-                &execution,
-                StatisticsInput::Terminal(Box::new(ledger_row(&row)?.observation)),
-            )?;
-        }
+    for row in ledger {
+        state.apply_terminal(ledger_row(&row)?.observation)?;
     }
     Ok(())
 }

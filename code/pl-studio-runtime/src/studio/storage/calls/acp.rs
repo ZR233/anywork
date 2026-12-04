@@ -384,8 +384,7 @@ pub(super) async fn apply_measurement(
         previous.record_id == fact.record_id && effective.record_id == fact.record_id,
         "ACP measurement observation identity differs from its original terminal"
     );
-    let costs = previous.costs != effective.costs;
-    if costs {
+    if previous.costs != effective.costs {
         dual_costs::record(db, "acp", &fact.record_id, 1, &effective.costs).await?;
     }
     db.execute_raw(statement(
@@ -404,7 +403,7 @@ pub(super) async fn apply_measurement(
     let Some(sample) = &fact.sample else {
         return Ok(MaterialChanges {
             agent_ledger: true,
-            costs,
+            costs: true,
             ..Default::default()
         });
     };
@@ -428,7 +427,7 @@ pub(super) async fn apply_measurement(
     .await?;
     Ok(MaterialChanges {
         performance: true,
-        costs,
+        costs: true,
         ..Default::default()
     })
 }
@@ -483,10 +482,8 @@ async fn bind_cost_owner(
 pub(super) async fn replay_cost_reports(
     db: &impl ConnectionTrait,
     agent: &CallAgentKey,
-    reducer_agent: &pl_studio_statistics::AgentKey,
-    reducer: &mut pl_studio_statistics::CostReducer,
+    state: &mut agent_read::AgentCostState,
 ) -> Result<()> {
-    use pl_studio_statistics::{AcpCostObservation, AgentExecutionKey, StatisticsInput};
     for row in db
         .query_all_raw(statement(
             "SELECT thread_id,body,rejection FROM acp_cost_reports
@@ -498,23 +495,10 @@ pub(super) async fn replay_cost_reports(
         ))
         .await?
     {
-        let execution_result = |observed: &AcpCostObservation| -> Result<AgentExecutionKey> {
-            Ok(AgentExecutionKey {
-                agent: reducer_agent.clone(),
-                thread_id: pl_protocol::ThreadId::new(row.try_get::<String>("", "thread_id")?)?,
-                instance_id: observed.instance_id.clone(),
-            })
-        };
-        let observed: AcpCostObservation =
-            serde_json::from_str(&row.try_get::<String>("", "body")?)?;
-        let execution = execution_result(&observed)?;
+        let observed = serde_json::from_str(&row.try_get::<String>("", "body")?)?;
+        let thread_id = pl_protocol::ThreadId::new(row.try_get::<String>("", "thread_id")?)?;
         let rejected: Option<String> = row.try_get("", "rejection")?;
-        if let Err(error) = reducer.bind_execution(execution.clone())
-            && rejected.is_none()
-        {
-            return Err(error.into());
-        }
-        let result = reducer.apply(&execution, StatisticsInput::AcpCost(observed));
+        let result = state.apply_report(thread_id, observed);
         ensure!(
             result.is_err() == rejected.is_some(),
             "ACP report replay disagrees with its recorded disposition: {result:?}"
@@ -527,8 +511,9 @@ pub(super) async fn replay_cost_reports(
 pub(super) async fn apply_cost(
     db: &DatabaseTransaction,
     fact: &AcpCostFact,
+    staged: &mut Option<agent_read::AgentCostState>,
 ) -> Result<MaterialChanges> {
-    use pl_studio_statistics::{AgentExecutionKey, AgentKey, CostReducer, StatisticsInput};
+    use pl_studio_statistics::CostReducer;
 
     fact.validate()?;
     ensure_thread_owner(db, &fact.thread_id, &fact.agent).await?;
@@ -562,12 +547,24 @@ pub(super) async fn apply_cost(
     {
         return Ok(MaterialChanges::default());
     }
-    let agent = AgentKey {
-        session_id: pl_protocol::SessionId::new(&fact.agent.session_id)?,
-        agent_id: pl_protocol::AgentId::new(&fact.agent.agent_id)?,
+    if staged.is_none() {
+        *staged = Some(agent_read::AgentCostState::load(db, &fact.agent).await?);
+    }
+    let mut reports_only;
+    let state = if staged
+        .as_ref()
+        .is_some_and(|state| state.collides_with_ledger_lease(&report.instance_id))
+    {
+        // An external lease may use the same name as the synthetic lease of an
+        // earlier terminal-only projection. Admit against report history alone,
+        // then let the outer batch rebuild under the actual lease.
+        *staged = None;
+        reports_only = agent_read::AgentCostState::load_reports(db, &fact.agent).await?;
+        &mut reports_only
+    } else {
+        staged.as_mut().expect("cost report has a staged reducer")
     };
-    let mut reducer = CostReducer::default();
-    replay_cost_reports(db, &fact.agent, &agent, &mut reducer).await?;
+    let agent = state.key.clone();
     let find_stream = |reducer: &CostReducer| {
         reducer.acp_streams(&agent).find(|stream| {
             stream.report.session == report.session
@@ -575,17 +572,9 @@ pub(super) async fn apply_cost(
                 && stream.report.currency == report.currency
         })
     };
-    let previous_count = find_stream(&reducer).map_or(0, |stream| stream.deltas.len());
-    let execution = AgentExecutionKey {
-        agent: agent.clone(),
-        thread_id: pl_protocol::ThreadId::new(&fact.thread_id)?,
-        instance_id: report.instance_id.clone(),
-    };
-    let before = reducer.revision();
-    // Rebinding a retired execution is rejected by the reducer. Applying the
-    // report under that lease records StaleExecution without changing the stream.
-    let _ = reducer.bind_execution(execution.clone());
-    let result = reducer.apply(&execution, StatisticsInput::AcpCost(report.clone()));
+    let previous_count = find_stream(&state.reducer).map_or(0, |stream| stream.deltas.len());
+    let before = state.reducer.revision();
+    let result = state.apply_report(pl_protocol::ThreadId::new(&fact.thread_id)?, report.clone());
     let rejection = result.as_ref().err().map(ToString::to_string);
     let arrival = db.query_one_raw(statement(
         "INSERT INTO acp_cost_reports(session_id,agent_id,thread_id,account_id,external_session_id,
@@ -597,13 +586,13 @@ pub(super) async fn apply_cost(
     )).await?.context("missing ACP report arrival")?.try_get::<i64>("","arrival")?;
     if rejection.is_some() {
         return Ok(MaterialChanges {
-            costs: reducer.revision() != before,
+            costs: state.reducer.revision() != before,
             rejection,
             ..Default::default()
         });
     }
     let changed = result?;
-    let snapshot = find_stream(&reducer).context("accepted ACP cost report has no stream")?;
+    let snapshot = find_stream(&state.reducer).context("accepted ACP cost report has no stream")?;
     for (ordinal, delta) in snapshot.deltas.iter().enumerate().skip(previous_count) {
         db.execute_raw(statement(
             "INSERT INTO acp_cost_deltas(arrival,ordinal,observed_at,amount_decimal) VALUES(?,?,?,?)",
@@ -652,6 +641,9 @@ pub(super) async fn delete_cost_state(
             ))
             .await?;
         }
+    }
+    if !agents.is_empty() {
+        summary::advance_projection_revision(db).await?;
     }
     Ok(())
 }

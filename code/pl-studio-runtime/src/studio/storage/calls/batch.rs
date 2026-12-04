@@ -1,5 +1,36 @@
 use super::*;
 
+const MAX_CACHED_COST_AGENTS: usize = 1024;
+
+/// Owned by one writer loop. The durable revision is a fence for maintenance
+/// transactions (e.g. thread deletion and backfill) outside the batch loop.
+#[derive(Default)]
+pub(super) struct AgentCostCache {
+    revision: Option<i64>,
+    agents: BTreeMap<CallAgentKey, agent_read::AgentCostState>,
+}
+
+impl AgentCostCache {
+    fn sync_revision(&mut self, revision: i64) {
+        if self.revision != Some(revision) {
+            self.agents.clear();
+            self.revision = Some(revision);
+        }
+    }
+
+    fn put(&mut self, agent: CallAgentKey, state: agent_read::AgentCostState) {
+        if self.agents.len() == MAX_CACHED_COST_AGENTS {
+            self.agents.pop_first();
+        }
+        self.agents.insert(agent, state);
+    }
+
+    #[cfg(test)]
+    pub(super) fn contains(&self, agent: &CallAgentKey) -> bool {
+        self.agents.contains_key(agent)
+    }
+}
+
 /// 不可重试的批量失败；保留消息用于错误上报与诊断。
 #[derive(Debug)]
 pub(super) struct BatchFailure {
@@ -27,6 +58,7 @@ pub(super) struct AppliedBatch {
 pub(super) async fn apply_material_batch(
     shared: &CallsWriter,
     pending: &VecDeque<QueuedCallMutation>,
+    cache: &mut AgentCostCache,
 ) -> Result<AppliedBatch> {
     let tx = shared
         .db
@@ -35,6 +67,11 @@ pub(super) async fn apply_material_batch(
             ..Default::default()
         })
         .await?;
+    let revision = summary::projection_revision(&tx).await?;
+    cache.sync_revision(revision);
+    // Move rather than clone a potentially large reducer. No staged value can
+    // survive a failed outer transaction or a cancelled/panicked writer.
+    let mut staged = BTreeMap::<CallAgentKey, agent_read::AgentCostState>::new();
     let mut batch = AppliedBatch {
         completed: 0,
         failures: Vec::new(),
@@ -86,9 +123,12 @@ pub(super) async fn apply_material_batch(
         } else {
             &entry.mutation
         };
+        let mut state =
+            agent.and_then(|agent| staged.remove(agent).or_else(|| cache.agents.remove(agent)));
         match apply_mutation(
             &tx,
             mutation,
+            &mut state,
             #[cfg(feature = "benchmarks")]
             &shared.observation,
         )
@@ -108,6 +148,11 @@ pub(super) async fn apply_material_batch(
                 if change.costs {
                     if let Some(agent) = agent {
                         changed_cost_agents.insert(agent);
+                        if matches!(mutation, CallMutation::AcpMeasurement(_)) {
+                            // A replacement is not an append. Rebuild from the
+                            // effective ledger row, including changes to its scope.
+                            state = None;
+                        }
                     } else if let CallMutation::Billing(record) = mutation
                         && let Some(root) = &record.root_thread_id
                     {
@@ -118,6 +163,9 @@ pub(super) async fn apply_material_batch(
                     && let CallMutation::Billing(record) = mutation
                 {
                     batch.diagnostics.push((**record).clone());
+                }
+                if let (Some(agent), Some(state)) = (agent, state) {
+                    staged.insert(agent.clone(), state);
                 }
             }
             Err(failure) if failure.retryable => {
@@ -130,14 +178,21 @@ pub(super) async fn apply_material_batch(
     }
 
     for agent in changed_cost_agents {
-        summary::refresh_agent_costs(&tx, agent).await?;
+        let state = match staged.remove(agent) {
+            Some(state) => state,
+            None => agent_read::AgentCostState::load(&tx, agent).await?,
+        };
+        summary::refresh_costs(&tx, agent, &state.key, &state.reducer).await?;
+        staged.insert(agent.clone(), state);
     }
     for root in changed_unbound_roots {
         summary::refresh_unbound_costs(&tx, &root).await?;
     }
-    if changes.costs {
-        summary::advance_projection_revision(&tx).await?;
-    }
+    let revision = if changes.costs {
+        summary::advance_projection_revision(&tx).await?
+    } else {
+        revision
+    };
     if changes.performance {
         #[cfg(feature = "benchmarks")]
         shared
@@ -146,6 +201,10 @@ pub(super) async fn apply_material_batch(
         performance::trim(&tx).await?;
     }
     tx.commit().await?;
+    cache.revision = Some(revision);
+    for (agent, state) in staged {
+        cache.put(agent, state);
+    }
     #[cfg(feature = "benchmarks")]
     shared
         .observation
@@ -182,6 +241,7 @@ pub(super) fn deleted_agent(shared: &CallsWriter, agent: &CallAgentKey) -> bool 
 async fn apply_mutation(
     db: &DatabaseTransaction,
     mutation: &CallMutation,
+    state: &mut Option<agent_read::AgentCostState>,
     #[cfg(feature = "benchmarks")] observation: &observation::Observation,
 ) -> Result<MaterialChanges, BatchFailure> {
     let tx = db
@@ -205,10 +265,27 @@ async fn apply_mutation(
         }
         CallMutation::AcpTerminal(fact) => acp::apply_terminal(&tx, fact).await,
         CallMutation::AcpMeasurement(fact) => acp::apply_measurement(&tx, fact).await,
-        CallMutation::AcpCost(fact) => acp::apply_cost(&tx, fact).await,
+        CallMutation::AcpCost(fact) => acp::apply_cost(&tx, fact, state).await,
     };
     match result {
         Ok(changes) => {
+            if changes.costs
+                && let Some(reducer) = state
+            {
+                let row = match mutation {
+                    CallMutation::Billing(record) => Some(("native", record.call_id.as_str())),
+                    CallMutation::AcpTerminal(fact) => Some(("acp", fact.record_id.as_str())),
+                    _ => None,
+                };
+                if let Some((kind, id)) = row
+                    && let Err(error) = reducer.append_ledger(&tx, kind, id).await
+                {
+                    // The authoritative replay at the end of the batch gets the
+                    // final say, including conflicts between distinct ledger kinds.
+                    tracing::debug!(%error, "incremental ledger projection requires cold replay");
+                    *state = None;
+                }
+            }
             tx.commit()
                 .await
                 .map_err(|error| classify_failure(error.into()))?;

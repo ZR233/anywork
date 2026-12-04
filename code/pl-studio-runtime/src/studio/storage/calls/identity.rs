@@ -187,9 +187,6 @@ pub(super) async fn backfill(
     for root in changed_roots {
         summary::refresh_unbound_costs(&tx, &root).await?;
     }
-    if updated != 0 {
-        summary::advance_projection_revision(&tx).await?;
-    }
     tx.commit().await?;
     Ok(updated)
 }
