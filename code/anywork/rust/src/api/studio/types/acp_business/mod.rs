@@ -380,7 +380,8 @@ pub struct BridgeAcpUsageSnapshot {
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct BridgeAcpCostSnapshot {
-    pub amount: f64,
+    /// Unclassified peer diagnostic; not an amount in the product ledger.
+    pub amount: String,
     pub currency: String,
     pub updated_at: i64,
 }

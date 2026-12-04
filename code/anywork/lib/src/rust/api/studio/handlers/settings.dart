@@ -5,6 +5,7 @@
 
 import '../../../frb_generated.dart';
 import '../types/acp.dart';
+import '../types/billing.dart';
 import '../types/chatgpt_auth.dart';
 import '../types/command.dart';
 import '../types/delegation.dart';
@@ -56,15 +57,16 @@ Future<BridgeSettingsCommandReply> setAccountModelEnabled({
 );
 
 /// `None` explicitly clears the override; explicit Unknown is a distinct intent.
-Future<BridgeSettingsCommandReply> setAccountBillingKind({
+Future<BridgeSettingsCommandReply> setAccountBillingPolicy({
   required String operationId,
   required String accountId,
-  BridgeBillingKind? billingKind,
-}) => RustLib.instance.api.crateApiStudioHandlersSettingsSetAccountBillingKind(
-  operationId: operationId,
-  accountId: accountId,
-  billingKind: billingKind,
-);
+  BridgeBillingPolicy? billingPolicy,
+}) =>
+    RustLib.instance.api.crateApiStudioHandlersSettingsSetAccountBillingPolicy(
+      operationId: operationId,
+      accountId: accountId,
+      billingPolicy: billingPolicy,
+    );
 
 Future<BridgeSettingsCommandReply> saveRuntimePermissionMode({
   required String operationId,

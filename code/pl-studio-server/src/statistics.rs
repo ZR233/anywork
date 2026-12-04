@@ -14,7 +14,8 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use futures::Stream;
 use pl_studio_runtime::{
     AgentId, AgentKey, AgentStatisticsEvent, AgentStatisticsPage, AgentStatisticsSnapshot,
-    CostSummary, DEFAULT_HISTORY_LIMIT, HistoryCursor, HistoryQuery, SessionId, StudioError,
+    CostGroupBy, CostProjection, CostQuery, CostScope, CostSummary, CostTimeRange,
+    DEFAULT_HISTORY_LIMIT, HistoryCursor, HistoryQuery, SessionId, StudioError,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
@@ -134,24 +135,97 @@ pub(crate) async fn agent_cost(
     ))
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct UnfilteredUsageCostQuery {}
+#[derive(Debug, Clone, Copy, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+enum UsageCostGrouping {
+    Agent,
+    Account,
+    Model,
+    Purpose,
+    UtcDay,
+}
 
-/// Unfiltered committed SQLite costs. Does not activate Agents or contact providers.
+impl From<UsageCostGrouping> for CostGroupBy {
+    fn from(value: UsageCostGrouping) -> Self {
+        match value {
+            UsageCostGrouping::Agent => Self::Agent,
+            UsageCostGrouping::Account => Self::Account,
+            UsageCostGrouping::Model => Self::Model,
+            UsageCostGrouping::Purpose => Self::Purpose,
+            UsageCostGrouping::UtcDay => Self::UtcDay,
+        }
+    }
+}
+
+#[derive(Debug, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct UsageCostQuery {
+    /// Select one session, or use with agentId to select one Agent.
+    session_id: Option<String>,
+    /// Requires sessionId; mutually exclusive with accountId.
+    agent_id: Option<String>,
+    /// Select one account; mutually exclusive with sessionId and agentId.
+    account_id: Option<String>,
+    /// Inclusive UTC Unix seconds; requires endUtc.
+    start_utc: Option<i64>,
+    /// Exclusive UTC Unix seconds; requires startUtc and must be greater.
+    end_utc: Option<i64>,
+    /// Optional grouping; totals and groups use the same selection and revision.
+    #[param(inline)]
+    group_by: Option<UsageCostGrouping>,
+}
+
+impl UsageCostQuery {
+    fn time_range(&self) -> Result<Option<CostTimeRange>, ApiError> {
+        match (self.start_utc, self.end_utc) {
+            (None, None) => Ok(None),
+            (Some(start), Some(end)) if start < end => Ok(Some(start..end)),
+            _ => Err(invalid(
+                "startUtc and endUtc must be supplied together with startUtc < endUtc",
+            )),
+        }
+    }
+}
+
+/// Committed SQLite costs. Does not activate Agents or contact providers.
 #[utoipa::path(
     get,
     path = "/api/v1/statistics/usage/costs",
     operation_id = "statistics.queryUsageCosts",
+    params(UsageCostQuery),
     responses(StudioApiErrors, (status = 200, body = ref("#/components/schemas/GlobalCostProjection")))
 )]
 pub(crate) async fn usage_costs(
     State(state): State<AppState>,
-    ApiQuery(_): ApiQuery<UnfilteredUsageCostQuery>,
-) -> Result<impl axum::response::IntoResponse, ApiError> {
-    Ok(Json(
-        state.runtime.query_usage_costs(&Default::default()).await?,
-    ))
+    ApiQuery(query): ApiQuery<UsageCostQuery>,
+) -> Result<Json<CostProjection>, ApiError> {
+    let session;
+    let agent;
+    let scope = match (&query.session_id, &query.agent_id, &query.account_id) {
+        (None, None, None) => CostScope::Global,
+        (Some(id), None, None) => {
+            session =
+                SessionId::new(id.clone()).map_err(|_| invalid("sessionId must not be empty"))?;
+            CostScope::Session(&session)
+        }
+        (Some(session_id), Some(agent_id), None) => {
+            agent = agent_key(session_id.clone(), agent_id.clone())?;
+            CostScope::Agent(&agent)
+        }
+        (None, None, Some(id)) if !id.trim().is_empty() => CostScope::Account(id),
+        _ => {
+            return Err(invalid(
+                "use sessionId (with optional agentId) or a non-empty accountId",
+            ));
+        }
+    };
+    let selection = CostQuery {
+        scope,
+        time_range: query.time_range()?,
+        group_by: query.group_by.map(Into::into),
+    };
+    Ok(Json(state.runtime.query_usage_costs(&selection).await?))
 }
 
 /// One keyset page of an agent's persisted history, newest first.
@@ -323,6 +397,27 @@ mod tests {
                 "limit",
             ]
         );
+        let query = paths["/api/v1/statistics/usage/costs"]["get"]["parameters"]
+            .as_array()
+            .context("usage costs parameters")?;
+        assert_eq!(
+            query
+                .iter()
+                .map(|p| p["name"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            [
+                "sessionId",
+                "agentId",
+                "accountId",
+                "startUtc",
+                "endUtc",
+                "groupBy"
+            ],
+        );
+        assert_eq!(
+            query[5]["schema"]["enum"],
+            serde_json::json!(["agent", "account", "model", "purpose", "utcDay"])
+        );
         Ok(())
     }
 
@@ -352,14 +447,30 @@ mod tests {
                 assert_eq!(wire["costs"][dimension]["completeness"], "empty");
                 assert_eq!(wire["costs"][dimension]["amounts"], serde_json::json!([]));
             }
-            let unsupported = router
-                .oneshot(
-                    Request::builder()
-                        .uri(format!("{uri}?accountId=unsupported"))
-                        .body(Body::empty())?,
-                )
-                .await?;
-            assert_eq!(unsupported.status(), StatusCode::BAD_REQUEST);
+            for (query, expected) in [
+                (
+                    "?accountId=unseen&startUtc=-1&endUtc=1&groupBy=utcDay",
+                    StatusCode::OK,
+                ),
+                ("?agentId=unscoped", StatusCode::BAD_REQUEST),
+                (
+                    "?sessionId=session&accountId=account",
+                    StatusCode::BAD_REQUEST,
+                ),
+                ("?startUtc=10", StatusCode::BAD_REQUEST),
+                ("?startUtc=10&endUtc=10", StatusCode::BAD_REQUEST),
+                ("?groupBy=currency", StatusCode::BAD_REQUEST),
+            ] {
+                let response = router
+                    .clone()
+                    .oneshot(
+                        Request::builder()
+                            .uri(format!("{uri}{query}"))
+                            .body(Body::empty())?,
+                    )
+                    .await?;
+                assert_eq!(response.status(), expected, "{query}");
+            }
             Ok(())
         }
         .await;
@@ -701,6 +812,44 @@ mod tests {
                 cost.standard.coverage.native_attempts.unknown_records
                     <= snapshot.totals.native_api_attempts.succeeded
             );
+
+            let Json(filtered) = accepted(
+                usage_costs(
+                    State(state.clone()),
+                    ApiQuery(UsageCostQuery {
+                        session_id: Some(thread_id.clone()),
+                        agent_id: Some(thread_id.clone()),
+                        start_utc: Some(completed.completed_at),
+                        end_utc: Some(completed.completed_at + 1),
+                        group_by: Some(UsageCostGrouping::Agent),
+                        ..UsageCostQuery::default()
+                    }),
+                )
+                .await,
+            )?;
+            assert_eq!(filtered.groups.len(), 1);
+            assert_eq!(
+                filtered.groups[0].key,
+                pl_studio_runtime::CostGroupKey::Agent(accepted(agent_key(
+                    thread_id.clone(),
+                    thread_id.clone()
+                ))?)
+            );
+            assert_eq!(filtered.groups[0].costs, filtered.costs);
+            let Json(excluded) = accepted(
+                usage_costs(
+                    State(state.clone()),
+                    ApiQuery(UsageCostQuery {
+                        account_id: Some(ACCOUNT.into()),
+                        start_utc: Some(completed.completed_at - 100),
+                        end_utc: Some(completed.completed_at),
+                        group_by: Some(UsageCostGrouping::UtcDay),
+                        ..UsageCostQuery::default()
+                    }),
+                )
+                .await,
+            )?;
+            assert!(excluded.groups.is_empty());
 
             // keyset 分页：limit 1 逐页读完，页与页之间无重复；满页总带下一游标，游标之后
             // 没有记录时以空页结束。

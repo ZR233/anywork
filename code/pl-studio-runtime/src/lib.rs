@@ -167,10 +167,14 @@ pub(crate) use pl_protocol::{
     LabeledEnum,
 };
 pub use pl_studio_statistics::{
-    AgentKey, AgentStatisticsPage, AgentStatisticsSnapshot, CostSummary, DEFAULT_HISTORY_LIMIT,
-    Evidence, HistoryCursor, HistoryQuery, MetricAvailability, ModelMatchState, ObservationUnit,
-    Source, StatisticsRecordKind, UsageReportStatus,
+    AgentKey, AgentStatisticsPage, AgentStatisticsSnapshot, CostGroup, CostGroupBy, CostGroupKey,
+    CostProjection, CostQuery, CostScope, CostSummary, DEFAULT_HISTORY_LIMIT, Evidence,
+    HistoryCursor, HistoryQuery, MetricAvailability, ModelMatchState, ObservationUnit, Source,
+    StatisticsRecordKind, UsageReportStatus,
 };
+/// Half-open interval in UTC Unix seconds for a committed cost query.
+pub type CostTimeRange = std::ops::Range<i64>;
+
 pub use pl_tool::mcp::{McpAvailabilityDescriptor, McpHealthSnapshot, McpServerDescriptor};
 pub(crate) use pl_tool::request_user_input::UserQuestionOption;
 pub use pl_tool::request_user_input::{AGENT_SESSION_PLAN_CONFIRMATION_QUESTION_ID, UserQuestion};

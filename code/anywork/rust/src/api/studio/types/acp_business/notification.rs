@@ -110,7 +110,8 @@ pub enum BridgeAcpCompactionStatus {
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct BridgeAcpCost {
-    pub amount: f64,
+    /// Unclassified peer diagnostic; not an amount in the product ledger.
+    pub amount: String,
     pub currency: String,
     pub meta: Option<BridgeAcpMeta>,
 }

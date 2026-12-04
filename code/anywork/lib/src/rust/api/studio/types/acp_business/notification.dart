@@ -115,7 +115,8 @@ sealed class BridgeAcpContentField with _$BridgeAcpContentField {
 }
 
 class BridgeAcpCost {
-  final double amount;
+  /// Unclassified peer diagnostic; not an amount in the product ledger.
+  final String amount;
   final String currency;
   final Map<String, BridgeAcpJsonValue>? meta;
 

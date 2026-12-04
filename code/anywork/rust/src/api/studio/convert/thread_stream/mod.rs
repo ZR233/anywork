@@ -12,7 +12,7 @@ use pl_studio_runtime::plan_tool::{
 };
 use pl_studio_runtime::{
     AcpDirectoryActivity, BudgetLimitKind, BudgetLimitSnapshot, McpAvailabilityDescriptor,
-    McpHealthSnapshot, McpServerDescriptor, PromptPrefixChangedReason, RuntimeCostAmount, Thread,
+    McpHealthSnapshot, McpServerDescriptor, PromptPrefixChangedReason, Thread,
     ThreadRuntimeLiveUsage, ThreadRuntimeSnapshot, ThreadRuntimeUsage, ThreadRuntimeUsageState,
     ThreadStatus, TodoItem, TodoListSnapshot, TodoStatus, Turn, TurnCancellationCause,
     TurnCompletion, TurnPhase, TurnRolloverOutcome, TurnState,
@@ -570,17 +570,7 @@ pub(super) fn runtime_usage(value: ThreadRuntimeUsage) -> BridgeThreadRuntimeUsa
         inference_count: value.inference_count,
         total_tokens: value.total_tokens,
         cache_usage: cache_usage(value.cache_usage),
-        estimated_costs: value
-            .estimated_costs
-            .into_iter()
-            .map(runtime_cost)
-            .collect(),
-        estimated_cache_savings: value
-            .estimated_cache_savings
-            .into_iter()
-            .map(runtime_cost)
-            .collect(),
-        has_unpriced_usage: value.has_unpriced_usage,
+        costs: (&value.costs).into(),
         prompt_generation: value.prompt_generation,
         prompt_cache_policy: value.prompt_cache_policy,
         prefix_changed_reason: value
@@ -646,13 +636,6 @@ fn prompt_prefix_changed_reason(
         PromptPrefixChangedReason::ContextRecovered => {
             BridgePromptPrefixChangedReason::ContextRecovered
         }
-    }
-}
-
-fn runtime_cost(value: RuntimeCostAmount) -> BridgeRuntimeCostAmount {
-    BridgeRuntimeCostAmount {
-        currency: value.currency,
-        amount: value.amount,
     }
 }
 
@@ -743,12 +726,22 @@ mod tests {
             inference_count: 1,
             total_tokens: 15,
             cache_usage: Default::default(),
-            estimated_costs: vec![RuntimeCostAmount {
-                currency: "USD".into(),
-                amount: 0.125,
-            }],
-            estimated_cache_savings: Vec::new(),
-            has_unpriced_usage: false,
+            costs: pl_studio_runtime::CostSummary {
+                standard: pl_studio_statistics::CostTotals {
+                    completeness: pl_studio_statistics::CostCompleteness::Complete,
+                    amounts: vec![pl_studio_statistics::CurrencyTotal {
+                        currency: "USD".parse().unwrap(),
+                        known_amount: "0.125".parse().unwrap(),
+                        estimated_amount: Some("0.125".parse().unwrap()),
+                        confirmed_amount: None,
+                    }],
+                    ..Default::default()
+                },
+                actual: pl_studio_statistics::CostTotals {
+                    completeness: pl_studio_statistics::CostCompleteness::Unknown,
+                    ..Default::default()
+                },
+            },
             prompt_generation: None,
             prompt_cache_policy: None,
             prefix_changed_reason: None,
@@ -770,11 +763,12 @@ mod tests {
         assert_eq!(reason.issue.reason, BridgeUsageGapReason::NonTerminalSample);
         assert_eq!(reason.calls, 1);
         assert_eq!(bridge.total_tokens, 15);
-        let [cost] = bridge.estimated_costs.as_slice() else {
+        let [cost] = bridge.costs.standard.amounts.as_slice() else {
             panic!("expected the frozen cost to survive the bridge")
         };
         assert_eq!(cost.currency, "USD");
-        assert_eq!(cost.amount, 0.125);
+        assert_eq!(cost.known_amount, "0.125");
+        assert!(bridge.costs.actual.amounts.is_empty());
     }
 
     #[test]

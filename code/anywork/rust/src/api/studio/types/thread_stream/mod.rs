@@ -2,6 +2,7 @@
 //!
 //! Open JSON leaves are converted to explicitly named `*_json` strings at the bridge boundary.
 
+use super::cost::BridgeCostSummary;
 use serde::{Deserialize, Serialize};
 
 // 活动/存储 DTO 定义在兄弟模块 `thread_activity`，由 `types` 重导出；这里显式引入，不复制定义，
@@ -381,9 +382,7 @@ pub struct BridgeThreadRuntimeUsage {
     pub inference_count: u64,
     pub total_tokens: u64,
     pub cache_usage: BridgeCacheUsageSummary,
-    pub estimated_costs: Vec<BridgeRuntimeCostAmount>,
-    pub estimated_cache_savings: Vec<BridgeRuntimeCostAmount>,
-    pub has_unpriced_usage: bool,
+    pub costs: BridgeCostSummary,
     pub prompt_generation: Option<u64>,
     pub prompt_cache_policy: Option<String>,
     pub prefix_changed_reason: Option<BridgePromptPrefixChangedReason>,
@@ -576,13 +575,6 @@ pub enum BridgeTodoStatus {
     Pending,
     InProgress,
     Completed,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct BridgeRuntimeCostAmount {
-    pub currency: String,
-    pub amount: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

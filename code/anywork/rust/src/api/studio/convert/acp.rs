@@ -23,6 +23,7 @@ pub(crate) fn bridge_acp_account_settings(
     account: pl_studio_runtime::AcpAccountSettings,
 ) -> BridgeAcpAccountSettings {
     BridgeAcpAccountSettings {
+        billing_policy: account.billing_policy.map(Into::into),
         account_id: account.account_id,
         name: account.name,
         template: account.template.map(bridge_acp_provider),
@@ -63,8 +64,17 @@ pub(crate) fn update_acp_account_request(
     operation_id: String,
     expected_document_revision: Option<u64>,
     account: BridgeAcpAccountUpdate,
-) -> pl_studio_runtime::UpdateAcpAccountRequest {
-    pl_studio_runtime::UpdateAcpAccountRequest {
+) -> Result<pl_studio_runtime::UpdateAcpAccountRequest, crate::api::studio::types::BridgeError> {
+    use crate::api::studio::types::billing::BridgeAcpBillingPolicyUpdate;
+
+    let billing_policy = match account.billing_policy {
+        None => None,
+        Some(BridgeAcpBillingPolicyUpdate::Clear) => Some(super::billing::policy_intent(None)?),
+        Some(BridgeAcpBillingPolicyUpdate::Set { policy }) => {
+            Some(super::billing::policy_intent(Some(policy))?)
+        }
+    };
+    Ok(pl_studio_runtime::UpdateAcpAccountRequest {
         operation_id,
         expected_document_revision,
         account: pl_studio_runtime::AcpAccountUpdate {
@@ -75,8 +85,9 @@ pub(crate) fn update_acp_account_request(
             args: account.args,
             env: account.env.into_iter().collect(),
             enabled: account.enabled,
+            billing_policy,
         },
-    }
+    })
 }
 
 fn protocol_provider(provider: BridgeAcpProvider) -> pl_studio_runtime::AcpProvider {

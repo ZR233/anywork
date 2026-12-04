@@ -5,6 +5,7 @@
 
 import '../../../frb_generated.dart';
 import 'acp_install.dart';
+import 'billing.dart';
 import 'command.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
@@ -31,6 +32,7 @@ class BridgeAcpAccountCatalog {
 
 /// canonical 设置中的一条 ACP 接入编辑投影。
 class BridgeAcpAccountSettings {
+  final BridgeBillingPolicy? billingPolicy;
   final String accountId;
   final String name;
   final BridgeAcpProvider? template;
@@ -44,6 +46,7 @@ class BridgeAcpAccountSettings {
   final BigInt connectionRevision;
 
   const BridgeAcpAccountSettings({
+    this.billingPolicy,
     required this.accountId,
     required this.name,
     this.template,
@@ -57,6 +60,7 @@ class BridgeAcpAccountSettings {
 
   @override
   int get hashCode =>
+      billingPolicy.hashCode ^
       accountId.hashCode ^
       name.hashCode ^
       template.hashCode ^
@@ -72,6 +76,7 @@ class BridgeAcpAccountSettings {
       identical(this, other) ||
       other is BridgeAcpAccountSettings &&
           runtimeType == other.runtimeType &&
+          billingPolicy == other.billingPolicy &&
           accountId == other.accountId &&
           name == other.name &&
           template == other.template &&
@@ -139,6 +144,7 @@ class BridgeAcpAccountTemplate {
 
 /// 保存一条接入的唯一意图。
 class BridgeAcpAccountUpdate {
+  final BridgeAcpBillingPolicyUpdate? billingPolicy;
   final String accountId;
   final String name;
   final BridgeAcpProvider? template;
@@ -148,6 +154,7 @@ class BridgeAcpAccountUpdate {
   final bool enabled;
 
   const BridgeAcpAccountUpdate({
+    this.billingPolicy,
     required this.accountId,
     required this.name,
     this.template,
@@ -159,6 +166,7 @@ class BridgeAcpAccountUpdate {
 
   @override
   int get hashCode =>
+      billingPolicy.hashCode ^
       accountId.hashCode ^
       name.hashCode ^
       template.hashCode ^
@@ -172,6 +180,7 @@ class BridgeAcpAccountUpdate {
       identical(this, other) ||
       other is BridgeAcpAccountUpdate &&
           runtimeType == other.runtimeType &&
+          billingPolicy == other.billingPolicy &&
           accountId == other.accountId &&
           name == other.name &&
           template == other.template &&

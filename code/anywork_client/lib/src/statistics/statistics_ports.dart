@@ -136,7 +136,20 @@ StatisticsRepository createStatisticsRepository({
   required String owner,
 }) => StatisticsRepositoryImpl(feed: feed, owner: owner);
 
-/// Unfiltered committed ledger read, separate from the performance observation feed.
+/// Optional grouping of committed costs; names match the HTTP query.
+enum UsageCostGroupBy { agent, account, model, purpose, utcDay }
+
+/// Committed ledger read, separate from the performance observation feed.
 abstract interface class UsageCostQueryPort {
-  Future<GlobalCostProjection> queryUsageCosts();
+  /// Without IDs, selects the global scope. [agentId] requires [sessionId],
+  /// and [accountId] excludes both. Supply both UTC Unix-second bounds or
+  /// neither; [startUtc] is inclusive and [endUtc] exclusive.
+  Future<GlobalCostProjection> queryUsageCosts({
+    String? sessionId,
+    String? agentId,
+    String? accountId,
+    int? startUtc,
+    int? endUtc,
+    UsageCostGroupBy? groupBy,
+  });
 }

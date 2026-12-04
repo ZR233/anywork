@@ -1,3 +1,4 @@
+use crate::api::studio::types::billing::BridgeBillingPolicy;
 use crate::api::studio::types::{
     AccountModelInput, AccountSecretInput, BridgeAccountAuthenticationIntent,
     BridgeAccountSettingsDto, BridgeAcpAccountSettings, BridgeAcpAuthSnapshot,
@@ -43,7 +44,8 @@ pub struct BridgeAccountSummary {
     pub chatgpt_account: Option<crate::api::studio::types::BridgeChatGptAccountInfo>,
     pub is_default: bool,
     pub billing_kind: Option<BridgeBillingKind>,
-    pub billing_kind_override: Option<BridgeBillingKind>,
+    pub billing_policy: Option<BridgeBillingPolicy>,
+    pub billing_policy_override: Option<BridgeBillingPolicy>,
     pub credential_ready: Option<bool>,
     pub usage_query_revision: Option<u64>,
     /// Configured availability only; absent for Native, not a connection/authentication result.

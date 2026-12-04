@@ -4,6 +4,8 @@
 // ignore_for_file: invalid_use_of_internal_member, unused_import, unnecessary_import
 
 import '../../../../frb_generated.dart';
+import '../../types/billing.dart';
+import '../../types/cost.dart';
 import '../../types/error.dart';
 import '../../types/thread_stream.dart';
 
@@ -11,7 +13,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'agent.freezed.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `hash`, `hash`, `hash`, `hash`, `hash`, `hash`, `hash`, `hash`, `hash`, `hash`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `hash`, `hash`, `hash`, `hash`, `hash`, `hash`, `hash`, `hash`, `hash`
 
 class BridgeActiveStatistics {
   final String instanceId;
@@ -68,31 +70,6 @@ class BridgeActiveStatistics {
           evidence == other.evidence &&
           sourceSequence == other.sourceSequence &&
           elapsedMs == other.elapsedMs;
-}
-
-class BridgeAgentCostSummary {
-  /// One entry per currency; amounts are never summed across currencies.
-  final List<BridgeCurrencyCost> currencies;
-  final BigInt observationsWithoutCost;
-
-  const BridgeAgentCostSummary({
-    required this.currencies,
-    required this.observationsWithoutCost,
-  });
-
-  static Future<BridgeAgentCostSummary> default_() => RustLib.instance.api
-      .crateApiStudioStatisticsTypesAgentBridgeAgentCostSummaryDefault();
-
-  @override
-  int get hashCode => currencies.hashCode ^ observationsWithoutCost.hashCode;
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is BridgeAgentCostSummary &&
-          runtimeType == other.runtimeType &&
-          currencies == other.currencies &&
-          observationsWithoutCost == other.observationsWithoutCost;
 }
 
 /// Identity of one session member the statistics are keyed by; a session id, an agent id and a
@@ -192,7 +169,7 @@ class BridgeAgentStatisticsSnapshot {
   final BridgeContextStatistics? context;
   final BridgeCompletedStatistics? lastCompleted;
   final BridgeAgentUsageTotals totals;
-  final BridgeAgentCostSummary cost;
+  final BridgeCostSummary costs;
   final BridgeStatisticsHealth health;
 
   const BridgeAgentStatisticsSnapshot({
@@ -204,7 +181,7 @@ class BridgeAgentStatisticsSnapshot {
     this.context,
     this.lastCompleted,
     required this.totals,
-    required this.cost,
+    required this.costs,
     required this.health,
   });
 
@@ -218,7 +195,7 @@ class BridgeAgentStatisticsSnapshot {
       context.hashCode ^
       lastCompleted.hashCode ^
       totals.hashCode ^
-      cost.hashCode ^
+      costs.hashCode ^
       health.hashCode;
 
   @override
@@ -234,7 +211,7 @@ class BridgeAgentStatisticsSnapshot {
           context == other.context &&
           lastCompleted == other.lastCompleted &&
           totals == other.totals &&
-          cost == other.cost &&
+          costs == other.costs &&
           health == other.health;
 }
 
@@ -285,6 +262,7 @@ class BridgeCompletedStatistics {
   final BigInt? ttftMillis;
   final BigInt? responseMillis;
   final BridgeUsageCounters usage;
+  final BridgeUsageCosts costs;
   final BridgeUsageReportStatus usageStatus;
   final BridgeStatisticsEvidence evidence;
 
@@ -298,6 +276,7 @@ class BridgeCompletedStatistics {
     this.ttftMillis,
     this.responseMillis,
     required this.usage,
+    required this.costs,
     required this.usageStatus,
     required this.evidence,
   });
@@ -313,6 +292,7 @@ class BridgeCompletedStatistics {
       ttftMillis.hashCode ^
       responseMillis.hashCode ^
       usage.hashCode ^
+      costs.hashCode ^
       usageStatus.hashCode ^
       evidence.hashCode;
 
@@ -330,6 +310,7 @@ class BridgeCompletedStatistics {
           ttftMillis == other.ttftMillis &&
           responseMillis == other.responseMillis &&
           usage == other.usage &&
+          costs == other.costs &&
           usageStatus == other.usageStatus &&
           evidence == other.evidence;
 }
@@ -364,47 +345,6 @@ class BridgeContextStatistics {
           sizeTokens == other.sizeTokens &&
           previousUsedTokens == other.previousUsedTokens &&
           observedAt == other.observedAt;
-}
-
-class BridgeCurrencyCost {
-  final String currency;
-  final double? nativeEstimated;
-  final double? reportedAcpAttributed;
-
-  /// Peer-reported lifetime cost of the remote sessions; display only, never added.
-  final double? reportedAcpLifetime;
-  final double? knownAttributedTotal;
-  final BridgeStatisticsCompleteness completeness;
-
-  const BridgeCurrencyCost({
-    required this.currency,
-    this.nativeEstimated,
-    this.reportedAcpAttributed,
-    this.reportedAcpLifetime,
-    this.knownAttributedTotal,
-    required this.completeness,
-  });
-
-  @override
-  int get hashCode =>
-      currency.hashCode ^
-      nativeEstimated.hashCode ^
-      reportedAcpAttributed.hashCode ^
-      reportedAcpLifetime.hashCode ^
-      knownAttributedTotal.hashCode ^
-      completeness.hashCode;
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is BridgeCurrencyCost &&
-          runtimeType == other.runtimeType &&
-          currency == other.currency &&
-          nativeEstimated == other.nativeEstimated &&
-          reportedAcpAttributed == other.reportedAcpAttributed &&
-          reportedAcpLifetime == other.reportedAcpLifetime &&
-          knownAttributedTotal == other.knownAttributedTotal &&
-          completeness == other.completeness;
 }
 
 /// Stable keyset position of one history record.
@@ -545,39 +485,6 @@ enum BridgeStatisticsCompleteness {
   unknown,
 }
 
-/// One terminal's monetary contribution; `amount` is `None` when only the currency is known.
-class BridgeStatisticsCostObservation {
-  final double? amount;
-  final String currency;
-  final BridgeStatisticsCostSource source;
-
-  const BridgeStatisticsCostObservation({
-    this.amount,
-    required this.currency,
-    required this.source,
-  });
-
-  @override
-  int get hashCode => amount.hashCode ^ currency.hashCode ^ source.hashCode;
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is BridgeStatisticsCostObservation &&
-          runtimeType == other.runtimeType &&
-          amount == other.amount &&
-          currency == other.currency &&
-          source == other.source;
-}
-
-enum BridgeStatisticsCostSource {
-  priceEstimate,
-  noCharge,
-  unpriced,
-  disabled,
-  legacyUnknown,
-}
-
 enum BridgeStatisticsEvidence { measured, estimated, unknown }
 
 class BridgeStatisticsHealth {
@@ -665,7 +572,8 @@ class BridgeTerminalObservation {
   final BridgeTimingObservation timing;
   final BridgeUsageReportStatus usageStatus;
   final BridgeStatisticsEvidence evidence;
-  final BridgeStatisticsCostObservation? cost;
+  final BridgeUsageCosts costs;
+  final BridgeAcpPromptCostScope? acpCostScope;
 
   const BridgeTerminalObservation({
     required this.recordId,
@@ -687,7 +595,8 @@ class BridgeTerminalObservation {
     required this.timing,
     required this.usageStatus,
     required this.evidence,
-    this.cost,
+    required this.costs,
+    this.acpCostScope,
   });
 
   @override
@@ -711,7 +620,8 @@ class BridgeTerminalObservation {
       timing.hashCode ^
       usageStatus.hashCode ^
       evidence.hashCode ^
-      cost.hashCode;
+      costs.hashCode ^
+      acpCostScope.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -737,7 +647,8 @@ class BridgeTerminalObservation {
           timing == other.timing &&
           usageStatus == other.usageStatus &&
           evidence == other.evidence &&
-          cost == other.cost;
+          costs == other.costs &&
+          acpCostScope == other.acpCostScope;
 }
 
 class BridgeTimingObservation {
