@@ -130,25 +130,13 @@ type ScopeScanner = dyn Fn(&ConfigPaths, &pl_model::config::AgentModelConfig, &M
 
 type CatalogPublisher = dyn Fn(McpCatalogSnapshot) + Send + Sync;
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct McpCatalogResource {
     scopes: Arc<Mutex<BTreeMap<McpScope, ScopeResourceState>>>,
     write_lock: Arc<Mutex<()>>,
     publisher: Arc<OnceLock<Box<CatalogPublisher>>>,
     #[cfg(test)]
     scan: Option<Arc<ScopeScanner>>,
-}
-
-impl Default for McpCatalogResource {
-    fn default() -> Self {
-        Self {
-            scopes: Arc::default(),
-            write_lock: Arc::default(),
-            publisher: Arc::default(),
-            #[cfg(test)]
-            scan: None,
-        }
-    }
 }
 
 impl McpCatalogResource {
