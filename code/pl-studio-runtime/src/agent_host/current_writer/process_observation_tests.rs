@@ -200,7 +200,10 @@ async fn exercise_lua_wait(nested: bool, installed: bool, cancel: bool) -> Resul
                 .and_then(|text| text.strip_prefix("entered wait\ncontinued\n"))
                 .context("Lua resumed with the installed return")?,
         )?;
-        assert_eq!(&returned, delivery.output.data().unwrap());
+        let mut expected = delivery.output.data().unwrap().clone();
+        assert!(expected["signal"].is_null());
+        expected.as_object_mut().unwrap().remove("signal");
+        assert_eq!(returned, expected);
     }
     let refs = saved_command_resources(delivery.output.details())?;
     assert_eq!(refs.len(), 2);

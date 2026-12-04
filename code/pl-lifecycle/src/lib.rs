@@ -40,6 +40,7 @@ mod error;
 mod member;
 mod registration;
 mod scope;
+mod task_completion;
 mod worker;
 
 pub use error::{
@@ -49,6 +50,7 @@ pub use error::{
 pub use member::{Managed, ManagedResource};
 pub use registration::Registration;
 pub use scope::{ScopeHandle, ScopeOwner};
+pub use task_completion::TaskCompletion;
 pub use tokio::runtime::Handle;
 pub use tokio::time::Instant;
 pub use tokio_util::sync::CancellationToken;

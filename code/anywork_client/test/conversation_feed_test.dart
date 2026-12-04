@@ -43,7 +43,7 @@ final class _QueryFeed extends TestConversationFeed {
     eof: false,
   );
   (String, int)? olderArgs;
-  (int?, int?)? memberArgs;
+  (int?, int?, String?, int)? memberArgs;
   (BodyRef, int, int)? bodyArgs;
   @override
   Future<TimelinePatch> loadOlder({
@@ -55,12 +55,14 @@ final class _QueryFeed extends TestConversationFeed {
   }
 
   @override
-  Future<List<WorkGroupMember>> loadWorkGroupMembers({
+  Future<WorkGroupMemberPage> loadWorkGroupMembers({
     int? afterSeq,
     int? beforeSeq,
+    String? cursor,
+    int limit = 32,
   }) async {
-    memberArgs = (afterSeq, beforeSeq);
-    return members;
+    memberArgs = (afterSeq, beforeSeq, cursor, limit);
+    return WorkGroupMemberPage(members: members, next: cursor);
   }
 
   @override
@@ -412,15 +414,20 @@ void main() {
       same(raw.older),
     );
     expect(
-      await handle.loadWorkGroupMembers(afterSeq: 3, beforeSeq: 20),
-      same(raw.members),
+      (await handle.loadWorkGroupMembers(
+        afterSeq: 3,
+        beforeSeq: 20,
+        cursor: "member-cursor",
+        limit: 4,
+      )).members,
+      raw.members,
     );
     expect(
       await handle.readBodyWindow(reference: body, offset: 4, maxBytes: 2),
       same(raw.window),
     );
     expect(raw.olderArgs, ('opaque-before', 9));
-    expect(raw.memberArgs, (3, 20));
+    expect(raw.memberArgs, (3, 20, 'member-cursor', 4));
     expect(raw.bodyArgs, (body, 4, 2));
     expect(fixture.repository.sessionState('thread')!.meta, same(before));
   });

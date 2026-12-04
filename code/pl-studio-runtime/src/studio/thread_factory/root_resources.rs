@@ -14,19 +14,10 @@ use pl_tool::workspace::{AgentWorkspace, ToolWorkspace};
 use std::collections::BTreeMap;
 
 impl StudioThreadFactory {
-    pub(in crate::studio) async fn prepare_root_thread(
-        &self,
-        request: ThreadPreparation,
-    ) -> Result<StudioThreadSpec, ThreadAssemblyError> {
-        super::native_assembly::NativeThreadAssemblyBuilder::root(self, request)
-            .assemble()
-            .await
-    }
-
     /// Root pipeline. Shared steps are reservation, canonical root resolution, assignment,
     /// session resources, tool binding, project freeze, persistence, export history, model
     /// binding, spec composition, worktree confirmation, and enrolled export.
-    pub(super) async fn assemble_native_root(
+    pub(in crate::studio) async fn prepare_root_thread(
         &self,
         request: ThreadPreparation,
     ) -> Result<StudioThreadSpec, ThreadAssemblyError> {

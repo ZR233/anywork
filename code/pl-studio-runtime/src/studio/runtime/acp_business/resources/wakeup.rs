@@ -530,7 +530,6 @@ mod tests {
                         id: "choice".into(),
                         header: "Choice".into(),
                         question: "Continue?".into(),
-                        is_secret: false,
                         options: None,
                     }],
                     "ask".into(),

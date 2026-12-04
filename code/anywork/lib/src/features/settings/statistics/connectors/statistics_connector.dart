@@ -7,6 +7,7 @@ import '../widgets/cost_statistics_panel.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../state/statistics_view_state.dart';
 import '../view_models/statistics_view_model.dart';
 import '../views/statistics_view.dart';
 
@@ -59,7 +60,10 @@ class _StatisticsConnectorState extends ConsumerState<StatisticsConnector> {
     final state = ref.watch(statisticsViewModelProvider);
     final viewModel = ref.read(statisticsViewModelProvider.notifier);
     final query = _query;
-    final ledger = widget.visible ? ref.watch(costLedgerProvider(query)) : null;
+    final ledger =
+        widget.visible && state.section == StatisticsSection.summaries
+        ? ref.watch(costLedgerProvider(query))
+        : null;
     return StatisticsView(
       costStatistics: ledger == null
           ? null
@@ -80,7 +84,7 @@ class _StatisticsConnectorState extends ConsumerState<StatisticsConnector> {
       onObservationFiltersChanged: viewModel.selectObservations,
       onMismatchesOnlyChanged: viewModel.setMismatchesOnly,
       onRefresh: () {
-        ref.invalidate(costLedgerProvider(query));
+        if (ledger != null) ref.invalidate(costLedgerProvider(query));
         setState(
           () => _endUtc = DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000,
         );
@@ -88,6 +92,7 @@ class _StatisticsConnectorState extends ConsumerState<StatisticsConnector> {
       },
       onSectionChanged: viewModel.selectSection,
       onPageChanged: viewModel.selectPage,
+      onOpenHistoryForModel: viewModel.openHistoryForModel,
     );
   }
 }

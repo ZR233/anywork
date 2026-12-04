@@ -891,10 +891,17 @@ class _SubmissionConversationFeed implements ConversationFeedHandle {
   Future<TimelinePatch> loadOlder({required String cursor, int limit = 50}) =>
       original.loadOlder(cursor: cursor, limit: limit);
   @override
-  Future<List<WorkGroupMember>> loadWorkGroupMembers({
+  Future<WorkGroupMemberPage> loadWorkGroupMembers({
     int? afterSeq,
     int? beforeSeq,
-  }) => original.loadWorkGroupMembers(afterSeq: afterSeq, beforeSeq: beforeSeq);
+    String? cursor,
+    int limit = 32,
+  }) => original.loadWorkGroupMembers(
+    afterSeq: afterSeq,
+    beforeSeq: beforeSeq,
+    cursor: cursor,
+    limit: limit,
+  );
   @override
   Future<BodyWindow> readBodyWindow({
     required BodyRef reference,

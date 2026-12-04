@@ -37,9 +37,11 @@ abstract class BridgeConversationFeed implements RustOpaqueInterface {
     required int limit,
   });
 
-  Future<List<BridgeWorkGroupMember>> loadWorkGroupMembers({
+  Future<BridgeWorkGroupMemberPage> loadWorkGroupMembers({
     BigInt? afterSeq,
     BigInt? beforeSeq,
+    String? cursor,
+    required int limit,
   });
 
   /// The first event is the backend's initial Timeline Reset. A single consumer pulls in order.

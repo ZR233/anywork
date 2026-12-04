@@ -108,7 +108,7 @@ pub use studio::{DraftStartRequest, DraftStartState};
 pub use timeline::{
     BodyRef, BodyWindow, ConversationEvent, ConversationFeed, LiveStatusPhase, LiveStatusSnapshot,
     SessionDetailKind, SessionDetailWindow, SessionMetaSnapshot, TimelineItem, TimelinePatch,
-    WorkGroupMember, WorkGroupStatus,
+    WorkGroupMember, WorkGroupMemberPage, WorkGroupStatus,
 };
 pub use worker_assets::RemoteHelperSource;
 
@@ -207,10 +207,6 @@ mod acp_transport_fixture;
 )]
 #[path = "../tests/support/mod.rs"]
 pub(crate) mod runtime_test_support;
-
-#[cfg(test)]
-#[path = "../tests/support/timeline.rs"]
-mod test_fixture_timeline;
 
 #[cfg(test)]
 #[path = "../../pl-tool/tests/support/binding_host.rs"]

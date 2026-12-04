@@ -651,6 +651,59 @@ void main() {
     },
   );
 
+  testWidgets('file change opens the published body window on demand', (
+    tester,
+  ) async {
+    const changeBody = 'Original file change';
+    final reference = BodyRef(
+      databaseId: 'history',
+      ownerEventId: 'file-event',
+      bodyKey: 'body',
+      bodyId: 'file-body',
+      role: 'body',
+      byteLength: changeBody.length,
+    );
+    final member = WorkGroupFileChange(
+      id: 'file-member',
+      seq: 1,
+      summary: 'src/main.rs',
+      payloadJson: jsonEncode({
+        'data': {
+          'path': 'src/main.rs',
+          'mediaType': 'text/x-rust',
+          'completedAt': 1000500,
+          'action': 'modified',
+        },
+      }),
+      bodies: [reference],
+    );
+    final reads = <BodyRef>[];
+    await tester.pumpWidget(
+      _host(
+        TimelineFeedContent(
+          identity: member,
+          isActive: () => true,
+          readBodyWindow: (ref, {required offset, required maxBytes}) async {
+            reads.add(ref);
+            return BodyWindow(
+              offset: offset,
+              text: changeBody,
+              totalBytes: reference.byteLength,
+              eof: true,
+            );
+          },
+          child: WorkGroupMemberView(member: member),
+        ),
+      ),
+    );
+    expect(reads, isEmpty);
+    await tester.tap(find.text('修改文件 · src/main.rs'));
+    await tester.pumpAndSettle();
+    expect(reads, [reference]);
+    expect(find.text('modified'), findsOneWidget);
+    expect(find.text(changeBody), findsOneWidget);
+  });
+
   testWidgets('FileChange, Skill, and Fallback render clean single-line rows', (
     tester,
   ) async {

@@ -1,5 +1,15 @@
+import 'package:anywork/src/l10n/app_localizations.dart';
+import 'package:anywork/src/app/theme/material3_theme.dart';
+
+import 'dart:convert';
+
+import 'package:anywork/src/features/conversation/acp/view_models/acp_tool_display_identity.dart';
+import 'package:anywork/src/features/conversation/timeline/tools/tool_item_view.dart';
+import 'package:anywork/src/features/conversation/timeline/widgets/timeline_expandable_item.dart';
+import 'package:gpt_markdown/custom_widgets/code_field.dart';
 import 'package:anywork/src/features/conversation/acp/state/acp_view_state.dart';
 import 'package:anywork/src/features/conversation/acp/view_models/acp_content_view_model.dart';
+import 'package:anywork/src/features/conversation/timeline/tools/support/run_code_detail_body.dart';
 import 'package:anywork/src/features/conversation/acp/widgets/acp_tool_card.dart';
 import 'package:anywork/src/features/conversation/timeline/tools/tool_item_registry.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_activity_row.dart';
@@ -12,6 +22,8 @@ import 'acp_components_support.dart';
 
 AcpTimelineToolCallItem _card({
   String? name,
+  AcpJsonValue? input,
+  bool isHostExecution = false,
   String? title,
   AcpJsonValue? output,
   AcpJsonObject? meta,
@@ -25,9 +37,11 @@ AcpTimelineToolCallItem _card({
       title: title,
       kind: AcpToolKindView.other,
       status: status,
+      rawInput: input,
       rawOutput: output,
     ),
     meta: meta,
+    isHostExecution: isHostExecution,
   );
   return AcpTimelineItemPresentation.toolCall(
     id: id.value,
@@ -40,6 +54,166 @@ AcpTimelineToolCallItem _card({
 }
 
 void main() {
+  testWidgets(
+    'run_code lifecycle titles are localized without ACP category metadata',
+    (tester) async {
+      for (final (locale, queued, running, succeeded, failed, unknown) in [
+        ('zh', '运行代码 排队中', '运行代码 运行中', '运行代码 · 已完成', '运行代码 失败', '运行代码'),
+        (
+          'en',
+          'Run code queued',
+          'Run code running',
+          'Run code · Completed',
+          'Run code failed',
+          'Run code',
+        ),
+      ]) {
+        for (final (status, expected) in [
+          (AcpToolCallStatusView.pending, queued),
+          (AcpToolCallStatusView.inProgress, running),
+          (AcpToolCallStatusView.completed, succeeded),
+          (AcpToolCallStatusView.failed, failed),
+          (null, unknown),
+        ]) {
+          final tool = mapAcpToolPresentation(
+            const AcpToolCallId('localized-host'),
+            AcpToolCallUpdateFieldsView(
+              name: 'anywork_run_code',
+              status: status,
+              kind: AcpToolKindView.execute,
+            ),
+            isHostExecution: true,
+          );
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: pureStudioTheme(),
+              locale: Locale(locale),
+              supportedLocales: AppLocalizations.supportedLocales,
+              localizationsDelegates: [
+                AppLocalizations.delegate,
+                ...GlobalMaterialLocalizations.delegates,
+              ],
+              home: Scaffold(body: TimelineToolItemView(item: tool)),
+            ),
+          );
+          await tester.pump();
+          final row = tester.widget<TimelineActivityRow>(
+            find.byType(TimelineActivityRow),
+          );
+          expect(row.label, expected);
+          expect(row.icon, Icons.code);
+          expect(row.meta, isNull);
+        }
+      }
+    },
+  );
+
+  test(
+    'bare anywork names require the Host owner and cannot override metadata',
+    () {
+      for (final host in [false, true]) {
+        expect(
+          _card(
+            name: ' anywork_run_code ',
+            isHostExecution: host,
+          ).tool.acpHostToolName,
+          host ? 'anywork_run_code' : isNull,
+        );
+        for (final meta in [
+          AcpJsonObject({'is_mcp_tool_call': AcpJsonBool(false)}),
+          AcpJsonObject({
+            'mcp': AcpJsonObject({
+              'server': AcpJsonString('other'),
+              'tool': AcpJsonString('anywork_run_code'),
+            }),
+          }),
+          AcpJsonObject({
+            'mcp': AcpJsonObject({
+              'server': AcpJsonString('anywork'),
+              'tool': AcpJsonString('anywork_exec'),
+            }),
+          }),
+        ]) {
+          expect(
+            acpToolDisplayIdentity(
+              name: 'anywork_run_code',
+              title: null,
+              meta: meta,
+              isHostExecution: host,
+            ).hostToolName,
+            isNull,
+          );
+        }
+      }
+    },
+  );
+
+  testWidgets('Host raw Lua and MCP RunInput share native run_code details', (
+    tester,
+  ) async {
+    const lua =
+        'local pid = tools["exec"]({command="pwd"})\nreturn proc.wait(pid)\n';
+    for (final (name, host, input) in [
+      ('anywork_run_code', true, lua),
+      (
+        'mcp__anywork__anywork_run_code',
+        false,
+        '{"input":${_json(lua)},"clientRequestId":"id"}',
+      ),
+      (
+        'mcp__anywork__anywork_run_code',
+        false,
+        '{"code":${_json(lua)},"args":{"env":"test"}}',
+      ),
+    ]) {
+      final card = _card(
+        name: name,
+        isHostExecution: host,
+        input: AcpJsonString(input),
+        output: const AcpJsonString('{"output":{"ok":true}}'),
+      );
+      await tester.pumpWidget(
+        acpTestApp(
+          SingleChildScrollView(
+            child: AcpToolCard(item: card, initiallyExpanded: true),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final row = tester
+          .widgetList<TimelineActivityRow>(find.byType(TimelineActivityRow))
+          .first;
+      expect(
+        row.label,
+        '运行代码 · 已完成 · local pid = tools["exec"]({command="pwd"})',
+      );
+      expect(row.meta, isNull);
+      expect(row.icon, Icons.code);
+      expect(find.byType(RunCodeDetailBody), findsOneWidget);
+      expect(find.byType(TimelineExpandableItem), findsOneWidget);
+      final blocks = tester
+          .widgetList<CodeField>(find.byType(CodeField))
+          .toList();
+      expect(blocks.first.name, 'lua');
+      expect(blocks.first.codes, lua);
+      expect(blocks.last.name, 'json');
+      expect(blocks.last.codes, '{\n  "ok": true\n}');
+      expect(
+        tester
+            .widget<TimelineToolItemView>(find.byType(TimelineToolItemView))
+            .item
+            .execution,
+        isNull,
+      );
+    }
+  });
+
+  test('recognized run_code RunInput decodes Lua without widening payload matching', () {
+    const input = '{"input":"return 42","clientRequestId":"request"}';
+    expect(decodeRunCodeArguments(input).code, 'return 42');
+    expect(hasCodeExecutionPayload(input), isFalse);
+  });
+
   test('AGY connection aliases preserve the exact underlying host name', () {
     final card = _card(name: 'mcp_anywork_0127d502_anywork_run_code');
     expect(card.tool.acpHostToolName, 'anywork_run_code');
@@ -456,3 +630,5 @@ void main() {
     },
   );
 }
+
+String _json(String value) => jsonEncode(value);

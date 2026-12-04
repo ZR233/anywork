@@ -4,6 +4,10 @@ use pl_model_openai_glm::models::{
     zhipu_responses_default_model_ids,
 };
 use pl_model_openai_mimo::models::{mimo_default_model_ids, models as mimo_models};
+use pl_model_openai_minimax::{
+    endpoint::{AccountKind as MiniMaxAccountKind, Region as MiniMaxRegion},
+    models as minimax,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::config::{
@@ -99,6 +103,16 @@ impl AccountCatalogRegistry {
             model_catalog("zhipu", zhipu_models(), zhipu_default_model_ids())?,
             zhipu_responses_catalog(),
             mimo_catalog()?,
+            model_catalog(
+                MiniMaxRegion::Global.catalog_id(),
+                minimax::models(MiniMaxRegion::Global),
+                minimax::MODEL_IDS,
+            )?,
+            model_catalog(
+                MiniMaxRegion::China.catalog_id(),
+                minimax::models(MiniMaxRegion::China),
+                minimax::MODEL_IDS,
+            )?,
             model_catalog("openai-compatible", Vec::new(), &[])?,
         ]
         .into_iter()
@@ -173,6 +187,51 @@ impl AccountCatalogRegistry {
                 "mimo",
             ),
         ];
+
+        for (region, kind, display_name, credential_env, description) in [
+            (
+                MiniMaxRegion::Global,
+                MiniMaxAccountKind::Api,
+                "MiniMax API",
+                "MINIMAX_API_KEY",
+                "MiniMax global pay-as-you-go API.",
+            ),
+            (
+                MiniMaxRegion::China,
+                MiniMaxAccountKind::Api,
+                "MiniMax China API",
+                "MINIMAX_CN_API_KEY",
+                "MiniMax China pay-as-you-go API.",
+            ),
+            (
+                MiniMaxRegion::Global,
+                MiniMaxAccountKind::MPlan,
+                "MiniMax M Plan",
+                "MINIMAX_M_PLAN_API_KEY",
+                "MiniMax global M Plan subscription.",
+            ),
+            (
+                MiniMaxRegion::China,
+                MiniMaxAccountKind::MPlan,
+                "MiniMax China M Plan",
+                "MINIMAX_CN_M_PLAN_API_KEY",
+                "MiniMax China M Plan subscription.",
+            ),
+        ] {
+            let mut endpoint = region.endpoint();
+            endpoint.name = display_name.into();
+            let mut preset = template(
+                region.template_id(kind),
+                endpoint,
+                minimax::RECOMMENDED_MODEL,
+                region.catalog_id(),
+                credential_env,
+                description,
+                "",
+            );
+            preset.icon_key = None;
+            templates.push(preset);
+        }
 
         let mut vertex_ai = template(
             "vertex-ai",

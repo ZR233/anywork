@@ -291,7 +291,7 @@ void main() {
                   id: agentSessionPlanConfirmationQuestionId,
                   header: 'Plan',
                   question: markdown,
-                  isSecret: false,
+
                   options: [],
                 ),
               ],
@@ -305,16 +305,22 @@ void main() {
       () => find.byKey(StudioDriverKeys.planDetails).evaluate().isNotEmpty,
       'new pending Plan opens',
     );
+    expect(
+      find.byKey(StudioDriverKeys.rightSidebarResizeHandle),
+      findsOneWidget,
+    );
+    expect(find.byType(TimelineConnector), findsOneWidget);
+    final pendingTimeline = tester.element(timelineFinder);
+    final pendingPlanState = tester.state(find.byType(PlanDetailView));
+    final feedback = tester.element(find.byKey(StudioDriverKeys.planApprove));
+    await tester.tap(find.byKey(StudioDriverKeys.rightSidebarExpandMode));
+    await tester.pump();
     expect(find.byKey(StudioDriverKeys.rightSidebarResizeHandle), findsNothing);
     expect(
       tester.getSize(find.byKey(StudioDriverKeys.planDetails)).width,
       tester.getSize(find.byType(AgentWorkspacePane)).width,
-      reason: '新待确认交互默认铺满会话阅读区，而非默认并排',
     );
     expect(find.byType(TimelineConnector), findsNothing);
-    final pendingTimeline = tester.element(timelineFinder);
-    final pendingPlanState = tester.state(find.byType(PlanDetailView));
-    final feedback = tester.element(find.byKey(StudioDriverKeys.planApprove));
     await tester.tap(find.byKey(StudioDriverKeys.rightSidebarExpandMode));
     await tester.pump();
     expect(

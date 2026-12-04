@@ -5,6 +5,7 @@ members = [
     "code/pl-protocol",
     "code/pl-model",
     "code/model-protocols/pl-model-openai-mimo",
+    "code/model-protocols/pl-model-openai-minimax",
     "code/model-protocols/pl-model-openai-xai",
     "code/model-protocols/pl-model-openai-deepseek",
     "code/model-protocols/pl-model-openai-glm",
@@ -203,6 +204,7 @@ pl-studio-statistics = { path = "code/pl-studio-statistics" }
 pl-studio-mcp = { path = "code/pl-studio-mcp" }
 pl-model = { path = "code/pl-model" }
 pl-model-openai-mimo = { path = "code/model-protocols/pl-model-openai-mimo" }
+pl-model-openai-minimax = { path = "code/model-protocols/pl-model-openai-minimax" }
 pl-model-openai-xai = { path = "code/model-protocols/pl-model-openai-xai" }
 pl-model-openai-deepseek = { path = "code/model-protocols/pl-model-openai-deepseek" }
 pl-model-openai-glm = { path = "code/model-protocols/pl-model-openai-glm" }

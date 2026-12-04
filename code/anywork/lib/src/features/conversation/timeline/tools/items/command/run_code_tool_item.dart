@@ -72,6 +72,14 @@ class RunCodeToolItem extends StructuredTimelineToolAdapter {
   }
 
   @override
+  String rowLabel(
+    AppLocalizations l10n,
+    TimelineToolPresentation item,
+    String? target, {
+    ToolAcceptanceProjection? acceptance,
+  }) => runCodeRowLabel(l10n, item.statusString, item.arguments);
+
+  @override
   String? rowTarget(AppLocalizations l10n, TimelineToolPresentation item) {
     final target = extractRunCodeTarget(item.arguments);
     return target.isEmpty ? null : target;

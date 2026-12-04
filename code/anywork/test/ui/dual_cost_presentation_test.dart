@@ -109,7 +109,7 @@ void main() {
       if (layout == CostOverviewLayout.detailed ||
           layout == CostOverviewLayout.dashboard) {
         expect(find.text('API attempts: 2/3 priced'), findsOneWidget);
-        expect(find.text('Confirmed: JPY 7'), findsOneWidget);
+        expect(find.text('Confirmed'), findsOneWidget);
       }
       expect(tester.takeException(), isNull);
     });
@@ -294,6 +294,11 @@ void main() {
     );
     final official = find.byKey(const ValueKey('model-standard-tariff'));
     final account = find.byKey(const ValueKey('model-account-tariff'));
+    expect(tester.getTopLeft(official).dy, tester.getTopLeft(account).dy);
+    expect(
+      tester.getTopLeft(official).dx,
+      lessThan(tester.getTopLeft(account).dx),
+    );
     expect(
       find.descendant(of: official, matching: find.text('official.example')),
       findsOneWidget,

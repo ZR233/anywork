@@ -6,6 +6,7 @@ import 'package:anywork/src/features/conversation/timeline/state/chat_item_prese
 import 'package:anywork/src/features/conversation/timeline/connectors/timeline_feed_body_connector.dart';
 import 'package:anywork/src/features/conversation/timeline/state/timeline_feed_projection.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/chat_item_view.dart';
+import 'package:anywork/src/features/conversation/timeline/views/question_receipt_view.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
 import 'package:anywork/src/shared/studio_markdown.dart';
@@ -53,9 +54,8 @@ void main() {
                           child: (wrap ?? (child) => child)(
                             ChatItemView(
                               item: item,
-                              bodyBuilder: (id, text) => SelectionArea(
-                                child: Text(text, key: ValueKey(id)),
-                              ),
+                              bodyBuilder: (id, text) =>
+                                  Text(text, key: ValueKey(id)),
                             ),
                           ),
                         ),
@@ -100,21 +100,15 @@ void main() {
       'userInput': {
         'interactionId': 'interaction',
         'questions': [
-          {'id': 'public-q', 'isSecret': false, 'optionCount': optionCount},
-          {'id': 'secret-q', 'isSecret': true, 'optionCount': 0},
+          {'id': 'public-q', 'optionCount': optionCount},
+          {'id': 'detail-q', 'optionCount': 0},
         ],
         'state': {
           'kind': cancelled ? 'cancelled' : 'resolved',
           'answers': [
-            if (reverseAnswers)
-              {'questionId': 'secret-q', 'answerCount': 1, 'redacted': true},
-            {
-              'questionId': 'public-q',
-              'answerCount': answerCount,
-              'redacted': false,
-            },
-            if (!reverseAnswers)
-              {'questionId': 'secret-q', 'answerCount': 1, 'redacted': true},
+            if (reverseAnswers) {'questionId': 'detail-q', 'answerCount': 1},
+            {'questionId': 'public-q', 'answerCount': answerCount},
+            if (!reverseAnswers) {'questionId': 'detail-q', 'answerCount': 1},
           ],
         },
       },
@@ -127,15 +121,16 @@ void main() {
       inlineBody('tool.user-input.question.0.option.1.label', 'Option B'),
       inlineBody('tool.user-input.answer.0.0', 'Option A'),
       inlineBody('tool.user-input.answer.0.1', 'free second'),
-      inlineBody('tool.user-input.question.1.header', 'PRIVATE HEADER'),
-      inlineBody('tool.user-input.question.1.body', 'PRIVATE QUESTION'),
-      inlineBody('tool.user-input.answer.1.0', 'secret-token-must-not-render'),
+      inlineBody('tool.user-input.question.1.header', 'Additional details'),
+      inlineBody('tool.user-input.question.1.body', 'Which label?'),
+      inlineBody('tool.user-input.answer.1.0', 'release-label'),
     ],
   );
 
   testWidgets(
-    'expanding a historical receipt reads public fields and never secret bodies',
+    'expanding and copying historical receipts reads body fields on demand',
     (tester) async {
+      final clipboard = _recordClipboard();
       final inline = receipt();
       final bodies = {for (final body in inline.bodies) body.key: body.inline!};
       final refs = [
@@ -168,7 +163,8 @@ void main() {
           ),
         ),
       )!;
-      final reads = <String>[];
+      const pagedAnswer = 'tool.user-input.answer.0.1';
+      final reads = <(String, int)>[];
       final identity = Object();
       await pumpReceipt(
         tester,
@@ -179,14 +175,16 @@ void main() {
           readBodyWindow:
               (reference, {required offset, required maxBytes}) async {
                 expect(reference.ownerEventId, 'event');
-                expect(offset, 0);
-                reads.add(reference.bodyKey);
+                reads.add((reference.bodyKey, offset));
                 final bytes = bodies[reference.bodyKey]!;
+                final end = reference.bodyKey == pagedAnswer && offset == 0
+                    ? 5
+                    : bytes.length;
                 return BodyWindow(
-                  offset: 0,
-                  text: utf8.decode(bytes),
+                  offset: offset,
+                  text: utf8.decode(bytes.sublist(offset, end)),
                   totalBytes: bytes.length,
-                  eof: true,
+                  eof: end == bytes.length,
                 );
               },
           child: child,
@@ -194,17 +192,19 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(reads, isEmpty);
+      final copy = find.byTooltip('复制问答');
+      expect(copy, findsNothing);
       await tester.tap(find.byKey(StudioDriverKeys.timelineUserInput('qa')));
       await tester.pumpAndSettle();
       expect(find.text('公开问题'), findsOneWidget);
       expect(find.text('Which option?'), findsOneWidget);
       expect(find.text('Option A'), findsNWidgets(2));
       expect(find.text('Option B'), findsOneWidget);
-      expect(find.text('free second'), findsOneWidget);
-      expect(find.text('敏感回答已隐藏'), findsOneWidget);
+      expect(find.text('free '), findsOneWidget);
+      expect(find.text('free second'), findsNothing);
       expect(find.text('公开原始记录'), findsNothing);
       expect(
-        reads,
+        reads.map((read) => read.$1),
         unorderedEquals([
           'tool.user-input.question.0.header',
           'tool.user-input.question.0.body',
@@ -212,10 +212,23 @@ void main() {
           'tool.user-input.question.0.option.1.label',
           'tool.user-input.answer.0.0',
           'tool.user-input.answer.0.1',
+          'tool.user-input.question.1.header',
+          'tool.user-input.question.1.body',
+          'tool.user-input.answer.1.0',
         ]),
       );
-      expect(find.textContaining('PRIVATE'), findsNothing);
-      expect(find.textContaining('secret-token'), findsNothing);
+      final displayReads = List.of(reads);
+      await tester.tap(copy);
+      await tester.pumpAndSettle();
+      expect(clipboard.single, _publicReceiptText);
+      expect(
+        reads.skip(displayReads.length),
+        unorderedEquals([...displayReads, (pagedAnswer, 5)]),
+      );
+      await tester.tap(find.byKey(StudioDriverKeys.timelineUserInput('qa')));
+      await tester.pumpAndSettle();
+      expect(copy, findsNothing);
+      expect(reads, hasLength(displayReads.length * 2 + 1));
       await tester.pumpWidget(const SizedBox.shrink());
       expect(tester.takeException(), isNull);
     },
@@ -223,8 +236,9 @@ void main() {
 
   for (final reversed in [false, true]) {
     testWidgets(
-      'questionId links answers with redaction even when answer order reversed=$reversed',
+      'questionId links answers when answer order reversed=$reversed',
       (tester) async {
+        final clipboard = _recordClipboard();
         await pumpReceipt(tester, receipt(reverseAnswers: reversed));
         final receiptHeader = find.byKey(
           StudioDriverKeys.timelineUserInput('qa'),
@@ -234,22 +248,70 @@ void main() {
         expect(find.text('已回答'), findsOneWidget);
         expect(find.text('2 个问题'), findsOneWidget);
         expect(find.text('公开问题'), findsNothing);
-        expect(find.text('敏感回答已隐藏'), findsNothing);
         await tester.tap(receiptHeader);
         await tester.pumpAndSettle();
         expect(find.text('公开问题'), findsOneWidget);
         expect(find.text('free second'), findsOneWidget);
-        expect(find.text('敏感回答已隐藏'), findsOneWidget);
-        expect(find.text('PRIVATE HEADER'), findsNothing);
-        expect(find.text('PRIVATE QUESTION'), findsNothing);
-        expect(find.text('secret-token-must-not-render'), findsNothing);
+        expect(find.text('Additional details'), findsOneWidget);
+        expect(find.text('Which label?'), findsOneWidget);
+        expect(find.text('release-label'), findsOneWidget);
         expect(find.text('公开原始记录'), findsNothing);
         expect(find.byType(TextField), findsNothing);
         expect(find.byType(Checkbox), findsNothing);
+        final selection = tester.state<SelectableRegionState>(
+          find.byType(SelectableRegion),
+        );
+        selection.selectAll(SelectionChangedCause.keyboard);
+        await tester.pump();
+        selection.contextMenuButtonItems
+            .firstWhere((item) => item.type == ContextMenuButtonType.copy)
+            .onPressed!();
+        await tester.pump();
+        expect(clipboard.single, contains('free second'));
+        await tester.tap(find.byTooltip('复制问答'));
+        await tester.pump();
+        expect(clipboard.last, _publicReceiptText);
         expect(tester.takeException(), isNull);
       },
     );
   }
+
+  testWidgets('collapsed receipt never calls the entries builder', (
+    tester,
+  ) async {
+    var builds = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: pureStudioTheme(),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(
+          body: TimelineQuestionReceiptView(
+            statusKind: 'resolved',
+            questionCount: 1,
+            entriesBuilder: (_) {
+              builds++;
+              return const [
+                TimelineQuestionReceiptEntry(bodies: [Text('ordinary answer')]),
+              ];
+            },
+          ),
+        ),
+      ),
+    );
+    expect(builds, 0);
+    final header = find.text('Questions');
+    await tester.tap(header);
+    await tester.pumpAndSettle();
+    expect(builds, greaterThan(0));
+    expect(find.text('ordinary answer'), findsOneWidget);
+    expect(find.byTooltip('Copy Q&A'), findsOneWidget);
+    await tester.tap(header);
+    await tester.pumpAndSettle();
+    final afterCollapse = builds;
+    await tester.pump();
+    expect(builds, afterCollapse);
+  });
 
   testWidgets(
     'cancelled receipt stays read-only without overflow in a narrow viewport',
@@ -321,11 +383,7 @@ void main() {
             },
             'userInput': {
               'questions': [
-                {
-                  'id': 'ordinary-q',
-                  'isSecret': false,
-                  'optionCount': optionCount,
-                },
+                {'id': 'ordinary-q', 'optionCount': optionCount},
               ],
               'state': {'kind': 'resolved', 'answers': []},
             },
@@ -412,18 +470,7 @@ void main() {
     'plan feedback preserves whitespace and clipboard contents verbatim',
     (tester) async {
       const feedback = '    keep the first indentation\n\nlast line  \n';
-      String? copied;
-      final messenger =
-          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
-        if (call.method == 'Clipboard.setData') {
-          copied = (call.arguments as Map)['text'] as String;
-        }
-        return null;
-      });
-      addTearDown(
-        () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
-      );
+      final clipboard = _recordClipboard();
       await pumpReceipt(
         tester,
         chatPresentation(
@@ -450,7 +497,7 @@ void main() {
           .onPressed!();
       await tester.pump();
       expect(rich, findsOneWidget);
-      expect(copied, feedback);
+      expect(clipboard.single, feedback);
       expect(tester.takeException(), isNull);
     },
   );
@@ -528,4 +575,34 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+}
+
+const _publicReceiptText =
+    '公开问题\n'
+    'Which option?\n'
+    '选项\n'
+    '- Option A\n'
+    '- Option B\n'
+    '你的回答\n'
+    '- Option A\n'
+    '- free second\n\n'
+    'Additional details\n'
+    'Which label?\n'
+    '你的回答\n'
+    '- release-label';
+
+List<String> _recordClipboard() {
+  final writes = <String>[];
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+    if (call.method == 'Clipboard.setData') {
+      writes.add((call.arguments as Map)['text'] as String);
+    }
+    return null;
+  });
+  addTearDown(
+    () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+  );
+  return writes;
 }

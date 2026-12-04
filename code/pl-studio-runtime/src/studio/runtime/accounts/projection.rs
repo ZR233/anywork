@@ -4,7 +4,7 @@ use anyhow::Result;
 use pl_model::config::AccountId;
 use url::Url;
 
-use crate::account_usage::account_usage_query_kind;
+use crate::account_usage::supports_account_usage;
 
 pub(super) fn read(
     runtime: &StudioRuntime,
@@ -37,14 +37,6 @@ pub(super) fn read(
                         .get(&crate::mode::ThreadModeId::auto())
                         .map(|route| &route.account_id);
                     for (id, account) in &desired.models.accounts {
-                        let usage = account
-                            .chatgpt_account
-                            .as_ref()
-                            .is_some_and(|info| info.codex.is_some())
-                            || account_usage_query_kind(
-                                account.template_id().map(|id| id.as_str()),
-                            )
-                            .is_some();
                         accounts.push(AccountSummary {
                             identity: AccountIdentity::Native {
                                 account_id: id.to_string(),
@@ -79,7 +71,7 @@ pub(super) fn read(
                                 set_default: true,
                                 edit: true,
                                 remove: true,
-                                query_usage: usage,
+                                query_usage: supports_account_usage(account),
                                 sync_models: account.discovery_profile()?.is_some(),
                                 edit_models: true,
                                 acp_auth: false,

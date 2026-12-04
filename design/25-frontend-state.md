@@ -1,6 +1,6 @@
 # 25 - 客户端、前端状态与资源生命周期
 
-Native 会话通过单一 `ConversationFeed` 观察端口向前端交付时间线增量补丁（`TimelinePatch`）、实时状态栏快照（`LiveStatusSnapshot`）、低频会话元数据（`SessionMetaSnapshot`）与按需大字段/工作组/历史页查询；客户端只持唯一有界展示列表与局部 UI 状态，不在 Dart 侧二次拼接 `Current` 与 `History` 或解析 `payload_json`。具体契约见 [07](./07-streaming.md) 与 [26](./26-timeline-content.md)。HTTP、FRB、SDK 与 Flutter 使用同一组强类型 DTO，不保留旧双 reader 端口或旧完成流 fallback。
+Native 会话通过单一 `ConversationFeed` 观察端口向前端交付时间线增量补丁（`TimelinePatch`）、实时状态栏快照（`LiveStatusSnapshot`）、低频会话元数据（`SessionMetaSnapshot`）与按需大字段/工作组/历史页查询；客户端只持唯一有界展示列表与局部 UI 状态，不在 Dart 侧二次拼接 `Current` 与 `History` 或解析 `payload_json`。具体契约见 [07](./07-streaming.md) 与 [26](./26-timeline-content.md)。HTTP、FRB、SDK 与 Flutter 使用同一组强类型 DTO。Flutter 不同时订阅旧双 reader 或旧完成流；HTTP 仍提供独立的只读 History 查询，不是 Flutter 会话观察的第二条路径。
 
 Rust 运行时持有业务权威事实；每个应用实例装配独立的纯 Dart 领域资源；`Riverpod` 组织呈现观察与视图模型，界面组件仅渲染与发出意图。性能统计采用 [§25.13](#2513-独立统计领域与呈现模块) 的独立模块，账号功能采用 [§25.14](#2514-账号分域与可预览呈现) 的分域仓储与纯呈现；其余领域保持现有客户端边界，不因局部演进要求全应用重写，也不为已迁移领域保留旧 Client 兼容入口。本文是客户端所有权、命令回执、输入草稿与页面导航的唯一权威契约。可靠历史与迁移见 [17](./17-studio-storage.md)，流协议见 [07](./07-streaming.md)，运行时与关闭见 [18](./18-studio-state.md)，界面见 [19](./19-studio-ui.md)，验证见 [24](./24-testing.md)。
 
@@ -42,7 +42,7 @@ flowchart LR
 | 模型统计汇总、推理强度和请求速度档位细分与调用历史 | Rust 统计所有者 | 独立 `StatisticsRepository` 归约器 | 所有者／统计材料来源；绑定页面可见需求与应用关闭（见 [§25.13](#2513-独立统计领域与呈现模块)） |
 | 按 Agent 的用量、实时速度、费用与调用历史 | Rust 唯一统计服务 | Client `AgentStatisticsRepository`（每个 `AgentKey` 一条按需共享的读 feed） | `AgentKey` 与快照 `ownerEpoch`/`revision`；最后一个观察者离开即关闭 feed，不取消采集（见 [§25.13](#2513-独立统计领域与呈现模块)） |
 | 轮次、活动、用量、交互与运行时元数据 | Rust 会话（`Thread`）所有者与 `SessionMetaLayer` | Client 单一 `ConversationSession` 归约器 | 会话 ID 与 `owner epoch`；选择切换结束观察，不终止轮次 |
-| 不可变历史与未入库内存拼接、封组 `WorkRange` 与 Flyer 增量补丁 | Rust `HistoryStore` + `TimelineDataLayer` | SDK 机械转发；Flutter `TimelineSessionOwner` 串行驱动 `InMemoryChatController` | `database_id`、稳定 `msg:<seq>`/`work:<first_seq>` 行身份、阅读代次 |
+| 已提交 History 的时间线、封组 `WorkRange` 与 Flyer 增量补丁 | Rust `HistoryStore` + `TimelineDataLayer` | SDK 机械转发；Flutter `TimelineSessionOwner` 串行驱动 `InMemoryChatController` | `database_id`、稳定 `msg:<seq>`/`work:<first_seq>` 行身份、阅读代次 |
 | 实时状态栏状态机（思考工作组/流式正文/压缩/重连） | Rust `LiveStatusDataLayer` | Client 发布不可变 `LiveStatusSnapshot` | 会话 ID 与状态机修订号；仅驱动 `LiveStatusBar`，不触发主时间线重建 |
 | 当前选中项目、会话 | Client 本地选择意图 | 选择控制器（Selection controller） | 选择身份；旧异步命令结果不得覆盖较新的选择意图 |
 | 输入文本、参数、路由与附件引用 | Client 草稿（受理后可靠附件归 Rust） | 草稿所有者与附件所有权账本（ownership ledger） | `DraftStamp + OperationId`；所有权明确转移或显式放弃 |
@@ -405,7 +405,7 @@ SSH 产品状态只表达当前显式连接：disconnected、connecting、ready�
 - **清晰的公开契约边界**：领域层公共入口仅暴露不可变值对象、复合身份、只读状态与 `StatisticsRepository` 接口契约；传输端口（Port）与构造能力仅供适配层与应用装配层调用，内部归约器、可写数据源与原生句柄一律不对外公开。统计领域值仅保留唯一一条规范公共导入路径，不保留旧版混合模型包的重导出或类型别名；观察登记与关闭报告直接复用中立的底层基础设施，不依赖旧版 Client 的私有实现。
 - **应用级注入与呈现解耦**：每个 `AppGraph` 注入独立的 `StatisticsRepository` 实例并负责在应用退出时将其关闭。设置页面外壳仅负责挂载统计入口并传递标签页可见性，统计功能模块（Feature）不感知 `AppGraph`、全局 Client 或其他业务模块的私有提供者（Provider）。生成式 `ViewModel` 消费注入的 `StatisticsRepository`，持有模型、推理强度、请求速度档位及模型不匹配筛选条件与不可变呈现状态；`Connector` 绑定状态与强类型回调，纯视图组件（`View` / `Widget`）不直接读取 Provider、传输层或生成 DTO。
 - **按次读取与可见性租约**：注册观察时同步返回当前状态值，取消观察仅移除当前监听器。每次进入统计页或显式刷新时，仓储从新的推送流（Feed）基线完整读取一次，确认后收束该次流与读取资源；页面停留期间不继续接纳后续发布，不轮询或自动重试。刷新进行中合并重复刷新意图。页面可见性需求通过独立租约管理；最后一个需求释放时封闭旧代次并等待在途读取收束。读取或清理失败保留最近有效数据及原始来源，明确失败并等待用户重试，清理失败保留原所有权。快速隐藏并重开时先收束旧连接，迟到的打开、分页、错误或 `finally` 回调不得污染新代次。销毁局部组件不会关闭应用级仓储，也不影响会话、时间线、草稿或计费。
-- **完整读取与呈现分页**：仓储在内部连续读取原有有界统计窗口，同一来源的全部材料完整成立后原子发布，失败不发布残缺集合或伪造空态。`ViewModel` 在该完整快照上维护筛选、汇总与调用记录各自的页码，并派生每页最多 50 个顶层条目的呈现范围；模型的强度与档位细分仍归属该模型。切换展示、翻页和筛选不触发读取，筛选变化回到第一页；刷新保留有效筛选与页码，数量减少时收回合法页码。筛选项失效必须由完整权威集合证明，不能由当前展示页推断。`ViewState` 仅派生界面属性，不在组件 `build` 中发起请求或篡改权威数据。
+- **完整读取与呈现分页**：仓储在内部连续读取原有有界统计窗口，同一来源的全部材料完整成立后原子发布，失败不发布残缺集合或伪造空态。`ViewModel` 在该完整快照上维护筛选、汇总与调用记录各自的页码，并派生每页最多 50 个顶层条目的呈现范围；模型的强度与档位细分仍归属该模型。切换展示、翻页和筛选不触发读取，筛选变化回到第一页；刷新保留有效筛选与页码，数量减少时收回合法页码。筛选项失效必须由完整权威集合证明，不能由当前展示页推断。模型汇总与相应调用历史共用按账号区分的模型标识；从汇总打开调用历史时用该标识替代当前筛选组合，不重新读取材料。`ViewState` 仅派生界面属性，不在组件 `build` 中发起请求或篡改权威数据。
 - **退出排空与旧链路清理**：关闭时先封闭可见性需求与读取准入，等待已登记的流打开、帧消费、分页读取、ACK 确认与底层关闭全部完成；所有异步任务在首次 `await` 前即绑定所属尝试（Attempt）。超时或关闭失败时保留未决记录（Unresolved），后续显式清理重试继续等待原资源，不新建连接掩盖未关闭句柄；只读诊断直接读取 `StatisticsRepository` 公共快照。架构迁移后彻底删除旧版 GUI 统计引导字段、常驻旧主题、Client 侧存储／通道、旧 Provider、混合视图入口及旧 FRB 分支；演示模式（Demo）与真实实现统一遵循相同的统计端口契约。
 
 统计材料只在实际变化时冻结为不可变集合；状态头部更新共享原材料，不重新复制全量历史。呈现层在历史材料与筛选条件均未变化时复用筛选结果，调用行以真实 Thread/调用复合身份保持稳定，不按模型与列表索引猜身份。原因、用途和观测来源消费类型化领域值，不解析原始日志或调用 ID 字符串。

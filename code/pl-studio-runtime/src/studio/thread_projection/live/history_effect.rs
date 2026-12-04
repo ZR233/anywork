@@ -5,7 +5,7 @@ use super::{
     prepared::{original_tool_result_body, review_delivery_facts},
     preview_cache::fields_equal,
 };
-use crate::chat::ChatDraft;
+use crate::studio::runtime::chat_item::CompletionDraft;
 use crate::studio::thread_projection::observation_parts::{classify, stable_id};
 use crate::studio::{
     runtime::chat_item::{background_started_draft, completion_draft, static_state},
@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(super) struct ProjectedContent {
     pub(super) items: Vec<ExecutionItem>,
     pub(super) review_delivery: Vec<crate::thread_assembler::review_delivery::ReviewDeliveryFact>,
-    pub(super) completion_drafts: Vec<ChatDraft>,
+    pub(super) completion_drafts: Vec<CompletionDraft>,
 }
 
 impl LiveProjection {
@@ -342,7 +342,7 @@ impl LiveProjection {
         effect: &ThreadEffectBatch,
         items: &[ExecutionItem],
         background_ids: &[(String, String)],
-    ) -> Result<Vec<ChatDraft>, ProjectionError> {
+    ) -> Result<Vec<CompletionDraft>, ProjectionError> {
         let mut drafts = Vec::new();
         let owner_id = self
             .owner_id()

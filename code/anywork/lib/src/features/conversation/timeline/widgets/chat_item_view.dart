@@ -67,63 +67,10 @@ class ChatItemView extends StatefulWidget {
 class _ChatItemViewState extends State<ChatItemView> {
   ChatItemPresentation get item => widget.item;
 
-  Set<int> get _sensitiveQuestions {
-    final input = item.data['userInput'];
-    if (item.type != 'tool' || input is! Map<String, Object?>) return const {};
-    final questions = input['questions'];
-    if (questions is! List) return const {};
-    final state = input['state'];
-    final answers = state is Map<String, Object?> ? state['answers'] : null;
-    return {
-      for (var i = 0; i < questions.length; i++)
-        if (questions[i] case final Map<String, Object?> question)
-          if (question['isSecret'] == true ||
-              (answers is List &&
-                  answers.any(
-                    (answer) =>
-                        answer is Map<String, Object?> &&
-                        answer['questionId'] == question['id'] &&
-                        answer['redacted'] == true,
-                  )))
-            i,
-    };
-  }
-
-  Iterable<ChatBodyPresentation> get _publicBodies {
-    final sensitive = _sensitiveQuestions;
-    return item.bodies.where((body) {
-      final index = RegExp(r'^tool\.user-input\.(?:question|answer)\.(\d+)\.')
-          .firstMatch(body.key)
-          ?.group(1);
-      return index == null || !sensitive.contains(int.parse(index));
-    });
-  }
-
   Iterable<ChatBodyPresentation> get _textBodies => widget.promptBubble
       ? item.bodies.where((body) => body.key == 'body')
       : item.bodies;
 
-  Widget _publicEnvelope() => _sensitiveQuestions.isEmpty
-      ? SelectableText(item.raw ?? '')
-      : Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            const Text('敏感字段已隐藏，仅展示公开 metadata'),
-            _metadata({
-              'type': item.type,
-              if (item.data['userInput']
-                  case final Map<String, Object?> userInput)
-                'userInput': {
-                  'interactionId': userInput['interactionId'],
-                  'questionCount': userInput['questions'] is List
-                      ? (userInput['questions'] as List).length
-                      : 0,
-                  if (userInput['state'] case final Map<String, Object?> state)
-                    'state': {'kind': state['kind']},
-                },
-            }),
-          ],
-        );
   @override
   Widget build(BuildContext context) {
     final content = _buildContent(context);
@@ -617,37 +564,14 @@ class _ChatItemViewState extends State<ChatItemView> {
         : 'resolved';
 
     final validated =
-        <
-          ({
-            int index,
-            bool redacted,
-            int optionCount,
-            int answerCount,
-            bool hasAnswer,
-          })
-        >[];
+        <({int index, int optionCount, int answerCount, bool hasAnswer})>[];
     for (var index = 0; index < questions.length; index++) {
       final question = chatObject(questions[index], 'question');
       final id = chatString(question['id'], 'question.id');
       final answer = answers
-          .where(
-            (value) =>
-                value is Map<String, Object?> && value['questionId'] == id,
-          )
+          .whereType<Map<String, Object?>>()
+          .where((value) => value['questionId'] == id)
           .firstOrNull;
-      final redacted =
-          question['isSecret'] == true ||
-          (answer is Map<String, Object?> && answer['redacted'] == true);
-      if (redacted) {
-        validated.add((
-          index: index,
-          redacted: true,
-          optionCount: 0,
-          answerCount: 0,
-          hasAnswer: false,
-        ));
-        continue;
-      }
       // The producer uses null for an absent option list, distinct from an
       // explicitly empty list. Neither has option bodies to display.
       final optionCount = question['optionCount'] == null
@@ -667,68 +591,145 @@ class _ChatItemViewState extends State<ChatItemView> {
       }
       validated.add((
         index: index,
-        redacted: false,
         optionCount: optionCount,
         answerCount: answerCount,
         hasAnswer: answer != null,
       ));
     }
 
+    final receiptItem = item;
     Iterable<ChatBodyPresentation> field(String key) =>
-        item.bodies.where((body) => body.key == key);
+        receiptItem.bodies.where((body) => body.key == key);
 
     return TimelineQuestionReceiptView(
-      key: StudioDriverKeys.timelineUserInput(item.id),
+      key: StudioDriverKeys.timelineUserInput(receiptItem.id),
       statusKind: statusKind,
       questionCount: validated.length,
       initiallyExpanded: widget.initiallyExpanded,
-      entriesBuilder: (_) => [
-        for (final entry in validated)
-          if (entry.redacted)
-            const TimelineQuestionReceiptEntry(redacted: true)
-          else
-            TimelineQuestionReceiptEntry(
-              redacted: false,
-              headers: [
-                for (final body in field(
-                  'tool.user-input.question.${entry.index}.header',
-                ))
-                  _body(body, disclosed: true),
-              ],
-              bodies: [
-                for (final body in field(
-                  'tool.user-input.question.${entry.index}.body',
-                ))
-                  _body(body, disclosed: true),
-              ],
-              options: [
-                for (var option = 0; option < entry.optionCount; option++)
-                  for (final labelBody in field(
-                    'tool.user-input.question.${entry.index}.option.$option.label',
-                  ))
-                    TimelineQuestionOptionEntry(
-                      label: _body(labelBody, disclosed: true),
-                      description:
-                          field('tool.user-input.question.${entry.index}.option.$option.description')
-                              .where((body) => body.byteLength > 0)
-                              .map((body) => _body(body, disclosed: true))
-                              .firstOrNull,
-                    ),
-              ],
-              answers: [
-                if (entry.hasAnswer)
-                  for (var value = 0; value < entry.answerCount; value++)
-                    for (final body in field(
-                      'tool.user-input.answer.${entry.index}.$value',
-                    ))
-                      _body(body, disclosed: true),
-              ],
-              showNoAnswer:
-                  entry.hasAnswer &&
-                  entry.answerCount == 0 &&
-                  statusKind != 'cancelled',
+      entriesBuilder: (context) {
+        final feed = TimelineFeedContent.of(context);
+        final group = TimelineGroupBodyIntent.of(context);
+        final generation = group?.bodyGeneration;
+        bool isCurrent() =>
+            context.mounted &&
+            identical(item, receiptItem) &&
+            (widget.isDisplayActive?.call() ?? true) &&
+            (group == null ||
+                (group.bodyActive &&
+                    identical(group.bodyGeneration, generation)));
+
+        Widget render(ChatBodyPresentation body) =>
+            _body(body, disclosed: true);
+
+        TimelineQuestionReceiptEntry questionEntry(
+          int index,
+          int optionCount,
+          int answerCount,
+          bool hasAnswer,
+        ) {
+          final prefix = 'tool.user-input.question.$index';
+          final headers = field('$prefix.header').toList();
+          final bodies = field('$prefix.body').toList();
+          final options = [
+            for (var i = 0; i < optionCount; i++)
+              for (final label in field('$prefix.option.$i.label'))
+                (
+                  label: label,
+                  description: field('$prefix.option.$i.description')
+                      .where((body) => body.byteLength > 0)
+                      .firstOrNull,
+                ),
+          ];
+          final answers = [
+            for (var i = 0; i < answerCount; i++)
+              ...field('tool.user-input.answer.$index.$i'),
+          ];
+          final showNoAnswer =
+              hasAnswer && answerCount == 0 && statusKind != 'cancelled';
+          final l10n = context.l10n;
+          Future<String> read(ChatBodyPresentation body) async {
+            if (!isCurrent()) return '';
+            if (body.hasInline) return body.text!;
+            final reference = body.feedReference;
+            if (reference == null) return '';
+            if (feed == null || !feed.isActive()) {
+              throw StateError('Question receipt body is unavailable');
+            }
+            return (await feed.readCompleteText(
+                  reference,
+                  isCurrent: isCurrent,
+                )) ??
+                '';
+          }
+
+          return TimelineQuestionReceiptEntry(
+            headers: headers.map(render).toList(),
+            bodies: bodies.map(render).toList(),
+            options: [
+              for (final option in options)
+                TimelineQuestionOptionEntry(
+                  label: render(option.label),
+                  description: option.description == null
+                      ? null
+                      : render(option.description!),
+                ),
+            ],
+            answers: answers.map(render).toList(),
+            showNoAnswer: showNoAnswer,
+            copyText: () async {
+              try {
+                final prompts = [
+                  for (final body in [...headers, ...bodies]) await read(body),
+                ];
+                final choices = <String>[];
+                for (final option in options) {
+                  final parts = [
+                    await read(option.label),
+                    if (option.description case final description?)
+                      await read(description),
+                  ].where((text) => text.trim().isNotEmpty);
+                  if (parts.isNotEmpty) choices.add('- ${parts.join(' — ')}');
+                }
+                final responses = [
+                  for (final body in answers) await read(body),
+                  if (showNoAnswer) l10n.timelineUserInputNoAnswer,
+                ].where((text) => text.trim().isNotEmpty).toList();
+                if (!isCurrent() || (feed != null && !feed.isActive())) {
+                  return null;
+                }
+                return [
+                  ...prompts.where((text) => text.trim().isNotEmpty),
+                  if (choices.isNotEmpty) ...[
+                    l10n.timelineUserInputOptions,
+                    ...choices,
+                  ],
+                  if (responses.isNotEmpty) ...[
+                    l10n.timelineUserInputYourAnswer,
+                    for (final response in responses) '- $response',
+                  ],
+                ].join('\n');
+              } catch (_) {
+                if (context.mounted && isCurrent()) {
+                  ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                    SnackBar(content: Text(l10n.timelineToolCopyFailed)),
+                  );
+                }
+                return null;
+              }
+            },
+          );
+        }
+
+        return [
+          for (final entry in validated)
+            questionEntry(
+              entry.index,
+              entry.optionCount,
+              entry.answerCount,
+              entry.hasAnswer,
             ),
-      ],
+        ];
+      },
     );
   }
 
@@ -811,22 +812,19 @@ class _ChatItemViewState extends State<ChatItemView> {
           expanded: expanded,
         ),
         children: [
-          for (final body in _publicBodies) _body(body, code: true),
-          _publicEnvelope(),
+          for (final body in item.bodies) _body(body, code: true),
+          SelectableText(item.raw ?? ''),
         ],
       ),
     ),
   );
-  Widget _unavailable(String title, String? diagnostic) => _disclosure(
-    Icons.info_outline,
-    title,
-    [
-      if (diagnostic != null) Text(diagnostic),
-      for (final body in _publicBodies) _body(body, code: item.type == 'tool'),
-      _publicEnvelope(),
-      if (item.type == 'tool') Builder(builder: (_) => _media()),
-    ],
-  );
+  Widget _unavailable(String title, String? diagnostic) =>
+      _disclosure(Icons.info_outline, title, [
+        if (diagnostic != null) Text(diagnostic),
+        for (final body in item.bodies) _body(body, code: item.type == 'tool'),
+        SelectableText(item.raw ?? ''),
+        if (item.type == 'tool') Builder(builder: (_) => _media()),
+      ]);
   Widget _disclosure(
     IconData icon,
     String title,
@@ -856,8 +854,12 @@ class _ChatItemViewState extends State<ChatItemView> {
     Widget Function(Widget)? frameBody,
   }) {
     final id = '${item.id}:${body.key}';
-    Widget render(String text) => code
-        ? StudioCodeBlock(text: text, horizontalScroll: false)
+    Widget render(String text, {required bool hasRange}) => code
+        ? StudioCodeBlock(
+            text: text,
+            horizontalScroll: false,
+            showCopyButton: showCopy && !hasRange,
+          )
         : widget.bodyBuilder?.call(id, text) ??
               StudioPlainText(id: id, text: text);
     if (!body.hasInline && body.feedReference != null) {
@@ -867,9 +869,9 @@ class _ChatItemViewState extends State<ChatItemView> {
         label: '${body.key} · ${body.byteLength} 字节',
         disclosed: disclosed,
         showCopy: showCopy,
-        showInlineCopy: item.type == 'text',
+        showInlineCopy: code || item.type == 'text',
         frameBody: frameBody,
-        bodyBuilder: render,
+        bodyBuilder: (text) => render(text, hasRange: true),
         witness: _contentWitness,
       );
     }
@@ -898,7 +900,8 @@ class _ChatItemViewState extends State<ChatItemView> {
               if (widget.isDisplayActive?.call() == false) return;
               unawaited(Clipboard.setData(ClipboardData(text: text)));
             },
-            witness: (text, _) => _contentWitness(text, render(text)),
+            witness: (text, _) =>
+                _contentWitness(text, render(text, hasRange: true)),
           );
         }
       } on FormatException catch (error) {
@@ -909,7 +912,7 @@ class _ChatItemViewState extends State<ChatItemView> {
     Widget inline;
     final decoded = body.inlineText;
     if (decoded != null) {
-      inline = _contentWitness(decoded, render(decoded));
+      inline = _contentWitness(decoded, render(decoded, hasRange: false));
     } else {
       final bytes = body.inline;
       if (bytes == null) {
@@ -917,7 +920,7 @@ class _ChatItemViewState extends State<ChatItemView> {
       } else {
         try {
           final text = utf8.decode(bytes);
-          inline = _contentWitness(text, render(text));
+          inline = _contentWitness(text, render(text, hasRange: false));
         } on FormatException catch (error) {
           inline = Text('${body.key} · ${error.message}');
         }

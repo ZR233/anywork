@@ -216,7 +216,7 @@ impl<H> PlanTransitionTool<H> {
 
 impl<H: PlanHost> TypedTool for PlanTransitionTool<H> {
     const NAME: &'static str = PLAN_TRANSITION_TOOL;
-    const DESCRIPTION: &'static str = "Transition the agent's independent Plan state machine (`drafting`, `awaitingConfirmation`, `revisionRequested`, `approved`). When `force` is false (default), only valid outgoing transitions are permitted and invalid targets return detailed hints listing allowed targets and valid states; set `force=true` only when intentionally overriding state rules. Keep `force=false` when submitting to `awaitingConfirmation` so host confirmation UI triggers (if currently `approved`, transition to `drafting` first). Provide complete Markdown in `content` written in clear ELI5 plain language by default unless another style is requested.";
+    const DESCRIPTION: &'static str = "Manage an optional Plan. Use targetState=drafting with Markdown content to save or update a non-blocking internal draft. Submit targetState=awaitingConfirmation with force=false only when the user explicitly requests approval or an unresolved material decision requires approval of the overall proposal. Explain why confirmation is needed, expected outcomes, key trade-offs, impacts and acceptance criteria. Do not repeat a decision already answered; use request_user_input for a necessary local question. Approved is reserved for an actual user decision. Do not use force to bypass approval. A draft or absent Plan does not block already authorized work.";
     type Args = PlanTransitionArgs;
     type Context = H::Context;
     type Output = PlanTransitionOutcome;

@@ -67,6 +67,7 @@ struct PublishedProjection {
     /// Failed requested categories are cleared only by adopting those actually read materials.
     failed_reads: StatisticsReadRequest,
     global: StudioModelPerformanceSnapshot,
+    native_summaries: Vec<StudioModelPerformanceSummary>,
     /// 费用发布水位独立于全局统计；跨缓存淘汰仍给每个 root 单调的展示版本。
     scoped_revision: u64,
     scoped_updated_at: i64,
@@ -89,6 +90,7 @@ struct ProjectionReadFailure {
 
 struct PerformanceMaterial {
     summaries: Vec<StudioModelPerformanceSummary>,
+    native_summaries: Vec<StudioModelPerformanceSummary>,
     history: Vec<StudioModelPerformanceSample>,
 }
 
@@ -175,6 +177,7 @@ impl GlobalStatisticsProjection {
                     performance: false,
                 },
                 global,
+                native_summaries: Vec::new(),
                 scoped_revision: 0,
                 scoped_updated_at: 0,
                 scoped: BTreeMap::new(),
@@ -221,8 +224,7 @@ impl GlobalStatisticsProjection {
     ) -> Option<(i64, StudioModelPerformanceSummary)> {
         let published = self.published.lock().await;
         published
-            .global
-            .summaries
+            .native_summaries
             .iter()
             .find(|summary| summary.account_id == account && summary.model_id == model)
             .cloned()
@@ -281,6 +283,7 @@ impl GlobalStatisticsProjection {
         ) != (flags.0, flags.1, read_failed);
         let mut performance_changed = false;
         if let Some(material) = projection.performance {
+            published.native_summaries = material.native_summaries;
             if published.global.summaries.as_ref() != &material.summaries {
                 published.global.summaries = Arc::new(material.summaries);
                 performance_changed = true;
@@ -474,12 +477,13 @@ impl GlobalStatisticsProjection {
                 request,
                 error: memory_error(error),
             })?;
-        let performance = match (read.history, read.summary) {
-            (Some(history), Some(summary)) => Some(PerformanceMaterial {
+        let performance = match (read.history, read.summary, read.native_summary) {
+            (Some(history), Some(summary), Some(native_summary)) => Some(PerformanceMaterial {
                 summaries: summary_snapshots(&summary),
+                native_summaries: summary_snapshots(&native_summary),
                 history: history.iter().map(history_sample).collect(),
             }),
-            (None, None) => None,
+            (None, None, None) => None,
             _ => {
                 return Err(ProjectionReadFailure {
                     request,
@@ -1096,6 +1100,7 @@ mod tests {
         let summaries = summary_snapshots(&[summary_row("account", "model", None)]);
         let projection = || PerformanceProjection {
             performance: Some(PerformanceMaterial {
+                native_summaries: summaries.clone(),
                 summaries: summaries.clone(),
                 history: Vec::new(),
             }),

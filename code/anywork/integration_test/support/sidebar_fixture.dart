@@ -827,7 +827,7 @@ final class SidebarProviderFixture {
         'return tools.request_user_input{questions={{'
         'id=\\"sidebar-attention-question\\",header=\\"Sidebar fixture\\",'
         'question=\\"Keep this synthetic thread waiting for attention?\\",'
-        'isSecret=false,options={{label=\\"Continue\\",'
+        'options={{label=\\"Continue\\",'
         'description=\\"Fixture option\\"}}}}}"}';
     return [
       {

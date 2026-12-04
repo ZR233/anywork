@@ -389,6 +389,9 @@ impl StudioRuntime {
         if let Some(error) = failures.into_iter().reduce(prefer_environment) {
             return Err(error);
         }
+        if let Err(error) = self.migrate_legacy_draft_scope().await {
+            tracing::warn!(%error, "Legacy first input scope could not be migrated");
+        }
         // 有界展示投影在启动时显式建立一次：已有调用的统计/费用立即成为最新首帧；
         // 查询路径只读该投影，不再承担建立/写盘职责。
         self.model_performance.initialize_projection().await;

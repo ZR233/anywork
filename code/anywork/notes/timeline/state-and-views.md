@@ -46,7 +46,7 @@
 | --- | --- |
 | connectors/completion_run_connector.dart | 已读稳定展开租约与成员诊断登记；Widget 不接管业务关闭。保留。 |
 | connectors/file_reading_panel.dart | 已读选中文件 identity、异步尝试隔离、Markdown 安全链接和 scroll reset。保留，与 Plan 的 PageStorage 需求不同，不直接合并两个阅读表面。 |
-| connectors/interaction_details_connector.dart | 已读集合分页、1 MiB 结构预算、64 KiB 连续窗口、secret 隐藏、只读 question/approval 视图和取消。保留独立只读资格，不能影响 actionable dock。 |
+| connectors/interaction_details_connector.dart | 已读集合分页、1 MiB 结构预算、64 KiB 连续窗口、只读 question/approval 视图和取消。保留独立只读资格，不能影响 actionable dock。 |
 | connectors/plan_detail_connector.dart | 已读 Native 引用资格与 ACP markdown 窄适配，两者共享纯视图。保留外部协议差异。 |
 | connectors/timeline_canonical_payload_connector.dart | 已读首帧预读 handoff、history identity、延迟正文 scope 和 public input 的稳定挂载。保留，不让 metadata 替换已公开正文的读取 owner。 |
 | connectors/timeline_children_connector.dart | 已读独立 History reader、固定 cut、最多 16 个窗口描述符、Set/reconcile、retry、late opener 回收和 controller mutation 计数。保留，无理由合并成 Main reader。 |

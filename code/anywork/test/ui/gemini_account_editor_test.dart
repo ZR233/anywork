@@ -42,6 +42,7 @@ const _templates = <AccountTemplatePresentation>[
 NativeAccountEditorPresentation _editorPresentation({
   required String templateId,
   required String endpoint,
+  String protocolLabel = 'gemini',
   bool creating = true,
   List<ManualAccountModelPresentation> manualModels = const [],
 }) => NativeAccountEditorPresentation(
@@ -57,7 +58,7 @@ NativeAccountEditorPresentation _editorPresentation({
   ),
   endpoint: AccountTextPresentation(raw: endpoint),
   credential: const AccountTextPresentation(helper: 'suppressed-cred-helper'),
-  protocolLabel: 'gemini',
+  protocolLabel: protocolLabel,
   geminiConnection: projectGeminiConnection(
     protocol: 'gemini',
     templateId: templateId,
@@ -400,6 +401,58 @@ void main() {
           supportsUsageQuery: false,
         ),
       );
+      const minimaxTemplates = [
+        AccountTemplatePresentation(
+          key: AccountTemplateKey(kind: AccountKind.native, id: 'minimax'),
+          name: 'MiniMax API',
+          content: AccountTemplateContent.native(
+            defaultBilling: AccountBilling.metered,
+            protocolLabel: 'minimax',
+            defaultEndpoint: 'https://api.minimax.io/v1',
+            supportsModelDiscovery: true,
+            supportsUsageQuery: false,
+          ),
+        ),
+        AccountTemplatePresentation(
+          key: AccountTemplateKey(kind: AccountKind.native, id: 'minimax-cn'),
+          name: 'MiniMax China API',
+          content: AccountTemplateContent.native(
+            defaultBilling: AccountBilling.metered,
+            protocolLabel: 'minimax',
+            defaultEndpoint: 'https://api.minimax.cn/v1',
+            supportsModelDiscovery: true,
+            supportsUsageQuery: false,
+          ),
+        ),
+        AccountTemplatePresentation(
+          key: AccountTemplateKey(
+            kind: AccountKind.native,
+            id: 'minimax-m-plan',
+          ),
+          name: 'MiniMax M Plan',
+          content: AccountTemplateContent.native(
+            defaultBilling: AccountBilling.subscription,
+            protocolLabel: 'minimax',
+            defaultEndpoint: 'https://api.minimax.io/v1',
+            supportsModelDiscovery: true,
+            supportsUsageQuery: true,
+          ),
+        ),
+        AccountTemplatePresentation(
+          key: AccountTemplateKey(
+            kind: AccountKind.native,
+            id: 'minimax-cn-m-plan',
+          ),
+          name: 'MiniMax China M Plan',
+          content: AccountTemplateContent.native(
+            defaultBilling: AccountBilling.subscription,
+            protocolLabel: 'minimax',
+            defaultEndpoint: 'https://api.minimax.cn/v1',
+            supportsModelDiscovery: true,
+            supportsUsageQuery: true,
+          ),
+        ),
+      ];
       AccountTemplateKey? picked;
 
       await tester.pumpWidget(
@@ -412,7 +465,7 @@ void main() {
           supportedLocales: AppLocalizations.supportedLocales,
           home: Scaffold(
             body: AccountTemplateSelector(
-              templates: [openAiTemplate, ..._templates],
+              templates: [openAiTemplate, ..._templates, ...minimaxTemplates],
               selected: openAiTemplate.key,
               onSelected: (key) => picked = key,
             ),
@@ -427,13 +480,57 @@ void main() {
       expect(find.text('Gemini'), findsAtLeastNWidgets(1));
       expect(find.text('Vertex AI'), findsNothing);
       expect(find.text('AI Studio'), findsNothing);
+      expect(find.text('MiniMax API'), findsOneWidget);
+      expect(find.text('MiniMax China API'), findsOneWidget);
+      expect(find.text('MiniMax M Plan'), findsOneWidget);
+      expect(find.text('MiniMax China M Plan'), findsOneWidget);
+      expect(find.text('MA'), findsOneWidget);
+      expect(find.text('MC'), findsNWidgets(2));
+      expect(find.text('MM'), findsOneWidget);
 
-      await tester.tap(find.text('Gemini').last);
+      await tester.tap(
+        find.byKey(
+          ValueKey(AccountViewKeyValues.template('native', 'minimax-cn')),
+        ),
+      );
       await tester.pumpAndSettle();
       expect(
         picked,
-        const AccountTemplateKey(kind: AccountKind.native, id: 'gemini'),
+        const AccountTemplateKey(kind: AccountKind.native, id: 'minimax-cn'),
       );
     },
   );
+
+  testWidgets('MiniMax protocol is shown with its readable brand name', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(400, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    await tester.pumpWidget(
+      _wrapEditor(
+        presentation: _editorPresentation(
+          templateId: 'minimax',
+          endpoint: 'https://api.minimax.io/v1',
+          protocolLabel: 'minimax',
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final advancedSection = find.byKey(
+      const PageStorageKey('native-editor-advanced:editor-minimax'),
+    );
+    await tester.scrollUntilVisible(
+      advancedSection,
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(advancedSection);
+    await tester.pumpAndSettle();
+
+    final factValues = tester
+        .widgetList<AccountSelectableText>(find.byType(AccountSelectableText))
+        .map((widget) => widget.data);
+    expect(factValues, ['minimax', 'MiniMax']);
+  });
 }

@@ -151,7 +151,6 @@ async fn load_current(path: &Path, content: &str) -> Result<SettingsDocument> {
             migrated: true,
         }
     } else {
-        migration::preflight(path, &table, target)?;
         toml_schema::load_table::<migration::SettingsV1, SettingsDocument>(
             path,
             table,

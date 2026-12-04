@@ -57,7 +57,9 @@ fn supports(wire: MediaWireFormat, representation: MediaRepresentation) -> bool 
     }
 }
 
-fn format_part(
+/// Standard Chat and Responses part encoder. Vendor reference schemes must be
+/// translated by their adapter before calling this formatter.
+pub fn format_part(
     wire: WireApi,
     format: Option<MediaWireFormat>,
     input: &AttachmentInput,

@@ -1,3 +1,8 @@
+import 'package:anywork/src/features/conversation/timeline/widgets/timeline_expanded_items.dart';
+import 'package:anywork/src/features/conversation/timeline/widgets/timeline_expandable_item.dart';
+import 'package:anywork/src/features/conversation/timeline/tools/support/run_code_detail_body.dart';
+import 'package:gpt_markdown/custom_widgets/code_field.dart';
+
 import 'dart:convert';
 
 import 'package:flutter/rendering.dart' show RenderParagraph;
@@ -74,6 +79,35 @@ Widget _host(Widget child, {double scale = 1}) => MaterialApp(
 );
 
 void main() {
+  testWidgets(
+    'ACP Host and Native comparison previews share expanded layout and code blocks',
+    (tester) async {
+      tester.view.physicalSize = const Size(1000, 1100);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      for (final preview in [
+        runCodeAcpNativeComparisonPreview,
+        runCodeAcpNativeDarkComparisonPreview,
+      ]) {
+        await tester.pumpWidget(preview());
+        await tester.pumpAndSettle();
+        expect(find.byType(CompletionRunView), findsOneWidget);
+        expect(find.byType(TimelineExpandedItems), findsNWidgets(2));
+        expect(find.byType(TimelineExpandableItem), findsNWidgets(2));
+        expect(find.byType(RunCodeDetailBody), findsNWidgets(2));
+        final blocks = tester
+            .widgetList<CodeField>(find.byType(CodeField))
+            .toList();
+        expect(blocks.map((b) => b.name), ['lua', 'json', 'lua', 'json']);
+        expect(blocks[0].codes, blocks[2].codes);
+        expect(blocks[1].codes, blocks[3].codes);
+        expect(find.textContaining('anywork_run_code'), findsNothing);
+        expect(tester.takeException(), isNull);
+      }
+    },
+  );
+
   testWidgets('暗色工具代码与面板维持可读对比度', (tester) async {
     await tester.pumpWidget(darkToolDetailPreview());
     await tester.pumpAndSettle();

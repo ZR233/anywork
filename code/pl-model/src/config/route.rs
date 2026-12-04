@@ -351,6 +351,9 @@ impl AgentModelConfig {
             .clone()
             .or_else(|| model.default_effort().map(ReasoningEffort::new));
         let mut endpoint = account.to_endpoint()?;
+        if account.minimax_template().is_some() {
+            endpoint.validate_bound_headers(&model.extra.binding.request.headers)?;
+        }
         // A compatible endpoint can advertise hosted search for a particular Responses model.
         // Keep an explicit account policy authoritative, including when it disables search.
         if matches!(

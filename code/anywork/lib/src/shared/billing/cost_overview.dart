@@ -119,22 +119,28 @@ class CostDimensionView extends StatelessWidget {
             CostCompleteness.completeZero => l10n.costZero,
             _ => l10n.costUnknown,
           }, style: style),
-        for (final a in amounts) ...[
-          Text(costCurrencyLabel(context, a), style: style),
-          if (layout == CostOverviewLayout.compact &&
-              a.confirmedAmount != null &&
-              a.estimatedAmount == null)
+        for (final amount in amounts) ...[
+          Text(
+            costCurrencyLabel(context, amount),
+            style: style,
+            semanticsLabel: amount.estimatedAmount == null
+                ? null
+                : '${l10n.costEstimated} ${costMoneyLabel(context, amount.currency, amount.knownAmount)}',
+          ),
+          if (amount.confirmedAmount != null && amount.estimatedAmount == null)
             Text(l10n.costConfirmed, style: theme.bodySmall),
-          if (expanded && a.estimatedAmount != null)
+          if (expanded &&
+              amount.confirmedAmount != null &&
+              amount.estimatedAmount != null) ...[
             Text(
-              '${l10n.costEstimated}: ${costMoneyLabel(context, a.currency, a.estimatedAmount!)}',
+              '${l10n.costEstimated}: ${costMoneyLabel(context, amount.currency, amount.estimatedAmount!)}',
               style: theme.bodySmall,
             ),
-          if (expanded && a.confirmedAmount != null)
             Text(
-              '${l10n.costConfirmed}: ${costMoneyLabel(context, a.currency, a.confirmedAmount!)}',
+              '${l10n.costConfirmed}: ${costMoneyLabel(context, amount.currency, amount.confirmedAmount!)}',
               style: theme.bodySmall,
             ),
+          ],
         ],
         if (totals.completeness == CostCompleteness.partial)
           Text(l10n.costPartial, style: theme.bodySmall),

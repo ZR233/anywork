@@ -293,6 +293,10 @@ fn pending_account(
 ) -> (Arc<AccountConnection>, tokio::sync::oneshot::Sender<()>) {
     let (_, ready) = watch::channel(None);
     let (release, blocked) = tokio::sync::oneshot::channel();
+    let join = AcpTaskSlot::default();
+    join.install(tokio::spawn(async move {
+        let _ = blocked.await;
+    }));
     let account = Arc::new(AccountConnection {
         account_id: "synthetic-retirement".into(),
         revision: 1,
@@ -303,9 +307,7 @@ fn pending_account(
         members: Mutex::new(Vec::new()),
         mcp_source: crate::HostMcpSource::External,
         frontend: tokio::sync::Mutex::new(Frontend::default()),
-        join: RetainedTask::running(tokio::spawn(async move {
-            let _ = blocked.await;
-        })),
+        join,
         // Deliberately announce cleanup before task return: only awaiting the original
         // JoinHandle, never these flags alone, is proof that it is safe to deregister.
         settled: AtomicBool::new(true),
@@ -328,17 +330,12 @@ async fn repair_retirement_preserves_pending_original_join_when_waiter_is_cancel
     let fixture = Fixture::new("replay").await?;
     with_cleanup(&fixture.runtime, async {
         let (account, release) = pending_account(&fixture.runtime);
-        let waiting = account.clone();
-        let waiter = tokio::spawn(async move { waiting.wait().await });
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while !account.join.join_wait_in_progress() {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await?;
-        waiter.abort();
-        assert!(waiter.await.unwrap_err().is_cancelled());
-        assert_eq!(account.join.running_handle_retained(), Some(true));
+        // Discard the observer only after it has waited on the original task.
+        {
+            let mut waiter = std::pin::pin!(account.wait());
+            assert!(futures::poll!(waiter.as_mut()).is_pending());
+        }
+        assert!(!account.join.completion().unwrap().is_finished());
         fixture
             .runtime
             .acp_accounts
@@ -353,7 +350,8 @@ async fn repair_retirement_preserves_pending_original_join_when_waiter_is_cancel
             .retirement_wake
             .notify_one();
         tokio::time::timeout(Duration::from_secs(5), async {
-            while !account.join.join_wait_in_progress() {
+            // Local reference + registry entry + the retirement driver's snapshot.
+            while Arc::strong_count(&account) < 3 {
                 tokio::task::yield_now().await;
             }
         })
@@ -427,8 +425,10 @@ async fn repair_retirement_errors_are_bounded_without_retaining_historical_owner
             .acp_accounts
             .inner
             .retirement_join
-            .slot_is_empty()
-            .await
+            .completion()
+            .unwrap()
+            .try_join()
+            .is_some_and(|outcome| outcome.is_ok())
     );
     Ok(())
 }

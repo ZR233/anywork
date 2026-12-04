@@ -46,7 +46,10 @@ pub fn migrate_legacy_account_billing(
 ) -> crate::Result<Option<BillingPolicy>> {
     Ok(migrate_legacy_billing_override(
         explicit,
-        account.inferred_billing_kind()? == BillingKind::Metered,
+        account.inferred_billing_kind()? == BillingKind::Metered
+            || account
+                .minimax_template()
+                .is_some_and(|(region, _)| region.matches_base_url(&account.base_url)),
         actual_tariff,
     ))
 }

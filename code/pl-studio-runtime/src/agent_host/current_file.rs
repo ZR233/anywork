@@ -59,12 +59,16 @@ pub(crate) enum CurrentRead {
 }
 
 fn decode_current(bytes: &[u8], thread_id: &str, mode: CurrentRead) -> Result<ThreadCurrent> {
-    if matches!(mode, CurrentRead::Strict) {
-        return Ok(ThreadCurrent::from_json(bytes, thread_id)?);
-    }
+    let current_error = match ThreadCurrent::from_json(bytes, thread_id) {
+        Ok(current) => return Ok(current),
+        Err(error) if matches!(mode, CurrentRead::Strict) => return Err(error.into()),
+        Err(error) => error,
+    };
+    // Existing Current normally decodes in one pass. Inspect a legacy header only after the
+    // current decoder rejects it, since legacy producer fields may fail before schema validation.
     let version = current_version(bytes)?;
     if version != 2 && !(version == 1 && matches!(mode, CurrentRead::Maintenance)) {
-        return Ok(ThreadCurrent::from_json(bytes, thread_id)?);
+        return Err(current_error.into());
     }
     let mut old: serde_json::Value = serde_json::from_slice(bytes)?;
     if version == 1 {

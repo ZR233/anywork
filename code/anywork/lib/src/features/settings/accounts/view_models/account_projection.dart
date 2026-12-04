@@ -132,7 +132,12 @@ AccountUsagePresentation projectUsage(
   final error =
       transport?.message ??
       (stale ? strings['stale'] : resource.failure?.message) ??
-      (usage?.failure == null ? null : strings['usageFailed']);
+      switch (usage?.failure?.code) {
+        null => null,
+        AccountUsageFailureCode.configuration =>
+          strings['usageConfigurationFailed'],
+        _ => strings['usageFailed'],
+      };
   return AccountUsagePresentation(
     phase: stale || error != null
         ? AccountQueryPhase.failed

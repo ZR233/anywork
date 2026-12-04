@@ -19,7 +19,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::studio::{ProductEventBus, unix_seconds};
 
-use super::super::acp_ops::{CommandLedger, RetainedTask};
+use pl_lifecycle::TaskCompletion;
+
+use super::super::acp_ops::{AcpTaskSlot, CommandLedger};
 use super::mapping::failure;
 
 /// 每操作独立的资源 owner：当前阻塞阶段任务与自有暂存都登记在这里，登记先于等待。
@@ -73,8 +75,8 @@ pub(super) struct Operation {
     pub(super) target: String,
     pub(super) generation: u64,
     pub(super) cancel: CancellationToken,
-    /// supervisor 任务的真实 join 出口。句柄只在观察到终态后离开槽。
-    pub(super) join: RetainedTask<()>,
+    /// supervisor 的真实任务完成结果；与资源收束分别确认。
+    pub(super) join: AcpTaskSlot,
     /// supervisor 的 JoinHandle 是否**真的被 await 到终止**。
     /// 只有关闭 owner 在拿到真实句柄并观测到终态后才置位；supervisor 自己不能声明。
     pub(super) supervisor_joined: std::sync::atomic::AtomicBool,
@@ -100,10 +102,11 @@ impl Operation {
             .load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    /// 由**关闭 owner** 在真实 JoinHandle await 返回终态后调用；supervisor 自身不置位。
-    pub(super) fn mark_supervisor_joined(&self) {
-        self.supervisor_joined
-            .store(true, std::sync::atomic::Ordering::SeqCst);
+    /// 关闭 owner 在读到真实 join 终态后，一次性认领收尾和首报。
+    pub(super) fn claim_supervisor_join(&self) -> bool {
+        !self
+            .supervisor_joined
+            .swap(true, std::sync::atomic::Ordering::SeqCst)
     }
 
     /// 终态发布时释放重型资源（资产锁/暂存路径），但**保留** supervisor 句柄归属。
@@ -320,7 +323,7 @@ pub(super) struct CheckTask {
     pub(super) generation: u64,
     pub(super) allow_remote: bool,
     pub(super) cancel: CancellationToken,
-    pub(super) join: Arc<RetainedTask<()>>,
+    pub(super) join: Arc<TaskCompletion<()>>,
 }
 
 /// 一条命令身份绑定的意图；同 ID 只允许同一意图，start 与 cancel 与 checkUpdate 共享容量与台账。

@@ -167,11 +167,8 @@ class AppLocalizationsEn extends AppLocalizations {
       'Usage query capability not provided';
 
   @override
-  String get accountsSetDefaultOnCreate => 'Set as default after creation';
-
-  @override
-  String get accountsSetDefaultOnCreateHint =>
-      'Update the default model for new chats in Simple mode. Other modes and existing chats are unchanged.';
+  String get accountsSetDefaultOnCreate =>
+      'Set as default model for new chats in Auto mode';
 
   @override
   String get accountsCreatedDefaultIncomplete =>
@@ -188,10 +185,6 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get accountsTemplatesHint =>
       'Search for a template, then review its connection settings. Changing templates is handled before replacing your edits.';
-
-  @override
-  String get accountsListHint =>
-      'Manage model services and integrations, and review current balances and quotas.';
 
   @override
   String get accountsTemplateNativeGroup => 'Model APIs';
@@ -268,6 +261,10 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get accountsQueryFailed => 'Could not refresh usage.';
+
+  @override
+  String get accountsQueryConfigurationFailed =>
+      'Check the account settings and credentials.';
 
   @override
   String get accountsUsageLastGood => 'Showing the last successful data.';
@@ -2442,13 +2439,16 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String get interactionCopyQuestion => 'Copy question';
+
+  @override
+  String get timelineUserInputCopyReceipt => 'Copy Q&A';
+
+  @override
   String get interactionQuestionFallback => 'Question';
 
   @override
   String get interactionCustomAnswerLabel => 'Custom answer';
-
-  @override
-  String get interactionSecretHint => 'Enter secret answer';
 
   @override
   String get interactionTextHint => 'Enter your answer...';
@@ -4237,9 +4237,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get timelineUserInputOptions => 'Options';
-
-  @override
-  String get timelineUserInputSecretHidden => 'Sensitive answer hidden';
 
   @override
   String get settingsModelParametersUnknown => 'Model parameters unknown';
@@ -6260,10 +6257,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get accountsAuthChatGpt => 'ChatGPT subscription';
 
   @override
-  String get accountsChatGptConnectionHint =>
-      'Connect ChatGPT through OpenAI\'s official browser sign-in.';
-
-  @override
   String get accountsChatGptLogin => 'Sign in with ChatGPT';
 
   @override
@@ -6482,10 +6475,6 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get interactionDetailsApprovalDetailsReadOnly =>
       'Approval details (read-only)';
-
-  @override
-  String get interactionDetailsSecretQuestionHidden =>
-      'Sensitive question content is hidden.';
 
   @override
   String get interactionDetailsBudgetExceeded =>
@@ -7950,6 +7939,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get timelineToolCallFallback => 'Tool call';
 
   @override
+  String get timelineWorkDetailsLimited =>
+      'Some work details exceed the display limit. Available content can still be opened.';
+
+  @override
   String get timelineToolArgumentsIncompleteTitle =>
       'Tool arguments incomplete';
 
@@ -9305,10 +9298,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get costOverageMetered => 'Pay as you go';
-
-  @override
-  String get costFutureRates =>
-      'Rate changes apply to future calls; estimates are not invoices.';
 
   @override
   String get costCurrentPolicy => 'Current actual billing policy';

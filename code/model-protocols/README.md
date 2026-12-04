@@ -1,6 +1,6 @@
 # 模型协议与真实调用示例
 
-协议 crate 各自持有内置模型声明、在线目录解析和原生服务。协议无关的绑定、HTTP/SSE 传输与 `WireCodec`/`WireStreamDecoder` 抽象位于 `pl-model-wire`；OpenAI 官方与通用兼容端点共用 `pl-model-openai`，GLM、DeepSeek、xAI、MiMo 使用共享 `pl-model-openai-wire`，同时维护自己的协议扩展；原生 Gemini REST（Vertex AI API Key 与 Gemini Developer API）独立位于 `pl-model-gemini`（不依赖 OpenAI wire）。正式产品由 `pl-model` 按开放的 `ProtocolId` 静态装配，示例通过对应协议的同一份 `Adapter` 配置运行时。新增厂商或协议时，在对应 crate 定义端点、目录与请求/codec 差异，并在 `pl-model` 产品装配登记。
+协议 crate 各自持有内置模型声明、在线目录解析和原生服务。协议无关的绑定、HTTP/SSE 传输与 `WireCodec`/`WireStreamDecoder` 抽象位于 `pl-model-wire`；OpenAI 官方与通用兼容端点共用 `pl-model-openai`，GLM、DeepSeek、xAI、MiMo、MiniMax 使用共享 `pl-model-openai-wire`，同时维护自己的协议扩展；原生 Gemini REST（Vertex AI API Key 与 Gemini Developer API）独立位于 `pl-model-gemini`（不依赖 OpenAI wire）。正式产品由 `pl-model` 按开放的 `ProtocolId` 静态装配，示例通过对应协议的同一份 `Adapter` 配置运行时。新增厂商或协议时，在对应 crate 定义端点、目录与请求/codec 差异，并在 `pl-model` 产品装配登记。
 
 从仓库根目录运行。通过环境设置 `MODEL_API_KEY`，`--base-url` 包含供应商所需的版本前缀。
 

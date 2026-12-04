@@ -82,7 +82,6 @@ class AcpAccountEditorView extends StatelessWidget {
             value: value.billing,
             onChanged: edit,
             onReset: () => edit(null),
-            layout: AccountBillingControlLayout.field,
           ),
           const SizedBox(height: 16),
         ],

@@ -80,6 +80,18 @@ pub trait WireCodec: Send + Sync + std::fmt::Debug {
         request: &CompletionRequest,
     ) -> Result<()>;
 
+    /// Synchronous input validation before runtime attachment preparation.
+    /// `request` is caller input, not a body containing runtime-prepared parts. A codec
+    /// may validate local controls and reject caller-supplied protocol representations.
+    fn preflight(
+        &self,
+        _endpoint: &ProtocolEndpoint,
+        _model: &ModelDefinition,
+        _request: &CompletionRequest,
+    ) -> Result<()> {
+        Ok(())
+    }
+
     fn encode_http_request(&self, input: EncodeHttpRequestInput<'_>)
     -> Result<PreparedHttpRequest>;
 

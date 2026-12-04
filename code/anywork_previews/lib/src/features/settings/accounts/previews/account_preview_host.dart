@@ -320,7 +320,8 @@ class _NativeEditorScenarioState extends State<_NativeEditorScenario> {
       }
       widget.record('template: ${key.kind.name}/${key.id}');
     },
-    onBillingChanged: (billing) => widget.record('billing: ${billing.kind.name}'),
+    onBillingChanged: (billing) =>
+        widget.record('billing: ${billing.kind.name}'),
     onResetBilling: () => widget.record('reset billing'),
     onAddModel: () => widget.record('add manual model'),
     onManualModelFieldChanged: (key, field, raw) =>

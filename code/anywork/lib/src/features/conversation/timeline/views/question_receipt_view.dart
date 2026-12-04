@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../app/theme/studio_tokens.dart';
 import '../../../../l10n/studio_l10n.dart';
+import '../../../../shared/studio_chrome.dart';
 import '../widgets/timeline_interaction_card.dart';
 
 /// One candidate option displayed inside an expanded user-question receipt.
@@ -12,23 +15,23 @@ final class TimelineQuestionOptionEntry {
   final Widget? description;
 }
 
-/// One question and its resolved/redacted outcome inside a user-input receipt.
+/// One question and its resolved outcome inside a user-input receipt.
 final class TimelineQuestionReceiptEntry {
   const TimelineQuestionReceiptEntry({
-    required this.redacted,
     this.headers = const [],
     this.bodies = const [],
     this.options = const [],
     this.answers = const [],
     this.showNoAnswer = false,
+    this.copyText,
   });
 
-  final bool redacted;
   final List<Widget> headers;
   final List<Widget> bodies;
   final List<TimelineQuestionOptionEntry> options;
   final List<Widget> answers;
   final bool showNoAnswer;
+  final FutureOr<String?> Function()? copyText;
 }
 
 /// Read-only user-input Q&A receipt using the unified timeline interaction card.
@@ -85,9 +88,27 @@ class TimelineQuestionReceiptView extends StatelessWidget {
           ? null
           : (context) {
               final entries = entriesBuilder(context);
-              return Column(
+              final content = Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  if (entries.isNotEmpty)
+                    Align(
+                      alignment: AlignmentDirectional.centerEnd,
+                      child: StudioCopyIconButton(
+                        tooltip: l10n.timelineUserInputCopyReceipt,
+                        copiedTooltip: l10n.agentInfoCopied,
+                        textBuilder: () async {
+                          final blocks = <String>[];
+                          for (final entry in entries) {
+                            if (!context.mounted) return null;
+                            final text = await entry.copyText?.call();
+                            if (text == null) return null;
+                            if (text.isNotEmpty) blocks.add(text);
+                          }
+                          return blocks.join('\n\n');
+                        },
+                      ),
+                    ),
                   for (var i = 0; i < entries.length; i++) ...[
                     if (i > 0) ...[
                       const SizedBox(height: 12),
@@ -104,6 +125,9 @@ class TimelineQuestionReceiptView extends StatelessWidget {
                   ],
                 ],
               );
+              return SelectionContainer.maybeOf(context) == null
+                  ? SelectionArea(child: content)
+                  : content;
             },
     );
   }
@@ -121,7 +145,7 @@ class _QuestionEntryRow extends StatelessWidget {
     final statusColors = context.statusColors;
     final l10n = context.l10n;
 
-    return Row(
+    final row = Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Padding(
@@ -148,177 +172,141 @@ class _QuestionEntryRow extends StatelessWidget {
         ),
         const SizedBox(width: 10),
         Expanded(
-          child: entry.redacted
-              ? Align(
-                  alignment: AlignmentDirectional.centerStart,
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: colors.surfaceContainer,
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 6,
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            Icons.lock_outline_rounded,
-                            size: 14,
-                            color: colors.onSurfaceVariant,
-                          ),
-                          const SizedBox(width: 6),
-                          Flexible(
-                            child: Text(
-                              l10n.timelineUserInputSecretHidden,
-                              style: context.text.bodySmall?.copyWith(
-                                color: colors.onSurfaceVariant,
-                              ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (entry.headers.isNotEmpty)
+                DefaultTextStyle.merge(
+                  style: context.text.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w600,
+                    color: colors.onSurface,
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: entry.headers,
+                  ),
+                ),
+              if (entry.bodies.isNotEmpty) ...[
+                if (entry.headers.isNotEmpty) const SizedBox(height: 3),
+                DefaultTextStyle.merge(
+                  style: context.text.bodyMedium?.copyWith(
+                    color: colors.onSurfaceVariant,
+                    height: 1.48,
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: entry.bodies,
+                  ),
+                ),
+              ],
+              if (entry.options.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final option in entry.options)
+                      DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: colors.surfaceContainerLow,
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(
+                            color: colors.outlineVariant.withValues(
+                              alpha: 0.75,
                             ),
                           ),
-                        ],
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
+                          ),
+                          child: Wrap(
+                            spacing: 5,
+                            runSpacing: 2,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              DefaultTextStyle.merge(
+                                style: context.text.labelMedium?.copyWith(
+                                  color: colors.onSurface,
+                                ),
+                                child: option.label,
+                              ),
+                              if (option.description case final desc?)
+                                DefaultTextStyle.merge(
+                                  style: context.text.labelSmall?.copyWith(
+                                    color: colors.onSurfaceVariant,
+                                  ),
+                                  child: desc,
+                                ),
+                            ],
+                          ),
+                        ),
                       ),
-                    ),
-                  ),
-                )
-              : Column(
+                  ],
+                ),
+              ],
+              if (entry.answers.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    if (entry.headers.isNotEmpty)
-                      DefaultTextStyle.merge(
-                        style: context.text.titleSmall?.copyWith(
-                          fontWeight: FontWeight.w600,
-                          color: colors.onSurface,
+                    for (var a = 0; a < entry.answers.length; a++) ...[
+                      if (a > 0) const SizedBox(height: 6),
+                      DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: statusColors.successContainer.withValues(
+                            alpha: 0.65,
+                          ),
+                          borderRadius: BorderRadius.circular(8),
                         ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: entry.headers,
-                        ),
-                      ),
-                    if (entry.bodies.isNotEmpty) ...[
-                      if (entry.headers.isNotEmpty) const SizedBox(height: 3),
-                      DefaultTextStyle.merge(
-                        style: context.text.bodyMedium?.copyWith(
-                          color: colors.onSurfaceVariant,
-                          height: 1.48,
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: entry.bodies,
-                        ),
-                      ),
-                    ],
-                    if (entry.options.isNotEmpty) ...[
-                      const SizedBox(height: 8),
-                      Wrap(
-                        spacing: 6,
-                        runSpacing: 6,
-                        children: [
-                          for (final option in entry.options)
-                            DecoratedBox(
-                              decoration: BoxDecoration(
-                                color: colors.surfaceContainerLow,
-                                borderRadius: BorderRadius.circular(6),
-                                border: Border.all(
-                                  color: colors.outlineVariant.withValues(
-                                    alpha: 0.75,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 7,
+                          ),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Padding(
+                                padding: const EdgeInsets.only(top: 2),
+                                child: Icon(
+                                  Icons.check_rounded,
+                                  size: 14,
+                                  color: statusColors.success,
+                                ),
+                              ),
+                              const SizedBox(width: 7),
+                              Expanded(
+                                child: DefaultTextStyle.merge(
+                                  style: context.text.bodyMedium?.copyWith(
+                                    color: colors.onSurface,
+                                    height: 1.45,
                                   ),
+                                  child: entry.answers[a],
                                 ),
                               ),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
-                                  vertical: 4,
-                                ),
-                                child: Wrap(
-                                  spacing: 5,
-                                  runSpacing: 2,
-                                  crossAxisAlignment: WrapCrossAlignment.center,
-                                  children: [
-                                    DefaultTextStyle.merge(
-                                      style: context.text.labelMedium?.copyWith(
-                                        color: colors.onSurface,
-                                      ),
-                                      child: option.label,
-                                    ),
-                                    if (option.description case final desc?)
-                                      DefaultTextStyle.merge(
-                                        style: context.text.labelSmall
-                                            ?.copyWith(
-                                              color: colors.onSurfaceVariant,
-                                            ),
-                                        child: desc,
-                                      ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ],
-                    if (entry.answers.isNotEmpty) ...[
-                      const SizedBox(height: 8),
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          for (var a = 0; a < entry.answers.length; a++) ...[
-                            if (a > 0) const SizedBox(height: 6),
-                            DecoratedBox(
-                              decoration: BoxDecoration(
-                                color: statusColors.successContainer.withValues(
-                                  alpha: 0.65,
-                                ),
-                                borderRadius: BorderRadius.circular(8),
-                              ),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 10,
-                                  vertical: 7,
-                                ),
-                                child: Row(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Padding(
-                                      padding: const EdgeInsets.only(top: 2),
-                                      child: Icon(
-                                        Icons.check_rounded,
-                                        size: 14,
-                                        color: statusColors.success,
-                                      ),
-                                    ),
-                                    const SizedBox(width: 7),
-                                    Expanded(
-                                      child: DefaultTextStyle.merge(
-                                        style: context.text.bodyMedium
-                                            ?.copyWith(
-                                              color: colors.onSurface,
-                                              height: 1.45,
-                                            ),
-                                        child: entry.answers[a],
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
-                    ] else if (entry.showNoAnswer) ...[
-                      const SizedBox(height: 6),
-                      Text(
-                        l10n.timelineUserInputNoAnswer,
-                        style: context.text.bodySmall?.copyWith(
-                          color: colors.onSurfaceVariant,
+                            ],
+                          ),
                         ),
                       ),
                     ],
                   ],
                 ),
+              ] else if (entry.showNoAnswer) ...[
+                const SizedBox(height: 6),
+                Text(
+                  l10n.timelineUserInputNoAnswer,
+                  style: context.text.bodySmall?.copyWith(
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ],
+          ),
         ),
       ],
     );
+    return row;
   }
 }

@@ -76,7 +76,7 @@ impl AgentProfileCatalog {
                         error,
                     ))
                 })?;
-                let document = super::document_migration::load_current_profile(&path, content)
+                let document = super::current_document::decode_profile(&path, content)
                     .map_err(super::ConfigRuntimeError::Migration)?;
                 let profile = document.into_profile().map_err(|error| {
                     super::ConfigRuntimeError::Migration(crate::toml_schema::migration_error(
@@ -344,7 +344,7 @@ pub fn save_user_agent_profile(
     paths.ensure_user_configuration()?;
     validate_user_agent_profile_id(profile_id)?;
     validate_user_profile(profile_id, profile, config, acp)?;
-    let content = super::document_migration::ProfileV3::from_current(profile)
+    let content = super::current_document::ProfileDocument::from_current(profile)
         .and_then(|document| document.encode())
         .map_err(|error| {
             PureError::ConfigError(format!(
@@ -355,7 +355,7 @@ pub fn save_user_agent_profile(
     fs::create_dir_all(&directory)?;
     let path = directory.join(format!("{profile_id}.toml"));
     let changed = match fs::read_to_string(&path) {
-        Ok(existing) => super::document_migration::load_current_profile(&path, &existing)
+        Ok(existing) => super::current_document::decode_profile(&path, &existing)
             .and_then(|document| document.into_profile())
             .map(|existing| existing != *profile)
             .unwrap_or(true),
@@ -561,7 +561,7 @@ fn load_user_profile(path: &Path, include_disabled: bool) -> Result<Option<Agent
 
 fn parse_profile_content(profile_id: &str, content: &str) -> Result<UserAgentProfile> {
     validate_user_agent_profile_id(profile_id)?;
-    let profile = super::document_migration::load_current_profile(Path::new(profile_id), content)
+    let profile = super::current_document::decode_profile(Path::new(profile_id), content)
         .and_then(|document| document.into_profile())
         .map_err(|_| PureError::ConfigError(format!("invalid Agent Profile TOML: {profile_id}")))?;
     validate_user_profile_fields(profile_id, &profile)?;

@@ -3,9 +3,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use tokio_util::sync::CancellationToken;
 
 use super::*;
+use crate::studio::records::SessionDirectoryRecord;
+use crate::studio::worktree::worktree_lease::WorktreeLease;
 use crate::studio::{
-    StudioStartNewThreadRequest, StudioStartNewThreadResponse, StudioSubmitPromptOptions,
-    ThreadPreparationObserver,
+    StudioStartNewThreadRequest, StudioStartNewThreadResponse, StudioStore,
+    StudioSubmitPromptOptions, ThreadPreparationObserver, ThreadPreparationStage, WorkspaceRecord,
 };
 
 mod direct;
@@ -60,6 +62,18 @@ pub enum DraftStartState {
     },
 }
 
+impl DraftStartState {
+    fn is_handoff_terminal(&self) -> bool {
+        matches!(
+            self,
+            Self::Settled { .. }
+                | Self::NativeNeedsInput { .. }
+                | Self::AcpSettled { .. }
+                | Self::AcpNeedsInput { .. }
+        )
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Journal {
@@ -82,6 +96,20 @@ pub(in crate::studio::runtime) struct FrozenRoot {
     pub identity: AgentThreadIdentity,
     pub created_at: i64,
     pub delegation: crate::DelegationSettings,
+}
+
+impl FrozenRoot {
+    /// Write or validate the manifest at the frozen Thread's root, regardless
+    /// of how the backend builds its directory record.
+    pub(in crate::studio::runtime) async fn prepare_manifest(
+        &self,
+        store: &StudioStore,
+        session: &SessionDirectoryRecord,
+    ) -> Result<()> {
+        store
+            .prepare_root_session_manifest(&self.identity.thread_id, session)
+            .await
+    }
 }
 
 pub(in crate::studio::runtime) struct DraftStart {
@@ -164,13 +192,21 @@ impl DraftStart {
     }
 
     pub(super) fn root(&self) -> Result<&Path> {
-        validate_path(&self.paths, &self.source)?;
-        validate_path(&self.paths, &self.target)?;
-        match (self.source.try_exists()?, self.target.try_exists()?) {
+        match self.directory_presence()? {
             (true, false) => Ok(&self.source),
             (false, true) => Ok(&self.target),
-            _ => anyhow::bail!("first input directory is missing or has conflicting locations"),
+            _ => Err(StudioError::new(
+                StudioErrorCode::Conflict,
+                "The first input directories are missing or overlap. Check the saved session draft.",
+                false,
+            ).into()),
         }
+    }
+
+    pub(super) fn directory_presence(&self) -> Result<(bool, bool)> {
+        validate_path(&self.paths, &self.source)?;
+        validate_path(&self.paths, &self.target)?;
+        Ok((self.source.try_exists()?, self.target.try_exists()?))
     }
 
     fn journal(&self) -> Result<Option<Journal>> {
@@ -191,15 +227,9 @@ impl DraftStart {
     }
 
     pub(super) fn is_settled(&self) -> Result<bool> {
-        Ok(self.journal()?.is_some_and(|journal| {
-            matches!(
-                journal.state,
-                DraftStartState::Settled { .. }
-                    | DraftStartState::NativeNeedsInput { .. }
-                    | DraftStartState::AcpSettled { .. }
-                    | DraftStartState::AcpNeedsInput { .. }
-            )
-        }))
+        Ok(self
+            .journal()?
+            .is_some_and(|journal| journal.state.is_handoff_terminal()))
     }
 
     pub(in crate::studio::runtime) fn is_before_input(&self) -> Result<bool> {
@@ -250,10 +280,7 @@ impl DraftStart {
         }
     }
 
-    pub(in crate::studio::runtime) fn begin(
-        &self,
-        defaults: crate::DelegationSettings,
-    ) -> Result<FrozenRoot> {
+    fn begin(&self, defaults: crate::DelegationSettings) -> Result<FrozenRoot> {
         self.check_cancelled()?;
         let draft = self.read_draft()?;
         ensure!(
@@ -330,22 +357,29 @@ impl DraftStart {
         Ok(())
     }
 
-    pub(in crate::studio::runtime) fn promote(&self, workspace_path: String) -> Result<()> {
-        if let Some(saved) = self.prepared_workspace()? {
-            ensure!(saved == workspace_path, "prepared workspace path changed");
-        }
-        if self.root()? == self.target {
-            return self.advance(DraftStartState::Promoted);
-        }
-        self.advance(DraftStartState::WorkspacePrepared { workspace_path })?;
-        let parent = self
-            .target
-            .parent()
-            .context("session directory has no parent")?;
-        validate_path(&self.paths, &self.target)?;
-        std::fs::create_dir_all(parent)?;
-        pl_tool::workspace::move_owned_path(&self.source, &self.target)?;
-        self.advance(DraftStartState::Promoted)
+    pub(in crate::studio::runtime) async fn promote(
+        self: &Arc<Self>,
+        workspace_path: &str,
+    ) -> Result<()> {
+        let workspace_path = workspace_path.to_owned();
+        self.update_preparation(move |start| {
+            if let Some(saved) = start.prepared_workspace()? {
+                ensure!(saved == workspace_path, "prepared workspace path changed");
+            }
+            if start.root()? == start.target {
+                return start.advance(DraftStartState::Promoted);
+            }
+            start.advance(DraftStartState::WorkspacePrepared { workspace_path })?;
+            let parent = start
+                .target
+                .parent()
+                .context("session directory has no parent")?;
+            validate_path(&start.paths, &start.target)?;
+            std::fs::create_dir_all(parent)?;
+            pl_tool::workspace::move_owned_path(&start.source, &start.target)?;
+            start.advance(DraftStartState::Promoted)
+        })
+        .await
     }
 
     pub(in crate::studio::runtime) fn prepared_workspace(&self) -> Result<Option<String>> {
@@ -439,6 +473,33 @@ impl DraftStart {
         )
     }
 
+    pub(in crate::studio::runtime) async fn commit_state(
+        self: &Arc<Self>,
+        state: DraftStartState,
+    ) -> Result<()> {
+        self.update_preparation(move |start| {
+            let terminal = state.is_handoff_terminal();
+            start.advance(state)?;
+            if terminal {
+                start.finish_handoff();
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    fn finish_handoff(&self) {
+        if self.scope_lock.is_some()
+            && let Err(error) = retire_scope_if_matches(&self.paths, &self.request)
+        {
+            // The formal receipt is already durable. Preserve it and allow an exact
+            // operation replay to finish the interrupted handoff without resending.
+            tracing::warn!(thread_id = %self.request.thread_id,
+                operation_id = %self.request.operation_id, %error,
+                "Could not persist the completed first input's scope handoff");
+        }
+    }
+
     pub(in crate::studio::runtime) fn begin_acp_open(
         &self,
         session: crate::studio::records::SessionDirectoryRecord,
@@ -519,6 +580,58 @@ impl Journal {
 }
 
 impl StudioRuntime {
+    /// Freeze the exact draft revision before preparing its business workspace.
+    /// Any returned worktree lease is durable; the backend's execution owner
+    /// confirms activation separately. Promotion has its own progress boundary.
+    pub(in crate::studio::runtime) async fn prepare_first_input_workspace(
+        &self,
+        draft: &Arc<DraftStart>,
+        defaults: crate::DelegationSettings,
+        project: &WorkspaceRecord,
+        mode: ThreadWorkspaceMode,
+        report: &(impl Fn(ThreadPreparationStage, Option<&str>, Option<&str>) + Send + Sync),
+    ) -> Result<(FrozenRoot, String, Option<WorktreeLease>)> {
+        let root = draft
+            .update_preparation(move |start| start.begin(defaults))
+            .await?;
+        let started = std::time::Instant::now();
+        let (path, lease) = self
+            .prepare_first_workspace(
+                project,
+                root.identity.thread_id.as_str(),
+                mode,
+                report,
+                draft,
+            )
+            .await?;
+        tracing::debug!(target: "thread_preparation", stage = "workspace", elapsed_ms = started.elapsed().as_millis() as u64, "completed");
+        Ok((root, path, lease))
+    }
+
+    async fn admit_first_input(
+        &self,
+        thread_id: &ThreadId,
+    ) -> Result<tokio::sync::OwnedMutexGuard<()>> {
+        let admission = self.thread_lifecycle_admission().await?;
+        if let Some(deletion) = self.store.thread_delete(thread_id.as_str()).await? {
+            use crate::studio::store::thread_delete::DeletePhase;
+            return Err(if matches!(
+                deletion.phase,
+                DeletePhase::DataDeleted | DeletePhase::Published
+            ) {
+                StudioError::not_found("session")
+            } else {
+                StudioError::new(
+                    StudioErrorCode::Busy,
+                    "Session deletion is in progress",
+                    true,
+                )
+            }
+            .into());
+        }
+        Ok(admission)
+    }
+
     fn claim_first_input(&self, start: Arc<DraftStart>) -> Result<StartClaim> {
         use std::collections::hash_map::Entry;
         let mut running = self
@@ -561,7 +674,11 @@ impl StudioRuntime {
         start: Arc<DraftStart>,
         command: impl Future<Output = Result<T>> + Send + 'static,
     ) -> Result<T> {
-        match self.claim_first_input(start)? {
+        let claim = {
+            let _admission = self.admit_first_input(&start.request.thread_id).await?;
+            self.claim_first_input(start)?
+        };
+        match claim {
             StartClaim::New(owner) => {
                 self.composer_staging
                     .spawn_publication(async move {
@@ -759,7 +876,7 @@ impl StudioRuntime {
 
     async fn reconcile_draft_start(
         &self,
-        start: &DraftStart,
+        start: &Arc<DraftStart>,
         journal: Journal,
     ) -> Result<DraftStartState> {
         let known_reference = journal.acp_reference.clone().or_else(|| {
@@ -834,15 +951,24 @@ impl StudioRuntime {
                 },
             };
             start.publish_acp(reference.clone())?;
-            start.advance(state.clone())?;
+            start.commit_state(state.clone()).await?;
             return Ok(state);
         }
         if matches!(journal.state, DraftStartState::Published) {
             return self
-                .recover_native_before_input(start, &journal.root.identity)?
+                .recover_native_before_input(start, &journal.root.identity)
+                .await?
                 .context("published first input is missing its native session");
         }
         if !matches!(journal.state, DraftStartState::InputDispatching) {
+            if journal.state.is_handoff_terminal() {
+                start
+                    .update_preparation(|start| {
+                        start.finish_handoff();
+                        Ok(())
+                    })
+                    .await?;
+            }
             return Ok(journal.state);
         }
         let thread_id = journal.root.identity.thread_id.as_str();
@@ -869,7 +995,7 @@ impl StudioRuntime {
                 &journal.request.operation_id,
             )? {
                 let state = DraftStartState::AcpSettled { target, receipt };
-                start.advance(state.clone())?;
+                start.commit_state(state.clone()).await?;
                 return Ok(state);
             }
             return Ok(journal.state);
@@ -922,7 +1048,7 @@ impl StudioRuntime {
                 },
             }),
         };
-        start.advance(state.clone())?;
+        start.commit_state(state.clone()).await?;
         Ok(state)
     }
 
@@ -970,9 +1096,9 @@ impl StudioRuntime {
             .and_then(serde_json::Value::as_u64))
     }
 
-    fn recover_native_before_input(
+    async fn recover_native_before_input(
         &self,
-        start: &DraftStart,
+        start: &Arc<DraftStart>,
         identity: &AgentThreadIdentity,
     ) -> Result<Option<DraftStartState>> {
         let Some((session, agent)) = self
@@ -1000,7 +1126,7 @@ impl StudioRuntime {
                 false,
             ),
         };
-        start.advance(state.clone())?;
+        start.commit_state(state.clone()).await?;
         Ok(Some(state))
     }
 
@@ -1016,6 +1142,7 @@ impl StudioRuntime {
             .spawn_publication(async move {
                 // A read can report an active attempt, but cannot reconcile it while its
                 // owner is still responsible for publishing the remote/session result.
+                let admission = studio.admit_first_input(&start.request.thread_id).await?;
                 let (running, journal) = {
                     let _scope = studio.draft_lock.lock().await;
                     let running = studio
@@ -1030,7 +1157,7 @@ impl StudioRuntime {
                         let journal = storage.journal()?;
                         if !active && journal.is_none() && storage.root()? == storage.source {
                             let path = storage.paths.draft_scope_file()?;
-                            if let Some(mut scope) = read_json::<DraftScope>(&storage.paths, &path)?
+                            if let Some(mut scope) = read_draft_scope(&storage.paths)?
                                 && scope.start.as_ref() == Some(&storage.request)
                                 && !scope.reopening
                             {
@@ -1066,6 +1193,7 @@ impl StudioRuntime {
                     StartClaim::New(owner) => owner,
                     StartClaim::Existing(_) => return Ok(Some(journal.state)),
                 };
+                drop(admission);
                 // An attempt could have advanced the journal before the claim.
                 let latest = start.update_preparation(|start| start.journal()).await?;
                 match latest {
@@ -1104,7 +1232,10 @@ impl StudioRuntime {
                 Ok(draft) => draft,
                 Err(journal) => return studio.reconcile_draft_start(&start, journal).await,
             };
-            if let Some(state) = studio.recover_native_before_input(&start, &draft.identity)? {
+            if let Some(state) = studio
+                .recover_native_before_input(&start, &draft.identity)
+                .await?
+            {
                 return Ok(state);
             }
             let content = draft.content.clone();
@@ -1162,7 +1293,7 @@ impl StudioRuntime {
                 }
             };
             let persisted = state.clone();
-            tokio::task::spawn_blocking(move || start.advance(persisted)).await??;
+            start.commit_state(persisted).await?;
             Ok(state)
         })
         .await

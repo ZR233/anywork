@@ -10,8 +10,9 @@ use crate::{
     AccountUsageFailure, AccountUsageFailureCode, AccountUsageObservation, AccountUsagePhase,
     AccountUsageSuccess,
 };
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use futures::FutureExt;
+use pl_lifecycle::TaskCompletion;
 use pl_model::config::AccountId;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
@@ -22,8 +23,7 @@ use crate::config::{ConfigRuntime, ConfigRuntimeSnapshot};
 use crate::studio::ids::unix_seconds;
 use crate::studio::store::settings::payload::KEY as CACHE_KEY;
 
-use super::acp_ops::retained_output;
-use super::task_registry::RetainedTaskRegistry;
+use super::task_registry::{RetainedTaskRegistry, business_task_result};
 
 #[derive(Clone)]
 pub(crate) struct AccountUsageRuntime {
@@ -62,13 +62,8 @@ impl std::ops::DerefMut for UsageTasks {
     }
 }
 
-async fn wait_usage(task: &super::acp_ops::RetainedTask<Result<()>>) -> Result<()> {
-    retained_output(
-        task.join().await,
-        |result| result.map_err(|error| format!("{error:#}")),
-        |error| format!("account usage task failed: {error}"),
-    )
-    .map_err(|error| anyhow!(error))
+async fn wait_usage(task: &TaskCompletion<Result<()>>) -> Result<()> {
+    business_task_result(task.join().await).context("account usage task failed")
 }
 
 struct UsageConfigObserver {
@@ -181,8 +176,7 @@ impl AccountUsageRuntime {
         for (key, task) in finished {
             let outcome = wait_usage(&task).await;
             let mut tasks = self.tasks.lock().unwrap_or_else(PoisonError::into_inner);
-            tasks.remove(key);
-            if outcome.is_err() {
+            if tasks.remove(key) && outcome.is_err() {
                 tracing::warn!(
                     "a completed usage operation failed; its typed failure remains observable"
                 );
@@ -213,7 +207,7 @@ impl AccountUsageRuntime {
             }
             if let Some(task) = tasks
                 .get(&id)
-                .filter(|task| task.payload == revision && !task.task.finished())
+                .filter(|task| task.payload == revision && !task.task.is_finished())
             {
                 Arc::clone(&task.task)
             } else {
@@ -393,4 +387,39 @@ fn stopped() -> anyhow::Error {
         false,
     )
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::AccountUsageValue;
+
+    #[test]
+    fn non_retryable_query_failure_keeps_last_good_at_the_same_query_revision() {
+        let id = AccountId::new("quota-fixture").unwrap();
+        let mut entry = unchecked(&id, 7);
+        complete_observation(
+            &mut entry,
+            Some(AccountUsageQueryOutcome::Ready {
+                checked_at: 1,
+                value: AccountUsageValue::Subscription {
+                    level: None,
+                    quotas: Vec::new(),
+                },
+            }),
+        );
+        let last_good = entry.last_good.clone().expect("successful snapshot");
+        let failure = AccountUsageFailure {
+            code: AccountUsageFailureCode::Query,
+            retryable: false,
+        };
+        complete_observation(
+            &mut entry,
+            Some(AccountUsageQueryOutcome::Failed(failure.clone())),
+        );
+        assert_eq!(entry.phase, AccountUsagePhase::Failed);
+        assert_eq!(entry.failure, Some(failure));
+        assert_eq!(entry.query_revision, 7);
+        assert_eq!(entry.last_good, Some(last_good));
+    }
 }

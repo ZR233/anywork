@@ -3,7 +3,9 @@ import 'package:material_ui/material_ui.dart';
 import '../../../../app/theme/studio_tokens.dart';
 import '../../../../l10n/app_localizations.dart';
 import '../../../../l10n/studio_l10n.dart';
-import '../../timeline/tools/items/acp/acp_tool_item.dart';
+import '../../timeline/tools/tool_item_registry.dart';
+import '../../timeline/tools/tool_item_adapter.dart';
+import '../../timeline/widgets/timeline_expanded_items.dart';
 import '../../timeline/widgets/timeline_activity_row.dart';
 import '../../timeline/widgets/timeline_reasoning_view.dart';
 import '../../timeline/widgets/timeline_work_group_shell.dart';
@@ -18,6 +20,7 @@ class AcpTimelineProcessGroupView extends StatelessWidget {
     super.key,
     required this.row,
     this.initiallyExpanded = false,
+    this.initiallyExpandTools = false,
     this.isSafeLink,
     this.onOpenLink,
     this.imageBuilder,
@@ -26,6 +29,7 @@ class AcpTimelineProcessGroupView extends StatelessWidget {
 
   final AcpTimelineProcessRow row;
   final bool initiallyExpanded;
+  final bool initiallyExpandTools;
   final bool Function(String url)? isSafeLink;
   final ValueChanged<String>? onOpenLink;
   final AcpImageWidgetBuilder? imageBuilder;
@@ -45,15 +49,15 @@ class AcpTimelineProcessGroupView extends StatelessWidget {
         headerBuilder: (context, expanded) =>
             _AcpProcessGroupHeader(row: row, expanded: expanded),
         bodyBuilder: (context) {
-          final details = Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            mainAxisSize: MainAxisSize.min,
+          return TimelineExpandedItems.list(
             children: [
               for (final item in row.items)
                 AcpTimelineEntryView(
                   key: ValueKey(item.id),
                   item: item,
-                  padding: const EdgeInsets.only(bottom: 2),
+                  padding: EdgeInsets.zero,
+                  workGroupMember: true,
+                  initiallyExpanded: initiallyExpandTools,
                   isSafeLink: isSafeLink,
                   onOpenLink: onOpenLink,
                   imageBuilder: imageBuilder,
@@ -61,9 +65,6 @@ class AcpTimelineProcessGroupView extends StatelessWidget {
                 ),
             ],
           );
-          return SelectionContainer.maybeOf(context) == null
-              ? SelectionArea(child: details)
-              : details;
         },
       ),
     );
@@ -88,10 +89,26 @@ class _AcpProcessGroupHeader extends StatelessWidget {
   Widget _buildActiveHeader(BuildContext context, AppLocalizations l10n) {
     final activeTool = row.activeTool;
     if (activeTool != null) {
-      final kindLabel = acpToolKindLocalizedLabel(l10n, activeTool.kindLabel);
-      final label = activeTool.tool.name.trim().isNotEmpty
-          ? activeTool.tool.name.trim()
-          : (kindLabel ?? l10n.acpToolKindOther);
+      final adapter = timelineToolItemRegistry.resolveForPresentation(
+        activeTool.tool,
+      );
+      final label = adapter.displayName(l10n, activeTool.tool);
+      final controller = adapter.createController(activeTool.tool);
+      final TimelineToolIcon icon;
+      try {
+        icon = adapter
+            .buildRowSummary(
+              TimelineToolItemContext(
+                buildContext: context,
+                l10n: l10n,
+                item: activeTool.tool,
+                controller: controller,
+              ),
+            )
+            .icon;
+      } finally {
+        controller.dispose();
+      }
       final meta = row.toolCount > 0
           ? l10n.acpProcessGroupRunningToolsMeta(row.toolCount)
           : l10n.acpProcessGroupRunningActivitiesMeta(row.items.length);
@@ -99,7 +116,10 @@ class _AcpProcessGroupHeader extends StatelessWidget {
           ? TimelineActivityIndicatorStyle.circularProgress
           : TimelineActivityIndicatorStyle.restingCat;
       return TimelineActivityRow(
-        icon: acpToolKindIcon(activeTool.kindLabel),
+        icon: switch (icon) {
+          TimelineToolIconData(:final icon) => icon,
+          TimelineToolIconWidget(:final fallbackIcon) => fallbackIcon,
+        },
         indicatorStyle: style,
         label: label,
         meta: meta,

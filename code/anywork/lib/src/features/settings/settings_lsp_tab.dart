@@ -8,6 +8,7 @@ import '../../app/theme/studio_tokens.dart';
 import '../../domain/models/studio_models.dart';
 import '../../l10n/studio_l10n.dart';
 import '../../shared/studio_driver_keys.dart';
+import '../../shared/studio_messages.dart';
 import 'settings_common.dart';
 import 'settings_scope.dart';
 import 'settings_views.dart';
@@ -203,16 +204,17 @@ class _LspSettingsRow extends StatelessWidget {
         ],
         if (_lspActivityDetail(server) case final activityDetail?) ...[
           const SizedBox(height: 8),
-          Text(activityDetail, style: context.text.bodySmall),
+          StudioDiagnosticText(activityDetail, style: context.text.bodySmall),
         ],
         if (_lspInformationalMessage(server.state) case final message?) ...[
           const SizedBox(height: 8),
-          Text(message, style: context.text.bodySmall),
+          StudioDiagnosticText(message, style: context.text.bodySmall),
         ],
         if (server.state case LspUnavailableState(message: final error)) ...[
           const SizedBox(height: 8),
-          Text(
+          StudioDiagnosticText(
             error,
+            copyable: true,
             style: context.text.bodySmall?.copyWith(
               color: context.colors.error,
             ),

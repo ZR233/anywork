@@ -4063,6 +4063,7 @@ dependencies = [
  "pl-model-openai-deepseek",
  "pl-model-openai-glm",
  "pl-model-openai-mimo",
+ "pl-model-openai-minimax",
  "pl-model-openai-wire",
  "pl-model-openai-xai",
  "pl-model-runtime",
@@ -4189,6 +4190,19 @@ dependencies = [
  "pl-model-openai-wire",
  "pl-model-runtime",
  "pl-model-wire",
+ "tokio",
+]
+
+[[package]]
+name = "pl-model-openai-minimax"
+version = "0.1.0"
+dependencies = [
+ "pl-model-openai-wire",
+ "pl-model-wire",
+ "pl-protocol",
+ "reqwest",
+ "serde",
+ "serde_json",
  "tokio",
 ]
 
@@ -4867,11 +4881,13 @@ dependencies = [
  "minisign-verify",
  "pl-dev-support",
  "pl-remote-helper",
+ "proc-macro2",
  "semver",
  "serde",
  "serde_json",
  "serde_norway",
  "sha2 0.11.1",
+ "syn 3.0.10",
  "tempfile",
  "tokio",
  "which",

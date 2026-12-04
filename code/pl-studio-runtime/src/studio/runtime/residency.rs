@@ -111,3 +111,39 @@ impl ThreadResidency {
             .contains_key(thread_id)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlapping_pins_release_only_their_own_lease_and_preserve_lru_order() {
+        let residency = ThreadResidency::new();
+        for id in ["a", "b", "c", "d", "e", "f"] {
+            residency.touch(id);
+        }
+        let candidates = residency.over_capacity();
+        assert_eq!(candidates, ["a", "b"]);
+        let first = residency.pin_many(["a".into(), "b".into()]);
+        let second = residency.pin_many(["b".into()]);
+        // enforce_residency_limit rechecks these pins after taking its candidate snapshot.
+        assert!(candidates.iter().all(|id| residency.is_pinned(id)));
+        assert!(residency.over_capacity().is_empty());
+
+        drop(first);
+        assert!(!residency.is_pinned("a"));
+        assert!(
+            residency.is_pinned("b"),
+            "the second lease still owns its pin"
+        );
+        assert_eq!(residency.over_capacity(), ["a"]);
+        residency.touch("a");
+        assert_eq!(residency.over_capacity(), ["c"]);
+
+        drop(second);
+        assert!(!residency.is_pinned("b"));
+        assert_eq!(residency.over_capacity(), ["b", "c"]);
+        residency.remove("b");
+        assert_eq!(residency.over_capacity(), ["c"]);
+    }
+}

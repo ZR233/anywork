@@ -4,10 +4,10 @@ use super::memory_budget::{RETAINED_ENTRY_OVERHEAD, RetainedBytes};
 use super::placement_window::PlacementWindow;
 use super::preview_cache::{LivePreview, PreviewCache};
 use super::{LIVE_ITEM_WINDOW, ProjectionError, completion_ready, history_millis};
-use crate::chat::ChatDraft;
 use crate::history::{
     HistoryEvent, HistoryEventKind, HistoryOriginalInfo, HistoryTimelineRole, PendingBody,
 };
+use crate::studio::runtime::chat_item::CompletionDraft;
 use crate::studio::runtime::chat_item::static_state;
 use crate::{
     ChatActiveStatus, ChatAtom, ChatAtomKind, ChatAtomLifecycle, ChatDeliveryKind,
@@ -152,7 +152,7 @@ impl HistoryEventStamp {
     fn emit_draft_event(
         self,
         atom: &ChatAtom,
-        draft: &ChatDraft,
+        draft: &CompletionDraft,
         database_id: &str,
         message_id: Option<&str>,
         extra_bodies: Vec<PendingBody>,
@@ -768,7 +768,7 @@ impl ProvenanceLedger {
         effect: &ThreadEffectBatch,
         state: &ThreadSnapshot,
         items: &[ExecutionItem],
-        drafts: &[ChatDraft],
+        drafts: &[CompletionDraft],
         staged_changes: StagedChanges,
         window: ProvenanceWindow<'_>,
     ) -> Result<ProvenanceChanges, ProjectionError> {
@@ -974,13 +974,6 @@ impl ProvenanceLedger {
         }
 
         let draft_count = drafts.len();
-        let draft_atoms = drafts
-            .iter()
-            .map(|draft| {
-                serde_json::from_slice::<ChatAtom>(&draft.metadata)
-                    .map_err(|error| ProjectionError::History(error.to_string()))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
         let interrupted_ids = if let Some(attempt) = &effect.attempt
             && matches!(
                 attempt.outcome,
@@ -991,7 +984,7 @@ impl ProvenanceLedger {
                 .filter(|atom| {
                     atom.attempt_id.as_deref() == Some(attempt.attempt_id.as_str())
                         && matches!(atom.kind, ChatAtomKind::Text | ChatAtomKind::Reasoning)
-                        && !draft_atoms.iter().any(|draft| draft.id == atom.id)
+                        && !drafts.iter().any(|draft| draft.atom.id == atom.id)
                 })
                 .map(|atom| atom.id.clone())
                 .collect::<Vec<_>>()
@@ -1003,7 +996,7 @@ impl ProvenanceLedger {
         let receipt_base = slots(&[interruption_base, interrupted_ids.len()])?;
 
         for (index, draft) in drafts.iter().enumerate() {
-            let mut atom = draft_atoms[index].clone();
+            let mut atom = draft.atom.clone();
             let final_turn_receipt = atom.kind == ChatAtomKind::TurnReceipt
                 && effect.turn.as_ref().is_some_and(|turn| {
                     turn_outcome(&turn.state).is_some()

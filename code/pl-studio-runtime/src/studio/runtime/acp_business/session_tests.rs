@@ -693,6 +693,151 @@ async fn configuration_probe_filters_its_history_without_retiring_a_running_acco
 }
 
 #[tokio::test]
+async fn acp_first_input_releases_scope_before_session_deletion() -> Result<()> {
+    let fixture = Fixture::new("config").await?;
+    let runtime = &fixture.runtime;
+    let draft = save_start_draft(&fixture, crate::ThreadWorkspaceMode::Local).await?;
+    let request = draft_request(&fixture, &draft, "acp-handoff-before-delete");
+    let result = runtime.submit_session_draft(request.clone(), None).await?;
+    assert!(matches!(result, crate::DraftStartState::AcpSettled { .. }));
+    let scope = runtime.store.paths().draft_scope_file()?;
+    assert_eq!(std::fs::read(scope)?, b"null");
+    assert_eq!(
+        runtime.read_draft_start(request.clone()).await?,
+        Some(result)
+    );
+    runtime
+        .delete_thread(
+            "delete-acp-after-handoff".into(),
+            request.thread_id.to_string(),
+        )
+        .await?
+        .context("ACP session was deleted")?;
+    let next = runtime.get_or_create_session_draft().await?;
+    assert_ne!(next.identity, draft.identity);
+    runtime.shutdown_runtime().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn acp_conflicting_first_manifest_never_dispatches_and_can_retry() -> Result<()> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use crate::studio::store::session_layout::{SESSION_MANIFEST_SCHEMA_VERSION, SessionManifest};
+
+    let fixture = Fixture::new("config").await?;
+    let runtime = &fixture.runtime;
+    let draft = save_start_draft(&fixture, crate::ThreadWorkspaceMode::Local).await?;
+    let request = draft_request(&fixture, &draft, "acp-first-manifest-conflict");
+    let paths = runtime.store.paths();
+    let source = paths.draft_session_dir(&request.thread_id)?;
+    let manifest = paths
+        .session_paths(&request.workspace_id, request.thread_id.as_str())?
+        .session_manifest();
+    let conflict = toml::to_string(&SessionManifest {
+        schema_version: SESSION_MANIFEST_SCHEMA_VERSION,
+        thread_id: request.thread_id.to_string(),
+        workspace_id: request.workspace_id.clone(),
+        parent_thread_id: None,
+        root_thread_id: request.thread_id.to_string(),
+        workspace_mode: crate::ThreadWorkspaceMode::Local,
+        workspace_path: fixture
+            .home
+            .path()
+            .join("different-workspace")
+            .display()
+            .to_string(),
+        created_at: 1,
+    })?;
+    let initializing_events = std::sync::Arc::new(AtomicUsize::new(0));
+    let observer: crate::studio::ThreadPreparationObserver = {
+        let manifest = manifest.clone();
+        let conflict = conflict.clone();
+        let initializing_events = initializing_events.clone();
+        std::sync::Arc::new(move |progress| {
+            if progress.stage == crate::ThreadPreparationStage::InitializingSession
+                && initializing_events.fetch_add(1, Ordering::Relaxed) == 0
+            {
+                // The formal root must already exist at this ACP progress boundary.
+                std::fs::write(&manifest, &conflict).expect("inject a formal manifest conflict");
+            }
+        })
+    };
+    let error = runtime
+        .submit_session_draft(request.clone(), Some(observer))
+        .await
+        .expect_err("conflicting manifest must stop the first input");
+    assert_eq!(
+        initializing_events.load(Ordering::Relaxed),
+        1,
+        "the manifest fault must be triggered by exactly one InitializingSession event"
+    );
+    assert!(format!("{error:#}").contains("conflicting session manifest"));
+    assert_eq!(std::fs::read_to_string(&manifest)?, conflict);
+    assert!(!source.try_exists()?);
+    assert!(matches!(
+        runtime.read_draft_start(request.clone()).await?,
+        Some(crate::DraftStartState::BackendRejected { error })
+            if error.kind == AcpBusinessFailureKind::Preparation
+    ));
+    assert!(!fixture.home.path().join("business-calls").exists());
+    assert!(
+        runtime
+            .agent_facility
+            .product_events
+            .directory_facts(request.thread_id.as_str())
+            .is_none()
+    );
+    assert_eq!(
+        runtime.get_or_create_session_draft().await?.active_start,
+        Some(request.clone())
+    );
+
+    std::fs::remove_file(&manifest)?;
+    let outcome = runtime.submit_session_draft(request.clone(), None).await?;
+    let crate::DraftStartState::AcpSettled { target, receipt } = &outcome else {
+        anyhow::bail!("known pre-dispatch failure did not resume: {outcome:?}");
+    };
+    assert_eq!(target.session_id, draft.identity.session_id.as_str());
+    assert_eq!(target.agent_id, draft.identity.agent_id.as_str());
+    assert_eq!(target.thread_id, draft.identity.thread_id.as_str());
+    let saved: SessionManifest = toml::from_str(&std::fs::read_to_string(&manifest)?)?;
+    assert_eq!(saved.workspace_path, fixture.workspace.path);
+    assert_eq!(saved.thread_id, target.thread_id);
+    assert_eq!(runtime.submit_session_draft(request, None).await?, outcome);
+
+    let mut observer = runtime.take_started_acp_observation(target.clone()).await?;
+    timeout(Duration::from_secs(15), async {
+        loop {
+            if let AcpSessionEvent::Completed { completed } = observer
+                .recv()
+                .await
+                .context("first input observation ended")?
+            {
+                assert_eq!(completed.run, receipt.run);
+                assert!(completed.result.is_ok());
+                return Ok::<_, anyhow::Error>(());
+            }
+        }
+    })
+    .await??;
+    let calls = std::fs::read_to_string(fixture.home.path().join("business-calls"))?;
+    assert_eq!(
+        calls.lines().filter(|call| *call == "session/new").count(),
+        1
+    );
+    assert_eq!(
+        calls
+            .lines()
+            .filter(|call| *call == "session/prompt")
+            .count(),
+        1
+    );
+    runtime.shutdown_runtime().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn invalid_explicit_first_configuration_preserves_input_and_never_sends_prompt() -> Result<()>
 {
     let fixture = Fixture::new("config").await?;
@@ -707,6 +852,17 @@ async fn invalid_explicit_first_configuration_preserves_input_and_never_sends_pr
     });
     let draft = runtime
         .save_session_draft(draft.identity.thread_id, draft.revision, draft.content)
+        .await?;
+    let draft = runtime
+        .add_session_draft_attachments(
+            draft.identity.thread_id.clone(),
+            draft.revision,
+            "needs-input-attachment".into(),
+            vec![crate::ComposerAttachmentSource::Bytes {
+                filename: "pending.txt".into(),
+                bytes: std::sync::Arc::from(b"pending input".as_slice()),
+            }],
+        )
         .await?;
     let request = draft_request(&fixture, &draft, "invalid-first-configuration");
     let state = runtime.submit_session_draft(request.clone(), None).await?;
@@ -731,6 +887,17 @@ async fn invalid_explicit_first_configuration_preserves_input_and_never_sends_pr
         .read_session_retry_input(draft.identity.thread_id.clone())
         .await?
         .context("saved retry input")?;
+    let scope = runtime.store.paths().draft_scope_file()?;
+    assert_eq!(std::fs::read(scope)?, b"null");
+    assert_eq!(
+        runtime
+            .read_session_draft_attachment(
+                draft.identity.thread_id.clone(),
+                draft.attachments[0].id.clone()
+            )
+            .await?,
+        b"pending input"
+    );
     assert_eq!(recovered.content.text, draft.content.text);
     assert_eq!(recovered.active_start.as_ref(), Some(&request));
     assert_ne!(
@@ -1176,6 +1343,14 @@ async fn first_open_with_lost_reply_is_never_replayed_even_after_restart() -> Re
 async fn concurrent_direct_rejection_is_shared_until_explicit_retry() -> Result<()> {
     let fixture = Fixture::new("held-open-rejection").await?;
     let runtime = &fixture.runtime;
+    let limit = Duration::from_secs(10);
+    let keep_failure = |result: Result<()>, cleanup: Result<()>| match (result, cleanup) {
+        (Err(error), Err(cleanup)) => {
+            Err(error.context(format!("additional failure: {cleanup:#}")))
+        }
+        (Err(error), Ok(())) | (Ok(()), Err(error)) => Err(error),
+        (Ok(()), Ok(())) => Ok(()),
+    };
     let request = |text: &str| crate::StudioStartAcpThreadRequest {
         workspace_id: fixture.workspace.id.clone(),
         account_id: "business-peer".into(),
@@ -1188,65 +1363,135 @@ async fn concurrent_direct_rejection_is_shared_until_explicit_retry() -> Result<
         config: Vec::new(),
         cancellation: Default::default(),
     };
-    let owner = {
+    let mut owner = {
         let runtime = runtime.clone();
         let request = request("same input");
         tokio::spawn(async move { runtime.start_acp_thread(request).await })
     };
     let opening = fixture.home.path().join("opening");
-    timeout(Duration::from_secs(10), async {
-        while !opening.exists() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await?;
-    let duplicate = runtime.start_acp_thread(request("same input"));
-    tokio::pin!(duplicate);
-    tokio::select! {
-        biased;
-        result = &mut duplicate => anyhow::bail!("duplicate completed before rejection: {result:?}"),
-        () = std::future::ready(()) => {}
-    }
-    let conflict = runtime
-        .start_acp_thread(request("different input"))
+    let mut duplicate = Box::pin(runtime.start_acp_thread(request("same input")));
+    let held: Result<()> = async {
+        timeout(limit, async {
+            while !opening.exists() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
         .await
-        .expect_err("changed input cannot join the running attempt");
-    assert_eq!(
-        conflict
-            .downcast_ref::<crate::StudioError>()
-            .map(|error| error.code),
-        Some(crate::StudioErrorCode::Conflict)
-    );
-    std::fs::write(fixture.home.path().join("mode"), "normal")?;
-    std::fs::write(fixture.home.path().join("release-rejection"), b"release")?;
-    let first = timeout(Duration::from_secs(10), owner)
-        .await??
-        .expect_err("first known rejection");
-    let duplicate = timeout(Duration::from_secs(10), duplicate)
-        .await?
-        .expect_err("duplicate shares rejection");
-    assert_eq!(
-        first.downcast_ref::<AcpBusinessFailure>(),
-        duplicate.downcast_ref::<AcpBusinessFailure>()
-    );
-    assert!(first.downcast_ref::<AcpBusinessFailure>().is_some());
-    let log = fixture.home.path().join("business-calls");
-    let count = |method| -> Result<usize> {
-        Ok(std::fs::read_to_string(&log)?
-            .lines()
-            .filter(|line| *line == method)
-            .count())
+        .context("peer did not receive the first session/new")?;
+
+        // The duplicate can yield during admission while holding the lifecycle lock.
+        // Keep polling it until the competing request returns or times out.
+        let conflict = tokio::select! {
+            biased;
+            result = &mut duplicate => anyhow::bail!("duplicate completed before rejection: {result:?}"),
+            result = timeout(limit, runtime.start_acp_thread(request("different input"))) => {
+                result.context("changed input did not resolve while the first open was held")?
+            }
+        };
+        let conflict = conflict
+            .err()
+            .context("changed input cannot join the running attempt")?;
+        anyhow::ensure!(
+            conflict
+                .downcast_ref::<crate::StudioError>()
+                .map(|error| error.code)
+                == Some(crate::StudioErrorCode::Conflict),
+            "expected Conflict from changed input, got {conflict:#}"
+        );
+        Ok(())
+    }
+    .await;
+
+    // Unblock the peer even if opening, early-completion detection or conflict
+    // failed. In particular, a failure to switch modes must not skip the release.
+    let mode = std::fs::write(fixture.home.path().join("mode"), "normal")
+        .context("switch the peer out of held-rejection mode");
+    let release = std::fs::write(fixture.home.path().join("release-rejection"), b"release")
+        .context("release the held ACP peer");
+    let released = keep_failure(keep_failure(held, mode), release);
+
+    let (joined, duplicate) = if released.is_ok() {
+        let (joined, duplicate) =
+            tokio::join!(timeout(limit, &mut owner), timeout(limit, duplicate));
+        (joined, Some(duplicate))
+    } else {
+        // An early result must not be repolled; a pending duplicate may hold admission.
+        drop(duplicate);
+        (timeout(limit, &mut owner).await, None)
     };
-    assert_eq!(count("session/new")?, 1);
-    assert_eq!(count("session/prompt")?, 0);
-    assert!(matches!(
-        runtime.start_acp_thread(request("same input")).await?,
-        crate::DraftStartState::AcpSettled { .. }
-    ));
-    assert_eq!(count("session/new")?, 2);
-    assert_eq!(count("session/prompt")?, 1);
-    runtime.shutdown_runtime().await?;
-    Ok(())
+    let first = match joined {
+        Ok(joined) => joined.context("join the original ACP request task"),
+        Err(elapsed) => {
+            // Abort only the test's caller task, not the runtime's publication worker.
+            owner.abort();
+            let error = anyhow::Error::new(elapsed).context("original ACP request timed out");
+            Err(match timeout(limit, &mut owner).await {
+                Ok(Ok(_)) => error,
+                Ok(Err(join_error)) if join_error.is_cancelled() => error,
+                Ok(Err(join_error)) => error.context(format!("joining after abort: {join_error}")),
+                Err(_) => error.context("joining the original ACP request after abort timed out"),
+            })
+        }
+    };
+
+    let verified: Result<()> = async {
+        let first = match (released, first) {
+            (Ok(()), Ok(first)) => first,
+            (Err(error), Err(join)) => {
+                return Err(error.context(format!("additional failure: {join:#}")));
+            }
+            (Err(error), Ok(_)) | (Ok(()), Err(error)) => return Err(error),
+        };
+        let first = first.err().context("expected first known rejection")?;
+        let first = first
+            .downcast_ref::<AcpBusinessFailure>()
+            .context("the original request must return a known ACP rejection")?;
+        let duplicate = duplicate
+            .context("the duplicate request was not driven after release")?
+            .context("duplicate ACP request timed out after release")?
+            .err()
+            .context("expected the duplicate to share the rejection")?;
+        anyhow::ensure!(
+            duplicate.downcast_ref::<AcpBusinessFailure>() == Some(first),
+            "duplicate did not share the original rejection: {duplicate:#}; original: {first:?}"
+        );
+        let log = fixture.home.path().join("business-calls");
+        let count_calls = || -> Result<(usize, usize)> {
+            let calls = std::fs::read_to_string(&log)?;
+            Ok((
+                calls.lines().filter(|line| *line == "session/new").count(),
+                calls
+                    .lines()
+                    .filter(|line| *line == "session/prompt")
+                    .count(),
+            ))
+        };
+        let before = count_calls()?;
+        anyhow::ensure!(
+            before == (1, 0),
+            "expected session/new=1 and session/prompt=0, got {before:?}"
+        );
+        let retry = timeout(limit, runtime.start_acp_thread(request("same input")))
+            .await
+            .context("explicit ACP retry timed out")??;
+        anyhow::ensure!(
+            matches!(retry, crate::DraftStartState::AcpSettled { .. }),
+            "expected ACP retry to settle, got {retry:?}"
+        );
+        let after = count_calls()?;
+        anyhow::ensure!(
+            after == (2, 1),
+            "expected session/new=2 and session/prompt=1, got {after:?}"
+        );
+        Ok(())
+    }
+    .await;
+    let shutdown = timeout(limit, runtime.shutdown_runtime())
+        .await
+        .context("strict shutdown of the ACP fixture timed out")
+        .and_then(|outcome| outcome.context("strict shutdown of the ACP fixture failed"))
+        .map(|_snapshot| ());
+    keep_failure(verified, shutdown)
 }
 
 #[tokio::test]
@@ -1546,7 +1791,7 @@ async fn draft_worktree_is_prepared_at_first_input_and_recovered_after_restart()
     assert_eq!(
         fixture
             .runtime
-            .read_session_draft_attachment(id.clone(), attachment_id)
+            .read_session_draft_attachment(id.clone(), attachment_id.clone())
             .await?,
         b"attached on first input"
     );
@@ -1557,9 +1802,25 @@ async fn draft_worktree_is_prepared_at_first_input_and_recovered_after_restart()
             .await?,
         state
     );
+    let journal_path = formal.root().join("first-input.json");
+    let lose_journal_receipt = || -> Result<()> {
+        let mut journal: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&journal_path)?)?;
+        journal["state"] = serde_json::to_value(crate::DraftStartState::InputDispatching)?;
+        std::fs::write(&journal_path, serde_json::to_vec(&journal)?)?;
+        Ok(())
+    };
+    lose_journal_receipt()?;
+    assert_eq!(
+        fixture
+            .runtime
+            .submit_session_draft(request.clone(), None)
+            .await?,
+        state
+    );
     let conflicting_revision = crate::DraftStartRequest {
         expected_revision: request.expected_revision + 1,
-        ..request
+        ..request.clone()
     };
     assert_eq!(
         fixture
@@ -1623,6 +1884,7 @@ async fn draft_worktree_is_prepared_at_first_input_and_recovered_after_restart()
     );
     assert!(std::path::Path::new(&committed_lease.path).is_dir());
 
+    lose_journal_receipt()?;
     std::fs::write(fixture.home.path().join("mode"), "resume-only")?;
     let restarted = crate::StudioRuntime::initialize(crate::StudioRuntimeOptions {
         studio_home: Some(fixture.home.path().join("studio")),
@@ -1631,6 +1893,17 @@ async fn draft_worktree_is_prepared_at_first_input_and_recovered_after_restart()
         ..crate::StudioRuntimeOptions::desktop()
     })
     .await?;
+    assert!(matches!(
+        restarted.submit_session_draft(request, None).await?,
+        crate::DraftStartState::InputDispatching
+    ));
+    assert_eq!(std::fs::read_to_string(&calls_path)?, after_exit);
+    assert_eq!(
+        restarted
+            .read_session_draft_attachment(id.clone(), attachment_id)
+            .await?,
+        b"attached on first input",
+    );
     let mut recovered = restarted
         .open_acp_session(OpenAcpSessionRequest {
             account_id: reference.account_id.clone(),
@@ -3572,7 +3845,6 @@ async fn acp_resolved_interactions_wake_once_after_the_original_prompt_ends() ->
             id: "choice".into(),
             header: "Choice".into(),
             question: "Which option?".into(),
-            is_secret: false,
             options: None,
         }];
         let (receipt, accepted) = plan
@@ -3819,7 +4091,6 @@ async fn acp_cold_reopen_delivers_the_saved_decision_through_the_new_instance() 
                         id: "choice".into(),
                         header: "Choice".into(),
                         question: format!("Continue with {id}?"),
-                        is_secret: false,
                         options: None,
                     }],
                     "ask".into(),
@@ -4000,7 +4271,7 @@ async fn acp_workflow_and_plan_state_recover_after_shutdown_and_restart() -> Res
     })
     .await??;
 
-    // Mutate ACP workflow (triage -> simple -> planning) and Plan (drafting -> approved via force).
+    // Mutate ACP workflow (triage -> simple -> planning) and Plan (save a non-blocking draft).
     let owner1 = fixture
         .runtime
         .sessions
@@ -4050,11 +4321,11 @@ async fn acp_workflow_and_plan_state_recover_after_shutdown_and_restart() -> Res
     let plan_outcome = wp1
         .transition_plan_fixture(
             PlanTransitionArgs {
-                target_state: PlanState::Approved,
+                target_state: PlanState::Drafting,
                 content: Some("# ACP Restart Plan\n\n- step 1".into()),
                 feedback: None,
                 reason: Some("commit plan before restart".into()),
-                force: true,
+                force: false,
                 expected_revision: Some(0),
                 idempotency_key: None,
             },
@@ -4065,7 +4336,7 @@ async fn acp_workflow_and_plan_state_recover_after_shutdown_and_restart() -> Res
             },
         )
         .await?;
-    assert!(plan_outcome.accepted && plan_outcome.forced);
+    assert!(plan_outcome.accepted && !plan_outcome.forced);
 
     // Drop observation before shutting down runtime.
     drop(open1);
@@ -4123,7 +4394,7 @@ async fn acp_workflow_and_plan_state_recover_after_shutdown_and_restart() -> Res
     let plan2 = wf2.plan.context("restored ACP plan")?;
     assert_eq!(
         plan2.state,
-        crate::plan_tool::AgentSessionPlanPhase::Approved
+        crate::plan_tool::AgentSessionPlanPhase::Drafting
     );
     assert_eq!(plan2.revision, 1);
     assert!(

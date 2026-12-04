@@ -5,6 +5,7 @@ import '../../../../app/theme/studio_tokens.dart';
 import '../../../../l10n/studio_l10n.dart';
 import '../../../../shared/studio_child_readonly_panel.dart';
 import '../../../../shared/studio_driver_keys.dart';
+import '../../../../shared/studio_messages.dart';
 import '../../../../shared/composer_action_button.dart';
 import '../../interactions/widgets/interaction_widgets.dart';
 import '../../timeline/connectors/interaction_details_connector.dart';
@@ -38,6 +39,19 @@ class InteractionStopView extends StatelessWidget {
         : failure.reason != null || failure.message.trim().isEmpty
         ? context.composerFailureReasonLabel(failure.reason)
         : failure.message;
+    final diagnostic = failureText == null
+        ? null
+        : StudioSelectable(
+            child: Text(
+              failureText,
+              key: const ValueKey('interaction-stop-failure'),
+              maxLines: recoveryIssue == null ? 3 : null,
+              overflow: recoveryIssue == null ? TextOverflow.ellipsis : null,
+              style: context.text.bodySmall?.copyWith(
+                color: context.colors.error,
+              ),
+            ),
+          );
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -61,31 +75,15 @@ class InteractionStopView extends StatelessWidget {
               ),
             ],
           ),
-        if (failureText != null)
+        if (diagnostic != null)
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
             // Recovery 诊断完整保留并通过区内滚动访问；普通原因仍限三行省略。
             child: recoveryIssue == null
-                ? Text(
-                    failureText,
-                    key: const ValueKey('interaction-stop-failure'),
-                    maxLines: 3,
-                    overflow: TextOverflow.ellipsis,
-                    style: context.text.bodySmall?.copyWith(
-                      color: context.colors.error,
-                    ),
-                  )
+                ? diagnostic
                 : ConstrainedBox(
                     constraints: const BoxConstraints(maxHeight: 84),
-                    child: SingleChildScrollView(
-                      child: Text(
-                        failureText,
-                        key: const ValueKey('interaction-stop-failure'),
-                        style: context.text.bodySmall?.copyWith(
-                          color: context.colors.error,
-                        ),
-                      ),
-                    ),
+                    child: SingleChildScrollView(child: diagnostic),
                   ),
           ),
       ],
@@ -151,9 +149,17 @@ class AgentReadOnlyDockView extends StatelessWidget {
               ),
             ),
             if (route != null)
-              InfoChip(icon: Icons.memory_outlined, label: route.modelId),
+              InfoChip(
+                icon: Icons.memory_outlined,
+                label: route.modelId,
+                copyable: true,
+              ),
             if (row.workspacePath.trim().isNotEmpty)
-              InfoChip(icon: Icons.folder_outlined, label: row.workspacePath),
+              InfoChip(
+                icon: Icons.folder_outlined,
+                label: row.workspacePath,
+                copyable: true,
+              ),
           ],
         ),
       ],

@@ -156,10 +156,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get accountsTemplateUsageUnknown => '用量查询能力未提供';
 
   @override
-  String get accountsSetDefaultOnCreate => '创建后设为默认';
-
-  @override
-  String get accountsSetDefaultOnCreateHint => '更新普通模式的新会话默认模型，不影响其他模式或已有会话。';
+  String get accountsSetDefaultOnCreate => '设为自动模式新会话的默认模型';
 
   @override
   String get accountsCreatedDefaultIncomplete => '账号已创建，设为默认未完成';
@@ -173,9 +170,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get accountsTemplatesHint => '搜索并选择模板，再检查连接配置。切换模板前会先处理当前编辑。';
-
-  @override
-  String get accountsListHint => '管理模型服务与受管接入，查看实时余额与订阅额度。';
 
   @override
   String get accountsTemplateNativeGroup => '模型 API';
@@ -244,6 +238,9 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get accountsQueryFailed => '刷新用量失败。';
+
+  @override
+  String get accountsQueryConfigurationFailed => '请检查账号配置和凭据。';
 
   @override
   String get accountsUsageLastGood => '已保留最近成功的数据。';
@@ -2317,13 +2314,16 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String get interactionCopyQuestion => '复制问题';
+
+  @override
+  String get timelineUserInputCopyReceipt => '复制问答';
+
+  @override
   String get interactionQuestionFallback => '问题';
 
   @override
   String get interactionCustomAnswerLabel => '自定义回答';
-
-  @override
-  String get interactionSecretHint => '输入敏感信息';
 
   @override
   String get interactionTextHint => '输入你的回答…';
@@ -4032,9 +4032,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get timelineUserInputOptions => '选项';
-
-  @override
-  String get timelineUserInputSecretHidden => '敏感回答已隐藏';
 
   @override
   String get settingsModelParametersUnknown => '模型参数未知';
@@ -5936,9 +5933,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get accountsAuthChatGpt => 'ChatGPT 订阅';
 
   @override
-  String get accountsChatGptConnectionHint => '通过 OpenAI 官方浏览器登录连接 ChatGPT。';
-
-  @override
   String get accountsChatGptLogin => '使用 ChatGPT 登录';
 
   @override
@@ -6138,9 +6132,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get interactionDetailsApprovalDetailsReadOnly => '审批详情（只读）';
-
-  @override
-  String get interactionDetailsSecretQuestionHidden => '敏感问题内容已隐藏';
 
   @override
   String get interactionDetailsBudgetExceeded => '详情资源超出读取预算';
@@ -7486,6 +7477,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get timelineToolCallFallback => '工具调用';
 
   @override
+  String get timelineWorkDetailsLimited => '部分工作详情超出显示上限，仍可展开可读内容。';
+
+  @override
   String get timelineToolArgumentsIncompleteTitle => '工具参数不完整';
 
   @override
@@ -8812,9 +8806,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get costOverageMetered => '按量收费';
-
-  @override
-  String get costFutureRates => '费率变更只影响未来调用；估算不代表账单。';
 
   @override
   String get costCurrentPolicy => '当前实际计费策略';

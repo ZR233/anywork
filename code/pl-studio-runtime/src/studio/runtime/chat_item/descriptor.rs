@@ -59,9 +59,7 @@ pub(super) fn plan_completion(item: &ExecutionItem) -> Result<Option<PlanComplet
     if questions.next().is_some() {
         return Err(ChatError::Conflict("duplicate plan confirmation question".into()).into());
     }
-    let document = question
-        .filter(|q| !q.is_secret)
-        .map(|q| q.question.clone());
+    let document = question.map(|q| q.question.clone());
     let identity = input.plan_document();
     if let (Some(document), Some(identity)) = (&document, identity)
         && any_agent::context::content_hash(document.as_bytes()) != identity.content_hash
@@ -78,10 +76,7 @@ pub(super) fn plan_completion(item: &ExecutionItem) -> Result<Option<PlanComplet
                 .iter()
                 .filter(|a| a.question_id() == AGENT_SESSION_PLAN_CONFIRMATION_QUESTION_ID)
                 .collect();
-            let decision = if question.is_some_and(|q| !q.is_secret)
-                && answers.len() == 1
-                && !answers[0].is_redacted()
-            {
+            let decision = if question.is_some() && answers.len() == 1 {
                 let answer = answers[0];
                 let resolution = UserInputResolution {
                     answers: [(
@@ -351,7 +346,6 @@ fn user_input(
             .map(|question| {
                 Ok(QuestionDescriptor {
                     id: question.id.clone(),
-                    is_secret: question.is_secret,
                     option_count: question
                         .options
                         .as_ref()
@@ -369,20 +363,9 @@ fn user_input(
                     .answers()
                     .iter()
                     .map(|answer| {
-                        // Secret questions redact both the stored answers and their count.
-                        let redacted = answer.is_redacted()
-                            || input
-                                .questions()
-                                .iter()
-                                .any(|q| q.id == answer.question_id() && q.is_secret);
                         Ok(AnswerDescriptor {
                             question_id: answer.question_id().to_owned(),
-                            answer_count: if redacted {
-                                0
-                            } else {
-                                count(answer.answers().len())?
-                            },
-                            redacted,
+                            answer_count: count(answer.answers().len())?,
                         })
                     })
                     .collect::<Result<_>>()?,
@@ -399,12 +382,11 @@ mod tests {
         ThreadToolInvocation, ThreadToolItem, ThreadToolUserInputAnswer, UserQuestion,
     };
 
-    fn plan(state: ThreadToolUserInputState, secret: bool, hash: &str) -> ExecutionItem {
+    fn plan(state: ThreadToolUserInputState, hash: &str) -> ExecutionItem {
         let question = UserQuestion {
             id: AGENT_SESSION_PLAN_CONFIRMATION_QUESTION_ID.into(),
             header: "Plan".into(),
             question: "# Original".into(),
-            is_secret: secret,
             options: None,
         };
         let input = ThreadToolUserInput::new("interaction".into(), vec![question], state)
@@ -443,7 +425,7 @@ mod tests {
     #[test]
     fn plan_facts_use_confirmation_and_checked_identity() {
         let hash = any_agent::context::content_hash(b"# Original");
-        let item = plan(resolved(&["Revise", "  fix this  "]), false, &hash);
+        let item = plan(resolved(&["Revise", "  fix this  "]), &hash);
         let result = plan_completion(&item).unwrap().unwrap();
         assert_eq!(result.document.as_deref(), Some("# Original"));
         assert_eq!(result.feedback.as_deref(), Some("fix this"));
@@ -453,7 +435,7 @@ mod tests {
             Some(hash.as_str())
         );
         assert_eq!(result.descriptor.decision, PlanDecision::RevisionRequested);
-        let approved = plan_completion(&plan(resolved(&["Approve"]), false, &hash))
+        let approved = plan_completion(&plan(resolved(&["Approve"]), &hash))
             .unwrap()
             .unwrap();
         assert_eq!(approved.descriptor.decision, PlanDecision::Approved);
@@ -462,26 +444,20 @@ mod tests {
             item_descriptor(&item).unwrap(),
             ItemDescriptor::Plan(_)
         ));
-        assert!(plan_completion(&plan(resolved(&["Approve"]), false, "wrong")).is_err());
+        assert!(plan_completion(&plan(resolved(&["Approve"]), "wrong")).is_err());
     }
 
     #[test]
-    fn plan_does_not_guess_or_disclose_sensitive_answers() {
+    fn plan_does_not_guess_unknown_or_cancelled_decisions() {
         let hash = any_agent::context::content_hash(b"# Original");
-        let unknown = plan_completion(&plan(resolved(&["Approve", "Revise"]), false, &hash))
+        let unknown = plan_completion(&plan(resolved(&["Approve", "Revise"]), &hash))
             .unwrap()
             .unwrap();
         assert_eq!(unknown.descriptor.decision, PlanDecision::Resolved);
-        let secret = plan_completion(&plan(resolved(&["Approve"]), true, &hash))
-            .unwrap()
-            .unwrap();
-        assert_eq!(secret.descriptor.decision, PlanDecision::Resolved);
-        assert!(secret.document.is_none());
-        assert!(secret.feedback.is_none());
-        let cancelled = plan_completion(&plan(ThreadToolUserInputState::Cancelled, false, &hash))
+        let cancelled = plan_completion(&plan(ThreadToolUserInputState::Cancelled, &hash))
             .unwrap()
             .unwrap();
         assert_eq!(cancelled.descriptor.decision, PlanDecision::Cancelled);
-        assert!(plan_completion(&plan(ThreadToolUserInputState::Pending, false, &hash)).is_err());
+        assert!(plan_completion(&plan(ThreadToolUserInputState::Pending, &hash)).is_err());
     }
 }

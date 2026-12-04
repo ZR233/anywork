@@ -6,20 +6,16 @@ import '../state/account_presentations.dart';
 import 'account_menu_button.dart';
 import 'account_sections.dart' show AccountInlineError, accountBillingLabel;
 
-enum AccountBillingControlLayout { settingsRow, field }
-
 class AccountBillingControl extends StatelessWidget {
   const AccountBillingControl({
     required this.value,
     required this.onChanged,
     required this.onReset,
-    this.layout = AccountBillingControlLayout.settingsRow,
     super.key,
   });
   final AccountBillingPresentation value;
   final ValueChanged<BillingPolicy> onChanged;
   final VoidCallback onReset;
-  final AccountBillingControlLayout layout;
 
   @override
   Widget build(BuildContext context) {
@@ -30,6 +26,7 @@ class AccountBillingControl extends StatelessWidget {
     final override = value.billingPolicyOverride;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: 8,
       children: [
         Text(
           l10n.costCurrentPolicy,
@@ -38,15 +35,13 @@ class AccountBillingControl extends StatelessWidget {
         Wrap(
           spacing: 8,
           crossAxisAlignment: WrapCrossAlignment.center,
+          runSpacing: 8,
           children: [
-            Text(
-              billingPolicyLabel(context, policy, explicit: override != null),
-            ),
             if (value.allowedOverrides.isNotEmpty)
               AccountMenuButton(
                 buttonKey: const ValueKey('account-billing-menu'),
                 tooltip: l10n.costCurrentPolicy,
-                label: l10n.settingsBillingKind,
+                label: _kindLabel(context, policy.kind),
                 menuChildren: [
                   MenuItemButton(
                     key: const ValueKey('account-billing-automatic'),
@@ -88,7 +83,15 @@ class AccountBillingControl extends StatelessWidget {
                       child: Text(accountBillingLabel(l10n, option)),
                     ),
                 ],
-              ),
+              )
+            else
+              Text(_kindLabel(context, policy.kind)),
+            Text(
+              override == null
+                  ? l10n.settingsBillingAutomatic
+                  : l10n.settingsBillingOverride,
+              style: Theme.of(context).textTheme.labelMedium,
+            ),
           ],
         ),
         if (policy.kind == BillingKind.subscription)

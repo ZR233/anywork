@@ -601,18 +601,16 @@ Widget accountModelSpecificationsAllFactsEmptyPreview() => accountPreviewHost(
 );
 
 @Preview(
-  name: 'Pricing / currency + missing cache tier values',
+  name: 'Pricing / official and account rates',
   group: components,
   size: Size(960, 520),
 )
 Widget accountModelPricingPreview() => accountPreviewHost(
-  (_) => Padding(
+  (_) => SingleChildScrollView(
     padding: const EdgeInsets.all(20),
-    child: AccountModelPricing(
-      value: AccountPreviewFixtures.model.copyWith(accountPricing: null),
-    ),
+    child: AccountModelPricing(value: AccountPreviewFixtures.model),
   ),
-  scenarioIdentity: 'model-pricing-unknown',
+  scenarioIdentity: 'model-pricing-comparison',
 );
 
 @Preview(

@@ -745,7 +745,8 @@ mod tool_data_tests {
                     >= data["observed"].as_str().unwrap().len() as u64
             );
             let draft =
-                crate::studio::runtime::chat_item::completion_draft(&item, 1, "database", None)?;
+                crate::studio::runtime::chat_item::completion_draft(&item, 1, "database", None)?
+                    .to_legacy_draft("database")?;
             // The product descriptor retains the true state; large values only
             // live in the existing demand-read body, not the metadata or preview.
             assert!(draft.metadata.len() < 4096);

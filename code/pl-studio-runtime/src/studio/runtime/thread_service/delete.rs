@@ -52,6 +52,9 @@ impl StudioRuntime {
         operation_id: String,
         root_id: String,
     ) -> Result<Option<DeleteThreadCommandReply>> {
+        // First-input claim and deletion sealing share lifecycle admission.
+        // Return Busy while a publisher owns this root instead of joining it here.
+        self.ensure_first_input_admission(&root_id, None)?;
         let previous = self.store.thread_delete(&root_id).await?;
         if previous
             .as_ref()
@@ -194,10 +197,13 @@ impl StudioRuntime {
                 .iter()
                 .map(|member| member.identity.clone())
                 .collect::<Vec<_>>();
-            session
-                .close_tree_for_deletion(&root_id, &identities)
-                .await
-                .context(DeleteStage("停止会话与释放存储"))?;
+            let close_result = session.close_tree_for_deletion(&root_id, &identities).await;
+            for id in &ids {
+                self.store
+                    .thread_persistence()
+                    .acknowledge_deleted_history_stop(id);
+            }
+            close_result.context(DeleteStage("停止会话与释放存储"))?;
             deletion_step(
                 &root_id,
                 "退役私有准备责任",
@@ -221,12 +227,19 @@ impl StudioRuntime {
                         .any(|worktree| worktree.cleaned && identity.within(&worktree.identity));
                 }
             }
+            self.retire_deleted_session_scope(&operation)
+                .await
+                .context(DeleteStage("解除首发草稿"))?;
             let _admission = self.store.deletion_storage_admission().await;
             operation.phase = DeletePhase::Removing;
             operation.changed()?;
             self.store.save_thread_delete(&operation).await?;
         }
         if operation.phase == DeletePhase::Removing {
+            // Older Removing journals may predate the handoff.
+            self.retire_deleted_session_scope(&operation)
+                .await
+                .context(DeleteStage("解除首发草稿"))?;
             // No later handle can enter history_for after Removing commits. Existing handles
             // remain registered until their actual pools have released in-flight SQL.
             let histories = {

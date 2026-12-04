@@ -1,18 +1,14 @@
-//! Typed, frozen TOML formats. The resource owner retains all IO and commit state.
+//! Startup/import-only frozen formats and forward conversions. Current codecs live in `current_document`.
 mod billing;
 mod main;
 mod profile;
 pub(super) mod wire;
 
-pub(crate) use main::{AdmittedMain, admit_main};
-pub(super) use main::{MainV36, extract_historical_acp_accounts, load_current_main, load_main};
-pub(super) use profile::load_current as load_current_profile;
-pub(super) use profile::{ProfileV3, load_profile};
+pub(in crate::config) use main::{AdmittedMain, admit_main};
+pub(super) use main::{extract_historical_acp_accounts, load_main};
+pub(super) use profile::load_profile;
 
 use anyhow::{Result, ensure};
-use serde::{Deserialize, Serialize};
-
-pub(super) const VERSION_KEY: &str = "schema_version";
 
 /// An alias pair is resolved during DTO decoding, before an infallible migration runs.
 fn identity<T: PartialEq>(old: Option<T>, new: Option<T>, field: &str) -> Result<T> {
@@ -37,16 +33,13 @@ fn optional_identity<T: PartialEq>(
     identity(old, new, field).map(Some)
 }
 
-/// Only the final, current wire shape crosses into a mutable domain type.
-fn into_current<W: Serialize, D: for<'de> Deserialize<'de>>(wire: &W) -> Result<D> {
-    toml::Value::try_from(wire)?.try_into().map_err(Into::into)
-}
-
 pub(super) fn migrate_cached_model(value: serde_json::Value) -> anyhow::Result<serde_json::Value> {
     let legacy: wire::ModelInfo = serde_json::from_value(value)?;
     let observation = legacy.observation.clone();
     let binding = serde_json::to_value(&legacy.binding)?;
-    let mut next = serde_json::to_value(wire::ModelDeclaration34::from(legacy))?;
+    let mut next = serde_json::to_value(crate::config::document_wire::ModelDeclaration34::from(
+        legacy,
+    ))?;
     next["extra"]["binding"] = binding;
     billing::migrate_model_price(
         next["extra"].as_object_mut().expect("model extra map"),

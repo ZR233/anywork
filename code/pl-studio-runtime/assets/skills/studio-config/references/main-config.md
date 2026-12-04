@@ -254,6 +254,27 @@ official Google endpoints use implicit prefix caching:
   `bearer_token_env = "GEMINI_API_KEY"`, catalog `"gemini"`). Supports paginated `/models`
   online discovery (`pageSize=1000`, `pageToken`).
 
+### MiniMax 账号模板
+
+在模型账号设置中，按 Key 的地区和计费方式选择模板。四个模板共用
+`protocol = "minimax"`、HTTP Chat Completions 和官方模型列表。
+`bearer_token_env` 是不在设置中保存 Key 时可选的环境变量名：
+
+| 模板 | `base_url` | `bearer_token_env` | 账号用量 |
+| --- | --- | --- | --- |
+| `minimax` | `https://api.minimax.io/v1` | `MINIMAX_API_KEY` | 按量余额 |
+| `minimax-cn` | `https://api.minimax.cn/v1` | `MINIMAX_CN_API_KEY` | 按量余额 |
+| `minimax-m-plan` | `https://api.minimax.io/v1` | `MINIMAX_M_PLAN_API_KEY` | 订阅额度 |
+| `minimax-cn-m-plan` | `https://api.minimax.cn/v1` | `MINIMAX_CN_M_PLAN_API_KEY` | 订阅额度 |
+
+按量使用开放平台普通 API Key，M Plan 或仍有效的 Token Plan 使用订阅 Key；不能互换。
+保存后可刷新账号的模型列表与用量。M Plan 显示 API 实际返回的额度窗口；默认不按请求
+估算费用。仅显式选用 `metered` 才根据参考价做本地估算，不改变 Key、额度刷新或供应商扣费。
+内置 `MiniMax-M4` 和 `MiniMax-M3.1-Flash`；
+默认推理强度为 `max`，也可选 `low`、`medium`、`high`、`xhigh`。
+聊天可发送图片和视频，官方端点支持原生视频上传；将 URL 改为自定义网关不会继承
+原生上传或用量查询。不需要配置单独的文件服务或通用文档上传。
+
 ### Gemini 请求限制
 
 Gemini 当前使用单候选、单次输出最多 65,536 个词元的 HTTP 流式接口。原生正文配置和参数映射中的

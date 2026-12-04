@@ -66,6 +66,7 @@ extension StudioLocalizationsX on BuildContext {
       'mi_mo' => l10n.accountProtocolMiMo,
       'xai' => l10n.accountProtocolXai,
       'gemini' => l10n.accountProtocolGemini,
+      'minimax' => 'MiniMax',
       'open_ai_compatible' => l10n.accountProtocolCustom,
       _ => protocol,
     };

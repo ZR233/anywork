@@ -28,14 +28,16 @@ pub struct StudioModelPerformanceSnapshot {
 
 /// One `(account_id, model_id)` aggregate; effort is a group-local breakdown.
 ///
-/// Identity comes only from frozen account and configured model identifiers. Display names and
-/// provider-reported aliases are diagnostic and do not split an aggregate.
+/// Native samples use the frozen configured model; verified AGY measurements use the model
+/// reported by the archive. Display names are not keys, and Native sent or reported aliases
+/// do not split an aggregate.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct StudioModelPerformanceSummary {
     pub account_id: String,
     pub account_display_name: String,
     pub model_id: String,
+    /// Eligible performance samples, not the number of internal calls in ACP prompts.
     pub sample_count: u64,
     pub completion_tokens: u64,
     /// Total first-token latency over the independent `ttft_sample_count` denominator.

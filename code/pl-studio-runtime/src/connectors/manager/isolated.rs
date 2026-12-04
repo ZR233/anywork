@@ -22,9 +22,7 @@ use crate::{
     },
     resource_store::FileResourceStore,
     studio::{delegation::validate_credential, new_id},
-    thread_assembler::{
-        StudioCommandBinding, StudioGitBinding, StudioThreadTools, StudioWorkspaceTools,
-    },
+    thread_assembler::{StudioCommandBinding, StudioThreadTools, StudioWorkspaceTools},
 };
 
 struct Inbound {
@@ -338,16 +336,6 @@ impl ConnectorManager {
             &config,
             &resources,
         )?;
-        if capabilities.git {
-            tools = tools.with_git(StudioGitBinding {
-                config: pl_tool::git::GitWorkspaceConfig::local(workspace.clone())
-                    .with_native_credentials(),
-                backend: Arc::new(execution.git()),
-                credentials: Arc::new(pl_tool::git::NoGitCredentialProvider),
-                kinds: pl_tool::git::GitToolKind::all().to_vec(),
-                authorization: tool_workspace.authorization(),
-            })?;
-        }
         if capabilities.skills && config.skills.enabled {
             let catalog = host
                 .connector_skills(&workspace, &config.skills, cancel.clone())

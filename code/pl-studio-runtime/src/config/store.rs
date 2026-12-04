@@ -210,19 +210,23 @@ impl ConfigStore {
     }
 
     pub fn load_or_default(&self) -> Result<StudioConfig> {
+        self.load_current(!self.require_existing)
+    }
+
+    /// Ordinary reads share credential recovery, strict decoding and binding observation.
+    /// Startup has a separate coordinator because interrupted migrations must finish first.
+    fn load_current(&self, allow_missing: bool) -> Result<StudioConfig> {
         if let Some(config) = &self.transient {
             return Ok((**config).clone());
         }
         self.recover_credentials()?;
-        if !self.require_existing && self.config_absent()? {
-            let mut config = StudioConfig::default_config()?;
-            self.hydrate_credentials(&mut config)?;
-            return Ok(config);
-        }
-        let content = fs::read_to_string(self.paths.config_file())
-            .map_err(|error| self.config_path_error(error.into()))?;
-        let mut config =
-            parse_current_config(&content).map_err(|error| self.config_path_error(error))?;
+        let mut config = if allow_missing && self.config_absent()? {
+            StudioConfig::default_config()?
+        } else {
+            let content = fs::read_to_string(self.paths.config_file())
+                .map_err(|error| self.config_path_error(error.into()))?;
+            parse_current_config(&content).map_err(|error| self.config_path_error(error))?
+        };
         self.hydrate_credentials(&mut config)?;
         Ok(config)
     }
@@ -319,16 +323,7 @@ impl ConfigStore {
     }
 
     pub fn load(&self) -> Result<StudioConfig> {
-        if let Some(config) = &self.transient {
-            return Ok((**config).clone());
-        }
-        self.recover_credentials()?;
-        let content = fs::read_to_string(self.paths.config_file())
-            .map_err(|error| self.config_path_error(error.into()))?;
-        let mut config =
-            parse_current_config(&content).map_err(|error| self.config_path_error(error))?;
-        self.hydrate_credentials(&mut config)?;
-        Ok(config)
+        self.load_current(false)
     }
 
     /// Saves against the binding last observed by this store. Existing unobserved files
@@ -447,7 +442,7 @@ impl ConfigStore {
 
 pub(super) fn parse_current_config(content: &str) -> Result<StudioConfig> {
     let document =
-        super::document_migration::load_current_main(Path::new(STUDIO_CONFIG_FILE_NAME), content)
+        super::current_document::decode_main(Path::new(STUDIO_CONFIG_FILE_NAME), content)
             .map_err(|error| PureError::ConfigError(error.to_string()))?;
     document
         .into_config()
@@ -519,7 +514,7 @@ fn config_backup_path(config_path: &Path, kind: &str, stamp: u128, collision: u3
 pub(super) fn serialize_persisted_config(config: &StudioConfig) -> Result<String> {
     let mut persisted = config.clone();
     clear_inline_credentials(&mut persisted);
-    super::document_migration::MainV36::from_config(&persisted)
+    super::current_document::MainDocument::from_config(&persisted)
         .and_then(|document| document.encode())
         .map_err(|error| {
             PureError::ConfigError(format!("failed to serialize Studio config: {error}"))
@@ -562,12 +557,55 @@ mod tests {
         let store = ConfigStore::transient(paths.clone(), config.clone()).require_existing();
         assert_eq!(store.load_for_startup()?, config);
         assert_eq!(store.load()?, config);
+        assert_eq!(store.load_or_default()?, config);
         assert!(store.save(&config).is_err());
         assert_eq!(
             std::fs::read_to_string(paths.config_file())?,
             "invalid user config"
         );
         assert!(!directory.path().join("data").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn ordinary_loads_default_only_for_an_optional_absent_main() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let paths = ConfigPaths::from_config_dir(directory.path());
+        let store = ConfigStore::new(paths.clone());
+        let expected = StudioConfig::default_config()?;
+        assert_eq!(store.load_or_default()?, expected);
+        assert!(!paths.config_file().exists(), "default is in memory only");
+        for strict in [store.clone(), store.clone().require_existing()] {
+            assert!(
+                matches!(strict.load(), Err(PureError::Io(error)) if error.kind() == ErrorKind::NotFound)
+            );
+        }
+        assert!(matches!(
+            store.clone().require_existing().load_or_default(),
+            Err(PureError::Io(error)) if error.kind() == ErrorKind::NotFound
+        ));
+
+        fs::create_dir(paths.config_file())?;
+        assert!(
+            store.load_or_default().is_err(),
+            "an existing non-file is not absent"
+        );
+        fs::remove_dir(paths.config_file())?;
+        fs::write(paths.config_file(), "invalid current input")?;
+        for error in [
+            store.load().unwrap_err(),
+            store.load_or_default().unwrap_err(),
+        ] {
+            assert!(
+                error
+                    .to_string()
+                    .contains(&paths.config_file().display().to_string())
+            );
+        }
+        assert_eq!(
+            fs::read_to_string(paths.config_file())?,
+            "invalid current input"
+        );
         Ok(())
     }
 
@@ -1668,7 +1706,7 @@ mod tests {
     #[test]
     fn user_loader_accepts_gemini_protocol_account_in_current_schema() {
         let directory = tempfile::tempdir().unwrap();
-        let toml = r#"schema_version = 35
+        let toml = r#"schema_version = 36
 
 [models.accounts.vertex]
 template = "vertex-ai"
@@ -1695,7 +1733,7 @@ effort = "high"
         fs::write(cli.paths.config_file(), toml).unwrap();
         let loaded = cli
             .load_for_startup()
-            .expect("schema 35 gemini config loads");
+            .expect("schema 36 gemini config loads");
         assert_eq!(
             loaded.models.accounts[&AccountId::new("vertex").unwrap()]
                 .protocol

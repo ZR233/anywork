@@ -16,8 +16,6 @@ pub struct UserQuestion {
     pub id: String,
     pub header: String,
     pub question: String,
-    #[serde(default)]
-    pub is_secret: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub options: Option<Vec<UserQuestionOption>>,
 }
@@ -42,9 +40,6 @@ struct UserQuestionInput {
     header: String,
     /// Question shown to the user.
     question: String,
-    /// Whether the answer is sensitive and should be hidden in UI logs.
-    #[serde(default)]
-    is_secret: bool,
     /// Optional predefined choices. The user may select multiple choices and add a written answer.
     options: Option<Vec<UserQuestionOptionInput>>,
 }
@@ -64,7 +59,6 @@ impl From<UserQuestionInput> for UserQuestion {
             id: question.id,
             header: question.header,
             question: question.question,
-            is_secret: question.is_secret,
             options: question.options.map(|options| {
                 options
                     .into_iter()

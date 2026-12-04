@@ -15,7 +15,7 @@ Native 会话只使用上述单一 `ConversationFeed` 观察端口，不再拆�
 
 原生会话主循环通过 `LoopEventBus` 发布瞬态信号，通过可靠保存通道交接对话事实。瞬态订阅原子取得运行代次与内存基线，广播追不上时重新订阅基线。可靠交接按提交顺序推进，不受瞬态广播缺口影响。
 
-1. **对话事实**由驻留投影统一产生，以 `history_events.timeline_role`（`0=hidden`／`1=work`／`2=boundary`）分类。后台写入器将一个就绪队列前缀写入 Schema 27 历史库，在 SQLite 事务中分配序号并提交。事务成功后以 `watch<u64>` 发布最新提交水位。
+1. **对话事实**由驻留投影统一产生，以 `history_events.timeline_role`（`0=hidden`／`1=work`／`2=boundary`）分类。实时状态与后台写入器共享驻留投影准备的完成事件及正文引用。后台写入器将一个就绪队列前缀写入 Schema 27 历史库，在 SQLite 事务中分配序号并提交。事务成功后以 `watch<u64>` 发布最新提交水位。
 2. **瞬态实时信号**包括流式文本、思考增量、工具进度、压缩以及连接恢复进度。状态机从内存投影取得轮次和条目变化，实时状态与低频会话元数据分别通过各自的 `watch` 发布最新快照。流式文本按 16 ms 节拍合并。
 
 模型适配器在传输边界通过独立 `ApiTelemetryBus` 发布实时观测。该通道独享容量与序号。Studio 的统计适配器为每个物化 Native 执行拥有一个订阅转发任务：订阅先于任何模型调用建立、随执行实例结束，只把非终态用量样本转换为统计输入的 Live 事实，由唯一统计服务在该 Agent 的快照内按同一 `(instance, run, transport_attempt)` 的两条有效累计观测差分计算实时速度。Live 只是当前前台执行的状态：不入账本、不累加到终态总量、不参与金额，也不读取数据库；订阅 `Lagged` 时清除本实例的差分基线并标记 live gap，后续两条有效同 attempt 观测重新计算。模型调用终态通过绑定同一执行身份的 `ApiCallEventSink` 进入调用库唯一 writer。GUI 与线程观察不再自行差分或累加速度。
@@ -35,7 +35,7 @@ Native 会话只使用上述单一 `ConversationFeed` 观察端口，不再拆�
   - `load_older(cursor, page_size)`：向上翻页读取更早历史（读取初始 SQLite 切面），返回 `PrependOlder`；
   - `reset_to_latest(page_size)`：从历史浏览模式追平最新窗口；
   - `load_work_group_members(after_seq, before_seq)`：在服务端完成同 `call_id` / `entity_id` 折叠及跨区间 `tool_called` 参数补拉；
-  - `read_body_window(body_ref, offset, max_bytes)`：按 64 KiB 窗口读取 `> 16 KiB` 大正文或二进制附件；
+  - `read_body_window(body_ref, offset, max_bytes)`：按 64 KiB 窗口读取 `> 16 KiB` 大正文或二进制附件，正文引用必须属于当前历史与原事件，内部任务执行回执仅供运行时；
   - `read_session_detail(kind, offset, max_bytes)`：从 Feed 已应用的内存快照读取 Plan、待决交互、Todo、Workflow 或 Active Skills/MCP/LSP 的 JSON 字节窗口。窗口最多 64 KiB，按字节偏移读取。非 ASCII 字符可能跨窗，拼接时必须核对 `owner_epoch`、`revision`、偏移和总长度，再解码 UTF-8。超过末尾返回空窗口。
 
 客户端消费速度低于写入速度时，提交通知仍保留最新序号。会话从冷态进入运行态后使用同一只读连接补读，SSH 等直接入库事件也经同一序号交付。遇到实际读库错误或提交序号缺口时，Feed 发出 `ResyncRequired`。
@@ -54,6 +54,8 @@ HTTP Server 与 FRB 共用 `ConversationFeed` 和强类型 DTO。类型化工具
 | 读取大正文窗口 | `read_body_window` | `POST /{feed_id}/body` |
 | 读取延迟详情字段 | `read_session_detail` | `POST /detail` |
 | 请求关闭与汇合 | `request_close` / `close` | `POST /{feed_id}/close` |
+
+工作组展开请求接受 `afterSeq`、`beforeSeq`、`cursor` 和 `limit`，返回 `members` 以及可空的 `next`。首次请求省略游标，续页复用原查询边界并提交 `next`。关闭 Feed 会使它签发的游标失效。
 
 CLI（`anywk`）、机器人与内部运行导出使用同一套 SQLite 历史查询（`events_page`、`turns_page`、`read_body`）。
 

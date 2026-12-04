@@ -292,9 +292,6 @@ impl ShutdownCollector {
             StageStatus::Failed(error) => {
                 self.record_error(stage, stage_elapsed_ms, &error);
             }
-            StageStatus::Panicked(join) => {
-                self.record_join_error(stage, stage_elapsed_ms, &join);
-            }
             StageStatus::TimedOut => self.record_timeout(stage, stage_elapsed_ms),
             StageStatus::Skipped => self.record_skipped(stage, stage_elapsed_ms),
             StageStatus::ServiceFailure(failure) => {

@@ -9,6 +9,7 @@ class InteractionDockShell extends StatelessWidget {
     required this.title,
     required this.child,
     this.subtitle,
+    this.selectableSubtitle = false,
     this.footer,
     this.footerHint,
     this.trailing,
@@ -18,6 +19,7 @@ class InteractionDockShell extends StatelessWidget {
   final InteractionDockKind kind;
   final String title;
   final String? subtitle;
+  final bool selectableSubtitle;
   final Widget child;
   final Widget? footer;
   final String? footerHint;
@@ -53,6 +55,7 @@ class InteractionDockShell extends StatelessWidget {
                       kind: kind,
                       title: title,
                       subtitle: subtitle,
+                      selectableSubtitle: selectableSubtitle,
                       trailing: trailing,
                     ),
                     const SizedBox(height: 8),
@@ -79,16 +82,29 @@ class _DockHeader extends StatelessWidget {
     required this.kind,
     required this.title,
     required this.subtitle,
+    required this.selectableSubtitle,
     required this.trailing,
   });
 
   final InteractionDockKind kind;
   final String title;
   final String? subtitle;
+  final bool selectableSubtitle;
   final Widget? trailing;
 
   @override
   Widget build(BuildContext context) {
+    final subtitleText = subtitle?.trim();
+    final subtitleLabel = subtitleText == null || subtitleText.isEmpty
+        ? null
+        : Text(
+            subtitleText,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: context.text.labelSmall?.copyWith(
+              color: context.colors.onSurfaceVariant,
+            ),
+          );
     return Row(
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
@@ -108,14 +124,10 @@ class _DockHeader extends StatelessWidget {
                   fontWeight: FontWeight.w600,
                 ),
               ),
-              if (subtitle?.trim().isNotEmpty ?? false)
-                Text(
-                  subtitle!.trim(),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.labelSmall
-                      ?.copyWith(color: context.colors.onSurfaceVariant),
-                ),
+              if (subtitleLabel != null)
+                selectableSubtitle
+                    ? StudioSelectable(child: subtitleLabel)
+                    : subtitleLabel,
             ],
           ),
         ),
@@ -216,10 +228,18 @@ class DockActions extends StatelessWidget {
 }
 
 class InfoChip extends StatelessWidget {
-  const InfoChip({required this.icon, required this.label, super.key});
+  const InfoChip({
+    required this.icon,
+    required this.label,
+    this.copyable = false,
+    this.maxLines,
+    super.key,
+  });
 
   final IconData icon;
   final String label;
+  final bool copyable;
+  final int? maxLines;
 
   @override
   Widget build(BuildContext context) {
@@ -229,14 +249,22 @@ class InfoChip extends StatelessWidget {
         Icon(icon, size: 14, color: context.colors.onSurfaceVariant),
         const SizedBox(width: 6),
         Flexible(
-          child: Text(
-            label,
-            style: context.text.bodySmall?.copyWith(
-              color: context.colors.onSurfaceVariant,
-              fontFamily: studioCodeFontFamily,
+          child: StudioSelectable(
+            child: Text(
+              label,
+              maxLines: maxLines,
+              overflow: maxLines == null ? null : TextOverflow.ellipsis,
+              style: context.text.bodySmall?.copyWith(
+                color: context.colors.onSurfaceVariant,
+                fontFamily: studioCodeFontFamily,
+              ),
             ),
           ),
         ),
+        if (copyable && label.trim().isNotEmpty) ...[
+          const SizedBox(width: 4),
+          StudioCopyIconButton(text: label),
+        ],
       ],
     );
   }

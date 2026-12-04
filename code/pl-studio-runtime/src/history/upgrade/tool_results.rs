@@ -22,7 +22,7 @@ use crate::studio::storage::tool_result_upgrade::{
 use crate::studio::storage::tool_task::{BODY_KEY, upgrade_v1_body};
 
 pub(in crate::history) const REVISION: i64 = 3;
-const BACKUP_ROOT: &str = "migration-backups/history-27-tool-result";
+pub(super) const BACKUP_ROOT: &str = "migration-backups/history-27-tool-result";
 const OLD_KEY: &str = schema26_manifest::TOOL_TASK_KEY;
 const DELIVERY_KEY: &str = "canonical_payload";
 const MATCH_OLD_RECEIPT: &str = "instr(payload_json, '\"native.tool-task.v1\"') > 0 OR EXISTS(\

@@ -9,6 +9,15 @@ use crate::{
     ThreadStorageState, Turn, mode::ThreadModeId,
 };
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkGroupMemberPage {
+    pub members: Vec<WorkGroupMember>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub limited_members: Vec<String>,
+    pub next: Option<String>,
+}
+
 pub type TimelineItemId = String;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -315,6 +324,78 @@ pub enum WorkGroupMember {
 }
 
 impl WorkGroupMember {
+    pub(crate) fn has_many_body_refs(&self) -> bool {
+        match self {
+            Self::ToolCall { bodies, .. } | Self::FileChange { bodies, .. } => bodies.len() > 512,
+            _ => false,
+        }
+    }
+
+    /// Keeps display identity, state, and primary references for a member
+    /// whose full set of typed details exceeds a supported page.
+    pub(crate) fn limit_details(&mut self) {
+        match self {
+            Self::ToolCall {
+                arguments,
+                result_preview,
+                bodies,
+                payload_json,
+                wait_json,
+                execution,
+                ..
+            } => {
+                for value in [arguments, result_preview, wait_json] {
+                    if value.as_ref().is_some_and(|text| text.len() > 16 * 1024) {
+                        *value = None;
+                    }
+                }
+                if execution.as_ref().is_some_and(|value| {
+                    serde_json::to_vec(value).is_ok_and(|data| data.len() > 16 * 1024)
+                }) {
+                    *execution = None;
+                }
+                if payload_json.len() > 16 * 1024 {
+                    *payload_json =
+                        r#"{"contract":"anywork.event/1","type":"tool","data":{}}"#.into();
+                }
+                limit_work_body_refs(bodies);
+            }
+            Self::FileChange {
+                payload_json,
+                bodies,
+                ..
+            } => {
+                if payload_json.len() > 16 * 1024 {
+                    *payload_json =
+                        r#"{"contract":"anywork.event/1","type":"file","data":{}}"#.into();
+                }
+                limit_work_body_refs(bodies);
+            }
+            Self::Agent { payload_json, .. } | Self::Skill { payload_json, .. } => {
+                if payload_json.len() > 16 * 1024 {
+                    payload_json.clear();
+                }
+            }
+            Self::Reasoning {
+                text,
+                summary,
+                body_ref,
+                ..
+            } => {
+                if text.len() > 16 * 1024 {
+                    text.clear();
+                }
+                if summary.len() > 16 * 1024 {
+                    *summary = summary.chars().take(120).collect();
+                }
+                if let Some(reference) = body_ref {
+                    reference.inline_text = None;
+                }
+            }
+            Self::Fallback { .. } => {}
+        }
+    }
+
     #[must_use]
     pub fn id(&self) -> &str {
         match self {
@@ -337,6 +418,21 @@ impl WorkGroupMember {
             | Self::Skill { seq, .. }
             | Self::Fallback { seq, .. } => *seq,
         }
+    }
+}
+
+fn limit_work_body_refs(bodies: &mut Vec<BodyRef>) {
+    bodies.sort_by_key(|body| match body.body_key.as_str() {
+        "tool.arguments" => 0,
+        "tool.result" => 1,
+        "tool.output-artifacts" => 2,
+        "body" => 3,
+        "wait_presentation" => 4,
+        _ => 5,
+    });
+    bodies.truncate(16);
+    for body in bodies {
+        body.inline_text = None;
     }
 }
 

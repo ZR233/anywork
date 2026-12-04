@@ -61,64 +61,6 @@ const TIER_RATES: &[&str] = &[
     "cacheWritePerMtok",
 ];
 
-/// The account override map holds JSON values, whose arbitrary-precision numbers
-/// are not native TOML integers. Encode the billing fields through their typed
-/// representations while leaving unrelated sparse override fields untouched.
-pub(super) fn main_toml<'a>(
-    document: &impl serde::Serialize,
-    accounts: impl Iterator<Item = (&'a str, &'a pl_model::config::AccountConfig)>,
-) -> Result<toml::Value> {
-    let mut value = toml::Value::try_from(document)?;
-    for (id, account) in accounts {
-        let overrides = account.model_overrides();
-        if overrides.is_empty() {
-            continue;
-        }
-        let catalog = value
-            .get_mut("models")
-            .and_then(|models| models.get_mut("accounts"))
-            .and_then(|accounts| accounts.get_mut(id))
-            .and_then(|account| account.get_mut("catalog"))
-            .context("account model catalog")?;
-        let list = if catalog.get("additional_models").is_some() {
-            "additional_models"
-        } else {
-            "models"
-        };
-        let models = catalog
-            .get_mut(list)
-            .and_then(toml::Value::as_array_mut)
-            .context("model override list")?;
-        ensure!(
-            models.len() == overrides.len(),
-            "model override count differs"
-        );
-        for (entry, declaration) in models.iter_mut().zip(overrides) {
-            let source = declaration.extra.get("account_pricing_source");
-            let pricing = declaration.extra.get("pricing");
-            if source.is_none() && pricing.is_none() {
-                continue;
-            }
-            let extra = entry
-                .get_mut("extra")
-                .and_then(toml::Value::as_table_mut)
-                .context("model override extra fields")?;
-            if let Some(source) = source {
-                let source: TariffSource = serde_json::from_value(source.clone())?;
-                extra.insert(
-                    "account_pricing_source".into(),
-                    toml::Value::try_from(source)?,
-                );
-            }
-            if let Some(pricing) = pricing {
-                let pricing: ModelPricing = serde_json::from_value(pricing.clone())?;
-                extra.insert("pricing".into(), toml::Value::try_from(pricing)?);
-            }
-        }
-    }
-    Ok(value)
-}
-
 /// Change only historical rate values, using the TOML parser's spans rather than float values.
 /// All structure, duplicate keys and non-billing fields are still checked by the regular loader.
 pub(super) fn exact_price_tokens(content: &str) -> Result<String> {

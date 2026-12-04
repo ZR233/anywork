@@ -1503,24 +1503,18 @@ class BridgeUserQuestion {
   final String id;
   final String header;
   final String question;
-  final bool isSecret;
   final List<BridgeUserQuestionOption>? options;
 
   const BridgeUserQuestion({
     required this.id,
     required this.header,
     required this.question,
-    required this.isSecret,
     this.options,
   });
 
   @override
   int get hashCode =>
-      id.hashCode ^
-      header.hashCode ^
-      question.hashCode ^
-      isSecret.hashCode ^
-      options.hashCode;
+      id.hashCode ^ header.hashCode ^ question.hashCode ^ options.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1530,7 +1524,6 @@ class BridgeUserQuestion {
           id == other.id &&
           header == other.header &&
           question == other.question &&
-          isSecret == other.isSecret &&
           options == other.options;
 }
 

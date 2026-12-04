@@ -80,7 +80,7 @@ class AccountModelDetailsView extends StatelessWidget {
                         child: AccountIdentity(
                           name: value.name,
                           iconKey: iconKey,
-                          subtitle: [accountName, ?value.summary].join(' · '),
+                          subtitle: value.summary,
                           layout: AccountIdentityLayout.header,
                         ),
                       ),

@@ -198,7 +198,7 @@ fn validate_profile_with_references(
     config: &StudioConfig,
     references: ProfileReferences<'_>,
     require_current: bool,
-) -> Result<LoadedDocument<crate::config::document_migration::ProfileV3>> {
+) -> Result<LoadedDocument<crate::config::current_document::ProfileDocument>> {
     let loaded = load_profile(path, text(path, content, "agent-profile", 3)?)?;
     if require_current {
         ensure!(
@@ -801,7 +801,7 @@ pub(super) fn prepare(
             })?;
         if migrated {
             let candidate =
-                crate::config::document_migration::MainV36::from_config(&config)?.encode()?;
+                crate::config::current_document::MainDocument::from_config(&config)?.encode()?;
             let plan = ResourcePlan {
                 relative_path: STUDIO_CONFIG_FILE_NAME.into(),
                 original: original.to_vec(),

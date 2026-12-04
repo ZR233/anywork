@@ -103,6 +103,60 @@ class _UserInputViewState extends State<UserInputView> {
     final total = questions.length;
     final answeredCount = questions.where(_answered).length;
     final isLast = index >= total - 1;
+    final advance = !enabled
+        ? null
+        : () {
+            if (isLast) {
+              _submitAnswers();
+            } else {
+              setState(() => _index += 1);
+            }
+          };
+    final content = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        QuestionProgress(
+          total: total,
+          currentIndex: index,
+          answeredCount: answeredCount,
+          questions: questions,
+          answered: _answered,
+          onSelected: (value) => setState(() => _index = value),
+        ),
+        const SizedBox(height: 12),
+        QuestionStep(
+          enabled: enabled,
+          isFirstQuestion: index == 0,
+          firstOptionKey: _firstOptionKey,
+          question: question,
+          questionKey: key,
+          controller: _textControllers[key]!,
+          selected: _selectedOptions[key] ?? <String>{},
+          onOptionChanged: (label, selected) {
+            setState(() {
+              final values = _selectedOptions[key] ?? <String>{};
+              if (selected) {
+                values.add(label);
+              } else {
+                values.remove(label);
+              }
+              _selectedOptions[key] = values;
+            });
+            _ensureSubmitVisible();
+          },
+          onTextChanged: (_) => setState(() {}),
+        ),
+        if (widget.error case final error?) ...[
+          const SizedBox(height: 8),
+          Text(
+            '$error',
+            style: Theme.of(context).textTheme.bodySmall
+                ?.copyWith(color: Theme.of(context).colorScheme.error),
+          ),
+        ],
+      ],
+    );
     return InteractionDockShell(
       kind: InteractionDockKind.question,
       trailing: widget.trailing,
@@ -134,64 +188,14 @@ class _UserInputViewState extends State<UserInputView> {
                     ? context.l10n.interactionSubmitAnswers
                     : context.l10n.interactionNextQuestion,
               ),
-              onPressed: enabled
-                  ? () {
-                      if (isLast) {
-                        _submitAnswers();
-                      } else {
-                        setState(() => _index += 1);
-                      }
-                    }
-                  : null,
+              onPressed: advance,
             ),
           ),
         ],
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          QuestionProgress(
-            total: total,
-            currentIndex: index,
-            answeredCount: answeredCount,
-            questions: questions,
-            answered: _answered,
-            onSelected: (value) => setState(() => _index = value),
-          ),
-          const SizedBox(height: 12),
-          QuestionStep(
-            enabled: enabled,
-            isFirstQuestion: index == 0,
-            firstOptionKey: _firstOptionKey,
-            question: question,
-            questionKey: key,
-            controller: _textControllers[key]!,
-            selected: _selectedOptions[key] ?? <String>{},
-            onOptionChanged: (label, selected) {
-              setState(() {
-                final values = _selectedOptions[key] ?? <String>{};
-                if (selected) {
-                  values.add(label);
-                } else {
-                  values.remove(label);
-                }
-                _selectedOptions[key] = values;
-              });
-              _ensureSubmitVisible();
-            },
-            onTextChanged: (_) => setState(() {}),
-          ),
-          if (widget.error case final error?) ...[
-            const SizedBox(height: 8),
-            Text(
-              '$error',
-              style: Theme.of(context).textTheme.bodySmall
-                  ?.copyWith(color: Theme.of(context).colorScheme.error),
-            ),
-          ],
-        ],
-      ),
+      child: SelectionContainer.maybeOf(context) == null
+          ? SelectionArea(child: content)
+          : content,
     );
   }
 
@@ -231,7 +235,6 @@ class _UserInputViewState extends State<UserInputView> {
       if (left.id != right.id ||
           left.header != right.header ||
           left.question != right.question ||
-          left.isSecret != right.isSecret ||
           left.options.length != right.options.length) {
         return false;
       }

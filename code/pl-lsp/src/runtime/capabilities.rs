@@ -7,16 +7,21 @@ use super::{
 use std::path::Path;
 impl LspRuntimeRegistry {
     pub async fn has_ready_servers(&self, root: impl AsRef<Path>) -> bool {
-        self.state
-            .lock()
-            .await
-            .workspaces
-            .get(root.as_ref())
-            .is_some_and(|workspace| workspace.servers.values().any(|server| server.healthy()))
+        !self.execution_closed()
+            && self
+                .state
+                .lock()
+                .await
+                .workspaces
+                .get(root.as_ref())
+                .is_some_and(|workspace| workspace.servers.values().any(|server| server.healthy()))
     }
     pub async fn active_server_names(&self) -> Vec<String> {
         let mut names = Vec::new();
         for partition in self.partition_views() {
+            if partition.execution_closed() {
+                continue;
+            }
             let state = partition.state.lock().await;
             names.extend(state.workspaces.values().flat_map(active_names));
         }
@@ -25,6 +30,9 @@ impl LspRuntimeRegistry {
         names
     }
     pub async fn active_server_names_for_workspace(&self, root: impl AsRef<Path>) -> Vec<String> {
+        if self.execution_closed() {
+            return Vec::new();
+        }
         self.state
             .lock()
             .await
@@ -36,6 +44,9 @@ impl LspRuntimeRegistry {
     pub async fn available_languages(&self) -> Vec<LanguageToolInfo> {
         let mut languages = Vec::new();
         for partition in self.partition_views() {
+            if partition.execution_closed() {
+                continue;
+            }
             let state = partition.state.lock().await;
             languages.extend(state.workspaces.values().flat_map(available_languages));
         }
@@ -48,6 +59,9 @@ impl LspRuntimeRegistry {
         &self,
         root: impl AsRef<Path>,
     ) -> Vec<LanguageToolInfo> {
+        if self.execution_closed() {
+            return Vec::new();
+        }
         self.state
             .lock()
             .await
@@ -60,6 +74,11 @@ impl LspRuntimeRegistry {
         &self,
         root: impl AsRef<Path>,
     ) -> LspWorkspaceCapabilities {
+        if self.execution_closed() {
+            return LspWorkspaceCapabilities {
+                servers: Vec::new(),
+            };
+        }
         let root = workspace_key(root.as_ref());
         let state = self.state.lock().await;
         let servers = state

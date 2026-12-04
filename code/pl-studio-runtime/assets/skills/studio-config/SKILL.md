@@ -32,6 +32,9 @@ that the provider omits.
 Gemini 的对象参数、单候选、输出上限及系统指令保留字段见
 [Gemini 请求限制](references/main-config.md#gemini-请求限制)，原生请求配置不能绕过这些边界。
 
+使用 [MiniMax 账号模板](references/main-config.md#minimax-账号模板)时，按 Key 的地区
+和计费方式选择模板。按量 Key 查余额，M Plan／Token Plan Key 查订阅额度。
+
 When editing a Mode, Agent Profile or ACP account through Studio, open its current document before saving. Another editor can save a different document independently. If the same document changed, keep your draft and reopen the current version to reconcile the edits. A new document requires an unused ID. Ordinary settings switches and sidebar pins save individual changes.
 
 ## Find the correct location

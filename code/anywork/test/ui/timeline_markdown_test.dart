@@ -23,6 +23,129 @@ Widget host(Widget child) => MaterialApp(
   home: Scaffold(body: child),
 );
 void main() {
+  test('literal code fences grow beyond every embedded backtick run', () {
+    expect(buildStudioMarkdownCodeFence('plain'), '```\nplain\n```');
+    expect(
+      buildStudioMarkdownCodeFence('return 1', language: 'lua'),
+      '```lua\nreturn 1\n```',
+    );
+    expect(
+      buildStudioMarkdownCodeFence('```\n````\n', language: 'plaintext'),
+      '`````plaintext\n```\n````\n\n`````',
+    );
+    expect(
+      () => buildStudioMarkdownCodeFence('x', language: 'lua\n```'),
+      throwsArgumentError,
+    );
+  });
+
+  testWidgets(
+    'literal native code blocks retain fences, links, math and exact copied LF',
+    (tester) async {
+      String? copied;
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copied = (call.arguments as Map)['text'] as String;
+        }
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+      for (final code in [
+        'local value = 42',
+        'local value = 42\n',
+        'local value = 42\n\n',
+        '```\n````\n[link](https://example.test)\n![image](https://example.test/img.png)\n'
+            r'$x^2$ \frac{a}{b}'
+            '\n',
+        '',
+      ]) {
+        await tester.pumpWidget(
+          host(
+            SelectionArea(
+              child: StudioMarkdownScope(
+                policy: StudioMarkdownPolicy(
+                  isSafeLink: (_) => true,
+                  onLink: (_, _) => fail('literal code cannot open links'),
+                  imageBuilder: (_, _) =>
+                      throw StateError('literal code cannot load images'),
+                ),
+                child: StudioMarkdownCodeBlock(code: code, language: 'lua'),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final field = tester.widget<CodeField>(find.byType(CodeField));
+        expect(field.codes, code);
+        expect(field.name, 'lua');
+        expect(field.highlightCode, isTrue);
+        if (code.startsWith('local value')) {
+          final rich = tester.widget<RichText>(
+            find.descendant(
+              of: find.descendant(
+                of: find.byType(CodeField),
+                matching: find.byType(SingleChildScrollView),
+              ),
+              matching: find.byType(RichText),
+            ),
+          );
+          final colors = <Color>{};
+          void collect(InlineSpan span) {
+            if (span is TextSpan) {
+              if ((span.text ?? '').trim().isNotEmpty &&
+                  span.style?.color != null) {
+                colors.add(span.style!.color!);
+              }
+              for (final child in span.children ?? const <InlineSpan>[]) {
+                collect(child);
+              }
+            }
+          }
+
+          collect(rich.text);
+          expect(
+            colors.length,
+            greaterThan(1),
+            reason: 'Lua keyword and number receive native syntax colors',
+          );
+        }
+        expect(find.text('Code'), findsNothing);
+        await tester.tap(find.byTooltip('复制代码'));
+        await tester.pump();
+        expect(copied, code);
+        await tester.pump(const Duration(seconds: 3));
+        expect(tester.takeException(), isNull);
+      }
+    },
+  );
+
+  testWidgets('code block palette follows an inherited dark theme', (
+    tester,
+  ) async {
+    final base = pureStudioTheme();
+    final scheme = ColorScheme.fromSeed(
+      seedColor: Colors.blue,
+      brightness: Brightness.dark,
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: base.copyWith(brightness: Brightness.dark, colorScheme: scheme),
+        home: const Scaffold(
+          body: StudioMarkdownCodeBlock(code: '{"ok":true}', language: 'json'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final field = tester.widget<CodeField>(find.byType(CodeField));
+    expect(field.style.backgroundColor, scheme.surfaceContainerLow);
+    expect(field.style.textColor, scheme.onSurface);
+    expect(field.style.borderColor, scheme.outlineVariant);
+  });
+
   testWidgets('热更新字面标记经 Markdown 行内代码保留完整四字形', (tester) async {
     var source = '热更新正文：';
     final markers = <String>[];

@@ -1,46 +1,23 @@
-//! Frozen nested wire for main schemas 18–27 and the Profile import.
-//! These copies intentionally do not import current domain configuration types.
+//! Frozen historical-only nested wire. Shared unchanged persisted values live in `document_wire`.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap};
 
-/// Frozen authentication wire introduced by main schema 28.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum AuthenticationMethod {
-    ApiKey,
-    ChatGpt,
-}
+use crate::config::document_wire::{
+    ChatGptAccountInfo30, ConnectionMode, ModelDeclaration34, OpenAiCompactionMode, PermissionMode,
+    RuntimeConfigCurrent, SkillsConfigCurrent, SystemSkillsConfig, ToolCapabilityConfig,
+    default_auto_learn_min_tool_calls, default_project_skills_dir, default_true, is_default,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ChatGptAccountInfo {
+pub(in crate::config) struct ChatGptAccountInfo {
     pub issuer: String,
     pub subject: String,
     pub client_id: String,
     pub email: Option<String>,
     pub plan_usage_enabled: bool,
-}
-
-/// Frozen authentication metadata introduced by main schema 30.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ChatGptAccountInfo30 {
-    pub issuer: String,
-    pub subject: String,
-    pub client_id: String,
-    pub email: Option<String>,
-    pub plan_usage_enabled: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub codex: Option<CodexAccountInfo30>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct CodexAccountInfo30 {
-    pub account_id: String,
-    pub plan_type: Option<String>,
 }
 
 impl From<ChatGptAccountInfo> for ChatGptAccountInfo30 {
@@ -58,7 +35,7 @@ impl From<ChatGptAccountInfo> for ChatGptAccountInfo30 {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ModelInfo {
+pub(in crate::config) struct ModelInfo {
     pub model_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observation: Option<ModelObservation>,
@@ -90,14 +67,14 @@ pub struct ModelInfo {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[serde(deny_unknown_fields)]
-pub struct ModelBinding {
+pub(in crate::config) struct ModelBinding {
     pub transport: ModelTransportProfile,
     pub request: ModelRequestProfile,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ModelTransportProfile {
+pub(in crate::config) struct ModelTransportProfile {
     pub protocol: WireApi,
     pub supported_connection_modes: Vec<ConnectionMode>,
     pub default_connection_mode: ConnectionMode,
@@ -115,7 +92,7 @@ impl Default for ModelTransportProfile {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ModelRequestProfile {
+pub(in crate::config) struct ModelRequestProfile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_model: Option<String>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
@@ -131,7 +108,7 @@ pub struct ModelRequestProfile {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "api", rename_all = "camelCase")]
-pub enum ModelProtocolOptions {
+pub(in crate::config) enum ModelProtocolOptions {
     Responses(ResponsesRequestOptions),
     ChatCompletions(ChatRequestOptions),
 }
@@ -145,7 +122,7 @@ impl Default for ModelProtocolOptions {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[serde(deny_unknown_fields)]
-pub struct ResponsesRequestOptions {
+pub(in crate::config) struct ResponsesRequestOptions {
     pub programmatic_tool_calling: bool,
     pub max_tokens_field: ResponsesMaxTokensField,
 }
@@ -153,7 +130,7 @@ pub struct ResponsesRequestOptions {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[serde(deny_unknown_fields)]
-pub struct ChatRequestOptions {
+pub(in crate::config) struct ChatRequestOptions {
     pub parallel_tool_calls: bool,
     pub max_tokens_field: MaxTokensField,
     pub include_usage: bool,
@@ -162,7 +139,7 @@ pub struct ChatRequestOptions {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ModelMediaInputProfile {
+pub(in crate::config) struct ModelMediaInputProfile {
     pub modality: ModelModality,
     pub wire: MediaWireFormat,
     pub first_send: Vec<MediaRepresentation>,
@@ -171,7 +148,7 @@ pub struct ModelMediaInputProfile {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum MediaWireFormat {
+pub(in crate::config) enum MediaWireFormat {
     ChatImageUrl,
     ChatVideoUrl,
     ChatFileUrl,
@@ -181,7 +158,7 @@ pub enum MediaWireFormat {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum MediaRepresentation {
+pub(in crate::config) enum MediaRepresentation {
     RemoteUrl,
     ProviderFile,
     DataUrl,
@@ -189,7 +166,7 @@ pub enum MediaRepresentation {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum MediaMixPolicy {
+pub(in crate::config) enum MediaMixPolicy {
     #[default]
     Any,
     SingleModality,
@@ -197,7 +174,7 @@ pub enum MediaMixPolicy {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum MaxTokensField {
+pub(in crate::config) enum MaxTokensField {
     #[default]
     MaxTokens,
     MaxCompletionTokens,
@@ -205,7 +182,7 @@ pub enum MaxTokensField {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum ResponsesMaxTokensField {
+pub(in crate::config) enum ResponsesMaxTokensField {
     #[default]
     Omit,
     MaxOutputTokens,
@@ -215,7 +192,7 @@ pub enum ResponsesMaxTokensField {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct TruncationPolicy {
+pub(in crate::config) struct TruncationPolicy {
     pub mode: TruncationMode,
     pub limit: u64,
 }
@@ -231,14 +208,14 @@ impl Default for TruncationPolicy {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum TruncationMode {
+pub(in crate::config) enum TruncationMode {
     Bytes,
     Tokens,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ModelCapabilities {
+pub(in crate::config) struct ModelCapabilities {
     #[serde(default)]
     pub streaming: bool,
     #[serde(default)]
@@ -290,14 +267,14 @@ impl Default for ModelCapabilities {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct PromptCacheModelCapabilities {
+pub(in crate::config) struct PromptCacheModelCapabilities {
     #[serde(default)]
     pub cache_write_tokens: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum ModelModality {
+pub(in crate::config) enum ModelModality {
     Text,
     Image,
     Audio,
@@ -307,7 +284,7 @@ pub enum ModelModality {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ModelInputCapability {
+pub(in crate::config) struct ModelInputCapability {
     pub modality: ModelModality,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<ModelInputSource>,
@@ -317,14 +294,14 @@ pub struct ModelInputCapability {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum ModelInputSource {
+pub(in crate::config) enum ModelInputSource {
     Local,
     RemoteUrl,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ModelInputLimits {
+pub(in crate::config) struct ModelInputLimits {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_count: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -341,7 +318,7 @@ pub struct ModelInputLimits {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ToolCapabilities {
+pub(in crate::config) struct ToolCapabilities {
     #[serde(default)]
     pub function_calling: bool,
     #[serde(default)]
@@ -356,13 +333,13 @@ pub struct ToolCapabilities {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ReasoningInterleaved {
+pub(in crate::config) struct ReasoningInterleaved {
     pub field: ReasoningInterleavedField,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum ReasoningInterleavedField {
+pub(in crate::config) enum ReasoningInterleavedField {
     Reasoning,
     ReasoningContent,
     ReasoningDetails,
@@ -370,7 +347,7 @@ pub enum ReasoningInterleavedField {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum ModelMetadataField {
+pub(in crate::config) enum ModelMetadataField {
     DisplayName,
     Description,
     ContextWindow,
@@ -400,7 +377,7 @@ pub enum ModelMetadataField {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ModelObservation {
+pub(in crate::config) struct ModelObservation {
     pub fields: BTreeMap<ModelMetadataField, u64>,
 
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -414,7 +391,7 @@ pub struct ModelObservation {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ModelParameterDefaultObservation {
+pub(in crate::config) struct ModelParameterDefaultObservation {
     pub value: Option<String>,
     pub order: u64,
 }
@@ -422,7 +399,7 @@ pub struct ModelParameterDefaultObservation {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[serde(deny_unknown_fields)]
-pub struct ModelParameter {
+pub(in crate::config) struct ModelParameter {
     pub name: String,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -440,7 +417,7 @@ pub struct ModelParameter {
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[serde(deny_unknown_fields)]
-pub struct ParameterWire {
+pub(in crate::config) struct ParameterWire {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub set: Vec<WireAssignment>,
 
@@ -451,7 +428,7 @@ pub struct ParameterWire {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[serde(deny_unknown_fields)]
-pub struct WireAssignment {
+pub(in crate::config) struct WireAssignment {
     pub path: String,
 
     pub value: Value,
@@ -460,7 +437,7 @@ pub struct WireAssignment {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[serde(deny_unknown_fields)]
-pub struct TokenPriceTier {
+pub(in crate::config) struct TokenPriceTier {
     pub input_from: u64,
     pub input_until: Option<u64>,
     pub output_from: u64,
@@ -474,7 +451,7 @@ pub struct TokenPriceTier {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[serde(deny_unknown_fields)]
-pub struct DailyPriceWindow {
+pub(in crate::config) struct DailyPriceWindow {
     pub start_minute: u16,
     pub end_minute: u16,
 }
@@ -482,7 +459,7 @@ pub struct DailyPriceWindow {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[serde(deny_unknown_fields)]
-pub struct WeeklyPriceAdjustment {
+pub(in crate::config) struct WeeklyPriceAdjustment {
     pub utc_offset_minutes: i16,
 
     pub weekdays: Vec<u8>,
@@ -496,7 +473,7 @@ pub struct WeeklyPriceAdjustment {
     rename_all = "camelCase",
     rename_all_fields = "camelCase"
 )]
-pub enum ModelPricing {
+pub(in crate::config) enum ModelPricing {
     #[default]
     Unknown,
     Rates {
@@ -508,263 +485,25 @@ pub enum ModelPricing {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum StandaloneWebSearchDialect {
-    OpenAiSearchApi,
-
-    DeepSeekToolsApi,
-    DeepSeekAnthropicMessages,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct WebSearchServiceCapabilities {
-    #[serde(default)]
-    pub hosted_responses: bool,
-    #[serde(default)]
-    pub hosted_dialect: HostedWebSearchDialect,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub standalone: Option<StandaloneWebSearchDialect>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ImageGenerationDialect {
-    OpenAiImages,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ImageGenerationCapabilities {
-    pub dialect: ImageGenerationDialect,
-
-    pub model_prefixes: Vec<String>,
-
-    pub preferred_models: Vec<String>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ProtocolServiceCapabilities {
-    #[serde(default)]
-    pub files: FileUploadCapability,
-    #[serde(default)]
-    pub remote_compaction: bool,
-    #[serde(default)]
-    pub web_search: WebSearchServiceCapabilities,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub image_generation: Option<ImageGenerationCapabilities>,
-    #[serde(default)]
-    pub prompt_cache: PromptCacheServiceCapabilities,
-    #[serde(default)]
-    pub responses_tools: ResponsesHostedToolCapabilities,
-    #[serde(default, rename = "historyInstructionRole")]
-    pub history_instruction_role: HistoryInstructionRole,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum FileUploadCapability {
-    #[default]
-    None,
-    DeepSeek,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ResponsesHostedToolCapabilities {
-    #[serde(default)]
-    pub programmatic_tool_calling: bool,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PromptCacheDialect {
-    #[default]
-    None,
-    ImplicitPrefix,
-    OpenAiPromptCacheKey,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PromptCacheServiceCapabilities {
-    #[serde(default)]
-    pub dialect: PromptCacheDialect,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum HistoryInstructionRole {
-    #[default]
-    None,
-    System,
-    Developer,
-}
-
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum ProtocolKind {
-    OpenAi,
-    DeepSeek,
-    Zhipu,
-    MiMo,
-    Xai,
-    Gemini,
-    #[default]
-    OpenAiCompatible,
-}
-
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum WireApi {
+pub(in crate::config) enum WireApi {
     Responses,
     #[default]
     ChatCompletions,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ConnectionMode {
-    WebSocket,
-    #[default]
-    Http,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ToolWirePolicy {
-    NativeCustomTools,
-    #[default]
-    FunctionFallback,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ApplyPatchToolType {
-    Freeform,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum HostedWebSearchDialect {
-    #[default]
-    OpenAiResponses,
-    DeepSeekResponses,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum WebSearchContextSize {
-    Low,
-    Medium,
-    High,
-}
-
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub enum BillingKind {
-    Metered,
-    Subscription,
-
-    NoCharge,
-    #[default]
-    Unknown,
-}
-
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum PricingMode {
+pub(in crate::config) enum PricingMode {
     #[default]
     Catalog,
     Disabled,
 }
 
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct DelegationSettings {
-    #[serde(default)]
-    pub mode: DelegationMode,
-
-    #[serde(default)]
-    pub preference: DelegationPreference,
-}
-
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub enum DelegationMode {
-    #[default]
-    Profile,
-
-    Automatic,
-}
-
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub enum DelegationPreference {
-    Economy,
-    #[default]
-    Balanced,
-    Fast,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum AgentWorkspaceMode {
-    Unrestricted,
-
-    #[default]
-    Directory,
-
-    Worktree,
-
-    Review,
-}
-
-const fn default_true() -> bool {
-    true
-}
-
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum WebSearchMode {
-    Disabled,
-    #[default]
-    Cached,
-    Indexed,
-    Live,
-}
-
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub struct WebSearchLocation {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub country: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub region: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub city: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub timezone: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct WebSearchConfig {
-    #[serde(default)]
-    pub mode: WebSearchMode,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub context_size: Option<WebSearchContextSize>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub allowed_domains: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub location: Option<WebSearchLocation>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct StudioMcpConfig {
+pub(in crate::config) struct StudioMcpConfig {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub servers: BTreeMap<String, McpServerConfig>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -773,71 +512,14 @@ pub struct StudioMcpConfig {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub struct StudioLspConfig {
+pub(in crate::config) struct StudioLspConfig {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub servers: BTreeMap<String, LspUserServerConfig>,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub enum StudioUiLanguage {
-    System,
-    Zh,
-    En,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct StudioUiConfig {
-    // Optional so historical documents keep their original shape; the domain
-    // supplies System when this additive preference was not present.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub language: Option<StudioUiLanguage>,
-    #[serde(default = "default_true")]
-    pub follow_active_turn: bool,
-    #[serde(default)]
-    pub compact_timeline: bool,
-    #[serde(default)]
-    pub sidebar_width: Option<u16>,
-    #[serde(default)]
-    pub pinned_thread_ids: Vec<String>,
-    #[serde(default)]
-    pub pinned_project_ids: Vec<String>,
-}
-
-impl Default for StudioUiConfig {
-    fn default() -> Self {
-        Self {
-            language: None,
-            follow_active_turn: true,
-            compact_timeline: false,
-            sidebar_width: None,
-            pinned_thread_ids: Vec::new(),
-            pinned_project_ids: Vec::new(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct DeepSeekWebSearchConfig {
-    #[serde(default = "default_true")]
-    pub enabled: bool,
-    #[serde(default = "default_true")]
-    pub fetch_enabled: bool,
-}
-
-impl Default for DeepSeekWebSearchConfig {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            fetch_enabled: true,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub struct RuntimeConfig {
+pub(in crate::config) struct RuntimeConfig {
     #[serde(default, skip_serializing_if = "is_default")]
     pub permission_mode: PermissionMode,
     #[serde(default, skip_serializing_if = "is_default")]
@@ -846,19 +528,6 @@ pub struct RuntimeConfig {
     pub active_skills: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub active_mcp_servers: Vec<String>,
-    #[serde(default, skip_serializing_if = "is_default")]
-    pub openai_compaction_mode: OpenAiCompactionMode,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct RuntimeConfigCurrent {
-    #[serde(default, skip_serializing_if = "is_default")]
-    pub permission_mode: PermissionMode,
-    #[serde(default, skip_serializing_if = "is_default")]
-    pub tool_capabilities: ToolCapabilityConfig,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub active_skills: Vec<String>,
     #[serde(default, skip_serializing_if = "is_default")]
     pub openai_compaction_mode: OpenAiCompactionMode,
 }
@@ -874,52 +543,9 @@ impl From<RuntimeConfig> for RuntimeConfigCurrent {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct InstructionsConfig {
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub base_override: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub developer: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub user: String,
-    #[serde(default = "default_project_doc_max_bytes")]
-    pub project_doc_max_bytes: usize,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub project_doc_fallback_filenames: Vec<String>,
-}
-
-impl Default for InstructionsConfig {
-    fn default() -> Self {
-        Self {
-            base_override: String::new(),
-            developer: String::new(),
-            user: String::new(),
-            project_doc_max_bytes: default_project_doc_max_bytes(),
-            project_doc_fallback_filenames: Vec::new(),
-        }
-    }
-}
-
-fn default_project_doc_max_bytes() -> usize {
-    crate::config::DEFAULT_PROJECT_DOC_MAX_BYTES
-}
-
-#[cfg(test)]
-#[test]
-fn omitted_project_doc_limit_matches_current_default() {
-    let missing = toml::from_str::<InstructionsConfig>("").expect("legacy instructions");
-    let expected = crate::config::InstructionsConfig::default().project_doc_max_bytes;
-    assert_eq!(missing.project_doc_max_bytes, expected);
-    assert_eq!(
-        InstructionsConfig::default().project_doc_max_bytes,
-        expected
-    );
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(deny_unknown_fields)]
-pub struct BuiltinMcpServerState {
+pub(in crate::config) struct BuiltinMcpServerState {
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub enabled: bool,
 }
@@ -932,77 +558,27 @@ impl Default for BuiltinMcpServerState {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum AcpProvider {
+pub(in crate::config) enum AcpProvider {
     Antigravity,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub struct AcpAccountConfig {
+pub(in crate::config) struct AcpAccountConfig {
     pub name: String,
     pub provider: AcpProvider,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub struct AcpConfig {
+pub(in crate::config) struct AcpConfig {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub accounts: BTreeMap<String, AcpAccountConfig>,
 }
 
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
-pub enum PermissionMode {
-    #[default]
-    RequestApproval,
-    AutoReview,
-    FullAccess,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum OpenAiCompactionMode {
-    #[default]
-    RemoteV2,
-    Local,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub struct ToolCapabilityConfig {
-    #[serde(default = "default_true")]
-    pub exec: bool,
-    #[serde(default = "default_true")]
-    pub workspace_files: bool,
-    #[serde(default = "default_true")]
-    pub skills: bool,
-    #[serde(default = "default_true")]
-    pub mcp: bool,
-    #[serde(default = "default_true")]
-    pub lsp: bool,
-    #[serde(default = "default_true")]
-    pub ask_user: bool,
-    #[serde(default)]
-    pub git: bool,
-}
-
-impl Default for ToolCapabilityConfig {
-    fn default() -> Self {
-        Self {
-            exec: true,
-            workspace_files: true,
-            skills: true,
-            mcp: true,
-            lsp: true,
-            ask_user: true,
-            git: false,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct SkillsConfig {
+pub(in crate::config) struct SkillsConfig {
     #[serde(default = "default_true")]
     pub enabled: bool,
     #[serde(default = "default_true")]
@@ -1019,39 +595,6 @@ pub struct SkillsConfig {
     pub disabled: Vec<String>,
     #[serde(default = "default_auto_learn_min_tool_calls")]
     pub auto_learn_min_tool_calls: u32,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SkillsConfigCurrent {
-    #[serde(default = "default_true")]
-    pub enabled: bool,
-    #[serde(default = "default_true")]
-    pub auto_learn: bool,
-    #[serde(default)]
-    pub system: SystemSkillsConfig,
-    #[serde(default = "default_project_skills_dir")]
-    pub project_dir: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub external_dirs: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub disabled: Vec<String>,
-    #[serde(default = "default_auto_learn_min_tool_calls")]
-    pub auto_learn_min_tool_calls: u32,
-}
-
-impl Default for SkillsConfigCurrent {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            auto_learn: true,
-            system: SystemSkillsConfig::default(),
-            project_dir: default_project_skills_dir(),
-            external_dirs: Vec::new(),
-            disabled: Vec::new(),
-            auto_learn_min_tool_calls: default_auto_learn_min_tool_calls(),
-        }
-    }
 }
 
 impl From<SkillsConfig> for SkillsConfigCurrent {
@@ -1083,34 +626,13 @@ impl Default for SkillsConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct SystemSkillsConfig {
-    #[serde(default = "default_true")]
-    pub enabled: bool,
-}
-
-impl Default for SystemSkillsConfig {
-    fn default() -> Self {
-        Self { enabled: true }
-    }
-}
-
-fn default_project_skills_dir() -> String {
-    ".agents/skills".to_string()
-}
-
 fn default_user_skills_dir() -> String {
     "~/.local/share/pl/skills".to_string()
 }
 
-fn default_auto_learn_min_tool_calls() -> u32 {
-    5
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(deny_unknown_fields)]
-pub struct McpServerConfig {
+pub(in crate::config) struct McpServerConfig {
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub enabled: bool,
     #[serde(default, skip_serializing_if = "is_default")]
@@ -1165,7 +687,7 @@ impl Default for McpServerConfig {
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "camelCase")]
-pub enum McpServerTransport {
+pub(in crate::config) enum McpServerTransport {
     #[default]
     Stdio,
     StreamableHttp,
@@ -1204,7 +726,7 @@ impl From<McpServerConfig> for pl_tool::mcp::config::McpServerConfig {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct LspUserServerConfig {
+pub(in crate::config) struct LspUserServerConfig {
     pub command: String,
     #[serde(default)]
     pub args: Vec<String>,
@@ -1221,7 +743,7 @@ pub struct LspUserServerConfig {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum LspQueryOperation {
+pub(in crate::config) enum LspQueryOperation {
     GoToDefinition,
     FindReferences,
     Hover,
@@ -1234,21 +756,8 @@ pub enum LspQueryOperation {
     Diagnostics,
 }
 
-pub(super) fn is_default<T: Default + PartialEq>(value: &T) -> bool {
-    value == &T::default()
-}
-
 fn is_true(value: &bool) -> bool {
     *value
-}
-
-/// Schema 34 model document. Values introduced by the provider stay inside the Codex base.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ModelDeclaration34 {
-    pub base: serde_json::Map<String, serde_json::Value>,
-    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
-    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 impl From<ModelInfo> for ModelDeclaration34 {

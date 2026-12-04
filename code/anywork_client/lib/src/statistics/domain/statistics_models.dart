@@ -17,7 +17,7 @@ final class StatisticsMaterial<T> extends UnmodifiableListView<T> {
       source is StatisticsMaterial<T> ? source : StatisticsMaterial<T>(source);
 }
 
-/// Account-scoped model identity for configured aggregates or source-reported ACP history.
+/// Account-scoped model identity for statistics summaries and matching history rows.
 /// Display names and sent aliases are not keys.
 final class AccountModelKey {
   const AccountModelKey({required this.accountId, required this.modelId});
@@ -39,7 +39,7 @@ final class AccountModelKey {
   int get hashCode => Object.hash(accountId, modelId);
 }
 
-/// Effort subgroup within one account/configured-model aggregate.
+/// Effort subgroup within one account/model aggregate.
 ///
 /// A null effort is not the explicit string `none`; output throughput is the existing weighted
 /// `sum(output tokens) * 1000 / sum(total response milliseconds)` measure.
@@ -100,7 +100,8 @@ final class StatisticsEffortSummary {
   );
 }
 
-/// One top-level aggregate. Its sole identity is account ID plus configured model ID.
+/// One top-level aggregate keyed by account ID and model ID. Native samples use the
+/// configured model; verified AGY measurements use the model reported in the archive.
 final class StatisticsSummary {
   StatisticsSummary({
     required this.accountId,

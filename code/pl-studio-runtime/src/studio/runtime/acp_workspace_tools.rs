@@ -63,10 +63,8 @@ impl WorkspaceTools {
     pub(super) async fn registrations(
         self: &Arc<Self>,
     ) -> Result<Vec<any_agent::tool::opaque::Registration>> {
-        use crate::thread_assembler::{
-            StudioCommandBinding, StudioGitBinding, host_workspace_tools as family,
-        };
-        use pl_tool::execution_domain::{ExecutionDomainLease, ThreadExecutionDomains};
+        use crate::thread_assembler::{StudioCommandBinding, host_workspace_tools as family};
+        use pl_tool::execution_domain::ThreadExecutionDomains;
         let workspace = &self.binding.workspace;
         let mut registrations = Vec::new();
         let policy = |name: &str, domain| {
@@ -76,49 +74,34 @@ impl WorkspaceTools {
                 domain,
             })
         };
-        let mut sink = crate::thread_assembler::NativeWorkspaceSink::new(&mut registrations)
+        let mut sink = crate::thread_assembler::WorkspaceRegistrationSink::new(&mut registrations)
             .with_policy(&policy);
         let execution = self.binding.execution.clone();
         let remote = self.binding.remote.as_ref();
-        let endpoint = crate::studio::worktree::worktree_lease::WorkspaceEndpoint::from_profile(
-            remote.map(|binding| binding.profile.as_ref()),
+        let lease = family::workspace_lease(
+            workspace,
+            &execution,
+            self.binding.identity.execution_key(),
+            self.workspace_authorization.clone(),
+            &self.capabilities,
+            self.binding.environment.clone(),
+            (&self.binding.store, self.binding.host_scratch.clone()),
         );
-        let mut lease = ExecutionDomainLease::new(
-            execution.clone(),
-            crate::hash::canonical_json_hash(&serde_json::json!(endpoint)),
-            workspace.workspace().session_files().cloned(),
-        )
-        .with_authorization(self.workspace_authorization.clone())
-        .with_patch_capability(
-            self.capabilities
-                .workspace_files
-                .then(|| workspace.workspace().mutability()),
-        );
-        if self.capabilities.exec {
-            lease = lease.with_executor_commands(
-                self.binding.environment.clone(),
-                Default::default(),
-                Arc::new(self.binding.store.command_archive(
-                    Arc::new(execution.files()),
-                    self.binding.host_scratch.clone(),
-                )),
-            );
-        }
         let domains = ThreadExecutionDomains::single(
             workspace.clone(),
             lease,
             "Workspace",
             Some(if remote.is_some() { "ssh" } else { "local" }.into()),
         );
-        let domains = Arc::new(domains);
         let resources = family::workspace(
             &mut sink,
             StudioCommandBinding {
                 execution,
-                domains: domains.clone(),
+                domains: Arc::new(domains),
             },
             &self.capabilities,
             self.commands.clone(),
+            &self.binding.store,
         )?;
         if self.capabilities.workspace_files
             && let Some(transfer) = &self.binding.transfer
@@ -127,18 +110,6 @@ impl WorkspaceTools {
             transfer.shutdown = self.closed.clone();
             family::transfer(&mut sink, transfer, self.workspace_authorization.clone())?;
         }
-        family::git(
-            &mut sink,
-            self.capabilities.git,
-            StudioGitBinding {
-                config: pl_tool::git::GitWorkspaceConfig::local(workspace.root().to_owned())
-                    .with_native_credentials(),
-                backend: Arc::new(self.binding.execution.git()),
-                credentials: Arc::new(pl_tool::git::NoGitCredentialProvider),
-                kinds: pl_tool::git::GitToolKind::all().to_vec(),
-                authorization: workspace.authorization(),
-            },
-        )?;
         if let Some((catalog, sources)) = &self.binding.skills {
             family::skills(&mut sink, self.capabilities.skills, sources.clone())?;
             family::local_skill_management(
@@ -174,28 +145,8 @@ impl WorkspaceTools {
                 ),
             );
         }
-        let mut lua = pl_tool::lua::LuaTool::new();
-        if self.capabilities.exec {
-            lua = lua.with_processes(
-                self.commands.clone(),
-                domains,
-                any_agent::context::ResourceAccess::new(self.binding.store.clone()),
-            );
-        }
-        registrations.push(lua.registration()?);
+        registrations.push(resources.program);
         Ok(registrations)
-    }
-
-    pub(super) async fn attach_program_resources(
-        &self,
-        owner: &any_agent::thread::AgentHost,
-    ) -> Result<()> {
-        owner
-            .set_resources(any_agent::context::ResourceAccess::new(
-                self.binding.store.clone(),
-            ))
-            .await?;
-        Ok(())
     }
 
     async fn authorize(

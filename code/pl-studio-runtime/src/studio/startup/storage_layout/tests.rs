@@ -1064,30 +1064,6 @@ fn bot_checkpoint(
     )?)
 }
 
-async fn checkpoint_family(
-    target: &Path,
-    checkpoint: &crate::studio::storage::legacy_checkpoint::ThreadCheckpoint,
-) -> Result<()> {
-    let donor = tempfile::tempdir()?;
-    let live = donor.path().join("history.sqlite");
-    let history =
-        crate::studio::storage::history::HistoryStore::open(&live, &checkpoint.thread_id).await?;
-    history.import_checkpoint(checkpoint, &[]).await?;
-    // The donor is not a migration source. Snapshot its quiescent committed family; no
-    // connection ever targets the independently copied fixture while layout migration moves it.
-    for suffix in ["", "-wal", "-shm"] {
-        let source = donor.path().join(format!("history.sqlite{suffix}"));
-        if source.exists() {
-            tokio::fs::copy(
-                source,
-                target.with_file_name(format!("history.sqlite{suffix}")),
-            )
-            .await?;
-        }
-    }
-    Ok(())
-}
-
 #[cfg(windows)]
 #[test]
 fn bot_root_relocation_accepts_only_safe_windows_path_spellings() -> Result<()> {
@@ -1160,7 +1136,7 @@ async fn bot_binding_fixture(home: &Path, frozen_bot: &str) -> Result<(StudioPat
         toml::from_str(&tokio::fs::read_to_string(&manifest_path).await?)?;
     manifest["workspacePath"] = frozen_root.clone().into();
     tokio::fs::write(manifest_path, toml::to_string(&manifest)?).await?;
-    checkpoint_family(
+    crate::studio::storage::history_migration::copy_frozen_v24_fixture(
         &session.join("history.sqlite"),
         &bot_checkpoint(THREAD, frozen_bot, &frozen_root, false)?,
     )

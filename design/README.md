@@ -42,6 +42,11 @@
 | 28 | [ACP 接入、服务器准备与认证](./28-acp.md) | 受管 Antigravity `1.x`（`>= 1.5.2, < 2.0.0`）自动安装、接入、认证检查、统计观测 hook、费用归属、AGY 测量与资源生命周期（独立于原生模型协议） |
 | 29 | [命令行宿主与 Harbor 接入](./29-cli-harbor.md) | anywk 单任务执行、V3/schema 3 归档、Harbor 本地评测、桌面分发与 PATH |
 
+[Studio Runtime 重构台账](./audits/studio-runtime-baseline.md) 记录 #727 的计量、调用链与已验证清理，供后续阶段复用，不另行定义契约。
+[Studio Runtime 旧格式迁移台账](./audits/studio-runtime-migrations.md) 记录 #728 的维护入口、原件保留和正常读写仍依赖的兼容边界。
+[Studio Runtime 生命周期重构台账](./audits/studio-runtime-lifecycle.md) 记录 #729 的任务所有者和关闭边界。
+[Studio Runtime 会话流程重构台账](./audits/studio-runtime-session.md) 记录 #730 的首发、成员装配、恢复与关闭对照。
+
 配套资产：`concepts/` 保存产品概念设计（如项目侧栏），`prototypes/` 保存视觉原型（HTML 静态稿，不作为架构契约），`assets/` 保存文档引用的图像资源。
 
 - [实施计划](./prototypes/plan-workspace/index.html) 补齐起草、等待确认、请求修改、已批准四态，以及反馈、在途、失败、只读历史、全宽、窄窗、大字与短窗工况。沿用现有暹罗主题变量，浏览器直接打开，无远程依赖；导航与实现注解位于组件外，不作为产品文案。对应领域边界见 [13](./13-plan.md)，复现尺寸与组件级对照范围见 [原型说明](./prototypes/plan-workspace/README.md)。

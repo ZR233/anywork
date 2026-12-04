@@ -156,6 +156,10 @@ impl HistoryStore {
             let _ = writer.close().await;
             return Err(error);
         }
+        if let Err(error) = db::ensure_work_legacy_index(&writer).await {
+            let _ = writer.close().await;
+            return Err(error);
+        }
         let reader = match schema::connect(path, true, false).await {
             Ok(reader) => reader,
             Err(error) => {
@@ -215,11 +219,22 @@ impl HistoryStore {
     }
 
     pub async fn accept_batch(&self, events: &[HistoryEvent]) -> Result<Vec<u64>> {
+        self.accept_segments(&[events]).await
+    }
+
+    pub(crate) async fn accept_segments(
+        &self,
+        segments: &[impl AsRef<[HistoryEvent]> + Sync],
+    ) -> Result<Vec<u64>> {
+        let count = segments
+            .iter()
+            .map(|segment| segment.as_ref().len())
+            .sum::<usize>();
         let _write = self.inner.write.lock().await;
         if self.inner.read_only || self.is_closing() {
             return Err(HistoryError::Closed);
         }
-        if events.is_empty() {
+        if count == 0 {
             return Ok(Vec::new());
         }
         let tx = self
@@ -233,10 +248,10 @@ impl HistoryStore {
         let mut head = self.durable_head();
         let mut identities = BTreeSet::new();
         let mut inserted = Vec::new();
-        let mut records = Vec::with_capacity(events.len());
+        let mut records = Vec::with_capacity(count);
         let mut bytes = 0usize;
 
-        for event in events {
+        for event in segments.iter().flat_map(|segment| segment.as_ref()) {
             if !identities.insert(event.event_id.as_str()) {
                 return Err(HistoryError::Conflict(format!(
                     "duplicate event_id {} in batch",

@@ -170,7 +170,7 @@ void main() {
               id: 'q1',
               header: 'Target branch',
               question: 'Which branch should receive the PR?',
-              isSecret: false,
+
               options: [],
             ),
           ],

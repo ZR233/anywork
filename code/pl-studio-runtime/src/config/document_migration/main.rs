@@ -6,12 +6,18 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use version_migrate::{IntoDomain, MigratesTo, Migrator, Versioned};
 
-use super::{VERSION_KEY, billing, identity, optional_identity, wire};
+use super::{billing, identity, optional_identity, wire};
+#[cfg(test)]
+use crate::config::current_document::decode_main;
+use crate::config::current_document::{MainDocument, VERSION_KEY, main_schema_version};
+use crate::config::document_wire::{
+    self as shared, Account, Capabilities, Catalog, MainWire, Models, Route, account,
+};
 use crate::toml_schema::{self, LoadedDocument};
 
 const ENTITY: &str = "studio-config";
 
-/// All root fields and nested values are frozen here, including the unchanged ones.
+/// Historical envelopes use frozen retired values and the explicit unchanged shared wire.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[serde(bound(
@@ -21,28 +27,28 @@ const ENTITY: &str = "studio-config";
 struct Document<M, R, A, S = wire::SkillsConfig> {
     models: M,
     #[serde(default)]
-    delegation: wire::DelegationSettings,
+    delegation: shared::DelegationSettings,
     #[serde(default)]
     mode_model_routes: BTreeMap<String, R>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     disabled_system_agents: BTreeSet<String>,
     #[serde(default)]
-    web_search: wire::WebSearchConfig,
+    web_search: shared::WebSearchConfig,
     #[serde(default)]
-    deepseek_web_search: wire::DeepSeekWebSearchConfig,
-    #[serde(default, skip_serializing_if = "wire::is_default")]
+    deepseek_web_search: shared::DeepSeekWebSearchConfig,
+    #[serde(default, skip_serializing_if = "shared::is_default")]
     runtime: wire::RuntimeConfig,
-    #[serde(default, skip_serializing_if = "wire::is_default")]
-    instructions: wire::InstructionsConfig,
-    #[serde(default, skip_serializing_if = "wire::is_default")]
+    #[serde(default, skip_serializing_if = "shared::is_default")]
+    instructions: shared::InstructionsConfig,
+    #[serde(default, skip_serializing_if = "shared::is_default")]
     skills: S,
     #[serde(default)]
     mcp: wire::StudioMcpConfig,
-    #[serde(default, skip_serializing_if = "wire::is_default")]
+    #[serde(default, skip_serializing_if = "shared::is_default")]
     lsp: wire::StudioLspConfig,
-    #[serde(default, skip_serializing_if = "wire::is_default")]
-    ui: wire::StudioUiConfig,
-    #[serde(default, skip_serializing_if = "wire::is_default")]
+    #[serde(default, skip_serializing_if = "shared::is_default")]
+    ui: shared::StudioUiConfig,
+    #[serde(default, skip_serializing_if = "shared::is_default")]
     acp: A,
 }
 
@@ -91,15 +97,6 @@ impl<M, R, A, S> Document<M, R, A, S> {
             acp: self.acp,
         }
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Route {
-    account_id: String,
-    model_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    effort: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -164,107 +161,6 @@ impl<A: PartialEq, R> TryFrom<LegacyModelsWire<A, R>> for LegacyModels<A, R> {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-#[serde(bound(deserialize = "A: Deserialize<'de>"))]
-struct Models<A> {
-    accounts: BTreeMap<String, A>,
-    #[serde(default)]
-    routes: BTreeMap<String, Route>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "source", rename_all = "snake_case", deny_unknown_fields)]
-#[serde(bound(deserialize = "M: Deserialize<'de>"))]
-enum Catalog<M> {
-    Bundled {
-        catalog: String,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        additional_models: Vec<M>,
-        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-        connection_overrides: BTreeMap<String, wire::ConnectionMode>,
-        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-        auto_compact_overrides: BTreeMap<String, u64>,
-    },
-    Explicit {
-        models: Vec<M>,
-        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-        connection_overrides: BTreeMap<String, wire::ConnectionMode>,
-        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-        auto_compact_overrides: BTreeMap<String, u64>,
-    },
-}
-
-impl<M> Catalog<M> {
-    fn map<N>(self, convert: impl Fn(M) -> N) -> Catalog<N> {
-        match self {
-            Self::Bundled {
-                catalog,
-                additional_models,
-                connection_overrides,
-                auto_compact_overrides,
-            } => Catalog::Bundled {
-                catalog,
-                additional_models: additional_models.into_iter().map(convert).collect(),
-                connection_overrides,
-                auto_compact_overrides,
-            },
-            Self::Explicit {
-                models,
-                connection_overrides,
-                auto_compact_overrides,
-            } => Catalog::Explicit {
-                models: models.into_iter().map(convert).collect(),
-                connection_overrides,
-                auto_compact_overrides,
-            },
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-#[serde(tag = "source", rename_all = "snake_case", deny_unknown_fields)]
-enum Capabilities {
-    PresetDefaults,
-    #[default]
-    TemplateDefaults,
-    Explicit(wire::ProtocolServiceCapabilities),
-}
-
-/// Field generation only; the official Migrator below owns path registration and execution.
-macro_rules! account {
-    ($(#[$attribute:meta])* $name:ident, $($extras:tt)*) => {
-        #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-        #[serde(deny_unknown_fields)]
-        #[serde(bound(deserialize = "M: Deserialize<'de>"))]
-        $(#[$attribute])*
-        struct $name<M> {
-            #[serde(default)]
-            protocol: wire::ProtocolKind,
-            #[serde(default, skip_serializing_if = "Option::is_none")]
-            template: Option<String>,
-            name: String,
-            base_url: String,
-            #[serde(default, skip_serializing_if = "Option::is_none")]
-            bearer_token: Option<String>,
-            #[serde(default, skip_serializing_if = "Option::is_none")]
-            bearer_token_env: Option<String>,
-            #[serde(default, skip_serializing_if = "Option::is_none")]
-            http_headers: Option<BTreeMap<String, String>>,
-            #[serde(default)]
-            tool_wire_policy: wire::ToolWirePolicy,
-            #[serde(default, skip_serializing_if = "Option::is_none")]
-            apply_patch_tool_type: Option<wire::ApplyPatchToolType>,
-            #[serde(default)]
-            capabilities: Capabilities,
-            catalog: Catalog<M>,
-            #[serde(default, skip_serializing_if = "Option::is_none")]
-            billing_kind: Option<wire::BillingKind>,
-            $($extras)*
-        }
-    };
-}
-
 account!(Account23,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pricing_mode: Option<wire::PricingMode>,
@@ -326,7 +222,7 @@ struct LegacyAccount<M>(Account23<M>);
 #[serde(bound(deserialize = "M: Deserialize<'de>"))]
 struct LegacyAccountWire<M> {
     adapter: Option<Adapter>,
-    protocol: Option<wire::ProtocolKind>,
+    protocol: Option<shared::ProtocolKind>,
     preset: Option<String>,
     template: Option<String>,
     name: String,
@@ -335,12 +231,12 @@ struct LegacyAccountWire<M> {
     bearer_token_env: Option<String>,
     http_headers: Option<BTreeMap<String, String>>,
     #[serde(default)]
-    tool_wire_policy: wire::ToolWirePolicy,
-    apply_patch_tool_type: Option<wire::ApplyPatchToolType>,
+    tool_wire_policy: shared::ToolWirePolicy,
+    apply_patch_tool_type: Option<shared::ApplyPatchToolType>,
     capabilities: Option<Capabilities>,
-    service_capabilities: Option<wire::ProtocolServiceCapabilities>,
+    service_capabilities: Option<shared::ProtocolServiceCapabilities>,
     catalog: Catalog<M>,
-    billing_kind: Option<wire::BillingKind>,
+    billing_kind: Option<shared::BillingKind>,
     pricing_mode: Option<wire::PricingMode>,
     #[serde(default)]
     disabled_models: BTreeSet<String>,
@@ -363,14 +259,14 @@ enum Adapter {
 }
 
 impl Adapter {
-    fn protocol(self) -> wire::ProtocolKind {
+    fn protocol(self) -> shared::ProtocolKind {
         match self {
-            Self::OpenAi => wire::ProtocolKind::OpenAi,
-            Self::DeepSeek => wire::ProtocolKind::DeepSeek,
-            Self::Zhipu => wire::ProtocolKind::Zhipu,
-            Self::MiMo => wire::ProtocolKind::MiMo,
-            Self::Xai => wire::ProtocolKind::Xai,
-            Self::OpenAiCompatible => wire::ProtocolKind::OpenAiCompatible,
+            Self::OpenAi => shared::ProtocolKind::OpenAi,
+            Self::DeepSeek => shared::ProtocolKind::DeepSeek,
+            Self::Zhipu => shared::ProtocolKind::Zhipu,
+            Self::MiMo => shared::ProtocolKind::MiMo,
+            Self::Xai => shared::ProtocolKind::Xai,
+            Self::OpenAiCompatible => shared::ProtocolKind::OpenAiCompatible,
         }
     }
 }
@@ -500,102 +396,74 @@ type BeforeEnablement = Document<Models<Account26<wire::ModelInfo>>, Route, wire
 type BeforeAuthentication = Document<Models<Account27<wire::ModelInfo>>, Route, wire::AcpConfig>;
 type BeforeSkillDirectoryRemoval =
     Document<Models<Account28<wire::ModelInfo>>, Route, wire::AcpConfig>;
-type BeforeCodex =
-    Document<Models<Account28<wire::ModelInfo>>, Route, wire::AcpConfig, wire::SkillsConfigCurrent>;
+type BeforeCodex = Document<
+    Models<Account28<wire::ModelInfo>>,
+    Route,
+    wire::AcpConfig,
+    shared::SkillsConfigCurrent,
+>;
 
 type BeforeMcpSplit =
-    Document<Models<Account30<wire::ModelInfo>>, Route, wire::AcpConfig, wire::SkillsConfigCurrent>;
+    Document<Models<Account<wire::ModelInfo>>, Route, wire::AcpConfig, shared::SkillsConfigCurrent>;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Document31 {
-    models: Models<Account30<wire::ModelInfo>>,
+    models: Models<Account<wire::ModelInfo>>,
     #[serde(default)]
-    delegation: wire::DelegationSettings,
+    delegation: shared::DelegationSettings,
     #[serde(default)]
     mode_model_routes: BTreeMap<String, Route>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     disabled_system_agents: BTreeSet<String>,
     #[serde(default)]
-    web_search: wire::WebSearchConfig,
+    web_search: shared::WebSearchConfig,
     #[serde(default)]
-    deepseek_web_search: wire::DeepSeekWebSearchConfig,
-    #[serde(default, skip_serializing_if = "wire::is_default")]
-    runtime: wire::RuntimeConfigCurrent,
-    #[serde(default, skip_serializing_if = "wire::is_default")]
-    instructions: wire::InstructionsConfig,
-    #[serde(default, skip_serializing_if = "wire::is_default")]
-    skills: wire::SkillsConfigCurrent,
-    #[serde(default, skip_serializing_if = "wire::is_default")]
+    deepseek_web_search: shared::DeepSeekWebSearchConfig,
+    #[serde(default, skip_serializing_if = "shared::is_default")]
+    runtime: shared::RuntimeConfigCurrent,
+    #[serde(default, skip_serializing_if = "shared::is_default")]
+    instructions: shared::InstructionsConfig,
+    #[serde(default, skip_serializing_if = "shared::is_default")]
+    skills: shared::SkillsConfigCurrent,
+    #[serde(default, skip_serializing_if = "shared::is_default")]
     lsp: wire::StudioLspConfig,
-    #[serde(default, skip_serializing_if = "wire::is_default")]
-    ui: wire::StudioUiConfig,
-    #[serde(default, skip_serializing_if = "wire::is_default")]
+    #[serde(default, skip_serializing_if = "shared::is_default")]
+    ui: shared::StudioUiConfig,
+    #[serde(default, skip_serializing_if = "shared::is_default")]
     acp: wire::AcpConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Document32 {
-    models: Models<Account30<wire::ModelInfo>>,
+    models: Models<Account<wire::ModelInfo>>,
     #[serde(default)]
-    delegation: wire::DelegationSettings,
+    delegation: shared::DelegationSettings,
     #[serde(default)]
     mode_model_routes: BTreeMap<String, Route>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     disabled_system_agents: BTreeSet<String>,
     #[serde(default)]
-    web_search: wire::WebSearchConfig,
+    web_search: shared::WebSearchConfig,
     #[serde(default)]
-    deepseek_web_search: wire::DeepSeekWebSearchConfig,
-    #[serde(default, skip_serializing_if = "wire::is_default")]
-    runtime: wire::RuntimeConfigCurrent,
-    #[serde(default, skip_serializing_if = "wire::is_default")]
-    instructions: wire::InstructionsConfig,
-    #[serde(default, skip_serializing_if = "wire::is_default")]
-    skills: wire::SkillsConfigCurrent,
-    #[serde(default, skip_serializing_if = "wire::is_default")]
-    ui: wire::StudioUiConfig,
-    #[serde(default, skip_serializing_if = "wire::is_default")]
+    deepseek_web_search: shared::DeepSeekWebSearchConfig,
+    #[serde(default, skip_serializing_if = "shared::is_default")]
+    runtime: shared::RuntimeConfigCurrent,
+    #[serde(default, skip_serializing_if = "shared::is_default")]
+    instructions: shared::InstructionsConfig,
+    #[serde(default, skip_serializing_if = "shared::is_default")]
+    skills: shared::SkillsConfigCurrent,
+    #[serde(default, skip_serializing_if = "shared::is_default")]
+    ui: shared::StudioUiConfig,
+    #[serde(default, skip_serializing_if = "shared::is_default")]
     acp: wire::AcpConfig,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Document33<A> {
-    models: Models<A>,
-    #[serde(default)]
-    delegation: wire::DelegationSettings,
-    #[serde(default)]
-    mode_model_routes: BTreeMap<String, Route>,
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    disabled_system_agents: BTreeSet<String>,
-    #[serde(default)]
-    web_search: wire::WebSearchConfig,
-    #[serde(default)]
-    deepseek_web_search: wire::DeepSeekWebSearchConfig,
-    #[serde(default, skip_serializing_if = "wire::is_default")]
-    runtime: wire::RuntimeConfigCurrent,
-    #[serde(default, skip_serializing_if = "wire::is_default")]
-    instructions: wire::InstructionsConfig,
-    #[serde(default, skip_serializing_if = "wire::is_default")]
-    skills: wire::SkillsConfigCurrent,
-    #[serde(default, skip_serializing_if = "wire::is_default")]
-    ui: wire::StudioUiConfig,
-}
-
 account!(Account28,
-    authentication: wire::AuthenticationMethod,
+    authentication: shared::AuthenticationMethod,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     chatgpt_account: Option<wire::ChatGptAccountInfo>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    model_enabled_overrides: BTreeMap<String, bool>,
-);
-
-account!(Account30,
-    authentication: wire::AuthenticationMethod,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    chatgpt_account: Option<wire::ChatGptAccountInfo30>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     model_enabled_overrides: BTreeMap<String, bool>,
 );
@@ -605,13 +473,13 @@ macro_rules! version {
         #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Versioned)]
         #[versioned(version = $version)]
         #[serde(try_from = $input)]
-        pub(crate) struct $name($body);
+        struct $name($body);
     };
     ($name:ident, $version:literal, $body:ty) => {
         #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Versioned)]
         #[versioned(version = $version)]
         #[serde(transparent)]
-        pub(crate) struct $name($body);
+        struct $name($body);
     };
 }
 
@@ -630,21 +498,17 @@ version!(MainV29, "29.0.0", BeforeCodex);
 version!(MainV30, "30.0.0", BeforeMcpSplit);
 version!(MainV31, "31.0.0", Document31);
 version!(MainV32, "32.0.0", Document32);
-version!(MainV33, "33.0.0", Document33<Account30<wire::ModelInfo>>);
+version!(MainV33, "33.0.0", MainWire<Account<wire::ModelInfo>>);
 version!(
     MainV34,
     "34.0.0",
-    Document33<Account30<wire::ModelDeclaration34>>
+    MainWire<Account<shared::ModelDeclaration34>>
 );
+
 version!(
     MainV35,
     "35.0.0",
-    Document33<Account30<wire::ModelDeclaration34>>
-);
-version!(
-    MainV36,
-    "36.0.0",
-    Document33<pl_model::config::AccountConfig>
+    MainWire<Account<shared::ModelDeclaration34>>
 );
 
 fn validate_pre_mode_routes(document: &PreModes) -> Result<()> {
@@ -710,10 +574,10 @@ impl MigratesTo<MainV21> for MainV20 {
         for account in self.0.models.providers.values_mut() {
             if let Capabilities::Explicit(capabilities) = &mut account.0.capabilities
                 && capabilities.web_search.standalone
-                    == Some(wire::StandaloneWebSearchDialect::DeepSeekAnthropicMessages)
+                    == Some(shared::StandaloneWebSearchDialect::DeepSeekAnthropicMessages)
             {
                 capabilities.web_search.standalone =
-                    Some(wire::StandaloneWebSearchDialect::DeepSeekToolsApi);
+                    Some(shared::StandaloneWebSearchDialect::DeepSeekToolsApi);
             }
         }
         MainV21(self.0)
@@ -922,7 +786,7 @@ impl MigratesTo<MainV28> for MainV27 {
                                     catalog: account.catalog,
                                     billing_kind: account.billing_kind,
                                     model_enabled_overrides: account.model_enabled_overrides,
-                                    authentication: wire::AuthenticationMethod::ApiKey,
+                                    authentication: shared::AuthenticationMethod::ApiKey,
                                     chatgpt_account: None,
                                 },
                             )
@@ -939,7 +803,7 @@ impl MigratesTo<MainV28> for MainV27 {
 
 impl MigratesTo<MainV29> for MainV28 {
     fn migrate(self) -> MainV29 {
-        MainV29(self.0.map_skills(wire::SkillsConfigCurrent::from))
+        MainV29(self.0.map_skills(shared::SkillsConfigCurrent::from))
     }
 }
 
@@ -954,7 +818,7 @@ impl MigratesTo<MainV30> for MainV29 {
                         .map(|(id, account)| {
                             (
                                 id,
-                                Account30 {
+                                Account {
                                     protocol: account.protocol,
                                     template: account.template,
                                     name: account.name,
@@ -985,7 +849,7 @@ impl MigratesTo<MainV30> for MainV29 {
 
 #[cfg(test)]
 impl MainV27 {
-    pub(crate) fn from_config(config: &super::super::StudioConfig) -> Result<Self> {
+    pub(in crate::config) fn from_config(config: &super::super::StudioConfig) -> Result<Self> {
         let mut value = toml::Value::try_from(config)?;
         value
             .as_table_mut()
@@ -1007,7 +871,7 @@ impl MainV27 {
         value.try_into().map_err(Into::into)
     }
 
-    pub(crate) fn encode(&self) -> Result<String> {
+    pub(in crate::config) fn encode(&self) -> Result<String> {
         toml_schema::encode(self, VERSION_KEY)
     }
 }
@@ -1028,7 +892,7 @@ impl MigratesTo<MainV31> for MainV30 {
             disabled_system_agents: doc.disabled_system_agents,
             web_search: doc.web_search,
             deepseek_web_search: doc.deepseek_web_search,
-            runtime: wire::RuntimeConfigCurrent::from(doc.runtime),
+            runtime: shared::RuntimeConfigCurrent::from(doc.runtime),
             instructions: doc.instructions,
             skills: doc.skills,
             lsp: doc.lsp,
@@ -1060,7 +924,7 @@ impl MigratesTo<MainV32> for MainV31 {
 impl MigratesTo<MainV33> for MainV32 {
     fn migrate(self) -> MainV33 {
         let doc = self.0;
-        MainV33(Document33 {
+        MainV33(MainWire {
             models: doc.models,
             delegation: doc.delegation,
             mode_model_routes: doc.mode_model_routes,
@@ -1090,8 +954,8 @@ impl MigratesTo<MainV34> for MainV33 {
             .accounts
             .into_iter()
             .map(|(id, account)| {
-                let account = Account30 {
-                    catalog: account.catalog.map(wire::ModelDeclaration34::from),
+                let account = Account {
+                    catalog: account.catalog.map(shared::ModelDeclaration34::from),
                     protocol: account.protocol,
                     template: account.template,
                     name: account.name,
@@ -1110,7 +974,7 @@ impl MigratesTo<MainV34> for MainV33 {
                 (id, account)
             })
             .collect();
-        MainV34(Document33 {
+        MainV34(MainWire {
             models: Models {
                 accounts,
                 routes: doc.models.routes,
@@ -1151,7 +1015,7 @@ impl IntoDomain<MainV35> for MainV35 {
 impl MainV35 {
     // The version-migrate chain has infallible steps. Validate legacy numbers
     // and account evidence in the resource's fallible final conversion.
-    fn upgrade_billing(self) -> Result<MainV36> {
+    fn upgrade_billing(self) -> Result<MainDocument> {
         use anyhow::Context as _;
         use pl_model::config::{AccountConfig, BillingKind, migrate_legacy_account_billing};
         use pl_model::model::TariffSourceKind;
@@ -1193,61 +1057,6 @@ impl MainV35 {
             *account = to_value(current)?;
         }
         Ok(serde_json::from_value(document)?)
-    }
-}
-
-impl MainV36 {
-    pub(crate) fn into_config(self) -> Result<super::super::StudioConfig> {
-        let mut value = self.to_toml()?;
-        value
-            .as_table_mut()
-            .ok_or_else(|| anyhow::anyhow!("config DTO is not a table"))?
-            .insert(
-                VERSION_KEY.into(),
-                i64::from(super::super::STUDIO_CONFIG_SCHEMA_VERSION).into(),
-            );
-        let config: super::super::StudioConfig = value.try_into()?;
-        ensure!(
-            config
-                .models
-                .accounts
-                .values()
-                .all(|account| account.bearer_token.is_none()),
-            "current config forbids inline credentials"
-        );
-        config.validate_declarations()?;
-        Ok(config)
-    }
-
-    pub(crate) fn from_config(config: &super::super::StudioConfig) -> Result<Self> {
-        let mut value = billing::main_toml(
-            config,
-            config
-                .models
-                .accounts
-                .iter()
-                .map(|(id, account)| (id.as_str(), account)),
-        )?;
-        value
-            .as_table_mut()
-            .ok_or_else(|| anyhow::anyhow!("config is not a table"))?
-            .remove(VERSION_KEY);
-        value.try_into().map_err(Into::into)
-    }
-
-    pub(crate) fn encode(&self) -> Result<String> {
-        toml_schema::encode_value(self.to_toml()?, Self::VERSION, VERSION_KEY)
-    }
-
-    fn to_toml(&self) -> Result<toml::Value> {
-        billing::main_toml(
-            self,
-            self.0
-                .models
-                .accounts
-                .iter()
-                .map(|(id, account)| (id.as_str(), account)),
-        )
     }
 }
 
@@ -1319,6 +1128,7 @@ fn migrator() -> Result<&'static Migrator> {
 }
 
 fn register_current() -> Result<Migrator> {
+    main_schema_version()?;
     let mut migrator = Migrator::new();
     migrator
         .register(
@@ -1359,35 +1169,21 @@ fn cached_migrator(
     Ok(slot.get_or_init(|| migrator))
 }
 
-fn current_schema_version() -> Result<u32> {
-    let version = toml_schema::integer_version(MainV36::VERSION)
-        .map_err(|error| toml_schema::chain_error(ENTITY, error))?;
-    if version != super::super::STUDIO_CONFIG_SCHEMA_VERSION {
-        return Err(toml_schema::chain_error(
-            ENTITY,
-            anyhow::anyhow!("MainV36 schema does not match STUDIO_CONFIG_SCHEMA_VERSION"),
-        ));
-    }
-    Ok(version)
-}
-
-pub(crate) fn load_main(path: &Path, content: &str) -> Result<LoadedDocument<MainV36>> {
+pub(in crate::config) fn load_main(
+    path: &Path,
+    content: &str,
+) -> Result<LoadedDocument<MainDocument>> {
     Ok(admit_main(path, content)?.loaded)
 }
 
-pub(crate) fn load_current_main(path: &Path, content: &str) -> Result<MainV36> {
-    current_schema_version()?;
-    toml_schema::decode_current(path, content, ENTITY, VERSION_KEY)
-}
-
 /// One parse of a main document, retained so legacy extracts do not probe the text again.
-pub(crate) struct AdmittedMain {
-    pub(crate) loaded: LoadedDocument<MainV36>,
+pub(in crate::config) struct AdmittedMain {
+    pub(in crate::config) loaded: LoadedDocument<MainDocument>,
     table: toml::Table,
 }
 
-pub(crate) fn admit_main(path: &Path, content: &str) -> Result<AdmittedMain> {
-    let target = current_schema_version()?;
+pub(in crate::config) fn admit_main(path: &Path, content: &str) -> Result<AdmittedMain> {
+    let target = main_schema_version()?;
     let mut table = toml_schema::parse(path, content, ENTITY, target)?;
     let source = toml_schema::integer_header(&table, VERSION_KEY);
     let loaded = if source == Some(target) {
@@ -1455,7 +1251,7 @@ fn extract_legacy_acp_from_main(
 /// Frozen account/reference semantics for completing a protected pre-split journal.
 /// These ids are not filenames; only the later extraction into current documents applies
 /// the current filename validator.
-pub(crate) fn extract_historical_acp_accounts(
+pub(in crate::config) fn extract_historical_acp_accounts(
     path: &Path,
     content: &str,
 ) -> Result<BTreeMap<String, wire::AcpAccountConfig>> {
@@ -1463,7 +1259,10 @@ pub(crate) fn extract_historical_acp_accounts(
 }
 
 impl AdmittedMain {
-    pub(crate) fn legacy_mcp(&self, path: &Path) -> Result<Option<wire::StudioMcpConfig>> {
+    pub(in crate::config) fn legacy_mcp(
+        &self,
+        path: &Path,
+    ) -> Result<Option<wire::StudioMcpConfig>> {
         if self.loaded.source_version >= 31 {
             return Ok(None);
         }
@@ -1477,7 +1276,7 @@ impl AdmittedMain {
         Ok(Some(old.document.0.mcp))
     }
 
-    pub(crate) fn legacy_lsp(&self) -> Result<BTreeMap<String, Vec<u8>>> {
+    pub(in crate::config) fn legacy_lsp(&self) -> Result<BTreeMap<String, Vec<u8>>> {
         if self.loaded.source_version >= 32 {
             return Ok(BTreeMap::new());
         }
@@ -1517,7 +1316,7 @@ impl AdmittedMain {
         Ok(documents)
     }
 
-    pub(crate) fn historical_acp_accounts(
+    pub(in crate::config) fn historical_acp_accounts(
         &self,
         path: &Path,
     ) -> Result<BTreeMap<String, wire::AcpAccountConfig>> {
@@ -1553,7 +1352,7 @@ impl AdmittedMain {
             .collect()
     }
 
-    pub(crate) fn legacy_acp_definitions(
+    pub(in crate::config) fn legacy_acp_definitions(
         &self,
         path: &Path,
     ) -> Result<BTreeMap<String, crate::config::AcpServiceDefinition>> {
@@ -1594,6 +1393,14 @@ mod tests {
     use super::*;
 
     // Schema 18 predates Mode routes and still owns the planner among five role routes.
+    #[test]
+    fn migration_chains_are_memoized_per_target() -> Result<()> {
+        for chain in [migrator_to_v30, migrator_to_v32, migrator] {
+            assert!(std::ptr::eq(chain()?, chain()?));
+        }
+        Ok(())
+    }
+
     const V18: &str = r#"
 schema_version = 18
 disabled_system_agents = ["planner", "reviewer"]
@@ -1651,7 +1458,7 @@ enabled = false
         let integer = toml_schema::encode(document, VERSION_KEY).unwrap();
         let loaded = load_main(Path::new("historical.toml"), &integer).expect("official path");
         assert_eq!(loaded.source_version, version);
-        assert_eq!(loaded.migrated, version != 35);
+        assert_eq!(loaded.migrated, version != 36);
         assert_eq!(loaded.document.into_config().unwrap().schema_version, 36);
     }
 
@@ -1691,6 +1498,9 @@ enabled = false
         assert_registered_schema_loads(&v33);
         let v34: MainV34 = v33.migrate();
         assert_registered_schema_loads(&v34);
+        let v35: MainV35 = v34.migrate();
+        assert_registered_schema_loads(&v35);
+        assert_registered_schema_loads(&v35.upgrade_billing().unwrap());
     }
 
     #[test]
@@ -1722,8 +1532,11 @@ enabled = false
         });
         let id = pl_model::config::AccountId::new("saved-oauth").unwrap();
         config.models.accounts.insert(id.clone(), account);
-        let encoded = MainV36::from_config(&config).unwrap().encode().unwrap();
-        let current = load_current_main(Path::new("codex.toml"), &encoded)
+        let encoded = MainDocument::from_config(&config)
+            .unwrap()
+            .encode()
+            .unwrap();
+        let current = decode_main(Path::new("codex.toml"), &encoded)
             .unwrap()
             .into_config()
             .unwrap();
@@ -1745,7 +1558,7 @@ enabled = false
         info.client_id = "old-issued-client".into();
         info.plan_usage_enabled = true;
         info.codex = None;
-        let historical = MainV36::from_config(&config)
+        let historical = MainDocument::from_config(&config)
             .unwrap()
             .encode()
             .unwrap()
@@ -1783,7 +1596,10 @@ enabled = false
                 config.instructions.user,
                 "Keep deep_seek_anthropic_messages in user text"
             );
-            let encoded = MainV36::from_config(&config).unwrap().encode().unwrap();
+            let encoded = MainDocument::from_config(&config)
+                .unwrap()
+                .encode()
+                .unwrap();
             let table: toml::Table = toml::from_str(&encoded).unwrap();
             assert_eq!(
                 table["models"]["accounts"]["saved"]["capabilities"]["web_search"]["standalone"]
@@ -1812,7 +1628,7 @@ enabled = false
         }
         let missing = V18.replace("[models.routes.planner]", "[models.routes.other]");
         assert!(load_main(Path::new("saved.toml"), &missing).is_err());
-        assert!(load_current_main(Path::new("saved.toml"), V18).is_err());
+        assert!(decode_main(Path::new("saved.toml"), V18).is_err());
     }
 
     #[test]
@@ -1952,7 +1768,7 @@ enabled = false
             .unwrap()
             .insert("user_dir".into(), "/custom/skills".into());
         assert!(
-            load_current_main(
+            decode_main(
                 Path::new("v31.toml"),
                 &toml::to_string(&invalid_current).unwrap()
             )
@@ -1975,7 +1791,10 @@ enabled = false
     #[test]
     fn historical_acp_name_validation_keeps_trimmed_length_and_control_boundaries() {
         let config = crate::config::StudioConfig::default_config().unwrap();
-        let encoded = MainV36::from_config(&config).unwrap().encode().unwrap();
+        let encoded = MainDocument::from_config(&config)
+            .unwrap()
+            .encode()
+            .unwrap();
         let mut main: toml::Value = toml::from_str(&encoded).unwrap();
         main[VERSION_KEY] = 32.into();
         for (name, historical_ok, current_ok) in [
@@ -2021,8 +1840,13 @@ enabled = false
     fn schema_34_migrates_simple_and_task_routes_to_auto_preserving_custom_modes() {
         let config = crate::config::StudioConfig::default_config().unwrap();
         let default_route = config.mode_model_routes[&crate::mode::ThreadModeId::auto()].clone();
-        let mut raw_v34: toml::Value =
-            toml::from_str(&MainV36::from_config(&config).unwrap().encode().unwrap()).unwrap();
+        let mut raw_v34: toml::Value = toml::from_str(
+            &MainDocument::from_config(&config)
+                .unwrap()
+                .encode()
+                .unwrap(),
+        )
+        .unwrap();
         raw_v34[VERSION_KEY] = 34.into();
         let routes_table = raw_v34["mode_model_routes"].as_table_mut().unwrap();
         routes_table.remove("mode.auto");
@@ -2054,7 +1878,7 @@ enabled = false
         );
         assert_eq!(migrated.mode_model_routes.len(), 2);
         assert!(
-            load_current_main(Path::new("v34.toml"), &encoded_v34).is_err(),
+            decode_main(Path::new("v34.toml"), &encoded_v34).is_err(),
             "current admission must not upgrade schema 34"
         );
     }

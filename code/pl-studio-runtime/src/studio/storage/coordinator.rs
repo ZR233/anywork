@@ -409,6 +409,28 @@ impl ThreadPersistenceCoordinator {
         self.refresh();
     }
 
+    /// Retire the discarded delivery responsibility as soon as its actual
+    /// deletion join is confirmed. Physical removal can still fail and retry.
+    pub(in crate::studio) fn acknowledge_deleted_history_stop(&self, thread_id: &str) {
+        let retired = {
+            let mut threads = self
+                .0
+                .threads
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match threads.get_mut(thread_id) {
+                Some(status) if status.channel.deletion_joined() => {
+                    status.incarnations.clear();
+                    true
+                }
+                _ => false,
+            }
+        };
+        if retired {
+            self.refresh();
+        }
+    }
+
     pub(in crate::studio) fn forget_deleted(&self, thread_id: &str) -> anyhow::Result<()> {
         {
             let mut threads = self
@@ -1508,6 +1530,45 @@ mod tests {
         let _writer =
             tokio::time::timeout(std::time::Duration::from_secs(5), registration).await??;
         assert_eq!(std::fs::read(published)?, b"completed");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sealed_deletion_retires_only_delivery_whose_writers_joined() -> Result<()> {
+        let coordinator = ThreadPersistenceCoordinator::default();
+        let deleting = coordinator.claim("deleting", 1)?;
+        let another = coordinator.claim("untouched", 2)?;
+        let pending = || ThreadPersistenceReport {
+            error: None,
+            ..history_report()
+        };
+        coordinator.report("deleting", 1, pending(), None);
+        coordinator.report("untouched", 2, pending(), None);
+        let deleted_channel = deleting.channel.clone();
+        drop(deleting);
+        coordinator.acknowledge_deleted_history_stop("deleting");
+        assert!(
+            coordinator
+                .snapshot()
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("deleting"))
+        );
+        assert!(coordinator.snapshot().pending_commits > 1);
+
+        deleted_channel.stop_and_join_for_deletion().await?;
+        coordinator.acknowledge_deleted_history_stop("deleting");
+        assert!(coordinator.snapshot().error.is_none());
+        let rows = coordinator.snapshot().threads;
+        assert!(
+            rows.iter()
+                .any(|row| row.thread_id == "untouched" && row.pending_operations > 0)
+        );
+        assert!(
+            rows.iter()
+                .all(|row| row.thread_id != "deleting" || row.pending_operations == 0)
+        );
+        drop(another);
         Ok(())
     }
 

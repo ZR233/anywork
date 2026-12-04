@@ -386,14 +386,8 @@ abstract class AppLocalizations {
   /// No description provided for @accountsSetDefaultOnCreate.
   ///
   /// In en, this message translates to:
-  /// **'Set as default after creation'**
+  /// **'Set as default model for new chats in Auto mode'**
   String get accountsSetDefaultOnCreate;
-
-  /// No description provided for @accountsSetDefaultOnCreateHint.
-  ///
-  /// In en, this message translates to:
-  /// **'Update the default model for new chats in Simple mode. Other modes and existing chats are unchanged.'**
-  String get accountsSetDefaultOnCreateHint;
 
   /// No description provided for @accountsCreatedDefaultIncomplete.
   ///
@@ -418,12 +412,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Search for a template, then review its connection settings. Changing templates is handled before replacing your edits.'**
   String get accountsTemplatesHint;
-
-  /// No description provided for @accountsListHint.
-  ///
-  /// In en, this message translates to:
-  /// **'Manage model services and integrations, and review current balances and quotas.'**
-  String get accountsListHint;
 
   /// No description provided for @accountsTemplateNativeGroup.
   ///
@@ -556,6 +544,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Could not refresh usage.'**
   String get accountsQueryFailed;
+
+  /// No description provided for @accountsQueryConfigurationFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Check the account settings and credentials.'**
+  String get accountsQueryConfigurationFailed;
 
   /// No description provided for @accountsUsageLastGood.
   ///
@@ -4395,6 +4389,18 @@ abstract class AppLocalizations {
   /// **'Question {index}'**
   String interactionQuestionTooltip(int index);
 
+  /// No description provided for @interactionCopyQuestion.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy question'**
+  String get interactionCopyQuestion;
+
+  /// No description provided for @timelineUserInputCopyReceipt.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy Q&A'**
+  String get timelineUserInputCopyReceipt;
+
   /// No description provided for @interactionQuestionFallback.
   ///
   /// In en, this message translates to:
@@ -4406,12 +4412,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Custom answer'**
   String get interactionCustomAnswerLabel;
-
-  /// No description provided for @interactionSecretHint.
-  ///
-  /// In en, this message translates to:
-  /// **'Enter secret answer'**
-  String get interactionSecretHint;
 
   /// No description provided for @interactionTextHint.
   ///
@@ -7640,12 +7640,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Options'**
   String get timelineUserInputOptions;
-
-  /// No description provided for @timelineUserInputSecretHidden.
-  ///
-  /// In en, this message translates to:
-  /// **'Sensitive answer hidden'**
-  String get timelineUserInputSecretHidden;
 
   /// No description provided for @settingsModelParametersUnknown.
   ///
@@ -11193,12 +11187,6 @@ abstract class AppLocalizations {
   /// **'ChatGPT subscription'**
   String get accountsAuthChatGpt;
 
-  /// No description provided for @accountsChatGptConnectionHint.
-  ///
-  /// In en, this message translates to:
-  /// **'Connect ChatGPT through OpenAI\'s official browser sign-in.'**
-  String get accountsChatGptConnectionHint;
-
   /// No description provided for @accountsChatGptLogin.
   ///
   /// In en, this message translates to:
@@ -11576,12 +11564,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Approval details (read-only)'**
   String get interactionDetailsApprovalDetailsReadOnly;
-
-  /// No description provided for @interactionDetailsSecretQuestionHidden.
-  ///
-  /// In en, this message translates to:
-  /// **'Sensitive question content is hidden.'**
-  String get interactionDetailsSecretQuestionHidden;
 
   /// No description provided for @interactionDetailsBudgetExceeded.
   ///
@@ -14127,6 +14109,12 @@ abstract class AppLocalizations {
   /// **'Tool call'**
   String get timelineToolCallFallback;
 
+  /// No description provided for @timelineWorkDetailsLimited.
+  ///
+  /// In en, this message translates to:
+  /// **'Some work details exceed the display limit. Available content can still be opened.'**
+  String get timelineWorkDetailsLimited;
+
   /// No description provided for @timelineToolArgumentsIncompleteTitle.
   ///
   /// In en, this message translates to:
@@ -16562,12 +16550,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Pay as you go'**
   String get costOverageMetered;
-
-  /// No description provided for @costFutureRates.
-  ///
-  /// In en, this message translates to:
-  /// **'Rate changes apply to future calls; estimates are not invoices.'**
-  String get costFutureRates;
 
   /// No description provided for @costCurrentPolicy.
   ///

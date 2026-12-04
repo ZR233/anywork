@@ -1,3 +1,5 @@
+import 'package:gpt_markdown/custom_widgets/code_field.dart';
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -1228,7 +1230,7 @@ return [=[雪\n"quoted"]=]''';
   });
 
   testWidgets(
-    'saved run_code wraps the source and result without changing the text',
+    'saved run_code preserves text in native horizontally scrolling blocks',
     (tester) async {
       final source = 'return "${List.filled(36, '雪').join()}"\n';
       final result = List.filled(8, 'saved Lua output').join(' ');
@@ -1256,17 +1258,22 @@ return [=[雪\n"quoted"]=]''';
       await tester.pumpAndSettle();
       for (final text in [source, result]) {
         final block = find.byWidgetPredicate(
-          (widget) => widget is StudioCodeBlock && widget.text == text,
+          (widget) => widget is CodeField && widget.codes == text,
         );
         expect(block, findsOneWidget);
-        expect(tester.widget<StudioCodeBlock>(block).horizontalScroll, isFalse);
-        final paragraph = find.descendant(
+        final scroll = find.descendant(
           of: block,
-          matching: find.byWidgetPredicate(
-            (widget) => widget is RichText && widget.text.toPlainText() == text,
-          ),
+          matching: find.byType(SingleChildScrollView),
         );
-        expect(tester.getSize(paragraph).height, greaterThan(28));
+        expect(
+          tester.widget<SingleChildScrollView>(scroll).scrollDirection,
+          Axis.horizontal,
+        );
+        final parent = tester.getRect(find.byType(ChatItemView));
+        final rect = tester.getRect(block);
+        expect(rect.left, greaterThanOrEqualTo(parent.left));
+        expect(rect.right, lessThanOrEqualTo(parent.right));
+        expect(tester.takeException(), isNull);
       }
     },
   );
@@ -2023,7 +2030,7 @@ return [=[雪\n"quoted"]=]''';
     await tester.pumpAndSettle();
 
     expect(find.text('lua'), findsNWidgets(2));
-    expect(find.text('args'), findsOneWidget);
+    expect(find.text('参数'), findsOneWidget);
     expect(find.textContaining('notes.txt'), findsOneWidget);
     expect(find.textContaining('from-acp-lua'), findsWidgets);
     expect(find.textContaining('nestedCallIds'), findsNothing);

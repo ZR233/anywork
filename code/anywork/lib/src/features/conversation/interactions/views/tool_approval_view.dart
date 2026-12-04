@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../../l10n/studio_l10n.dart';
 import '../../../../shared/studio_driver_keys.dart';
+import '../../../../shared/studio_messages.dart';
 import '../state/interaction_payload.dart';
 import '../widgets/interaction_widgets.dart';
 
@@ -63,6 +64,7 @@ class ToolApprovalView extends StatelessWidget {
               InfoChip(
                 icon: Icons.folder_outlined,
                 label: payload.workingDirectory,
+                copyable: true,
               ),
           ],
         ),
@@ -83,7 +85,7 @@ class ToolApprovalView extends StatelessWidget {
         ),
         if (error case final cause?) ...[
           const SizedBox(height: 6),
-          Text(
+          StudioDiagnosticText(
             '$cause',
             style: Theme.of(context).textTheme.bodySmall
                 ?.copyWith(color: Theme.of(context).colorScheme.error),

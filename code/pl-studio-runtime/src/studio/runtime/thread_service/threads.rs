@@ -226,44 +226,29 @@ impl StudioRuntime {
             request.mode
         );
 
-        // D4：会话工作区在发布 Thread 之前就已确定。`worktree` 先做前置校验与物理创建，
-        // 再记录 `active` lease；任一阶段失败都让命令失败且不留下已发布 Thread。
         let defaults = config.config.delegation;
-        let journal = draft_start.clone();
-        let root = journal
-            .update_preparation(move |journal| journal.begin(defaults))
-            .await?;
-        let thread_id = root.identity.thread_id.to_string();
-        let workspace_started = std::time::Instant::now();
-        let (workspace_path, mut session_lease) = self
-            .prepare_first_workspace(
+        let (root, workspace_path, mut session_lease) = self
+            .prepare_first_input_workspace(
+                &draft_start,
+                defaults,
                 &project,
-                &thread_id,
                 request.workspace_mode,
                 &report,
-                Some(&draft_start),
             )
             .await?;
-        tracing::debug!(target: "thread_preparation", stage = "workspace", elapsed_ms = workspace_started.elapsed().as_millis() as u64, "completed");
+        // Native reports initialization before moving the draft to its formal root.
         report(
             ThreadPreparationStage::InitializingSession,
             Some(&workspace_path),
             None,
         );
-        {
-            let start = draft_start.clone();
-            let path = workspace_path.clone();
-            if let Err(error) = start
-                .update_preparation(move |start| start.promote(path))
-                .await
-            {
-                self.settle_session_worktree_failure(
-                    &thread_id,
-                    Some("the session draft could not be promoted"),
-                )
-                .await;
-                return Err(error);
-            }
+        if let Err(error) = draft_start.promote(&workspace_path).await {
+            self.settle_session_worktree_failure(
+                root.identity.thread_id.as_str(),
+                Some("the session draft could not be promoted"),
+            )
+            .await;
+            return Err(error);
         }
         let upsert = crate::studio::store::directory::SessionDirectoryUpsert {
             session_id: root.identity.session_id.to_string(),
@@ -274,15 +259,14 @@ impl StudioRuntime {
             workspace_path,
             role: crate::config::ROOT_AGENT_ROUTE_KEY,
         };
-        let (mut delta, mut session, agent) =
-            DirectoryDelta::register_session_with_identity(upsert, root.identity, root.created_at)?;
+        let (mut delta, mut session, agent) = DirectoryDelta::register_session_with_identity(
+            upsert,
+            root.identity.clone(),
+            root.created_at,
+        )?;
         session.delegation_mode = root.delegation.mode;
         session.delegation_preference = root.delegation.preference;
-        if let Err(error) = self
-            .store
-            .prepare_root_session_manifest(&crate::ThreadId::new(&agent.thread_id)?, &session)
-            .await
-        {
+        if let Err(error) = root.prepare_manifest(&self.store, &session).await {
             self.settle_session_worktree_failure(
                 &agent.thread_id,
                 Some("the session manifest could not be saved"),
@@ -301,8 +285,7 @@ impl StudioRuntime {
         if let Some(exporter) = &self.agent_facility.run_export {
             exporter.enroll_root(&thread.id);
         }
-        // 目录事实内存先行；SQLite 失败进入持久化降级而不是命令失败
-        // （design/18 §18.2）。
+        // Directory commit persists the session summary before publishing it in memory.
         if let Err(error) = self
             .agent_facility
             .product_events
@@ -368,23 +351,21 @@ impl StudioRuntime {
                     )
                 {
                     let thread = thread.clone();
-                    tokio::task::spawn_blocking(move || {
-                        draft_start.advance(DraftStartState::NativeNeedsInput {
+                    draft_start
+                        .commit_state(DraftStartState::NativeNeedsInput {
                             thread: Box::new(thread),
                             error: failure,
                         })
-                    })
-                    .await??;
+                        .await?;
                 }
                 return Err(error);
             }
         };
         let response = StudioStartNewThreadResponse { thread, submission };
         let receipt = Box::new(response.clone());
-        tokio::task::spawn_blocking(move || {
-            draft_start.advance(DraftStartState::Settled { receipt })
-        })
-        .await??;
+        draft_start
+            .commit_state(DraftStartState::Settled { receipt })
+            .await?;
         if auto_title {
             self.title_tasks
                 .spawn(
@@ -406,7 +387,7 @@ impl StudioRuntime {
         report: &(
              impl Fn(super::super::ThreadPreparationStage, Option<&str>, Option<&str>) + Send + Sync
          ),
-        draft: Option<&std::sync::Arc<DraftStart>>,
+        draft: &std::sync::Arc<DraftStart>,
     ) -> Result<(
         String,
         Option<crate::studio::worktree::worktree_lease::WorktreeLease>,
@@ -417,10 +398,7 @@ impl StudioRuntime {
             (mode == crate::ThreadWorkspaceMode::Local).then_some(project.path.as_str()),
             None,
         );
-        if let Some(draft) = draft
-            && let Err(error) = draft.check_cancelled()
-        {
-            let draft = draft.clone();
+        if let Err(error) = draft.check_cancelled() {
             if self.agent_facility.worktrees.get(thread_id).is_none() {
                 draft
                     .update_preparation(DraftStart::release_unprepared_if_frozen)
@@ -428,19 +406,15 @@ impl StudioRuntime {
             }
             return Err(error);
         }
-        let saved_path = if let Some(draft) = draft {
+        let saved_path = {
             let draft = draft.clone();
             tokio::task::spawn_blocking(move || draft.prepared_workspace()).await??
-        } else {
-            None
         };
         if mode == crate::ThreadWorkspaceMode::Local {
             let workspace =
-                local_thread_workspace(project, thread_id, saved_path.as_deref(), draft).await;
-            if workspace.is_err()
-                && let Some(draft) = draft
-            {
-                let draft = draft.clone();
+                local_thread_workspace(project, thread_id, saved_path.as_deref(), Some(draft))
+                    .await;
+            if workspace.is_err() {
                 draft
                     .update_preparation(DraftStart::release_unprepared_if_frozen)
                     .await?;
@@ -451,21 +425,19 @@ impl StudioRuntime {
             project.kind != crate::WorkspaceKind::Standalone,
             "standalone sessions only support local workspaces"
         );
-        if draft.is_some() {
-            if let Some(lease) = self.agent_facility.worktrees.get(thread_id) {
-                crate::studio::worktree::workspace_preparation::validate_root_session_lease(
-                    &lease, project, thread_id,
-                )?;
-                anyhow::ensure!(
-                    self.agent_facility.worktrees.is_durable(&lease)
-                        && saved_path.as_ref().is_none_or(|saved| saved == &lease.path),
-                    "the frozen worktree binding is no longer available"
-                );
-                self.agent_facility.worktrees.mark_creating(thread_id);
-                return Ok((lease.path.clone(), Some(lease)));
-            }
-            anyhow::ensure!(saved_path.is_none(), "the frozen worktree lease is missing");
+        if let Some(lease) = self.agent_facility.worktrees.get(thread_id) {
+            crate::studio::worktree::workspace_preparation::validate_root_session_lease(
+                &lease, project, thread_id,
+            )?;
+            anyhow::ensure!(
+                self.agent_facility.worktrees.is_durable(&lease)
+                    && saved_path.as_ref().is_none_or(|saved| saved == &lease.path),
+                "the frozen worktree binding is no longer available"
+            );
+            self.agent_facility.worktrees.mark_creating(thread_id);
+            return Ok((lease.path.clone(), Some(lease)));
         }
+        anyhow::ensure!(saved_path.is_none(), "the frozen worktree lease is missing");
         self.agent_facility.worktrees.mark_creating(thread_id);
         match crate::studio::worktree::workspace_preparation::create_root_session_worktree(
             &self.store,
@@ -484,9 +456,7 @@ impl StudioRuntime {
                     Some("the session worktree could not be created"),
                 )
                 .await;
-                if let Some(draft) = draft
-                    && self.agent_facility.worktrees.get(thread_id).is_none()
-                {
+                if self.agent_facility.worktrees.get(thread_id).is_none() {
                     let draft = draft.clone();
                     if let Err(release) =
                         tokio::task::spawn_blocking(move || draft.release_unprepared_if_frozen())

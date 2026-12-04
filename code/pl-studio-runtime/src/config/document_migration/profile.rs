@@ -1,13 +1,18 @@
 use std::path::Path;
 use std::sync::OnceLock;
 
-use crate::NewThreadModelRoute;
-use crate::{AcpAgentConfig, AgentBinding, NativeAgentConfig};
+#[cfg(test)]
+use crate::AgentBinding;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use version_migrate::{IntoDomain, MigratesTo, Migrator, Versioned};
+use version_migrate::{MigratesTo, Migrator, Versioned};
 
-use super::{VERSION_KEY, identity, into_current, wire::AgentWorkspaceMode};
+use super::identity;
+use crate::config::current_document::profile::{ProfileAcp, ProfileBinding};
+use crate::config::current_document::{ProfileDocument, VERSION_KEY, profile_schema_version};
+use crate::config::document_wire::{
+    AgentWorkspaceMode, ProfileNativeWire, ProfileRouteWire, default_true as enabled,
+};
 use crate::toml_schema::{self, LoadedDocument};
 
 const ENTITY: &str = "agent-profile";
@@ -15,7 +20,7 @@ const ENTITY: &str = "agent-profile";
 #[derive(Debug, Clone, Serialize, Deserialize, Versioned)]
 #[versioned(version = "1.0.0")]
 #[serde(deny_unknown_fields)]
-pub(crate) struct ProfileV1 {
+struct ProfileV1 {
     #[serde(default = "enabled")]
     enabled: bool,
     display_name: String,
@@ -85,7 +90,7 @@ impl MigratesTo<ProfileV1> for ProfileImport {
 #[derive(Debug, Clone, Serialize, Deserialize, Versioned)]
 #[versioned(version = "2.0.0")]
 #[serde(deny_unknown_fields)]
-pub(crate) struct ProfileV2 {
+struct ProfileV2 {
     #[serde(default = "enabled")]
     enabled: bool,
     display_name: String,
@@ -102,24 +107,6 @@ pub(crate) struct ProfileV2 {
 enum ProfileBindingWire {
     Native(ProfileNativeWire),
     Acp(ProfileAcpWire),
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ProfileNativeWire {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    route: Option<ProfileRouteWire>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    system_instructions: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ProfileRouteWire {
-    account_id: String,
-    model_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    effort: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -150,118 +137,21 @@ impl MigratesTo<ProfileV2> for ProfileV1 {
     }
 }
 
-/// Current Profile wire; ACP references only the stable user definition id.
-#[derive(Debug, Clone, Serialize, Deserialize, Versioned)]
-#[versioned(version = "3.0.0")]
-#[serde(deny_unknown_fields)]
-pub(crate) struct ProfileV3 {
-    #[serde(default = "enabled")]
-    enabled: bool,
-    display_name: String,
-    description: String,
-    when_to_use: String,
-    #[serde(default)]
-    workspace_mode: AgentWorkspaceMode,
-    binding: ProfileBindingV3,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
-enum ProfileBindingV3 {
-    Native(ProfileNativeWire),
-    Acp(ProfileAcpV3),
-}
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ProfileAcpV3 {
-    account_id: String,
-}
-
-impl MigratesTo<ProfileV3> for ProfileV2 {
-    fn migrate(self) -> ProfileV3 {
-        ProfileV3 {
+impl MigratesTo<ProfileDocument> for ProfileV2 {
+    fn migrate(self) -> ProfileDocument {
+        ProfileDocument {
             enabled: self.enabled,
             display_name: self.display_name,
             description: self.description,
             when_to_use: self.when_to_use,
             workspace_mode: self.workspace_mode,
             binding: match self.binding {
-                ProfileBindingWire::Native(native) => ProfileBindingV3::Native(native),
-                ProfileBindingWire::Acp(acp) => ProfileBindingV3::Acp(ProfileAcpV3 {
+                ProfileBindingWire::Native(native) => ProfileBinding::Native(native),
+                ProfileBindingWire::Acp(acp) => ProfileBinding::Acp(ProfileAcp {
                     account_id: acp.account_id,
                 }),
             },
         }
-    }
-}
-
-impl From<&AgentBinding> for ProfileBindingV3 {
-    fn from(binding: &AgentBinding) -> Self {
-        match binding {
-            AgentBinding::Native(native) => Self::Native(ProfileNativeWire {
-                route: native.route.as_ref().map(|route| ProfileRouteWire {
-                    account_id: route.account_id.clone(),
-                    model_id: route.model_id.clone(),
-                    effort: route.effort.clone(),
-                }),
-                system_instructions: native.system_instructions.clone(),
-            }),
-            AgentBinding::Acp(acp) => Self::Acp(ProfileAcpV3 {
-                account_id: acp.account_id.clone(),
-            }),
-        }
-    }
-}
-
-impl From<ProfileBindingV3> for AgentBinding {
-    fn from(wire: ProfileBindingV3) -> Self {
-        match wire {
-            ProfileBindingV3::Native(native) => Self::Native(NativeAgentConfig {
-                route: native.route.map(|route| NewThreadModelRoute {
-                    account_id: route.account_id,
-                    model_id: route.model_id,
-                    effort: route.effort,
-                }),
-                system_instructions: native.system_instructions,
-            }),
-            ProfileBindingV3::Acp(acp) => Self::Acp(AcpAgentConfig {
-                account_id: acp.account_id,
-            }),
-        }
-    }
-}
-
-impl IntoDomain<ProfileV3> for ProfileV3 {
-    fn into_domain(self) -> Self {
-        self
-    }
-}
-
-impl ProfileV3 {
-    pub(crate) fn from_current(profile: &super::super::UserAgentProfile) -> Result<Self> {
-        Ok(Self {
-            enabled: profile.enabled,
-            display_name: profile.display_name.clone(),
-            description: profile.description.clone(),
-            when_to_use: profile.when_to_use.clone(),
-            workspace_mode: into_current(&profile.workspace_mode)?,
-            binding: (&profile.binding).into(),
-        })
-    }
-
-    pub(crate) fn into_profile(self) -> Result<super::super::UserAgentProfile> {
-        Ok(super::super::UserAgentProfile {
-            enabled: self.enabled,
-            display_name: self.display_name,
-            description: self.description,
-            when_to_use: self.when_to_use,
-            workspace_mode: into_current(&self.workspace_mode)?,
-            binding: self.binding.into(),
-        })
-    }
-
-    pub(crate) fn encode(&self) -> Result<String> {
-        toml_schema::encode(self, VERSION_KEY)
     }
 }
 
@@ -278,20 +168,18 @@ fn migrator() -> Result<&'static Migrator> {
                 .from::<ProfileImport>()
                 .step::<ProfileV1>()
                 .step::<ProfileV2>()
-                .step::<ProfileV3>()
-                .into::<ProfileV3>(),
+                .step::<ProfileDocument>()
+                .into::<ProfileDocument>(),
         )
         .map_err(|error| toml_schema::chain_error(ENTITY, error))?;
     Ok(MIGRATOR.get_or_init(|| migrator))
 }
 
-fn current_version() -> Result<u32> {
-    toml_schema::integer_version(ProfileV3::VERSION)
-        .map_err(|error| toml_schema::chain_error(ENTITY, error))
-}
-
-pub(crate) fn load_profile(path: &Path, content: &str) -> Result<LoadedDocument<ProfileV3>> {
-    let target = current_version()?;
+pub(in crate::config) fn load_profile(
+    path: &Path,
+    content: &str,
+) -> Result<LoadedDocument<ProfileDocument>> {
+    let target = profile_schema_version()?;
     let mut value = toml_schema::parse(path, content, ENTITY, target)?;
     if !value.contains_key(VERSION_KEY) {
         value.insert(VERSION_KEY.into(), "0.0.0".into());
@@ -312,21 +200,24 @@ pub(crate) fn load_profile(path: &Path, content: &str) -> Result<LoadedDocument<
             migrated: false,
         });
     }
-    toml_schema::load_table::<ProfileV1, ProfileV3>(path, value, migrator()?, ENTITY, VERSION_KEY)
-}
-
-pub(in crate::config) fn load_current(path: &Path, content: &str) -> Result<ProfileV3> {
-    current_version()?;
-    toml_schema::decode_current(path, content, ENTITY, VERSION_KEY)
-}
-
-const fn enabled() -> bool {
-    true
+    toml_schema::load_table::<ProfileV1, ProfileDocument>(
+        path,
+        value,
+        migrator()?,
+        ENTITY,
+        VERSION_KEY,
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn migration_chain_is_memoized() -> Result<()> {
+        assert!(std::ptr::eq(migrator()?, migrator()?));
+        Ok(())
+    }
 
     const FIELDS: &str = "enabled=false\ndisplay_name='Saved'\ndescription='d'\nwhen_to_use='w'\nsystem_instructions='i'\n";
 

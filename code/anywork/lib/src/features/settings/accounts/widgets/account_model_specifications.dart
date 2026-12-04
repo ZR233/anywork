@@ -397,21 +397,20 @@ class AccountModelPricing extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
+    final standard = _RatesGroup(
+      key: const ValueKey('model-standard-tariff'),
+      title: l10n.costOfficialRates,
+      pricing: value.standardPricing,
+    );
+    final account = _RatesGroup(
+      key: const ValueKey('model-account-tariff'),
+      title: l10n.costAccountRates,
+      pricing: value.accountPricing,
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: 16,
       children: [
-        _RatesGroup(
-          key: const ValueKey('model-standard-tariff'),
-          title: l10n.costOfficialRates,
-          pricing: value.standardPricing,
-        ),
-        const SizedBox(height: 16),
-        _RatesGroup(
-          key: const ValueKey('model-account-tariff'),
-          title: l10n.costAccountRates,
-          pricing: value.accountPricing,
-        ),
-        const SizedBox(height: 16),
         Text(
           l10n.costCurrentPolicy,
           style: Theme.of(context).textTheme.titleMedium,
@@ -420,10 +419,26 @@ class AccountModelPricing extends StatelessWidget {
           policy: value.billingPolicy,
           explicit: value.billingPolicyExplicit,
         ),
-        const SizedBox(height: 8),
-        Text(
-          l10n.costFutureRates,
-          style: Theme.of(context).textTheme.bodySmall,
+        const Divider(),
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final textScale = MediaQuery.textScalerOf(context).scale(1);
+            if (constraints.maxWidth < 720 * textScale) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                spacing: 20,
+                children: [standard, account],
+              );
+            }
+            return Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              spacing: 20,
+              children: [
+                Expanded(child: standard),
+                Expanded(child: account),
+              ],
+            );
+          },
         ),
       ],
     );
