@@ -84,14 +84,19 @@ class _ProgressDot extends StatelessWidget {
       child: InkResponse(
         onTap: onPressed,
         radius: 12,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 140),
-          width: active ? 18 : 8,
-          height: 8,
-          decoration: BoxDecoration(
-            color: background,
-            borderRadius: BorderRadius.circular(999),
-            border: Border.all(color: colors.outlineVariant),
+        child: SizedBox.square(
+          dimension: 24,
+          child: Center(
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 140),
+              width: active ? 18 : 8,
+              height: 8,
+              decoration: BoxDecoration(
+                color: background,
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(color: colors.outlineVariant),
+              ),
+            ),
           ),
         ),
       ),

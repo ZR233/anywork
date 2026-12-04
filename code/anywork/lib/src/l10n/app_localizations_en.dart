@@ -2455,6 +2455,12 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String get interactionCopyQuestion => 'Copy question';
+
+  @override
+  String get timelineUserInputCopyReceipt => 'Copy Q&A';
+
+  @override
   String get interactionQuestionFallback => 'Question';
 
   @override

@@ -5,6 +5,7 @@ import '../../../../l10n/studio_l10n.dart';
 import '../../../../platform/external_url_launcher.dart';
 import '../../../../shared/studio_driver_keys.dart';
 import '../../../../shared/studio_markdown.dart';
+import '../../../../shared/studio_messages.dart';
 import '../../acp/view_models/acp_session_view_model.dart';
 import '../view_models/plan_document_view_model.dart';
 import '../views/plan_detail_view.dart';
@@ -37,7 +38,10 @@ class PlanDetailConnector extends ConsumerWidget {
         error: (error, _) => Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(error is FormatException ? error.message : error.toString()),
+            StudioDiagnosticText(
+              error is FormatException ? error.message : error.toString(),
+              copyable: true,
+            ),
             TextButton(
               key: const ValueKey('plan-document-retry'),
               onPressed: () => ref.invalidate(query),

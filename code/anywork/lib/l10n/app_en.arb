@@ -1256,6 +1256,8 @@
       }
     }
   },
+  "interactionCopyQuestion": "Copy question",
+  "timelineUserInputCopyReceipt": "Copy Q&A",
   "interactionQuestionFallback": "Question",
   "interactionCustomAnswerLabel": "Custom answer",
   "interactionSecretHint": "Enter secret answer",

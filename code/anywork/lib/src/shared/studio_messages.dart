@@ -2,6 +2,52 @@ import 'package:material_ui/material_ui.dart';
 
 import '../app/theme/studio_tokens.dart';
 import 'studio_badges.dart';
+import 'studio_copy_button.dart';
+
+/// Joins a surrounding document selection, or enables local selection.
+class StudioSelectable extends StatelessWidget {
+  const StudioSelectable({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) =>
+      SelectionContainer.maybeOf(context) == null
+      ? SelectionArea(child: child)
+      : child;
+}
+
+/// A selectable diagnostic, optionally with a one-click copy action.
+class StudioDiagnosticText extends StatelessWidget {
+  const StudioDiagnosticText(
+    this.message, {
+    super.key,
+    this.textKey,
+    this.style,
+    this.copyable = false,
+  });
+
+  final String message;
+  final Key? textKey;
+  final TextStyle? style;
+  final bool copyable;
+
+  @override
+  Widget build(BuildContext context) {
+    final text = StudioSelectable(
+      child: Text(message, key: textKey, style: style),
+    );
+    if (!copyable || message.trim().isEmpty) return text;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(child: text),
+        const SizedBox(width: 4),
+        StudioCopyIconButton(text: message),
+      ],
+    );
+  }
+}
 
 class StudioEmptyState extends StatelessWidget {
   const StudioEmptyState({
@@ -72,7 +118,7 @@ class StudioInlineMessage extends StatelessWidget {
         Icon(icon, size: 16, color: foreground),
         const SizedBox(width: 7),
         Expanded(
-          child: Text(
+          child: StudioDiagnosticText(
             message,
             style: context.text.bodySmall?.copyWith(color: foreground),
           ),
@@ -92,6 +138,7 @@ class StudioNotice extends StatelessWidget {
     this.tone = StudioNoticeTone.neutral,
     this.padding = const EdgeInsets.all(12),
     this.iconSize,
+    this.showCopyButton,
     super.key,
   });
 
@@ -101,6 +148,7 @@ class StudioNotice extends StatelessWidget {
   final StudioNoticeTone tone;
   final EdgeInsetsGeometry padding;
   final double? iconSize;
+  final bool? showCopyButton;
 
   @override
   Widget build(BuildContext context) {
@@ -115,6 +163,10 @@ class StudioNotice extends StatelessWidget {
     final foreground = intent.foreground(context);
     final background = intent.background(context);
     final border = colors.outlineVariant;
+    final copyText = [
+      if (title case final value? when value.trim().isNotEmpty) value,
+      if (message.trim().isNotEmpty) message,
+    ].join('\n');
     return DecoratedBox(
       decoration: BoxDecoration(
         color: background,
@@ -128,30 +180,37 @@ class StudioNotice extends StatelessWidget {
             Icon(icon, size: iconSize, color: foreground),
             const SizedBox(width: 10),
             Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (title?.isNotEmpty ?? false) ...[
+              child: StudioSelectable(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (title?.isNotEmpty ?? false) ...[
+                      Text(
+                        title!,
+                        style: context.text.titleSmall?.copyWith(
+                          color: context.colors.onSurface,
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                    ],
                     Text(
-                      title!,
-                      style: context.text.titleSmall?.copyWith(
-                        color: context.colors.onSurface,
+                      message,
+                      style: context.text.bodySmall?.copyWith(
+                        color: tone == StudioNoticeTone.danger
+                            ? colors.onErrorContainer
+                            : foreground,
                       ),
                     ),
-                    const SizedBox(height: 3),
                   ],
-                  Text(
-                    message,
-                    style: context.text.bodySmall?.copyWith(
-                      color: tone == StudioNoticeTone.danger
-                          ? colors.onErrorContainer
-                          : foreground,
-                    ),
-                  ),
-                ],
+                ),
               ),
             ),
+            if ((showCopyButton ?? tone == StudioNoticeTone.danger) &&
+                copyText.isNotEmpty) ...[
+              const SizedBox(width: 4),
+              StudioCopyIconButton(text: copyText),
+            ],
           ],
         ),
       ),

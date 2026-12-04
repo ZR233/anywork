@@ -39,6 +39,7 @@ class AcpPermissionDock extends StatelessWidget {
         kind: InteractionDockKind.permission,
         title: l10n.acpPermissionTitle,
         subtitle: request.title,
+        selectableSubtitle: true,
         trailing: state.pendingCount > 1
             ? StudioPill(
                 label: l10n.acpPermissionQueueBadge(state.pendingCount),
@@ -90,11 +91,14 @@ class AcpPermissionDock extends StatelessWidget {
                           tone: StudioTone.brand,
                         ),
                       for (final loc in request.locations)
-                        StudioCompactChip(
-                          icon: Icons.place_outlined,
-                          label: loc,
-                          tooltip: loc,
-                          maxWidth: chipMaxWidth,
+                        ConstrainedBox(
+                          constraints: BoxConstraints(maxWidth: chipMaxWidth),
+                          child: InfoChip(
+                            icon: Icons.place_outlined,
+                            label: loc,
+                            copyable: true,
+                            maxLines: 1,
+                          ),
                         ),
                     ],
                   );

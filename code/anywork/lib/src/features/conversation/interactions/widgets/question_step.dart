@@ -3,7 +3,9 @@ import 'package:material_ui/material_ui.dart';
 import '../../../../app/theme/studio_tokens.dart';
 import '../../../../domain/models/studio_models.dart';
 import '../../../../l10n/studio_l10n.dart';
+import '../../../../shared/studio_chrome.dart';
 import '../../../../shared/studio_driver_keys.dart';
+import '../../../../shared/studio_markdown.dart';
 
 class QuestionStep extends StatelessWidget {
   const QuestionStep({
@@ -16,6 +18,7 @@ class QuestionStep extends StatelessWidget {
     this.selected = const {},
     this.onOptionChanged,
     this.onTextChanged,
+    this.onSubmitted,
     required this.enabled,
   });
 
@@ -27,25 +30,68 @@ class QuestionStep extends StatelessWidget {
   final Set<String> selected;
   final void Function(String label, bool selected)? onOptionChanged;
   final ValueChanged<String>? onTextChanged;
+  final VoidCallback? onSubmitted;
   final bool enabled;
 
   @override
   Widget build(BuildContext context) {
     final changeOption = enabled ? onOptionChanged : null;
-    return Column(
+    final header = question.header.trim();
+    final prompt = question.question;
+    final publicText = [
+      if (header.isNotEmpty) header,
+      if (prompt.trim().isNotEmpty) prompt,
+      for (final option in question.options)
+        if (option.label.trim().isNotEmpty ||
+            option.description.trim().isNotEmpty)
+          '- ${[option.label.trim(), option.description.trim()].where((text) => text.isNotEmpty).join(' — ')}',
+    ].join('\n');
+    final copy = publicText.isEmpty
+        ? null
+        : StudioCopyIconButton(
+            key: ValueKey(questionKey),
+            text: publicText,
+            tooltip: context.l10n.interactionCopyQuestion,
+            copiedTooltip: context.l10n.agentInfoCopied,
+          );
+    final promptView = prompt.trim().isEmpty
+        ? null
+        : StudioMarkdown(
+            id: 'question:$questionKey',
+            text: prompt,
+            variant: StudioMarkdownVariant.compact,
+          );
+    final content = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        Text(
-          question.header.isEmpty
-              ? context.l10n.interactionQuestionFallback
-              : question.header,
-          style: Theme.of(context).textTheme.labelLarge,
-        ),
-        if (question.question.isNotEmpty) ...[
-          const SizedBox(height: 4),
-          Text(question.question),
-        ],
+        if (header.isNotEmpty || promptView == null)
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  header.isEmpty
+                      ? context.l10n.interactionQuestionFallback
+                      : question.header,
+                  style: Theme.of(context).textTheme.labelLarge,
+                ),
+              ),
+              ?copy,
+            ],
+          ),
+        if (promptView != null)
+          if (header.isEmpty && copy != null)
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(child: promptView),
+                copy,
+              ],
+            )
+          else ...[
+            const SizedBox(height: 4),
+            promptView,
+          ],
         if (question.options.isNotEmpty) ...[
           const SizedBox(height: 10),
           for (final (optionIndex, option) in question.options.indexed)
@@ -93,10 +139,17 @@ class QuestionStep extends StatelessWidget {
               ),
             ),
             onChanged: onTextChanged,
+            textInputAction: question.isSecret ? TextInputAction.done : null,
+            onSubmitted: enabled && question.isSecret
+                ? (_) => onSubmitted?.call()
+                : null,
           ),
         ],
       ],
     );
+    return SelectionContainer.maybeOf(context) == null
+        ? SelectionArea(child: content)
+        : content;
   }
 }
 

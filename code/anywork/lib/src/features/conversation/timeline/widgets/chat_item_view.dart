@@ -628,15 +628,19 @@ class _ChatItemViewState extends State<ChatItemView> {
         >[];
     for (var index = 0; index < questions.length; index++) {
       final question = chatObject(questions[index], 'question');
-      final id = chatString(question['id'], 'question.id');
-      final answer = answers
-          .where(
-            (value) =>
-                value is Map<String, Object?> && value['questionId'] == id,
-          )
-          .firstOrNull;
+      final secret = question['isSecret'] == true;
+      final id = secret ? null : chatString(question['id'], 'question.id');
+      final answer = secret
+          ? null
+          : answers
+                .where(
+                  (value) =>
+                      value is Map<String, Object?> &&
+                      value['questionId'] == id,
+                )
+                .firstOrNull;
       final redacted =
-          question['isSecret'] == true ||
+          secret ||
           (answer is Map<String, Object?> && answer['redacted'] == true);
       if (redacted) {
         validated.add((
@@ -674,61 +678,143 @@ class _ChatItemViewState extends State<ChatItemView> {
       ));
     }
 
+    final receiptItem = item;
     Iterable<ChatBodyPresentation> field(String key) =>
-        item.bodies.where((body) => body.key == key);
+        receiptItem.bodies.where((body) => body.key == key);
 
     return TimelineQuestionReceiptView(
-      key: StudioDriverKeys.timelineUserInput(item.id),
+      key: StudioDriverKeys.timelineUserInput(receiptItem.id),
       statusKind: statusKind,
       questionCount: validated.length,
       initiallyExpanded: widget.initiallyExpanded,
-      entriesBuilder: (_) => [
-        for (final entry in validated)
-          if (entry.redacted)
-            const TimelineQuestionReceiptEntry(redacted: true)
-          else
-            TimelineQuestionReceiptEntry(
-              redacted: false,
-              headers: [
-                for (final body in field(
-                  'tool.user-input.question.${entry.index}.header',
-                ))
-                  _body(body, disclosed: true),
-              ],
-              bodies: [
-                for (final body in field(
-                  'tool.user-input.question.${entry.index}.body',
-                ))
-                  _body(body, disclosed: true),
-              ],
-              options: [
-                for (var option = 0; option < entry.optionCount; option++)
-                  for (final labelBody in field(
-                    'tool.user-input.question.${entry.index}.option.$option.label',
-                  ))
-                    TimelineQuestionOptionEntry(
-                      label: _body(labelBody, disclosed: true),
-                      description:
-                          field('tool.user-input.question.${entry.index}.option.$option.description')
-                              .where((body) => body.byteLength > 0)
-                              .map((body) => _body(body, disclosed: true))
-                              .firstOrNull,
-                    ),
-              ],
-              answers: [
-                if (entry.hasAnswer)
-                  for (var value = 0; value < entry.answerCount; value++)
-                    for (final body in field(
-                      'tool.user-input.answer.${entry.index}.$value',
-                    ))
-                      _body(body, disclosed: true),
-              ],
-              showNoAnswer:
-                  entry.hasAnswer &&
-                  entry.answerCount == 0 &&
-                  statusKind != 'cancelled',
-            ),
-      ],
+      entriesBuilder: (context) {
+        final feed = TimelineFeedContent.of(context);
+        final group = TimelineGroupBodyIntent.of(context);
+        final generation = group?.bodyGeneration;
+        bool isCurrent() =>
+            context.mounted &&
+            identical(item, receiptItem) &&
+            (widget.isDisplayActive?.call() ?? true) &&
+            (group == null ||
+                (group.bodyActive &&
+                    identical(group.bodyGeneration, generation)));
+
+        Widget render(ChatBodyPresentation body) =>
+            _body(body, disclosed: true);
+
+        TimelineQuestionReceiptEntry publicEntry(
+          int index,
+          int optionCount,
+          int answerCount,
+          bool hasAnswer,
+        ) {
+          final prefix = 'tool.user-input.question.$index';
+          final headers = field('$prefix.header').toList();
+          final bodies = field('$prefix.body').toList();
+          final options = [
+            for (var i = 0; i < optionCount; i++)
+              for (final label in field('$prefix.option.$i.label'))
+                (
+                  label: label,
+                  description: field('$prefix.option.$i.description')
+                      .where((body) => body.byteLength > 0)
+                      .firstOrNull,
+                ),
+          ];
+          final answers = [
+            for (var i = 0; i < answerCount; i++)
+              ...field('tool.user-input.answer.$index.$i'),
+          ];
+          final showNoAnswer =
+              hasAnswer && answerCount == 0 && statusKind != 'cancelled';
+          final l10n = context.l10n;
+          Future<String> read(ChatBodyPresentation body) async {
+            if (!isCurrent()) return '';
+            if (body.hasInline) return body.text!;
+            final reference = body.feedReference;
+            if (reference == null) return '';
+            if (feed == null || !feed.isActive()) {
+              throw StateError('Question receipt body is unavailable');
+            }
+            return (await feed.readCompleteText(
+                  reference,
+                  isCurrent: isCurrent,
+                )) ??
+                '';
+          }
+
+          return TimelineQuestionReceiptEntry(
+            redacted: false,
+            headers: headers.map(render).toList(),
+            bodies: bodies.map(render).toList(),
+            options: [
+              for (final option in options)
+                TimelineQuestionOptionEntry(
+                  label: render(option.label),
+                  description: option.description == null
+                      ? null
+                      : render(option.description!),
+                ),
+            ],
+            answers: answers.map(render).toList(),
+            showNoAnswer: showNoAnswer,
+            copyText: () async {
+              try {
+                final prompts = [
+                  for (final body in [...headers, ...bodies]) await read(body),
+                ];
+                final choices = <String>[];
+                for (final option in options) {
+                  final parts = [
+                    await read(option.label),
+                    if (option.description case final description?)
+                      await read(description),
+                  ].where((text) => text.trim().isNotEmpty);
+                  if (parts.isNotEmpty) choices.add('- ${parts.join(' — ')}');
+                }
+                final responses = [
+                  for (final body in answers) await read(body),
+                  if (showNoAnswer) l10n.timelineUserInputNoAnswer,
+                ].where((text) => text.trim().isNotEmpty).toList();
+                if (!isCurrent() || (feed != null && !feed.isActive())) {
+                  return null;
+                }
+                return [
+                  ...prompts.where((text) => text.trim().isNotEmpty),
+                  if (choices.isNotEmpty) ...[
+                    l10n.timelineUserInputOptions,
+                    ...choices,
+                  ],
+                  if (responses.isNotEmpty) ...[
+                    l10n.timelineUserInputYourAnswer,
+                    for (final response in responses) '- $response',
+                  ],
+                ].join('\n');
+              } catch (_) {
+                if (context.mounted && isCurrent()) {
+                  ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                    SnackBar(content: Text(l10n.timelineToolCopyFailed)),
+                  );
+                }
+                return null;
+              }
+            },
+          );
+        }
+
+        return [
+          for (final entry in validated)
+            if (entry.redacted)
+              const TimelineQuestionReceiptEntry(redacted: true)
+            else
+              publicEntry(
+                entry.index,
+                entry.optionCount,
+                entry.answerCount,
+                entry.hasAnswer,
+              ),
+        ];
+      },
     );
   }
 
@@ -856,8 +942,12 @@ class _ChatItemViewState extends State<ChatItemView> {
     Widget Function(Widget)? frameBody,
   }) {
     final id = '${item.id}:${body.key}';
-    Widget render(String text) => code
-        ? StudioCodeBlock(text: text, horizontalScroll: false)
+    Widget render(String text, {required bool hasRange}) => code
+        ? StudioCodeBlock(
+            text: text,
+            horizontalScroll: false,
+            showCopyButton: showCopy && !hasRange,
+          )
         : widget.bodyBuilder?.call(id, text) ??
               StudioPlainText(id: id, text: text);
     if (!body.hasInline && body.feedReference != null) {
@@ -867,9 +957,9 @@ class _ChatItemViewState extends State<ChatItemView> {
         label: '${body.key} · ${body.byteLength} 字节',
         disclosed: disclosed,
         showCopy: showCopy,
-        showInlineCopy: item.type == 'text',
+        showInlineCopy: code || item.type == 'text',
         frameBody: frameBody,
-        bodyBuilder: render,
+        bodyBuilder: (text) => render(text, hasRange: true),
         witness: _contentWitness,
       );
     }
@@ -898,7 +988,8 @@ class _ChatItemViewState extends State<ChatItemView> {
               if (widget.isDisplayActive?.call() == false) return;
               unawaited(Clipboard.setData(ClipboardData(text: text)));
             },
-            witness: (text, _) => _contentWitness(text, render(text)),
+            witness: (text, _) =>
+                _contentWitness(text, render(text, hasRange: true)),
           );
         }
       } on FormatException catch (error) {
@@ -909,7 +1000,7 @@ class _ChatItemViewState extends State<ChatItemView> {
     Widget inline;
     final decoded = body.inlineText;
     if (decoded != null) {
-      inline = _contentWitness(decoded, render(decoded));
+      inline = _contentWitness(decoded, render(decoded, hasRange: false));
     } else {
       final bytes = body.inline;
       if (bytes == null) {
@@ -917,7 +1008,7 @@ class _ChatItemViewState extends State<ChatItemView> {
       } else {
         try {
           final text = utf8.decode(bytes);
-          inline = _contentWitness(text, render(text));
+          inline = _contentWitness(text, render(text, hasRange: false));
         } on FormatException catch (error) {
           inline = Text('${body.key} · ${error.message}');
         }
