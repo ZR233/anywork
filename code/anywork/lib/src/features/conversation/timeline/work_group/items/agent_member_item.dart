@@ -1,3 +1,5 @@
+import '../../widgets/timeline_expandable_item.dart';
+
 import 'dart:convert';
 import 'dart:math' as math;
 
@@ -156,20 +158,18 @@ class AgentMemberItem extends WorkGroupMemberAdapter {
           children: [TimelineToolSemanticBody(values: detailRows)],
         ),
       if (hasRawJson)
-        TimelineActivityTileTheme(
-          child: TimelineActivityDisclosure(
-            titleBuilder: (ctx, expanded) => TimelineActivityRow(
-              icon: Icons.data_object_outlined,
-              label: l10n.timelineOutcomeRawRecord,
-              expanded: expanded,
-            ),
-            children: [
-              StudioCodeBlock(
-                text: parsed.formattedJson!,
-                horizontalScroll: false,
-              ),
-            ],
+        TimelineExpandableItem(
+          titleBuilder: (ctx, expanded) => TimelineActivityRow(
+            icon: Icons.data_object_outlined,
+            label: l10n.timelineOutcomeRawRecord,
+            expanded: expanded,
           ),
+          children: [
+            StudioCodeBlock(
+              text: parsed.formattedJson!,
+              horizontalScroll: false,
+            ),
+          ],
         ),
     ];
     final expandable = expandedChildren.isNotEmpty;
@@ -207,13 +207,11 @@ class AgentMemberItem extends WorkGroupMemberAdapter {
         );
 
         if (!expandable) return row(ctx, false);
-        return TimelineActivityTileTheme(
-          child: TimelineActivityDisclosure(
-            initiallyExpanded: context.initiallyExpanded,
-            onExpansionChanged: context.onExpansionChanged,
-            titleBuilder: row,
-            children: expandedChildren,
-          ),
+        return TimelineExpandableItem(
+          initiallyExpanded: context.initiallyExpanded,
+          onExpansionChanged: context.onExpansionChanged,
+          titleBuilder: row,
+          children: expandedChildren,
         );
       },
     );

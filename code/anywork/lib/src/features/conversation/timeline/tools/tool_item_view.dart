@@ -1,3 +1,5 @@
+import '../widgets/timeline_expandable_item.dart';
+
 import 'dart:convert';
 
 import 'package:anywork_client/models.dart';
@@ -387,33 +389,27 @@ class _TimelineToolItemViewState extends State<TimelineToolItemView> {
           ];
           final expandable = expandedChildren.isNotEmpty;
 
-          Widget body = TimelineActivityTileTheme(
-            child: Theme(
-              data: Theme.of(context)
-                  .copyWith(dividerColor: Colors.transparent),
-              child: TimelineActivityDisclosure(
-                key: summary.disclosureKey,
-                initiallyExpanded: widget.initiallyExpanded,
-                onExpansionChanged: (expanded) {
-                  if (!expanded) {
-                    _controller.retireTransientState(notify: false);
-                  } else {
-                    // Rebind body callbacks to the epoch retired on collapse.
-                    setState(() {});
-                  }
-                  widget.onExpansionChanged?.call(expanded);
-                },
-                enabled: expandable,
-                titleBuilder: (context, expanded) => _buildRow(
-                  context,
-                  summary,
-                  effectiveIcon,
-                  expanded,
-                  expandable: expandable,
-                ),
-                children: expandedChildren,
-              ),
+          Widget body = TimelineExpandableItem(
+            disclosureKey: summary.disclosureKey,
+            initiallyExpanded: widget.initiallyExpanded,
+            onExpansionChanged: (expanded) {
+              if (!expanded) {
+                _controller.retireTransientState(notify: false);
+              } else {
+                // Rebind body callbacks to the epoch retired on collapse.
+                setState(() {});
+              }
+              widget.onExpansionChanged?.call(expanded);
+            },
+            enabled: expandable,
+            titleBuilder: (context, expanded) => _buildRow(
+              context,
+              summary,
+              effectiveIcon,
+              expanded,
+              expandable: expandable,
             ),
+            children: expandedChildren,
           );
 
           if (summary.cardKey case final key?) {

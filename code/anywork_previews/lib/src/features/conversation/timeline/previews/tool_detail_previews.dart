@@ -1,3 +1,10 @@
+import 'package:anywork/src/features/conversation/timeline/widgets/timeline_expanded_items.dart';
+import 'package:anywork_client/acp_sessions.dart';
+import 'package:anywork/src/features/conversation/acp/view_models/acp_content_view_model.dart';
+import 'package:anywork/src/features/conversation/acp/state/acp_view_state.dart';
+import 'package:anywork/src/features/conversation/acp/state/acp_timeline_row.dart';
+import 'package:anywork/src/features/conversation/acp/widgets/acp_timeline_process_group_view.dart';
+
 import 'dart:async';
 
 import 'package:anywork_client/models.dart';
@@ -491,3 +498,86 @@ Widget expandedWorkGroupScrollToolPreview() => _toolHost(
     ),
   ),
 );
+
+const _comparisonLua =
+    'local pid = tools["exec"]({command = "pwd"})\nreturn proc.wait(pid)';
+const _comparisonOutput = '{"code":0,"stdout":"/workspace\\n","stderr":""}';
+
+Widget _runCodeComparison({Brightness brightness = Brightness.light}) {
+  final acpTool = mapAcpToolPresentation(
+    const AcpToolCallId('preview-host-run-code'),
+    AcpToolCallUpdateFieldsView(
+      name: 'anywork_run_code',
+      kind: AcpToolKindView.execute,
+      status: AcpToolCallStatusView.completed,
+      rawInput: AcpJsonString(_comparisonLua),
+      rawOutput: AcpJsonString(_comparisonOutput),
+    ),
+    isHostExecution: true,
+  );
+  return _toolHost(
+    Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const Text('ACP Host'),
+        AcpTimelineProcessGroupView(
+          initiallyExpanded: true,
+          initiallyExpandTools: true,
+          row: AcpTimelineProcessRow(
+            id: 'preview-host-code-group',
+            items: [
+              AcpTimelineToolCallItem(
+                id: acpTool.id,
+                toolCallId: acpTool.toolCallId,
+                status: AcpToolStatusKind.completed,
+                kindLabel: 'execute',
+                rawName: 'anywork_run_code',
+                tool: acpTool,
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+        const Text('Native'),
+        CompletionRunView(
+          id: 'preview-native-code-group',
+          timing: TimelinePreviewFixtures.workTiming(),
+          executionPresent: true,
+          location: WorkDisplayLocation.history,
+          initiallyExpanded: true,
+          childBuilder: (_) => TimelineExpandedItems(
+            child: TimelineToolItemView(
+              item: TimelineToolPresentation(
+                id: 'preview-native-code',
+                toolCallId: 'preview-native-code',
+                name: 'run_code',
+                presentationContract: 'builtin.run_code@3',
+                statusString: 'succeeded',
+                arguments: _comparisonLua,
+                output: _comparisonOutput,
+              ),
+              initiallyExpanded: true,
+              workGroupMember: true,
+            ),
+          ),
+        ),
+      ],
+    ),
+    brightness: brightness,
+  );
+}
+
+@Preview(
+  name: 'run_code / ACP Host 与 Native 展开对比',
+  group: '工具详情',
+  size: Size(1000, 1000),
+)
+Widget runCodeAcpNativeComparisonPreview() => _runCodeComparison();
+
+@Preview(
+  name: 'run_code / ACP Host 与 Native 展开对比 · 暗色',
+  group: '工具详情',
+  size: Size(1000, 1000),
+)
+Widget runCodeAcpNativeDarkComparisonPreview() =>
+    _runCodeComparison(brightness: Brightness.dark);

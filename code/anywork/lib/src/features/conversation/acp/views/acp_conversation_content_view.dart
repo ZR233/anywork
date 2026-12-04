@@ -16,6 +16,7 @@ import '../../../../shared/studio_driver_keys.dart';
 import '../../../../shared/widgets/attachment_display.dart';
 import '../../../../shared/widgets/attachment_lightbox.dart';
 import '../../timeline/widgets/timeline_activity_row.dart';
+import '../../timeline/widgets/timeline_expandable_item.dart';
 import '../../timeline/widgets/timeline_reasoning_view.dart';
 import '../state/acp_timeline_row.dart';
 import '../state/acp_view_state.dart';
@@ -559,6 +560,8 @@ class AcpTimelineEntryView extends StatelessWidget {
     this.onOpenMarkdownResource,
     this.fileDisplayBuilder,
     this.padding = const EdgeInsets.only(bottom: 14),
+    this.workGroupMember = false,
+    this.initiallyExpanded = false,
   });
 
   final AcpTimelineItemPresentation item;
@@ -570,6 +573,8 @@ class AcpTimelineEntryView extends StatelessWidget {
   final void Function(String uri, String text)? onOpenMarkdownResource;
   final AcpFileDisplayWidgetBuilder? fileDisplayBuilder;
   final EdgeInsetsGeometry padding;
+  final bool workGroupMember;
+  final bool initiallyExpanded;
 
   @override
   Widget build(BuildContext context) {
@@ -601,6 +606,8 @@ class AcpTimelineEntryView extends StatelessWidget {
       final AcpTimelineToolCallItem tool => () {
         final fallback = AcpToolCard(
           item: tool,
+          workGroupMember: workGroupMember,
+          initiallyExpanded: initiallyExpanded,
           isSafeLink: isSafeLink,
           onOpenLink: onOpenLink,
           imageBuilder: imageBuilder,
@@ -876,32 +883,27 @@ class _SessionUpdateBlock extends StatelessWidget {
         :final errorMessage,
         :final inProgress,
       ) =>
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TimelineActivityRow(
-              icon: Icons.compress_rounded,
-              indicatorStyle: TimelineActivityIndicatorStyle.compactingZip,
-              active: inProgress && errorMessage == null,
-              label: l10n.acpUpdateCompaction(statusLabel),
-              isIssue: errorMessage != null,
-              expandable: false,
-            ),
-            if (errorMessage != null)
-              Padding(
-                padding: const EdgeInsets.only(
-                  left: TimelineActivityRow.contentIndent,
-                  top: 4,
-                ),
-                child: Text(
-                  errorMessage,
-                  style: context.text.bodySmall?.copyWith(
-                    color: context.colors.error,
+        TimelineExpandableItem(
+          enabled: errorMessage != null,
+          titleBuilder: (_, expanded) => TimelineActivityRow(
+            icon: Icons.compress_rounded,
+            indicatorStyle: TimelineActivityIndicatorStyle.compactingZip,
+            active: inProgress && errorMessage == null,
+            label: l10n.acpUpdateCompaction(statusLabel),
+            isIssue: errorMessage != null,
+            expandable: errorMessage != null,
+            expanded: expanded,
+          ),
+          detailChildren: errorMessage == null
+              ? null
+              : [
+                  Text(
+                    errorMessage,
+                    style: context.text.bodySmall?.copyWith(
+                      color: context.colors.error,
+                    ),
                   ),
-                ),
-              ),
-          ],
+                ],
         ),
       AcpCommandsUpdatePresentation(:final commands) =>
         _AvailableCommandsActivityBlock(commands: commands),
@@ -928,7 +930,7 @@ class _AvailableCommandsActivityBlock extends StatelessWidget {
     final label =
         '${l10n.acpCommandsSummary(commands.length)} · $preview$suffix';
 
-    return TimelineActivityDisclosure(
+    return TimelineExpandableItem(
       childrenPadding: const EdgeInsetsDirectional.only(top: 4, bottom: 4),
       titleBuilder: (context, expanded) => TimelineActivityRow(
         icon: Icons.terminal_rounded,

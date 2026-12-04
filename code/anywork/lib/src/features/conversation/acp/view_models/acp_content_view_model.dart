@@ -237,11 +237,13 @@ TimelineToolPresentation mapAcpToolPresentation(
   AcpToolCallId id,
   AcpToolCallUpdateFieldsView fields, {
   AcpJsonObject? meta,
+  bool isHostExecution = false,
 }) {
   final identity = acpToolDisplayIdentity(
     name: fields.name,
     title: fields.title,
     meta: meta,
+    isHostExecution: isHostExecution,
   );
   return TimelineToolPresentation(
     id: id.value,
@@ -565,7 +567,12 @@ AcpTimelineItemPresentation mapAcpTimelineItem({
       itemId,
       isLastAndRunning,
     ),
-    AcpConversationToolItem(:final toolCallId, :final fields, :final meta) =>
+    AcpConversationToolItem(
+      :final toolCallId,
+      :final fields,
+      :final meta,
+      :final isHostExecution,
+    ) =>
       () {
         final locations = <String>[
           for (final loc
@@ -594,11 +601,20 @@ AcpTimelineItemPresentation mapAcpTimelineItem({
         return AcpTimelineItemPresentation.toolCall(
           id: itemId,
           toolCallId: toolCallId.value,
-          tool: mapAcpToolPresentation(toolCallId, fields, meta: meta),
+          tool: mapAcpToolPresentation(
+            toolCallId,
+            fields,
+            meta: meta,
+            isHostExecution: isHostExecution,
+          ),
           status: mapAcpToolStatus(fields.status),
           kindLabel: fields.kind?.name,
           rawName: fields.name,
-          fileDisplayId: extractAcpFileDisplayId(fields, meta: meta),
+          fileDisplayId: extractAcpFileDisplayId(
+            fields,
+            meta: meta,
+            isHostExecution: isHostExecution,
+          ),
           locations: locations,
           terminals: terminals,
           diffs: diffs,
