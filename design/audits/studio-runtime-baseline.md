@@ -50,3 +50,41 @@
 - [18](../18-studio-state.md)：启动聚合交付模型目录而非全局模型统计；FRB 观察元数据和 HTTP 独立快照有所区别。冷态路由、运行态和状态字段的实际来源与部分文档目标仍有差距，不在本 PR 改写其目标或运行行为。
 - [25](../25-frontend-state.md)、[26](../26-timeline-content.md)：区分 Flutter 单 Feed 和独立 HTTP 历史查询，标明可靠写入与瞬态总线。现役 Native 主时间线首屏和续读从已提交的 SQLite 原件派生；实时状态栏读内存快照。部分项目指引把主时间线实时路径描述为只消费内存事件，这不能用来判断 SQLite 路径已废弃。后续 [#731](https://github.com/ZR233/anywork/issues/731) 应先确认目标并用首屏、分页、实时与压力证据核验，不在本 PR 切换事实源。
 - [28](../28-acp.md)：Native History 和 ACP 对端事实不互相替代；保留 Studio 持有的工具、工作流与计划记录。同步账号可先保存、启动时核验安装资格及文档 CAS 的实际边界；不改 Settings 观察修订。不以模拟对端证据外推真实供应商兼容。
+
+## 可重现的计量
+
+从包含新命令的 checkout 使用同一版工具测量不同 Git 快照。这里用 Linux x86_64、Rust/Cargo 1.100.0，统计固定 commit 的 Git blob，按当前根 workspace 已声明目标和 feature 的静态并集计量，不展开宏、不编译历史提交。命令和分类规则见 [计量说明](../../xtask/runtime-source-baseline.md)。
+
+```sh
+CARGO_NET_OFFLINE=true cargo xtask runtime-source-baseline --rev ab12631770f13d890fcadbb1c67aac212113a4fc
+CARGO_NET_OFFLINE=true cargo xtask runtime-source-baseline --rev 58605ecb2fad9f9a96300f46ab991f5b0536da40
+```
+
+每格按 **文件 / 物理行 / 字节** 给出。分类文件数是含该分类的路径数，同文件或同行可以包含多个分类，不能加总各类的行或文件来代替原值。
+
+| 范围 | Issue 原始输入 `976654bd` | 交付主线 `ab126317` | 源码候选 `58605ecb` |
+| --- | ---: | ---: | ---: |
+| Runtime `src` 原始 Rust | 822 / 340,127 / 12,947,706 | 823 / 340,723 / 12,971,107 | 822 / 340,644 / 12,967,080 |
+| Runtime `src` 生产分类 | 696 / 228,112 / 8,595,644 | 697 / 228,384 / 8,605,893 | 697 / 227,810 / 8,584,675 |
+| Runtime `src` 内嵌测试 | 253 / 48,290 / 1,940,471 | 256 / 48,570 / 1,951,818 | 256 / 49,141 / 1,971,861 |
+| Runtime `src` 外置单元测试 | 105 / 55,836 / 2,093,121 | 105 / 55,880 / 2,094,926 | 105 / 55,880 / 2,094,926 |
+| Runtime `src` 已核实的独占旧格式迁移 | 20 / 7,837 / 315,618 | 20 / 7,837 / 315,618 | 20 / 7,837 / 315,618 |
+| Runtime `src` 未分类 Rust | 1 / 76 / 2,852 | 1 / 76 / 2,852 | 0 / 0 / 0 |
+| Workspace 原始 Rust（含生成、测试等） | 2,005 / 784,153 / 29,819,868 | 2,017 / 788,118 / 29,980,261 | 2,023 / 790,017 / 30,043,553 |
+| 全仓及 workspace 生产分类（包含正常编译的开发工具） | 1,664 / 464,643 / 17,260,943 | 1,674 / 466,539 / 17,327,592 | 1,680 / 467,649 / 17,364,199 |
+
+本 PR 的 Runtime 源码物理净减 **1 文件 / 79 行 / 4,027 字节**。生产分类减少 **574 行 / 21,218 字节**，其中主要部分改由测试编译；内嵌测试分类增加 571 行 / 20,043 字节，不是删除实现。冻结迁移分类不变。Workspace 的生产分类因开发工具总计净增 1,110 行 / 36,607 字节，不把工具增长隐藏在 Runtime 减量里。独立测试目标、生成代码、资源、未解析的外部模块及其边界在 JSON 明细里分开；非默认功能或其他平台是否编译仍以构建证据为准。
+
+## 行为与负载复跑
+
+交付主线与候选使用同一隔离 Linux 工作树、锁文件、工具链及合成输入。命令形如 `CARGO_PROFILE_TEST_DEBUG=0 cargo test --locked -j 6 -p pl-studio-runtime --test <目标> <筛选器> -- --nocapture`：
+
+| 目标 | 筛选器 |
+| --- | --- |
+| `integration` | `chat_performance`（两个工作量守卫）、`deferred_uses_encoded_envelope_budget_does_not_read_full_payload_and_continues`、`a_resumed_subscription_refills_from_its_own_position_without_skipping` |
+| `integration` | `native_submission_retains_locations_for_files_the_model_cannot_accept`、`completed_tool_and_skill_activation_are_public_before_the_turn_is_cancelled` |
+| `integration` | `a_full_writer_round_trip_keeps_every_fact_visible_exactly_once`、`cancellation_and_storage_failure_during_content_validation_publish_nothing` |
+| `event_history` | `ordinary_question_answer_resumes_the_original_program_and_turn` |
+| `runtime_conversation_feed` | `closing_a_thread_waiting_for_input_drains_history_and_saves_current`、`current_and_history_2000_item_scale`（后者在 `--` 后额外加 `--include-ignored`） |
+
+规模用例检查 2,000 个输出项、128,000 reference tokens 及退出重启后的历史一致性；短用例关注首条输入、恢复、分页预算、可靠交接和取消安全。用同一筛选器比较实际运行的用例数、断言与端到端用时。`chat_performance` 的可控存储端口只能证明读取工作量边界，不能外推 SQLite 时延。单次 wall、RSS、同机并行负载都不足以证明性能改善；不写机器相关阈值，不对真实供应商与跨平台结果作推断。
