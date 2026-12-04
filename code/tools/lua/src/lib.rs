@@ -131,6 +131,44 @@ fn lua_error_value(lua: &Lua, error: &impl Serialize) -> mlua::Result<Value> {
     Ok(value)
 }
 
+/// Convert JSON values without routing numbers through serde_json's arbitrary-precision
+/// private map representation.
+pub(crate) fn json_to_lua(lua: &Lua, value: &serde_json::Value) -> mlua::Result<Value> {
+    match value {
+        serde_json::Value::Null => Ok(lua.null()),
+        serde_json::Value::Bool(value) => Ok(Value::Boolean(*value)),
+        serde_json::Value::String(value) => Ok(Value::String(lua.create_string(value)?)),
+        serde_json::Value::Number(value) => {
+            if let Some(value) = value.as_i64() {
+                Ok(Value::Integer(value))
+            } else if let Some(value) = value.as_u64().filter(|value| *value <= i64::MAX as u64) {
+                Ok(Value::Integer(value as i64))
+            } else if let Some(value) = value.as_f64() {
+                Ok(Value::Number(value))
+            } else {
+                Err(mlua::Error::external(
+                    "JSON number is outside Lua's numeric range",
+                ))
+            }
+        }
+        serde_json::Value::Array(values) => {
+            let table = lua.create_table_with_capacity(values.len(), 0)?;
+            table.set_metatable(Some(lua.array_metatable()))?;
+            for (index, value) in values.iter().enumerate() {
+                table.raw_set(index + 1, json_to_lua(lua, value)?)?;
+            }
+            Ok(Value::Table(table))
+        }
+        serde_json::Value::Object(values) => {
+            let table = lua.create_table_with_capacity(0, values.len())?;
+            for (key, value) in values {
+                table.raw_set(key.as_str(), json_to_lua(lua, value)?)?;
+            }
+            Ok(Value::Table(table))
+        }
+    }
+}
+
 fn set_error_metatable(lua: &Lua, table: &mlua::Table) -> mlua::Result<()> {
     let meta = lua.create_table()?;
     meta.set(
@@ -301,7 +339,10 @@ async fn run<H: ToolHost>(
     let result: mlua::Result<usize> = async {
         let globals = lua.globals();
         if let Some(args) = worker_args {
-            globals.set("args", lua.to_value(&args.value)?)?;
+            globals.set(
+                "args",
+                json_to_lua(&lua, &serde_json::Value::Object(args.value.clone()))?,
+            )?;
             globals.set("args_json", lua.create_string(&args.raw.whole)?)?;
             let raw_table = lua.create_table()?;
             for (key, raw_value) in args.raw.fields {
@@ -383,7 +424,7 @@ async fn run<H: ToolHost>(
                                     let raw = serde_json::to_string(&value).map_err(mlua::Error::external)?;
                                     (Value::String(lua.create_string(&raw)?), Some(serde_json::Value::String(raw)))
                                 }
-                                Some(value) => (lua.to_value(&value)?, Some(value)),
+                                Some(value) => (json_to_lua(&lua, &value)?, Some(value)),
                                 None => (Value::Nil, None),
                             };
                             if let Some(index) = index {
@@ -475,7 +516,7 @@ async fn run<H: ToolHost>(
         let json = lua.create_table()?;
         json.set("decode", lua.create_function(|lua, text: String| {
             let value: serde_json::Value = serde_json::from_str(&text).map_err(mlua::Error::external)?;
-            lua.to_value(&value)
+            json_to_lua(lua, &value)
         })?)?;
         json.set("encode", lua.create_function(|lua, value: Value| {
             let value: serde_json::Value = lua.from_value(value)?;

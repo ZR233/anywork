@@ -1,4 +1,4 @@
-use super::ToolHost;
+use super::{ToolHost, json_to_lua};
 use futures::future::BoxFuture;
 use mlua::{Function, Lua, LuaSerdeExt, MultiValue, Value};
 use serde::Deserialize;
@@ -259,7 +259,7 @@ pub(crate) fn install<H: ToolHost>(
                         Ok(result) => result,
                         Err(error) => return Ok((false, super::lua_error_value(&lua, &error)?)),
                     };
-                    let value = lua.to_value(&result.value)?;
+                    let value = json_to_lua(&lua, &result.value)?;
                     // The private slot belongs to this exact Lua call frame (including
                     // parallel coroutines). Installing the real value can fail before receipt.
                     slot.raw_set(1, value)?;
