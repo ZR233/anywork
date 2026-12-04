@@ -2,13 +2,13 @@
 use super::StudioRuntime;
 use crate::protocol::*;
 use crate::{AccountAuthenticationMethod, ChatGptAccountInfo};
-use anyhow::Result;
+use anyhow::{Context, Result};
+use pl_lifecycle::TaskCompletion;
 use pl_model_auth::chatgpt::{ChatGptAuthError, ChatGptAuthorization, ChatGptCredentialRecord};
 use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
-use super::acp_ops::{RetainedJoin, RetainedTask};
 use super::task_registry::RetainedTaskRegistry;
 
 #[derive(Clone)]
@@ -24,10 +24,10 @@ fn retain_login(
     generation: u64,
     id: String,
     operation: Operation,
-    task: Arc<RetainedTask<()>>,
-) {
+    task: tokio::task::JoinHandle<()>,
+) -> Arc<TaskCompletion<()>> {
     let cancel = operation.cancellation.clone();
-    registry.retain_task(generation, id, operation, cancel, task);
+    registry.retain(generation, id, operation, cancel, task)
 }
 
 struct Operation {
@@ -131,60 +131,50 @@ impl ChatGptAuthRuntime {
         Ok(result)
     }
 
-    pub(crate) fn signal_cancel(&self) {
+    fn cancel_and_snapshot(&self) -> Vec<Arc<TaskCompletion<()>>> {
         let mut registry = self.inner.lock().unwrap_or_else(|error| error.into_inner());
-        registry.begin_close();
+        let tasks = registry.begin_close();
         for operation in registry.values_mut() {
             operation.record = None;
         }
+        tasks
+    }
+
+    pub(crate) fn signal_cancel(&self) {
+        self.cancel_and_snapshot();
     }
 
     pub(crate) async fn close(&self) -> Result<()> {
-        self.signal_cancel();
-        let ids = self
-            .inner
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .keys()
-            .cloned()
-            .collect::<Vec<_>>();
-        self.join_operations(ids).await
+        Self::join_operations(self.cancel_and_snapshot()).await
     }
 
     pub(super) async fn discard_account(&self, account_id: &str) -> Result<()> {
-        let ids = {
+        let tasks = {
             let mut registry = self
                 .inner
                 .lock()
                 .map_err(|_| StudioError::invalid_argument("Login owner is unavailable"))?;
-            let ids = registry
-                .keys()
-                .cloned()
-                .collect::<Vec<_>>()
-                .into_iter()
-                .filter(|id| {
-                    registry
-                        .get(id)
-                        .is_some_and(|operation| operation.snapshot.account_id == account_id)
+            let ids = registry.keys().cloned().collect::<Vec<_>>();
+            ids.iter()
+                .filter_map(|id| {
+                    let operation = registry.get_mut(id)?;
+                    if operation.snapshot.account_id != account_id {
+                        return None;
+                    }
+                    operation.cancellation.cancel();
+                    operation.record = None;
+                    operation.claimed = true;
+                    Some(Arc::clone(&operation.task))
                 })
-                .collect::<Vec<_>>();
-            for id in &ids {
-                let Some(operation) = registry.get_mut(id) else {
-                    continue;
-                };
-                operation.cancellation.cancel();
-                operation.record = None;
-                operation.claimed = true;
-            }
-            ids
+                .collect()
         };
-        self.join_operations(ids).await
+        Self::join_operations(tasks).await
     }
 
-    async fn join_operations(&self, ids: Vec<String>) -> Result<()> {
+    async fn join_operations(tasks: Vec<Arc<TaskCompletion<()>>>) -> Result<()> {
         let mut failure = None;
-        for id in ids {
-            if let Err(error) = self.join(&id).await {
+        for task in tasks {
+            if let Err(error) = Self::join_task(&task).await {
                 failure.get_or_insert(error);
             }
         }
@@ -192,34 +182,21 @@ impl ChatGptAuthRuntime {
     }
 
     async fn join(&self, id: &str) -> Result<()> {
-        let mut done = self
-            .inner
-            .lock()
-            .map_err(|_| StudioError::invalid_argument("Login owner is unavailable"))?
-            .get(id)
-            .ok_or_else(|| StudioError::invalid_argument("Unknown ChatGPT login"))?
-            .done
-            .clone();
-        while !*done.borrow_and_update() {
-            if done.changed().await.is_err() {
-                break; // A panicking worker still owns a JoinHandle that must be joined.
-            }
-        }
         let task = self
             .inner
             .lock()
             .map_err(|_| StudioError::invalid_argument("Login owner is unavailable"))?
             .get(id)
-            .map(|operation| Arc::clone(&operation.task));
-        if let Some(task) = task
-            && matches!(
-                task.join().await,
-                RetainedJoin::Observed(Err(_)) | RetainedJoin::Settled(Err(_))
-            )
-        {
-            // Cancellation drops only this waiter. The registry keeps the handle.
-            return Err(StudioError::invalid_argument("ChatGPT login worker failed").into());
-        }
+            .map(|operation| Arc::clone(&operation.task))
+            .ok_or_else(|| StudioError::invalid_argument("Unknown ChatGPT login"))?;
+        Self::join_task(&task).await
+    }
+
+    async fn join_task(task: &TaskCompletion<()>) -> Result<()> {
+        // done is an admission fact, not the worker's join result.
+        task.join()
+            .await
+            .context(StudioError::invalid_argument("ChatGPT login worker failed"))?;
         Ok(())
     }
 
@@ -463,7 +440,7 @@ impl StudioRuntime {
                 cancellation,
                 done: receiver,
             },
-            Arc::new(RetainedTask::running(task)),
+            task,
         );
         self.chatgpt_auth.updates.send_replace(());
         Ok(ChatGptLoginCommandReply {
@@ -540,8 +517,7 @@ mod tests {
         owner: &ChatGptAuthRuntime,
         id: &str,
         handle: tokio::task::JoinHandle<()>,
-    ) -> Arc<RetainedTask<()>> {
-        let task = Arc::new(RetainedTask::running(handle));
+    ) -> Arc<TaskCompletion<()>> {
         let cancellation = CancellationToken::new();
         let mut registry = owner.inner.lock().unwrap();
         let generation = registry.allocate_id().expect("login identity");
@@ -567,14 +543,20 @@ mod tests {
                 cancellation,
                 done: watch::channel(true).1,
             },
-            Arc::clone(&task),
-        );
-        task
+            handle,
+        )
     }
 
     #[tokio::test]
     async fn cancelled_join_waiter_retains_worker_and_close_joins_every_owned_task() {
         let owner = ChatGptAuthRuntime::new();
+        let failed = owned_task(
+            &owner,
+            "a-failed",
+            tokio::spawn(async {
+                panic!("injected worker failure");
+            }),
+        );
         let (release, released) = tokio::sync::oneshot::channel();
         let task = owned_task(
             &owner,
@@ -588,20 +570,21 @@ mod tests {
             tokio::pin!(first);
             assert!(futures::poll!(first.as_mut()).is_pending());
         }
-        assert_eq!(task.running_handle_retained(), Some(true));
-        let failed = owned_task(
-            &owner,
-            "a-failed",
-            tokio::spawn(async {
-                panic!("injected worker failure");
-            }),
+        assert!(!task.is_finished());
+        let replay = failed.join().await.unwrap_err();
+        let mut closing = std::pin::pin!(owner.close());
+        assert!(
+            futures::poll!(closing.as_mut()).is_pending(),
+            "close still needs the second worker"
         );
         release.send(()).unwrap();
-        assert!(owner.close().await.is_err());
-        assert!(failed.slot_is_empty().await);
-        assert!(failed.observed().is_some_and(|result| result.is_err()));
-        assert!(task.slot_is_empty().await);
-        assert_eq!(task.observed(), Some(Ok(())));
+        let close_error = closing.await.unwrap_err();
+        let join_error = close_error
+            .downcast_ref::<Arc<tokio::task::JoinError>>()
+            .unwrap();
+        assert!(join_error.is_panic());
+        assert!(Arc::ptr_eq(join_error, &replay));
+        assert!(matches!(task.try_join(), Some(Ok(_))));
     }
 
     fn completed(runtime: &StudioRuntime, login_id: &str, account_id: &str) {
@@ -666,7 +649,7 @@ mod tests {
                 cancellation,
                 done: watch::channel(true).1,
             },
-            Arc::new(RetainedTask::empty()),
+            tokio::spawn(async {}),
         );
     }
 

@@ -11,7 +11,6 @@ use crate::{
 use anyhow::Result;
 use tokio::time::Instant;
 
-use super::super::acp_ops::RetainedJoin;
 use super::admission::AcpAccountRuntime;
 use super::connection::AccountConnection;
 use super::mapping::AcpFailure;
@@ -451,20 +450,19 @@ impl AcpAccountRuntime {
 
     pub(super) async fn join_lifecycle_driver(&self, deadline: Instant) -> Result<()> {
         self.inner.retirement_wake.notify_one();
-        match self.inner.retirement_join.join_until(deadline).await {
-            RetainedJoin::TimedOut => Err(anyhow::anyhow!("ACP lifecycle driver remains pending")),
-            RetainedJoin::Absent
-            | RetainedJoin::Observed(Ok(()))
-            | RetainedJoin::Settled(Ok(())) => Ok(()),
-            RetainedJoin::Observed(Err(error)) => {
-                self.inner.lock().retirement_issue =
-                    Some("ACP lifecycle driver join failed".into());
+        let slot = &self.inner.retirement_join;
+        let Some(task) = slot.completion() else {
+            return Ok(());
+        };
+        match task.join_until(deadline).await {
+            None => Err(anyhow::anyhow!("ACP lifecycle driver remains pending")),
+            Some(Ok(_)) => Ok(()),
+            Some(Err(error)) => {
+                if slot.claim_observation() {
+                    self.inner.lock().retirement_issue =
+                        Some("ACP lifecycle driver join failed".into());
+                }
                 Err(error.into())
-            }
-            RetainedJoin::Settled(Err(error)) => {
-                self.inner.lock().retirement_issue =
-                    Some("ACP lifecycle driver join failed".into());
-                Err(anyhow::anyhow!(error))
             }
         }
     }

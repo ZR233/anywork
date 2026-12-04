@@ -7,7 +7,7 @@ use futures::FutureExt;
 use futures::future::{BoxFuture, Shared};
 use pl_lifecycle::{
     CancellationToken, CloseError, CloseReport, Managed, ManagedResource, OpenError, ScopeHandle,
-    ScopeOwner,
+    ScopeOwner, TaskCompletion,
 };
 use tokio::task::{JoinError, JoinHandle};
 
@@ -18,14 +18,14 @@ pub(super) struct ObservationCleanupError(#[source] Arc<JoinError>);
 /// 只取消等待通知的任务；已经开始的投影必须自然完成，绝不 abort。
 pub(super) struct ObserverTask {
     cancellation: CancellationToken,
-    completion: Shared<BoxFuture<'static, Result<(), Arc<JoinError>>>>,
+    completion: TaskCompletion<()>,
 }
 
 impl ObserverTask {
     pub(super) fn new(cancellation: CancellationToken, task: JoinHandle<()>) -> Self {
         Self {
             cancellation,
-            completion: async move { task.await.map_err(Arc::new) }.boxed().shared(),
+            completion: TaskCompletion::from_join_handle(task),
         }
     }
 }
@@ -40,8 +40,9 @@ impl ManagedResource for ObserverTask {
     async fn close(&self) -> Result<(), Self::Error> {
         // 协作取消返回 Ok；JoinError（含非预期 abort）始终保留同一原错误。
         self.completion
-            .clone()
+            .join()
             .await
+            .map(|_| ())
             .map_err(ObservationCleanupError)
     }
 }

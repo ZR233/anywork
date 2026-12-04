@@ -19,7 +19,7 @@ use crate::studio::{ProductEventBus, StudioStore, unix_seconds};
 
 use pl_remote_helper::Executor;
 
-use super::super::acp_ops::{CommandLedger, RetainedTask};
+use super::super::acp_ops::{AcpTaskSlot, CommandLedger};
 
 /// 每条接入在认证 owner 中的代次记录。
 pub(super) struct Slot {
@@ -191,7 +191,7 @@ pub(super) struct Operation {
     pub(super) cancel_requested: AtomicBool,
     pub(super) authentication: tokio::sync::mpsc::Sender<pl_acp::auth::AuthCommand>,
     /// supervisor 的真实 join 出口。借用等待，关闭 future 被取消也不会取走句柄。
-    pub(super) join: RetainedTask<()>,
+    pub(super) join: AcpTaskSlot,
 }
 
 impl Operation {
@@ -291,7 +291,7 @@ pub(super) struct AcpAccountInner {
     pub(super) workers: Executor,
     pub(super) mcp_source: crate::host_mcp_assets::HostMcpSource,
     pub(super) retirement_wake: Arc<tokio::sync::Notify>,
-    pub(super) retirement_join: RetainedTask<()>,
+    pub(super) retirement_join: AcpTaskSlot,
     registry: Mutex<Registry>,
 }
 
@@ -310,7 +310,7 @@ impl AcpAccountInner {
             workers,
             mcp_source,
             retirement_wake: Arc::new(tokio::sync::Notify::new()),
-            retirement_join: RetainedTask::empty(),
+            retirement_join: AcpTaskSlot::default(),
             registry: Mutex::new(Registry::default()),
         }
     }
@@ -652,7 +652,7 @@ mod tests {
             cancel: CancellationToken::new(),
             cancel_requested: AtomicBool::new(false),
             authentication: tokio::sync::mpsc::channel(1).0,
-            join: RetainedTask::empty(),
+            join: AcpTaskSlot::default(),
         })
     }
 
