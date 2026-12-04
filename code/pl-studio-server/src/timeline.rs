@@ -1374,6 +1374,89 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn http_work_group_pages_preserve_the_cut_and_close_with_the_feed() -> anyhow::Result<()>
+    {
+        let home = tempfile::tempdir()?;
+        let store = HistoryStore::open(
+            home.path().join("history.sqlite"),
+            "http-page",
+            HistoryLimits::default(),
+        )
+        .await?;
+        let work = |id: &str| {
+            HistoryEvent::new(
+                id,
+                HistoryEventKind::LegacyObserved,
+                HistoryTimelineRole::Work,
+                1,
+            )
+        };
+        store.accept_batch(&[work("one"), work("two")]).await?;
+        store.flush().await?;
+        let runtime = StudioRuntime::initialize(StudioRuntimeOptions {
+            host: StudioHostKind::Test,
+            ..StudioRuntimeOptions::http_server(Some(home.path().join("studio")))
+        })
+        .await?;
+        let state = AppState::new(runtime.clone(), CancellationToken::new());
+        let (_bus, updates) = tokio::sync::watch::channel(None);
+        let feed = ConversationFeed::open(
+            "http-page",
+            store.reader(),
+            updates,
+            pl_studio_runtime::timeline::SessionMetaLayer::empty("http-page").snapshot(),
+            1,
+        )
+        .await?;
+        let owner = TimelineOwner::feed(
+            "http-page".into(),
+            feed,
+            state.streams.clone().try_acquire_owned()?,
+        );
+        let feed_id = next_owner("feed", "http-page");
+        state
+            .timelines
+            .register(&state, feed_id.clone(), Arc::new(owner))
+            .map_err(|error| error.0)?;
+        let query = |cursor| {
+            feed_work_group(
+                State(state.clone()),
+                Path(("http-page".into(), feed_id.clone())),
+                ApiJson(FeedWorkGroupRequest {
+                    limit: Some(1),
+                    cursor,
+                    ..Default::default()
+                }),
+            )
+        };
+
+        let Json(first) = query(None).await.map_err(|error| error.0)?;
+        assert_eq!(first.members[0].id(), "one");
+        assert!(first.next.is_some());
+        store.accept_batch(&[work("three")]).await?;
+        store.flush().await?;
+        let Json(second) = query(first.next.clone()).await.map_err(|error| error.0)?;
+        assert_eq!(second.members[0].id(), "two");
+        assert!(second.next.is_none());
+        assert_eq!(
+            query(first.next.clone()).await.map_err(|error| error.0)?.0,
+            second
+        );
+
+        close_feed(
+            State(state.clone()),
+            Path(("http-page".into(), feed_id.clone())),
+        )
+        .await
+        .map_err(|error| error.0)?;
+        assert!(query(first.next).await.is_err());
+        state.timelines.shutdown().await?;
+        runtime.shutdown_runtime().await?;
+        store.close().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn http_open_handlers_reject_unknown_protocol_before_thread_lookup() {
         let home = tempfile::tempdir().expect("isolated Studio home");
         // The handlers borrow the normal runtime API; the existing isolated

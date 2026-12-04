@@ -2359,6 +2359,10 @@ mod tests {
             let replacement_helper = tokio::spawn(pl_remote_helper::serve_connection(helper));
             let replacement_executor = pl_remote_helper::Executor::remote(pipe).await?;
             let second = WorkspaceExecutionBinding::new(replacement_executor.clone(), first.root())?;
+            let (returning_pipe, returning_peer) = tokio::io::duplex(64 * 1024);
+            let returning_helper = tokio::spawn(pl_remote_helper::serve_connection(returning_peer));
+            let returning_executor = pl_remote_helper::Executor::remote(returning_pipe).await?;
+            let third = WorkspaceExecutionBinding::new(returning_executor.clone(), first.root())?;
             // Both physical connections resolve the very same path and inherit the same profile
             // selection. Publishing B after A must never change A's view of that directory.
             let configuration = fixture.root.join(".anywork/lsp/fixture.toml");
@@ -2429,14 +2433,30 @@ LSP_FIXTURE_HOVER = '{label}'
                 }
                 let after_old_close = tool(&replacement, LspToolKind::Query).execute(request()?, invocation()).await?;
                 ensure!(after_old_close.data().unwrap()["result"].as_str().unwrap().contains("replacement host"));
+                write_config("first host reconnected").await?;
+                let returning = factory.prepare_acp_lsp(workspace, &third).await?;
+                tokio::time::timeout(Duration::from_secs(10), returning.lease.wait_initialized()).await??;
+                let again = tool(&returning, LspToolKind::Query).execute(request()?, invocation()).await?;
+                ensure!(again.data().unwrap()["result"].as_str().unwrap().contains("first host reconnected"));
+                assert!(original.execute(request()?, invocation()).await.is_err());
                 replacement.lease.close().await?;
+                let returned_after_close = tool(&returning, LspToolKind::Status)
+                    .execute(input(json!({}))?, invocation()).await?;
+                assert_eq!(returned_after_close.data().unwrap()["servers"][0]["displayName"], "first host reconnected");
+                returning.lease.close().await?;
                 Ok::<(), anyhow::Error>(())
             }.await;
-            let closed = replacement_executor.close().await;
-            let joined = tokio::time::timeout(Duration::from_secs(5), replacement_helper).await;
+            let (replacement_closed, returning_closed) =
+                tokio::join!(replacement_executor.close(), returning_executor.close());
+            let joined = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(replacement_helper, returning_helper)
+            }).await;
             result?;
-            closed?;
-            joined???;
+            replacement_closed?;
+            returning_closed?;
+            let (replacement_joined, returning_joined) = joined?;
+            replacement_joined??;
+            returning_joined??;
             Ok(())
         })).await
     }

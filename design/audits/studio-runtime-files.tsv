@@ -24,12 +24,12 @@ channel_output.rs	声明核对	语义保留	绑定不可变 ChannelTarget 的领
 chat/cursor.rs	声明核对	待确认	挂载=chat/mod.rs:3 ；声明=MAX_READ_ITEMS:6,MAX_READ_BYTES:7,CHAT_CURSOR_VERSION:8；未逐符号确认调用角色	基线
 chat/detail.rs	声明核对	待确认	挂载=chat/mod.rs:4 ；声明=ChatContentKey:8,ContentDescriptor:14,IndexedText:23；未逐符号确认调用角色	基线
 chat/error.rs	链路核对	语义保留	挂载=chat/mod.rs:5 ；声明=ChatError:9；error_mapping.rs:79,463 现役错误映射；studio/runtime/session_tools/content.rs:113 正常限流	基线
-chat/history.rs	链路核对	重复候选	挂载=chat/mod.rs:6 ；声明=ChatHistory:14,publication_seed:16,page:23；:14/76/109 trait/擦除；仓库搜索只见 tests/support/timeline.rs:129,355 两个具体实现；公开 API 不直接删	基线
+chat/history.rs	链路核对	已物理删除	旧 ChatHistory 和 ErasedChatHistory 仅由旧 Session、read 与测试的 Stored/GatedHistory 使用。本次删除 trait 与实现。现役由 HistoryStore/HistoryReader 读取固定切面。	#751
 chat/item.rs	链路核对	语义保留	挂载=chat/mod.rs:7 ；声明=ChatKey:10,new:13,from_encoded:22；ChatItem/ChatDraft；studio/thread_projection/live.rs:266 消费 draft；history/upgrade.rs:4403 构造旧记录	基线
 chat/mod.rs	链路核对	语义保留	挂载=lib.rs:25 #[doc(hidden)] // Shared with the crate's timeline integration tests.；声明=pending_cut:38,HeaderOnly:45,fixed_bytes:47；公开模块由 lib.rs:25 导出；:13–29 混合再导出；:31+ 为测试	基线
-chat/read.rs	声明核对	待确认	挂载=chat/mod.rs:8 ；声明=Selection:10,select_records:17,project:47；未逐符号确认调用角色	基线
-chat/session.rs	链路核对	重复候选	挂载=chat/mod.rs:10 ；声明=TimelineState:33,pending_counts:55,pending_index:60；Session::new :278、prepare_fresh :205；找到的实例化属 chat 测试；公开 API 不直接删	基线
-chat/tail.rs	链路核对	重复候选	挂载=chat/mod.rs:11 ；声明=ChatTailBaseline:9,ChatCompletedBatch:18,ChatTailUpdate:26；:31/57/88 旧 tail 及开启入口；现役走 ConversationFeed；只定位到测试消费和公开再导出	基线
+chat/read.rs	链路核对	已物理删除	旧 Session、ChatTail 与旧读取测试是消费者。现役按需分页、正文引用与锁定切面走 history/reader.rs 和 ConversationFeed。	#751
+chat/session.rs	链路核对	已物理删除	旧 Session/TimelineState 只有 chat 内部和旧集成测试构造。现役可靠生产由 thread_writer 接入 HistoryStore，提交后由 ConversationFeed 同步。	#751
+chat/tail.rs	链路核对	已物理删除	旧 ChatTail 只服务旧集成夹具。现役由 ConversationFeed::open 接入会话、MetaEventBus 与 HistoryReader。	#751
 composer.rs	声明核对	语义保留	ComposerChannel + pl_model::attachment_delivery::prepare_batch；C6；声明 composer.rs:10 pub trait ComposerChannel: Send + Sync {; composer.rs:29 pub async fn submit<C: ComposerChannel>(；装载 lib.rs:26	基线
 config/acp.rs	声明核对	重复候选	ConfigRuntime/ConfigStore；链 C1/C2；document_migration 含现行准入，不可按目录删除；声明 config/acp.rs:9 pub const ACP_DOCUMENT_SCHEMA_VERSION: u32 = 1;; config/acp.rs:10 pub const MAX_ACP_NAME_BYTES: usize = 200;；装载 config/mod.rs:6；仅 AcpProvider 枚举；有刻意 wire/config 分离理由，不是整文件可删	基线
 config/acp_resource.rs	声明核对	语义保留	ConfigRuntime/ConfigStore；链 C1/C2；document_migration 含现行准入，不可按目录删除；声明 config/acp_resource.rs:16 pub struct AcpDefinitionEntry {; config/acp_resource.rs:23 pub struct AcpDefinitionDiagnostic {；装载 config/mod.rs:7	基线
@@ -716,9 +716,9 @@ studio/thread_factory/workspace_usage.rs	声明核对	待确认	module/include d
 studio/thread_factory/workspace_validation.rs	声明核对	待确认	module/include declaration studio/thread_factory/mod.rs:33; behavior/callers not semantically checked	基线
 studio/thread_factory/worktree_close.rs	声明核对	待确认	module/include declaration studio/thread_factory/mod.rs:20; behavior/callers not semantically checked	基线
 studio/thread_projection/accounting.rs	声明核对	语义保留	挂载=studio/thread_projection/mod.rs:6 ；声明=fold_billing_pricing:5,MergeableCost:21,currency:22；Thread 投影子图：studio/thread_projection/mod.rs	基线
-studio/thread_projection/activity/mod.rs	声明核对	语义保留	挂载=studio/thread_projection/mod.rs:9 ；声明=ModelPartLocation:41,ActiveTextPart:47,AdmittedActivity:61；Thread 投影子图：studio/thread_projection/mod.rs	基线
-studio/thread_projection/activity/origin.rs	声明核对	语义保留	挂载=studio/thread_projection/activity/mod.rs:36 ；声明=ActivityOrigin:9,turn_origin:16,active_origin:34；Thread 投影子图：studio/thread_projection/mod.rs	基线
-studio/thread_projection/activity/summary.rs	声明核对	语义保留	挂载=studio/thread_projection/activity/mod.rs:37 ；声明=committed_output:3,summary:12,latest_thinking_summary:63；Thread 投影子图：studio/thread_projection/mod.rs	基线
+studio/thread_projection/activity/mod.rs	链路核对	部分物理删除	删除测试专用 AdmittedActivity、ActiveTextPart、生产占位和无效参数链。project_activity 消费 ThreadSnapshot。ModelPartLocation 的现役消费者是 live/preview_cache.rs。	#751
+studio/thread_projection/activity/origin.rs	链路核对	语义保留	kind 继续由 project_activity 调用，在当前代次的 ThreadSnapshot 中取可见事实。删除 admitted 参数。	#751
+studio/thread_projection/activity/summary.rs	链路核对	部分物理删除	删除 admitted_stream_facts 双实现。保留实际模型进度、同 attempt 摘要与有界正文窗口。	#751
 studio/thread_projection/activity/tests.rs	声明核对	语义保留	挂载=studio/thread_projection/activity/mod.rs:442 #[cfg(test)]；声明=running_state:10,admitted_activity_excludes_completed_text_and_survives_missing_progress_window:45,pre_turn_execution_uses_real_identity_in_all_five_phases:125；条件编译下测试或压测；未审全部用例	基线
 studio/thread_projection/activity/tools.rs	声明核对	语义保留	挂载=studio/thread_projection/activity/mod.rs:38 ；声明=awaiting_approval:3,tool_state:9,project_tools:24；Thread 投影子图：studio/thread_projection/mod.rs	基线
 studio/thread_projection/agent_directory.rs	声明核对	语义保留	挂载=studio/thread_projection/mod.rs:2 ；声明=awaiting_scheduling:11,native_activity:17,project_execution:36；Thread 投影子图：studio/thread_projection/mod.rs	基线
@@ -795,8 +795,8 @@ thread_assembler/test_support.rs	声明核对	待确认	module/include declarati
 thread_assembler/tools.rs	声明核对	待确认	module/include declaration thread_assembler.rs:62; behavior/callers not semantically checked	基线
 thread_assembler/user_input.rs	声明核对	待确认	module/include declaration thread_assembler.rs:26; behavior/callers not semantically checked	基线
 thread_mode_id.rs	声明核对	语义保留	lib.rs:168 + mode 重导出；CLI args.rs:3,182 真实消费；声明 thread_mode_id.rs:5 pub(crate) const MODE_EXTENSION: &str = "studio.mode";; thread_mode_id.rs:7 pub(crate) fn valid_ascii_id(id: &str, max_bytes: usize) -> bool {；装载 lib.rs:168	基线
-timeline/conversation_feed.rs	链路核对	语义保留	挂载=timeline/mod.rs:3 ；声明=FEED_CHANNEL_CAPACITY:22,session_meta_head:24,SessionMetaLayer:39；:216–276 开启；:437–589 提交后补读；:132–151 close gate；open_static 单独评估	基线
-timeline/decoder.rs	声明核对	语义保留	挂载=timeline/mod.rs:4 ；声明=boundary_item_id:17,work_group_item_id:21,fallback_boundary:25；Feed 投影/类型子图：timeline/mod.rs:3–29	基线
+timeline/conversation_feed.rs	链路核对	部分物理删除	open_static 仅被 timeline/{conversation_feed,session_detail,tests}.rs 单元 fixture 调用，已迁移至 ConversationFeed::open。生产入口保留并转接有界成员页。	#751
+timeline/decoder.rs	链路核对	部分物理删除	删除 summary_only 与 discard_work_group_details。摘要只归并最小成员事实。旧 Vec 全量折叠仅余独立纯折叠断言，生产从 HistoryReader 收取成员页。	#751
 timeline/live_status_layer.rs	链路核对	语义保留	挂载=timeline/mod.rs:5 ；声明=STREAMING_TEXT_COALESCE_INTERVAL:27,REASONING_PREVIEW_LIMIT:28,TOOL_PROGRESS_TAIL_BYTES:29；:414/437/750/791 基线、live 事件、节拍、内存 history-shaped 记录	基线
 timeline/member_decoder.rs	声明核对	语义保留	挂载=timeline/mod.rs:6 ；声明=manifest_to_body_ref:12,manifest_bodies:31,find_inline_text:42；Feed 投影/类型子图：timeline/mod.rs:3–29	基线
 timeline/meta_bus.rs	链路核对	语义保留	挂载=timeline/mod.rs:8 ；声明=Inner:17,publish_live:29,drop:41；:104–141 核心瞬态观察；:179–212 内存投影；:214–221 直接接受 history 只在 cfg(test)	基线
@@ -805,7 +805,7 @@ timeline/models.rs	声明核对	语义保留	挂载=timeline/mod.rs:9 ；声明=
 timeline/public_tool_history.rs	声明核对	语义保留	挂载=timeline/mod.rs:10 ；声明=ToolBodyVisibility:15,hides:23,hidden_key_count:32；Feed 投影/类型子图：timeline/mod.rs:3–29	基线
 timeline/session_detail.rs	声明核对	语义保留	挂载=timeline/mod.rs:11 ；声明=SessionDetailKind:16,SessionDetailWindow:29,DetailValue:39；Feed 投影/类型子图：timeline/mod.rs:3–29	基线
 timeline/tests.rs	声明核对	语义保留	挂载=timeline/mod.rs:15 #[cfg(test)]；声明=make_text_event:19,make_tool_event:98,question_privacy_events:175；条件编译下测试或压测；未审全部用例	基线
-timeline/timeline_layer.rs	链路核对	语义保留	挂载=timeline/mod.rs:12 ；声明=DEFAULT_TIMELINE_PAGE_ROWS:18,TIMELINE_DEMAND_BYTES:19,BODY_CHUNK_READ_BYTES:20；:74/103/130/210 首屏、旧页、成员、已提交记录；_is_working_live 无读，符号候选见报告	基线
+timeline/timeline_layer.rs	链路核对	部分物理删除	删除 _is_working_live 和全量展开入口。首屏、旧页及实时封组的生产消费者均为 ConversationFeed。成员详情使用读端签发的续页游标。	#751
 toml_schema.rs	声明核对	待确认	声明与模块装载已登记；无逐符号语义证明；声明 toml_schema.rs:15 pub(crate) struct DocumentMigrationFailed {; toml_schema.rs:27 pub(crate) struct DocumentChainInvalid {；装载 lib.rs:16；仅声明级，不建议据此删除	基线
 tool_json.rs	声明核对	语义保留	workflow_tool/dynamic.rs:12,160；plan_tool/dynamic.rs 使用；JSON/extension 领域适配；声明 tool_json.rs:10 pub(crate) struct JsonToolInput<'a>(&'a str);; tool_json.rs:36 pub(crate) fn json_output(value: &impl Serialize) -> Result<ToolOutput, ToolError> {；装载 lib.rs:17	基线
 tool_review.rs	声明核对	语义保留	studio/thread_factory/thread_tools.rs:527 -> reviewer；自动审批；声明 tool_review.rs:12 struct ReviewBinding {; tool_review.rs:18 pub(crate) fn reviewer(route: &ResolvedModelRoute) -> crate::Result<ToolReviewCallback> {；装载 lib.rs:170	基线
