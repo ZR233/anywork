@@ -307,6 +307,41 @@ impl HistoryReader {
         .await
     }
 
+    pub(crate) async fn work_summary(
+        &self,
+        cut: HistoryCut,
+        after_seq: Option<u64>,
+        before_seq: Option<u64>,
+    ) -> Result<crate::timeline::decoder::WorkGroupSummary> {
+        use crate::timeline::decoder::WorkGroupSummary;
+
+        self.run(move |reader| async move {
+            let snapshot = reader.snapshot().await?;
+            let through = reader.inner.codec.through(&cut)?;
+            if through > snapshot.head {
+                return Err(HistoryError::InvalidCursor);
+            }
+            let mut after = after_seq.unwrap_or(0);
+            let upper = before_seq.map_or(through, |before| before.saturating_sub(1).min(through));
+            let mut summary = WorkGroupSummary::default();
+            const BATCH: usize = 64;
+            loop {
+                let rows = db::work_range_events(&snapshot.tx, after, upper, BATCH).await?;
+                let complete = rows.len() < BATCH;
+                for row in rows {
+                    after = row.record.seq;
+                    summary.push(&row.record);
+                }
+                if complete {
+                    break;
+                }
+            }
+            snapshot.tx.commit().await?;
+            Ok(summary)
+        })
+        .await
+    }
+
     pub(crate) async fn work_member_page(
         &self,
         after_seq: Option<u64>,

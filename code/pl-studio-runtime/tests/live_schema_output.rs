@@ -8,7 +8,7 @@ use pl_model::{
         tool_definition_to_spec,
     },
     protocol::WireApi,
-    runtime::{ModelInvocationContext, ModelRuntime},
+    runtime::ModelInvocationContext,
 };
 use pl_studio_runtime::{ModelContextItem, ToolResultRecord};
 use serde_json::json;
@@ -43,13 +43,13 @@ async fn live_schema_tool_output_continues() -> Result<()> {
     let model = account
         .effective_models(None)?
         .into_iter()
-        .find(|model| model.model_id == model_id)
+        .find(|model| model.base.slug == model_id)
         .context("selected model is not in this account's catalog")?;
     ensure!(
-        model.binding.transport.protocol == WireApi::Responses,
+        model.extra.binding.transport.protocol == WireApi::Responses,
         "selected model does not use the Responses protocol"
     );
-    let connection_mode = model.binding.transport.default_connection_mode;
+    let connection_mode = model.extra.binding.transport.default_connection_mode;
     let runtime =
         pl_model::runtime::new_with_account_id(&account_id, account.to_endpoint()?, model)?
             .with_pricing_mode(account.billing_kind()?.into());
@@ -84,7 +84,7 @@ async fn live_schema_tool_output_continues() -> Result<()> {
         "Synthetic schema probe result: blue-moon-7391",
     );
     output.tool_result = Some(ToolResultRecord {
-        data: pl_agent_tool::ToolData::Value(serde_json::json!({"result":"blue-moon-7391"})),
+        data: Some(json!({"result":"blue-moon-7391"})),
         item_id: call.id.clone(),
         call_id: call.call_id.clone(),
         name: call.name.clone(),

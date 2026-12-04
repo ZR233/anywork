@@ -213,42 +213,6 @@ impl TimelineDataLayer {
     }
 }
 
-async fn fold_work_range(
-    reader: &HistoryReader,
-    cut: Option<&HistoryCut>,
-    after_seq: Option<u64>,
-    before_seq: Option<u64>,
-    mut consume: impl FnMut(Vec<HistoryEventRecord>),
-) -> Result<()> {
-    let mut cursor = None;
-    loop {
-        let page = reader
-            .work_range_page(after_seq, before_seq, cut.cloned(), cursor, demand(256))
-            .await?;
-        consume(page.events);
-        match page.next {
-            Some(next) => cursor = Some(next),
-            None => return Ok(()),
-        }
-    }
-}
-
-async fn read_work_summary(
-    reader: &HistoryReader,
-    cut: &HistoryCut,
-    after_seq: Option<u64>,
-    before_seq: Option<u64>,
-) -> Result<WorkGroupSummary> {
-    let mut summary = WorkGroupSummary::default();
-    fold_work_range(reader, Some(cut), after_seq, before_seq, |events| {
-        for event in events {
-            summary.push(&event);
-        }
-    })
-    .await?;
-    Ok(summary)
-}
-
 async fn materialize_page_items(
     reader: &HistoryReader,
     page: &HistoryTimelinePage,
@@ -265,7 +229,7 @@ async fn materialize_page_items(
             .first()
             .map(|entry| entry.event.seq)
             .or(next_page_boundary_seq);
-        let work = read_work_summary(reader, &page.cut, None, before).await?;
+        let work = reader.work_summary(page.cut.clone(), None, before).await?;
         if before.is_none() && is_latest_page {
             trailing_work = work;
         } else if let Some(before) = before
@@ -283,7 +247,7 @@ async fn materialize_page_items(
                 .get(idx + 1)
                 .map(|next| next.event.seq)
                 .or(next_page_boundary_seq);
-            let work = read_work_summary(reader, &page.cut, after, before).await?;
+            let work = reader.work_summary(page.cut.clone(), after, before).await?;
             if let Some(before) = before {
                 if let Some(group) = work.seal(after, Some(before), false) {
                     items.push(group);

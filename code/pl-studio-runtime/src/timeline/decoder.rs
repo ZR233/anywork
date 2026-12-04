@@ -9,8 +9,7 @@ use crate::history::{
 use crate::{ChatSourceId, ThreadTextChannel};
 
 use super::member_decoder::{
-    WorkGroupMemberHead, decode_work_group_member, fallback_work_group_member, find_inline_text,
-    find_primary_body_ref, manifest_bodies, merge_work_group_member, outcome_label,
+    WorkGroupMemberHead, find_inline_text, find_primary_body_ref, manifest_bodies, outcome_label,
     work_group_member_head,
 };
 use super::models::{TimelineItem, TimelineItemId, WorkGroupStatus};
@@ -362,14 +361,14 @@ pub fn summarize_work_group(
 
 /// The open boundary interval keeps its endpoint identities and one folded member per entity.
 #[derive(Debug, Default)]
-pub(super) struct WorkGroupSummary {
+pub(crate) struct WorkGroupSummary {
     first: Option<(u64, i64)>,
     last: (u64, i64),
     members: BTreeMap<String, (u64, WorkGroupMemberHead)>,
 }
 
 impl WorkGroupSummary {
-    pub(super) fn push(&mut self, record: &HistoryEventRecord) {
+    pub(crate) fn push(&mut self, record: &HistoryEventRecord) {
         self.last = (record.seq, record.occurred_at.unwrap_or(record.recorded_at));
         self.first.get_or_insert(self.last);
         let (id, member) = work_group_member_head(record);

@@ -270,9 +270,9 @@ final class _DemoConversationFeedResource implements ClientResource {
               member,
     ].take(count + 1).toList();
     return WorkGroupMemberPage(
-      members: candidates.take(count).map(
-        (member) => _history.workMember(member.item, member.seq),
-      ),
+      members: candidates
+          .take(count)
+          .map((member) => _history.workMember(member.item, member.seq)),
       next: candidates.length > count ? '${candidates[count - 1].seq}' : null,
     );
   }

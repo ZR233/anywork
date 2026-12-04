@@ -131,7 +131,7 @@ mod tests {
     use crate::plan_tool::{
         AgentSessionPlanDocument, AgentSessionPlanPhase, AgentSessionPlanRuntimeSnapshot,
     };
-    use crate::timeline::{ConversationFeed, SessionMetaLayer};
+    use crate::timeline::SessionMetaLayer;
 
     fn metadata(document: &str, revision: u64) -> SessionMetaSnapshot {
         let mut meta = SessionMetaLayer::empty("details").snapshot();

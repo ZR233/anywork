@@ -896,7 +896,12 @@ class _SubmissionConversationFeed implements ConversationFeedHandle {
     int? beforeSeq,
     String? cursor,
     int limit = 32,
-  }) => original.loadWorkGroupMembers(afterSeq: afterSeq, beforeSeq: beforeSeq, cursor: cursor, limit: limit);
+  }) => original.loadWorkGroupMembers(
+    afterSeq: afterSeq,
+    beforeSeq: beforeSeq,
+    cursor: cursor,
+    limit: limit,
+  );
   @override
   Future<BodyWindow> readBodyWindow({
     required BodyRef reference,

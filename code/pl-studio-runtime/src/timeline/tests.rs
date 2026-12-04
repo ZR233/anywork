@@ -2496,3 +2496,172 @@ fn live_status_preserves_structured_agent_file_change_and_skill_members() -> Res
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn work_members_page_by_first_occurrence_at_one_cut_with_batched_cross_group_calls()
+-> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("members.sqlite");
+    let store = HistoryStore::open(&path, "thread", HistoryLimits::default()).await?;
+    let db = store.database_id();
+    store
+        .accept_batch(&[make_tool_event(
+            "cross-start",
+            "cross",
+            "shell",
+            HistoryEventKind::ToolCalled,
+            "original-arguments",
+            None,
+            "turn",
+            db,
+        )?])
+        .await?;
+    let older = (0..40)
+        .map(|index| {
+            let mut event = HistoryEvent::new(
+                format!("hidden-{index}"),
+                HistoryEventKind::LegacyObserved,
+                HistoryTimelineRole::Hidden,
+                1_000_001,
+            );
+            event.call_id = Some("cross".into());
+            event
+        })
+        .collect::<Vec<_>>();
+    store.accept_batch(&older).await?;
+    let boundary = store
+        .accept_batch(&[make_text_event(
+            "boundary",
+            HistoryEventKind::InputAccepted,
+            Some(ThreadTextChannel::User),
+            "begin",
+            "turn",
+            db,
+        )?])
+        .await?[0];
+    let mut completed = make_tool_event(
+        "cross-end",
+        "cross",
+        "shell",
+        HistoryEventKind::ToolCompleted,
+        "",
+        Some("complete"),
+        "turn",
+        db,
+    )?;
+    let mut envelope: EventPayloadEnvelope = serde_json::from_str(&completed.payload_json)?;
+    envelope.bodies.retain(|item| item.key != "tool.arguments");
+    completed.payload_json = serde_json::to_string(&envelope)?;
+    let mut batch = vec![completed];
+    for i in 0..79 {
+        let call = format!("tool-{i}");
+        for (stage, output) in [
+            (HistoryEventKind::ToolCalled, None),
+            (HistoryEventKind::ToolCompleted, Some("done")),
+        ] {
+            batch.push(make_tool_event(
+                &format!("{call}-{}", stage.as_str()),
+                &call,
+                &call,
+                stage,
+                "{}",
+                output,
+                "turn",
+                db,
+            )?);
+        }
+    }
+    let body = "large reasoning body ".repeat(8_000);
+    batch.push(make_text_event(
+        "reasoning",
+        HistoryEventKind::ReasoningCompleted,
+        None,
+        &body,
+        "turn",
+        db,
+    )?);
+    store.accept_batch(&batch).await?;
+    let reader = store.reader();
+    let started = std::time::Instant::now();
+    let load = |cursor| {
+        super::TimelineDataLayer::load_work_group_members(&reader, Some(boundary), None, cursor, 9)
+    };
+    let first = load(None).await?;
+    assert_eq!(first.members.len(), 9);
+    assert!(matches!(&first.members[0], WorkGroupMember::ToolCall {
+        call_id, arguments: Some(arguments), presentation_contract: Some(contract), ..
+    } if call_id == "cross" && arguments == "original-arguments" && contract == "shell@1"));
+    let second = load(first.next.clone()).await?;
+    assert_eq!(second, load(first.next.clone()).await?);
+    assert!(
+        super::TimelineDataLayer::load_work_group_members(
+            &reader,
+            None,
+            None,
+            first.next.clone(),
+            9,
+        )
+        .await
+        .is_err()
+    );
+
+    store
+        .accept_batch(&[make_tool_event(
+            "after-cut",
+            "late",
+            "shell",
+            HistoryEventKind::ToolCalled,
+            "{}",
+            None,
+            "turn",
+            db,
+        )?])
+        .await?;
+    let mut members = first.members;
+    let mut cursor = first.next;
+    let mut pages = 1;
+    while cursor.is_some() {
+        let page = load(cursor).await?;
+        members.extend(page.members);
+        cursor = page.next;
+        pages += 1;
+    }
+    assert_eq!(pages, 9);
+    let ids = members.iter().map(WorkGroupMember::id).collect::<Vec<_>>();
+    let mut expected = vec!["call:cross".to_owned()];
+    expected.extend((0..79).map(|index| format!("call:tool-{index}")));
+    expected.push("reasoning".into());
+    assert_eq!(ids, expected);
+    let Some(WorkGroupMember::Reasoning {
+        body_ref: Some(body_ref),
+        ..
+    }) = members.last()
+    else {
+        anyhow::bail!("large reasoning must remain a body reference");
+    };
+    let window = super::TimelineDataLayer::read_body_window(&reader, body_ref, 0, u32::MAX).await?;
+    assert_eq!(window.total_bytes, body.len() as u64);
+    assert_eq!(window.text.as_deref(), Some(&body[..64 * 1024]));
+    let elapsed = started.elapsed();
+    drop(reader);
+    store.close().await?;
+    let reopened = HistoryStore::open(&path, "thread", HistoryLimits::default()).await?;
+    let current = super::TimelineDataLayer::load_work_group_members(
+        &reopened.reader(),
+        Some(boundary),
+        None,
+        None,
+        9,
+    )
+    .await?;
+    assert_eq!(current.members, members[..9]);
+    eprintln!(
+        "work_group_members records={} members={} pages={} elapsed_ms={}",
+        batch.len(),
+        members.len(),
+        pages,
+        elapsed.as_millis()
+    );
+    reopened.close().await?;
+    Ok(())
+}

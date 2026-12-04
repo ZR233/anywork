@@ -616,3 +616,70 @@ async fn absent_standalone_reservation_can_be_edited_and_discarded() -> Result<(
     runtime.shutdown_runtime().await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn native_reconciles_first_attachment_after_losing_the_journal_receipt() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let home = temp.path().join("studio");
+    let _provider = configure(&home).await?;
+    let runtime = StudioRuntime::initialize(options(&home)).await?;
+    let workspace = temp.path().join("workspace");
+    std::fs::create_dir(&workspace)?;
+    let project = runtime.open_project(&workspace).await?;
+    let original = temp.path().join("original.txt");
+    let body = b"immutable first attachment";
+    std::fs::write(&original, body)?;
+    let draft = save_native_draft(&runtime, &project.id, "recover first attachment").await?;
+    let draft = runtime
+        .add_session_draft_attachments(
+            draft.identity.thread_id,
+            draft.revision,
+            "stage-attachment".into(),
+            vec![crate::ComposerAttachmentSource::LocalFile {
+                path: original.clone(),
+                security_bookmark: None,
+            }],
+        )
+        .await?;
+    let attachment = draft.attachments[0].id.clone();
+    let request = DraftStartRequest {
+        thread_id: draft.identity.thread_id,
+        workspace_id: project.id,
+        expected_revision: draft.revision,
+        operation_id: "native-accepted-attachment".into(),
+    };
+    let paths = runtime.store.paths().clone();
+    let manifest = paths
+        .session_paths(&request.workspace_id, request.thread_id.as_str())?
+        .session_manifest();
+    let start = DraftStart::bind(paths, request.clone())?;
+    let state = runtime.submit_session_draft(request.clone(), None).await?;
+    assert!(matches!(state, DraftStartState::Settled { .. }));
+    runtime.shutdown_runtime().await?;
+    let original_manifest = std::fs::read(&manifest)?;
+    start.advance(DraftStartState::InputDispatching)?;
+    let runtime = StudioRuntime::initialize(options(&home)).await?;
+    let recovered = runtime.submit_session_draft(request.clone(), None).await?;
+    let (DraftStartState::Settled { receipt: first }, DraftStartState::Settled { receipt: second }) =
+        (state, &recovered)
+    else {
+        anyhow::bail!("native acceptance was not recovered");
+    };
+    assert_eq!(first.submission, second.submission);
+    assert_eq!(second.submission.input_id, request.operation_id);
+    assert_eq!(
+        runtime.submit_session_draft(request.clone(), None).await?,
+        recovered
+    );
+    assert!(!start.source.exists());
+    assert_eq!(std::fs::read(&manifest)?, original_manifest);
+    assert_eq!(std::fs::read(original)?, body);
+    assert_eq!(
+        runtime
+            .read_session_draft_attachment(request.thread_id, attachment)
+            .await?,
+        body
+    );
+    runtime.shutdown_runtime().await?;
+    Ok(())
+}

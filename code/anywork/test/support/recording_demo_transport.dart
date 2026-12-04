@@ -89,7 +89,7 @@ final class RecordingConversationFeed implements ConversationFeedHandle {
   final listening = Completer<void>();
   final joined = Completer<void>();
   final olderRequests = <({String cursor, int limit})>[];
-  final memberRequests = <({int? afterSeq, int? beforeSeq})>[];
+  final memberRequests = <({int? afterSeq, int? beforeSeq, String? cursor})>[];
   final bodyRequests = <({BodyRef reference, int offset, int maxBytes})>[];
   final sessionDetailRequests =
       <({SessionDetailKind kind, int offset, int maxBytes})>[];
@@ -98,7 +98,11 @@ final class RecordingConversationFeed implements ConversationFeedHandle {
   final _deliveryWaiters =
       Map<ConversationFeedEvent, Completer<void>>.identity();
   Future<TimelinePatch> Function(String cursor, int limit)? onLoadOlder;
-  Future<List<WorkGroupMember>> Function(int? afterSeq, int? beforeSeq)?
+  Future<WorkGroupMemberPage> Function(
+    int? afterSeq,
+    int? beforeSeq,
+    String? cursor,
+  )?
   onLoadMembers;
   Future<BodyWindow> Function(BodyRef reference, int offset, int maxBytes)?
   onReadBody;
@@ -201,12 +205,21 @@ final class RecordingConversationFeed implements ConversationFeedHandle {
     int limit = 32,
   }) async {
     _checkOpen();
-    memberRequests.add((afterSeq: afterSeq, beforeSeq: beforeSeq));
+    memberRequests.add((
+      afterSeq: afterSeq,
+      beforeSeq: beforeSeq,
+      cursor: cursor,
+    ));
     final callback = onLoadMembers;
     if (callback != null) {
-      return WorkGroupMemberPage(members: await callback(afterSeq, beforeSeq));
+      return callback(afterSeq, beforeSeq, cursor);
     }
-    return inner.loadWorkGroupMembers(afterSeq: afterSeq, beforeSeq: beforeSeq, cursor: cursor, limit: limit);
+    return inner.loadWorkGroupMembers(
+      afterSeq: afterSeq,
+      beforeSeq: beforeSeq,
+      cursor: cursor,
+      limit: limit,
+    );
   }
 
   @override

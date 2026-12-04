@@ -224,11 +224,13 @@ abstract class RustLibApi extends BaseApi {
     required int limit,
   });
 
-  Future<List<BridgeWorkGroupMember>>
+  Future<BridgeWorkGroupMemberPage>
   crateApiStudioHandlersTimelineBridgeConversationFeedLoadWorkGroupMembers({
     required BridgeConversationFeed that,
     BigInt? afterSeq,
     BigInt? beforeSeq,
+    String? cursor,
+    required int limit,
   });
 
   Future<BridgeConversationEvent?>
@@ -1948,11 +1950,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  Future<List<BridgeWorkGroupMember>>
+  Future<BridgeWorkGroupMemberPage>
   crateApiStudioHandlersTimelineBridgeConversationFeedLoadWorkGroupMembers({
     required BridgeConversationFeed that,
     BigInt? afterSeq,
     BigInt? beforeSeq,
+    String? cursor,
+    required int limit,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -1964,6 +1968,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           );
           sse_encode_opt_box_autoadd_u_64(afterSeq, serializer);
           sse_encode_opt_box_autoadd_u_64(beforeSeq, serializer);
+          sse_encode_opt_String(cursor, serializer);
+          sse_encode_u_32(limit, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -1972,12 +1978,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           );
         },
         codec: SseCodec(
-          decodeSuccessData: sse_decode_list_bridge_work_group_member,
+          decodeSuccessData: sse_decode_bridge_work_group_member_page,
           decodeErrorData: sse_decode_bridge_error,
         ),
         constMeta:
             kCrateApiStudioHandlersTimelineBridgeConversationFeedLoadWorkGroupMembersConstMeta,
-        argValues: [that, afterSeq, beforeSeq],
+        argValues: [that, afterSeq, beforeSeq, cursor, limit],
         apiImpl: this,
       ),
     );
@@ -1987,7 +1993,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   get kCrateApiStudioHandlersTimelineBridgeConversationFeedLoadWorkGroupMembersConstMeta =>
       const TaskConstMeta(
         debugName: "BridgeConversationFeed_load_work_group_members",
-        argNames: ["that", "afterSeq", "beforeSeq"],
+        argNames: ["that", "afterSeq", "beforeSeq", "cursor", "limit"],
       );
 
   @override
@@ -22993,6 +22999,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  BridgeWorkGroupMemberPage dco_decode_bridge_work_group_member_page(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 2)
+      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+    return BridgeWorkGroupMemberPage(
+      members: dco_decode_list_bridge_work_group_member(arr[0]),
+      next: dco_decode_opt_String(arr[1]),
+    );
+  }
+
+  @protected
   BridgeWorkGroupStatus dco_decode_bridge_work_group_status(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return BridgeWorkGroupStatus.values[raw as int];
@@ -43072,6 +43092,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  BridgeWorkGroupMemberPage sse_decode_bridge_work_group_member_page(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_members = sse_decode_list_bridge_work_group_member(deserializer);
+    var var_next = sse_decode_opt_String(deserializer);
+    return BridgeWorkGroupMemberPage(members: var_members, next: var_next);
+  }
+
+  @protected
   BridgeWorkGroupStatus sse_decode_bridge_work_group_status(
     SseDeserializer deserializer,
   ) {
@@ -62042,6 +62072,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_bridge_work_group_member_page(
+    BridgeWorkGroupMemberPage self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_list_bridge_work_group_member(self.members, serializer);
+    sse_encode_opt_String(self.next, serializer);
+  }
+
+  @protected
   void sse_encode_bridge_work_group_status(
     BridgeWorkGroupStatus self,
     SseSerializer serializer,
@@ -66565,14 +66605,18 @@ class BridgeConversationFeedImpl extends RustOpaque
         limit: limit,
       );
 
-  Future<List<BridgeWorkGroupMember>> loadWorkGroupMembers({
+  Future<BridgeWorkGroupMemberPage> loadWorkGroupMembers({
     BigInt? afterSeq,
     BigInt? beforeSeq,
+    String? cursor,
+    required int limit,
   }) => RustLib.instance.api
       .crateApiStudioHandlersTimelineBridgeConversationFeedLoadWorkGroupMembers(
         that: this,
         afterSeq: afterSeq,
         beforeSeq: beforeSeq,
+        cursor: cursor,
+        limit: limit,
       );
 
   /// The first event is the backend's initial Timeline Reset. A single consumer pulls in order.

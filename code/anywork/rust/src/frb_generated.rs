@@ -589,7 +589,9 @@ fn wire__crate__api__studio__handlers__timeline__BridgeConversationFeed_load_wor
             let mut deserializer = flutter_rust_bridge::for_generated::SseDeserializer::new(message);
             let api_that = <RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<BridgeConversationFeed>>>::sse_decode(&mut deserializer);
 let api_after_seq = <Option<u64>>::sse_decode(&mut deserializer);
-let api_before_seq = <Option<u64>>::sse_decode(&mut deserializer);deserializer.end(); move |context| async move {
+let api_before_seq = <Option<u64>>::sse_decode(&mut deserializer);
+let api_cursor = <Option<String>>::sse_decode(&mut deserializer);
+let api_limit = <u32>::sse_decode(&mut deserializer);deserializer.end(); move |context| async move {
                     transform_result_sse::<_, crate::api::studio::types::error::BridgeError>((move || async move {
                         let mut api_that_guard = None;
 let decode_indices_ = flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![flutter_rust_bridge::for_generated::LockableOrderInfo::new(&api_that, 0, false)]);
@@ -600,7 +602,7 @@ let decode_indices_ = flutter_rust_bridge::for_generated::lockable_compute_decod
             }
         }
         let api_that_guard = api_that_guard.unwrap();
- let output_ok = crate::api::studio::handlers::timeline::BridgeConversationFeed::load_work_group_members(&*api_that_guard, api_after_seq, api_before_seq).await?;   std::result::Result::Ok(output_ok)
+ let output_ok = crate::api::studio::handlers::timeline::BridgeConversationFeed::load_work_group_members(&*api_that_guard, api_after_seq, api_before_seq, api_cursor, api_limit).await?;   std::result::Result::Ok(output_ok)
                     })().await)
                 } })
 }
@@ -24663,6 +24665,21 @@ impl SseDecode for crate::api::studio::types::presentation::BridgeWorkGroupMembe
                 unimplemented!("");
             }
         }
+    }
+}
+
+impl SseDecode for crate::api::studio::types::presentation::BridgeWorkGroupMemberPage {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_members =
+            <Vec<crate::api::studio::types::presentation::BridgeWorkGroupMember>>::sse_decode(
+                deserializer,
+            );
+        let mut var_next = <Option<String>>::sse_decode(deserializer);
+        return crate::api::studio::types::presentation::BridgeWorkGroupMemberPage {
+            members: var_members,
+            next: var_next,
+        };
     }
 }
 
@@ -49060,6 +49077,31 @@ impl
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart
+    for crate::api::studio::types::presentation::BridgeWorkGroupMemberPage
+{
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.members.into_into_dart().into_dart(),
+            self.next.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::studio::types::presentation::BridgeWorkGroupMemberPage
+{
+}
+impl
+    flutter_rust_bridge::IntoIntoDart<
+        crate::api::studio::types::presentation::BridgeWorkGroupMemberPage,
+    > for crate::api::studio::types::presentation::BridgeWorkGroupMemberPage
+{
+    fn into_into_dart(self) -> crate::api::studio::types::presentation::BridgeWorkGroupMemberPage {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart
     for crate::api::studio::types::presentation::BridgeWorkGroupStatus
 {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
@@ -62627,6 +62669,17 @@ impl SseEncode for crate::api::studio::types::presentation::BridgeWorkGroupMembe
                 unimplemented!("");
             }
         }
+    }
+}
+
+impl SseEncode for crate::api::studio::types::presentation::BridgeWorkGroupMemberPage {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <Vec<crate::api::studio::types::presentation::BridgeWorkGroupMember>>::sse_encode(
+            self.members,
+            serializer,
+        );
+        <Option<String>>::sse_encode(self.next, serializer);
     }
 }
 

@@ -55,6 +55,8 @@ HTTP Server 与 FRB 共用 `ConversationFeed` 和强类型 DTO。类型化工具
 | 读取延迟详情字段 | `read_session_detail` | `POST /detail` |
 | 请求关闭与汇合 | `request_close` / `close` | `POST /{feed_id}/close` |
 
+工作组展开请求接受 `afterSeq`、`beforeSeq`、`cursor` 和 `limit`，返回 `members` 以及可空的 `next`。首次请求省略游标，续页复用原查询边界并提交 `next`。关闭 Feed 会使它签发的游标失效。
+
 CLI（`anywk`）、机器人与内部运行导出使用同一套 SQLite 历史查询（`events_page`、`turns_page`、`read_body`）。
 
 ## 7.5 产品主题流、用量与关闭生命周期

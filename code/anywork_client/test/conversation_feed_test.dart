@@ -414,7 +414,12 @@ void main() {
       same(raw.older),
     );
     expect(
-      (await handle.loadWorkGroupMembers(afterSeq: 3, beforeSeq: 20, cursor: "member-cursor", limit: 4)).members,
+      (await handle.loadWorkGroupMembers(
+        afterSeq: 3,
+        beforeSeq: 20,
+        cursor: "member-cursor",
+        limit: 4,
+      )).members,
       raw.members,
     );
     expect(

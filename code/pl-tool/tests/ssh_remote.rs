@@ -116,11 +116,32 @@ async fn ssh_remote_validation() -> anyhow::Result<()> {
             validate_lsp_backend(host.clone(), files.as_ref()).await
         }
         .await;
+        let old_executor = host.files().executor().clone();
         drop(host);
         drop(files);
         let cleanup = manager.disconnect_server("validation").await;
         observed?;
         cleanup?;
+        assert!(old_executor.is_closed());
+        assert!(
+            manager
+                .active_workspace_binding("validation", workspace.clone())
+                .await
+                .is_err()
+        );
+        let reconnected = manager
+            .open_workspace_binding("validation", workspace.clone())
+            .await?;
+        assert_ne!(reconnected.files().executor().id(), old_executor.id());
+        let active = manager
+            .active_workspace_binding("validation", workspace)
+            .await?;
+        assert!(reconnected.files().is_same_binding(&active.files()));
+        drop(active);
+        drop(reconnected);
+        manager.disconnect_server("validation").await?;
+        manager.shutdown().await?;
+        println!("SSH_LSP_RECONNECT_EXECUTOR_GENERATION=PASS");
         println!("SSH_LSP_CONFIGURATION_QUERY_AND_SHUTDOWN=PASS");
         return Ok(());
     }
