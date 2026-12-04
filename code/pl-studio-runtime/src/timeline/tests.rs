@@ -2697,11 +2697,14 @@ async fn work_page_defers_oversized_payload_and_resumes_at_last_delivered_member
     .await?;
     let large = "中".repeat(370_000);
     let inline = "a".repeat(256 * 1024);
-    let mut events = Vec::new();
-    for (index, text) in std::iter::once(large.as_str())
-        .chain(std::iter::repeat_n(inline.as_str(), 12))
-        .enumerate()
-    {
+    let [question, mut healthy, mut parent, _] = question_privacy_events(store.database_id())?;
+    healthy.timeline_role = HistoryTimelineRole::Hidden;
+    let boundary = store.accept_batch(&[question, healthy]).await?[0];
+    let mut first_payload: EventPayloadEnvelope = serde_json::from_str(&parent.payload_json)?;
+    first_payload.data["legacyInline"] = large.as_str().into();
+    parent.payload_json = serde_json::to_string(&first_payload)?;
+    let mut events = vec![parent];
+    for index in 1..=12 {
         let id = format!("work-{index}");
         let mut event = make_tool_event(
             &id,
@@ -2714,7 +2717,7 @@ async fn work_page_defers_oversized_payload_and_resumes_at_last_delivered_member
             store.database_id(),
         )?;
         let mut envelope: EventPayloadEnvelope = serde_json::from_str(&event.payload_json)?;
-        envelope.data["legacyInline"] = text.into();
+        envelope.data["legacyInline"] = inline.as_str().into();
         event.payload_json = serde_json::to_string(&envelope)?;
         events.push(event);
     }
@@ -2724,7 +2727,9 @@ async fn work_page_defers_oversized_payload_and_resumes_at_last_delivered_member
         max_rows: 512,
         max_bytes: 1024 * 1024,
     };
-    let first = reader.work_member_page(None, None, None, demand).await?;
+    let first = reader
+        .work_member_page(Some(boundary), None, None, demand)
+        .await?;
     let Some(WorkGroupMember::Fallback {
         id,
         detail_ref: Some(reference),
@@ -2733,7 +2738,7 @@ async fn work_page_defers_oversized_payload_and_resumes_at_last_delivered_member
     else {
         anyhow::bail!("expected a deferred first member");
     };
-    assert_eq!(id, "call:work-0");
+    assert_eq!(id, "call:parent");
     assert!(first.members.len() < events.len());
     assert!(serde_json::to_vec(&first)?.len() <= demand.max_bytes as usize);
     let mut payload = String::new();
@@ -2749,10 +2754,17 @@ async fn work_page_defers_oversized_payload_and_resumes_at_last_delivered_member
             break;
         }
     }
+    let public: EventPayloadEnvelope = serde_json::from_str(&payload)?;
+    assert_eq!(public.data["legacyInline"], large);
     assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&payload)?["data"]["legacyInline"],
-        large
+        public
+            .bodies
+            .iter()
+            .map(|entry| entry.key.as_str())
+            .collect::<Vec<_>>(),
+        ["tool.arguments"]
     );
+    assert!(!payload.contains("private toolData") && !payload.contains("answer returned"));
     assert!(
         super::TimelineDataLayer::read_body_window(&store.reader(), reference, 0, 65536)
             .await
@@ -2766,17 +2778,17 @@ async fn work_page_defers_oversized_payload_and_resumes_at_last_delivered_member
         .collect::<Vec<_>>();
     let mut cursor = first.next;
     while cursor.is_some() {
-        let page = reader.work_member_page(None, None, cursor, demand).await?;
+        let page = reader
+            .work_member_page(Some(boundary), None, cursor, demand)
+            .await?;
         assert!(serde_json::to_vec(&page)?.len() <= demand.max_bytes as usize);
         ids.extend(page.members.iter().map(|member| member.id().to_owned()));
         cursor = page.next;
     }
-    assert_eq!(
-        ids,
-        (0..events.len())
-            .map(|i| format!("call:work-{i}"))
-            .collect::<Vec<_>>()
-    );
+    let expected = std::iter::once("call:parent".to_owned())
+        .chain((1..events.len()).map(|i| format!("call:work-{i}")))
+        .collect::<Vec<_>>();
+    assert_eq!(ids, expected);
     reader.close().await;
     store.close().await?;
     Ok(())
@@ -2846,6 +2858,105 @@ async fn work_history_keeps_the_indexed_identity_and_valid_state_after_an_invali
         WorkGroupMember::ToolCall { id, status, .. },
         WorkGroupMember::Fallback { id: orphan_id, detail_ref: None, .. },
     ] if id == "call:indexed" && status == "failed" && orphan_id == "invalid-original"));
+    reader.close().await;
+    store.close().await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "explicit 50,001-member SQLite pagination and heap measurement"]
+async fn work_member_pages_scale_without_a_group_cache() -> Result<()> {
+    const TOTAL: usize = 50_001;
+    const PAGE_SIZE: u32 = 32;
+    let directory = tempfile::tempdir()?;
+    let store = HistoryStore::open(
+        &directory.path().join("history.sqlite"),
+        "work-scale",
+        HistoryLimits::default(),
+    )
+    .await?;
+    let db = store.database_id();
+    for start in (0..TOTAL).step_by(1024) {
+        let events = (start..(start + 1024).min(TOTAL))
+            .map(|index| {
+                make_text_event(
+                    &format!("work-{index}"),
+                    HistoryEventKind::ReasoningCompleted,
+                    None,
+                    "bounded",
+                    "turn",
+                    db,
+                )
+            })
+            .collect::<Result<Vec<_>>>()?;
+        store.accept_batch(&events).await?;
+    }
+    let boundary = store
+        .accept_batch(&[make_text_event(
+            "boundary",
+            HistoryEventKind::InputAccepted,
+            Some(ThreadTextChannel::User),
+            "next",
+            "turn",
+            db,
+        )?])
+        .await?[0];
+    let second_group = (0..40)
+        .map(|index| {
+            make_text_event(
+                &format!("next-{index}"),
+                HistoryEventKind::ReasoningCompleted,
+                None,
+                "bounded",
+                "turn",
+                db,
+            )
+        })
+        .collect::<Result<Vec<_>>>()?;
+    store.accept_batch(&second_group).await?;
+    let reader = store.reader();
+    let load = |cursor| {
+        super::TimelineDataLayer::load_work_group_members(
+            &reader,
+            None,
+            Some(boundary),
+            cursor,
+            PAGE_SIZE,
+        )
+    };
+    let started = std::time::Instant::now();
+    let first = load(None).await?;
+    let first_millis = started.elapsed().as_secs_f64() * 1_000.0;
+    let second = load(first.next.clone()).await?;
+    let other = super::TimelineDataLayer::load_work_group_members(
+        &reader,
+        Some(boundary),
+        None,
+        None,
+        PAGE_SIZE,
+    )
+    .await?;
+    assert_eq!(other.members[0].id(), "next-0");
+    assert_eq!(load(first.next.clone()).await?, second);
+
+    let mut total = 0;
+    let mut page = first;
+    let mut pages = 0;
+    loop {
+        pages += 1;
+        assert!(page.members.len() <= PAGE_SIZE as usize);
+        for member in page.members {
+            assert_eq!(member.id(), format!("work-{total}"));
+            total += 1;
+        }
+        let Some(cursor) = page.next else { break };
+        page = load(Some(cursor)).await?;
+    }
+    assert_eq!(total, TOTAL);
+    eprintln!(
+        "history_work_scale members={total} pages={pages} first_ms={first_millis:.2} total_ms={:.2}",
+        started.elapsed().as_secs_f64() * 1_000.0
+    );
     reader.close().await;
     store.close().await?;
     Ok(())
