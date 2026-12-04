@@ -8,6 +8,7 @@ const BUILTINS: &[&Adapter] = &[
     &pl_model_openai_glm::adapter::ADAPTER,
     &pl_model_openai_deepseek::adapter::ADAPTER,
     &pl_model_openai_mimo::adapter::ADAPTER,
+    &pl_model_openai_minimax::adapter::ADAPTER,
     &pl_model_openai_xai::adapter::ADAPTER,
     &pl_model_gemini::adapter::ADAPTER,
 ];

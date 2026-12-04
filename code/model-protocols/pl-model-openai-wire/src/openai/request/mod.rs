@@ -89,10 +89,7 @@ pub fn build_openai_request_body(
     prompt_cache_key: Option<&str>,
     chatgpt: bool,
 ) -> Result<OpenAiRequestBody> {
-    pl_model_wire::service_tiers::validate(model, request.service_tier.as_deref())?;
-    request.validate_replay_spans()?;
-    let messages = messages_after_last_compaction(&request.input);
-    validate_tool_history(&messages)?;
+    validate_request_history(model, request)?;
     match endpoint {
         WireApi::Responses => {
             let crate::model::ModelProtocolOptions::Responses(options) =
@@ -124,19 +121,87 @@ pub fn build_openai_request_body(
             }
             Ok(OpenAiRequestBody::Responses(body))
         }
-        WireApi::ChatCompletions => {
-            let mut body = to_object_map(&ChatRequestBody::from_request(
-                request,
-                model,
-                instruction_role,
-            )?)?;
-            finalize_body(&mut body, model, request);
-            Ok(OpenAiRequestBody::Chat(body))
-        }
+        WireApi::ChatCompletions => build_chat(request, model, instruction_role, false),
         WireApi::GeminiGenerateContent => Err(protocol_error(
             "OpenAI wire codec does not handle gemini_generate_content",
         )),
     }
+}
+
+fn validate_request_history(model: &ModelDefinition, request: &CompletionRequest) -> Result<()> {
+    pl_model_wire::service_tiers::validate(model, request.service_tier.as_deref())?;
+    request.validate_replay_spans()?;
+    validate_tool_history(&messages_after_last_compaction(&request.input))
+}
+
+fn build_chat(
+    request: &CompletionRequest,
+    model: &ModelDefinition,
+    instruction_role: InstructionWireRole,
+    preflight: bool,
+) -> Result<OpenAiRequestBody> {
+    let mut body = to_object_map(&ChatRequestBody::from_request(
+        request,
+        model,
+        instruction_role,
+        preflight,
+    )?)?;
+    finalize_body(&mut body, model, request);
+    Ok(OpenAiRequestBody::Chat(body))
+}
+
+pub(crate) fn build_protected_chat(
+    input: &pl_model_wire::wire_codec::EncodeHttpRequestInput<'_>,
+    preflight: bool,
+) -> Result<OpenAiRequestBody> {
+    if input.is_compaction || input.compaction_body.is_some() {
+        return Err(protocol_error(
+            "this Chat dialect does not support remote compaction",
+        ));
+    }
+    validate_request_history(input.model, input.request)?;
+    let modifies_messages =
+        |path: &str| path.split('.').find(|segment| !segment.is_empty()) == Some("messages");
+    let effort = input
+        .request
+        .reasoning
+        .as_ref()
+        .and_then(|reasoning| reasoning.effort.as_deref());
+    let parameter_overrides_messages = effort.is_some_and(|effort| {
+        input
+            .model
+            .parameters()
+            .filter(|parameter| parameter.name == "effort")
+            .any(|parameter| {
+                parameter.wire_for(effort).is_some_and(|wire| {
+                    wire.set
+                        .iter()
+                        .any(|assignment| modifies_messages(&assignment.path))
+                        || wire.remove.iter().any(|path| modifies_messages(path))
+                })
+            })
+    });
+    if input
+        .model
+        .extra
+        .binding
+        .request
+        .body
+        .contains_key("messages")
+        || parameter_overrides_messages
+    {
+        return Err(protocol_error(
+            "this Chat dialect requires typed messages; request body and parameters cannot override messages",
+        ));
+    }
+    build_chat(
+        input.request,
+        input.model,
+        input
+            .endpoint
+            .instruction_wire_role(WireApi::ChatCompletions),
+        preflight,
+    )
 }
 
 fn apply_responses_max_tokens_field(

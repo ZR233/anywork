@@ -11,6 +11,9 @@ impl ModelRuntime {
         request: &mut CompletionRequest,
         context: &ModelInvocationContext,
     ) -> std::result::Result<(), (CompletionFailure, bool)> {
+        self.endpoint
+            .validate_bound_headers(&self.model.extra.binding.request.headers)
+            .map_err(|error| (error.into(), true))?;
         let prepare = self.prepare_file_parts(request, context);
         let result = if let Some(token) = &context.cancellation {
             tokio::select! {

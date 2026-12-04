@@ -13,31 +13,62 @@ use serde_json::Value;
 
 use crate::openai::sse::{OpenAiStreamDecoder, SseStreamEvent};
 use crate::openai::usage::ProviderTokenUsage;
-use crate::openai::{OpenAiRequestBody, build_request, validate_chatgpt_request};
+use crate::openai::{
+    OpenAiRequestBody, build_protected_chat, build_request, validate_chatgpt_request,
+};
 
 pub static OPENAI_WIRE_CODEC: OpenAiWireCodec = OpenAiWireCodec {
     responses_argument_normalizer: None,
+    chat_only_body: None,
 };
 
 type ArgumentNormalizer = fn(&str, &str) -> Option<String>;
+type ChatBodyPolicy =
+    fn(&EncodeHttpRequestInput<'_>, &mut serde_json::Map<String, Value>) -> Result<()>;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct OpenAiWireCodec {
     responses_argument_normalizer: Option<ArgumentNormalizer>,
+    chat_only_body: Option<ChatBodyPolicy>,
 }
 
 impl OpenAiWireCodec {
+    /// A Chat-only dialect that validates its fully assembled HTTP body.
+    pub const fn chat_only(policy: ChatBodyPolicy) -> Self {
+        Self {
+            responses_argument_normalizer: None,
+            chat_only_body: Some(policy),
+        }
+    }
+
     /// Installs a provider-specific correction for complete Responses function arguments.
     pub const fn with_responses_argument_normalizer(normalizer: ArgumentNormalizer) -> Self {
         Self {
             responses_argument_normalizer: Some(normalizer),
+            chat_only_body: None,
         }
     }
 }
 
+fn prepare_protected_chat(
+    policy: ChatBodyPolicy,
+    input: &EncodeHttpRequestInput<'_>,
+    preflight: bool,
+) -> Result<OpenAiRequestBody> {
+    let mut body = build_protected_chat(input, preflight)?;
+    body.reject_reserved_instruction_channel()?;
+    body.validate_prompt_cache_key(input.prompt_cache_key)?;
+    if let OpenAiRequestBody::Chat(map) = &mut body {
+        policy(input, map)?;
+    }
+    body.sent_model()?;
+    Ok(body)
+}
+
 impl WireCodec for OpenAiWireCodec {
     fn supports_wire_api(&self, api: WireApi) -> bool {
-        matches!(api, WireApi::Responses | WireApi::ChatCompletions)
+        api == WireApi::ChatCompletions
+            || (api == WireApi::Responses && self.chat_only_body.is_none())
     }
 
     fn validate_context_items(&self, api: WireApi, items: &[ModelContextItem]) -> Result<()> {
@@ -122,27 +153,67 @@ impl WireCodec for OpenAiWireCodec {
         Ok(())
     }
 
+    fn preflight(
+        &self,
+        endpoint: &ProtocolEndpoint,
+        model: &ModelDefinition,
+        request: &CompletionRequest,
+    ) -> Result<()> {
+        if let Some(policy) = self.chat_only_body {
+            if !request.wire_parts.is_empty() {
+                return Err(pl_model_wire::provider_error::invalid_request(
+                    "caller-supplied wire parts are not accepted by this Chat dialect; provide typed attachment sources",
+                )
+                .into());
+            }
+            prepare_protected_chat(
+                policy,
+                &EncodeHttpRequestInput {
+                    endpoint,
+                    model,
+                    request,
+                    prompt_cache_key: None,
+                    compaction_body: None,
+                    is_compaction: false,
+                },
+                true,
+            )?;
+        }
+        Ok(())
+    }
+
     fn encode_http_request(
         &self,
         input: EncodeHttpRequestInput<'_>,
     ) -> Result<PreparedHttpRequest> {
         let api = input.model.extra.binding.transport.protocol;
-        let mut body = build_request(
-            api,
-            input.endpoint.instruction_wire_role(api),
-            input.request,
-            input.model,
-            input.prompt_cache_key,
-            input.endpoint.authorization.is_some(),
-        )?;
-        if let Some(compaction_body) = input.compaction_body {
-            body.apply_compaction_body(compaction_body);
+        if !self.supports_wire_api(api) {
+            return Err(pl_model_wire::provider_error::invalid_request(
+                "unsupported OpenAI wire API",
+            )
+            .into());
         }
-        body.reject_reserved_instruction_channel()?;
-        body.validate_prompt_cache_key(input.prompt_cache_key)?;
-        if input.is_compaction {
-            body.prepare_compaction();
-        }
+        let body = if let Some(policy) = self.chat_only_body {
+            prepare_protected_chat(policy, &input, false)?
+        } else {
+            let mut body = build_request(
+                api,
+                input.endpoint.instruction_wire_role(api),
+                input.request,
+                input.model,
+                input.prompt_cache_key,
+                input.endpoint.authorization.is_some(),
+            )?;
+            if let Some(compaction_body) = input.compaction_body {
+                body.apply_compaction_body(compaction_body);
+            }
+            body.reject_reserved_instruction_channel()?;
+            body.validate_prompt_cache_key(input.prompt_cache_key)?;
+            if input.is_compaction {
+                body.prepare_compaction();
+            }
+            body
+        };
         let sent_model = body.sent_model()?;
         let sse_content_type = if input.endpoint.authorization.is_some() {
             SseContentTypePolicy::AllowMissingForChatGpt

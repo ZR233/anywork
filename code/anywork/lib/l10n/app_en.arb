@@ -89,6 +89,7 @@
   "accountsQueryIdle": "Usage has not been checked yet.",
   "accountsQueryUnsupported": "Usage queries are not supported by this account.",
   "accountsQueryFailed": "Could not refresh usage.",
+  "accountsQueryConfigurationFailed": "Check the account settings and credentials.",
   "accountsUsageLastGood": "Showing the last successful data.",
   "accountsLoading": "Loading accounts…",
   "accountsRetry": "Retry",

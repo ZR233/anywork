@@ -197,6 +197,10 @@ Runtime 发布的目录修订同时覆盖完整的能力补齐后快照与 `pl-m
 
 路由解析根据当前路由选中的模型绑定与连接覆盖（`connection_overrides`）确定传输协议（`Responses`、`ChatCompletions` 或 `GeminiGenerateContent`）与连接方式（`HTTP` 或 `WS`），再结合账号的厂商协议适配、端点地址、凭据头方案（`AuthorizationBearer` 或 Google `XGoogApiKey`）、凭据与服务能力组装为运行时路由；合法传输组合矩阵为 `Responses + WS/HTTP`、`ChatCompletions + HTTP` 与 `GeminiGenerateContent + HTTP`。内置 `vertex-ai`（环境变量 `GCP_API_KEY`，关闭在线 `/models` 发现）与 `gemini`（环境变量 `GEMINI_API_KEY`，支持 `/models` 分页发现）两个模板共用 `protocol = "gemini"`。
 
+MiniMax 的按量模板 `minimax`／`minimax-cn` 与订阅模板 `minimax-m-plan`／`minimax-cn-m-plan` 同用 `protocol = "minimax"` 与 HTTP Chat Completions。按量和订阅凭据独立，模板决定默认计费意图和用量查询种类；明确属于另一类型的 Key 被拒绝，不根据 Key 选择或切换付费模板。两种计费方式共用同区模型定义和参考费率，订阅默认不生成按量费用估算；用户显式选择 `metered` 时，参考价只用于[本地费用估算](./06-model.md#本地费用估算与历史账单不可变性)，不改变凭据、用量查询或实际扣费。需要更换区域时选择对应的模板和凭据，不把另一地区的费率和端点混用。原生视频上传仅在官方端点使用，账号端点改为网关时不继承超出通用聊天 API 的上传能力。
+
+MiniMax 账号用量按模板和地区分派：按量读同区官方 `/account/query_balance` 的余额快照，订阅读 `/v1/token_plan/remains` 的额度窗口，不读取控制台 Cookie、交易明细或跨区探测。用量查询只发送到官方端点，不经自定义网关或重定向转交凭据。返回的可用金额、已用比例和重置时间各按原契约映射；无可验证的币种、计数或无限窗口不伪造为普通读数。多模型共享的窗口不累计两次，查询身份变更不复用另一账号、地区或凭据代次的观测。
+
 账号端点服务能力与单模型能力严格区分：账号服务能力表征服务端点是否支持 Responses 托管工具（hosted tools）、托管或独立联网搜索（携带 `OpenAIResponses` 或 `DeepSeekResponses` 方言）以及图像生成（携带 `Images` 方言与生图模型前缀）；模型能力则表征当前模型自身是否支持原生搜索、函数调用或多模态输入。官方 OpenAI 端点默认开启 Responses 托管工具，若用户覆盖为自定义 `base_url` 则默认关闭；xAI 权威端点默认继承 `prompt_cache_key` 缓存方言，若覆盖为非权威 `base_url` 则由 `TemplateDefaults` 自动撤销该缓存方言。自定义 Responses 服务确认支持缓存键后，可通过现有 `capabilities.source = "explicit"` 与 `capabilities.prompt_cache.dialect = "open_ai_prompt_cache_key"` 声明；这不启用其他未声明的服务能力。每个智能体的缓存归属由运行时按 Thread 生成，用户配置、模型固定 body 和参数映射不提供原始键覆盖入口。
 
 内置、在线和手填模型统一解析为 `ModelDefinition`。账号配置中的手填条目以 `base.slug` 为身份，可按需声明 Codex 基础字段与项目扩展字段。项目能力声明补充可发送的模态、来源、编码与体积限制，纯文本路由只需账号连接信息与模型标识。完整字段与合成顺序见[模型定义](./06-model.md#67-模型目录启用资格与远程压缩)。

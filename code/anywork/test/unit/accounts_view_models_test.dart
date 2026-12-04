@@ -3447,6 +3447,56 @@ void main() {
     );
     expect(h.usage.state.value.value![id]!.phase, AccountUsagePhase.succeeded);
   });
+  test(
+    'usage distinguishes account configuration from a retryable query failure',
+    () {
+      const id = NativeAccountIdentity('native');
+      final summary = vmSummary(id);
+      final l10n = AppLocalizationsZh();
+      final lastGood = AccountUsageSuccess(
+        checkedAt: 100,
+        value: AccountBalance(
+          available: true,
+          balances: const [
+            AccountMoneyBalance(
+              currency: '',
+              total: '0.75',
+              granted: '',
+              toppedUp: '',
+            ),
+          ],
+        ),
+      );
+      for (final (code, retryable, message) in [
+        (AccountUsageFailureCode.configuration, false, '请检查账号配置和凭据。'),
+        (AccountUsageFailureCode.query, true, l10n.accountsQueryFailed),
+      ]) {
+        final value = projectUsage(
+          summary,
+          AccountResource(
+            stamp: vmStamp,
+            value: {
+              id: AccountUsageObservation(
+                identity: id,
+                queryRevision: summary.usageQueryRevision!,
+                revision: 2,
+                phase: AccountUsagePhase.failed,
+                failure: AccountUsageFailure(code: code, retryable: retryable),
+                lastGood: lastGood,
+              ),
+            },
+          ),
+          const {},
+          accountStrings(l10n),
+        );
+        expect(value.phase, AccountQueryPhase.failed, reason: code.name);
+        expect(value.error, message, reason: code.name);
+        expect(value.canRetry, retryable, reason: code.name);
+        expect(value.hasLastGood, isTrue);
+        expect(value.balances.single.total, '0.75');
+      }
+    },
+  );
   test('readout is explicit, bounded and invalidated across catalog identity; stale completion cannot replace a new request', () async {
     final h = AccountsVmHarness();
     addTearDown(h.dispose);

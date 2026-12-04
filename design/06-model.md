@@ -124,6 +124,8 @@ ChatGPT 订阅请求在既有协议编解码与唯一模型运行时中适配，
 
 `Adapter` 将 `WireCodec`、`ProviderErrorPolicy` 与 `ProtocolFiles` 组合绑定。codec 解释外层格式；`ProtocolFiles` 负责按端点与模型声明组装有序文件交付候选表（`FileMethod<NativeFileIo, WirePart>`，采用原生 RPITIT + `Send` 与库内私有擦除，禁用 `#[async_trait]`）；供应商策略使用本地类型化错误解释业务语义；运行时独占重放资格、预算及恢复决定。新增协议的附件方式（如自定义 Files API、内联编码、外部上传或私有 wire 片段）只需实现对应 trait 并在 `Adapter` / `ProtocolRegistry` 登记一次，附件规划器、执行管线与回退引擎零中央分支。共享 Chat/Responses 结构在 `pl-model-openai-wire` 复用，供应商业务码留在各协议 crate；上层不枚举供应商。
 
+发送前，运行时先用绑定 codec 的 `preflight` 执行无需网络或附件物化的请求约束校验。像 MiniMax 的推理控制和协议保留字段等可预先拒绝的错误，不得等到托管上传已发生才报错。若账号有专用凭据约束，校验覆盖实际选中的请求头；模型级覆盖不能使公开 SDK 调用或托管上传绕过账号约束。
+
 策略区分已识别错误、未识别结构和已确认结构损坏。明确失败的 HTTP 状态或流事件即使未识别业务结构也须产生通用失败；完整坏帧不得退化成 EOF。已识别的业务原因优先于宽泛 HTTP 状态，未知原因保持未知；不按消息文案、模型名或 URL 猜测。供应商数字码、字符串码、错误类型、状态和安全诊断保留来源。
 
 无须请求现场且信息完整的本地错误以具体 `From` 转为通用分类结果；可失败解码使用 `Result`/`TryFrom`。阶段、请求标识、HTTP 状态和收到提示时刻由显式上下文装配入口附齐，不在无上下文转换中填默认事实。`ProviderFailure` 是唯一跨层失败语义，转换为 `PureError` 不丢字段；规范失败事件、累积器和回执只传递既有分类，不再次按原始 code 推断。Core 的类型化结果由模型适配层映射，不引入 Core 对供应商或 `pl-protocol` 的依赖。
@@ -243,9 +245,10 @@ Codex 目录用 `input_modalities` 描述模型可处理的文本与图像。Res
 
 `show_files` 按 [09](./09-tool-runtime.md) 保存用户展示事实，并向模型提供有界的逐项结果摘要。归档项保留精确字节和原资源引用。待下载项和网络图片保留来源元数据，分别由桌面下载操作和图片呈现读取。上述来源信息归展示回执所有，文件内容和来源定位都不会作为模型多模态输入或随文件名发送至外部渠道。
 
-### 各厂商图像传输路线
+### 各厂商媒体传输路线
 
 - **OpenAI**：Responses 协议使用 `input_image`，Chat Completions 协议使用 `image_url`。
+- **MiniMax（OpenAI Chat Completions）**：图片使用 `image_url`，视频使用 `video_url`。官方端点的本地视频可使用 `POST /v1/files/upload`，其 `purpose` 固定为 `video_understanding`，聊天引用为 `video_url.url = "mm_file://{file_id}"`。上传引用是有期限的账号内优化，不是历史事实；重放保留资源快照，按该账号当前能力重新准备，已知过期的引用不再复用。上传结果不明时遵循统一的副作用保护，不换表示盲目重发。远程媒体必须符合对应 URL 限制，自定义端点不继承托管上传；实际限制取宿主、传输和模型约束的交集。其他 Files API 用途不属于聊天输入。
 - **智谱（GLM-5.3-Flash）**：当前声明支持 `text` 与 `image`。通用 Chat API 下远程图片首发优先使用 URL，本地图片及历史重放统一使用 Data URL；Coding Plan 的 Responses 端点则使用 `input_image`。
 - **DeepSeek（DeepSeek V4.1 Flash）**：声明支持 `text` 与 `image`，通过 Responses `input_image` 发送。首发优先级依次为「账号文件上传（`file_id`） → 远程 URL → Data URL」，历史重放优先级为「账号文件上传 → Data URL」。受支持的快照格式固定为 JPEG、PNG、GIF、WebP；针对官方对图片数量与边长的分档限制，规范档案统一采用全批次通用的 4096 像素最大边长与 32 MiB 单批快照总字节上限，确保转换为 Data URL 重放时不会突破接口的 48 MiB 请求体上限。
 
@@ -264,6 +267,8 @@ Codex 目录用 `input_modalities` 描述模型可处理的文本与图像。Res
 | `observation` | 在线缓存中记录哪些字段由服务端声明、获取顺序及独立的参数默认值。用户配置只保存声明的 `base`、`extra` 和账号上的独立覆盖。 |
 
 默认向每个 OpenAI 兼容账号的模型列表端点发送 `GET /models?client_version=0.170.0`。服务端以 400 或 422 拒绝扩展查询时，在同一时限内重试标准 `GET /models`。已配置的模型调用独立于同步结果。同一账号的手填字段优先，其次是在线明确声明的字段和内置值。成功观察整体替换在线成员，保留手填和内置成员。同步失败继续使用上次成功缓存；首次失败仍可用本地声明。HTTP 304 复用同一查询的缓存，目录格式升级后重新获取 ETag。
+
+MiniMax 使用官方标准 `GET /models`。该目录只提供模型标识等基础元数据，不声明推理、输入限制或费率。内置定义及费率按账号所属区域提供；官网标为旧款的模型可作为在线成员保留，并不因此成为内置或推荐项。聊天使用 `max_completion_tokens`，同一轮工具回传时重放该轮的 `reasoning_content` 与工具调用。其官方缓存自动命中，`prompt_tokens` 已含 `prompt_tokens_details.cached_tokens`，命中部分单独按缓存读取价格计算。
 
 模型基础提示词可由同账号的手填模型定义或内置目录提供。账号应用在线目录时忽略 `model_messages.instructions_template`，实时查询和已保存的在线目录缓存遵循同一规则。基础提示词的选用顺序见 [20.6 提示词配置](./20-config.md#206-提示词配置)。
 
@@ -331,6 +336,7 @@ Codex 目录用 `input_modalities` 描述模型可处理的文本与图像。Res
 | `GLM-5.3` / `GLM-5.3-Flash`（通用 Chat API） | `low` / `high` / `max` | 三档均设置 `reasoning_effort` + `thinking.type = enabled` + `thinking.clear_thinking = false` | — |
 | `GLM-5.3` / `GLM-5.3-Flash`（Coding Plan Responses） | `low` / `high` / `max` | `reasoning.effort` = 选中值 | — |
 | MiMo | `disabled` / `enabled` | `thinking.type` = 选中值 | — |
+| MiniMax 内置聊天模型 | `low` / `medium` / `high` / `xhigh` / `max`（默认 `max`） | `reasoning_effort` = 选中值，保持 adaptive thinking；推理输出使用 `reasoning_content` | — |
 
 内置模型的候选值按思考强度从弱到强排列，在线发现的候选集保持服务端返回的原始顺序。内部摘要类辅助请求（如会话自动生成标题）复用探索智能体（`explorer`）路由所绑定的模型，并固定选取该模型候选列表的首项（最轻量档位）。
 

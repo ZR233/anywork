@@ -246,6 +246,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get accountsQueryFailed => '刷新用量失败。';
 
   @override
+  String get accountsQueryConfigurationFailed => '请检查账号配置和凭据。';
+
+  @override
   String get accountsUsageLastGood => '已保留最近成功的数据。';
 
   @override

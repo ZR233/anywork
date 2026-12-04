@@ -54,6 +54,41 @@ pub fn bind_media(
     supported: fn(MediaWireFormat, MediaRepresentation) -> bool,
     upload: Option<(&'static FileUploadService, UploadSemantics)>,
 ) -> pl_protocol::Result<BoundMethods<NativeFileIo, WirePart>> {
+    bind_media_with_policy(
+        endpoint,
+        model,
+        format,
+        supported,
+        upload,
+        MediaDeliveryPolicy::default(),
+    )
+}
+
+/// Additional provider limits for the shared media negotiator. Host limits are always retained.
+pub struct MediaDeliveryPolicy {
+    pub max_wire_bytes: Option<u64>,
+    pub item_limit: fn(MediaWireFormat, MediaRepresentation) -> Option<u64>,
+    pub mix_representations: bool,
+}
+
+impl Default for MediaDeliveryPolicy {
+    fn default() -> Self {
+        Self {
+            max_wire_bytes: None,
+            item_limit: |_, _| None,
+            mix_representations: false,
+        }
+    }
+}
+
+pub fn bind_media_with_policy(
+    endpoint: &ProtocolEndpoint,
+    model: &ModelDefinition,
+    format: FormatMedia,
+    supported: fn(MediaWireFormat, MediaRepresentation) -> bool,
+    upload: Option<(&'static FileUploadService, UploadSemantics)>,
+    delivery_policy: MediaDeliveryPolicy,
+) -> pl_protocol::Result<BoundMethods<NativeFileIo, WirePart>> {
     let upload = upload.filter(|(service, _)| service.id == endpoint.service_capabilities.files);
     if endpoint.service_capabilities.files != FileUploadCapability::NONE && upload.is_none() {
         return Err(PureError::ConfigError(
@@ -65,7 +100,13 @@ pub fn bind_media(
     let mut methods = Vec::new();
     let mut limits = vec![
         (BATCH_BYTES, MAX_BATCH_BYTES),
-        (WIRE_BYTES, MAX_WIRE_BYTES),
+        (
+            WIRE_BYTES,
+            delivery_policy
+                .max_wire_bytes
+                .unwrap_or(MAX_WIRE_BYTES)
+                .min(MAX_WIRE_BYTES),
+        ),
         (SLOTS, 256),
         (LOCATION_BYTES, 1024 * 1024),
     ];
@@ -115,7 +156,10 @@ pub fn bind_media(
                 representation,
                 first,
                 replay,
-                item_bytes,
+                item_bytes: (delivery_policy.item_limit)(profile.wire, representation)
+                    .unwrap_or(item_bytes)
+                    .min(item_bytes),
+                mix_representations: delivery_policy.mix_representations,
                 policy: policy.clone(),
                 allow_local: capability.supports_source(ModelInputSource::Local),
                 allow_url: capability.supports_source(ModelInputSource::RemoteUrl),
@@ -193,6 +237,7 @@ struct MediaMethod {
     first: Option<u16>,
     replay: Option<u16>,
     item_bytes: u64,
+    mix_representations: bool,
     policy: ModelInputLimits,
     allow_local: bool,
     allow_url: bool,
@@ -278,7 +323,14 @@ impl FileMethod<NativeFileIo, WirePart> for MediaMethod {
             .wire_bound(bytes)
             .ok_or("attachment wire cost overflow")?;
         let keys = modality_keys(self.modality);
-        let mut compatible = vec![(keys.group, Self::id(self))];
+        // A representation-specific group permits mixing without losing batch-wide
+        // exclusion when this method reports that the endpoint can't perform it.
+        let group = if self.mix_representations {
+            Self::id(self)
+        } else {
+            keys.group
+        };
+        let mut compatible = vec![(group, Self::id(self))];
         if self.single_modality {
             compatible.push(("native.modality", keys.group));
         }
@@ -339,7 +391,7 @@ impl FileMethod<NativeFileIo, WirePart> for MediaMethod {
         let bound = self
             .wire_bound(file.bytes.unwrap_or(self.item_bytes))
             .expect("bounded model media size");
-        if !fits(&part, bound) {
+        if !json_fits(&part, bound) {
             let error = "prepared attachment exceeds its reserved wire budget".into();
             return Err(if handle.is_some() {
                 MethodFailure::UnknownEffect(error)
@@ -399,7 +451,7 @@ impl FileMethod<NativeFileIo, WirePart> for LocationMethod {
             MediaDelivery::Location(&text),
         )
         .map_err(|error| MethodFailure::Failed(Box::new(error)))?;
-        if !fits(&part, MAX_REFERENCE_WIRE) {
+        if !json_fits(&part, MAX_REFERENCE_WIRE) {
             return Err(MethodFailure::Failed(
                 "prepared location exceeds its reserved wire budget".into(),
             ));
@@ -408,7 +460,8 @@ impl FileMethod<NativeFileIo, WirePart> for LocationMethod {
     }
 }
 
-fn fits(part: &Map<String, Value>, limit: u64) -> bool {
+/// Count the compact JSON encoding against a byte budget, without allocating it.
+pub fn json_fits(value: &impl serde::Serialize, limit: u64) -> bool {
     // Count JSON without allocating a second copy of an inline data URL.
     struct Counter(u64);
     impl std::io::Write for Counter {
@@ -423,5 +476,5 @@ fn fits(part: &Map<String, Value>, limit: u64) -> bool {
             Ok(())
         }
     }
-    serde_json::to_writer(Counter(limit), part).is_ok()
+    serde_json::to_writer(Counter(limit), value).is_ok()
 }

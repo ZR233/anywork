@@ -557,6 +557,12 @@ abstract class AppLocalizations {
   /// **'Could not refresh usage.'**
   String get accountsQueryFailed;
 
+  /// No description provided for @accountsQueryConfigurationFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Check the account settings and credentials.'**
+  String get accountsQueryConfigurationFailed;
+
   /// No description provided for @accountsUsageLastGood.
   ///
   /// In en, this message translates to:

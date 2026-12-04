@@ -11,6 +11,7 @@ import 'package:anywork/src/features/settings/accounts/views/account_details_vie
 import 'package:anywork/src/features/settings/accounts/views/acp_account_editor_view.dart';
 import 'package:anywork/src/features/settings/accounts/widgets/account_models_view.dart';
 import 'package:anywork/src/features/settings/accounts/widgets/account_usage_metrics.dart';
+import 'package:anywork/src/features/settings/accounts/widgets/account_usage_view.dart';
 import 'package:anywork/src/features/settings/statistics/view_models/statistics_repository_provider.dart';
 import 'package:anywork/src/infrastructure/demo/statistics/demo_statistics_feed.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
@@ -24,6 +25,89 @@ import '../support/acp_scene_transport.dart';
 import '../support/pump_client_future.dart';
 
 void main() {
+  testWidgets(
+    'account usage renders known and unknown currencies without fake separators',
+    (tester) async {
+      const quota = AccountQuotaPresentation(
+        label: '30-day window',
+        remaining: '32%',
+        remainingFraction: .32,
+        resetLabel: 'resets soon',
+      );
+      Widget app(AccountUsagePresentation value) => MaterialApp(
+        locale: const Locale('en'),
+        localizationsDelegates: [
+          AppLocalizations.delegate,
+          ...GlobalMaterialLocalizations.delegates,
+        ],
+        supportedLocales: AppLocalizations.supportedLocales,
+        theme: ThemeData(
+          extensions: const [
+            StudioSemanticColors(
+              eyeAccent: Colors.blue,
+              activeIndicator: Colors.green,
+              success: Colors.green,
+              successContainer: Colors.green,
+              warning: Colors.orange,
+              warningContainer: Colors.orange,
+            ),
+          ],
+        ),
+        home: Scaffold(
+          body: AccountUsageView(
+            key: const ValueKey('account-usage'),
+            value: value,
+          ),
+        ),
+      );
+
+      await tester.pumpWidget(
+        app(
+          const AccountUsagePresentation(
+            phase: AccountQueryPhase.ready,
+            balances: [AccountCurrencyBalance(currency: 'USD', total: '12.50')],
+            quotas: [quota],
+          ),
+        ),
+      );
+      final strings = AppLocalizations.of(
+        tester.element(find.byType(AccountUsageView)),
+      );
+      expect(
+        find.text('${strings.settingsUsageAvailableBalance} · USD'),
+        findsOneWidget,
+      );
+      expect(find.text(r'$ 12.50'), findsOneWidget);
+      expect(find.text('30-day window'), findsOneWidget);
+      expect(find.text('${strings.accountsRemaining} 32%'), findsOneWidget);
+      expect(find.byType(LinearProgressIndicator), findsOneWidget);
+      expect(
+        find.text(strings.settingsUsageReset('resets soon')),
+        findsOneWidget,
+      );
+
+      await tester.pumpWidget(
+        app(
+          const AccountUsagePresentation(
+            phase: AccountQueryPhase.ready,
+            balances: [AccountCurrencyBalance(currency: '', total: '9.25')],
+            quotas: [quota],
+          ),
+        ),
+      );
+      expect(find.text(strings.settingsUsageAvailableBalance), findsOneWidget);
+      expect(
+        find.text('${strings.settingsUsageAvailableBalance} · '),
+        findsNothing,
+      );
+      expect(find.text('9.25'), findsOneWidget);
+      expect(find.text(r'$ 9.25'), findsNothing);
+      expect(find.text('30-day window'), findsOneWidget);
+      expect(find.text('${strings.accountsRemaining} 32%'), findsOneWidget);
+      expect(find.byType(LinearProgressIndicator), findsOneWidget);
+    },
+  );
+
   testWidgets('renders all ACP quota groups without inventing unknown values', (
     tester,
   ) async {

@@ -270,6 +270,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get accountsQueryFailed => 'Could not refresh usage.';
 
   @override
+  String get accountsQueryConfigurationFailed =>
+      'Check the account settings and credentials.';
+
+  @override
   String get accountsUsageLastGood => 'Showing the last successful data.';
 
   @override

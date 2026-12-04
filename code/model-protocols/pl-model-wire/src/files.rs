@@ -22,6 +22,9 @@ pub struct FileUploadRequest<'a> {
     pub now: i64,
 }
 
+/// Do not start a request with a hosted reference about to expire.
+pub const UPLOAD_EXPIRY_SAFETY_SECONDS: i64 = 60;
+
 pub struct UploadedFile {
     pub id: String,
     pub expires_at: i64,
@@ -374,7 +377,7 @@ impl UploadCache {
             let mut wait = {
                 let mut cache = self.0.lock().expect("upload cache lock");
                 match cache.get(&key) {
-                    Some(UploadState::Ready(file)) if file.expires_at > now.saturating_add(60) => return Ok(UploadAccess::Ready(file.id.clone())),
+                    Some(UploadState::Ready(file)) if file.expires_at > now.saturating_add(UPLOAD_EXPIRY_SAFETY_SECONDS) => return Ok(UploadAccess::Ready(file.id.clone())),
                     Some(UploadState::Unsupported) => return Err(upload_unsupported()),
                     Some(UploadState::Unknown) => return Err(MethodFailure::UnknownEffect(Box::new(PureError::HttpError("previous attachment upload outcome is unknown; start a new model session before uploading again".into())))),
                     Some(UploadState::InFlight(sender)) => sender.subscribe(),
@@ -409,7 +412,9 @@ impl UploadCache {
 }
 
 mod media;
-pub use media::{FormatMedia, MediaDelivery, bind_media};
+pub use media::{
+    FormatMedia, MediaDelivery, MediaDeliveryPolicy, bind_media, bind_media_with_policy, json_fits,
+};
 
 #[cfg(test)]
 mod tests {
@@ -444,6 +449,38 @@ mod tests {
             panic!("a waiter must reuse the receipt")
         };
         assert_eq!(id, "the-only-handle");
+    }
+
+    #[tokio::test]
+    async fn ready_upload_requires_refresh_at_the_safety_boundary() {
+        let cache = UploadCache::default();
+        let cancellation = CancellationToken::new();
+        let UploadAccess::Owner(owner) = cache.acquire(key(), 0, &cancellation).await.unwrap()
+        else {
+            panic!("first caller must own the upload");
+        };
+        owner.finish(Some(UploadState::Ready(UploadedFile {
+            id: "old".into(),
+            expires_at: 1000,
+        })));
+        let UploadAccess::Ready(id) = cache.acquire(key(), 939, &cancellation).await.unwrap()
+        else {
+            panic!("receipt still has more than 60 seconds left");
+        };
+        assert_eq!(id, "old");
+        let UploadAccess::Owner(owner) = cache.acquire(key(), 940, &cancellation).await.unwrap()
+        else {
+            panic!("near expiry must acquire a fresh upload instead of returning the old one");
+        };
+        owner.finish(Some(UploadState::Ready(UploadedFile {
+            id: "fresh".into(),
+            expires_at: 2000,
+        })));
+        let UploadAccess::Ready(id) = cache.acquire(key(), 940, &cancellation).await.unwrap()
+        else {
+            panic!("new receipt must be reused");
+        };
+        assert_eq!(id, "fresh");
     }
 
     #[tokio::test]

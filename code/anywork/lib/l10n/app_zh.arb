@@ -89,6 +89,7 @@
   "accountsQueryIdle": "尚未查询用量。",
   "accountsQueryUnsupported": "此账号暂不支持用量查询。",
   "accountsQueryFailed": "刷新用量失败。",
+  "accountsQueryConfigurationFailed": "请检查账号配置和凭据。",
   "accountsUsageLastGood": "已保留最近成功的数据。",
   "accountsLoading": "正在加载账号…",
   "accountsRetry": "重试",

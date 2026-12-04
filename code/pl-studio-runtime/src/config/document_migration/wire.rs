@@ -612,6 +612,8 @@ pub enum ProtocolKind {
     MiMo,
     Xai,
     Gemini,
+    #[serde(rename = "minimax")]
+    MiniMax,
     #[default]
     OpenAiCompatible,
 }

@@ -64,6 +64,28 @@ pub async fn read_response_error(
     diagnostics: Option<&RequestDiagnostics>,
     headers_received: ErrorObservedAt,
 ) -> HttpResponseFailure {
+    read_response_error_with_observation(
+        response,
+        binding,
+        stage,
+        diagnostics,
+        headers_received,
+        |_| (),
+    )
+    .await
+    .0
+}
+
+/// Inspects a bounded, complete error receipt without retaining its unredacted payload in
+/// diagnostics. Incomplete bodies never yield an observation.
+pub async fn read_response_error_with_observation<T>(
+    response: reqwest::Response,
+    binding: Option<ErrorPolicyBinding<'_>>,
+    stage: ProviderFailureStage,
+    diagnostics: Option<&RequestDiagnostics>,
+    headers_received: ErrorObservedAt,
+    observe: impl FnOnce(&[u8]) -> T,
+) -> (HttpResponseFailure, Option<T>) {
     let status = response.status().as_u16();
     let headers = response.headers().clone();
     let mut body = Vec::new();
@@ -111,6 +133,7 @@ pub async fn read_response_error(
         header_retry: ObservedRetry::from_headers(&headers, headers_received),
         redact: &redact,
     };
+    let observation = body_complete.then(|| observe(&body));
     let mut failure = response_failure(binding, &body, &context);
     // Failed HTTP status and headers are still useful when reading the error body failed.
     if let Some(body_failure) = body_failure {
@@ -119,10 +142,13 @@ pub async fn read_response_error(
             .push_str(&format!("; {}", redact(&body_failure.to_string())));
         failure = failure.with_source(body_failure);
     }
-    HttpResponseFailure {
-        failure,
-        body_complete,
-    }
+    (
+        HttpResponseFailure {
+            failure,
+            body_complete,
+        },
+        observation,
+    )
 }
 
 /// Classifies a buffered failed HTTP response or a successful non-streaming response

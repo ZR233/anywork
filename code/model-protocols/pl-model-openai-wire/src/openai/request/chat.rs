@@ -46,6 +46,7 @@ impl ChatRequestBody {
         request: &CompletionRequest,
         model: &ModelDefinition,
         instruction_role: InstructionWireRole,
+        preflight: bool,
     ) -> Result<Self> {
         let crate::model::ModelProtocolOptions::ChatCompletions(options) =
             &model.extra.binding.request.protocol
@@ -100,7 +101,7 @@ impl ChatRequestBody {
             if let crate::completion::ModelContextItem::ToolMedia { items } = item {
                 let content = tool_media_content(items);
                 messages.push(ChatMessage::User {
-                    content: chat_content_for_user(&content, (request, position))?,
+                    content: chat_content_for_user(&content, (request, position), preflight)?,
                 });
                 continue;
             }
@@ -146,7 +147,7 @@ impl ChatRequestBody {
                     content: message_content_text(&msg.content),
                 }),
                 MessageRole::User => messages.push(ChatMessage::User {
-                    content: chat_content_for_user(&msg.content, (request, position))?,
+                    content: chat_content_for_user(&msg.content, (request, position), preflight)?,
                 }),
                 MessageRole::Assistant => {
                     let (reasoning_content, reasoning) = reasoning_fields(msg)?;
@@ -352,11 +353,12 @@ struct ChatToolCustom {
 fn chat_content_for_user(
     content: &MessageContent,
     (request, position): (&crate::completion::CompletionRequest, usize),
+    preflight: bool,
 ) -> Result<ChatMessageContent> {
     let mut has_media = false;
     let mut chat_parts = Vec::new();
     for (index, part) in content.parts.iter().enumerate() {
-        if let Some(prepared) = request.wire_parts.get(&(position, index)) {
+        if !preflight && let Some(prepared) = request.wire_parts.get(&(position, index)) {
             has_media = true;
             chat_parts.push(ChatContentPart::Prepared(
                 prepared
@@ -369,6 +371,7 @@ fn chat_content_for_user(
             ContentPart::Text { text } => {
                 chat_parts.push(ChatContentPart::Text { text: text.clone() });
             }
+            ContentPart::Attachment { .. } if preflight => continue,
             ContentPart::Attachment { attachment_id, .. } => {
                 return Err(protocol_error(format!(
                     "attachment {attachment_id} has no prepared wire part at ({position}, {index})"

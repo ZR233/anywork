@@ -24,13 +24,27 @@ impl ModelRuntime {
         request: crate::completion::CompletionRequest,
     ) -> Result<crate::completion::CompletionRequest> {
         self.validate_file_plan(&request)?;
-        project_request(
+        let request = project_request(
             self.endpoint(),
             self.model(),
             self.account_id(),
             self.codec,
             request,
-        )
+        )?;
+        self.preflight_media_input(&request)?;
+        Ok(request)
+    }
+
+    pub(super) fn preflight_media_input(
+        &self,
+        request: &crate::completion::CompletionRequest,
+    ) -> Result<()> {
+        // Check both typed sources and injected protocol parts at admission. Some requests
+        // have parts but no sources; they would otherwise skip attachment preparation.
+        if request.attachments.is_empty() && request.wire_parts.is_empty() {
+            return Ok(());
+        }
+        self.codec.preflight(self.endpoint(), self.model(), request)
     }
 }
 

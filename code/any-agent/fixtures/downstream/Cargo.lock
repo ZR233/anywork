@@ -2030,6 +2030,7 @@ dependencies = [
  "pl-model-openai-deepseek",
  "pl-model-openai-glm",
  "pl-model-openai-mimo",
+ "pl-model-openai-minimax",
  "pl-model-openai-xai",
  "pl-model-runtime",
  "pl-model-wire",
@@ -2127,6 +2128,18 @@ version = "0.1.0"
 dependencies = [
  "pl-model-openai-wire",
  "pl-model-wire",
+]
+
+[[package]]
+name = "pl-model-openai-minimax"
+version = "0.1.0"
+dependencies = [
+ "pl-model-openai-wire",
+ "pl-model-wire",
+ "pl-protocol",
+ "reqwest",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
