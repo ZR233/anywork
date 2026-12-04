@@ -9,6 +9,7 @@ use super::composer::{source::sources, staging::MAX_COMPOSER_ATTACHMENTS};
 use crate::resource_store::FileResourceStore;
 use crate::studio::ids::new_root_identity;
 use crate::studio::paths::StudioPaths;
+use crate::studio::store::thread_delete::DeletePhase;
 use crate::{
     AgentThreadIdentity, ComposerAttachmentSource, DelegationMode, DelegationPreference,
     NewThreadModelRoute, SessionConfigId, SessionConfigOptionValue, SessionModeId, StudioError,
@@ -147,10 +148,23 @@ impl StudioRuntime {
         let studio = self.clone();
         self.run_draft_command(async move {
             let initial_paths = paths.clone();
-            let active = tokio::task::spawn_blocking(move || {
+            let mut active = tokio::task::spawn_blocking(move || {
                 read_json::<DraftScope>(&initial_paths, &initial_paths.draft_scope_file()?)
             })
             .await??;
+            if let Some(scope) = &active
+                && let Some(request) = &scope.start
+                && request.thread_id == scope.thread_id
+                && let Some(deletion) = studio.store.thread_delete(scope.thread_id.as_str()).await?
+                && matches!(
+                    deletion.phase,
+                    DeletePhase::DataDeleted | DeletePhase::Published
+                )
+            {
+                // Deletion can remove the promoted draft before the next composer opens.
+                // Replace the stale pointer only after the new draft has been saved.
+                active = None;
+            }
             let active = match active {
                 Some(scope) if scope.reopening => {
                     let request = scope

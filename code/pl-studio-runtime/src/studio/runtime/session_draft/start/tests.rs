@@ -3,6 +3,55 @@ use crate::studio::runtime::thread_service::test_support::{configure, options, r
 use crate::studio::store::directory::{DirectoryDelta, SessionDirectoryUpsert};
 
 #[tokio::test]
+async fn deleting_the_started_session_does_not_block_opening_a_new_draft() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let home = temp.path().join("studio");
+    let _provider = configure(&home).await?;
+    let runtime = StudioRuntime::initialize(options(&home)).await?;
+    let workspace = temp.path().join("workspace");
+    std::fs::create_dir(&workspace)?;
+    let project = runtime.open_project(&workspace).await?;
+    let draft = runtime.get_or_create_session_draft().await?;
+    let draft = runtime
+        .save_session_draft(
+            draft.identity.thread_id,
+            draft.revision,
+            SessionDraftContent {
+                workspace_id: Some(project.id.clone()),
+                text: "first session".into(),
+                backend: DraftBackend::Native {
+                    route: Some(request(ThreadWorkspaceMode::Local).route),
+                    service_tier: None,
+                },
+                ..Default::default()
+            },
+        )
+        .await?;
+    let first = DraftStartRequest {
+        thread_id: draft.identity.thread_id.clone(),
+        workspace_id: project.id,
+        expected_revision: draft.revision,
+        operation_id: "first-session-before-delete".into(),
+    };
+    let result = runtime.submit_session_draft(first, None).await?;
+    assert!(matches!(result, DraftStartState::Settled { .. }));
+    runtime
+        .delete_thread(
+            "remove-first-session".into(),
+            draft.identity.thread_id.to_string(),
+        )
+        .await?
+        .context("first session was deleted")?;
+
+    let next = runtime.get_or_create_session_draft().await?;
+    assert_ne!(next.identity, draft.identity);
+    assert!(next.active_start.is_none());
+    assert_eq!(runtime.get_or_create_session_draft().await?, next);
+    runtime.shutdown_runtime().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn native_restart_after_manifest_write_reuses_the_frozen_root() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let home = temp.path().join("studio");
