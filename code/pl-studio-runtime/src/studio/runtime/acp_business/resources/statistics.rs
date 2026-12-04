@@ -36,10 +36,11 @@ use pl_acp::session::{
 };
 use pl_protocol::FirstOutputSource;
 use pl_studio_statistics::{
-    AcpCostObservation, AcpMeasurement, ContextObservation, Evidence, LiveObservation,
-    MeasurementWindow, ObservationUnit, Outcome, RunCorrelation, Source, StatisticsAdmissionError,
-    StatisticsGapKind, StatisticsInput, StatisticsPhase, TerminalObservation, TimingObservation,
-    UsageCounters, UsageReportStatus,
+    AcpCostClassification, AcpCostCoverageScope, AcpCostObservation, AcpMeasurement,
+    AcpPromptCostScope, AcpRemoteSession, ContextObservation, CostEvidence, Currency, Evidence,
+    LiveObservation, MeasurementWindow, ObservationUnit, Outcome, ReportedCostKind, RunCorrelation,
+    Source, StatisticsAdmissionError, StatisticsGapKind, StatisticsInput, StatisticsPhase,
+    TerminalObservation, TimingObservation, UsageCosts, UsageCounters, UsageReportStatus,
 };
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -63,6 +64,7 @@ pub(super) struct AcpStatistics {
     generation: String,
     account_id: String,
     account_name: String,
+    billing_policy: crate::BillingPolicy,
     /// 远端会话是否为本次新建；决定首个费用报告是否成为 baseline 候选。
     session_origin: AcpCostSessionOrigin,
     /// `session/opened` 之后的远端会话 id；费用归属按它分组，未知前不提交费用。
@@ -82,8 +84,7 @@ impl AcpStatistics {
     pub(super) fn bind(
         service: &StatisticsService,
         identity: &AgentThreadIdentity,
-        account_id: &str,
-        account_name: &str,
+        definition: &crate::config::AcpServiceDefinition,
         generation: &str,
         session_origin: AcpCostSessionOrigin,
         cancellation: CancellationToken,
@@ -99,8 +100,9 @@ impl AcpStatistics {
         Arc::new(Self {
             sink,
             generation: generation.to_owned(),
-            account_id: account_id.to_owned(),
-            account_name: account_name.to_owned(),
+            account_id: definition.id.clone(),
+            account_name: definition.display_name.clone(),
+            billing_policy: definition.billing_policy.clone().unwrap_or_default(),
             session_origin,
             remote_session: OnceLock::new(),
             sequence: AtomicU64::new(0),
@@ -297,7 +299,8 @@ impl AcpStatistics {
             } else {
                 Evidence::Unknown
             },
-            cost: None,
+            costs: self.terminal_costs(),
+            acp_cost_scope: self.remote_scope(),
         };
         self.forget_run(done.run);
         if let Err(error) = self
@@ -339,7 +342,8 @@ impl AcpStatistics {
             timing: TimingObservation::default(),
             usage_status: UsageReportStatus::Missing,
             evidence: Evidence::Unknown,
-            cost: None,
+            costs: self.terminal_costs(),
+            acp_cost_scope: self.remote_scope(),
         };
         self.forget_run(closed.run);
         if let Err(error) = self
@@ -355,14 +359,29 @@ impl AcpStatistics {
         let Some(remote_session_id) = self.remote_session.get() else {
             return;
         };
-        // The writer establishes the baseline for the first admitted report of each currency.
-        let first_report = self.session_origin == AcpCostSessionOrigin::Adopted;
+        let Some(amount) = pl_model::model::parse_decimal(&cost.amount.to_string()).ok() else {
+            self.sink.mark_gap(StatisticsGapKind::Conflict);
+            return;
+        };
+        let Ok(currency) = Currency::new(&cost.currency) else {
+            self.sink.mark_gap(StatisticsGapKind::Conflict);
+            return;
+        };
         let observation = AcpCostObservation {
-            account_id: self.account_id.clone(),
-            external_session_id: remote_session_id.clone(),
-            currency: cost.currency.clone(),
-            reported_amount: cost.amount,
-            first_report,
+            session: AcpRemoteSession {
+                account_id: self.account_id.clone(),
+                external_session_id: remote_session_id.clone(),
+            },
+            currency,
+            reported_amount: amount,
+            kind: ReportedCostKind::Unclassified,
+            classification: AcpCostClassification {
+                source: "acp.usage_update.cost".into(),
+                basis: None,
+                evidence: CostEvidence::ProviderReported,
+            },
+            coverage_scope: AcpCostCoverageScope::Unspecified,
+            origin: self.session_origin,
             instance_id: self.generation.clone(),
             source_sequence: self.next_sequence(),
             observed_at: cost.updated_at,
@@ -370,6 +389,39 @@ impl AcpStatistics {
         if let Err(error) = self.sink.try_submit(StatisticsInput::AcpCost(observation)) {
             self.sink.mark_gap(gap_kind(error));
         }
+    }
+
+    fn remote_scope(&self) -> Option<AcpPromptCostScope> {
+        self.remote_session.get().map(|remote| AcpPromptCostScope {
+            session: AcpRemoteSession {
+                account_id: self.account_id.clone(),
+                external_session_id: remote.clone(),
+            },
+            interval: None,
+        })
+    }
+
+    fn terminal_costs(&self) -> UsageCosts {
+        use pl_model::model::{
+            BillingContext, CanonicalModelId, ChargeEvidence, CostAssessment, CostUnknownReason,
+            UsageReport, account_usage,
+        };
+        let Ok(account_id) = pl_model::config::AccountId::new(&self.account_id) else {
+            return UsageCosts::default();
+        };
+        let context = BillingContext {
+            account_id,
+            account_model_id: None,
+            model_identity: CanonicalModelId::new("unresolved", "acp").expect("fixed sentinel"),
+            started_at: 0,
+            service_tier: None,
+            standard_tariff: None,
+            billing_policy: self.billing_policy.clone(),
+        };
+        let mut costs =
+            account_usage(UsageReport::default(), &context, &ChargeEvidence::None).costs;
+        costs.standard = CostAssessment::unknown(CostUnknownReason::UnknownModel);
+        costs
     }
 
     pub(super) fn request_measurement(&self, run: RunId, window: SuccessfulPromptWindow) {
@@ -419,6 +471,8 @@ impl AcpStatistics {
             response_millis: usage.response_millis,
             calls: usage.calls,
             reported_model: usage.reported_model,
+            // AGY does not attest to input/cache usage or any settlement amount.
+            costs: None,
         };
         if let Err(error) = self
             .sink
@@ -660,8 +714,17 @@ pub(in crate::studio::runtime::acp_business::resources) mod test_support {
         let statistics = AcpStatistics::bind(
             &service,
             &identity,
-            "agy",
-            "Antigravity",
+            &crate::config::AcpServiceDefinition {
+                id: "agy".into(),
+                display_name: "Antigravity".into(),
+                launch: crate::config::AcpLaunch::Command {
+                    command: "fixture-peer".into(),
+                    args: Vec::new(),
+                },
+                enabled: true,
+                env: Default::default(),
+                billing_policy: Some(crate::BillingPolicy::Unknown),
+            },
             GENERATION,
             origin,
             cancellation.clone(),
@@ -1020,7 +1083,11 @@ mod tests {
         assert_eq!(first.account_name.as_deref(), Some("Antigravity"));
         assert_eq!(first.timing.response_millis, Some(2_000));
         assert_eq!(first.usage.output_tokens, Some(80));
-        assert!(first.cost.is_none() && first.call_count.is_none());
+        assert!(matches!(
+            first.costs.actual.value,
+            pl_studio_statistics::CostValue::Unknown { .. }
+        ));
+        assert!(first.call_count.is_none());
         // 工具轮：有真实窗口就报告耗时，但没有正文就不估算 token。
         let second = &page.items[4].observation;
         assert_eq!(second.timing.response_millis, Some(3_000));
@@ -1052,15 +1119,20 @@ mod tests {
             snapshot.totals.measured.output_tokens.completeness,
             Completeness::Unknown
         );
-        let usd = &snapshot.cost.currencies[0];
-        assert_eq!(usd.currency, "USD");
-        assert_eq!(
-            usd.reported_acp_attributed,
-            Some(0.20),
-            "repeated reports never add"
+        assert!(snapshot.costs.standard.amounts.is_empty());
+        assert!(
+            snapshot.costs.actual.amounts.is_empty(),
+            "generic report does not attest to actual charge"
         );
-        assert_eq!(usd.reported_acp_lifetime, Some(0.20));
-        assert_eq!(usd.completeness, Completeness::Complete);
+        assert!(
+            snapshot
+                .costs
+                .actual
+                .coverage
+                .session_reports
+                .iter()
+                .any(|report| report.kind == ReportedCostKind::Unclassified)
+        );
         // 累计快照只经 AcpCost 归属，从不写进单条终态。
         let rows = history(&harness).await;
         assert_eq!(rows.len(), 1);
@@ -1137,9 +1209,8 @@ mod tests {
             .statistics
             .observe(usage_update(None, 40_000, 200_000, Some(0.35)));
         let snapshot = harness.snapshot().await?;
-        let usd = &snapshot.cost.currencies[0];
-        assert_eq!(usd.reported_acp_attributed, Some(0.35));
-        assert_eq!(usd.completeness, Completeness::Complete);
+        assert!(snapshot.costs.actual.amounts.is_empty());
+        assert_eq!(snapshot.costs.actual.coverage.session_reports.len(), 1);
         assert_eq!(snapshot.totals.estimated.output_tokens.known, 160);
         assert_eq!(snapshot.totals.acp_prompts.succeeded, 2);
         drop(subscription);
@@ -1397,60 +1468,42 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cost_attribution_follows_the_remote_session_origin() -> Result<()> {
-        let adopted = harness(AcpCostSessionOrigin::Adopted).await;
-        // 远端会话 id 未知：费用无从归属，也不伪造；对端随后会再次报告累计快照。
-        adopted
-            .statistics
-            .observe(completed(1, PromptOutcome::Failed, None, None));
-        adopted
-            .statistics
-            .observe(usage_update(Some(1), 1, 1, Some(0.25)));
-        assert!(adopted.snapshot().await?.cost.currencies.is_empty());
-        adopted.statistics.retain_remote_session("remote-1");
-        adopted
-            .statistics
-            .observe(usage_update(Some(1), 1, 1, Some(0.25)));
-        adopted
-            .statistics
-            .observe(usage_update(Some(1), 1, 1, Some(0.50)));
-        let snapshot = adopted.snapshot().await?;
-        let usd = &snapshot.cost.currencies[0];
-        assert_eq!(usd.reported_acp_lifetime, Some(0.50));
-        assert_eq!(
-            usd.reported_acp_attributed,
-            Some(0.25),
-            "an adopted session baselines its first report"
-        );
-        assert_eq!(usd.completeness, Completeness::Partial);
-
-        // 本次新建的远端会话：全部报告归本 Agent；重复报告不累加。
-        let fresh = harness(AcpCostSessionOrigin::Fresh).await;
-        fresh.statistics.retain_remote_session("remote-2");
-        for amount in [0.25, 0.25, 0.50] {
-            fresh
+    async fn generic_cost_observation_is_diagnostic_for_both_session_origins() -> Result<()> {
+        for origin in [AcpCostSessionOrigin::Fresh, AcpCostSessionOrigin::Adopted] {
+            let harness = harness(origin).await;
+            harness
                 .statistics
-                .observe(usage_update(Some(1), 1, 1, Some(amount)));
+                .observe(usage_update(Some(1), 1, 1, Some(0.25)));
+            assert!(
+                harness
+                    .snapshot()
+                    .await?
+                    .costs
+                    .actual
+                    .coverage
+                    .session_reports
+                    .is_empty()
+            );
+            harness.statistics.retain_remote_session("remote-1");
+            for amount in [0.25, 0.25, 0.50] {
+                harness
+                    .statistics
+                    .observe(usage_update(Some(1), 1, 1, Some(amount)));
+            }
+            let snapshot = harness.snapshot().await?;
+            assert!(snapshot.costs.standard.amounts.is_empty());
+            assert!(snapshot.costs.actual.amounts.is_empty());
+            let scope = &snapshot.costs.actual.coverage.session_reports[0];
+            assert_eq!(scope.kind, ReportedCostKind::Unclassified);
+            assert_eq!(scope.session.external_session_id, "remote-1");
+            assert!(
+                scope
+                    .unresolved_scope
+                    .contains(&pl_studio_statistics::AcpCostGap::Unclassified)
+            );
+            harness.close().await?;
         }
-        let snapshot = fresh.snapshot().await?;
-        let usd = &snapshot.cost.currencies[0];
-        assert_eq!(
-            usd.reported_acp_attributed,
-            Some(0.50),
-            "repeated reports never add"
-        );
-        assert_eq!(usd.completeness, Completeness::Complete);
-        // 金额倒退不猜测重置：保留上次有效归属，标记此后无法判断完整费用。
-        fresh
-            .statistics
-            .observe(usage_update(Some(1), 1, 1, Some(0.125)));
-        let snapshot = fresh.snapshot().await?;
-        let usd = &snapshot.cost.currencies[0];
-        assert_eq!(usd.reported_acp_attributed, Some(0.50));
-        assert_eq!(usd.reported_acp_lifetime, Some(0.50));
-        assert_eq!(usd.completeness, Completeness::Partial);
-        adopted.close().await?;
-        fresh.close().await
+        Ok(())
     }
 
     #[tokio::test]
@@ -1607,7 +1660,7 @@ mod tests {
         );
         assert!(snapshot.health.statistics_gap);
         assert!(snapshot.health.live_gap);
-        assert!(snapshot.cost.currencies.is_empty());
+        assert!(snapshot.costs.actual.amounts.is_empty());
         assert_eq!(history(&harness).await.len(), 1);
         harness.close().await
     }

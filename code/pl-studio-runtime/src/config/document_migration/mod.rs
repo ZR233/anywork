@@ -1,10 +1,11 @@
 //! Typed, frozen TOML formats. The resource owner retains all IO and commit state.
+mod billing;
 mod main;
 mod profile;
 pub(super) mod wire;
 
 pub(crate) use main::{AdmittedMain, admit_main};
-pub(super) use main::{MainV35, extract_historical_acp_accounts, load_current_main, load_main};
+pub(super) use main::{MainV36, extract_historical_acp_accounts, load_current_main, load_main};
 pub(super) use profile::load_current as load_current_profile;
 pub(super) use profile::{ProfileV3, load_profile};
 
@@ -47,6 +48,10 @@ pub(super) fn migrate_cached_model(value: serde_json::Value) -> anyhow::Result<s
     let binding = serde_json::to_value(&legacy.binding)?;
     let mut next = serde_json::to_value(wire::ModelDeclaration34::from(legacy))?;
     next["extra"]["binding"] = binding;
+    billing::migrate_model_price(
+        next["extra"].as_object_mut().expect("model extra map"),
+        pl_model::model::TariffSourceKind::ProviderDiscovery,
+    )?;
     if let Some(observation) = observation {
         next["observation"] = serde_json::to_value(observation)?;
     }

@@ -62,10 +62,12 @@ mod schema_admission_tests {
         let mut saved = toml::Value::try_from(&external)?;
         let tool = br#"{"kind":"custom","name":"note","description":"Write text","format":{"type":"text"}}"#;
         let reference = super::legacy_checkpoint::CheckpointBodyReference::of(tool);
-        saved["state"]["discoveredTools"] = toml::Value::try_from(serde_json::json!([{
-            "toolId":"saved-note", "declaration":{"format":"pl.model.tool-spec","version":1,"content":""}
-        }]))?;
-        saved["externalBodies"].as_array_mut().unwrap().push(toml::Value::try_from(serde_json::json!({
+        saved["state"]["discoveredTools"] = crate::test_support::fixture_toml(
+            &serde_json::json!([{
+                "toolId":"saved-note", "declaration":{"format":"pl.model.tool-spec","version":1,"content":""}
+            }]),
+        )?;
+        saved["externalBodies"].as_array_mut().unwrap().push(crate::test_support::fixture_toml(&serde_json::json!({
             "slot":{"kind":"toolDeclaration","toolIndex":0},
             "body":{"kind":"opaque","format":"pl.model.tool-spec","version":1}, "reference":reference
         }))?);
@@ -133,6 +135,10 @@ mod schema_admission_tests {
                 for generation in 0..2 {
                     match family {
                         "product" => StudioStore::open(&path).await?.close().await?,
+                        "calls" if generation == 0 => {
+                            tokio::fs::create_dir_all(paths.calls_dir()).await?;
+                            super::calls::seed_version_for_test(&path, 8, "").await?;
+                        }
                         "calls" => CallsStore::prepare(&path).await?.close().await?,
                         _ => {
                             crate::history::HistoryStore::open(
@@ -147,19 +153,6 @@ mod schema_admission_tests {
                     }
                     if generation == 0 && family != "history" {
                         let db = raw_database(&path).await?;
-                        if family == "calls" {
-                            // Restore the published v8 shape, before fence retirement, request tiers and usage completeness.
-                            db.execute_unprepared(
-                                "DROP TABLE api_call_ledger;
-                                 DROP TABLE call_usage_totals;
-                                 ALTER TABLE call_usage_summary DROP COLUMN has_incomplete_usage;
-                                 ALTER TABLE call_usage_summary DROP COLUMN legacy_import_eligible;
-                                 ALTER TABLE performance_samples DROP COLUMN requested_service_tier;
-                                 ALTER TABLE legacy_call_fences RENAME TO call_watermarks;
-                                 UPDATE calls_meta SET schema_version=8 WHERE id=1;",
-                            )
-                            .await?;
-                        }
                         db.execute_unprepared("DROP TABLE seaql_migrations").await?;
                         db.close().await?;
                     }

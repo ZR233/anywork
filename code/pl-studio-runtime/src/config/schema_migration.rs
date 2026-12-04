@@ -1713,7 +1713,12 @@ catalog = "deepseek"
                 .copied(),
             Some(false)
         );
-        assert_eq!(account.billing_kind, Some(crate::BillingKind::Subscription));
+        assert_eq!(
+            account.billing_policy,
+            Some(crate::BillingPolicy::Subscription {
+                overage: crate::OveragePolicy::Unknown
+            })
+        );
     }
 
     fn schema_25_with_disabled_estimation() -> String {
@@ -1749,12 +1754,8 @@ catalog = "deepseek"
         assert_main_fields_preserved(&migrated);
         let custom = &migrated.models.accounts
             [&pl_model::config::AccountId::new("legacy-disabled").unwrap()];
-        assert_eq!(custom.billing_kind, None);
+        assert_eq!(custom.billing_policy, None);
         assert_eq!(custom.billing_kind().unwrap(), crate::BillingKind::Unknown);
-        assert_eq!(
-            crate::PricingMode::from(custom.billing_kind().unwrap()),
-            crate::PricingMode::Catalog
-        );
         assert_eq!(
             credentials.load("deepseek").unwrap().as_deref(),
             Some("current-account-secret")
@@ -1784,6 +1785,21 @@ catalog = "deepseek"
                 ),
             );
         }
+        let account = expected["models"]["accounts"]["deepseek"]
+            .as_table_mut()
+            .unwrap();
+        assert_eq!(account.remove("billing_kind"), Some("subscription".into()));
+        account.insert(
+            "billing_policy".into(),
+            toml::Value::Table(
+                toml::from_str(
+                    r#"kind = "subscription"
+[overage]
+kind = "unknown""#,
+                )
+                .unwrap(),
+            ),
+        );
         assert_eq!(toml::from_str::<toml::Value>(&persisted).unwrap(), expected);
         assert_eq!(
             fs::read_to_string(fixture.paths.agents_dir().join("verify.toml")).unwrap(),
@@ -1873,6 +1889,21 @@ catalog = "deepseek"
         ).unwrap();
         let persisted = fs::read_to_string(fixture.paths.config_file()).unwrap();
         assert!(!persisted.contains("disabled_models"));
+        let account = expected["models"]["accounts"]["deepseek"]
+            .as_table_mut()
+            .unwrap();
+        assert_eq!(account.remove("billing_kind"), Some("subscription".into()));
+        account.insert(
+            "billing_policy".into(),
+            toml::Value::Table(
+                toml::from_str(
+                    r#"kind = "subscription"
+[overage]
+kind = "unknown""#,
+                )
+                .unwrap(),
+            ),
+        );
         assert_eq!(toml::from_str::<toml::Value>(&persisted).unwrap(), expected);
         assert_eq!(
             credentials.load("deepseek").unwrap().as_deref(),
@@ -1984,7 +2015,7 @@ catalog = "deepseek"
                 .accounts
                 .values()
                 .all(|account| account.model_enabled_overrides().is_empty()
-                    && account.billing_kind.is_none())
+                    && account.billing_policy.is_none())
         );
         // 不降级、不重写：文件字节不变，也没有迁移备份或操作目录。
         assert_eq!(

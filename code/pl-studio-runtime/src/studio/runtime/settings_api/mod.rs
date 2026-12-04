@@ -6,7 +6,7 @@ mod profiles;
 use crate::mode::ThreadModeId;
 use crate::{
     CommandEffectPoint, CreateAccountRequest, RemoveAccountModelRequest, RemoveAccountRequest,
-    SetAccountBillingKindRequest, SetAccountModelEnabledRequest, SetDefaultAccountRequest,
+    SetAccountBillingPolicyRequest, SetAccountModelEnabledRequest, SetDefaultAccountRequest,
     SettingsCommandReply, SettingsFieldUpdate, SettingsStateResponse,
     UpdatePermissionSettingsRequest, UpdateSettingsFieldRequest,
 };
@@ -505,9 +505,9 @@ impl StudioRuntime {
     }
 
     /// `None` clears the override; explicit `Unknown` remains a distinct persisted intent.
-    pub fn set_account_billing_kind(
+    pub fn set_account_billing_policy(
         &self,
-        request: SetAccountBillingKindRequest,
+        request: SetAccountBillingPolicyRequest,
     ) -> Result<SettingsCommandReply> {
         Self::validate_operation_id(&request.operation_id)?;
         let account_id = AccountId::new(request.account_id.clone())?;
@@ -519,9 +519,9 @@ impl StudioRuntime {
                 let account = next.models.accounts.get_mut(&account_id).ok_or_else(|| {
                     crate::PureError::ConfigError(format!("unknown account: {account_id}"))
                 })?;
-                let value = request.billing_kind.value();
-                changed = account.billing_kind != value;
-                account.billing_kind = value;
+                let value = request.billing_policy.value();
+                changed = account.billing_policy != value;
+                account.billing_policy = value;
                 Ok(next)
             })?;
         self.run_settings_command(

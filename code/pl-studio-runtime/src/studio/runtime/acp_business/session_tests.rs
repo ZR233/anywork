@@ -373,6 +373,7 @@ async fn public_launch_failures_distinguish_install_required_from_missing_execut
             operation_id: format!("save-{account_id}"),
             expected_document_revision: None,
             account: AcpAccountUpdate {
+                billing_policy: None,
                 account_id: account_id.into(),
                 name: account_id.into(),
                 enabled: true,

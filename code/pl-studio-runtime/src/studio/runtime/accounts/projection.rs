@@ -63,7 +63,8 @@ pub(super) fn read(
                             }),
                             is_default: default == Some(id),
                             billing_kind: Some(account.billing_kind()?),
-                            billing_kind_override: account.billing_kind,
+                            billing_policy: Some(account.billing_policy()?),
+                            billing_policy_override: account.billing_policy.clone(),
                             credential_ready: Some(
                                 account.protocol
                                     == pl_model::protocol::providers::openai::COMPATIBLE_ID
@@ -111,7 +112,8 @@ pub(super) fn read(
                                 .map(|template| template.as_str().to_owned()),
                             is_default: false,
                             billing_kind: None,
-                            billing_kind_override: None,
+                            billing_policy: None,
+                            billing_policy_override: None,
                             credential_ready: None,
                             usage_query_revision: None,
                             acp_enabled: Some(account.enabled),

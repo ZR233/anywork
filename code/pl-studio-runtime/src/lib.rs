@@ -95,13 +95,13 @@ pub use studio::{
     WorkspaceRecord,
 };
 pub use studio::{
-    BuildInfoV3, ChatItemHeaderExportV3, CompletionCursorV3, ConfigInputEntryV3, EventBodyV3,
-    EventSourceV3, EventV3, ExecutionErrorStage, ExecutionErrorV3, ExecutionLifecycleExportV3,
-    ExecutionOutcome, ExportSchemaV3, ExportedBlobV3, ExportedContentV3,
-    ExportedHistoryEventHeaderV3, ModelUsageExportV3, RESULT_SCHEMA_VERSION, ResultOutcome,
-    ResultV3, RunExportOptions, RunExportReport, RunExporter, RunInvocationV3, RunManifestV3,
-    SealedMemberCutV3, SkillSearchManifestV3, ThreadUsageExportV3, TimingReportV3, TraceSummaryV3,
-    UsageCoverage, UsageExportV3, UsageKnownTotalsV3, UsageMetricKey, UsageTotalsV3,
+    BuildInfoV4, ChatItemHeaderExportV4, CompletionCursorV4, ConfigInputEntryV4, EventBodyV4,
+    EventSourceV4, EventV4, ExecutionErrorStage, ExecutionErrorV4, ExecutionLifecycleExportV4,
+    ExecutionOutcome, ExportSchemaV4, ExportedBlobV4, ExportedContentV4,
+    ExportedHistoryEventHeaderV4, ModelUsageExportV4, RESULT_SCHEMA_VERSION, ResultOutcome,
+    ResultV4, RunExportOptions, RunExportReport, RunExporter, RunInvocationV4, RunManifestV4,
+    SealedMemberCutV4, SkillSearchManifestV4, ThreadUsageExportV4, TimingReportV4, TraceSummaryV4,
+    UsageCoverage, UsageExportV4, UsageKnownTotalsV4, UsageMetricKey, UsageTotalsV4,
     export_sha256_hex, format_export_utc_rfc3339, validate_export_output_dir_preflight,
 };
 pub use studio::{DraftStartRequest, DraftStartState};
@@ -127,12 +127,30 @@ pub use pl_model::config::{
     ModelDescriptor, ModelInputCapabilityDto, ModelInputSourceDto, ModelModalityDto,
     ModelOriginDto, ModelSelectionGuideDto, ModelSelectionSourceKindDto,
 };
-#[cfg(test)]
-pub(crate) use pl_model::model::PricingMode;
 pub use pl_model::model::{
-    AgentTaskCategory, InferenceAccounting, ModelContextAdjustment, ModelContextUnavailable,
-    ModelPricingDto, ModelType, ModelTypeExclusion, PricingOutcome, RuntimeCostAmount, UsageReport,
+    AccountTariff, AccountTariffDefinition, AgentTaskCategory, BillingPolicy, InferenceAccounting,
+    ModelContextAdjustment, ModelContextUnavailable, ModelPricingDto, ModelType,
+    ModelTypeExclusion, OveragePolicy, UsageReport,
 };
+/// A historic SQLite/JSONL amount, never used as a current billing dimension.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+pub struct LegacyCostAmount {
+    pub currency: String,
+    #[serde(deserialize_with = "legacy_finite_number")]
+    pub amount: f64,
+}
+
+pub(crate) fn legacy_finite_number<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<f64, D::Error> {
+    use serde::Deserialize;
+    // A tagged legacy enum buffers arbitrary-precision JSON numbers.
+    // Number understands that representation; direct f64 deserialization does not.
+    serde_json::Number::deserialize(deserializer)?
+        .as_f64()
+        .filter(|value| value.is_finite())
+        .ok_or_else(|| serde::de::Error::custom("legacy number must be finite"))
+}
 pub use pl_model::runtime::{ModelRecoveryStopReason, PromptPrefixChangedReason};
 pub use pl_model_auth::chatgpt::ChatGptAccountInfo;
 #[cfg(test)]
@@ -149,9 +167,9 @@ pub(crate) use pl_protocol::{
     LabeledEnum,
 };
 pub use pl_studio_statistics::{
-    AgentCostSummary, AgentKey, AgentStatisticsPage, AgentStatisticsSnapshot,
-    DEFAULT_HISTORY_LIMIT, Evidence, HistoryCursor, HistoryQuery, MetricAvailability,
-    ModelMatchState, ObservationUnit, Source, StatisticsRecordKind, UsageReportStatus,
+    AgentKey, AgentStatisticsPage, AgentStatisticsSnapshot, CostSummary, DEFAULT_HISTORY_LIMIT,
+    Evidence, HistoryCursor, HistoryQuery, MetricAvailability, ModelMatchState, ObservationUnit,
+    Source, StatisticsRecordKind, UsageReportStatus,
 };
 pub use pl_tool::mcp::{McpAvailabilityDescriptor, McpHealthSnapshot, McpServerDescriptor};
 pub(crate) use pl_tool::request_user_input::UserQuestionOption;

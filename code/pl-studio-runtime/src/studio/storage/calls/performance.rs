@@ -834,7 +834,16 @@ INSERT INTO performance_samples VALUES
             "the raw call log is preserved across the statistics epoch change"
         );
         let costs = upgraded.session_cost_rollups().await?;
-        assert_eq!(costs[0].estimated_costs[0].amount, 3005.0);
+        assert!(
+            costs
+                .iter()
+                .all(|rollup| rollup.costs.standard.amounts.is_empty()
+                    && rollup.costs.actual.amounts.is_empty())
+        );
+        let row = upgraded.writer.db.query_one_raw(statement(
+            "SELECT amount FROM legacy_call_usage_summary WHERE thread_id='thread' AND cost_currency='USD'", vec![],
+        )).await?.context("retained historical spend")?;
+        assert_eq!(row.try_get::<f64>("", "amount")?, 3005.0);
 
         // 新口径样本从空集合开始建立，且只由新写入的计费事件产生。
         let tx = upgraded.writer.db.begin().await?;

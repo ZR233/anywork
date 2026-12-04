@@ -556,6 +556,7 @@ sys.stderr.flush()
             }
             let mut services = ProbeServices::new(runtime.agent_facility.product_events.clone());
             services.definition = AcpServiceDefinition {
+                billing_policy: None,
                 id: "synthetic-detection".into(),
                 display_name: "Synthetic detection".into(),
                 enabled: true,
@@ -798,6 +799,7 @@ sys.stderr.flush()
             operation_id: "save-local-entry".into(),
             expected_document_revision: None,
             account: AcpAccountUpdate {
+                billing_policy: None,
                 account_id: "local-entry".into(),
                 name: "Local CLI".into(),
                 enabled: true,

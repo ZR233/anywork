@@ -13,6 +13,7 @@ pub(super) struct MaterialChanges {
     pub(super) costs: bool,
     pub(super) new_billing: bool,
     pub(super) agent_ledger: bool,
+    pub(super) rejection: Option<String>,
 }
 
 pub(super) struct AppliedBatch {
@@ -42,6 +43,8 @@ pub(super) async fn apply_material_batch(
         diagnostics: Vec::new(),
     };
     let mut changes = MaterialChanges::default();
+    let mut changed_cost_agents = BTreeSet::new();
+    let mut changed_unbound_roots = BTreeSet::new();
     for entry in pending {
         let thread_id = match &entry.mutation {
             #[cfg(test)]
@@ -52,7 +55,7 @@ pub(super) async fn apply_material_batch(
             CallMutation::Native(event) => Some(event.thread_id.as_ref()),
             CallMutation::AcpTerminal(fact) => Some(fact.thread_id.as_str()),
             CallMutation::AcpMeasurement(fact) => Some(fact.thread_id.as_str()),
-            CallMutation::AcpCost(_) => None,
+            CallMutation::AcpCost(fact) => Some(fact.thread_id.as_str()),
         };
         let agent = entry.mutation.agent();
         if thread_id.is_some_and(|id| deleted(shared, id))
@@ -92,6 +95,9 @@ pub(super) async fn apply_material_batch(
         .await
         {
             Ok(change) => {
+                if let Some(message) = change.rejection {
+                    batch.failures.push((batch.completed, message));
+                }
                 if (change.performance || change.costs || change.new_billing || change.agent_ledger)
                     && let Some(agent) = agent
                 {
@@ -99,6 +105,15 @@ pub(super) async fn apply_material_batch(
                 }
                 changes.performance |= change.performance;
                 changes.costs |= change.costs;
+                if change.costs {
+                    if let Some(agent) = agent {
+                        changed_cost_agents.insert(agent);
+                    } else if let CallMutation::Billing(record) = mutation
+                        && let Some(root) = &record.root_thread_id
+                    {
+                        changed_unbound_roots.insert(root.clone());
+                    }
+                }
                 if change.new_billing
                     && let CallMutation::Billing(record) = mutation
                 {
@@ -114,6 +129,15 @@ pub(super) async fn apply_material_batch(
         batch.completed += 1;
     }
 
+    for agent in changed_cost_agents {
+        summary::refresh_agent_costs(&tx, agent).await?;
+    }
+    for root in changed_unbound_roots {
+        summary::refresh_unbound_costs(&tx, &root).await?;
+    }
+    if changes.costs {
+        summary::advance_projection_revision(&tx).await?;
+    }
     if changes.performance {
         #[cfg(feature = "benchmarks")]
         shared
@@ -324,7 +348,13 @@ pub(super) async fn apply_billing(
         return Ok(MaterialChanges::default());
     }
     let identity = record.identity.as_ref();
-    summary::add_billing(db, root, record, identity).await?;
+    dual_costs::record_native(
+        db,
+        &record.call_id,
+        record.billing.as_ref(),
+        record.recorded_at,
+    )
+    .await?;
     if let Some(billing) = &record.billing {
         native::add_thread_usage(db, &record.thread_id, billing, identity).await?;
     }

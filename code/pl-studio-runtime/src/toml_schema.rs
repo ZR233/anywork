@@ -192,9 +192,16 @@ pub(crate) fn encode<D: Versioned + Serialize>(
     document: &D,
     version_key: &'static str,
 ) -> Result<String> {
-    let version = integer_version(D::VERSION)?;
+    encode_value(toml::Value::try_from(document)?, D::VERSION, version_key)
+}
+
+pub(crate) fn encode_value(
+    mut value: toml::Value,
+    version: &'static str,
+    version_key: &'static str,
+) -> Result<String> {
+    let version = integer_version(version)?;
     ensure!(version > 0, "cannot persist an unversioned import DTO");
-    let mut value = toml::Value::try_from(document)?;
     let table = value
         .as_table_mut()
         .context("document must be a TOML table")?;

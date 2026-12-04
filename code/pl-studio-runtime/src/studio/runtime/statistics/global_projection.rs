@@ -670,18 +670,14 @@ fn session_cost_snapshot(rollup: &SessionCostRollup) -> StudioSessionCostSnapsho
             .iter()
             .map(purpose_cost_snapshot)
             .collect(),
-        estimated_costs: rollup.estimated_costs.clone(),
-        known_attributed_costs: rollup.known_attributed_costs.clone(),
-        has_unpriced_usage: rollup.has_unpriced_usage,
-        has_incomplete_usage: rollup.has_incomplete_usage,
+        costs: rollup.costs.clone(),
     }
 }
 
 fn purpose_cost_snapshot(rollup: &PurposeCostRollup) -> crate::StudioPurposeCostSnapshot {
     crate::StudioPurposeCostSnapshot {
         purpose: rollup.purpose.clone(),
-        estimated_costs: rollup.estimated_costs.clone(),
-        has_unpriced_usage: rollup.has_unpriced_usage,
+        costs: rollup.costs.clone(),
     }
 }
 
@@ -997,7 +993,20 @@ mod tests {
             run_id: None,
             record_id: "acp".into(),
             completed_at: unix_seconds(),
-            observation_json: r#"{"recordId":"acp","outcome":"succeeded"}"#.into(),
+            observation_json: serde_json::json!({
+                "recordId": "acp", "outcome": "succeeded", "unit": "acpPrompt",
+                "source": "acpTextEstimate", "completedAt": unix_seconds(),
+                "accountId": "account", "configuredModel": "model", "correlation": {},
+                "usage": {"outputTokens": 9999},
+                "timing": pl_studio_statistics::TimingObservation {
+                    response_millis: Some(1),
+                    first_output_source: crate::FirstOutputSource::Unobserved,
+                    ..Default::default()
+                },
+                "usageStatus": "partial", "evidence": "estimated",
+                "costs": pl_studio_statistics::UsageCosts::default()
+            })
+            .to_string(),
             estimate: Some(AcpEstimateSample {
                 account_id: "account".into(),
                 account_display_name: "Account".into(),
@@ -1112,10 +1121,17 @@ mod tests {
         costs.session_costs = Some(vec![StudioSessionCostSnapshot {
             root_thread_id: "root".into(),
             purpose_costs: Vec::new(),
-            estimated_costs: Vec::new(),
-            known_attributed_costs: Vec::new(),
-            has_unpriced_usage: true,
-            has_incomplete_usage: false,
+            costs: pl_studio_statistics::CostSummary {
+                standard: pl_studio_statistics::CostTotals {
+                    completeness: pl_studio_statistics::CostCompleteness::Unknown,
+                    coverage: pl_studio_statistics::CostCoverage {
+                        unknown_records: 1,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
         }]);
         let (global, scoped) = owner.commit_projection(costs, (false, false)).await;
         assert!(

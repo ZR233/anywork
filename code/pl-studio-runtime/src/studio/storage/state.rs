@@ -205,7 +205,8 @@ impl StateStore {
             summary.diagnostics.legacy_incomplete |= auxiliary.has_incomplete_usage();
             summary.diagnostics.legacy_unknown = true;
             summary.cache.incomplete |= auxiliary.cache.incomplete;
-            summary.pricing.incomplete |= auxiliary.pricing.incomplete;
+            summary.pricing.standard.incomplete |= auxiliary.pricing.standard.incomplete;
+            summary.pricing.actual.incomplete |= auxiliary.pricing.actual.incomplete;
         }
         history
             .import_checkpoint(&checkpoint, &legacy_costs)

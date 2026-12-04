@@ -465,10 +465,10 @@ pub struct TokenPriceTier {
     pub input_until: Option<u64>,
     pub output_from: u64,
     pub output_until: Option<u64>,
-    pub input_per_mtok: f64,
-    pub output_per_mtok: f64,
-    pub cache_read_per_mtok: Option<f64>,
-    pub cache_write_per_mtok: Option<f64>,
+    pub input_per_mtok: serde_json::Value,
+    pub output_per_mtok: serde_json::Value,
+    pub cache_read_per_mtok: Option<serde_json::Value>,
+    pub cache_write_per_mtok: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -487,7 +487,7 @@ pub struct WeeklyPriceAdjustment {
 
     pub weekdays: Vec<u8>,
     pub windows: Vec<DailyPriceWindow>,
-    pub multiplier: f64,
+    pub multiplier: serde_json::Value,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -502,7 +502,7 @@ pub enum ModelPricing {
     Rates {
         currency: String,
         tiers: Vec<TokenPriceTier>,
-        weekly_adjustment: Option<WeeklyPriceAdjustment>,
+        weekly_adjustment: Option<Box<WeeklyPriceAdjustment>>,
         source: String,
         verified_at: i64,
     },
@@ -1272,7 +1272,8 @@ impl From<ModelInfo> for ModelDeclaration34 {
         let mut capabilities = serde_json::json!(
             toml::Value::try_from(&model.capabilities).expect("schema 33 capabilities")
         );
-        let price = toml::Value::try_from(&model.pricing).expect("schema 33 pricing");
+        let mut price = serde_json::to_value(&model.pricing).expect("schema 33 pricing");
+        prune_null_fields(&mut price);
         let default_capabilities = model.capabilities == Default::default();
         let default_price = model.pricing == ModelPricing::Unknown;
         let default_truncation = model.truncation_policy == Default::default();
@@ -1355,7 +1356,7 @@ impl From<ModelInfo> for ModelDeclaration34 {
         if default_price {
             old.remove("pricing");
         } else {
-            old.insert("pricing".into(), serde_json::json!(price));
+            old.insert("pricing".into(), price);
         }
         if default_truncation {
             base.remove("truncation_policy");
@@ -1363,5 +1364,16 @@ impl From<ModelInfo> for ModelDeclaration34 {
         old.remove("observation");
         old.retain(|_, v| !v.is_null());
         Self { base, extra: old }
+    }
+}
+
+fn prune_null_fields(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(fields) => {
+            fields.retain(|_, value| !value.is_null());
+            fields.values_mut().for_each(prune_null_fields);
+        }
+        serde_json::Value::Array(values) => values.iter_mut().for_each(prune_null_fields),
+        _ => {}
     }
 }

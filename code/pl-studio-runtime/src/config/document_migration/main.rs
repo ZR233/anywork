@@ -6,7 +6,7 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use version_migrate::{IntoDomain, MigratesTo, Migrator, Versioned};
 
-use super::{VERSION_KEY, identity, optional_identity, wire};
+use super::{VERSION_KEY, billing, identity, optional_identity, wire};
 use crate::toml_schema::{self, LoadedDocument};
 
 const ENTITY: &str = "studio-config";
@@ -562,8 +562,8 @@ struct Document32 {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Document33<M> {
-    models: Models<Account30<M>>,
+struct Document33<A> {
+    models: Models<A>,
     #[serde(default)]
     delegation: wire::DelegationSettings,
     #[serde(default)]
@@ -630,9 +630,22 @@ version!(MainV29, "29.0.0", BeforeCodex);
 version!(MainV30, "30.0.0", BeforeMcpSplit);
 version!(MainV31, "31.0.0", Document31);
 version!(MainV32, "32.0.0", Document32);
-version!(MainV33, "33.0.0", Document33<wire::ModelInfo>);
-version!(MainV34, "34.0.0", Document33<wire::ModelDeclaration34>);
-version!(MainV35, "35.0.0", Document33<wire::ModelDeclaration34>);
+version!(MainV33, "33.0.0", Document33<Account30<wire::ModelInfo>>);
+version!(
+    MainV34,
+    "34.0.0",
+    Document33<Account30<wire::ModelDeclaration34>>
+);
+version!(
+    MainV35,
+    "35.0.0",
+    Document33<Account30<wire::ModelDeclaration34>>
+);
+version!(
+    MainV36,
+    "36.0.0",
+    Document33<pl_model::config::AccountConfig>
+);
 
 fn validate_pre_mode_routes(document: &PreModes) -> Result<()> {
     for (mode, route) in &document.mode_model_routes {
@@ -1136,8 +1149,56 @@ impl IntoDomain<MainV35> for MainV35 {
 }
 
 impl MainV35 {
+    // The version-migrate chain has infallible steps. Validate legacy numbers
+    // and account evidence in the resource's fallible final conversion.
+    fn upgrade_billing(self) -> Result<MainV36> {
+        use anyhow::Context as _;
+        use pl_model::config::{AccountConfig, BillingKind, migrate_legacy_account_billing};
+        use pl_model::model::TariffSourceKind;
+        use serde_json::{Value, to_value};
+
+        let mut document = to_value(self)?;
+        for account in document["models"]["accounts"]
+            .as_object_mut()
+            .context("invalid legacy account collection")?
+            .values_mut()
+        {
+            let fields = account.as_object_mut().context("invalid legacy account")?;
+            let kind: Option<BillingKind> = fields
+                .remove("billing_kind")
+                .map(serde_json::from_value)
+                .transpose()?;
+            let catalog = fields
+                .get_mut("catalog")
+                .context("missing legacy catalog")?;
+            for list in ["models", "additional_models"] {
+                for model in catalog
+                    .get_mut(list)
+                    .and_then(Value::as_array_mut)
+                    .into_iter()
+                    .flatten()
+                {
+                    if let Some(extra) = model.get_mut("extra").and_then(Value::as_object_mut) {
+                        billing::migrate_model_price(
+                            extra,
+                            TariffSourceKind::AccountConfiguration,
+                        )?;
+                    }
+                }
+            }
+            let mut current: AccountConfig = serde_json::from_value(account.clone())?;
+            // Model declarations do not attest to a single tariff for all routes.
+            // In particular, do not promote an inherited official fallback to account-wide pricing.
+            current.billing_policy = migrate_legacy_account_billing(&current, kind, None)?;
+            *account = to_value(current)?;
+        }
+        Ok(serde_json::from_value(document)?)
+    }
+}
+
+impl MainV36 {
     pub(crate) fn into_config(self) -> Result<super::super::StudioConfig> {
-        let mut value = toml::Value::try_from(self)?;
+        let mut value = self.to_toml()?;
         value
             .as_table_mut()
             .ok_or_else(|| anyhow::anyhow!("config DTO is not a table"))?
@@ -1159,7 +1220,14 @@ impl MainV35 {
     }
 
     pub(crate) fn from_config(config: &super::super::StudioConfig) -> Result<Self> {
-        let mut value = toml::Value::try_from(config)?;
+        let mut value = billing::main_toml(
+            config,
+            config
+                .models
+                .accounts
+                .iter()
+                .map(|(id, account)| (id.as_str(), account)),
+        )?;
         value
             .as_table_mut()
             .ok_or_else(|| anyhow::anyhow!("config is not a table"))?
@@ -1168,7 +1236,18 @@ impl MainV35 {
     }
 
     pub(crate) fn encode(&self) -> Result<String> {
-        toml_schema::encode(self, VERSION_KEY)
+        toml_schema::encode_value(self.to_toml()?, Self::VERSION, VERSION_KEY)
+    }
+
+    fn to_toml(&self) -> Result<toml::Value> {
+        billing::main_toml(
+            self,
+            self.0
+                .models
+                .accounts
+                .iter()
+                .map(|(id, account)| (id.as_str(), account)),
+        )
     }
 }
 
@@ -1240,7 +1319,6 @@ fn migrator() -> Result<&'static Migrator> {
 }
 
 fn register_current() -> Result<Migrator> {
-    current_schema_version()?;
     let mut migrator = Migrator::new();
     migrator
         .register(
@@ -1282,49 +1360,86 @@ fn cached_migrator(
 }
 
 fn current_schema_version() -> Result<u32> {
-    let version = toml_schema::integer_version(MainV35::VERSION)
+    let version = toml_schema::integer_version(MainV36::VERSION)
         .map_err(|error| toml_schema::chain_error(ENTITY, error))?;
     if version != super::super::STUDIO_CONFIG_SCHEMA_VERSION {
         return Err(toml_schema::chain_error(
             ENTITY,
-            anyhow::anyhow!("MainV35 schema does not match STUDIO_CONFIG_SCHEMA_VERSION"),
+            anyhow::anyhow!("MainV36 schema does not match STUDIO_CONFIG_SCHEMA_VERSION"),
         ));
     }
     Ok(version)
 }
 
-pub(crate) fn load_main(path: &Path, content: &str) -> Result<LoadedDocument<MainV35>> {
+pub(crate) fn load_main(path: &Path, content: &str) -> Result<LoadedDocument<MainV36>> {
     Ok(admit_main(path, content)?.loaded)
 }
 
-pub(crate) fn load_current_main(path: &Path, content: &str) -> Result<MainV35> {
+pub(crate) fn load_current_main(path: &Path, content: &str) -> Result<MainV36> {
     current_schema_version()?;
     toml_schema::decode_current(path, content, ENTITY, VERSION_KEY)
 }
 
 /// One parse of a main document, retained so legacy extracts do not probe the text again.
 pub(crate) struct AdmittedMain {
-    pub(crate) loaded: LoadedDocument<MainV35>,
+    pub(crate) loaded: LoadedDocument<MainV36>,
     table: toml::Table,
 }
 
 pub(crate) fn admit_main(path: &Path, content: &str) -> Result<AdmittedMain> {
     let target = current_schema_version()?;
-    let table = toml_schema::parse(path, content, ENTITY, target)?;
-    let loaded = if toml_schema::integer_header(&table, VERSION_KEY) == Some(target) {
+    let mut table = toml_schema::parse(path, content, ENTITY, target)?;
+    let source = toml_schema::integer_header(&table, VERSION_KEY);
+    let loaded = if source == Some(target) {
         LoadedDocument {
             document: toml_schema::decode_current_table(path, table.clone(), ENTITY, VERSION_KEY)?,
             source_version: target,
             migrated: false,
         }
     } else {
-        toml_schema::load_table::<MainV18, MainV35>(
+        if !source.is_some_and(|source| (18..target).contains(&source)) {
+            return Err(toml_schema::migration_error(
+                path,
+                ENTITY,
+                source,
+                target,
+                "admit",
+                anyhow::anyhow!("unsupported document schema"),
+            ));
+        }
+        let exact_content = billing::exact_price_tokens(content).map_err(|error| {
+            toml_schema::migration_error(
+                path,
+                ENTITY,
+                source,
+                target,
+                "read historical rates",
+                error,
+            )
+        })?;
+        table = toml_schema::parse(path, &exact_content, ENTITY, target)?;
+        let old = toml_schema::load_table::<MainV18, MainV35>(
             path,
             table.clone(),
             migrator()?,
             ENTITY,
             VERSION_KEY,
-        )?
+        )?;
+        let document = old.document.upgrade_billing().map_err(|error| {
+            toml_schema::migration_error(
+                path,
+                ENTITY,
+                source,
+                target,
+                "migrate billing policy",
+                error,
+            )
+        })?;
+        LoadedDocument {
+            document,
+            source_version: old.source_version,
+            migrated: true,
+        }
     };
     Ok(AdmittedMain { loaded, table })
 }
@@ -1537,7 +1652,7 @@ enabled = false
         let loaded = load_main(Path::new("historical.toml"), &integer).expect("official path");
         assert_eq!(loaded.source_version, version);
         assert_eq!(loaded.migrated, version != 35);
-        assert_eq!(loaded.document.into_config().unwrap().schema_version, 35);
+        assert_eq!(loaded.document.into_config().unwrap().schema_version, 36);
     }
 
     #[test]
@@ -1607,7 +1722,7 @@ enabled = false
         });
         let id = pl_model::config::AccountId::new("saved-oauth").unwrap();
         config.models.accounts.insert(id.clone(), account);
-        let encoded = MainV35::from_config(&config).unwrap().encode().unwrap();
+        let encoded = MainV36::from_config(&config).unwrap().encode().unwrap();
         let current = load_current_main(Path::new("codex.toml"), &encoded)
             .unwrap()
             .into_config()
@@ -1619,7 +1734,7 @@ enabled = false
         assert!(
             load_main(
                 Path::new("invalid29.toml"),
-                &encoded.replacen("schema_version = 35", "schema_version = 29", 1)
+                &encoded.replacen("schema_version = 36", "schema_version = 29", 1)
             )
             .is_err()
         );
@@ -1630,11 +1745,11 @@ enabled = false
         info.client_id = "old-issued-client".into();
         info.plan_usage_enabled = true;
         info.codex = None;
-        let historical = MainV35::from_config(&config)
+        let historical = MainV36::from_config(&config)
             .unwrap()
             .encode()
             .unwrap()
-            .replacen("schema_version = 35", "schema_version = 29", 1);
+            .replacen("schema_version = 36", "schema_version = 29", 1);
         let loaded = load_main(Path::new("siwc29.toml"), &historical).unwrap();
         assert!(loaded.migrated);
         let migrated = loaded.document.into_config().unwrap();
@@ -1668,7 +1783,7 @@ enabled = false
                 config.instructions.user,
                 "Keep deep_seek_anthropic_messages in user text"
             );
-            let encoded = MainV35::from_config(&config).unwrap().encode().unwrap();
+            let encoded = MainV36::from_config(&config).unwrap().encode().unwrap();
             let table: toml::Table = toml::from_str(&encoded).unwrap();
             assert_eq!(
                 table["models"]["accounts"]["saved"]["capabilities"]["web_search"]["standalone"]
@@ -1779,8 +1894,8 @@ enabled = false
         let loaded = load_main(Path::new("saved.toml"), &raw).unwrap();
         assert_eq!(loaded.source_version, 26);
         assert_eq!(
-            loaded.document.0.models.accounts["saved"].model_enabled_overrides,
-            BTreeMap::from([("withdrawn".into(), false)])
+            loaded.document.0.models.accounts["saved"].model_enabled_overrides(),
+            &BTreeMap::from([("withdrawn".into(), false)])
         );
 
         for changed in [
@@ -1844,7 +1959,7 @@ enabled = false
             .is_err()
         );
         let migrated = loaded.document.into_config().unwrap();
-        assert_eq!(migrated.schema_version, 35);
+        assert_eq!(migrated.schema_version, 36);
         assert_eq!(migrated.models, old_models);
         assert_eq!(migrated.mode_model_routes, old_routes);
         assert_eq!(migrated.ui, old_ui);
@@ -1860,7 +1975,7 @@ enabled = false
     #[test]
     fn historical_acp_name_validation_keeps_trimmed_length_and_control_boundaries() {
         let config = crate::config::StudioConfig::default_config().unwrap();
-        let encoded = MainV35::from_config(&config).unwrap().encode().unwrap();
+        let encoded = MainV36::from_config(&config).unwrap().encode().unwrap();
         let mut main: toml::Value = toml::from_str(&encoded).unwrap();
         main[VERSION_KEY] = 32.into();
         for (name, historical_ok, current_ok) in [
@@ -1907,7 +2022,7 @@ enabled = false
         let config = crate::config::StudioConfig::default_config().unwrap();
         let default_route = config.mode_model_routes[&crate::mode::ThreadModeId::auto()].clone();
         let mut raw_v34: toml::Value =
-            toml::from_str(&MainV35::from_config(&config).unwrap().encode().unwrap()).unwrap();
+            toml::from_str(&MainV36::from_config(&config).unwrap().encode().unwrap()).unwrap();
         raw_v34[VERSION_KEY] = 34.into();
         let routes_table = raw_v34["mode_model_routes"].as_table_mut().unwrap();
         routes_table.remove("mode.auto");
@@ -1927,7 +2042,7 @@ enabled = false
         assert_eq!(loaded.source_version, 34);
         assert!(loaded.migrated);
         let migrated = loaded.document.into_config().unwrap();
-        assert_eq!(migrated.schema_version, 35);
+        assert_eq!(migrated.schema_version, 36);
         assert_eq!(
             migrated.mode_model_routes[&crate::mode::ThreadModeId::auto()].model_id,
             "preferred-task-model"

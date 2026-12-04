@@ -17,8 +17,8 @@ use crate::history::{
 
 use super::blob_sink::{BlobChunkWriter, ContentBlobSink};
 use super::types::{
-    CONTENT_EXPORT_CHUNK_BYTES, ChatItemHeaderExportV3, EventSourceV3, ExportedBlobV3,
-    ExportedContentV3, ExportedHistoryEventHeaderV3,
+    CONTENT_EXPORT_CHUNK_BYTES, ChatItemHeaderExportV4, EventSourceV4, ExportedBlobV4,
+    ExportedContentV4, ExportedHistoryEventHeaderV4,
 };
 
 const EXPORT_PAGE_ROWS: u32 = 128;
@@ -31,14 +31,14 @@ fn demand() -> HistoryDemand {
     }
 }
 
-/// One typed canonical completion ready for `EventBodyV3::Completion`.
+/// One typed canonical completion ready for `EventBodyV4::Completion`.
 pub struct ExportedCompletionRecord {
-    pub source: EventSourceV3,
-    pub header: ChatItemHeaderExportV3,
+    pub source: EventSourceV4,
+    pub header: ChatItemHeaderExportV4,
     pub header_payload_fingerprint: String,
     pub atom: HistoryEventMeta,
-    pub payload: ExportedBlobV3,
-    pub contents_manifest: ExportedBlobV3,
+    pub payload: ExportedBlobV4,
+    pub contents_manifest: ExportedBlobV4,
 }
 
 /// One bounded ascending original-event window through a captured History position.
@@ -111,16 +111,16 @@ async fn export_single_original<S: ContentBlobSink>(
     let contents_manifest =
         stream_body_manifest(history, &detail.event_id, &envelope.bodies, sink).await?;
 
-    let header = ChatItemHeaderExportV3::from_history(&detail);
+    let header = ChatItemHeaderExportV4::from_history(&detail);
     let header_payload_fingerprint =
         original_fingerprint(&header.event, &payload, &contents_manifest)?;
-    let source = EventSourceV3 {
+    let source = EventSourceV4 {
         history_event_id: Some(detail.event_id.clone()),
         history_event_seq: Some(detail.seq),
         turn_id: detail.turn_id.clone(),
         attempt_id: detail.attempt_id.clone(),
         tool_call_id: detail.call_id.clone(),
-        ..EventSourceV3::default()
+        ..EventSourceV4::default()
     };
     Ok(ExportedCompletionRecord {
         source,
@@ -137,7 +137,7 @@ async fn stream_body_manifest<S: ContentBlobSink>(
     event_id: &str,
     declared_bodies: &[crate::history::HistoryBodyManifestEntry],
     sink: &mut S,
-) -> Result<ExportedBlobV3> {
+) -> Result<ExportedBlobV4> {
     let mut writer = sink.begin_blob().await?;
     let mut exported_body_ids = HashSet::new();
 
@@ -175,7 +175,7 @@ async fn stream_body_manifest<S: ContentBlobSink>(
                 event_id
             );
         };
-        let line = serde_json::to_vec(&ExportedContentV3 {
+        let line = serde_json::to_vec(&ExportedContentV4 {
             body_key: entry.key.clone(),
             native_ref,
             role,
@@ -217,7 +217,7 @@ async fn stream_body_manifest<S: ContentBlobSink>(
             let role = content_role_from_parts(&body.role, &body.body_key);
             let blob =
                 read_body_bytes(history, &body.reference, sink, body.media_type.clone()).await?;
-            let line = serde_json::to_vec(&ExportedContentV3 {
+            let line = serde_json::to_vec(&ExportedContentV4 {
                 body_key: body.body_key,
                 native_ref: Some(body.reference),
                 role,
@@ -281,7 +281,7 @@ async fn write_static_blob<S: ContentBlobSink>(
     bytes: &[u8],
     media_type: Option<String>,
     encoding: String,
-) -> Result<ExportedBlobV3> {
+) -> Result<ExportedBlobV4> {
     let mut writer = sink.begin_blob().await?;
     for chunk in bytes.chunks(CONTENT_EXPORT_CHUNK_BYTES as usize) {
         writer.write_chunk(chunk).await?;
@@ -290,9 +290,9 @@ async fn write_static_blob<S: ContentBlobSink>(
 }
 
 fn original_fingerprint(
-    header: &ExportedHistoryEventHeaderV3,
-    payload: &ExportedBlobV3,
-    contents_manifest: &ExportedBlobV3,
+    header: &ExportedHistoryEventHeaderV4,
+    payload: &ExportedBlobV4,
+    contents_manifest: &ExportedBlobV4,
 ) -> Result<String> {
     let mut hasher = Sha256::new();
     hasher.update(serde_json::to_vec(header)?);
@@ -308,7 +308,7 @@ async fn read_body_bytes<S: ContentBlobSink>(
     reference: &HistoryEventBodyRef,
     sink: &mut S,
     explicit_media_type: Option<String>,
-) -> Result<ExportedBlobV3> {
+) -> Result<ExportedBlobV4> {
     let mut offset = 0_u64;
     let mut writer = sink.begin_blob().await?;
     let mut utf8 = Utf8StreamValidator::default();

@@ -589,8 +589,10 @@ mod tests {
                     local processes = proc.ps({domain="host"})
                     assert(#processes == 1)
                     local pid = processes[1].pid
-                    assert(proc.write(pid, 0, "host-input\n").writtenBytes == 11)
-                    assert(proc.close(pid, 0).closed)
+                    local receipt = proc.write(pid, 0, "host-input\n")
+                    assert(receipt.writtenBytes == 11, "stdin receipt: " .. json.encode(receipt))
+                    local closed = proc.close(pid, 0)
+                    assert(closed.closed, "EOF receipt: " .. json.encode(closed))
                     return proc.wait(pid).stdout
                     "#,
                 ),

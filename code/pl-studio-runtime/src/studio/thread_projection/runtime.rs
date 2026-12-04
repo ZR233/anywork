@@ -3,6 +3,85 @@ use super::ProjectionError;
 use crate::{CacheUsageSummary, ThreadRuntimeSnapshot, ThreadRuntimeUsage};
 use any_agent::thread::ThreadSnapshot;
 
+fn project_costs(
+    pricing: &any_agent::thread::UsagePricingSummary,
+) -> pl_studio_statistics::CostSummary {
+    pl_studio_statistics::CostSummary {
+        standard: project_cost_totals(&pricing.standard, pricing.legacy_unclassified.is_some()),
+        actual: project_cost_totals(&pricing.actual, pricing.legacy_unclassified.is_some()),
+    }
+}
+
+fn project_cost_totals(
+    usage: &any_agent::thread::UsageCostSummary,
+    legacy_unclassified: bool,
+) -> pl_studio_statistics::CostTotals {
+    use pl_model::model::checked_add_decimal;
+    use pl_studio_statistics::{
+        CostCompleteness, CostCoverage, CostRecordCoverage, CostTotals, CurrencyTotal,
+    };
+
+    let mut currencies = std::collections::BTreeMap::new();
+    for (confirmed, costs) in [
+        (false, &usage.estimated_costs),
+        (true, &usage.confirmed_costs),
+    ] {
+        for money in costs {
+            let (estimated, verified) = currencies.entry(money.currency.clone()).or_default();
+            let target = if confirmed { verified } else { estimated };
+            // The source summary keeps one total per currency and evidence class.
+            *target = Some(money.amount);
+        }
+    }
+    let mut arithmetic_gap = usage.zero_calls > usage.known_calls;
+    let amounts = currencies
+        .into_iter()
+        .filter_map(|(currency, (estimated, confirmed))| {
+            let Some(known_amount) =
+                checked_add_decimal(estimated.unwrap_or_default(), confirmed.unwrap_or_default())
+            else {
+                arithmetic_gap = true;
+                return None;
+            };
+            Some(CurrencyTotal {
+                currency,
+                known_amount,
+                estimated_amount: estimated,
+                confirmed_amount: confirmed,
+            })
+        })
+        .collect::<Vec<_>>();
+    let records = CostRecordCoverage {
+        known_nonzero_records: usage.known_calls.saturating_sub(usage.zero_calls),
+        zero_cost_records: usage.zero_calls,
+        unknown_records: usage.unknown_calls,
+        // The durable ledger query owns evidence-specific per-attempt counts. The accumulated
+        // thread source has monetary totals by evidence, but not the corresponding row counts.
+        ..Default::default()
+    };
+    let incomplete =
+        usage.incomplete || usage.unknown_calls > 0 || legacy_unclassified || arithmetic_gap;
+    let completeness = match (usage.known_calls, incomplete) {
+        (0, false) => CostCompleteness::Empty,
+        (0, true) => CostCompleteness::Unknown,
+        (_, true) => CostCompleteness::Partial,
+        (known, false) if known == usage.zero_calls => CostCompleteness::CompleteZero,
+        _ => CostCompleteness::Complete,
+    };
+    CostTotals {
+        amounts,
+        completeness,
+        coverage: CostCoverage {
+            known_nonzero_records: records.known_nonzero_records,
+            zero_cost_records: records.zero_cost_records,
+            unknown_records: records.unknown_records,
+            native_attempts: records,
+            arithmetic_gap,
+            ..Default::default()
+        },
+    }
+}
+
 pub(in crate::studio) fn conversation_usage(
     committed: &any_agent::thread::UsageSummary,
     context: &any_agent::thread::UsageSummary,
@@ -116,9 +195,7 @@ fn project_with_mode(
                 .then(|| summary.cache.read_tokens as f64 / summary.cache.input_tokens as f64),
             has_incomplete_usage: summary.cache.incomplete,
         },
-        estimated_costs: protocol_costs(&summary.pricing.estimated_costs),
-        estimated_cache_savings: protocol_costs(&summary.pricing.estimated_cache_savings),
-        has_unpriced_usage: summary.pricing.incomplete,
+        costs: project_costs(&summary.pricing),
         prompt_generation: None,
         prompt_cache_policy: None,
         prefix_changed_reason: None,
@@ -228,12 +305,82 @@ pub(in crate::studio) fn active_skills(
         .collect())
 }
 
-fn protocol_costs(costs: &[any_agent::thread::UsageCost]) -> Vec<crate::RuntimeCostAmount> {
-    costs
-        .iter()
-        .map(|cost| crate::RuntimeCostAmount {
-            currency: cost.currency.clone(),
-            amount: cost.amount,
-        })
-        .collect()
+#[cfg(test)]
+mod cost_projection_tests {
+    use super::*;
+    use any_agent::thread::{UsageCostSummary, UsagePricingSummary};
+    use pl_studio_statistics::{CostCompleteness, Currency, Decimal, Money};
+
+    #[test]
+    fn thread_cost_projection_keeps_currency_evidence_zero_and_unknown_separate()
+    -> anyhow::Result<()> {
+        let usd = Currency::new("USD")?;
+        let eur = Currency::new("EUR")?;
+        let estimate = Decimal::from_str_exact("10000000000000000")?;
+        let costs = project_costs(&UsagePricingSummary {
+            standard: UsageCostSummary {
+                known_calls: 3,
+                unknown_calls: 1,
+                estimated_costs: vec![Money {
+                    currency: usd.clone(),
+                    amount: estimate,
+                }],
+                confirmed_costs: vec![
+                    Money {
+                        currency: usd,
+                        amount: Decimal::ONE,
+                    },
+                    Money {
+                        currency: eur,
+                        amount: Decimal::from(2),
+                    },
+                ],
+                ..Default::default()
+            },
+            actual: UsageCostSummary {
+                known_calls: 2,
+                zero_calls: 2,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        assert_eq!(costs.standard.amounts[0].currency.as_str(), "EUR");
+        assert_eq!(
+            costs.standard.amounts[0].confirmed_amount,
+            Some(Decimal::from(2))
+        );
+        assert_eq!(
+            costs.standard.amounts[1].known_amount.to_string(),
+            "10000000000000001"
+        );
+        assert_eq!(costs.standard.amounts[1].estimated_amount, Some(estimate));
+        assert_eq!(
+            costs.standard.amounts[1].confirmed_amount,
+            Some(Decimal::ONE)
+        );
+        assert_eq!(
+            costs
+                .standard
+                .coverage
+                .native_attempts
+                .known_nonzero_records,
+            3
+        );
+        assert_eq!(costs.standard.coverage.unknown_records, 1);
+        assert_eq!(costs.standard.completeness, CostCompleteness::Partial);
+        assert_eq!(costs.actual.coverage.zero_cost_records, 2);
+        assert_eq!(costs.actual.completeness, CostCompleteness::CompleteZero);
+        assert!(costs.actual.amounts.is_empty());
+
+        let legacy = project_costs(&UsagePricingSummary {
+            legacy_unclassified: Some(
+                r#"{"estimatedCosts":[{"currency":"USD","amount":4.5}]}"#.into(),
+            ),
+            ..Default::default()
+        });
+        assert!(legacy.standard.amounts.is_empty() && legacy.actual.amounts.is_empty());
+        assert_eq!(legacy.standard.completeness, CostCompleteness::Unknown);
+        assert_eq!(legacy.actual.completeness, CostCompleteness::Unknown);
+        Ok(())
+    }
 }

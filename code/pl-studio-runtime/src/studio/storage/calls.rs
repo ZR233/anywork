@@ -28,7 +28,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::{InferenceBillingRecord, RuntimeCostAmount};
+use crate::{InferenceBillingRecord, LegacyCostAmount};
 #[cfg(test)]
 use any_agent::model::ModelUsage;
 use any_agent::thread::journal::AttemptUpdate;
@@ -43,8 +43,6 @@ use sea_orm::{
 };
 use tokio::sync::{Notify, watch};
 use tracing::Instrument;
-
-use crate::studio::thread_projection::merge_runtime_costs as merge_costs;
 
 mod acp;
 mod agent_read;
@@ -65,7 +63,12 @@ pub(crate) use acp::{
     AcpCostFact, AcpCostSessionOrigin, AcpEstimateSample, AcpMeasuredIdentity, AcpMeasurementFact,
     AcpTerminalFact,
 };
-pub(crate) use agent_read::{AgentCostMaterial, AgentHistoryRow, AgentMaterial, AgentTotalsRow};
+pub(crate) use agent_read::{AgentHistoryRow, AgentMaterial, AgentTotalsRow};
+#[cfg(test)]
+pub(super) async fn seed_version_for_test(path: &Path, version: i64, sql: &str) -> Result<()> {
+    schema::seed_version_for_test(path, version, sql).await
+}
+
 use identity::ensure_thread_owner;
 pub(crate) use identity::{CallAgentKey, CallIdentity, ThreadAgentMapping};
 pub(crate) use performance::PERFORMANCE_SAMPLE_LIMIT;
@@ -74,7 +77,7 @@ pub(crate) use summary::{PurposeUsageProjection, SessionUsageProjection};
 use event::CallLogRecord;
 use log::{CallLog, LOG_CLEANUP_INTERVAL};
 
-pub(crate) const CALLS_SCHEMA_VERSION: i64 = 13;
+pub(crate) const CALLS_SCHEMA_VERSION: i64 = 14;
 /// `calls` 目录下日志段所在子目录名。
 const CALL_LOG_DIR_NAME: &str = "logs";
 /// 一天对应的秒数；日志轮转/保留期以 UTC 自然日为准。
@@ -149,19 +152,14 @@ impl CallRetention {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct SessionCostRollup {
     pub(crate) root_thread_id: String,
-    pub(crate) estimated_costs: Vec<RuntimeCostAmount>,
-    pub(crate) known_attributed_costs: Vec<RuntimeCostAmount>,
+    pub(crate) costs: pl_studio_statistics::CostSummary,
     pub(crate) purpose_costs: Vec<PurposeCostRollup>,
-    pub(crate) has_unpriced_usage: bool,
-    pub(crate) has_incomplete_usage: bool,
 }
 
-/// 单个 purpose 的费用聚合投影。
 #[derive(Debug, Clone, Default)]
 pub(crate) struct PurposeCostRollup {
     pub(crate) purpose: Option<String>,
-    pub(crate) estimated_costs: Vec<RuntimeCostAmount>,
-    pub(crate) has_unpriced_usage: bool,
+    pub(crate) costs: pl_studio_statistics::CostSummary,
 }
 
 /// 一条成功调用；未测得的时延不能伪装成零时延。
@@ -256,6 +254,7 @@ pub(crate) struct CallsStatisticsRead {
 }
 
 mod batch;
+mod dual_costs;
 mod queue;
 mod worker;
 
@@ -579,11 +578,29 @@ impl CallsStore {
                 let mut log = writer.log.lock().await;
                 log.delete_threads(&writer.db, &ids).await?;
                 let tx = writer.db.begin().await?;
+                let mut affected_agents = BTreeSet::new();
+                let mut affected_roots = BTreeSet::new();
                 for id in &thread_ids {
+                    for row in tx.query_all_raw(statement(
+                        "SELECT DISTINCT root_thread_id,session_id,agent_id FROM api_call_ledger
+                         WHERE thread_id=?",
+                        vec![id.clone().into()],
+                    )).await? {
+                        match (row.try_get::<Option<String>>("", "session_id")?,
+                               row.try_get::<Option<String>>("", "agent_id")?) {
+                            (Some(session), Some(agent)) => {
+                                affected_agents.insert(CallAgentKey::new(session, agent)?);
+                            }
+                            (None, None) => {
+                                affected_roots.insert(row.try_get::<String>("", "root_thread_id")?);
+                            }
+                            _ => bail!("partially attributed call ledger row"),
+                        }
+                    }
                     for table in [
                         "call_log_index",
                         "api_call_ledger",
-                        "call_usage_summary",
+                        "legacy_call_usage_summary",
                         "call_usage_totals",
                         "performance_samples",
                         "legacy_call_fences",
@@ -597,7 +614,21 @@ impl CallsStore {
                     }
                 }
                 acp::delete_cost_state(&tx, &agents).await?;
+                for agent in affected_agents
+                    .iter()
+                    .filter(|agent| !agents.contains(agent))
+                {
+                    summary::refresh_agent_costs(&tx, agent).await?;
+                }
+                for root in &affected_roots {
+                    summary::refresh_unbound_costs(&tx, root).await?;
+                }
                 tx.commit().await?;
+                if !affected_agents.is_empty() || !affected_roots.is_empty() || !agents.is_empty() {
+                    writer
+                        .materials
+                        .send_modify(|progress| progress.versions.costs += 1);
+                }
                 let mut progress = writer.agent_progress();
                 for agent in &agents {
                     progress.remove(agent);
@@ -611,13 +642,18 @@ impl CallsStore {
         Ok(())
     }
 
-    #[cfg(any(test, feature = "benchmarks"))]
+    #[cfg(test)]
     pub(crate) fn seed_fixture_usage(&self, fixture: SessionUsageProjection) -> Result<()> {
-        let usage_status = if fixture.has_incomplete_usage {
-            any_agent::usage::UsageStatus::Partial
-        } else {
-            any_agent::usage::UsageStatus::Reported
+        use any_agent::model::ApiCallEvent;
+        use any_agent::thread::ApiCallEventSink;
+        use pl_model::completion::{InferenceAttemptMetadata, InferenceAttemptOutcome};
+        use pl_model::model::{
+            CostAssessment, CostEvidence, CostValue, Currency, Money, UsageCosts, UsageReport,
+            ZeroCostReason, parse_decimal,
         };
+        use pl_model::runtime::{ModelSubAttemptReceipt, SETTLEMENT_VERSION, model_sub_attempt_id};
+
+        let sink = self.native_call_sink(&fixture.root_thread_id, &fixture.thread_id, None);
         let mut purposes = fixture.purpose_costs;
         if purposes.is_empty() {
             purposes.push(PurposeUsageProjection {
@@ -632,24 +668,98 @@ impl CallsStore {
                 purpose.estimated_costs.into_iter().map(Some).collect()
             };
             for (cost_index, cost) in costs.into_iter().enumerate() {
-                let call_id = format!(
+                let attempt = format!(
                     "fixture:{}:{}:{}:{purpose_index}:{cost_index}",
                     fixture.root_thread_id, fixture.thread_id, fixture.revision
                 );
-                self.admit_billing_record(CallLogRecord {
-                    version: event::CALL_LOG_RECORD_VERSION,
-                    kind: event::CALL_LOG_KIND_BILLING.into(),
-                    thread_id: fixture.thread_id.clone(),
-                    root_thread_id: Some(fixture.root_thread_id.clone()),
-                    call_id,
-                    status: CallStatus::Failed.as_str().into(),
-                    terminal: true,
-                    purpose: purpose.purpose.clone(),
-                    cost,
-                    usage_status: Some(usage_status),
-                    has_unpriced_usage: fixture.has_unpriced_usage,
-                    ..CallLogRecord::default()
-                })?;
+                let mut costs = UsageCosts::default();
+                if let Some(cost) = cost {
+                    let currency = Currency::new(cost.currency)?;
+                    let amount = parse_decimal(&cost.amount.to_string())?;
+                    costs.standard = CostAssessment {
+                        value: if amount.is_zero() {
+                            CostValue::Zero {
+                                currency: Some(currency),
+                                reason: ZeroCostReason::ZeroRate,
+                                evidence: CostEvidence::OfficialTariff,
+                            }
+                        } else {
+                            CostValue::Known {
+                                amount: Money { currency, amount },
+                                evidence: CostEvidence::OfficialTariff,
+                            }
+                        },
+                        tariff_snapshot: None,
+                        breakdown: None,
+                    };
+                }
+                let receipt = ModelSubAttemptReceipt {
+                    turn_id: None,
+                    attempt_id: attempt.clone(),
+                    logical_request_id: attempt.clone(),
+                    generation: 0,
+                    retry: 0,
+                    provider_failure: None,
+                    message: None,
+                    billing: InferenceBillingRecord {
+                        billing_context: None,
+                        legacy_accounting: None,
+                        inference_id: model_sub_attempt_id(&attempt, 0),
+                        attempt: Some(InferenceAttemptMetadata {
+                            logical_request_id: attempt.clone(),
+                            core_attempt_id: attempt.clone(),
+                            generation: 0,
+                            stage: pl_protocol::ProviderFailureStage::Stream,
+                            outcome: InferenceAttemptOutcome::Succeeded,
+                            usage_is_terminal: true,
+                        }),
+                        purpose: purpose.purpose.clone(),
+                        account_id: "fixture".into(),
+                        account_display_name: None,
+                        model_id: Some("fixture".into()),
+                        model_observation: None,
+                        effort: None,
+                        requested_service_tier: None,
+                        context_window: None,
+                        accounting: crate::InferenceAccounting {
+                            costs,
+                            request_started_at: None,
+                            usage: if fixture.has_incomplete_usage {
+                                UsageReport::default()
+                            } else {
+                                UsageReport {
+                                    input_tokens: Some(1),
+                                    output_tokens: Some(1),
+                                    cache_read_tokens: Some(0),
+                                    cache_write_tokens: Some(0),
+                                    reasoning_tokens: Some(0),
+                                    total_tokens: Some(2),
+                                }
+                            },
+                        },
+                        prompt_generation: None,
+                        prompt_cache_policy: None,
+                        prefix_changed_reason: None,
+                        orchestration: Default::default(),
+                        timing: None,
+                        recorded_at: crate::studio::unix_seconds(),
+                    },
+                };
+                let admitted_before = self.admitted_ticket();
+                sink.publish(ApiCallEvent {
+                    turn_id: None,
+                    attempt_id: attempt,
+                    generation: 0,
+                    payload: any_agent::context::OpaquePayload::new(
+                        "pl.model.sub-attempt-settlement",
+                        SETTLEMENT_VERSION,
+                        serde_json::to_string(&receipt)?,
+                    )?,
+                });
+                ensure!(
+                    self.admitted_ticket() > admitted_before,
+                    "synthetic call was not admitted"
+                );
             }
         }
         Ok(())
@@ -946,15 +1056,15 @@ impl CallsStore {
                 "legacy call watermark is ahead of checkpoint"
             );
         }
-        let rows = self.writer.db.query_all_raw(statement("SELECT purpose,cost_currency,amount FROM call_usage_summary WHERE thread_id=? AND legacy_import_eligible=1 AND cost_currency<>''", vec![thread_id.into()])).await?;
+        let rows = self.writer.db.query_all_raw(statement("SELECT purpose,cost_currency,amount FROM legacy_call_usage_summary WHERE thread_id=? AND legacy_import_eligible=1 AND cost_currency<>''", vec![thread_id.into()])).await?;
         let mut purposes =
-            std::collections::BTreeMap::<Option<String>, Vec<RuntimeCostAmount>>::new();
+            std::collections::BTreeMap::<Option<String>, Vec<LegacyCostAmount>>::new();
         for row in rows {
             let purpose: String = row.try_get("", "purpose")?;
             purposes
                 .entry((!purpose.is_empty()).then_some(purpose))
                 .or_default()
-                .push(RuntimeCostAmount {
+                .push(LegacyCostAmount {
                     currency: row.try_get("", "cost_currency")?,
                     amount: row.try_get("", "amount")?,
                 });
@@ -993,6 +1103,18 @@ impl CallsStore {
                 .increment(observation::Metric::RecentIndexSql);
         }
         performance::read_history(&self.writer.db, limit).await
+    }
+
+    pub(crate) async fn read_cost_query(
+        &self,
+        query: &pl_studio_statistics::CostQuery<'_>,
+    ) -> Result<pl_studio_statistics::CostProjection> {
+        let tx = self.writer.db.begin().await?;
+        let mut projection = summary::query_costs(&tx, query).await?;
+        tx.commit().await?;
+        projection.health.statistics_gap |= self.statistics_gap();
+        projection.health.statistics_pending = self.admitted_ticket() > self.processed_ticket();
+        Ok(projection)
     }
 
     pub(crate) async fn read_statistics(

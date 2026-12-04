@@ -13,7 +13,7 @@ async fn retry_receipts_reach_the_periodic_session_costs() -> anyhow::Result<()>
     };
     use anyhow::Context as _;
     use pl_model::{
-        model::{ModelDefinition, ModelPricing, ModelTransportProfile, TokenPriceTier},
+        model::{ModelDefinition, ModelTransportProfile},
         runtime::{InferenceClock, ThreadModel},
     };
     use pl_provider_fixture::{
@@ -82,16 +82,15 @@ async fn retry_receipts_reach_the_periodic_session_costs() -> anyhow::Result<()>
         .extra
         .binding
         .set_transport(ModelTransportProfile::responses_websocket());
-    model.extra.pricing = ModelPricing::published(
-        "USD",
-        vec![TokenPriceTier::flat(2.0, 8.0, Some(1.0), None)],
-        "https://example.test/prices",
-    );
     let runtime = pl_model::runtime::new_with_account_id(
         "priced",
         pl_model_openai::endpoint::endpoint(Some(provider.base_url())),
         model,
     )?
+    .with_billing_context(crate::test_support::loopback_billing_context(
+        "priced",
+        "priced-model",
+    )?)
     .with_clock(Arc::new(FixedClock));
     let thread_owner = AgentHost::start_current(
         id.into(),
@@ -158,10 +157,13 @@ async fn retry_receipts_reach_the_periodic_session_costs() -> anyhow::Result<()>
     let partial = store.calls().thread_usage(id).await?;
     assert_eq!(partial.totals.inference_count, 1);
     assert_eq!(partial.diagnostics.incomplete_calls, 1);
-    assert!(cost.has_incomplete_usage);
-    assert!(!cost.has_unpriced_usage);
-    assert_eq!(cost.estimated_costs[0].currency, "USD");
-    assert!((cost.estimated_costs[0].amount - 0.000_062).abs() < 1e-12);
+    assert_eq!(cost.costs.actual.coverage.unknown_records, 1);
+    assert_eq!(cost.costs.standard.coverage.unknown_records, 0);
+    assert_eq!(cost.costs.standard.amounts[0].currency.as_str(), "USD");
+    assert_eq!(
+        cost.costs.standard.amounts[0].known_amount,
+        pl_studio_statistics::Decimal::from_str_exact("0.000062")?
+    );
 
     owner.request_close();
     release_retry.cancel();
@@ -186,9 +188,12 @@ async fn retry_receipts_reach_the_periodic_session_costs() -> anyhow::Result<()>
     let final_cost = final_state
         .cost
         .context("final cost after the original writer drains")?;
-    assert!(final_cost.has_incomplete_usage);
-    assert!(!final_cost.has_unpriced_usage);
-    assert!((final_cost.estimated_costs[0].amount - 0.000_140).abs() < 1e-12);
+    assert_eq!(final_cost.costs.actual.coverage.unknown_records, 2);
+    assert_eq!(final_cost.costs.standard.coverage.unknown_records, 0);
+    assert_eq!(
+        final_cost.costs.standard.amounts[0].known_amount,
+        pl_studio_statistics::Decimal::from_str_exact("0.000140")?
+    );
     writer.shutdown().await?;
     store.close().await?;
 
@@ -288,7 +293,7 @@ fn own_usage(thread: &str, revision: u64, usd: f64) -> SessionUsageProjection {
         has_incomplete_usage: false,
         purpose_costs: vec![PurposeUsageProjection {
             purpose: Some("turn".into()),
-            estimated_costs: vec![crate::RuntimeCostAmount {
+            estimated_costs: vec![crate::LegacyCostAmount {
                 currency: "USD".into(),
                 amount: usd,
             }],
@@ -323,7 +328,7 @@ async fn close_publishes_each_threads_latest_saved_summary_after_observer_cancel
     auxiliary.has_unpriced_usage = true;
     auxiliary.purpose_costs = vec![PurposeUsageProjection {
         purpose: Some("compaction".into()),
-        estimated_costs: vec![crate::RuntimeCostAmount {
+        estimated_costs: vec![crate::LegacyCostAmount {
             currency: "EUR".into(),
             amount: 3.0,
         }],
@@ -357,26 +362,46 @@ async fn close_publishes_each_threads_latest_saved_summary_after_observer_cancel
         .cost
         .expect("final saved summaries must be visible");
     assert_eq!(
-        cost.estimated_costs
+        cost.costs
+            .standard
+            .amounts
             .iter()
-            .map(|cost| (cost.currency.as_str(), cost.amount))
+            .map(|cost| (
+                cost.currency.as_str(),
+                cost.known_amount.normalize().to_string()
+            ))
             .collect::<Vec<_>>(),
-        [("EUR", 3.0), ("USD", 65.0)]
+        [("EUR", "3".into()), ("USD", "65".into())]
     );
-    assert!(cost.has_unpriced_usage);
+    assert!(cost.costs.standard.coverage.native_attempts.unknown_records > 0);
     let json = serde_json::to_value(&cost)?;
-    assert_eq!(json["hasIncompleteUsage"], true);
-    assert!(json["purposeCosts"][0].get("hasIncompleteUsage").is_none());
-    assert_eq!(cost.purpose_costs.len(), 2);
+    assert_eq!(json["costs"]["standard"]["completeness"], "partial");
+    assert!(
+        json["purposeCosts"][0]["costs"]["standard"]
+            .get("coverage")
+            .is_some()
+    );
+    let unbound = cost
+        .purpose_costs
+        .iter()
+        .find(|purpose| purpose.purpose.is_none())
+        .expect("the unreported call has an unattributed purpose bucket");
+    assert!(unbound.costs.standard.amounts.is_empty());
+    assert!(unbound.costs.standard.coverage.unknown_records > 0);
     let other_cost = owner
         .session_costs_snapshot("other-root")
         .await
         .cost
         .unwrap();
-    assert_eq!(other_cost.estimated_costs[0].amount, 99.0);
     assert_eq!(
-        serde_json::to_value(other_cost)?["hasIncompleteUsage"],
-        false
+        other_cost.costs.standard.amounts[0]
+            .known_amount
+            .to_string(),
+        "99"
+    );
+    assert_eq!(
+        serde_json::to_value(other_cost)?["costs"]["standard"]["completeness"],
+        "complete"
     );
     writer.shutdown().await?;
     store.close().await?;
