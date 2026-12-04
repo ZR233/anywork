@@ -927,10 +927,11 @@ void main() {
         findsOneWidget,
       );
       expect(
-        find.descendant(
-          of: costDetailFinder,
-          matching: find.text('已确认: USD 0.15'),
-        ),
+        find.descendant(of: costDetailFinder, matching: find.text('USD 0.15')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: costDetailFinder, matching: find.text('已确认')),
         findsOneWidget,
       );
       expect(find.textContaining('0.42'), findsNothing);
