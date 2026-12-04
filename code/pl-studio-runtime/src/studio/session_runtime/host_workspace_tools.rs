@@ -224,6 +224,9 @@ pub(crate) fn skills<S: HostWorkspaceSink>(
         let mut metadata = HostToolMetadata::workspace(sources.authorization());
         metadata.domain = HostToolDomain::Skill;
         metadata.records_skill_view = matches!(kind, pl_tool::skill::ThreadSkillKind::View);
+        if matches!(kind, pl_tool::skill::ThreadSkillKind::View) {
+            metadata.presentation = Some(pl_tool::skill::SKILL_VIEW_PRESENTATION);
+        }
         let prepared = sink.prepare(&definition, metadata)?;
         sink.attach(
             prepared,

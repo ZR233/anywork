@@ -238,4 +238,75 @@ impl ToolOutput {
         self.process_output_handoff = PendingProcessOutput::default();
         self
     }
+
+    /// Places a bounded boundary notice before author content without changing its value or controls.
+    pub(crate) fn with_prepended_content(mut self, content: ContextContent) -> Self {
+        let result = Arc::unwrap_or_clone(self.result);
+        let details = result.details().cloned();
+        let mut contents = Vec::with_capacity(result.content().len() + 1);
+        contents.push(content);
+        contents.extend_from_slice(result.content());
+        let mut result = pl_agent_tool::ToolResult::new(result.tool_data().clone(), contents);
+        if let Some(details) = details {
+            result = result.with_details(details);
+        }
+        self.result = Arc::new(result);
+        self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::context::ContextContent;
+    use serde_json::json;
+
+    #[test]
+    fn prepended_failure_notice_keeps_result_data_and_original_content() {
+        let output = ToolOutput::from_data(
+            json!({"副作用": "已完成"}),
+            vec![ContextContent::Text {
+                text: "original output".into(),
+            }],
+        )
+        .with_details(json!({"detail": true}));
+
+        let projected = output.with_prepended_content(ContextContent::Text {
+            text: "nested children".into(),
+        });
+
+        assert_eq!(projected.data(), Some(&json!({"副作用": "已完成"})));
+        assert_eq!(
+            projected
+                .content()
+                .iter()
+                .filter_map(|content| match content {
+                    ContextContent::Text { text } => Some(text.as_ref()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+            ["nested children", "original output"]
+        );
+        assert_eq!(projected.details(), Some(&json!({"detail": true})));
+    }
+
+    #[test]
+    fn prepended_child_notice_survives_long_program_output_preview_budget() {
+        let id = "task:nested:123e4567-e89b-12d3-a456-426614174000";
+        let summary = format!(
+            "WARNING: do not blindly replay child operations. id={id} tool_id=write succeeded. \
+             Query with task op=get/read before replay."
+        );
+        let output =
+            ToolOutput::text("x".repeat(12_000)).with_prepended_content(ContextContent::Text {
+                text: summary.clone().into(),
+            });
+
+        let preview = crate::thread::background::output_preview(output.content());
+
+        assert!(preview.starts_with(&summary));
+        assert!(preview.contains(id));
+        assert!(preview.len() <= 4096);
+        assert!(preview.contains("do not blindly replay"));
+    }
 }

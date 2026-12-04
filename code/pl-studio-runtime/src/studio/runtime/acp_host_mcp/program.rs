@@ -44,11 +44,16 @@ impl Operation {
     fn definition(self) -> Result<ToolDefinition> {
         Ok(match self {
             Self::Discover => discover_tools::discover_tools_definition(),
-            Self::Run => ToolDefinition::json(
-                "run_code",
-                "Submit a Lua Program and return its task ID immediately. Reuse clientRequestId with identical source when recovering a lost receipt.",
-                input_schema_for::<RunInput>(),
-            )?,
+            Self::Run => {
+                let description = format!(
+                    "Submit a Lua Program in `input` and return its task ID immediately. Reuse clientRequestId with identical source when recovering a lost receipt.\n\n{}",
+                    pl_tool::lua::LuaTool::description_for_entry(
+                        "anywork_discover_tools",
+                        "anywork_task",
+                    )
+                );
+                ToolDefinition::json("run_code", description, input_schema_for::<RunInput>())?
+            }
             Self::Task => {
                 let mut schema = input_schema_for::<task_control::TaskInput>();
                 let fields = schema.as_object_mut().expect("fixed task schema");
@@ -89,7 +94,7 @@ impl Operation {
                 }
                 ToolDefinition::json(
                     "task",
-                    "List Programs, inspect status, read original output pages or request cancellation. Use readEvent with the messageRef to read an Inbox original. Use wait to observe new events.",
+                    "List top-level Programs, inspect status, read original output pages, or request cancellation. list and cancel apply only to top-level Programs; get and read also accept nested child task IDs (task:nested:...) reported by a failed, cancelled, timed-out, or interrupted Program. Check child status before replaying side effects. Use readEvent with the messageRef to read an Inbox original. Use wait to observe new events.",
                     schema,
                 )?
             }

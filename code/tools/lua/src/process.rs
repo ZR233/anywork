@@ -259,17 +259,35 @@ pub(crate) fn install<H: ToolHost>(
                         Ok(result) => result,
                         Err(error) => return Ok((false, super::lua_error_value(&lua, &error)?)),
                     };
-                    let value = lua.to_value(&result.value)?;
+                    let ProcessOutput {
+                        mut value,
+                        wait_lifetime,
+                        observation,
+                    } = result;
+                    match method {
+                        Method::Ps => super::projection::process_status(&mut value),
+                        Method::Wait => {
+                            // An observation timeout is not a terminal process result.
+                            if value.get("timedOut").and_then(serde_json::Value::as_bool)
+                                != Some(true)
+                            {
+                                super::projection::process_row(&mut value);
+                            }
+                        }
+                        _ => {}
+                    }
+                    // proc observes an existing task, not a new nested invocation. There is
+                    // no forwarding candidate here unless the owner can prove another receipt
+                    // covers the program's return value.
+                    let value = lua.to_value(&value)?;
                     // The private slot belongs to this exact Lua call frame (including
                     // parallel coroutines). Installing the real value can fail before receipt.
                     slot.raw_set(1, value)?;
-                    if let Some(wait) = result
-                        .wait_lifetime
-                        .filter(|wait| Some(wait) != lifetime.as_ref())
+                    if let Some(wait) = wait_lifetime.filter(|wait| Some(wait) != lifetime.as_ref())
                     {
                         slot.raw_set("releaseObservation", release_on_close(&lua, wait)?)?;
                     }
-                    if let Some(observe) = result.observation {
+                    if let Some(observe) = observation {
                         let confirmed = observe(handoffs, running).await;
                         if cancellation.is_cancelled() {
                             return std::future::pending().await;

@@ -535,9 +535,10 @@ async fn source_context_is_bounded_and_does_not_relabel_methods_strings_or_runti
     let error = partial.error.unwrap();
     assert!(error.contains("deliberate tool failure"), "{error}");
     assert!(
-        !error.contains("before any tool started") && !error.contains("Source excerpt"),
+        error.contains("earlier child operations may have completed"),
         "{error}"
     );
+    assert!(!error.contains("before any tool started"), "{error}");
     assert_eq!(host.calls.load(Ordering::SeqCst), 3);
 
     // A real method call followed by another syntax error is not a field-colon diagnosis.

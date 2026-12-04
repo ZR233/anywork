@@ -866,9 +866,20 @@ async fn cross_vm_pid_preserves_live_streams_and_verified_archive_pages() {
         Some(format!("task:{}", creator.call_id))
     );
     assert_eq!(task.status, TaskStatus::Succeeded);
+    assert!(
+        read_result.get("signal").is_none(),
+        "absent signal is Lua nil"
+    );
+    let original = process_delivery(&effects, pid)
+        .output
+        .data()
+        .expect("archived process data");
+    assert!(original.get("signal").is_some_and(Value::is_null));
+    let mut expected_receipt = read_result;
+    expected_receipt["signal"] = Value::Null;
     assert_eq!(
-        process_delivery(&effects, pid).output.data(),
-        Some(&read_result)
+        original, &expected_receipt,
+        "the host receipt still contains the original null"
     );
     assert_eq!(crate::program_evidence::program_receipts(&context).len(), 2);
     assert_eq!(crate::program_evidence::program_reports(&context).len(), 2);
@@ -962,11 +973,11 @@ async fn proc_wait_keeps_a_real_signal_distinct_from_the_process_deadline() {
     let model = calls([program(
         r#"
         local signal = proc.wait(tools.exec({command='printf signal >&2; kill -TERM $$'}))
-        assert(signal.status=='signaled' and signal.signal==15 and signal.code==json.null)
+        assert(signal.status=='signaled' and signal.signal==15 and signal.code==nil)
         assert(signal.stderr=='signal')
         local deadline = proc.wait(tools.exec({command='exec sleep 600',timeoutMs=50}))
         assert(deadline.status=='timed_out' and deadline.error.code=='timed_out')
-        assert(deadline.code==json.null and deadline.timedOut==nil)
+        assert(deadline.code==nil and deadline.timedOut==nil)
         return {signal=signal.pid,deadline=deadline.pid}
         "#,
         json!({}),
@@ -1171,9 +1182,20 @@ async fn truncated_program_previews_link_to_the_original_task_read_without_reexe
                             report.event["status"],
                             if failed { "failed" } else { "succeeded" }
                         );
-                        let Some(ContextContent::Text { text }) = report.content.first() else {
-                            panic!("expected bounded model preview");
-                        };
+                        let text = report
+                            .content
+                            .iter()
+                            .find_map(|part| match part {
+                                ContextContent::Text { text }
+                                    if text.contains("Output truncated") =>
+                                {
+                                    Some(text)
+                                }
+                                _ => None,
+                            })
+                            .expect(
+                                "expected bounded Lua output preview alongside any owner summary",
+                            );
                         assert!(text.len() <= 256 && text.contains("Output truncated"));
                         assert!(text.contains(&format!("op=read, id={}", receipt["id"])));
                         if prints_or_returns {
@@ -1433,7 +1455,8 @@ async fn launch_failures_and_domain_rejections_have_distinct_process_identities(
         let launch = process_delivery(&effects, pid);
         assert!(matches!(launch.outcome, ToolOutcome::Failed(_)));
         let data = launch.output.data().unwrap();
-        assert!(data["code"].is_null() && data["signal"].is_null());
+        assert!(data.get("code").is_some_and(Value::is_null));
+        assert!(data.get("signal").is_some_and(Value::is_null));
         assert_eq!(
             launch.output.details().unwrap()["command"]["processStarted"],
             false

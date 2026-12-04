@@ -6,7 +6,7 @@ use any_agent::{
     binding::{BindingError, ToolCallPolicy, prepare_registration},
     context::{ContextContent, OpaquePayload, ResourceAccess},
     control::ProgramTiming,
-    model::ToolPresentationContract,
+    model::{ModelToolDeclaration, ToolPresentationContract},
     thread::{TaskAccess, ThreadError, ToolOutcome},
     tool::{
         ToolOutput,
@@ -14,7 +14,7 @@ use any_agent::{
     },
 };
 use pl_agent_tool::{InputFormat, Tool, ToolDefinition};
-use pl_tool_lua::{ProcessCall, ProcessError, ProcessOutput};
+use pl_tool_lua::{ProcessCall, ProcessError, ProcessOutput, ResultProjection};
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
@@ -34,6 +34,27 @@ fn binding_kind(definition: &ToolDefinition) -> BindingKind {
         }
         InputFormat::JsonSchema(_) => BindingKind::JsonValue,
         InputFormat::Text | InputFormat::Grammar { .. } => BindingKind::Text,
+    }
+}
+
+fn result_projection(declaration: &ModelToolDeclaration) -> ResultProjection {
+    let contract = declaration
+        .presentation_contract
+        .as_ref()
+        .map(ToolPresentationContract::as_str);
+    match (declaration.tool_id.as_str(), contract) {
+        ("list_agents", Some("builtin.list_agents@1")) => ResultProjection::ListAgents,
+        ("wait_agent", Some("builtin.wait_agent@1")) => ResultProjection::WaitAgent,
+        ("spawn_agent", Some("builtin.spawn_agent@1")) => ResultProjection::SpawnAgent,
+        ("close_agent", Some("builtin.close_agent@1")) => ResultProjection::CloseAgent,
+        ("lsp_status", Some("builtin.lsp_status@1")) => ResultProjection::LspStatus,
+        ("lsp_query", Some("builtin.lsp_query@1")) => ResultProjection::LspQuery,
+        ("show_files", Some(crate::file_display::FILE_DISPLAY_PRESENTATION)) => {
+            ResultProjection::ShowFiles
+        }
+        ("web_search", Some("builtin.web_search@1")) => ResultProjection::WebSearch,
+        ("skill_view", Some(crate::skill::SKILL_VIEW_PRESENTATION)) => ResultProjection::SkillView,
+        _ => ResultProjection::Preserve,
     }
 }
 
@@ -83,6 +104,10 @@ impl LuaTool {
         }
     }
 
+    pub fn description_for_entry(discover_tool: &str, task_tool: &str) -> String {
+        pl_tool_lua::run_code_description_for_entry(discover_tool, task_tool)
+    }
+
     /// Prepares the framework control from this Lua author and its frozen process capability.
     pub fn registration(self) -> Result<Registration, BindingError> {
         let prepared =
@@ -118,6 +143,7 @@ impl Default for LuaTool {
 struct Binding {
     id: String,
     kind: BindingKind,
+    projection: ResultProjection,
     parallel: bool,
     execution: ExecutionMode,
 }
@@ -167,6 +193,12 @@ impl pl_tool_lua::ToolHost for Host {
             })
             .collect()
     }
+    fn result_projection(&self, name: &str) -> ResultProjection {
+        self.bindings
+            .get(name)
+            .map_or(ResultProjection::Preserve, |binding| binding.projection)
+    }
+
     fn output_preview(&self) -> Option<watch::Sender<Arc<str>>> {
         Some(self.preview.clone())
     }
@@ -283,7 +315,10 @@ fn selected_text(result: &pl_tool_lua::ExecOutput, task_id: &str) -> (String, bo
     let maximum = result.model_output_bytes;
     let mut text = result.output.clone();
     if let Some(error) = &result.error {
-        text.push_str(&format!("\nLua execution failed: {error}"));
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(error);
     }
     if text.is_empty() {
         return (
@@ -319,11 +354,14 @@ fn selected_text(result: &pl_tool_lua::ExecOutput, task_id: &str) -> (String, bo
 
 fn validated_input(input: &OpaquePayload) -> Result<ValidatedRunCodeInput, ToolError> {
     if input.format() != "text/plain" || input.version() != 1 {
+        let error = pl_agent_tool::typed::ArgumentError::UnsupportedPayload {
+            format: input.format().into(),
+            version: input.version(),
+        };
         return Err(ToolError::new(
-            pl_agent_tool::typed::ArgumentError::UnsupportedPayload {
-                format: input.format().into(),
-                version: input.version(),
-            },
+            <serde_json::Error as serde::de::Error>::custom(format_args!(
+                "{error}; 0 child operations started."
+            )),
         ));
     }
     ValidatedRunCodeInput::parse_source(input.content())
@@ -350,11 +388,13 @@ impl Tool for LuaTool {
         let mut bindings = BTreeMap::new();
         for tool in tasks.nested_tools() {
             let definition = &tool.declaration.definition;
+            let projection = result_projection(&tool.declaration);
             bindings.insert(
                 definition.name().to_owned(),
                 Binding {
                     id: tool.declaration.tool_id,
                     kind: binding_kind(definition),
+                    projection,
                     parallel: tool.parallel,
                     execution: tool.execution,
                 },

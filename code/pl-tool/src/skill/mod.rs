@@ -35,6 +35,7 @@ pub(crate) use pl_tool_skill::support::is_main_skill_path;
 
 pub const SKILL_FILE_NAME: &str = "SKILL.md";
 pub const USAGE_FILE_NAME: &str = ".usage.json";
+pub const SKILL_VIEW_PRESENTATION: &str = "builtin.skill_view@1";
 const MAX_SKILL_SCAN_DEPTH: usize = 5;
 const ALLOWED_SUPPORT_DIRS: &[&str] = &["references", "templates", "scripts", "assets"];
 
