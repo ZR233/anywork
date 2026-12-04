@@ -1,3 +1,4 @@
+import 'package:anywork_client/statistics.dart' show BillingPolicy;
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../l10n/app_localizations.dart';
@@ -40,7 +41,7 @@ class NativeAccountEditorView extends StatelessWidget {
   final NativeAccountEditorPresentation value;
   final void Function(NativeAccountField field, String raw) onFieldChanged;
   final ValueChanged<AccountTemplateKey> onTemplateChanged;
-  final ValueChanged<AccountBilling> onBillingChanged;
+  final ValueChanged<BillingPolicy> onBillingChanged;
   final VoidCallback onResetBilling;
   final VoidCallback onAddModel;
   final void Function(String editorKey, ManualModelField field, String raw)

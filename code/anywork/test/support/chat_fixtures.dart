@@ -49,7 +49,6 @@ ThreadWorkspace chatWorkspace(String threadId) {
       contextTokens: 0,
       contextWindow: 1,
       totalTokens: 0,
-      costLabel: '',
       activeSkills: [],
       activeMcpServers: [],
       activeLspServers: [],

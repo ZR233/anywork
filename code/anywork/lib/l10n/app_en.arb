@@ -94,7 +94,6 @@
   "accountsRetry": "Retry",
   "accountsAutomatic": "Automatic",
   "accountsOverride": "Override",
-  "accountsBillingDisclaimer": "Billing settings only control this app’s cost estimates. No charge does not mean the provider is free. A subscription does not guarantee quota or exclude additional charges.",
   "accountsSource": "Source",
   "accountsVerifySignIn": "Verify sign-in",
   "accountsLowQuota": "Low remaining quota",
@@ -710,7 +709,6 @@
   "statusSessionUsageSection": "Session usage",
   "statusInputTokensLabel": "Input",
   "statusOutputTokensLabel": "Output",
-  "statusCostEstimateLabel": "Estimated cost",
   "statusUsageIncompleteLabel": "Incomplete",
   "statusUsageNonTerminalSampleLabel": "Incomplete · Missing final usage reports",
   "statusCacheLabel": "Cache hit rate",
@@ -719,8 +717,6 @@
   "statusCacheWriteTokensLabel": "Cache write",
   "statusReasoningTokensLabel": "Reasoning tokens",
   "statusInferenceCountLabel": "Inferences",
-  "statusCacheSavingsLabel": "Cache savings",
-  "statusUnpricedUsageLabel": "Unpriced",
   "sessionAllAgentsCostTooltip": "Cost for all agents in this session",
   "sessionCostIncompleteUsage": "Incomplete usage",
   "sessionMoreActionsTooltip": "More actions",
@@ -2918,9 +2914,7 @@
   "settingsBillingMetered": "Metered",
   "settingsBillingSubscription": "Subscription / plan",
   "settingsBillingUnknown": "Unknown",
-  "settingsBillingEffective": "Effective category",
   "settingsBillingOverride": "Explicit override",
-  "settingsBillingHint": "No charge applies only to future calls; other categories estimate costs from available prices and usage. Subscription does not confirm an active plan, remaining quota or zero cost. Model reference prices are preserved.",
   "settingsModelDetails": "Model details",
   "modelDetailLoading": "Loading model details…",
   "modelDetailUnknown": "Unknown / not verified",
@@ -3921,12 +3915,6 @@
     }
   },
   "acpMetricCostTitle": "Session cost",
-  "acpMetricCostSubtitle": "Peer-reported lifetime total",
-  "acpCostAttributedLabel": "Attributed to this agent",
-  "acpCostKnownPart": "Known {amount}",
-  "@acpCostKnownPart": {
-    "placeholders": {"amount": {"type": "String"}}
-  },
   "acpMetricTurnsTitle": "Completed turns",
   "acpMetricTurnsValue": "{count}",
   "@acpMetricTurnsValue": {
@@ -4589,5 +4577,88 @@
     }
   },
   "markdownCopyCode": "Copy code",
-  "markdownCodeCopied": "Copied!"
+  "markdownCodeCopied": "Copied!",
+  "costStandard": "Standard Cost",
+  "costActual": "Actual Cost",
+  "costUnknown": "Unknown",
+  "costNoRecords": "No records",
+  "costPartial": "Partial coverage",
+  "costEstimated": "Estimated",
+  "costConfirmed": "Confirmed",
+  "costReportGap": "Unresolved cumulative report",
+  "costArithmeticGap": "Amount cannot be fully calculated",
+  "costConflict": "Conflicting records",
+  "costPending": "Ledger update pending",
+  "costLedgerGap": "Ledger records missing",
+  "costReadFailed": "Unable to read cost ledger",
+  "costNativeAttempts": "API attempts",
+  "costAcpPrompts": "ACP prompts",
+  "costCoverage": "{known}/{total} priced",
+  "@costCoverage": {
+    "placeholders": {
+      "known": {
+        "type": "String"
+      },
+      "total": {
+        "type": "String"
+      }
+    }
+  },
+  "costCoveredByReport": "{count} covered by cumulative reports",
+  "@costCoveredByReport": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "costZero": "0",
+  "costStatistics": "Cost statistics",
+  "costGroupAgent": "Agent",
+  "costGroupAccount": "Account",
+  "costGroupModel": "Model",
+  "costGroupPurpose": "Purpose",
+  "costGroupDay": "UTC day",
+  "costUnattributed": "Unattributed cumulative reports",
+  "costGroupBy": "Group by",
+  "costAllTime": "All time",
+  "costLastWeek": "Last 7 days",
+  "costAccountTotals": "Session costs by account",
+  "costThreadUsage": "Thread usage pricing",
+  "costLatestCall": "Latest completed call",
+  "costInput": "Input",
+  "costOutput": "Output",
+  "costCacheRead": "Cache read",
+  "costCacheWrite": "Cache write",
+  "costCacheSavings": "Cache savings (reference)",
+  "costOfficialRates": "Official catalog rates",
+  "costAccountRates": "Account rates",
+  "costTariffUnknown": "No known tariff",
+  "costTariffStandard": "Estimate using the standard tariff",
+  "costTariffCustom": "Configured account tariff",
+  "costOverage": "Subscription overage",
+  "costOverageUnknown": "Unknown",
+  "costOverageIncluded": "No additional charge (included)",
+  "costOverageMetered": "Pay as you go",
+  "costFutureRates": "Rate changes apply to future calls; estimates are not invoices.",
+  "costCurrentPolicy": "Current actual billing policy",
+  "costReasonMissingUsage": "Missing usage",
+  "costReasonMissingPrice": "Missing price",
+  "costReasonMissingCacheUsage": "Missing cache usage",
+  "costReasonInvalidUsage": "Invalid usage",
+  "costReasonUnknownModel": "Unknown model",
+  "costReasonUnknownBillingPolicy": "Unknown billing policy",
+  "costReasonUnknownQuotaConsumption": "Unknown quota consumption",
+  "costReasonAmbiguousProviderReport": "Ambiguous provider report",
+  "costReasonLegacyUnknown": "Unknown historical cost",
+  "costReasonDisabled": "Pricing disabled",
+  "costReasonArithmeticOverflow": "Amount exceeds calculation limits",
+  "costReasonUnsupportedServiceTier": "Unsupported service tier",
+  "costReasonFreeQuota": "Within free quota",
+  "costReasonNoCharge": "No charge",
+  "costReasonZeroRate": "Zero rate",
+  "costReasonNoBillableUsage": "No billable usage",
+  "costEvidenceProviderReported": "Provider-reported estimate",
+  "costEvidencePolicy": "Billing policy",
+  "costEvidenceLegacy": "Historical estimate"
 }

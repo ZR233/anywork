@@ -1,3 +1,5 @@
+import 'frb_billing_converters.dart';
+
 import 'package:anywork_client/statistics.dart';
 import 'package:anywork_client/statistics_ports.dart';
 
@@ -35,14 +37,13 @@ final class FrbAgentStatisticsPort implements AgentStatisticsPort {
   );
 
   @override
-  Future<AgentStatisticsQueryResult<AgentCostSummary>> readCost(
-    AgentKey agent,
-  ) => _answer(
-    agent,
-    () async => costSummaryFromFrb(
-      await frb_statistics.queryAgentCost(agent: agentKeyToFrb(agent)),
-    ),
-  );
+  Future<AgentStatisticsQueryResult<CostSummary>> readCost(AgentKey agent) =>
+      _answer(
+        agent,
+        () async => costSummaryFromFrb(
+          await frb_statistics.queryAgentCost(agent: agentKeyToFrb(agent)),
+        ),
+      );
 
   @override
   Future<AgentStatisticsQueryResult<AgentStatisticsPage>> readHistory(

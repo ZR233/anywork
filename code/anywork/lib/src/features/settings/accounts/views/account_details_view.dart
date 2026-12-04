@@ -1,3 +1,4 @@
+import 'package:anywork_client/statistics.dart' show BillingPolicy;
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../l10n/app_localizations.dart';
@@ -36,7 +37,7 @@ class AccountDetailsView extends StatelessWidget {
   final VoidCallback onDelete;
   final VoidCallback onSetDefault;
   final VoidCallback onRefreshUsage;
-  final ValueChanged<AccountBilling> onBillingChanged;
+  final ValueChanged<BillingPolicy> onBillingChanged;
   final VoidCallback onResetBilling;
   final VoidCallback onSyncModels;
   final VoidCallback? onAddModel;
@@ -193,6 +194,14 @@ class _AcpDetails extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        AccountSection(
+          title: l10n.costCurrentPolicy,
+          child: BillingPolicySummary(
+            policy: value.billingPolicy ?? const BillingPolicy.unknown(),
+            explicit: value.billingPolicy != null,
+          ),
+        ),
+        const SizedBox(height: 16),
         if (showUsageSection && hasUsageDataOrAction)
           Padding(
             padding: const EdgeInsets.only(bottom: 24),
@@ -257,7 +266,7 @@ class _NativeDetails extends StatelessWidget {
   final NativeAccountDetailsPresentation value;
   final VoidCallback? onEdit;
   final VoidCallback onRefreshUsage;
-  final ValueChanged<AccountBilling> onBillingChanged;
+  final ValueChanged<BillingPolicy> onBillingChanged;
   final VoidCallback onResetBilling;
   final VoidCallback onSyncModels;
   final VoidCallback? onAddModel;

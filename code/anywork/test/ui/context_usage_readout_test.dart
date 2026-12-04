@@ -26,7 +26,6 @@ void main() {
         maxContextWindow: 1050000,
         autoCompactLimit: 475000,
         totalTokens: 71321660,
-        costLabel: '',
         promptTokens: 71111000,
         completionTokens: 210660,
         cachedPromptTokens: 70030000,
@@ -41,14 +40,33 @@ void main() {
           hitRate: 0.98,
           hasIncompleteUsage: true,
         ),
-        estimatedCosts: const [
-          RuntimeCostView(currency: 'USD', amount: 2.5),
-          RuntimeCostView(currency: 'CNY', amount: 1.2),
-        ],
-        estimatedCacheSavings: const [
-          RuntimeCostView(currency: 'USD', amount: 12),
-        ],
-        hasUnpricedUsage: true,
+        costs: const CostSummary(
+          standard: CostTotals(
+            amounts: [
+              CurrencyTotal(currency: 'USD', knownAmount: '2.50'),
+              CurrencyTotal(currency: 'CNY', knownAmount: '1.20'),
+            ],
+            coverage: CostCoverage.empty,
+            completeness: CostCompleteness.partial,
+          ),
+          actual: CostTotals(
+            amounts: [],
+            coverage: CostCoverage.empty,
+            completeness: CostCompleteness.unknown,
+          ),
+        ),
+        pricing: const UsagePricingSummary(
+          standard: UsageCostSummary(
+            incomplete: false,
+            knownCalls: 1,
+            unknownCalls: 0,
+            zeroCalls: 0,
+            estimates: [],
+            confirmations: [],
+            cacheSavings: [Money(currency: 'USD', amount: '12')],
+          ),
+          actual: UsageCostSummary.empty,
+        ),
         hasIncompleteUsage: true,
         usageDiagnostics: ThreadUsageDiagnostics(
           incompleteCalls: 8,
@@ -98,7 +116,6 @@ void main() {
           l10n.statusContextLabel,
           l10n.statusModelLabel,
           l10n.statusSessionUsageSection,
-          l10n.statusCost,
         ],
       );
       expect(find.text('model-under-test'), findsOneWidget);
@@ -113,13 +130,11 @@ void main() {
       expect(find.textContaining('thread-observed'), findsNothing);
       expect(find.textContaining('latest-success'), findsNothing);
       expect(find.textContaining('gap-'), findsNothing);
-      expect(find.text(r'$2.50').hitTestable(), findsOneWidget);
-      expect(find.text('￥1.20 · Unpriced').hitTestable(), findsOneWidget);
-      expect(find.text(r'$12.00').hitTestable(), findsOneWidget);
-      final scrollable = tester.state<ScrollableState>(
-        find.ancestor(of: detail, matching: find.byType(Scrollable)).first,
-      );
-      expect(scrollable.position.maxScrollExtent, 0);
+      expect(find.text('USD 2.50'), findsOneWidget);
+      expect(find.text('CNY 1.20'), findsOneWidget);
+      expect(find.text(l10n.costPartial), findsOneWidget);
+      expect(find.text(l10n.costUnknown), findsOneWidget);
+      expect(find.text('${l10n.costCacheSavings}: USD 12.00'), findsOneWidget);
 
       await tester.tap(find.byKey(StudioDriverKeys.compactContext()));
       expect(compactCalls, 1);
@@ -140,7 +155,6 @@ void main() {
         maxContextWindow: null,
         autoCompactLimit: null,
         totalTokens: 0,
-        costLabel: '',
         promptTokens: 0,
         completionTokens: 0,
         cachedPromptTokens: 0,
@@ -148,9 +162,6 @@ void main() {
         reasoningTokens: 0,
         inferenceCount: 0,
         cacheUsage: CacheUsageView(),
-        estimatedCosts: [],
-        estimatedCacheSavings: [],
-        hasUnpricedUsage: false,
         hasIncompleteUsage: false,
       ),
     );
@@ -162,7 +173,6 @@ void main() {
       l10n.statusOutputTokensLabel,
       l10n.statusTotalTokensLabel,
       l10n.statusCacheLabel,
-      l10n.statusCostEstimateLabel,
     ]) {
       final row = find
           .ancestor(of: find.text(label), matching: find.byType(Row))
@@ -172,6 +182,7 @@ void main() {
         findsOneWidget,
       );
     }
+    expect(find.text(l10n.costNoRecords), findsNWidgets(2));
     expect(find.text('0 / —'), findsOneWidget);
     expect(find.text('0%'), findsNothing);
     expect(find.text(l10n.statusInferenceCountLabel), findsNothing);
@@ -199,7 +210,6 @@ void main() {
         maxContextWindow: 200000,
         autoCompactLimit: 120000,
         totalTokens: 0,
-        costLabel: '',
         promptTokens: 0,
         completionTokens: 0,
         cachedPromptTokens: 0,
@@ -207,9 +217,6 @@ void main() {
         reasoningTokens: 0,
         inferenceCount: 0,
         cacheUsage: CacheUsageView(),
-        estimatedCosts: [],
-        estimatedCacheSavings: [],
-        hasUnpricedUsage: false,
         hasIncompleteUsage: false,
       ),
       viewport: const Size(260, 720),

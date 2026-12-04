@@ -1,3 +1,18 @@
+import '../settings/accounts/widgets/account_billing_control.dart';
+import '../../presentation/providers/session_costs_store.dart';
+
+import 'package:anywork_client/statistics.dart'
+    show AgentStatisticsFound, AgentStatisticsPage, HistoryQuery;
+
+import '../../presentation/providers/agent_statistics_providers.dart';
+
+import 'package:anywork_client/statistics_ports.dart' show UsageCostGroupBy;
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../presentation/providers/cost_ledger_provider.dart';
+import '../../presentation/providers/account_domains.dart';
+import '../../shared/billing/cost_overview.dart';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/theme/studio_tokens.dart';
@@ -16,6 +31,9 @@ import '../../shared/studio_hover_detail.dart';
 class ContextUsageReadout extends StatelessWidget {
   const ContextUsageReadout({
     required this.projection,
+    this.sessionId,
+    this.latestCall,
+    this.historyThreadId,
     this.onCompact,
     this.compacting = false,
     this.compactionFailed = false,
@@ -23,6 +41,9 @@ class ContextUsageReadout extends StatelessWidget {
   });
 
   final StudioContextProjection projection;
+  final String? sessionId;
+  final UsageCosts? latestCall;
+  final String? historyThreadId;
   final VoidCallback? onCompact;
   final bool compacting;
   final bool compactionFailed;
@@ -39,6 +60,9 @@ class ContextUsageReadout extends StatelessWidget {
           key: StudioDriverKeys.contextUsageDetail(),
           child: _ContextDetail(
             projection: projection,
+            sessionId: sessionId,
+            latestCall: latestCall,
+            historyThreadId: historyThreadId,
             onCompact: onCompact,
             compacting: compacting,
             compactionFailed: compactionFailed,
@@ -62,12 +86,18 @@ class ContextUsageReadout extends StatelessWidget {
 class _ContextDetail extends StatelessWidget {
   const _ContextDetail({
     required this.projection,
+    this.sessionId,
+    this.latestCall,
+    this.historyThreadId,
     this.onCompact,
     required this.compacting,
     required this.compactionFailed,
   });
 
   final StudioContextProjection projection;
+  final String? sessionId;
+  final UsageCosts? latestCall;
+  final String? historyThreadId;
   final VoidCallback? onCompact;
   final bool compacting;
   final bool compactionFailed;
@@ -240,24 +270,146 @@ class _ContextDetail extends StatelessWidget {
           ],
         ),
         const StatusDetailDivider(),
-        StatusDetailPanel(
-          title: context.l10n.statusCost,
-          children: [
-            _CostRows(
-              label: context.l10n.statusCostEstimateLabel,
-              costs: projection.estimatedCosts,
-              unpricedMarker: projection.hasUnpricedUsage
-                  ? context.l10n.statusUnpricedUsageLabel
-                  : null,
-            ),
-            if (projection.estimatedCacheSavings.isNotEmpty)
-              _CostRows(
-                label: context.l10n.statusCacheSavingsLabel,
-                costs: projection.estimatedCacheSavings,
+        CostOverview(
+          costs: projection.costs,
+          layout: CostOverviewLayout.detailed,
+          standardDetails: details(true),
+          actualDetails: details(false),
+        ),
+        if (sessionId case final id?) _SessionAccountCosts(sessionId: id),
+      ],
+    );
+  }
+
+  Widget? details(bool standard) {
+    final pricing = projection.pricing;
+    final call = latestCall;
+    final threadId = historyThreadId;
+    if (pricing == null && call == null && threadId == null) return null;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (pricing != null)
+          ThreadPricingDetails(
+            summary: standard ? pricing.standard : pricing.actual,
+          ),
+        if (call != null)
+          UsageCostDetails(assessment: standard ? call.standard : call.actual)
+        else if (threadId != null)
+          _LatestCallCost(threadId: threadId, standard: standard),
+      ],
+    );
+  }
+}
+
+final _latestCallCostProvider = FutureProvider.autoDispose
+    .family<UsageCosts?, String>((ref, threadId) async {
+      final agent = ref.watch(agentKeyForThreadProvider(threadId));
+      final recordId = ref.watch(
+        agentStatisticsStateProvider(threadId)
+            .select((state) => state?.snapshot?.lastCompleted?.recordId),
+      );
+      if (agent == null || recordId == null) return null;
+      final result = await ref
+          .watch(agentStatisticsRepositoryProvider)
+          .queryHistory(agent, HistoryQuery(limit: 1));
+      if (result case AgentStatisticsFound<AgentStatisticsPage>(:final value)) {
+        final observation = value.items.firstOrNull?.observation;
+        if (observation?.recordId == recordId) return observation?.costs;
+      }
+      return null;
+    });
+
+class _LatestCallCost extends ConsumerWidget {
+  const _LatestCallCost({required this.threadId, required this.standard});
+  final String threadId;
+  final bool standard;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    return ref
+        .watch(_latestCallCostProvider(threadId))
+        .when(
+          data: (usage) => usage == null
+              ? const SizedBox.shrink()
+              : UsageCostDetails(
+                  assessment: standard ? usage.standard : usage.actual,
+                ),
+          loading: () => const LinearProgressIndicator(),
+          error: (_, _) => Text(context.l10n.costReadFailed),
+        );
+  }
+}
+
+class _SessionAccountCosts extends ConsumerWidget {
+  const _SessionAccountCosts({required this.sessionId});
+  final String sessionId;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final query = (
+      sessionId: sessionId,
+      startUtc: null,
+      endUtc: null,
+      groupBy: UsageCostGroupBy.account,
+    );
+    ref.listen(
+      sessionCostsStoreProvider(sessionId)
+          .select((state) => state.value?.revision),
+      (_, _) => ref.invalidate(costLedgerProvider(query)),
+    );
+    final ledger = ref.watch(costLedgerProvider(query));
+    final labels = ref.watch(accountsStateProvider).accounts;
+    final projection = ledger.value;
+    return Material(
+      type: MaterialType.transparency,
+      child: ExpansionTile(
+        key: const ValueKey('session-costs-by-account'),
+        tilePadding: EdgeInsets.zero,
+        title: Text(context.l10n.costAccountTotals),
+        children: [
+          if (ledger.hasError)
+            Text(context.l10n.costReadFailed)
+          else if (projection == null)
+            const LinearProgressIndicator()
+          else ...[
+            for (final line in ledgerHealthLabels(
+              context,
+              pending: projection.health.statisticsPending,
+              gap: projection.health.statisticsGap,
+              readFailed: projection.health.readFailed,
+            ))
+              Text(line),
+            if (projection.groups.isEmpty) Text(context.l10n.costNoRecords),
+            for (final group in projection.groups)
+              StatusDetailPanel(
+                title: group.id == null
+                    ? context.l10n.costUnattributed
+                    : labels
+                              .where((a) => a.identity.accountId == group.id)
+                              .firstOrNull
+                              ?.name ??
+                          group.id!,
+                children: [
+                  CostOverview(
+                    costs: group.costs,
+                    layout: CostOverviewLayout.inline,
+                  ),
+                  for (final account in labels.where(
+                    (a) => a.identity.accountId == group.id,
+                  ))
+                    if (account.billingPolicy case final policy?) ...[
+                      Text(context.l10n.costCurrentPolicy),
+                      BillingPolicySummary(
+                        policy: policy,
+                        explicit: account.billingPolicyOverride != null,
+                      ),
+                    ],
+                ],
               ),
           ],
-        ),
-      ],
+        ],
+      ),
     );
   }
 }
@@ -275,49 +427,6 @@ class _ContextMetricRow extends StatelessWidget {
     labelMaxLines: null,
     valueMaxLines: null,
   );
-}
-
-/// 费用按币种分行：每个金额完整可见，不用 `+` 拼成可能被省略的一行。
-///
-/// 金额只来自 canonical 费用事实，这里只做格式化，不换算币种、不重算价格。
-class _CostRows extends StatelessWidget {
-  const _CostRows({
-    required this.label,
-    required this.costs,
-    this.unpricedMarker,
-  });
-
-  final String label;
-  final List<RuntimeCostView> costs;
-
-  /// 存在未计价用量时附加在最后一行金额后的简短标记。
-  final String? unpricedMarker;
-
-  @override
-  Widget build(BuildContext context) {
-    final marker = unpricedMarker;
-    if (costs.isEmpty) {
-      return _ContextMetricRow(
-        label: label,
-        value: marker == null
-            ? tokenCountUnknown
-            : '$tokenCountUnknown · $marker',
-      );
-    }
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        for (final (index, cost) in costs.indexed)
-          _ContextMetricRow(
-            label: index == 0 ? label : '',
-            value: [
-              formatRuntimeCostAmount(cost.currency, cost.amount),
-              if (marker != null && index == costs.length - 1) marker,
-            ].join(' · '),
-          ),
-      ],
-    );
-  }
 }
 
 /// 首区读数：已用量 / 压缩阈值与百分比，是详情里唯一放大的一行。

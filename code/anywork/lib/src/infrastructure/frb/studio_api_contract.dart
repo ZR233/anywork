@@ -378,7 +378,8 @@ class FrbStudioTransport
         AccountConfigurationPort,
         AccountModelsPort,
         AccountUsagePort,
-        AcpPort {
+        AcpPort,
+        CostLedgerPort {
   FrbStudioTransport({
     required this.runtime,
     required this.contentScope,
@@ -388,6 +389,50 @@ class FrbStudioTransport
   final FrbRuntimeOwner runtime;
   final ClientScope contentScope;
   final ClientScope progressScope;
+
+  @override
+  Future<CostLedgerProjection> readCostLedger(CostLedgerQuery query) async {
+    await _ensureReady();
+    final projection = await _bridgeCall(
+      () => frb.queryUsageCosts(
+        scope: switch (query.sessionId) {
+          final id? => frb.BridgeCostScope.session(sessionId: id),
+          null => const frb.BridgeCostScope.global(),
+        },
+        timeRange: query.startUtc == null
+            ? null
+            : frb.BridgeCostTimeRange(
+                startUtc: PlatformInt64Util.from(query.startUtc!),
+                endUtc: PlatformInt64Util.from(query.endUtc!),
+              ),
+        groupBy: frb.BridgeCostGroupBy.values.byName(query.groupBy.name),
+      ),
+    );
+    return (
+      revision: projection.revision,
+      costs: costSummaryFromFrb(projection.costs),
+      health: healthFromFrb(projection.health),
+      groups: [
+        for (final group in projection.groups)
+          (
+            id: switch (group.key) {
+              frb.BridgeCostGroupKey_Agent(:final agent) =>
+                '${agent.sessionId} / ${agent.agentId}',
+              frb.BridgeCostGroupKey_Account(:final accountId) => accountId,
+              frb.BridgeCostGroupKey_Model(:final modelId) => modelId,
+              frb.BridgeCostGroupKey_Purpose(:final purpose) => purpose,
+              frb.BridgeCostGroupKey_Day() ||
+              frb.BridgeCostGroupKey_Unattributed() => null,
+            },
+            utcDay: switch (group.key) {
+              frb.BridgeCostGroupKey_Day(:final utcDay) => utcDay.toInt(),
+              _ => null,
+            },
+            costs: costSummaryFromFrb(group.costs),
+          ),
+      ],
+    );
+  }
 
   @override
   Future<RecoveryStateSnapshot> retryRecovery() async {
@@ -1922,9 +1967,9 @@ class FrbStudioTransport
               name: command.name,
               baseUrl: command.baseUrl,
               secret: _secretInput(command.secret),
-              initialBillingKind: command.initialBillingKind == null
+              initialBillingPolicy: command.initialBillingPolicy == null
                   ? null
-                  : _billingKindToFrb(command.initialBillingKind!),
+                  : billingPolicyToFrb(command.initialBillingPolicy!),
               customModels: command.customModels
                   .map(_manualModelInput)
                   .toList(),
@@ -2008,20 +2053,20 @@ class FrbStudioTransport
   }
 
   @override
-  Future<SettingsCommandReply> setAccountBillingKind(
+  Future<SettingsCommandReply> setAccountBillingPolicy(
     String accountId,
-    BillingKind? billingKind, {
+    BillingPolicy? billingPolicy, {
     required OperationId operationId,
   }) async {
     await _ensureReady();
     return _settingsCommandReplyFromFrb(
       await _bridgeCall(
-        () => frb.setAccountBillingKind(
+        () => frb.setAccountBillingPolicy(
           operationId: operationId.value,
           accountId: accountId,
-          billingKind: billingKind == null
+          billingPolicy: billingPolicy == null
               ? null
-              : _billingKindToFrb(billingKind),
+              : billingPolicyToFrb(billingPolicy),
         ),
       ),
     );

@@ -9,88 +9,6 @@ part of 'shell_view.dart';
 // GENERATED CODE - DO NOT MODIFY BY HAND
 // ignore_for_file: type=lint, type=warning
 
-@ProviderFor(shellSessionCost)
-final shellSessionCostProvider = ShellSessionCostFamily._();
-
-final class ShellSessionCostProvider
-    extends
-        $FunctionalProvider<
-          SessionCostView?,
-          SessionCostView?,
-          SessionCostView?
-        >
-    with $Provider<SessionCostView?> {
-  ShellSessionCostProvider._({
-    required ShellSessionCostFamily super.from,
-    required String super.argument,
-  }) : super(
-         retry: null,
-         name: r'shellSessionCostProvider',
-         isAutoDispose: true,
-         dependencies: null,
-         $allTransitiveDependencies: null,
-       );
-
-  @override
-  String debugGetCreateSourceHash() => _$shellSessionCostHash();
-
-  @override
-  String toString() {
-    return r'shellSessionCostProvider'
-        ''
-        '($argument)';
-  }
-
-  @$internal
-  @override
-  $ProviderElement<SessionCostView?> $createElement($ProviderPointer pointer) =>
-      $ProviderElement(pointer);
-
-  @override
-  SessionCostView? create(Ref ref) {
-    final argument = this.argument as String;
-    return shellSessionCost(ref, argument);
-  }
-
-  /// {@macro riverpod.override_with_value}
-  Override overrideWithValue(SessionCostView? value) {
-    return $ProviderOverride(
-      origin: this,
-      providerOverride: $SyncValueProvider<SessionCostView?>(value),
-    );
-  }
-
-  @override
-  bool operator ==(Object other) {
-    return other is ShellSessionCostProvider && other.argument == argument;
-  }
-
-  @override
-  int get hashCode {
-    return argument.hashCode;
-  }
-}
-
-String _$shellSessionCostHash() => r'99a4b974ed4eaff687b6b80bee75ff6f5a59820e';
-
-final class ShellSessionCostFamily extends $Family
-    with $FunctionalFamilyOverride<SessionCostView?, String> {
-  ShellSessionCostFamily._()
-    : super(
-        retry: null,
-        name: r'shellSessionCostProvider',
-        dependencies: null,
-        $allTransitiveDependencies: null,
-        isAutoDispose: true,
-      );
-
-  ShellSessionCostProvider call(String rootThreadId) =>
-      ShellSessionCostProvider._(argument: rootThreadId, from: this);
-
-  @override
-  String toString() => r'shellSessionCostProvider';
-}
-
 @ProviderFor(shellStartupView)
 final shellStartupViewProvider = ShellStartupViewProvider._();
 
@@ -671,7 +589,7 @@ final class HeaderViewProvider
   }
 }
 
-String _$headerViewHash() => r'fd1f85113ce805a213ec5e41376be9d0f8fb8d12';
+String _$headerViewHash() => r'ed13c5ce7750ddbdfc515f65760efacb19146533';
 
 /// 目的地会话的输入区事实。草稿仍由 interaction 域覆盖；这里只提供 canonical 会话。
 ///

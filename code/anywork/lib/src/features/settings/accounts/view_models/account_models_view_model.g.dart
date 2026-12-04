@@ -56,7 +56,7 @@ final class AccountModelsViewModelProvider
 }
 
 String _$accountModelsViewModelHash() =>
-    r'f744f8bdb32d53883c04027672c58695df742260';
+    r'9e151bced9fd09d621177604f1bf0a3c3d718412';
 
 /// Model controls are narrow intents, never part of an account card save.
 

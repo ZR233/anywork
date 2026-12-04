@@ -15,6 +15,7 @@ import '../widgets/statistics_summary_widgets.dart';
 class StatisticsView extends StatefulWidget {
   const StatisticsView({
     required this.state,
+    this.costStatistics,
     required this.visible,
     required this.onModelChanged,
     required this.onEffortChanged,
@@ -28,6 +29,7 @@ class StatisticsView extends StatefulWidget {
   });
 
   final StatisticsViewState state;
+  final Widget? costStatistics;
   final bool visible;
   final ValueChanged<String?> onModelChanged;
   final ValueChanged<String?> onEffortChanged;
@@ -187,6 +189,8 @@ class _StatisticsViewState extends State<StatisticsView> {
             key: StudioDriverKeys.statisticsHistory,
             controller: _scroll,
             slivers: [
+              if (widget.costStatistics case final costs?)
+                SliverToBoxAdapter(child: costs),
               if (!isHistory)
                 SliverToBoxAdapter(
                   child: StatisticsSummarySection(

@@ -1,3 +1,5 @@
+import 'package:anywork_client/statistics.dart'
+    show BillingPolicy, ModelPricingView;
 import 'package:freezed_annotation/freezed_annotation.dart';
 
 part 'account_presentations.freezed.dart';
@@ -391,8 +393,9 @@ abstract class AccountModelSpecificationFacts
 @freezed
 abstract class AccountBillingPresentation with _$AccountBillingPresentation {
   const factory AccountBillingPresentation({
-    required AccountBilling effective,
-    AccountBilling? billingKindOverride,
+    @Default(BillingPolicy.unknown()) BillingPolicy effective,
+    BillingPolicy? inferred,
+    BillingPolicy? billingPolicyOverride,
     @Default(<AccountBilling>[]) List<AccountBilling> allowedOverrides,
     @Default(false) bool saving,
     String? error,
@@ -437,10 +440,11 @@ abstract class AccountModelEvaluation with _$AccountModelEvaluation {
 abstract class AccountModelPriceTier with _$AccountModelPriceTier {
   const factory AccountModelPriceTier({
     required String label,
-    required double input,
-    required double output,
-    double? cacheRead,
-    double? cacheWrite,
+    required String input,
+    required String output,
+    String? cacheRead,
+    String? cacheWrite,
+    String? serviceTier,
   }) = _AccountModelPriceTier;
 }
 
@@ -491,10 +495,10 @@ abstract class AccountModelPresentation with _$AccountModelPresentation {
     String? summary,
     @Default(AccountModelSpecificationFacts())
     AccountModelSpecificationFacts specificationFacts,
-    @Default(<AccountModelPriceTier>[]) List<AccountModelPriceTier> priceTiers,
-    String? currency,
-    String? priceSource,
-    String? priceVerifiedLabel,
+    ModelPricingView? standardPricing,
+    ModelPricingView? accountPricing,
+    @Default(BillingPolicy.unknown()) BillingPolicy billingPolicy,
+    @Default(false) bool billingPolicyExplicit,
     AccountPerformancePresentation? performance,
     @Default(<AccountDisplayFact>[]) List<AccountDisplayFact> guidance,
     @Default(<AccountModelEvaluation>[])
@@ -557,6 +561,7 @@ abstract class AcpAccountPresentation with _$AcpAccountPresentation {
 
   const factory AcpAccountPresentation({
     required AcpPresentationPhase phase,
+    BillingPolicy? billingPolicy,
     required String status,
     String? subtitle,
     @Default(AcpUsagePresentation()) AcpUsagePresentation usage,
@@ -727,6 +732,7 @@ abstract class AcpAccountEditorPresentation
     String? iconKey,
     required AccountTextPresentation name,
     required AcpAccountPresentation preparation,
+    @Default(AccountBillingPresentation()) AccountBillingPresentation billing,
     @Default(AcpAccountSource.local) AcpAccountSource source,
     @Default('agy') String command,
     @Default(['acp']) List<String> args,

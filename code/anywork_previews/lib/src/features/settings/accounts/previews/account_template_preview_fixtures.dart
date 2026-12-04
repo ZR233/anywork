@@ -183,7 +183,7 @@ abstract final class AccountTemplatePreviewFixtures {
 
   static AccountBillingPresentation billingControl(String id) =>
       AccountBillingPresentation(
-        effective: billing(id),
+        effective: previewPolicy(billing(id)),
         allowedOverrides: AccountPreviewFixtures.billingOverrides,
       );
 

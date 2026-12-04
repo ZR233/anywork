@@ -261,10 +261,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get accountsOverride => '覆盖';
 
   @override
-  String get accountsBillingDisclaimer =>
-      '计费设置仅控制本应用的费用估算。「不计费」不表示供应商免费；订阅不保证额度有效，也不排除额外费用。';
-
-  @override
   String get accountsSource => '来源';
 
   @override
@@ -1478,9 +1474,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get statusOutputTokensLabel => '输出';
 
   @override
-  String get statusCostEstimateLabel => '估算费用';
-
-  @override
   String get statusUsageIncompleteLabel => '不完整';
 
   @override
@@ -1503,12 +1496,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get statusInferenceCountLabel => '推理次数';
-
-  @override
-  String get statusCacheSavingsLabel => '缓存节省';
-
-  @override
-  String get statusUnpricedUsageLabel => '未计价';
 
   @override
   String get sessionAllAgentsCostTooltip => '会话全部智能体费用';
@@ -5636,14 +5623,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsBillingUnknown => '未知';
 
   @override
-  String get settingsBillingEffective => '有效计费类别';
-
-  @override
   String get settingsBillingOverride => '显式覆盖';
-
-  @override
-  String get settingsBillingHint =>
-      '不计费仅影响之后的调用；其他类别按可用价格和用量估算。订阅不代表套餐仍有效、额度充足或零费用；模型参考价格始终保留。';
 
   @override
   String get settingsModelDetails => '模型详情';
@@ -7566,17 +7546,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get acpMetricCostTitle => '累计费用';
 
   @override
-  String get acpMetricCostSubtitle => '对端累计报告';
-
-  @override
-  String get acpCostAttributedLabel => '归属此智能体';
-
-  @override
-  String acpCostKnownPart(String amount) {
-    return '已知 $amount';
-  }
-
-  @override
   String get acpMetricTurnsTitle => '已完成轮次';
 
   @override
@@ -8704,4 +8673,206 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get markdownCodeCopied => '已复制';
+
+  @override
+  String get costStandard => '标准费用';
+
+  @override
+  String get costActual => '实际费用';
+
+  @override
+  String get costUnknown => '未知';
+
+  @override
+  String get costNoRecords => '无记录';
+
+  @override
+  String get costPartial => '覆盖不完整';
+
+  @override
+  String get costEstimated => '估算';
+
+  @override
+  String get costConfirmed => '已确认';
+
+  @override
+  String get costReportGap => '累计报告覆盖未确定';
+
+  @override
+  String get costArithmeticGap => '金额计算不完整';
+
+  @override
+  String get costConflict => '记录冲突';
+
+  @override
+  String get costPending => '费用账本更新中';
+
+  @override
+  String get costLedgerGap => '费用账本存在缺口';
+
+  @override
+  String get costReadFailed => '无法读取费用账本';
+
+  @override
+  String get costNativeAttempts => 'API 尝试';
+
+  @override
+  String get costAcpPrompts => 'ACP 提示';
+
+  @override
+  String costCoverage(String known, String total) {
+    return '$known/$total 已计价';
+  }
+
+  @override
+  String costCoveredByReport(String count) {
+    return '$count 条由累计报告覆盖';
+  }
+
+  @override
+  String get costZero => '0';
+
+  @override
+  String get costStatistics => '费用统计';
+
+  @override
+  String get costGroupAgent => 'Agent';
+
+  @override
+  String get costGroupAccount => '账号';
+
+  @override
+  String get costGroupModel => '模型';
+
+  @override
+  String get costGroupPurpose => '用途';
+
+  @override
+  String get costGroupDay => 'UTC 日期';
+
+  @override
+  String get costUnattributed => '无归属累计报告';
+
+  @override
+  String get costGroupBy => '分组维度';
+
+  @override
+  String get costAllTime => '全部时间';
+
+  @override
+  String get costLastWeek => '最近 7 天';
+
+  @override
+  String get costAccountTotals => '会话费用（按账号）';
+
+  @override
+  String get costThreadUsage => '线程用量估价';
+
+  @override
+  String get costLatestCall => '最近一次已结束的调用';
+
+  @override
+  String get costInput => '输入';
+
+  @override
+  String get costOutput => '输出';
+
+  @override
+  String get costCacheRead => '缓存读取';
+
+  @override
+  String get costCacheWrite => '缓存写入';
+
+  @override
+  String get costCacheSavings => '缓存节省（参考）';
+
+  @override
+  String get costOfficialRates => '官方目录费率';
+
+  @override
+  String get costAccountRates => '账号费率';
+
+  @override
+  String get costTariffUnknown => '无已知费率';
+
+  @override
+  String get costTariffStandard => '使用标准费率估算';
+
+  @override
+  String get costTariffCustom => '已配置的账号费率';
+
+  @override
+  String get costOverage => '订阅超额';
+
+  @override
+  String get costOverageUnknown => '未知';
+
+  @override
+  String get costOverageIncluded => '套餐内无额外费用';
+
+  @override
+  String get costOverageMetered => '按量收费';
+
+  @override
+  String get costFutureRates => '费率变更只影响未来调用；估算不代表账单。';
+
+  @override
+  String get costCurrentPolicy => '当前实际计费策略';
+
+  @override
+  String get costReasonMissingUsage => '缺少用量';
+
+  @override
+  String get costReasonMissingPrice => '缺少费率';
+
+  @override
+  String get costReasonMissingCacheUsage => '缺少缓存用量';
+
+  @override
+  String get costReasonInvalidUsage => '用量无效';
+
+  @override
+  String get costReasonUnknownModel => '模型未知';
+
+  @override
+  String get costReasonUnknownBillingPolicy => '计费策略未知';
+
+  @override
+  String get costReasonUnknownQuotaConsumption => '额度消耗未知';
+
+  @override
+  String get costReasonAmbiguousProviderReport => '供应商报告含义不明确';
+
+  @override
+  String get costReasonLegacyUnknown => '历史费用未知';
+
+  @override
+  String get costReasonDisabled => '未启用计价';
+
+  @override
+  String get costReasonArithmeticOverflow => '金额超出计算范围';
+
+  @override
+  String get costReasonUnsupportedServiceTier => '服务档位不支持计价';
+
+  @override
+  String get costReasonFreeQuota => '免费额度内';
+
+  @override
+  String get costReasonNoCharge => '无费用';
+
+  @override
+  String get costReasonZeroRate => '零费率';
+
+  @override
+  String get costReasonNoBillableUsage => '无计费用量';
+
+  @override
+  String get costEvidenceProviderReported => '供应商上报估算';
+
+  @override
+  String get costEvidencePolicy => '计费策略';
+
+  @override
+  String get costEvidenceLegacy => '历史估算';
 }

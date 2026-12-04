@@ -1,3 +1,4 @@
+import '../../../billing/previews/billing_preview_fixtures.dart';
 import 'package:flutter/widget_previews.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -193,7 +194,6 @@ const _contextProjection = StudioContextProjection(
   maxContextWindow: 200000,
   autoCompactLimit: 160000,
   totalTokens: 52100,
-  costLabel: '',
   promptTokens: 32000,
   completionTokens: 20100,
   cachedPromptTokens: 0,
@@ -201,9 +201,6 @@ const _contextProjection = StudioContextProjection(
   reasoningTokens: 0,
   inferenceCount: 4,
   cacheUsage: CacheUsageView(),
-  estimatedCosts: [],
-  estimatedCacheSavings: [],
-  hasUnpricedUsage: false,
   hasIncompleteUsage: false,
 );
 
@@ -710,12 +707,7 @@ Widget unifiedSidebar08AcpUnifiedSidebar() => _host(
                   tokensPerSecond: 64.0,
                 ),
                 cost: AcpCostReadoutView(
-                  state: (
-                    currencies: [
-                      (currency: 'USD', attributed: 0.18, reported: 0.18),
-                    ],
-                    incomplete: false,
-                  ),
+                  state: previewAcpCosts('0.18'),
                 ),
                 externalHistory: const SizedBox.shrink(),
                 sidebarToggle: ConversationSidebarToggleButton(

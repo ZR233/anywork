@@ -1,3 +1,8 @@
+import 'package:anywork_client/statistics.dart' show ModelPricingView;
+import 'package:intl/intl.dart';
+
+import '../../../../shared/billing/cost_overview.dart';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../l10n/app_localizations.dart';
@@ -308,7 +313,7 @@ class AccountModelPriceRow extends StatelessWidget {
             runSpacing: 8,
             children: [
               AccountSelectableText(
-                value.label,
+                [value.label, ?value.serviceTier].join(' · '),
                 style: Theme.of(context).textTheme.titleSmall
                     ?.copyWith(fontWeight: FontWeight.w700),
               ),
@@ -362,9 +367,13 @@ class AccountModelPriceRow extends StatelessWidget {
                           ),
                           const SizedBox(height: 8),
                           AccountSelectableText(
-                            prices[i].$2 == null
-                                ? '—'
-                                : '${prices[i].$2} ${currency ?? l10n.modelDetailUnknown}',
+                            prices[i].$2 == null || currency == null
+                                ? l10n.costUnknown
+                                : costMoneyLabel(
+                                    context,
+                                    currency!,
+                                    prices[i].$2!,
+                                  ),
                             style: Theme.of(context).textTheme.titleLarge
                                 ?.copyWith(fontWeight: FontWeight.w700),
                           ),
@@ -391,45 +400,94 @@ class AccountModelPricing extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text(
-          l10n.modelDetailPricing,
-          style: Theme.of(context).textTheme.titleMedium,
+        _RatesGroup(
+          key: const ValueKey('model-standard-tariff'),
+          title: l10n.costOfficialRates,
+          pricing: value.standardPricing,
         ),
         const SizedBox(height: 16),
-        if (value.priceTiers.isEmpty)
-          Padding(
-            padding: const EdgeInsets.all(24),
-            child: Text(l10n.accountsPriceMissing),
-          )
-        else
+        _RatesGroup(
+          key: const ValueKey('model-account-tariff'),
+          title: l10n.costAccountRates,
+          pricing: value.accountPricing,
+        ),
+        const SizedBox(height: 16),
+        Text(
+          l10n.costCurrentPolicy,
+          style: Theme.of(context).textTheme.titleMedium,
+        ),
+        BillingPolicySummary(
+          policy: value.billingPolicy,
+          explicit: value.billingPolicyExplicit,
+        ),
+        const SizedBox(height: 8),
+        Text(
+          l10n.costFutureRates,
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
+      ],
+    );
+  }
+}
+
+class _RatesGroup extends StatelessWidget {
+  const _RatesGroup({super.key, required this.title, required this.pricing});
+  final String title;
+  final ModelPricingView? pricing;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    final rates = pricing;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(title, style: Theme.of(context).textTheme.titleMedium),
+        if (rates == null || rates.tiers.isEmpty)
+          Text(l10n.accountsPriceMissing)
+        else ...[
           Card.outlined(
             color: accountGroupSurface(context),
             clipBehavior: Clip.antiAlias,
             child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                for (var i = 0; i < value.priceTiers.length; i++) ...[
-                  if (i > 0) const Divider(height: 1),
+                for (final (index, tier) in rates.tiers.indexed) ...[
+                  if (index > 0) const Divider(height: 1),
                   AccountModelPriceRow(
-                    value: value.priceTiers[i],
-                    currency: value.currency,
+                    currency: rates.currency,
+                    value: AccountModelPriceTier(
+                      label: tier.label,
+                      serviceTier: tier.serviceTier,
+                      input: tier.inputPerMtok,
+                      output: tier.outputPerMtok,
+                      cacheRead: tier.cacheReadPerMtok,
+                      cacheWrite: tier.cacheWritePerMtok,
+                    ),
                   ),
                 ],
               ],
             ),
           ),
-        const SizedBox(height: 16),
-        AccountFacts(
-          facts: [
-            if (value.priceSource case final source?)
-              AccountDisplayFact(label: l10n.modelDetailSources, value: source),
-            if (value.priceVerifiedLabel case final verified?)
-              AccountDisplayFact(
-                label: l10n.modelDetailVerifiedAt,
-                value: verified,
-              ),
-          ],
-        ),
+          AccountFacts(
+            facts: [
+              if (rates.source.isNotEmpty)
+                AccountDisplayFact(
+                  label: l10n.modelDetailSources,
+                  value: rates.source,
+                ),
+              if (rates.verifiedAt > 0)
+                AccountDisplayFact(
+                  label: l10n.modelDetailVerifiedAt,
+                  value: DateFormat.yMMMd(l10n.localeName).format(
+                    DateTime.fromMillisecondsSinceEpoch(
+                      rates.verifiedAt * 1000,
+                      isUtc: true,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ],
       ],
     );
   }

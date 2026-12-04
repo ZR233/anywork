@@ -64,7 +64,7 @@ Widget accountDetailsPreviewHost(
     onSetDefault: () => record('set default'),
     onAddModel: () => record('add manual model'),
     onRefreshUsage: () => record('refresh usage'),
-    onBillingChanged: (billing) => record('billing: ${billing.name}'),
+    onBillingChanged: (billing) => record('billing: ${billing.kind.name}'),
     onResetBilling: () => record('reset billing'),
     onSyncModels: () => record('sync models'),
     modelActions: accountPreviewModelActions(record),
@@ -308,7 +308,7 @@ class _NativeEditorScenarioState extends State<_NativeEditorScenario> {
                 creating: _value.canChangeTemplate,
               ),
               billing: AccountBillingPresentation(
-                effective: native.defaultBilling,
+                effective: previewPolicy(native.defaultBilling),
                 allowedOverrides: AccountPreviewFixtures.billingOverrides,
               ),
               declaredModels: AccountTemplatePreviewFixtures.declaredModels(
@@ -320,7 +320,7 @@ class _NativeEditorScenarioState extends State<_NativeEditorScenario> {
       }
       widget.record('template: ${key.kind.name}/${key.id}');
     },
-    onBillingChanged: (billing) => widget.record('billing: ${billing.name}'),
+    onBillingChanged: (billing) => widget.record('billing: ${billing.kind.name}'),
     onResetBilling: () => widget.record('reset billing'),
     onAddModel: () => widget.record('add manual model'),
     onManualModelFieldChanged: (key, field, raw) =>

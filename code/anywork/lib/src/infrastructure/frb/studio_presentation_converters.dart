@@ -544,13 +544,7 @@ SessionUsageSummary _sessionUsageFromFrb(
       ),
     ),
     diagnostics: _sessionUsageDiagnosticsFromFrb(value.diagnostics),
-    pricing: SessionUsagePricing(
-      incomplete: pricing.incomplete,
-      estimatedCosts: pricing.estimatedCosts.map(_runtimeCostFromFrb),
-      estimatedCacheSavings: pricing.estimatedCacheSavings.map(
-        _runtimeCostFromFrb,
-      ),
-    ),
+    pricing: usagePricingFromFrb(pricing),
   );
 }
 

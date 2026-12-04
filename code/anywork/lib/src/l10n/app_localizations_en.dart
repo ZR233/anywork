@@ -285,10 +285,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get accountsOverride => 'Override';
 
   @override
-  String get accountsBillingDisclaimer =>
-      'Billing settings only control this app’s cost estimates. No charge does not mean the provider is free. A subscription does not guarantee quota or exclude additional charges.';
-
-  @override
   String get accountsSource => 'Source';
 
   @override
@@ -1562,9 +1558,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get statusOutputTokensLabel => 'Output';
 
   @override
-  String get statusCostEstimateLabel => 'Estimated cost';
-
-  @override
   String get statusUsageIncompleteLabel => 'Incomplete';
 
   @override
@@ -1588,12 +1581,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get statusInferenceCountLabel => 'Inferences';
-
-  @override
-  String get statusCacheSavingsLabel => 'Cache savings';
-
-  @override
-  String get statusUnpricedUsageLabel => 'Unpriced';
 
   @override
   String get sessionAllAgentsCostTooltip =>
@@ -5936,14 +5923,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get settingsBillingUnknown => 'Unknown';
 
   @override
-  String get settingsBillingEffective => 'Effective category';
-
-  @override
   String get settingsBillingOverride => 'Explicit override';
-
-  @override
-  String get settingsBillingHint =>
-      'No charge applies only to future calls; other categories estimate costs from available prices and usage. Subscription does not confirm an active plan, remaining quota or zero cost. Model reference prices are preserved.';
 
   @override
   String get settingsModelDetails => 'Model details';
@@ -8034,17 +8014,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get acpMetricCostTitle => 'Session cost';
 
   @override
-  String get acpMetricCostSubtitle => 'Peer-reported lifetime total';
-
-  @override
-  String get acpCostAttributedLabel => 'Attributed to this agent';
-
-  @override
-  String acpCostKnownPart(String amount) {
-    return 'Known $amount';
-  }
-
-  @override
   String get acpMetricTurnsTitle => 'Completed turns';
 
   @override
@@ -9197,4 +9166,208 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get markdownCodeCopied => 'Copied!';
+
+  @override
+  String get costStandard => 'Standard Cost';
+
+  @override
+  String get costActual => 'Actual Cost';
+
+  @override
+  String get costUnknown => 'Unknown';
+
+  @override
+  String get costNoRecords => 'No records';
+
+  @override
+  String get costPartial => 'Partial coverage';
+
+  @override
+  String get costEstimated => 'Estimated';
+
+  @override
+  String get costConfirmed => 'Confirmed';
+
+  @override
+  String get costReportGap => 'Unresolved cumulative report';
+
+  @override
+  String get costArithmeticGap => 'Amount cannot be fully calculated';
+
+  @override
+  String get costConflict => 'Conflicting records';
+
+  @override
+  String get costPending => 'Ledger update pending';
+
+  @override
+  String get costLedgerGap => 'Ledger records missing';
+
+  @override
+  String get costReadFailed => 'Unable to read cost ledger';
+
+  @override
+  String get costNativeAttempts => 'API attempts';
+
+  @override
+  String get costAcpPrompts => 'ACP prompts';
+
+  @override
+  String costCoverage(String known, String total) {
+    return '$known/$total priced';
+  }
+
+  @override
+  String costCoveredByReport(String count) {
+    return '$count covered by cumulative reports';
+  }
+
+  @override
+  String get costZero => '0';
+
+  @override
+  String get costStatistics => 'Cost statistics';
+
+  @override
+  String get costGroupAgent => 'Agent';
+
+  @override
+  String get costGroupAccount => 'Account';
+
+  @override
+  String get costGroupModel => 'Model';
+
+  @override
+  String get costGroupPurpose => 'Purpose';
+
+  @override
+  String get costGroupDay => 'UTC day';
+
+  @override
+  String get costUnattributed => 'Unattributed cumulative reports';
+
+  @override
+  String get costGroupBy => 'Group by';
+
+  @override
+  String get costAllTime => 'All time';
+
+  @override
+  String get costLastWeek => 'Last 7 days';
+
+  @override
+  String get costAccountTotals => 'Session costs by account';
+
+  @override
+  String get costThreadUsage => 'Thread usage pricing';
+
+  @override
+  String get costLatestCall => 'Latest completed call';
+
+  @override
+  String get costInput => 'Input';
+
+  @override
+  String get costOutput => 'Output';
+
+  @override
+  String get costCacheRead => 'Cache read';
+
+  @override
+  String get costCacheWrite => 'Cache write';
+
+  @override
+  String get costCacheSavings => 'Cache savings (reference)';
+
+  @override
+  String get costOfficialRates => 'Official catalog rates';
+
+  @override
+  String get costAccountRates => 'Account rates';
+
+  @override
+  String get costTariffUnknown => 'No known tariff';
+
+  @override
+  String get costTariffStandard => 'Estimate using the standard tariff';
+
+  @override
+  String get costTariffCustom => 'Configured account tariff';
+
+  @override
+  String get costOverage => 'Subscription overage';
+
+  @override
+  String get costOverageUnknown => 'Unknown';
+
+  @override
+  String get costOverageIncluded => 'No additional charge (included)';
+
+  @override
+  String get costOverageMetered => 'Pay as you go';
+
+  @override
+  String get costFutureRates =>
+      'Rate changes apply to future calls; estimates are not invoices.';
+
+  @override
+  String get costCurrentPolicy => 'Current actual billing policy';
+
+  @override
+  String get costReasonMissingUsage => 'Missing usage';
+
+  @override
+  String get costReasonMissingPrice => 'Missing price';
+
+  @override
+  String get costReasonMissingCacheUsage => 'Missing cache usage';
+
+  @override
+  String get costReasonInvalidUsage => 'Invalid usage';
+
+  @override
+  String get costReasonUnknownModel => 'Unknown model';
+
+  @override
+  String get costReasonUnknownBillingPolicy => 'Unknown billing policy';
+
+  @override
+  String get costReasonUnknownQuotaConsumption => 'Unknown quota consumption';
+
+  @override
+  String get costReasonAmbiguousProviderReport => 'Ambiguous provider report';
+
+  @override
+  String get costReasonLegacyUnknown => 'Unknown historical cost';
+
+  @override
+  String get costReasonDisabled => 'Pricing disabled';
+
+  @override
+  String get costReasonArithmeticOverflow =>
+      'Amount exceeds calculation limits';
+
+  @override
+  String get costReasonUnsupportedServiceTier => 'Unsupported service tier';
+
+  @override
+  String get costReasonFreeQuota => 'Within free quota';
+
+  @override
+  String get costReasonNoCharge => 'No charge';
+
+  @override
+  String get costReasonZeroRate => 'Zero rate';
+
+  @override
+  String get costReasonNoBillableUsage => 'No billable usage';
+
+  @override
+  String get costEvidenceProviderReported => 'Provider-reported estimate';
+
+  @override
+  String get costEvidencePolicy => 'Billing policy';
+
+  @override
+  String get costEvidenceLegacy => 'Historical estimate';
 }

@@ -694,7 +694,8 @@ abstract final class StudioDriverState {
                 'isDefault': summary.isDefault,
                 'credentialReady': summary.credentialReady,
                 'billingKind': summary.billingKind?.name,
-                'billingKindOverride': summary.billingKindOverride?.name,
+                'billingPolicyOverride': summary.billingPolicyOverride
+                    ?.toJson(),
                 'usageQueryRevision': summary.usageQueryRevision,
                 'acpConnectionRevision': summary.acpConnectionRevision,
                 'details': studioDriverResourceJson(
@@ -762,10 +763,10 @@ abstract final class StudioDriverState {
               'templateId': _nativeDetails(facts, account.id)?.templateId,
               'protocol': _nativeDetails(facts, account.id)?.protocol,
               'billingKind': account.billingKind?.name,
-              'billingKindOverride': facts.accountSummaries
+              'billingPolicyOverride': facts.accountSummaries
                   ?.account(NativeAccountIdentity(account.id))
-                  ?.billingKindOverride
-                  ?.name,
+                  ?.billingPolicyOverride
+                  ?.toJson(),
               'hasBearerToken': _nativeDetails(
                 facts,
                 account.id,
@@ -799,7 +800,9 @@ abstract final class StudioDriverState {
                     'maxOutputTokens': model.maxOutputTokens,
                     'reasoningEfforts': model.reasoningEfforts,
                     'defaultReasoningEffort': model.defaultReasoningEffort,
-                    'priced': model.priceTiers.isNotEmpty,
+                    'priced': model.standardPricing?.tiers.isNotEmpty ?? false,
+                    'accountPriced':
+                        model.accountPricing?.tiers.isNotEmpty ?? false,
                   },
               ],
               'modelCatalog': _catalogJson(facts, account.id),

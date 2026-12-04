@@ -1,3 +1,5 @@
+import '../support/cost_fixtures.dart';
+
 import 'package:anywork/src/app/app_graph.dart';
 import 'package:anywork/src/app/theme/material3_theme.dart';
 import 'package:anywork/src/domain/models/studio_models.dart';
@@ -74,7 +76,6 @@ HeaderView _header({
     contextTokens: 0,
     contextWindow: 0,
     totalTokens: 0,
-    costLabel: '',
     activeSkills: [],
     activeMcpServers: [],
     activeLspServers: [],
@@ -182,57 +183,55 @@ void main() {
     },
   );
 
-  testWidgets('native session cost keeps the amount when usage is incomplete', (
-    tester,
-  ) async {
-    final graph = _testGraph(tester);
-    final costChip = find.byKey(StudioDriverKeys.sessionCost);
-    const amount = RuntimeCostView(currency: 'USD', amount: 0.25);
-    for (final (incomplete, unpriced) in [(true, false), (false, true)]) {
-      final cost = SessionCostView(
-        rootThreadId: 'root-thread',
-        purposeCosts: [
-          PurposeCostView(
-            purpose: 'main',
-            estimatedCosts: const [amount],
-            hasUnpricedUsage: unpriced,
-          ),
-        ],
-        estimatedCosts: const [amount],
-        hasUnpricedUsage: unpriced,
-        hasIncompleteUsage: incomplete,
-      );
+  testWidgets(
+    'the narrow header opens both ledger dimensions and purpose details',
+    (tester) async {
+      final graph = _testGraph(tester);
+      final chip = find.byKey(StudioDriverKeys.sessionCost);
       await tester.pumpWidget(
         _host(
           _header(
             row: _root(acp: false),
             project: _project,
             agents: [_nativeAgent],
-            sessionCost: cost,
+            sessionCost: const SessionCostView(
+              rootThreadId: 'root-thread',
+              costs: partialUsdCosts,
+              purposeCosts: [
+                PurposeCostView(purpose: 'main', costs: partialUsdCosts),
+              ],
+            ),
           ),
           width: 360,
           graph: graph,
         ),
       );
       await tester.pump();
+      final l10n = AppLocalizations.of(tester.element(chip));
+      for (final label in [
+        l10n.costStandard,
+        l10n.costActual,
+        l10n.costPartial,
+        l10n.costUnknown,
+        '≈ USD 0.25',
+      ]) {
+        expect(
+          find.descendant(of: chip, matching: find.text(label)),
+          findsOneWidget,
+        );
+      }
+      await tester.tap(chip);
+      await tester.pumpAndSettle();
       expect(
-        find.descendant(of: costChip, matching: find.text(r'$0.25')),
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.text(l10n.costPurposeMain),
+        ),
         findsOneWidget,
       );
-      expect(
-        find.descendant(of: costChip, matching: find.text('用量不完整')),
-        incomplete ? findsOneWidget : findsNothing,
-      );
-      final tooltip = tester.widget<Tooltip>(
-        find.ancestor(of: costChip, matching: find.byType(Tooltip)),
-      );
-      expect(
-        tooltip.message,
-        unpriced ? contains('未计价') : isNot(contains('未计价')),
-      );
       expect(tester.takeException(), isNull);
-    }
-  });
+    },
+  );
 
   testWidgets('workspace menu is absent without project qualification', (
     tester,

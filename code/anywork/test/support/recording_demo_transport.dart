@@ -316,9 +316,7 @@ SessionMetaSnapshot sessionMetaFixture(
           inferenceCount: runtime.inferenceCount,
           totalTokens: runtime.totalTokens,
           cacheUsage: runtime.cacheUsage,
-          estimatedCosts: runtime.estimatedCosts,
-          estimatedCacheSavings: runtime.estimatedCacheSavings,
-          hasUnpricedUsage: runtime.hasUnpricedUsage,
+          costs: runtime.costs,
           promptGeneration: runtime.promptGeneration,
           promptCachePolicy: runtime.promptCachePolicy,
           prefixChangedReason: ConversationPromptPrefixChangedReason.values

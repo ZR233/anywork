@@ -228,6 +228,7 @@ class SidebarThreadRow extends StatelessWidget {
     this.archived = false,
     this.touchMode = false,
     this.removalPending = false,
+    this.sessionCosts,
   });
 
   final SessionDirectoryRow row;
@@ -241,6 +242,7 @@ class SidebarThreadRow extends StatelessWidget {
   final bool archived;
   final bool touchMode;
   final bool removalPending;
+  final SessionCostsStateView? sessionCosts;
 
   ThreadStatusView? get _status => switch (row.backend) {
     NativeAgentBackendView(:final status) => status,
@@ -273,6 +275,11 @@ class SidebarThreadRow extends StatelessWidget {
         child: _SidebarTile(
           selected: selected && !archived,
           title: row.title,
+          belowTitle: sessionCosts == null
+              ? null
+              : CostOverview(
+                  costs: sessionCosts!.cost?.costs ?? CostSummary.empty,
+                ),
           touchMode: touchMode,
           leadingPadding: 8,
           leading: Row(

@@ -1,76 +1,78 @@
 import 'package:anywork/src/infrastructure/frb/studio_api.dart';
+import 'package:anywork/src/rust/api/studio/types/cost.dart';
 import 'package:anywork/src/rust/api/studio/types/product_topic.dart'
     as topic_dto;
 import 'package:anywork/src/rust/api/studio/types/response.dart'
     as response_dto;
-import 'package:anywork/src/rust/api/studio/types/thread_stream.dart'
-    as thread_dto;
 import 'package:anywork_client/studio_client.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'bridge_cost_fixtures.dart';
+
 void main() {
-  test('session cost mapping preserves known amounts and independent completeness flags', () {
-    const amount = thread_dto.BridgeRuntimeCostAmount(
-      currency: 'USD',
-      amount: 0.25,
+  test('session baseline preserves dual costs, purposes and ledger health', () {
+    const root = 'root-thread';
+    const decimal = '1234567890123456789.001';
+    final costs = BridgeCostSummary(
+      standard: bridgeTotals(
+        BridgeCostCompleteness.partial,
+        known: 1,
+        unknown: 2,
+        amounts: [
+          const BridgeCurrencyTotal(
+            currency: 'USD',
+            knownAmount: decimal,
+            estimatedAmount: decimal,
+          ),
+        ],
+      ),
+      actual: bridgeTotals(BridgeCostCompleteness.completeZero),
     );
-    const known = thread_dto.BridgeRuntimeCostAmount(
-      currency: 'USD',
-      amount: 0.4,
-    );
-    for (final (incomplete, unpriced) in [(true, false), (false, true)]) {
-      const rootThreadId = 'root-thread';
-      const topic = topic_dto.BridgeProductTopic.sessionCosts(
-        rootThreadId: rootThreadId,
-      );
+    SessionCostsStateView project(
+      response_dto.BridgeSessionCostSnapshot? snapshot,
+    ) {
       final frame = productTopicFrameFromEnvelope(
-        const SessionCostsTopic(rootThreadId: rootThreadId),
+        const SessionCostsTopic(rootThreadId: root),
         topic_dto.BridgeProductTopicStreamEnvelope.baseline(
-          topic: topic,
+          topic: const topic_dto.BridgeProductTopic.sessionCosts(
+            rootThreadId: root,
+          ),
           revision: BigInt.one,
           state: topic_dto.BridgeProductBaseline.sessionCosts(
             response_dto.BridgeSessionCostsState(
-              rootThreadId: rootThreadId,
+              rootThreadId: root,
               revision: BigInt.one,
               updatedAt: 0,
-              statisticsPending: false,
+              statisticsPending: true,
               statisticsGap: false,
-              readFailed: false,
-              cost: response_dto.BridgeSessionCostSnapshot(
-                rootThreadId: rootThreadId,
-                purposeCosts: [
-                  response_dto.BridgePurposeCostSnapshot(
-                    purpose: 'main',
-                    estimatedCosts: const [amount],
-                    hasUnpricedUsage: unpriced,
-                  ),
-                ],
-                estimatedCosts: const [amount],
-                knownAttributedCosts: const [known],
-                hasUnpricedUsage: unpriced,
-                hasIncompleteUsage: incomplete,
-              ),
+              readFailed: true,
+              cost: snapshot,
             ),
           ),
         ),
       ) as ProductTopicBaselineFrame;
-      final costs = (frame.state as SessionCostsBaseline).state;
-      expect(costs.cost!.rootThreadId, rootThreadId);
-      expect(costs.cost!.estimatedCosts, const [
-        RuntimeCostView(currency: 'USD', amount: 0.25),
-      ]);
-      expect(costs.cost!.knownAttributedCosts, const [
-        RuntimeCostView(currency: 'USD', amount: 0.4),
-      ]);
-      expect(costs.cost!.label, r'$0.40');
-      expect(costs.cost!.hasIncompleteUsage, incomplete);
-      expect(costs.cost!.hasUnpricedUsage, unpriced);
-      expect(costs.cost!.purposeCosts.single.purpose, 'main');
-      expect(
-        costs.cost!.purposeCosts.single.estimatedCosts,
-        costs.cost!.estimatedCosts,
-      );
-      expect(costs.cost!.purposeCosts.single.hasUnpricedUsage, unpriced);
+      return (frame.state as SessionCostsBaseline).state;
     }
+
+    final reading = project(
+      response_dto.BridgeSessionCostSnapshot(
+        rootThreadId: root,
+        costs: costs,
+        purposeCosts: [
+          response_dto.BridgePurposeCostSnapshot(purpose: null, costs: costs),
+        ],
+      ),
+    );
+    expect(reading.statisticsPending, isTrue);
+    expect(reading.readFailed, isTrue);
+    final session = reading.cost!;
+    expect(session.rootThreadId, root);
+    expect(session.costs.standard.amounts.single.knownAmount, decimal);
+    expect(session.costs.standard.coverage.nativeAttempts.unknownRecords, 2);
+    expect(session.costs.standard.completeness, CostCompleteness.partial);
+    expect(session.costs.actual.completeness, CostCompleteness.completeZero);
+    expect(session.purposeCosts.single.purpose, isNull);
+    expect(session.purposeCosts.single.costs, session.costs);
+    expect(project(null).cost, isNull);
   });
 }

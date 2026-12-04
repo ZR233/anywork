@@ -30,7 +30,9 @@ class AccountDetailsHeader extends StatelessWidget {
       layout: AccountIdentityLayout.header,
       badge: switch (value.content) {
         NativeAccountDetailsContent(:final value) => AccountBillingBadge(
-          billing: value.billing.effective,
+          billing: AccountBilling.values.byName(
+            value.billing.effective.kind.name,
+          ),
         ),
         AcpAccountDetailsContent() => AccountStatusBadge(
           label: l10n.acpAccountProviderChip,

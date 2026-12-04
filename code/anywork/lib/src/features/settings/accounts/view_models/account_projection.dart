@@ -53,13 +53,6 @@ AccountBilling displayBilling(BillingKind? billing) => switch (billing) {
   _ => AccountBilling.unknown,
 };
 
-BillingKind domainBilling(AccountBilling billing) => switch (billing) {
-  AccountBilling.metered => BillingKind.metered,
-  AccountBilling.subscription => BillingKind.subscription,
-  AccountBilling.noCharge => BillingKind.noCharge,
-  AccountBilling.unknown => BillingKind.unknown,
-};
-
 AccountTemplatePresentation projectAccountTemplate(
   AccountTemplateView template,
 ) => AccountTemplatePresentation(

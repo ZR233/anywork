@@ -1,3 +1,5 @@
+import 'package:anywork_client/statistics.dart'
+    show BillingPolicy, AccountTariff;
 import 'package:anywork/src/app/theme/material3_theme.dart';
 import 'package:anywork/src/features/settings/accounts/accounts_views.dart';
 import 'package:anywork/src/features/settings/accounts/state/account_gemini_connection.dart';
@@ -72,7 +74,7 @@ NativeAccountEditorPresentation _editorPresentation({
   showSetDefaultOnCreate: creating,
   manualModels: manualModels,
   billing: const AccountBillingPresentation(
-    effective: AccountBilling.metered,
+    effective: BillingPolicy.metered(AccountTariff.unknown()),
     allowedOverrides: [
       AccountBilling.metered,
       AccountBilling.subscription,

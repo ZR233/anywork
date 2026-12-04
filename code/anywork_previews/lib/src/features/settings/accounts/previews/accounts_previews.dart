@@ -1,3 +1,5 @@
+import 'package:anywork_client/statistics.dart'
+    show BillingPolicy, OveragePolicy;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/widget_previews.dart';
 
@@ -242,8 +244,10 @@ Widget accountDetailsSubscriptionPreview() => accountDetailsPreviewHost(
     AccountTemplatePreviewFixtures.details('zhipu-coding-plan'),
     usage: AccountPreviewFixtures.subscription,
     billing: const AccountBillingPresentation(
-      effective: AccountBilling.subscription,
-      billingKindOverride: AccountBilling.subscription,
+      effective: BillingPolicy.subscription(OveragePolicy.included()),
+      billingPolicyOverride: BillingPolicy.subscription(
+        OveragePolicy.included(),
+      ),
       allowedOverrides: AccountPreviewFixtures.billingOverrides,
     ),
   ),
