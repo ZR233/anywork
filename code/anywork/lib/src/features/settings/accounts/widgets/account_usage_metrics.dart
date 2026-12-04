@@ -42,9 +42,10 @@ class AccountBalanceMetrics extends StatelessWidget {
           ),
     ];
     final compact = density == AccountMetricDensity.summary;
+    final currencySuffix = value.currency.isEmpty ? '' : ' · ${value.currency}';
     String label(int index) => compact && index > 0
         ? metrics[index].label
-        : '${metrics[index].label} · ${value.currency}';
+        : '${metrics[index].label}$currencySuffix';
     final cells = [
       for (var i = 0; i < metrics.length; i++)
         Column(

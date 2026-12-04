@@ -142,6 +142,10 @@ impl ImageGenerationCapabilities {
 /// 与具体产品无关的 endpoint 外部服务能力。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProtocolServiceCapabilities {
+    /// Runtime-only account binding. Account assembly installs it from the explicit template,
+    /// not from serialized capability declarations or caller-provided headers.
+    #[serde(skip)]
+    pub bearer_key_guard: Option<BearerKeyGuard>,
     #[serde(default)]
     pub files: FileUploadCapability,
     #[serde(default)]
@@ -156,6 +160,41 @@ pub struct ProtocolServiceCapabilities {
     pub responses_tools: ResponsesHostedToolCapabilities,
     #[serde(default, rename = "historyInstructionRole")]
     pub history_instruction_role: HistoryInstructionRole,
+}
+
+/// An account-bound restriction on the final Bearer credential, independent of header precedence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BearerKeyGuard {
+    rejected_prefix: &'static str,
+    diagnostic: &'static str,
+}
+
+impl BearerKeyGuard {
+    pub const fn rejecting(rejected_prefix: &'static str, diagnostic: &'static str) -> Self {
+        Self {
+            rejected_prefix,
+            diagnostic,
+        }
+    }
+
+    pub fn validate_key(self, token: &str) -> crate::Result<()> {
+        if token.trim_start().starts_with(self.rejected_prefix) {
+            return Err(crate::PureError::ConfigError(self.diagnostic.into()));
+        }
+        Ok(())
+    }
+
+    pub fn validate_authorization(self, value: &str) -> crate::Result<()> {
+        let mut fields = value.split_ascii_whitespace();
+        if fields
+            .next()
+            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("bearer"))
+            && let Some(token) = fields.next()
+        {
+            self.validate_key(token)?;
+        }
+        Ok(())
+    }
 }
 
 /// Accepted authority for full instruction snapshots inside model history.
@@ -300,6 +339,7 @@ impl ProtocolServiceCapabilities {
     /// 返回同时支持 Responses hosted 与 OpenAI Search API 的能力集合。
     pub fn openai_web_search() -> Self {
         Self {
+            bearer_key_guard: None,
             history_instruction_role: HistoryInstructionRole::None,
             remote_compaction: true,
             files: FileUploadCapability::NONE,
@@ -409,6 +449,18 @@ impl std::fmt::Debug for ProtocolEndpoint {
 }
 
 impl ProtocolEndpoint {
+    /// Checks a protected static binding against the same header layering used for sending.
+    /// Delegated credentials are checked once they are resolved, without refreshing here.
+    pub fn validate_bound_headers(
+        &self,
+        model_headers: &HashMap<String, String>,
+    ) -> crate::Result<()> {
+        if self.service_capabilities.bearer_key_guard.is_some() && self.authorization.is_none() {
+            self.request_headers(self.bearer_token.as_deref(), model_headers)?;
+        }
+        Ok(())
+    }
+
     pub fn request_headers(
         &self,
         token: Option<&str>,
@@ -442,6 +494,12 @@ impl ProtocolEndpoint {
                     reqwest::header::HeaderValue::from_static("anywork"),
                 );
             }
+        }
+        if let Some(guard) = self.service_capabilities.bearer_key_guard
+            && let Some(value) = headers.get(reqwest::header::AUTHORIZATION)
+            && let Ok(value) = std::str::from_utf8(value.as_bytes())
+        {
+            guard.validate_authorization(value)?;
         }
         Ok(headers)
     }

@@ -8,6 +8,7 @@ AccountStrings accountStrings(AppLocalizations l10n) => AccountStrings({
   'failed': l10n.acpAuthCommandUnavailable,
   'saveFailed': l10n.settingsModelAutoCompactSaveFailed,
   'usageFailed': l10n.accountsQueryFailed,
+  'usageConfigurationFailed': l10n.accountsQueryConfigurationFailed,
   'stale': l10n.accountsStateStale,
   'unknownOutcome': l10n.accountsUnknownSaveOutcome,
   'unconfirmedDiscard': l10n.accountsUnconfirmedSaveDiscardWarning,

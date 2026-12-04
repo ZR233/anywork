@@ -308,7 +308,7 @@ impl AgentModelConfig {
                 route.account_id, route.model_id, support.exclusions
             )));
         }
-        let model = model.model;
+        let mut model = model.model;
         if let Some(connection_mode) = account.connection_overrides().get(&route.model_id)
             && !model
                 .extra
@@ -351,6 +351,19 @@ impl AgentModelConfig {
             .clone()
             .or_else(|| model.default_effort().map(ReasoningEffort::new));
         let mut endpoint = account.to_endpoint()?;
+        let billing_kind = account.billing_kind()?;
+        if let Some((region, kind)) = account.minimax_template() {
+            endpoint.validate_bound_headers(&model.extra.binding.request.headers)?;
+            let official_m_plan = kind == crate::protocol::providers::minimax::AccountKind::MPlan
+                && region.matches_base_url(&endpoint.base_url);
+            if billing_kind == super::BillingKind::Subscription
+                || (official_m_plan && account.billing_kind != Some(super::BillingKind::Metered))
+            {
+                // Only an explicit Metered override opts an official M Plan account
+                // into local estimates. Keep its reference rates in the catalog.
+                model.extra.pricing = crate::model::ModelPricing::Unknown;
+            }
+        }
         // A compatible endpoint can advertise hosted search for a particular Responses model.
         // Keep an explicit account policy authoritative, including when it disables search.
         if matches!(
@@ -366,7 +379,7 @@ impl AgentModelConfig {
             endpoint.service_capabilities.web_search.hosted_responses = true;
         }
         Ok(ResolvedModelRoute {
-            pricing_mode: account.billing_kind()?.into(),
+            pricing_mode: billing_kind.into(),
             role,
             account_id: route.account_id.clone(),
             endpoint,

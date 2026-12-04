@@ -9,6 +9,9 @@ pub mod providers {
     pub use pl_model_openai_deepseek::endpoint as deepseek;
     pub use pl_model_openai_glm::endpoint as glm;
     pub use pl_model_openai_mimo::endpoint as mimo;
+    pub mod minimax {
+        pub use pl_model_openai_minimax::{endpoint::*, usage};
+    }
     pub use pl_model_openai_xai::endpoint as xai;
 }
 

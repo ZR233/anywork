@@ -657,6 +657,30 @@ fn image_signatures_are_recognized_independent_of_filename() {
 
 #[cfg(test)]
 #[test]
+fn avi_and_matroska_are_distinct_from_riff_audio_and_webm() {
+    for (prefix, expected) in [
+        (b"RIFF\x00\x00\x00\x00AVI ".as_slice(), "video/x-msvideo"),
+        (
+            b"\x1a\x45\xdf\xa3\x8b\x42\x82\x88matroska".as_slice(),
+            "video/x-matroska",
+        ),
+        (
+            b"\x1a\x45\xdf\xa3\x87\x42\x82\x84webm".as_slice(),
+            "video/webm",
+        ),
+    ] {
+        let (modality, mime, _) = sniff("unknown.bin", prefix);
+        assert_eq!(modality, StudioAttachmentModality::Video);
+        assert_eq!(mime, expected);
+    }
+    assert_ne!(
+        sniff("audio.wav", b"RIFF\x00\x00\x00\x00WAVE").0,
+        StudioAttachmentModality::Video
+    );
+}
+
+#[cfg(test)]
+#[test]
 fn composer_rejects_truncated_and_malformed_image_attachments() -> Result<()> {
     use image::ImageFormat;
 
@@ -769,8 +793,21 @@ fn sniff(
         };
         return (Video, mime, None);
     }
+    if prefix.starts_with(b"RIFF") && prefix.get(8..12) == Some(b"AVI ") {
+        return (Video, "video/x-msvideo", None);
+    }
     if prefix.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]) {
-        return (Video, "video/webm", None);
+        // EBML marks both WebM and Matroska. The usual one-byte-sized EBML
+        // DocType identifies Matroska without mistaking WebM for MKV.
+        let mime = if prefix
+            .windows(11)
+            .any(|bytes| bytes == b"\x42\x82\x88matroska")
+        {
+            "video/x-matroska"
+        } else {
+            "video/webm"
+        };
+        return (Video, mime, None);
     }
     let mime = if prefix.starts_with(b"%PDF-") {
         "application/pdf"

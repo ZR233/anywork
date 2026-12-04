@@ -394,3 +394,38 @@ fn stopped() -> anyhow::Error {
     )
     .into()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::AccountUsageValue;
+
+    #[test]
+    fn non_retryable_query_failure_keeps_last_good_at_the_same_query_revision() {
+        let id = AccountId::new("quota-fixture").unwrap();
+        let mut entry = unchecked(&id, 7);
+        complete_observation(
+            &mut entry,
+            Some(AccountUsageQueryOutcome::Ready {
+                checked_at: 1,
+                value: AccountUsageValue::Subscription {
+                    level: None,
+                    quotas: Vec::new(),
+                },
+            }),
+        );
+        let last_good = entry.last_good.clone().expect("successful snapshot");
+        let failure = AccountUsageFailure {
+            code: AccountUsageFailureCode::Query,
+            retryable: false,
+        };
+        complete_observation(
+            &mut entry,
+            Some(AccountUsageQueryOutcome::Failed(failure.clone())),
+        );
+        assert_eq!(entry.phase, AccountUsagePhase::Failed);
+        assert_eq!(entry.failure, Some(failure));
+        assert_eq!(entry.query_revision, 7);
+        assert_eq!(entry.last_good, Some(last_good));
+    }
+}

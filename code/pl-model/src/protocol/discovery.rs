@@ -87,9 +87,9 @@ impl ModelCatalogQuery {
         let (catalog_id, defaults) = match &account.catalog {
             AccountModelCatalogConfig::Bundled { catalog, .. } => (
                 catalog.as_str(),
-                crate::config::builtin_model_catalog(catalog)
-                    .map_err(|_| ModelCatalogQueryError::Configuration)?
-                    .models,
+                account
+                    .bundled_models(catalog)
+                    .map_err(|_| ModelCatalogQueryError::Configuration)?,
             ),
             AccountModelCatalogConfig::Explicit { .. } => ("", Vec::new()),
         };
@@ -149,19 +149,20 @@ impl ModelCatalogQuery {
             &headers,
         );
         let previous_identity = identity;
-        let (url, identity) =
-            if discovery.transport.protocol != crate::protocol::WireApi::GeminiGenerateContent {
-                let mut versioned = standard_url.clone();
-                versioned
-                    .query_pairs_mut()
-                    .append_pair("client_version", CATALOG_CLIENT_VERSION);
-                let current_identity = hex::encode(Sha256::digest(format!(
-                    "model-catalog-query-v3:{CATALOG_CLIENT_VERSION}:{previous_identity}"
-                )));
-                (versioned, current_identity)
-            } else {
-                (standard_url.clone(), previous_identity.clone())
-            };
+        let (url, identity) = if adapter.discovery.send_client_version
+            && discovery.transport.protocol != crate::protocol::WireApi::GeminiGenerateContent
+        {
+            let mut versioned = standard_url.clone();
+            versioned
+                .query_pairs_mut()
+                .append_pair("client_version", CATALOG_CLIENT_VERSION);
+            let current_identity = hex::encode(Sha256::digest(format!(
+                "model-catalog-query-v3:{CATALOG_CLIENT_VERSION}:{previous_identity}"
+            )));
+            (versioned, current_identity)
+        } else {
+            (standard_url.clone(), previous_identity.clone())
+        };
         Ok(Self {
             adapter,
             endpoint,

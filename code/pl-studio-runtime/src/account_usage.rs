@@ -1,7 +1,10 @@
+mod minimax;
+
 use std::time::Duration;
 
 use pl_model::config::AccountConfig;
 use pl_model::protocol::ProtocolEndpoint;
+use pl_model::protocol::providers::minimax as minimax_provider;
 use reqwest::header::{ACCEPT_LANGUAGE, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
 use serde::Deserialize;
 use serde_json::Value;
@@ -323,10 +326,15 @@ fn http_error(error: reqwest::Error) -> PureError {
 pub(crate) enum AccountUsageQueryKind {
     DeepSeek,
     Subscription,
+    MiniMax(minimax_provider::Region, minimax_provider::AccountKind),
 }
 
 pub(crate) fn account_usage_query_kind(template_id: Option<&str>) -> Option<AccountUsageQueryKind> {
-    let normalized = template_id?.trim().replace('_', "-");
+    let template_id = template_id?;
+    if let Some((region, kind)) = minimax_provider::account_template(template_id) {
+        return Some(AccountUsageQueryKind::MiniMax(region, kind));
+    }
+    let normalized = template_id.trim().replace('_', "-");
     match normalized.as_str() {
         "deepseek" => Some(AccountUsageQueryKind::DeepSeek),
         "zhipu-coding-plan" => Some(AccountUsageQueryKind::Subscription),
@@ -334,14 +342,55 @@ pub(crate) fn account_usage_query_kind(template_id: Option<&str>) -> Option<Acco
     }
 }
 
+fn configured_usage_query_kind(provider: &AccountConfig) -> Option<AccountUsageQueryKind> {
+    let kind = account_usage_query_kind(provider.template_id().map(|id| id.as_str()))?;
+    match kind {
+        AccountUsageQueryKind::MiniMax(region, _) => (provider.authentication
+            == crate::AccountAuthenticationMethod::ApiKey
+            && provider.protocol == minimax_provider::ID
+            && region.matches_base_url(&provider.base_url))
+        .then_some(kind),
+        _ => (provider.protocol != minimax_provider::ID).then_some(kind),
+    }
+}
+
+pub(crate) fn supports_account_usage(provider: &AccountConfig) -> bool {
+    if provider.authentication == crate::AccountAuthenticationMethod::ChatGpt {
+        provider.protocol != minimax_provider::ID
+            && provider
+                .chatgpt_account
+                .as_ref()
+                .is_some_and(|info| info.codex.is_some())
+    } else {
+        configured_usage_query_kind(provider).is_some()
+    }
+}
+
 pub(crate) async fn query_account_usage(provider: AccountConfig) -> AccountUsageQueryOutcome {
     if provider.authentication == crate::AccountAuthenticationMethod::ChatGpt {
+        if provider.protocol == minimax_provider::ID {
+            return AccountUsageQueryOutcome::Unsupported;
+        }
         return query_chatgpt_usage(&provider).await;
     }
-    match account_usage_query_kind(provider.template_id().map(|id| id.as_str())) {
-        Some(AccountUsageQueryKind::DeepSeek) => account_usage_data(provider, query_deepseek).await,
+    match configured_usage_query_kind(&provider) {
+        Some(AccountUsageQueryKind::DeepSeek) => {
+            account_usage_data(provider, query_deepseek, legacy_query_failure).await
+        }
         Some(AccountUsageQueryKind::Subscription) => {
-            account_usage_data(provider, query_zhipu).await
+            account_usage_data(provider, query_zhipu, legacy_query_failure).await
+        }
+        Some(AccountUsageQueryKind::MiniMax(region, kind)) => {
+            account_usage_data(
+                provider,
+                async move |endpoint| {
+                    minimax_provider::usage::query_usage(&endpoint, region, kind)
+                        .await
+                        .and_then(minimax::usage_value)
+                },
+                minimax::query_failure,
+            )
+            .await
         }
         None => AccountUsageQueryOutcome::Unsupported,
     }
@@ -400,13 +449,14 @@ async fn query_chatgpt_usage(provider: &AccountConfig) -> AccountUsageQueryOutco
     }
 }
 
-async fn account_usage_data<Query, QueryFuture>(
+async fn account_usage_data<Query, QueryFuture, Error>(
     provider: AccountConfig,
     query: Query,
+    on_failure: impl FnOnce(Error) -> AccountUsageQueryOutcome,
 ) -> AccountUsageQueryOutcome
 where
     Query: FnOnce(ProtocolEndpoint) -> QueryFuture,
-    QueryFuture: std::future::Future<Output = crate::Result<AccountUsageValue>>,
+    QueryFuture: std::future::Future<Output = Result<AccountUsageValue, Error>>,
 {
     if provider
         .resolved_bearer_token()
@@ -429,11 +479,15 @@ where
             checked_at: unix_seconds(),
             value,
         },
-        Err(_) => AccountUsageQueryOutcome::Failed(AccountUsageFailure {
-            code: AccountUsageFailureCode::Query,
-            retryable: true,
-        }),
+        Err(error) => on_failure(error),
     }
+}
+
+fn legacy_query_failure(_: PureError) -> AccountUsageQueryOutcome {
+    AccountUsageQueryOutcome::Failed(AccountUsageFailure {
+        code: AccountUsageFailureCode::Query,
+        retryable: true,
+    })
 }
 
 async fn query_deepseek(info: ProtocolEndpoint) -> crate::Result<AccountUsageValue> {
@@ -442,4 +496,40 @@ async fn query_deepseek(info: ProtocolEndpoint) -> crate::Result<AccountUsageVal
 
 async fn query_zhipu(info: ProtocolEndpoint) -> crate::Result<AccountUsageValue> {
     query_zhipu_coding_plan_usage(&info).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn minimax_query_requires_the_template_protocol_and_rejects_opposite_key_kinds() {
+        let catalog = pl_model::config::builtin_account_catalog().unwrap();
+        for (template_id, opposite_key) in [
+            ("minimax", "sk-cp-usage-fixture"),
+            ("minimax-cn-m-plan", "sk-api-usage-fixture"),
+        ] {
+            let template = catalog
+                .templates
+                .iter()
+                .find(|row| row.id.as_str() == template_id)
+                .unwrap();
+            let mut config = template.account.clone();
+            config.bearer_token = Some(opposite_key.into());
+            assert!(supports_account_usage(&config));
+            assert!(matches!(
+                query_account_usage(config.clone()).await,
+                AccountUsageQueryOutcome::Failed(AccountUsageFailure {
+                    code: AccountUsageFailureCode::Configuration,
+                    retryable: false,
+                })
+            ));
+            config.protocol = pl_model::protocol::providers::openai::COMPATIBLE_ID;
+            assert!(!supports_account_usage(&config));
+            assert!(matches!(
+                query_account_usage(config).await,
+                AccountUsageQueryOutcome::Unsupported
+            ));
+        }
+    }
 }

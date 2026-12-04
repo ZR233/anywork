@@ -62,6 +62,7 @@ impl ModelRuntime {
             self.codec,
             request,
         )?;
+        self.preflight_media_input(&request)?;
         let original_trace = context.trace.as_ref();
         static DETACHED_SEQUENCE: AtomicU64 = AtomicU64::new(0);
         let detached_id = || {

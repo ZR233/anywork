@@ -12,6 +12,7 @@ live-tests = []
 pl-model-wire = { workspace = true }
 pl-model-gemini = { workspace = true }
 pl-model-openai-mimo = { workspace = true }
+pl-model-openai-minimax = { workspace = true }
 pl-model-openai-xai = { workspace = true }
 pl-model-openai-deepseek = { workspace = true }
 pl-model-openai-glm = { workspace = true }

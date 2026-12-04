@@ -10,6 +10,7 @@ pub mod usage;
 
 pub use pl_model_wire::wire_codec::VisibleOutputProtocol;
 use request::build_openai_request_body;
+pub(super) use request::build_protected_chat;
 pub use request::chatgpt::validate_request as validate_chatgpt_request;
 pub use request::{OpenAiRequestBody, sent_model_from_wire_body};
 
