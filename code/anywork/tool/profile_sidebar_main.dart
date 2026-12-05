@@ -36,6 +36,7 @@ void main() {
       frames.add({
         'buildUs': frame.buildDuration.inMicroseconds,
         'rasterUs': frame.rasterDuration.inMicroseconds,
+        'totalUs': frame.totalSpan.inMicroseconds,
       });
     }
   });

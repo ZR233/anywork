@@ -181,6 +181,7 @@ Future<void> main(List<String> args) async {
         timeout: commandTimeout,
       );
       report['initial'] = await observe();
+      final firstResult = Stopwatch()..start();
       switch (mode) {
         case 'expanded':
           await driver.waitFor(project, timeout: commandTimeout);
@@ -212,6 +213,7 @@ Future<void> main(List<String> args) async {
         };
         return ready && (state['viewportHeight'] as num? ?? 0) > 0;
       });
+      report['firstResultUs'] = firstResult.elapsedMicroseconds;
       if (activeAgents > 0) {
         final visible = await waitForState('enough visible rows', (state) {
           return (state['visibleRows'] as List).length >= activeAgents;

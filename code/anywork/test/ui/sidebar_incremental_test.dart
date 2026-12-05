@@ -472,7 +472,11 @@ void main() {
       expect(firstPage, hasLength(12));
       expect(groups()!.nextCursor, isNotNull);
       final next = find.byKey(const ValueKey('sidebar-workspaces-next'));
-      await pumpClientUntil(tester, () => next.evaluate().isNotEmpty, 'archive page controls');
+      await pumpClientUntil(
+        tester,
+        () => next.evaluate().isNotEmpty,
+        'archive page controls',
+      );
       await tester.ensureVisible(next);
       await tester.tap(next);
       await pumpClientUntil(
