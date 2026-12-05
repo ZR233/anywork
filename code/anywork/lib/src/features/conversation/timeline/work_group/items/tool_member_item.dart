@@ -95,43 +95,12 @@ class ToolMemberItem extends WorkGroupMemberAdapter {
 
   @override
   Widget build(WorkGroupMemberContext context) {
-    final member = context.member as WorkGroupToolCall;
-    final item = timelineFeedMember(member);
-    final known =
-        item.presentationContract == null ||
-        timelineToolItemRegistry.lookupExact(item.presentationContract) != null;
-    if ((context.latestData ?? item.eventContent)
-        case InlineEventContent(:final value)
-        when known &&
-            (context.latestData != null || context.startData != null)) {
-      final start = switch (context.startData) {
-        InlineEventContent(:final value) => value,
-        _ => null,
-      };
-      return _buildResolvedTool(context, member, item, value, start);
-    }
-    return _buildForItem(context, member, item);
+    return _buildForItem(
+      context,
+      context.member as WorkGroupToolCall,
+      context.toolPresentation!,
+    );
   }
-
-  Widget _buildResolvedTool(
-    WorkGroupMemberContext context,
-    WorkGroupToolCall member,
-    ChatItemPresentation item,
-    Object? value,
-    Object? earlier,
-  ) => _buildForItem(
-    context,
-    member,
-    item.withResolvedData(
-      value,
-      defaults: {
-        if (earlier is Map<String, Object?>)
-          for (final key in ['invocation', 'execution', 'wait'])
-            key: ?earlier[key],
-        'wait': ?item.data['wait'],
-      },
-    ),
-  );
 
   Widget _buildForItem(
     WorkGroupMemberContext context,

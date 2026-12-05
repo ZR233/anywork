@@ -139,6 +139,8 @@ sequenceDiagram
 6. **旧路径清理**。此迁移替换工具绑定 SQL、具体工具头部 DTO、按偏移反复重算整成员的 Fragment、前端自动拼接与对应测试夹具。线程状态、暂停、等待、问答/Plan、文件、图片和工具卡保持原功能。跨端接口同步替换。
 7. **复制按钮约定**：用户及上级智能体输入气泡外下方末端对齐显示复制图标；智能体输出中仅成功提交的原始报告正文在下方起始侧显示复制图标（涵盖内联正文与分段正文）；思考项无独立复制按钮。
 
+文件工具的组件选择与展示共用同一份已解析的工具呈现值。文件回执根据公共状态及真实正文引用可访问，外置 Data 超出解析预算时仍可打开文件并单独查看原 Data 窗口。
+
 ## 26.5 Flyer Chat 增量接入与零整表重刷约束
 
 Flutter 侧 `TimelineSessionOwner` 与 `TimelineMessageController` 仅维持一个串行队列，将后端 `TimelinePatch` 1:1 映射为 Flyer `InMemoryChatController` 操作：

@@ -63,60 +63,72 @@ class WorkGroupMemberView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final activeRegistry = registry ?? workGroupMemberRegistry;
-    final match = WorkGroupMemberMatchContext.fromMember(
-      member,
-      isLive: isLive,
-    );
-    final adapter = activeRegistry.resolve(match);
-    // Standalone file receipts can be deferred. Without a feed body reader,
-    // the live footer keeps the ordinary tool row for these members.
-    final attachments =
-        isLive && match.presentsFiles && TimelineFeedContent.of(context) == null
-        ? null
-        : attachmentBuilder;
     Widget render(
       BuildContext context,
       EventContent? latest,
       EventContent? start,
-    ) => adapter.build(
-      WorkGroupMemberContext(
-        buildContext: context,
-        member: member,
-        startData: start,
-        latestData: latest,
+    ) {
+      final tool = switch (member) {
+        WorkGroupToolCall member => WorkGroupMemberContext.resolveTool(
+          member,
+          latest,
+          start,
+        ),
+        _ => null,
+      };
+      final match = WorkGroupMemberMatchContext.fromMember(
+        member,
         isLive: isLive,
-        now: now,
-        bodyBuilder: bodyBuilder,
-        attachmentBuilder: attachments,
-        isDisplayActive: isDisplayActive,
-        monotonicMicros: monotonicMicros,
-        onContentLayout: onContentLayout,
-        detailsOnly: detailsOnly,
-        initiallyExpanded: initiallyExpanded,
-        onExpansionChanged: onExpansionChanged,
-        additionalContentBuilder: forwardedCalls.isEmpty
-            ? additionalContentBuilder
-            : (_) => Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  for (final parent in forwardedCalls)
-                    WorkGroupMemberView(
-                      key: ValueKey(parent.id),
-                      member: parent,
-                      initiallyExpanded: true,
-                      isLive: isLive,
-                      now: now,
-                      bodyBuilder: bodyBuilder,
-                      attachmentBuilder: attachmentBuilder,
-                      isDisplayActive: isDisplayActive,
-                      monotonicMicros: monotonicMicros,
-                      onContentLayout: onContentLayout,
-                    ),
-                ],
-              ),
-      ),
-    );
+        toolPresentation: tool,
+      );
+      final adapter = (registry ?? workGroupMemberRegistry).resolve(match);
+      final attachments =
+          isLive &&
+              match.presentsFiles &&
+              TimelineFeedContent.of(context) == null
+          ? null
+          : attachmentBuilder;
+      return adapter.build(
+        WorkGroupMemberContext(
+          buildContext: context,
+          member: member,
+          startData: start,
+          latestData: latest,
+          toolPresentation: tool,
+          isLive: isLive,
+          now: now,
+          bodyBuilder: bodyBuilder,
+          attachmentBuilder: attachments,
+          isDisplayActive: isDisplayActive,
+          monotonicMicros: monotonicMicros,
+          onContentLayout: onContentLayout,
+          detailsOnly: detailsOnly,
+          initiallyExpanded: initiallyExpanded,
+          onExpansionChanged: onExpansionChanged,
+          additionalContentBuilder: forwardedCalls.isEmpty
+              ? additionalContentBuilder
+              : (_) => Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (final parent in forwardedCalls)
+                      WorkGroupMemberView(
+                        key: ValueKey(parent.id),
+                        member: parent,
+                        initiallyExpanded: true,
+                        isLive: isLive,
+                        now: now,
+                        bodyBuilder: bodyBuilder,
+                        attachmentBuilder: attachmentBuilder,
+                        isDisplayActive: isDisplayActive,
+                        monotonicMicros: monotonicMicros,
+                        onContentLayout: onContentLayout,
+                      ),
+                  ],
+                ),
+        ),
+      );
+    }
+
     final needsData = switch (member) {
       WorkGroupAgent() || WorkGroupSkill() || WorkGroupFileChange() => true,
       WorkGroupToolCall(:final presentationContract) =>

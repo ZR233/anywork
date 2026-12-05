@@ -1823,7 +1823,13 @@ impl ReaderQuery {
             .collect();
         let catalog = envelope
             .content_catalog
-            .map(|_| self.content_catalog_ref(record, through))
+            .map(|_| {
+                self.inner.codec.encode(Token::EventContents {
+                    event_id: record.event_id.clone(),
+                    event_seq: record.seq,
+                    through,
+                })
+            })
             .transpose()?;
         Ok(WorkMemberStage {
             seq: record.seq,

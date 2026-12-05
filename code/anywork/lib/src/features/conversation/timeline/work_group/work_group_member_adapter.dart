@@ -7,6 +7,7 @@ import '../../../../l10n/app_localizations.dart';
 import '../../../../l10n/studio_l10n.dart';
 import '../state/chat_item_presentation.dart';
 import '../state/timeline_feed_projection.dart';
+import '../tools/tool_item_registry.dart';
 
 /// 实时与历史工作组共享的成员分类。
 enum WorkGroupMemberKind {
@@ -43,21 +44,18 @@ class WorkGroupMemberMatchContext {
   factory WorkGroupMemberMatchContext.fromMember(
     WorkGroupMember member, {
     bool isLive = false,
+    ChatItemPresentation? toolPresentation,
   }) {
     final kind = workGroupMemberKindOf(member);
     if (member is WorkGroupToolCall) {
-      final raw = member.payloadJson.trim();
-      final presentsFiles =
-          raw.isNotEmpty &&
-          raw != '{}' &&
-          timelineFeedMember(member).presentsFiles;
       return WorkGroupMemberMatchContext(
         member: member,
         kind: kind,
         isLive: isLive,
         toolName: member.toolName,
         presentationContract: member.presentationContract,
-        presentsFiles: presentsFiles,
+        presentsFiles:
+            (toolPresentation ?? timelineFeedMember(member)).presentsFiles,
       );
     }
     return WorkGroupMemberMatchContext(
@@ -157,6 +155,7 @@ class WorkGroupMemberContext {
     required this.member,
     this.startData,
     this.latestData,
+    this.toolPresentation,
     this.isLive = false,
     this.now,
     this.bodyBuilder,
@@ -174,6 +173,7 @@ class WorkGroupMemberContext {
   final WorkGroupMember member;
   final EventContent? startData;
   final EventContent? latestData;
+  final ChatItemPresentation? toolPresentation;
   final bool isLive;
   final DateTime Function()? now;
   final Widget Function(String id, String text)? bodyBuilder;
@@ -186,6 +186,33 @@ class WorkGroupMemberContext {
   final bool initiallyExpanded;
   final ValueChanged<bool>? onExpansionChanged;
   final WidgetBuilder? additionalContentBuilder;
+
+  static ChatItemPresentation resolveTool(
+    WorkGroupToolCall member,
+    EventContent? latest,
+    EventContent? start,
+  ) {
+    final item = timelineFeedMember(member);
+    final known =
+        item.presentationContract == null ||
+        timelineToolItemRegistry.lookupExact(item.presentationContract) != null;
+    if ((latest ?? item.eventContent) case InlineEventContent(:final value)
+        when known && (latest != null || start != null)) {
+      final earlier = switch (start) {
+        InlineEventContent(value: final Map<String, Object?> value) => value,
+        _ => const <String, Object?>{},
+      };
+      return item.withResolvedData(
+        value,
+        defaults: {
+          for (final key in ['invocation', 'execution', 'wait'])
+            key: ?earlier[key],
+          'wait': ?item.data['wait'],
+        },
+      );
+    }
+    return item;
+  }
 
   Map<String, Object?>? get startingData => switch (startData) {
     InlineEventContent(value: final Map<String, Object?> value) => value,

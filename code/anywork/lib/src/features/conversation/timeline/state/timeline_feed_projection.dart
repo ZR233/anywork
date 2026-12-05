@@ -146,6 +146,7 @@ Message timelineFeedMessage(
       ),
     TimelineStandaloneTool(
       :final callId,
+      :final state,
       :final payloadJson,
       :final presentationContract,
       :final bodies,
@@ -158,6 +159,7 @@ Message timelineFeedMessage(
         refs: bodies,
         contract: presentationContract,
         callId: callId,
+        publicStatus: state,
         contentCatalog: item.deferred?.catalog,
       ),
     TimelineFallback(:final reason, :final rawPreview, :final occurredAtMs) =>
@@ -203,6 +205,7 @@ ChatItemPresentation timelineFeedMember(WorkGroupMember member) =>
       WorkGroupToolCall(
         :final id,
         :final callId,
+        :final status,
         :final turnId,
         :final waitJson,
         :final payloadJson,
@@ -220,6 +223,7 @@ ChatItemPresentation timelineFeedMember(WorkGroupMember member) =>
           refs: bodies,
           contract: presentationContract,
           callId: callId,
+          publicStatus: status,
           turnId: turnId,
           waitJson: waitJson,
           inline: {'tool.arguments': ?arguments, 'tool.result': ?resultPreview},
@@ -289,6 +293,7 @@ ChatItemPresentation _payload(
   String? turnId,
   String? waitJson,
   String? contentCatalog,
+  String? publicStatus,
   Map<String, String> inline = const {},
 }) {
   final decoded = ChatItemPresentation.decodePayloadJson(id, raw);
@@ -341,7 +346,7 @@ ChatItemPresentation _payload(
     toolCallId: callId ?? decoded.toolCallId,
     eventContent: decoded.eventContent,
     publicToolName: decoded.publicToolName,
-    publicStatus: decoded.publicStatus,
+    publicStatus: publicStatus ?? decoded.publicStatus,
     contentCatalog: contentCatalog,
     turnId: turnId,
   );

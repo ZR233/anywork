@@ -166,12 +166,18 @@ class _ChatItemViewState extends State<ChatItemView> {
           ),
         );
       }
-      return TimelineFeedBodyConnector(
+      final window = TimelineFeedBodyConnector(
         itemId: item.id,
         reference: reference,
         label: item.publicToolName ?? context.l10n.timelineMemberData,
         witness: (_, child) => child,
       );
+      return item.presentsFiles
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [_media(), window],
+            )
+          : window;
     }
     Widget content;
     try {

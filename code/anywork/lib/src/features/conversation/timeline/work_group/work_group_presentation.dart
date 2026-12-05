@@ -1,3 +1,5 @@
+import '../tools/items/media/show_files_tool_item.dart';
+
 import 'dart:convert';
 
 import 'package:anywork_client/models.dart';
@@ -109,14 +111,14 @@ int? historicalToolExitCode(ToolMemberHead head) {
 
 bool historicalToolPresentsFiles(MemberHeadKind kind) {
   if (kind case ToolMemberHead(
-    presentationContract: 'builtin.show_files@1',
+    presentationContract: ShowFilesToolItem.contractId,
     :final preview,
     :final status,
   )) {
-    return const {'succeeded', 'completed'}.contains(status) ||
-        (status == 'failed' &&
-            preview is Map &&
-            preview['hasOutputArtifacts'] == true);
+    return ShowFilesToolItem.presentsFiles(
+      status,
+      hasReceipt: preview is Map && preview['hasOutputArtifacts'] == true,
+    );
   }
   return false;
 }
