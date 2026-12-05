@@ -350,7 +350,7 @@ impl StudioRuntime {
             timed_step("prepare_account_usage", self.account_usage.load_cache()),
             timed_step(
                 "prepare_model_performance",
-                self.model_performance.load_cache()
+                self.statistics.global().load_cache()
             ),
             timed_step(
                 "prepare_directories",
@@ -394,7 +394,7 @@ impl StudioRuntime {
         }
         // 有界展示投影在启动时显式建立一次：已有调用的统计/费用立即成为最新首帧；
         // 查询路径只读该投影，不再承担建立/写盘职责。
-        self.model_performance.initialize_projection().await;
+        self.statistics.global().initialize_projection().await;
         check_cancelled(cancellation)?;
         self.publish_settings_state()
             .map_err(|error| internal("publish_settings", error))?;

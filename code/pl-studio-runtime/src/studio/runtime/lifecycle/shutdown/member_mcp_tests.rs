@@ -16,10 +16,7 @@ async fn exercise(fail_watcher: bool) -> anyhow::Result<()> {
         runtime.store.clone(),
         runtime.agent_facility.product_events.clone(),
         runtime.thread_factory.clone(),
-        crate::studio::session_runtime::owner::CallStatistics {
-            performance: runtime.model_performance.clone(),
-            statistics: runtime.statistics().clone(),
-        },
+        runtime.statistics().clone(),
         runtime.recovery.clone(),
     )?;
     let result = crate::studio::thread_factory::mcp::tests::exercise_member_mcp_exit_fence(

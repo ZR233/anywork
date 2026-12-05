@@ -348,10 +348,6 @@ impl GlobalStatisticsProjection {
             published.scoped_updated_at = unix_seconds();
         }
         let global = global_changed.then(|| published.global.clone());
-        drop(published);
-        if let Some(snapshot) = &global {
-            self.statistics.publish(snapshot);
-        }
         (global, events)
     }
 
@@ -397,7 +393,6 @@ impl GlobalStatisticsProjection {
             }
             published.global.clone()
         };
-        self.statistics.publish(&global);
         (Some(global), events)
     }
 
@@ -409,16 +404,11 @@ impl GlobalStatisticsProjection {
         )
     }
 
-    /// 归档或删除会话后发布领域更新。
-    pub(crate) async fn remove_session(&self, _root_thread_id: &str) -> Result<(), PureError> {
-        self.settle_session_removal(false).await
-    }
-
-    pub(crate) async fn delete_session(&self, _root_thread_id: &str) -> Result<(), PureError> {
-        self.settle_session_removal(true).await
-    }
-
-    async fn settle_session_removal(&self, require_persistence: bool) -> Result<(), PureError> {
+    /// Settle the original statistics notification and cache write once per directory commit.
+    pub(crate) async fn settle_directory_change(
+        &self,
+        require_persistence: bool,
+    ) -> Result<(), PureError> {
         self.cache.advance();
         if let Err(error) = self.cache.persist(&self.store).await {
             if require_persistence {
@@ -438,23 +428,8 @@ impl GlobalStatisticsProjection {
         let calls = self.store.calls();
         let versions = calls.subscribe_materials().borrow().versions;
         let previous = self.published.lock().await.material_versions;
-        let costs = force_costs || previous.is_none_or(|old| old.costs != versions.costs);
-        let acp_members = if costs {
-            self.store
-                .catalog()
-                .agents()
-                .into_iter()
-                .filter(|agent| matches!(agent.backend, crate::AgentBackend::Acp { .. }))
-                .map(|agent| crate::studio::storage::calls::CallAgentKey {
-                    session_id: agent.session_id,
-                    agent_id: agent.agent_id,
-                })
-                .collect::<Vec<_>>()
-        } else {
-            Vec::new()
-        };
         let request = StatisticsReadRequest {
-            costs,
+            costs: force_costs || previous.is_none_or(|old| old.costs != versions.costs),
             performance: force_performance
                 || previous.is_none_or(|old| old.performance != versions.performance),
         };
@@ -471,7 +446,7 @@ impl GlobalStatisticsProjection {
             .observation()
             .increment(crate::studio::storage::calls::observation::Metric::MaterializedRefresh);
         let read = calls
-            .read_statistics(request, &acp_members)
+            .read_statistics(request)
             .await
             .map_err(|error| ProjectionReadFailure {
                 request,
@@ -632,15 +607,24 @@ impl GlobalStatisticsProjection {
                 self.commit_read_failure(flags.0, flags.1, request).await
             }
         };
+        self.publish_changes(global, scoped_events);
+        // 有界产品对象（revision/更新时间）只在投影前进点写盘；查询不写盘。
+        if let Err(error) = self.cache.persist(&self.store).await {
+            tracing::warn!(error = %error, "model performance cache persist failed");
+        }
+    }
+
+    fn publish_changes(
+        &self,
+        global: Option<StudioModelPerformanceSnapshot>,
+        scoped_events: Vec<StudioSessionCostsState>,
+    ) {
         if let Some(global) = global {
+            self.statistics.publish(&global);
             let _ = self.product_events.emit_model_performance_state(global);
         }
         for state in scoped_events {
             self.product_events.emit_session_costs(state);
-        }
-        // 有界产品对象（revision/更新时间）只在投影前进点写盘；查询不写盘。
-        if let Err(error) = self.cache.persist(&self.store).await {
-            tracing::warn!(error = %error, "model performance cache persist failed");
         }
     }
 }
@@ -1024,13 +1008,10 @@ mod tests {
         assert_eq!(store.last_error(), None);
         let store = CallsStore::open(&path).await?;
         let material = store
-            .read_statistics(
-                StatisticsReadRequest {
-                    costs: true,
-                    performance: true,
-                },
-                &[],
-            )
+            .read_statistics(StatisticsReadRequest {
+                costs: true,
+                performance: true,
+            })
             .await?;
         let summaries = summary_snapshots(&material.summary.unwrap());
         assert_eq!(summaries.len(), 1);
@@ -1110,6 +1091,7 @@ mod tests {
         let (initial, scoped) = owner.commit_projection(projection(), (false, false)).await;
         let initial = initial.expect("first projection must publish");
         assert!(scoped.is_empty());
+        owner.publish_changes(Some(initial.clone()), scoped);
         let feed = owner.subscribe_statistics();
         let first = feed.next().await?.expect("first publication");
         let scope = feed.open_scope(&first.owner_epoch, &first.feed_id, first.delivery_sequence)?;
@@ -1146,8 +1128,9 @@ mod tests {
         assert_eq!(scoped.len(), 1);
         assert!(scoped[0].cost.is_some());
 
-        let (pending, _) = owner.commit_projection(projection(), (true, false)).await;
+        let (pending, scoped) = owner.commit_projection(projection(), (true, false)).await;
         let pending = pending.expect("pending flag changes are public");
+        owner.publish_changes(Some(pending.clone()), scoped);
         assert!(Arc::ptr_eq(&initial.summaries, &pending.summaries));
         assert!(Arc::ptr_eq(&initial.history, &pending.history));
         let next = feed.next().await?.expect("status publication");
@@ -1160,8 +1143,9 @@ mod tests {
             performance: true,
             costs: true,
         };
-        let (failed, _) = owner.commit_read_failure(true, true, failed_request).await;
+        let (failed, scoped) = owner.commit_read_failure(true, true, failed_request).await;
         let failed = failed.expect("failure must publish");
+        owner.publish_changes(Some(failed.clone()), scoped);
         assert!(failed.read_failed);
         assert!(Arc::ptr_eq(&initial.summaries, &failed.summaries));
         let (duplicate_failure, scoped) =

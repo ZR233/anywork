@@ -110,16 +110,12 @@ impl CloseFactoryFixture {
             self.events.clone(),
             "close-fault-fixture".into(),
         );
-        let performance = statistics.global().clone();
         owner.set_agent_services(
             self.config.clone(),
             self.store.clone(),
             self.events.clone(),
             self.factory.clone(),
-            crate::studio::session_runtime::owner::CallStatistics {
-                performance,
-                statistics,
-            },
+            statistics,
             crate::studio::StudioRecoveryRegistry::new(),
         )?;
         Ok(())

@@ -10,8 +10,8 @@ use super::super::StudioRuntime;
 use super::super::lsp::LspStateRuntime;
 use super::super::residency::ThreadResidency;
 use super::super::{
-    AccountUsageRuntime, GlobalStatisticsProjection, ShutdownProgressBus, SkillCatalogRuntime,
-    StatisticsService, StudioAgentFacility, StudioExternalRuntimes, StudioUpdateRuntime,
+    AccountUsageRuntime, ShutdownProgressBus, SkillCatalogRuntime, StatisticsService,
+    StudioAgentFacility, StudioExternalRuntimes, StudioUpdateRuntime,
 };
 
 /// Owners and sources required to assemble one [`StudioRuntime`].
@@ -58,7 +58,6 @@ impl StudioRuntime {
         // 不存在第二个 owner 或第二套 cache。
         let statistics =
             StatisticsService::new(store.clone(), product_events.clone(), owner_epoch.clone());
-        let model_performance: GlobalStatisticsProjection = statistics.global().clone();
         let mut ssh_manager = crate::worker_assets::ssh_manager(&helper_source);
         if let Some(config) = ssh_config {
             ssh_manager = ssh_manager.with_ssh_config(config);
@@ -133,18 +132,13 @@ impl StudioRuntime {
         let service_store = store.clone();
         let service_events = product_events.clone();
         let service_factory = thread_factory.clone();
-        let service_accounting = crate::studio::session_runtime::owner::CallStatistics {
-            performance: model_performance.clone(),
-            statistics: statistics.clone(),
-        };
-        let service_recovery = recovery.clone();
         sessions.push_assignment(crate::thread_assembler::SessionAssignment::services(
             service_config,
             service_store,
             service_events,
             service_factory,
-            service_accounting,
-            service_recovery,
+            statistics.clone(),
+            recovery.clone(),
             acp_business,
         ))?;
         let thread_observations = super::super::thread_observation::ThreadObservations::new(
@@ -201,7 +195,6 @@ impl StudioRuntime {
             chatgpt_auth: super::super::chatgpt_auth::ChatGptAuthRuntime::new(),
             acp_install,
             acp_detection,
-            model_performance,
             statistics,
             updater,
             activation: Default::default(),

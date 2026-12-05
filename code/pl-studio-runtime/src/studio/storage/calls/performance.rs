@@ -508,13 +508,10 @@ mod tests {
         }
         tx.commit().await?;
         let read = store
-            .read_statistics(
-                StatisticsReadRequest {
-                    costs: false,
-                    performance: true,
-                },
-                &[],
-            )
+            .read_statistics(StatisticsReadRequest {
+                costs: false,
+                performance: true,
+            })
             .await?;
         let display = read.summary.unwrap();
         let agy_display = display.iter().find(|row| row.account_id == "agy").unwrap();
@@ -634,13 +631,10 @@ INSERT INTO performance_samples VALUES
         assert_eq!(known.completion_tokens, Some(100));
         assert!(
             store
-                .read_statistics(
-                    StatisticsReadRequest {
-                        costs: false,
-                        performance: true,
-                    },
-                    &[]
-                )
+                .read_statistics(StatisticsReadRequest {
+                    costs: false,
+                    performance: true,
+                },)
                 .await?
                 .summary
                 .expect("performance summary requested")
@@ -651,13 +645,10 @@ INSERT INTO performance_samples VALUES
         assert_eq!(reopened.recent_performance_samples(100).await?.len(), 6);
         assert!(
             reopened
-                .read_statistics(
-                    StatisticsReadRequest {
-                        costs: false,
-                        performance: true,
-                    },
-                    &[]
-                )
+                .read_statistics(StatisticsReadRequest {
+                    costs: false,
+                    performance: true,
+                },)
                 .await?
                 .summary
                 .expect("performance summary requested")
@@ -675,13 +666,10 @@ INSERT INTO performance_samples VALUES
         let store = CallsStore::open(&path).await?;
         assert!(
             store
-                .read_statistics(
-                    StatisticsReadRequest {
-                        costs: false,
-                        performance: true,
-                    },
-                    &[]
-                )
+                .read_statistics(StatisticsReadRequest {
+                    costs: false,
+                    performance: true,
+                },)
                 .await?
                 .summary
                 .expect("performance summary requested")
@@ -733,13 +721,10 @@ INSERT INTO performance_samples VALUES
             )
             .await?;
         let summary = store
-            .read_statistics(
-                StatisticsReadRequest {
-                    costs: false,
-                    performance: true,
-                },
-                &[],
-            )
+            .read_statistics(StatisticsReadRequest {
+                costs: false,
+                performance: true,
+            })
             .await?
             .summary
             .expect("performance summary requested");
@@ -947,13 +932,10 @@ INSERT INTO performance_samples VALUES
         );
         assert!(
             upgraded
-                .read_statistics(
-                    StatisticsReadRequest {
-                        costs: false,
-                        performance: true,
-                    },
-                    &[]
-                )
+                .read_statistics(StatisticsReadRequest {
+                    costs: false,
+                    performance: true,
+                },)
                 .await?
                 .summary
                 .expect("performance summary requested")
@@ -1037,13 +1019,10 @@ INSERT INTO performance_samples VALUES
         trim(&tx).await?;
         tx.commit().await?;
         let summary = upgraded
-            .read_statistics(
-                StatisticsReadRequest {
-                    costs: false,
-                    performance: true,
-                },
-                &[],
-            )
+            .read_statistics(StatisticsReadRequest {
+                costs: false,
+                performance: true,
+            })
             .await?
             .summary
             .expect("performance summary requested");
