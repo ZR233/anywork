@@ -87,12 +87,6 @@ pub(super) async fn run(
                 None,
                 None,
             );
-            let runtime = super::admission::AcpAccountRuntime {
-                inner: inner.clone(),
-            };
-            let _ = inner.config.with_acp_snapshot(|revision, snapshot| {
-                runtime.background_prepare(revision, snapshot)
-            });
             return;
         }
     };
@@ -239,12 +233,6 @@ pub(super) async fn run(
         usage,
         configuration,
     );
-    let runtime = super::admission::AcpAccountRuntime {
-        inner: inner.clone(),
-    };
-    let _ = inner
-        .config
-        .with_acp_snapshot(|revision, snapshot| runtime.background_prepare(revision, snapshot));
 }
 
 /// 协议结果到终态；取消优先于其它失败类别，其余按类型化失败呈现。

@@ -31,6 +31,20 @@ pub(crate) trait PlatformConnector: Send + Sync + 'static {
     ) -> impl Future<Output = ()> + Send;
 }
 
+/// Store connection facts even when no observer is attached.
+pub(crate) fn publish_connection_state(
+    published: &watch::Sender<BotConnectionState>,
+    next: BotConnectionState,
+) {
+    published.send_if_modified(|current| {
+        if *current == next {
+            return false;
+        }
+        *current = next;
+        true
+    });
+}
+
 pub(crate) trait PlatformConversation: Send + Sync {
     type Reply: ReplyStream + Send;
 

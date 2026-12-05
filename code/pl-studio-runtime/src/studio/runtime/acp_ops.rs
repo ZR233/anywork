@@ -166,7 +166,12 @@ impl AcpTaskSlot {
     /// Call only after seeing a terminal join, to claim a one-time domain action.
     /// Every waiter can still read the original result from `completion`.
     pub(super) fn claim_observation(&self) -> bool {
-        !self.observed.swap(true, Ordering::Relaxed)
+        !self.observed.swap(true, Ordering::SeqCst)
+    }
+
+    /// Whether the owner has already observed the terminal join.
+    pub(super) fn was_observed(&self) -> bool {
+        self.observed.load(Ordering::SeqCst)
     }
 }
 
