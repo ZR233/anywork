@@ -373,27 +373,48 @@ const demoAccountCatalogFixture = AccountCatalogView(
   },
 );
 
+AccountModelView _demoManualModel(AccountModelCommand model) =>
+    AccountModelView(
+      typeSupport: const [ModelTypeSupportView(modelType: ModelType.text)],
+      modelId: model.modelId,
+      displayName: model.displayName,
+      reasoningEfforts: const [],
+      contextWindow: model.contextWindow,
+      maxOutputTokens: model.maxOutputTokens,
+      wireApi: model.wireApi,
+      origin: ModelOrigin.manual,
+    );
+
+int? _demoAutoCompactOverride(ModelContextView automatic, int? limit) {
+  if (limit != null && limit <= 0) {
+    throw ArgumentError.value(limit, 'limit', 'must be positive');
+  }
+  return limit == automatic.autoCompactLimit ? null : limit;
+}
+
+/// Project only the fixture's declaration and explicit override. The default
+/// context comes from the fixture, including when a command clears the override.
+AccountModelView _demoModelWithAutoCompact(
+  AccountModelView model,
+  ModelContextView automatic,
+  int? override,
+) => model.copyWith(
+  context: override == null
+      ? automatic
+      : ModelContextView(
+          unavailable: automatic.unavailable,
+          contextWindow: automatic.contextWindow ?? model.contextWindow,
+          autoCompactLimit: override,
+        ),
+);
+
 List<AccountSettingsView> _accountsFromCreateCommands(
   List<CreateAccountCommand> commands, {
   required AccountCatalogView catalog,
 }) {
   return commands.map((account) {
     final customModels = account.customModels
-        .map(
-          (model) => AccountModelView(
-            typeSupport: [ModelTypeSupportView(modelType: ModelType.text)],
-            modelId: model.modelId,
-            displayName: model.displayName,
-            reasoningEfforts: const [],
-            contextWindow: model.contextWindow,
-            maxOutputTokens: model.maxOutputTokens,
-            wireApi: model.wireApi,
-            supportedConnectionModes: const ['http'],
-            defaultConnectionMode: 'http',
-            connectionMode: 'http',
-            origin: ModelOrigin.manual,
-          ),
-        )
+        .map(_demoManualModel)
         .where((model) => model.modelId.isNotEmpty)
         .toList();
     final template = catalog.template(account.templateId ?? '');
@@ -418,7 +439,7 @@ List<AccountSettingsView> _accountsFromCreateCommands(
         ? const <AccountModelView>[]
         : catalog.modelsFor(template.modelCatalogId);
     final observedModels = catalogModels.map(withCurrentConnection).toList();
-    final models = [
+    final declaredModels = [
       ...observedModels,
       ...customModels.map(withCurrentConnection),
     ];
@@ -426,15 +447,25 @@ List<AccountSettingsView> _accountsFromCreateCommands(
       for (final limit in account.modelAutoCompactLimits)
         limit.modelId: limit.limit,
     };
-    // 预览态也消费共享模型规则，不维护独立的默认值算法。
     final autoCompactLimits = {
-      for (final model in models)
-        model.modelId: AccountModelAutoCompactView(
-          modelId: model.modelId,
-          overrideLimit: autoCompactOverrides[model.modelId],
-          context: model.context,
-        ),
+      for (final model in declaredModels)
+        if (_demoAutoCompactOverride(
+              model.context,
+              autoCompactOverrides[model.modelId],
+            )
+            case final limit?)
+          model.modelId: AccountModelAutoCompactView(
+            modelId: model.modelId,
+            overrideLimit: limit,
+          ),
     };
+    final models = [
+      for (final model in declaredModels)
+        if (autoCompactLimits[model.modelId]?.overrideLimit case final limit?)
+          _demoModelWithAutoCompact(model, model.context, limit)
+        else
+          model,
+    ];
     final hasToken = switch (account.secret.action) {
       AccountSecretAction.preserve => false,
       AccountSecretAction.replace =>
