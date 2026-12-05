@@ -117,7 +117,6 @@ impl<S: PullSignal, M: Send> PullObservation<S, M> {
             if !gate.ready(&self.cancellation).await {
                 return Ok(None);
             }
-            gate.needs_read = false;
             match step(&mut gate.last)? {
                 PullStep::Deliver(frame) => return Ok(Some(frame)),
                 PullStep::WaitAgain => continue,
@@ -144,6 +143,7 @@ impl<S: PullSignal, M: Send> PullObservation<S, M> {
             if !gate.ready(&self.cancellation).await {
                 return Ok(None);
             }
+            gate.needs_read = true;
             let value = read(&gate.last).await?;
             if self.cancellation.is_cancelled() {
                 return Ok(None);
@@ -175,7 +175,7 @@ impl<S: PullSignal, M> PullGate<S, M> {
                 changed = signal.changed() => if changed.is_err() { return false; },
             }
         }
-        self.needs_read = true;
+        self.needs_read = false;
         if let Some(signal) = self.signal.as_mut() {
             // Consume before the owner read so a mutation during that read stays pending.
             signal.mark_current();

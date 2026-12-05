@@ -145,7 +145,11 @@ void main() {
         'thread-main',
       )!;
       expect(graph.client.existingSkills(workspaceId), isNotNull);
-      expect(graph.client.existingSessionCosts('thread-main'), isNotNull);
+      expect(
+        graph.client.existingSessionCosts('thread-main'),
+        isNull,
+        reason: 'selecting a session does not subscribe to its costs',
+      );
 
       final first = _container(graph);
       final sessionObserver = first.listen(
