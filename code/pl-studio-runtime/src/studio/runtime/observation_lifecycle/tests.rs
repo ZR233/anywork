@@ -156,8 +156,13 @@ async fn task_panic_keeps_original_join_diagnostic_across_close_observations() {
         panic!("original typed error missing")
     };
     assert!(Arc::ptr_eq(a, b));
-    assert!(a.0.is_panic());
-    assert!(Arc::ptr_eq(&a.0, &b.0));
+    let (ObservationCleanupError::Join(first), ObservationCleanupError::Join(again)) =
+        (a.as_ref(), b.as_ref())
+    else {
+        panic!("original join error missing")
+    };
+    assert!(first.is_panic());
+    assert!(Arc::ptr_eq(first, again));
     assert!(a.to_string().contains("original observer panic identity"));
     let cached = owner
         .start(RuntimeObserver::Profiles, |_| async {
@@ -188,7 +193,10 @@ async fn unexpected_abort_is_not_cooperative_cancellation() {
     let CloseError::Resource(error) = &report.failures[0].error else {
         panic!("unexpected abort must retain its typed task failure")
     };
-    assert!(error.0.is_cancelled());
+    assert!(matches!(
+        error.as_ref(),
+        ObservationCleanupError::Join(error) if error.is_cancelled()
+    ));
 }
 
 #[tokio::test]

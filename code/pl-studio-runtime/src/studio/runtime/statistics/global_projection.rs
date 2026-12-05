@@ -1043,13 +1043,10 @@ mod tests {
         assert_eq!(store.last_error(), None);
         let store = CallsStore::open(&path).await?;
         let material = store
-            .read_statistics(
-                StatisticsReadRequest {
-                    costs: true,
-                    performance: true,
-                },
-                &[],
-            )
+            .read_statistics(StatisticsReadRequest {
+                costs: true,
+                performance: true,
+            })
             .await?;
         let summaries = summary_snapshots(&material.summary.unwrap());
         assert_eq!(summaries.len(), 1);
