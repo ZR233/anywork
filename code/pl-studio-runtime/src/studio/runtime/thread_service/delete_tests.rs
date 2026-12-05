@@ -3606,7 +3606,7 @@ async fn project_archive_settles_all_roots_once_without_new_call_material() -> R
         .context("archive changed the project directory")?;
     assert_eq!(calls.subscribe_materials().borrow().versions, versions);
     let writes = db
-        .query_one(&Statement::from_string(
+        .query_one_raw(Statement::from_string(
             DatabaseBackend::Sqlite,
             "SELECT count(*) AS writes FROM statistics_cache_writes",
         ))
