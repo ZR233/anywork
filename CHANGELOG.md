@@ -22,6 +22,33 @@ anywork release notes are generated from Conventional Commits by Release Please.
 - 用户输入与公开外部收件在首次可靠接纳时即成为不可变完成记录，后续消费/恢复不重复发布；旧会话中仅保存在执行历史的材料不猜测回填完成顺序。Plan/交互资源引用改随原 State 的必填 `businessRefs` 与专用变化通知交付，Thread State schema 升至17；删除 `ChatBatch.current` 及旧展示投影 DTO，调用方使用原内容范围/集合查询，不从历史回放重建可操作业务状态。
 - 工具作者接口迁至独立 `pl-agent-tool`；移除 `pl_core::tool::opaque::Tool`、旧工具声明构造器及重复参数 helper。普通 JSON 作者改用可选 typed/宏与 `pl_tool::binding`，raw/dynamic 工具直接实现新消费契约。注册先准备身份和声明，再附着 `RuntimeTool`；控制权限仍显式配置在注册值上。现有模型 wire、会话历史与用户数据格式保持。升级示例见 [工具接口说明](code/pl-agent-tool/README.md)。
 
+## [6.77.0](https://github.com/ZR233/anywork/compare/v6.76.0...v6.77.0) (2026-12-05)
+
+
+### ⚠ BREAKING CHANGES
+
+* **statistics:** 按需查询会话费用并移除全局展示副本 ([#772](https://github.com/ZR233/anywork/issues/772))
+* **tools:** 工具列表只返回概要，完整声明通过详情读取。脚本错误回执与参数值采用统一结构，关闭子代理必须提供评价或显式免评。
+* **timeline:** 按需读取历史时间线成员详情 ([#756](https://github.com/ZR233/anywork/issues/756))
+
+### Bug Fixes
+
+* **tools:** 统一工具契约并在关闭子代理时记录评价 ([#760](https://github.com/ZR233/anywork/issues/760)) ([c194554](https://github.com/ZR233/anywork/commit/c1945547e7bf0ee86e72ca80978a036e768dbec9))
+
+
+### Performance
+
+* **timeline:** 按需读取历史时间线成员详情 ([#756](https://github.com/ZR233/anywork/issues/756)) ([e988e63](https://github.com/ZR233/anywork/commit/e988e63e370908644834ff0c5ac7c05bb65e28bb))
+
+
+### Refactoring
+
+* **config:** 按需读取设置与模型目录 ([#774](https://github.com/ZR233/anywork/issues/774)) ([c4009a4](https://github.com/ZR233/anywork/commit/c4009a4497967c2d810c8a355a7d56135529e25e))
+* **operations:** 收敛 ACP 任务收束与机器人凭据结算 ([#758](https://github.com/ZR233/anywork/issues/758)) ([e96da0b](https://github.com/ZR233/anywork/commit/e96da0b81d7ec94c626f402d3fd4a8667db98382))
+* **projection:** 收敛统计装配与目录变更发布 ([#761](https://github.com/ZR233/anywork/issues/761)) ([1fe7034](https://github.com/ZR233/anywork/commit/1fe70343c4a1b7bced7ab68dd2336041dcbff3c2))
+* **statistics:** 按需查询会话费用并移除全局展示副本 ([#772](https://github.com/ZR233/anywork/issues/772)) ([9313e08](https://github.com/ZR233/anywork/commit/9313e0809561cac28f87dfca377aabb66b1e6c5e))
+* **studio:** 精简会话导航、上下文和费用呈现 ([#765](https://github.com/ZR233/anywork/issues/765)) ([9f25623](https://github.com/ZR233/anywork/commit/9f25623ea831f561a37b972f0c034438e52da7c2))
+
 ## [6.76.0](https://github.com/ZR233/anywork/compare/v6.75.0...v6.76.0) (2026-12-05)
 
 
