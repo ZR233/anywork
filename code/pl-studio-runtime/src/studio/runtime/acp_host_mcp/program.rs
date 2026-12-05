@@ -344,7 +344,7 @@ pub(super) async fn get_call(
                             .ok()
                             .and_then(|value| value.as_str().map(str::to_owned))
                             .ok_or(HostError::ResultUnavailable)?,
-                        diagnostic: failure,
+                        diagnostic: Box::new(failure),
                         original,
                     }
                 }

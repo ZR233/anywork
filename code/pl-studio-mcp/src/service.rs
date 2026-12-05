@@ -242,7 +242,7 @@ impl<B: HostTools> ServerHandler for HostMcpService<B> {
                 diagnostic,
                 ..
             } => {
-                original.diagnostic = Some(diagnostic);
+                original.diagnostic = Some(*diagnostic);
                 Ok(original.into_call_tool_result(Some(&call.call_id)).into())
             }
             HostCallState::Cancelled { partial_result } => {

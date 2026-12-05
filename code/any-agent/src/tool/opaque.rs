@@ -102,7 +102,7 @@ pub struct ToolError {
     #[serde(default)]
     kind: ToolFailureKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    diagnostic: Option<ToolDiagnostic>,
+    diagnostic: Option<Box<ToolDiagnostic>>,
     // The canonical output is serialized once by ToolDelivery; this copy is an execution lease.
     #[serde(skip)]
     observed_output: Option<Box<ToolOutput>>,
@@ -122,7 +122,8 @@ impl ToolError {
     /// The same diagnostic is projected for every caller and retained with the receipt.
     pub fn diagnostic(&self) -> ToolDiagnostic {
         self.diagnostic
-            .clone()
+            .as_deref()
+            .cloned()
             .unwrap_or_else(|| ToolDiagnostic::new("execution_failed", self.to_string()))
     }
 
@@ -139,7 +140,7 @@ impl ToolError {
         };
         Self {
             kind: ToolFailureKind::Invocation,
-            diagnostic: Some(classify_failure(source.as_ref())),
+            diagnostic: Some(Box::new(classify_failure(source.as_ref()))),
             observed_output: None,
             source,
         }
@@ -147,7 +148,7 @@ impl ToolError {
 
     /// Records domain-owned public metadata while retaining the original error internally.
     pub fn with_diagnostic(mut self, diagnostic: ToolDiagnostic) -> Self {
-        self.diagnostic = Some(diagnostic);
+        self.diagnostic = Some(Box::new(diagnostic));
         self
     }
 

@@ -216,7 +216,7 @@ pub enum HostCallState {
     Failed(HostError),
     ExecutionFailed {
         status: String,
-        diagnostic: ToolDiagnostic,
+        diagnostic: Box<ToolDiagnostic>,
         original: HostResult,
     },
     Cancelled {
