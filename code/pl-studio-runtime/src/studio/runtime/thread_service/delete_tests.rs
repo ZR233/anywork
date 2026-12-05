@@ -4096,7 +4096,7 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
     let crate::StudioProductEventKind::SessionCostsChanged(state) = event.kind else {
         anyhow::bail!("expected recovered costs state");
     };
-    assert_eq!(state.cost, Some(prior));
+    assert_eq!(state.cost.as_ref(), Some(&prior));
     let archived = state
         .source
         .context("archived costs retain source identity")?;
@@ -4104,6 +4104,27 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
     assert_eq!(archived.owner_epoch, prior_source.owner_epoch);
     assert_eq!(archived.ledger_revision, prior_source.ledger_revision);
     assert!(archived.directory_revision > prior_source.directory_revision);
+    // A captured active list can outlive a directory change. Full-state must
+    // omit the archived and removed sessions, even with their exact old IDs.
+    let (costs, errors) = runtime
+        .read_full_state_costs(vec![
+            first_id.clone(),
+            removed_session,
+            other.session_id.clone(),
+        ])
+        .await;
+    assert!(errors.is_empty());
+    assert_eq!(costs.len(), 1);
+    assert_eq!(costs[0].root_thread_id, other.session_id.as_str());
+    assert_eq!(costs[0].cost.as_ref(), Some(&other_costs));
+    let archived_detail = runtime.read_session_costs(&first_id).await?;
+    assert!(
+        archived_detail
+            .source
+            .context("archived detail source")?
+            .archived
+    );
+    assert_eq!(archived_detail.cost.as_ref(), Some(&prior));
     assert_eq!(calls.subscribe_materials().borrow().versions, versions);
     let directory = &runtime.agent_facility.product_events;
     drop(first);

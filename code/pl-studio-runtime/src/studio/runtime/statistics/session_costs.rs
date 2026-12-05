@@ -252,11 +252,14 @@ impl StudioRuntime {
         let calls = &self.statistics.inner.calls;
         let progress = calls.subscribe_materials();
         let before_progress = progress.borrow().clone();
+        let is_active = |session: &Option<(String, bool)>| {
+            session.as_ref().is_some_and(|(_, archived)| !archived)
+        };
         let cuts: Vec<_> = session_ids
             .into_iter()
             .filter_map(|id| {
                 let cut = CostQueryCut::capture(events, calls, &before_progress, &id);
-                cut.session.is_some().then_some((id, cut))
+                is_active(&cut.session).then_some((id, cut))
             })
             .collect();
         let keys: Vec<_> = cuts.iter().map(|(id, _)| id).collect();
@@ -271,11 +274,13 @@ impl StudioRuntime {
         let mut rows = match rows {
             Ok(rows) => rows,
             Err(error) => {
-                failures.extend(cuts.into_iter().map(|(session_id, _)| {
-                    StudioSessionCostReadFailure {
-                        session_id,
-                        error: error.clone(),
-                    }
+                failures.extend(cuts.into_iter().filter_map(|(session_id, _)| {
+                    is_active(&events.session_cost_directory(&session_id).1).then(|| {
+                        StudioSessionCostReadFailure {
+                            session_id,
+                            error: error.clone(),
+                        }
+                    })
                 }));
                 return (costs, failures);
             }
@@ -286,7 +291,7 @@ impl StudioRuntime {
                 continue;
             };
             let after = CostQueryCut::capture(events, calls, &after_progress, &id);
-            if after.session.is_none() {
+            if !is_active(&after.session) {
                 continue;
             }
             let result = material
