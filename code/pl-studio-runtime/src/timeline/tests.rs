@@ -2862,12 +2862,29 @@ async fn work_page_keeps_typed_details_across_large_events_and_page_byte_limits(
             let data = detail
                 .contents
                 .iter()
-                .find(|reference| reference.owner_event_id == "large-call-completed")
+                .find(|reference| {
+                    reference.owner_event_id == "large-call-completed"
+                        && reference.body_key == crate::history::EVENT_DATA
+                })
                 .context("terminal Data content")?;
             let window =
                 super::TimelineDataLayer::read_body_window(&reader, data, 0, 65_536).await?;
             assert_eq!(window.text.as_ref().map(String::len), Some(65_536));
-            assert!(window.text.unwrap().contains("legacyExtension"));
+            let retained = crate::history::stream_body_reference(
+                &reader,
+                &crate::history::HistoryEventBodyRef {
+                    database_id: data.database_id.clone(),
+                    owner_event_id: data.owner_event_id.clone(),
+                    body_key: data.body_key.clone(),
+                    body_id: data.body_id.clone(),
+                    byte_start: 0,
+                    byte_length: data.byte_length,
+                },
+            )
+            .await?;
+            let retained: serde_json::Value = serde_json::from_slice(&retained)?;
+            assert_eq!(retained["wait"], wait);
+            assert_eq!(retained["legacyExtension"].as_str(), Some(large.as_str()));
         }
         assert!(!payload_json.contains("legacyExtension"));
         for (key, expected) in [("tool.arguments", &arguments), ("tool.result", &result)] {
