@@ -3543,11 +3543,13 @@ mod recovery {
 #[tokio::test]
 async fn project_archive_settles_all_roots_once_without_new_call_material() -> Result<()> {
     use crate::studio::paths::{SqliteFileMode, sqlite_file_options};
-    use crate::studio::storage::calls::{CallRetention, CallStatus};
+    use crate::studio::storage::calls::{CallAgentKey, CallIdentity};
     use crate::{InferenceAccounting, InferenceBillingRecord, StudioProductTopic};
+    use any_agent::thread::ApiCallEventSink;
     use pl_model::model::{
         CostAssessment, CostEvidence, CostValue, Currency, Money, UsageCosts, parse_decimal,
     };
+    use pl_model::runtime::{ModelSubAttemptReceipt, SETTLEMENT_VERSION, model_sub_attempt_id};
 
     let temp = tempfile::tempdir()?;
     let home = temp.path().join("home");
@@ -3580,7 +3582,8 @@ async fn project_archive_settles_all_roots_once_without_new_call_material() -> R
     for id in ["cost-root-a", "cost-root-b"] {
         let root = runtime.create_thread_with_id(id, &project.id, id).await?;
         let billing: InferenceBillingRecord = serde_json::from_value(serde_json::json!({
-            "inferenceId": id,
+            "inferenceId": model_sub_attempt_id(id, 0),
+            "purpose": "turn",
             "accountId": "fixture",
             "modelId": "fixture",
             "accounting": InferenceAccounting {
@@ -3591,8 +3594,42 @@ async fn project_archive_settles_all_roots_once_without_new_call_material() -> R
             "timing": crate::InferenceTiming { response_millis: 100, ..Default::default() },
             "recordedAt": crate::studio::unix_seconds(),
         }))?;
-        let ticket =
-            calls.admit_billing(id, id, &billing, CallStatus::Committed, CallRetention::Turn)?;
+        let receipt = ModelSubAttemptReceipt {
+            turn_id: None,
+            attempt_id: id.into(),
+            logical_request_id: id.into(),
+            generation: 0,
+            retry: 0,
+            provider_failure: None,
+            message: None,
+            billing,
+        };
+        let admission = calls.admitted_ticket();
+        calls
+            .native_call_sink_for_agent(
+                id,
+                id,
+                None,
+                Some(CallIdentity::new(
+                    CallAgentKey::new(id, id)?,
+                    "archive-fixture",
+                )?),
+            )
+            .publish(any_agent::model::ApiCallEvent {
+                turn_id: None,
+                attempt_id: id.into(),
+                generation: 0,
+                payload: any_agent::context::OpaquePayload::new(
+                    "pl.model.sub-attempt-settlement",
+                    SETTLEMENT_VERSION,
+                    serde_json::to_string(&receipt)?,
+                )?,
+            });
+        let ticket = calls.admitted_ticket();
+        assert!(
+            ticket > admission,
+            "settlement must reach the real call writer"
+        );
         let mut processed = calls.subscribe_processed_ticket();
         tokio::time::timeout(
             std::time::Duration::from_secs(10),
@@ -3606,7 +3643,15 @@ async fn project_archive_settles_all_roots_once_without_new_call_material() -> R
     let mut observed = Vec::new();
     for id in &roots {
         let prior = projection.session_costs_snapshot(id).await;
-        assert!(prior.cost.is_some(), "{id} must have materialized costs");
+        let amounts = &prior.cost.as_ref().context("materialized cost")?.costs;
+        assert_eq!(
+            amounts.standard.amounts[0].known_amount,
+            parse_decimal("0.25")?
+        );
+        assert_eq!(
+            amounts.actual.amounts[0].known_amount,
+            parse_decimal("0.10")?
+        );
         let receiver = events.subscribe_topic(&StudioProductTopic::SessionCosts {
             root_thread_id: id.clone(),
         });
