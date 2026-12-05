@@ -75,6 +75,15 @@ struct PublishedProjection {
     scoped: BTreeMap<String, ScopedCostEntry>,
 }
 
+impl PublishedProjection {
+    fn finish_scoped_batch(&mut self, revision: u64, changed: bool) {
+        if changed {
+            self.scoped_revision = revision;
+            self.scoped_updated_at = unix_seconds();
+        }
+    }
+}
+
 /// 一次调用库投影读取得到的完整事实：全局性能与各 root 会话费用。
 struct PerformanceProjection {
     performance: Option<PerformanceMaterial>,
@@ -352,10 +361,7 @@ impl GlobalStatisticsProjection {
                 }
             }
         }
-        if flags_changed || !events.is_empty() {
-            published.scoped_revision = scoped_revision;
-            published.scoped_updated_at = unix_seconds();
-        }
+        published.finish_scoped_batch(scoped_revision, flags_changed || !events.is_empty());
         let global = global_changed.then(|| published.global.clone());
         (global, events)
     }
@@ -396,10 +402,7 @@ impl GlobalStatisticsProjection {
                     events.push(entry.state(root));
                 }
             }
-            if flags_changed || !events.is_empty() {
-                published.scoped_revision = scoped_revision;
-                published.scoped_updated_at = unix_seconds();
-            }
+            published.finish_scoped_batch(scoped_revision, true);
             published.global.clone()
         };
         (Some(global), events)
@@ -441,11 +444,8 @@ impl GlobalStatisticsProjection {
                     events.push(entry.state(root));
                 }
             }
-            if !events.is_empty() {
-                published.scoped_revision = revision;
-                published.scoped_updated_at = unix_seconds();
-                evict_cleared(&mut published.scoped);
-            }
+            published.finish_scoped_batch(revision, !events.is_empty());
+            evict_cleared(&mut published.scoped);
             events
         };
         self.publish_changes(None, events);
@@ -552,20 +552,16 @@ impl GlobalStatisticsProjection {
         );
         refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         *slot = Some(handle.spawn(async move {
-            let mut dirty = false;
             loop {
                 tokio::select! {
+                    biased;
                     () = stopping.cancelled() => break,
-                    change = progress.changed() => {
-                        if change.is_err() { break; }
-                        dirty = true;
-                    },
                     _ = refresh.tick() => {
                         // Adopt the latest absolute material at the refresh boundary. A commit
                         // racing the read stays unseen and marks the next period dirty.
-                        let changed = std::mem::take(&mut dirty);
+                        let Ok(changed) = progress.has_changed() else { break };
                         if changed {
-                            let _observed = progress.borrow_and_update();
+                            drop(progress.borrow_and_update());
                         }
                         owner.publish_projection(changed).await;
                     },

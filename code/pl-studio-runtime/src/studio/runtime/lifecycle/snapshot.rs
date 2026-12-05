@@ -31,9 +31,8 @@ impl StudioRuntime {
                         ),
                     });
                 }
-                Ok::<_, anyhow::Error>(())
-            })??;
-        Ok(())
+                Ok(())
+            })?
     }
 
     /// 返回当前所有恢复问题的快照。
