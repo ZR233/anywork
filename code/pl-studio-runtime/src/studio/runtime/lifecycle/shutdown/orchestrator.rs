@@ -469,13 +469,6 @@ impl StudioRuntime {
         ));
         producers.push(self.stage_branch(
             budget,
-            stage_order::MODEL_REFRESH,
-            "modelRefresh",
-            Some(SERVICE_STAGE_LIMIT),
-            |runtime| async move { runtime.stop_model_refresh().await },
-        ));
-        producers.push(self.stage_branch(
-            budget,
             stage_order::TITLE,
             "title",
             Some(SERVICE_STAGE_LIMIT),

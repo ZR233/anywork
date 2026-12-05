@@ -391,8 +391,6 @@ impl StudioRuntime {
         // 查询路径只读该投影，不再承担建立/写盘职责。
         self.statistics.global().initialize_projection().await;
         check_cancelled(cancellation)?;
-        self.publish_settings_state()
-            .map_err(|error| internal("publish_settings", error))?;
         observer(StudioStartupStage::StartingServices);
         // Mode catalog 只在真实注册变化时发布；内置注册是第一次装载事实。
         let _ = self
@@ -442,9 +440,6 @@ impl StudioRuntime {
                     super::super::observation_lifecycle::ObservationStartError(error).into(),
                 )
             })?;
-        self.start_model_refresh()
-            .await
-            .map_err(|error| observer_start_error("start_model_refresh", error))?;
         if purpose == StartupPurpose::Standard && self.config_runtime.uses_user_configuration() {
             self.start_model_catalog_probes()
                 .await
@@ -503,13 +498,7 @@ impl StudioRuntime {
         let (usage, catalogs, results, acp_cleanup, observers, sessions) = tokio::join!(
             self.account_usage.close(),
             self.stop_model_catalog_probes(),
-            async {
-                tokio::join!(
-                    self.stop_recovery_scan(),
-                    self.stop_model_refresh(),
-                    self.stop_tool_refresh(),
-                )
-            },
+            async { tokio::join!(self.stop_recovery_scan(), self.stop_tool_refresh(),) },
             async {
                 tokio::join!(
                     self.acp_accounts.cancel_and_join(),
@@ -573,13 +562,7 @@ impl StudioRuntime {
         };
         catalogs.map_err(|error| internal("stop_model_catalogs", error))?;
         usage.map_err(|error| internal("stop_account_usage", error))?;
-        for result in [
-            results.0,
-            results.1,
-            results.2,
-            acp_cleanup.0,
-            acp_cleanup.1,
-        ] {
+        for result in [results.0, results.1, acp_cleanup.0, acp_cleanup.1] {
             result.map_err(|error| internal("stop_services", error))?;
         }
         // 保留原有失败优先级：服务（LSP、Profiles）先于 persistence observer。

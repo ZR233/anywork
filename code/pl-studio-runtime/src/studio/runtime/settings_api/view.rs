@@ -3,11 +3,11 @@
 use crate::WebSearchContextSize;
 use crate::WebSearchMode;
 use crate::{
-    ModelCatalogSnapshot, SettingsConfigSnapshot, SettingsStateResponse, StudioAccountModelCatalog,
-    StudioAccountSettings, StudioCustomModelSettings, StudioDeepSeekWebSearchSettings,
-    StudioGeneralSettings, StudioInstructionsSettings, StudioModeModelSettings,
-    StudioModelAutoCompactSettings, StudioModelConnectionSettings, StudioRoleSettings,
-    StudioSettings, StudioSkillsSettings, StudioWebSearchSettings,
+    ModelCatalogSnapshot, SettingsConfigSnapshot, StudioAccountModelCatalog, StudioAccountSettings,
+    StudioCustomModelSettings, StudioDeepSeekWebSearchSettings, StudioGeneralSettings,
+    StudioInstructionsSettings, StudioModeModelSettings, StudioModelAutoCompactSettings,
+    StudioModelConnectionSettings, StudioRoleSettings, StudioSettings, StudioSkillsSettings,
+    StudioWebSearchSettings,
 };
 use anyhow::{Context, Result};
 use pl_model::model::ModelDefinition;
@@ -85,17 +85,6 @@ pub(crate) fn model_catalog_state(
     crate::StudioModelCatalogStateSnapshot {
         state: crate::ObservedResource::ready(catalog.revision, catalog.updated_at, catalog),
     }
-}
-
-pub(crate) fn settings_state_response(
-    state: &ConfigRuntimeSnapshot,
-    catalog: &ModelCatalogRuntimeSnapshot,
-    acp_accounts: Vec<crate::AcpAccountSettings>,
-) -> Result<SettingsStateResponse> {
-    Ok(SettingsStateResponse {
-        config: settings_config_snapshot(state, acp_accounts)?,
-        catalog: model_catalog_snapshot(state, catalog)?,
-    })
 }
 
 fn settings_view(

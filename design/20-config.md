@@ -43,7 +43,9 @@ ACP 用户定义的 command、args、env 和认证始终属于 Studio 宿主；S
 - **版本 `34 → 35`**：将内建工作模式路由从 `mode.simple` 与 `mode.task` 收敛为唯一的 `mode.auto`（优先继承原 `mode.task` 路由，缺失时回退原 `mode.simple` 路由），移除旧双模式路由键。
 - **版本 `35 → 36`**：将 Native 与 ACP 账号的旧 `billing_kind` 升级为结构化 `billing_policy`（`metered` 含可选 `tariff`、`subscription` 含 `overage: unknown | included | metered`、`noCharge`、`unknown`），原样保留账号身份、凭据关联、路由及模型覆盖；旧 `subscription` 迁移后默认保持 `overage = unknown`（不伪造零费用），省略 `billing_policy` 表示自动推导，显式写入 `unknown` 表示手动声明未知，二者语义严格分离；同时模型费率字段升级为精确十进制 `Decimal`。
 
-设置所有者在写锁内将普通字段和列表单项更新应用到最新配置。整份设置替换或重载校验设置版本，独立文档校验自身版本。提交成功后返回新的 `SettingsConfigSnapshot`；当模型目录发生变化时一并返回 `ModelCatalogSnapshot`，并分别发布 `SettingsConfigStateChanged` 与 `ModelCatalogStateChanged` 事件。直接响应结构 `SettingsStateResponse` 仅用于在单次调用中同时带回配置与目录两份独立资源，消费端仍按各自修订号幂等合并；CAS 冲突或校验失败时保留当前权威状态。
+设置所有者串行应用普通字段和列表单项更新。整份设置替换或重载校验设置版本，独立文档校验自身版本。配置和凭据持久化成功并撤销失效身份后，`ConfigRuntime` 同步推进原授权所有者，再唤醒设置观察。无实质变更的保存保留当前修订，CAS 冲突或失败保留当前权威值，显式重载仍提交两域的新基线。模型目录变更从同一配置所有者推进独立修订，设置提交改变有效账号目录与在线探测提交共用目录通知。探测的进度与失败只推进目录展示修订，有效执行输入变化才推进 Native 运行配置修订。
+
+显式设置命令和引导查询可以通过 `SettingsStateResponse` 带回两份权威快照。普通读取、主题首帧和后续帧共享投影，按所需领域构造。设置的提交 CAS、回执操作身份以及 HTTP、FRB 中的 DTO 形状保持原契约。
 
 ### 20.1.1 设置变更的资源边界
 

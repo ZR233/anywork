@@ -51,7 +51,7 @@ impl ConfigRuntime {
         Ok(observation.generation)
     }
 
-    pub(crate) fn subscribe_model_catalogs(&self) -> tokio::sync::broadcast::Receiver<()> {
+    pub(crate) fn subscribe_model_catalogs(&self) -> watch::Receiver<u64> {
         self.catalog_updates.subscribe()
     }
 
@@ -291,7 +291,7 @@ impl ConfigRuntime {
         }
         state.catalog.updated_at = unix_seconds();
         state.catalog.catalogs = statuses(&state.observations);
-        let _ = self.catalog_updates.send(());
+        self.catalog_updates.send_replace(state.catalog.revision);
     }
 
     /// Serializes with commit, prevents new publication, and cancels outstanding network futures.

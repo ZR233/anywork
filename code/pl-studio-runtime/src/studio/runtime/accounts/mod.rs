@@ -62,6 +62,32 @@ mod tests {
         })
         .await?;
         let baseline = runtime.read_account_domain(&AccountObservationTarget::Summaries)?;
+        let summaries = runtime.open_account_observation(AccountObservationTarget::Summaries)?;
+        assert_eq!(summaries.next().await?, Some(baseline.clone()));
+        let removed = runtime.open_account_observation(AccountObservationTarget::Detail {
+            identity: AccountIdentity::Acp {
+                account_id: "disabled".into(),
+            },
+        })?;
+        let kept = runtime.open_account_observation(AccountObservationTarget::Detail {
+            identity: AccountIdentity::Acp {
+                account_id: "enabled".into(),
+            },
+        })?;
+        assert!(matches!(
+            removed.next().await?,
+            Some(AccountDomainFrame::Detail {
+                account: Some(_),
+                ..
+            })
+        ));
+        assert!(matches!(
+            kept.next().await?,
+            Some(AccountDomainFrame::Detail {
+                account: Some(_),
+                ..
+            })
+        ));
         let AccountDomainFrame::Summaries {
             accounts,
             acp_diagnostics,
@@ -115,15 +141,22 @@ mod tests {
             runtime.read_account_domain(&AccountObservationTarget::Summaries)?,
             baseline
         );
-        runtime.config_runtime.reload_acp_definitions()?;
+        let committed = runtime.config_runtime.reload_acp_definitions()?;
         let AccountDomainFrame::Summaries {
+            stamp,
             accounts,
             acp_diagnostics,
-            ..
-        } = runtime.read_account_domain(&AccountObservationTarget::Summaries)?
+        } = summaries.next().await?.expect("ACP reload wakes summaries")
         else {
             panic!("expected summaries");
         };
+        assert_eq!(stamp.revision, committed.revision);
+        assert!(matches!(
+            removed.next().await?,
+            Some(AccountDomainFrame::Detail { stamp, account: None, .. })
+                if stamp.revision == committed.revision
+        ));
+        assert!(futures::poll!(Box::pin(kept.next())).is_pending());
         assert!(acp_diagnostics.is_empty());
         assert_eq!(
             accounts
@@ -132,6 +165,9 @@ mod tests {
                 .count(),
             1
         );
+        summaries.close().await?;
+        removed.close().await?;
+        kept.close().await?;
         runtime.shutdown_runtime().await?;
         Ok(())
     }

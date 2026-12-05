@@ -85,8 +85,6 @@ impl Observation {
 #[derive(Clone)]
 pub(in crate::studio::runtime) struct ObservationServices {
     pub(in crate::studio::runtime) config: crate::config::ConfigRuntime,
-    pub(in crate::studio::runtime) settings_updates:
-        watch::Receiver<crate::config::ConfigRuntimeSnapshot>,
     pub(in crate::studio::runtime) recovery: crate::studio::StudioRecoveryRegistry,
     /// 唯一统计服务：线程实时用量只从它的 Agent 快照映射，GUI 侧不再有第二个 reducer。
     pub(in crate::studio::runtime) statistics: crate::studio::runtime::StatisticsService,
@@ -478,7 +476,6 @@ impl ThreadObservations {
             bus: std::sync::Mutex::new(None),
         });
         let slot = self.observation_slot(&id);
-        let catalogs = self.0.projector.config.subscribe_model_catalogs();
         let worker_state = state.clone();
         let projector = self.0.projector.clone();
         let worker_thread = thread.clone();
@@ -502,7 +499,6 @@ impl ThreadObservations {
                 worker_state,
                 recovered_through,
                 slot,
-                catalogs,
                 ) => {},
             }
         });

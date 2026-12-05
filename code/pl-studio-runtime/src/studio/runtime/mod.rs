@@ -51,7 +51,6 @@ pub(in crate::studio) mod lsp;
 mod mcp_api;
 mod mode_definitions;
 mod model_catalog;
-mod model_refresh;
 mod observation_lifecycle;
 mod product_subscription;
 mod prompt_runner;
@@ -239,7 +238,6 @@ pub struct StudioRuntime {
     startup_recovery: Option<crate::StudioStartupRecovery>,
     observations: std::sync::Arc<observation_lifecycle::RuntimeObservationOwner>,
     thread_observations: thread_observation::ThreadObservations,
-    settings_updates: tokio::sync::watch::Sender<crate::config::ConfigRuntimeSnapshot>,
     model_catalog_tasks: model_catalog::ModelCatalogTasks,
     tool_refresh: tool_refresh::ToolRefresh,
     rejected_tools: rejected_tools::RejectedToolOwners,

@@ -6,9 +6,8 @@ use tokio::sync::watch;
 
 use crate::{
     PersistenceStateSnapshot, SkillsStateSnapshot, StudioAgentProfilesStateSnapshot,
-    StudioLspStateSnapshot, StudioModelCatalogStateSnapshot, StudioPersistenceQueueStateSnapshot,
-    StudioProductEventEnvelope, StudioProductEventKind, StudioRecoveryStateSnapshot,
-    StudioSettingsConfigStateSnapshot, StudioUpdateStateSnapshot,
+    StudioLspStateSnapshot, StudioPersistenceQueueStateSnapshot, StudioProductEventEnvelope,
+    StudioProductEventKind, StudioRecoveryStateSnapshot, StudioUpdateStateSnapshot,
 };
 use pl_studio_statistics::StudioModelPerformanceSnapshot;
 
@@ -31,13 +30,9 @@ snapshot_emitters! {
         StudioProductEventKind::AgentProfilesStateChanged(Box::new(state));
     emit_lsp_state(state: StudioLspStateSnapshot) => StudioProductEventKind::LspStateChanged(state);
     emit_mcp_catalog(snapshot: crate::McpCatalogSnapshot) => StudioProductEventKind::McpCatalogChanged(snapshot);
-    emit_model_catalog_state(state: StudioModelCatalogStateSnapshot) =>
-        StudioProductEventKind::ModelCatalogStateChanged(Box::new(state));
     emit_model_performance_state(state: StudioModelPerformanceSnapshot) => StudioProductEventKind::ModelPerformanceStateChanged(state);
     emit_recovery_state(state: crate::ObservedResource<Vec<crate::StudioRecoveryIssue>>) =>
         StudioProductEventKind::RecoveryStateChanged(StudioRecoveryStateSnapshot { state });
-    emit_settings_config_state(state: StudioSettingsConfigStateSnapshot) =>
-        StudioProductEventKind::SettingsConfigStateChanged(Box::new(state));
     emit_skills_state(state: SkillsStateSnapshot) => StudioProductEventKind::SkillsStateChanged(state.into());
     emit_thread_lsp_state(state: crate::protocol::StudioThreadLspStateSnapshot) => StudioProductEventKind::ThreadLspStateChanged(state);
     emit_thread_mcp_state(state: crate::ThreadMcpStateSnapshot) => StudioProductEventKind::ThreadMcpStateChanged(state);

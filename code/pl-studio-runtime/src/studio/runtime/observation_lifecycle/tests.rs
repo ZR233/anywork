@@ -218,7 +218,6 @@ async fn observers_do_not_keep_the_runtime_or_its_owner_alive() -> anyhow::Resul
         RuntimeObserver::Profiles,
         RuntimeObserver::Persistence,
         RuntimeObserver::Lsp,
-        RuntimeObserver::ModelRefresh,
     ] {
         resources.push(
             scoped

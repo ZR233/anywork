@@ -108,10 +108,6 @@ impl CatalogSources {
             )),
             // Tool registration consumes the Mode frozen in this Thread; the next turn adopts catalog edits.
             StudioProductEventKind::ThreadModeCatalogChanged(_) => None,
-            StudioProductEventKind::ModelCatalogStateChanged(value) => Some((
-                "model-catalogs".into(),
-                model_catalog_witness(value.as_ref()),
-            )),
             StudioProductEventKind::McpCatalogChanged(value) => {
                 let key = match &value.scope {
                     crate::McpScope::Host => "mcp-catalog:host".to_owned(),
@@ -132,6 +128,7 @@ impl CatalogSources {
             StudioProductEventKind::ThreadDirectoryChanged(_)
             | StudioProductEventKind::AgentDirectoryChanged(_)
             | StudioProductEventKind::SettingsConfigStateChanged(_)
+            | StudioProductEventKind::ModelCatalogStateChanged(_)
             | StudioProductEventKind::RecoveryStateChanged(_)
             | StudioProductEventKind::ModelPerformanceStateChanged(_)
             | StudioProductEventKind::SessionCostsChanged(_)
@@ -151,42 +148,6 @@ impl CatalogSources {
     }
 }
 
-/// Secret-free identity of one published model directory observation.
-///
-/// The witness carries only directory facts that can change tool availability: account ids, the
-/// effective chat catalog slugs and whether the inventory behind them was replaced. Service-only
-/// slugs stay out of the effective chat catalog, so the inventory success watermark is what moves
-/// when a new observation replaces the cached one. Probe progress, status timestamps and failure
-/// text are excluded: they change without changing any installed tool, and a published directory
-/// that is unchanged must not replan the catalog again. No endpoint, header or credential enters
-/// the witness.
-fn model_catalog_witness(
-    value: &crate::protocol::StudioModelCatalogStateSnapshot,
-) -> serde_json::Value {
-    let accounts = value.state.value().map(|snapshot| {
-        snapshot
-            .accounts
-            .iter()
-            .map(|account| {
-                let mut models = account
-                    .effective_models
-                    .iter()
-                    .map(|model| model.model_id.as_str())
-                    .collect::<Vec<_>>();
-                models.sort_unstable();
-                let facts = serde_json::json!({
-                    "models": models,
-                    "supported": account.model_catalog.supported,
-                    "source": account.model_catalog.source,
-                    "inventorySuccessAt": account.model_catalog.last_success_at,
-                });
-                (account.account_id.clone(), facts)
-            })
-            .collect::<BTreeMap<_, _>>()
-    });
-    serde_json::json!({ "accounts": accounts })
-}
-
 #[derive(Clone, Default)]
 pub(super) struct ToolRefresh {
     task: background_task::BackgroundTaskSlot,
@@ -202,7 +163,8 @@ impl StudioRuntime {
             return;
         }
         let stopping = self.tool_refresh.stopping.clone();
-        let mut settings = self.settings_updates.subscribe();
+        let mut settings = self.config_runtime.subscribe_settings();
+        let mut catalogs = self.config_runtime.subscribe_model_catalogs();
         let mut profiles = self.config_runtime.subscribe_agent_profiles();
         let mut events = self.agent_facility.product_events.subscribe_internal();
         let mut ssh_ready = self.ssh_manager.subscribe_ready();
@@ -220,6 +182,8 @@ impl StudioRuntime {
                     break;
                 }
                 settings.borrow_and_update();
+                catalogs.borrow_and_update();
+                // Only execution inputs advance this revision. Probe progress and errors are display state.
                 if let Ok(revision) = runtime.config_runtime.native_runtime_revision() {
                     sources.0.insert("settings".into(), revision.to_string());
                 }
@@ -355,6 +319,7 @@ impl StudioRuntime {
                         sources.0.insert("refresh".into(), revision.to_string());
                     },
                     changed = settings.changed() => if changed.is_err() { break; },
+                    changed = catalogs.changed() => if changed.is_err() { break; },
                     changed = profiles.changed() => if changed.is_err() { break; },
                     changed = ssh_ready.changed() => if changed.is_err() { break; },
                     event = events.recv_catalog_change() => match event {

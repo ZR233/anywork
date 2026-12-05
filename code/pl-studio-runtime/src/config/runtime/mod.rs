@@ -6,6 +6,7 @@ mod profiles;
 pub(crate) use mode_definitions::ModeDefinitionCommandOutcome;
 
 use std::sync::{Arc, Mutex, RwLock};
+use tokio::sync::watch;
 
 use crate::studio::unix_seconds;
 use crate::{PureError, Result};
@@ -28,7 +29,8 @@ pub struct ConfigRuntime {
     store: ConfigStore,
     command_lock: Arc<Mutex<()>>,
     state: Arc<RwLock<RuntimeState>>,
-    catalog_updates: tokio::sync::broadcast::Sender<()>,
+    settings_updates: watch::Sender<u64>,
+    catalog_updates: watch::Sender<u64>,
     /// canonical Settings 提交的同步观察者（ACP 身份与账号用量 owner）。
     ///
     /// 配置 owner 强持有该观察者，观察者自身只以 `Weak` 引用运行时 owner，因此不会形成
@@ -234,11 +236,11 @@ impl ConfigRuntime {
         let mcp_catalog = McpCatalogResource::new(store.paths(), &config.models);
         let (modes, mode_documents) = mode_definitions::initialize(store.paths())
             .map_err(ConfigRuntimeError::ModeDefinitions)?;
-        let (catalog_updates, _) = tokio::sync::broadcast::channel(64);
         Ok(Self {
             store,
             command_lock: Arc::new(Mutex::new(())),
-            catalog_updates,
+            settings_updates: watch::Sender::new(1),
+            catalog_updates: watch::Sender::new(1),
             settings_observer: Arc::new(Mutex::new(Vec::new())),
             state: Arc::new(RwLock::new(RuntimeState {
                 native_revision: 1,
@@ -289,20 +291,22 @@ impl ConfigRuntime {
             .map_err(|_| config_runtime_poisoned())
     }
 
-    /// Borrowed, bounded account projections. The closure must not do IO or reenter this owner.
-    /// Lock order is ConfigRuntime command/state before the ACP/usage projection owners.
+    /// The qualification and the public payload's source revision share one committed cut.
     pub(crate) fn with_account_projection<T>(
         &self,
-        read: impl FnOnce(&ConfigRuntimeSnapshot, &ModelCatalogRuntimeSnapshot) -> T,
+        identity: &crate::AccountIdentity,
+        read: impl FnOnce(&ConfigRuntimeSnapshot, &ModelCatalogRuntimeSnapshot, Option<(u64, u64)>) -> T,
     ) -> ConfigRuntimeResult<T> {
-        let _command = self
-            .command_lock
-            .lock()
-            .map_err(|_| config_runtime_poisoned())?;
-        let state = self.state.read().map_err(|_| config_runtime_poisoned())?;
-        Ok(read(&state.snapshot, &state.catalog))
+        self.with_committed_state(|state| {
+            read(
+                &state.snapshot,
+                &state.catalog,
+                state.account_projection_revisions.get(identity).copied(),
+            )
+        })
     }
 
+    /// Qualification for credential claims, including callers already inside a Settings command.
     pub(crate) fn account_configuration_revision(
         &self,
         identity: &crate::AccountIdentity,
@@ -312,19 +316,6 @@ impl ConfigRuntime {
             .account_projection_revisions
             .get(identity)
             .map(|revisions| revisions.0))
-    }
-
-    pub(crate) fn account_catalog_revision(
-        &self,
-        account: &str,
-    ) -> ConfigRuntimeResult<Option<u64>> {
-        let state = self.state.read().map_err(|_| config_runtime_poisoned())?;
-        Ok(state
-            .account_projection_revisions
-            .get(&crate::AccountIdentity::Native {
-                account_id: account.to_owned(),
-            })
-            .map(|revisions| revisions.1))
     }
 
     /// Coherent configuration and directory watermarks from one owner read lock.
@@ -368,17 +359,28 @@ impl ConfigRuntime {
         Ok(())
     }
 
-    /// 同一 command 边界内取得一致的 Settings 与目录快照；供只读投影使用。
+    /// 同一 command 边界内借用已提交切面。回调不得执行 IO 或重入配置 owner。
     pub(crate) fn with_consistent_snapshot<T>(
         &self,
         run: impl FnOnce(&ConfigRuntimeSnapshot, &ModelCatalogRuntimeSnapshot) -> T,
+    ) -> ConfigRuntimeResult<T> {
+        self.with_committed_state(|state| run(&state.snapshot, &state.catalog))
+    }
+
+    fn with_committed_state<T>(
+        &self,
+        read: impl FnOnce(&RuntimeState) -> T,
     ) -> ConfigRuntimeResult<T> {
         let _command = self
             .command_lock
             .lock()
             .map_err(|_| config_runtime_poisoned())?;
-        let (snapshot, catalog) = self.read_with_catalog()?;
-        Ok(run(&snapshot, &catalog))
+        let state = self.state.read().map_err(|_| config_runtime_poisoned())?;
+        Ok(read(&state))
+    }
+
+    pub(crate) fn subscribe_settings(&self) -> watch::Receiver<u64> {
+        self.settings_updates.subscribe()
     }
 
     /// 在 command 锁内同步通知已提交的 canonical revision。
@@ -391,6 +393,7 @@ impl ConfigRuntime {
         for observer in observers {
             observer.settings_committed(snapshot);
         }
+        self.settings_updates.send_replace(snapshot.revision);
     }
 
     /// Commits an in-memory observation at the same boundary as input invalidation.
@@ -602,6 +605,9 @@ impl ConfigRuntime {
         let (acp, validated_profiles) = match commit {
             ConfigCommit::Update(intents) => {
                 self.store.commit_config(&previous, &desired, &intents)?;
+                if desired == previous && !catalog_changed {
+                    return Ok(current);
+                }
                 (current.acp.clone(), None)
             }
             ConfigCommit::Reload(profiles) => (self.acp.reload(self.store.paths()), Some(profiles)),
@@ -626,6 +632,7 @@ impl ConfigRuntime {
             },
             catalogs,
         };
+        let catalog_revision = catalog.revision;
         let mut state = self.state.write().map_err(|_| config_runtime_poisoned())?;
         revoke_replaced_chatgpt_sessions(&previous, &desired);
         invalidate_observations(&observations, &next_observations);
@@ -649,6 +656,9 @@ impl ConfigRuntime {
                 .refresh_all_scopes(self.store.paths(), &next.config.models);
         }
         self.notify_settings_committed(&next);
+        if catalog_changed {
+            self.catalog_updates.send_replace(catalog_revision);
+        }
         Ok(next)
     }
 }
@@ -1371,6 +1381,10 @@ mod tests {
     #[test]
     fn scalar_config_mutation_does_not_advance_catalog_clock() {
         let (_directory, runtime) = runtime();
+        let mut settings_updates = runtime.subscribe_settings();
+        let catalog_updates = runtime.subscribe_model_catalogs();
+        assert!(!settings_updates.has_changed().unwrap());
+        assert!(!catalog_updates.has_changed().unwrap());
         let before = runtime.read().expect("read config");
         let catalog_before = runtime.read_catalog().expect("read catalog");
         let native = runtime.native_runtime_revision().unwrap();
@@ -1384,6 +1398,9 @@ mod tests {
 
         assert_eq!(runtime.native_runtime_revision().unwrap(), native);
         assert_eq!(next.revision, before.revision + 1);
+        assert!(settings_updates.has_changed().unwrap());
+        assert_eq!(*settings_updates.borrow_and_update(), next.revision);
+        assert!(!catalog_updates.has_changed().unwrap());
         assert_eq!(
             runtime
                 .read()
@@ -1401,6 +1418,106 @@ mod tests {
             catalog_before.revision,
             "a scalar settings write must not be published as a catalog refresh",
         );
+
+        let unchanged = runtime
+            .update(next.revision, |config| Ok(config.clone()))
+            .unwrap();
+        assert_eq!(unchanged.revision, next.revision);
+        assert!(!settings_updates.has_changed().unwrap());
+        assert!(!catalog_updates.has_changed().unwrap());
+        assert!(
+            runtime
+                .update(before.revision, |config| Ok(config.clone()))
+                .is_err()
+        );
+        assert!(!settings_updates.has_changed().unwrap());
+        assert!(!catalog_updates.has_changed().unwrap());
+    }
+
+    #[test]
+    fn probe_updates_only_catalog_and_rejects_a_removed_account_generation() -> anyhow::Result<()> {
+        use pl_model::config::AccountConfig;
+        use pl_model::model::ModelDefinition;
+        use pl_model::protocol::discovery::{ModelCatalogQueryError, ModelCatalogQueryResult};
+
+        let (_directory, runtime) = runtime();
+        let mut settings = runtime.subscribe_settings();
+        let mut catalogs = runtime.subscribe_model_catalogs();
+        let id = AccountId::new("observation-fixture")?;
+        let account = AccountConfig::from_explicit_models(
+            pl_model::protocol::providers::openai::compatible_endpoint(
+                "Observation fixture",
+                "http://127.0.0.1:1",
+            ),
+            vec![ModelDefinition::compatible("manual-model")],
+        );
+        let configured = runtime.update(runtime.read()?.revision, |config| {
+            let mut next = config.clone();
+            next.models.accounts.insert(id.clone(), account);
+            Ok(next)
+        })?;
+        assert_eq!(*settings.borrow_and_update(), configured.revision);
+        assert!(catalogs.has_changed()?);
+        let before = *catalogs.borrow_and_update();
+        let native = runtime.native_runtime_revision()?;
+        let generation = runtime.model_catalog_generation(&id)?;
+        let start_probe = |operation: &str| {
+            runtime
+                .begin_model_catalog_probe(id.clone(), generation, operation.into())?
+                .ok_or_else(|| anyhow::anyhow!("probe not admitted"))
+        };
+
+        let probe = start_probe("failure")?;
+        assert_eq!(*catalogs.borrow_and_update(), before + 1);
+        runtime.finish_model_catalog_probe(probe, Err(ModelCatalogQueryError::Timeout))?;
+        let failed = runtime.read_catalog()?;
+        assert_eq!(*catalogs.borrow_and_update(), failed.revision);
+        assert!(!failed.catalogs[&id].probing);
+        assert_eq!(
+            failed.catalogs[&id].error,
+            Some(crate::StudioModelCatalogError::Timeout)
+        );
+        assert_eq!(runtime.native_runtime_revision()?, native);
+        assert!(!settings.has_changed()?);
+
+        let probe = start_probe("success")?;
+        let identity = probe.query.identity().to_owned();
+        runtime.finish_model_catalog_probe(
+            probe,
+            Ok(ModelCatalogQueryResult::Updated {
+                identity,
+                etag: None,
+                models: vec![ModelDefinition::compatible("discovered-model")],
+            }),
+        )?;
+        let (effective, observed) = runtime.read_with_catalog()?;
+        assert_eq!(*catalogs.borrow_and_update(), observed.revision);
+        assert_eq!(
+            observed.catalogs[&id].source,
+            crate::StudioModelCatalogSource::Online
+        );
+        assert!(
+            effective.config.models.accounts[&id]
+                .effective_catalog(None)?
+                .iter()
+                .any(|model| model.model.base.slug == "discovered-model")
+        );
+        assert!(runtime.native_runtime_revision()? > native);
+        assert!(!settings.has_changed()?);
+
+        let old_probe = start_probe("retired")?;
+        runtime.update(configured.revision, |config| {
+            let mut next = config.clone();
+            next.models.accounts.remove(&id);
+            Ok(next)
+        })?;
+        assert!(settings.has_changed()?);
+        let removed = *catalogs.borrow_and_update();
+        assert!(!runtime.read_catalog()?.catalogs.contains_key(&id));
+        runtime.finish_model_catalog_probe(old_probe, Err(ModelCatalogQueryError::Timeout))?;
+        assert_eq!(runtime.read_catalog()?.revision, removed);
+        assert!(!catalogs.has_changed()?);
+        Ok(())
     }
 
     #[test]

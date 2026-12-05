@@ -38,6 +38,16 @@ impl PullSignal for ThreadMetadataSignal {
     }
 }
 
+impl<T: Send + Sync> PullSignal for watch::Receiver<T> {
+    fn changed(&mut self) -> impl Future<Output = Result<(), watch::error::RecvError>> + Send {
+        watch::Receiver::changed(self)
+    }
+
+    fn mark_current(&mut self) {
+        self.borrow_and_update();
+    }
+}
+
 pub(in crate::studio::runtime) enum PullStep<T> {
     Deliver(T),
     WaitAgain,
@@ -117,7 +127,13 @@ impl<S: PullSignal, M: Send> PullObservation<S, M> {
             if !gate.ready(&self.cancellation).await {
                 return Ok(None);
             }
-            match step(&mut gate.last)? {
+            gate.needs_read = true;
+            let value = step(&mut gate.last)?;
+            gate.needs_read = false;
+            if self.cancellation.is_cancelled() {
+                return Ok(None);
+            }
+            match value {
                 PullStep::Deliver(frame) => return Ok(Some(frame)),
                 PullStep::WaitAgain => continue,
             }
@@ -190,18 +206,6 @@ mod tests {
     use std::sync::Arc;
     use tokio::sync::{Notify, oneshot};
 
-    struct TestSignal(watch::Receiver<()>);
-
-    impl PullSignal for TestSignal {
-        async fn changed(&mut self) -> Result<(), watch::error::RecvError> {
-            self.0.changed().await
-        }
-
-        fn mark_current(&mut self) {
-            self.0.borrow_and_update();
-        }
-    }
-
     fn busy() -> StudioError {
         StudioError::new(
             crate::StudioErrorCode::Busy,
@@ -211,11 +215,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn synchronous_read_retries_errors_and_keeps_a_commit_made_during_the_read() -> Result<()>
+    {
+        let (updates, receiver) = watch::channel(1);
+        let observation = PullObservation::open(receiver, 0, CancellationToken::new());
+        let error = observation
+            .next::<u64>(busy(), |_| anyhow::bail!("query failed"))
+            .await;
+        assert_eq!(error.unwrap_err().to_string(), "query failed");
+        // No new notification was sent after the error; the read itself makes one pending.
+        let first = observation
+            .next(busy(), |last| {
+                assert_eq!(*last, 0);
+                *last = *updates.borrow();
+                updates.send_replace(2);
+                Ok(PullStep::Deliver(*last))
+            })
+            .await?;
+        assert_eq!(first, Some(1));
+        assert_eq!(
+            observation
+                .next(busy(), |last| {
+                    assert_eq!(*last, 1);
+                    Ok(PullStep::Deliver(*updates.borrow()))
+                })
+                .await?,
+            Some(2)
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn cancelled_read_keeps_the_consumed_signal_and_close_joins_an_admitted_read()
     -> Result<()> {
         let (_updates, receiver) = watch::channel(());
         let observation = Arc::new(PullObservation::open(
-            TestSignal(receiver),
+            receiver,
             (),
             CancellationToken::new(),
         ));

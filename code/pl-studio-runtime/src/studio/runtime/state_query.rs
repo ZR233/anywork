@@ -45,19 +45,7 @@ impl StudioRuntime {
             .product_events
             .read_agent_directory()
             .await;
-        // 同一 Settings command 边界内投影配置与 ACP 身份，避免读到提交与身份对齐之间的状态。
-        let projected = self
-            .config_runtime
-            .with_consistent_snapshot(|settings, catalog| {
-                let acp_accounts = self
-                    .acp_accounts
-                    .settings_view(settings.revision, &settings.acp)?;
-                Ok::<_, anyhow::Error>((
-                    super::settings_api::settings_config_snapshot(settings, acp_accounts)?,
-                    super::settings_api::model_catalog_snapshot(settings, catalog)?,
-                ))
-            })?;
-        let (settings_config, model_catalog) = projected?;
+        let settings = self.read_settings()?;
         let recovery = crate::StudioRecoveryStateSnapshot {
             state: self.recovery.state(),
         };
@@ -80,12 +68,12 @@ impl StudioRuntime {
             agent_directory,
             settings_config: crate::StudioSettingsConfigStateSnapshot {
                 state: crate::ObservedResource::ready(
-                    settings_config.revision,
-                    settings_config.updated_at,
-                    settings_config,
+                    settings.config.revision,
+                    settings.config.updated_at,
+                    settings.config,
                 ),
             },
-            model_catalog: super::settings_api::model_catalog_state(model_catalog),
+            model_catalog: super::settings_api::model_catalog_state(settings.catalog),
             recovery,
             host_mcp_catalog,
             lsp,

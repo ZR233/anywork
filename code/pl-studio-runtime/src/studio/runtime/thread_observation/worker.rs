@@ -13,7 +13,7 @@ use any_agent::thread::{
 use anyhow::{Context, Result};
 use pl_studio_statistics::AgentStatisticsSnapshot;
 use std::sync::Arc;
-use tokio::sync::{Notify, broadcast, watch};
+use tokio::sync::{Notify, watch};
 
 /// Agent 快照的前台状态 → 线程实时用量。差分只在唯一统计服务里做一次；这里只确认前台
 /// attempt 仍是 Core 当前运行的 attempt，再原样映射区间速率、上下文与观测序号。
@@ -101,7 +101,6 @@ pub(super) async fn run(
     state: Arc<WorkerState>,
     recovered_through: u64,
     slot: Arc<ObservationSlot>,
-    mut catalogs: broadcast::Receiver<()>,
 ) {
     use futures::FutureExt;
     let mut updates = thread.subscribe();
@@ -113,9 +112,8 @@ pub(super) async fn run(
     let mut handoff = state.channel.subscribe();
     let mut persistence = projector.store.thread_persistence().subscribe();
     let mut usage = projector.store.calls().subscribe_materials();
-    let mut settings = projector.settings_updates.clone();
-    settings.borrow_and_update();
-    let mut settings_open = true;
+    let mut settings = projector.config.subscribe_settings();
+    let mut catalogs = projector.config.subscribe_model_catalogs();
     let mut current = thread.snapshot();
     let continuous = state.observed_before_execution;
     let mut worker = ProjectionWorker {
@@ -403,21 +401,9 @@ pub(super) async fn run(
             // pass so the owner republishes the state it just read.
             _ = persistence.changed() => current = worker.thread.snapshot(),
             Ok(()) = async { usage.wait_for(|progress| progress.versions.costs != usage_version).await.map(|_| ()) } => current = worker.thread.snapshot(),
-            changed = settings.changed(), if settings_open => {
-                settings_open = changed.is_ok();
-                settings.borrow_and_update();
-                current = worker.thread.snapshot();
-            }
-            // Availability may change with no core publication or business
-            // commit. The same owner reprojects against the new catalog.
-            change = catalogs.recv(), if !catalogs.is_closed() => {
-                match change {
-                    Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {
-                        current = worker.thread.snapshot();
-                    }
-                    Err(broadcast::error::RecvError::Closed) => {}
-                }
-            }
+            Ok(()) = settings.changed() => current = worker.thread.snapshot(),
+            // Probe results can change availability without a Settings commit.
+            Ok(()) = catalogs.changed() => current = worker.thread.snapshot(),
             event = async {
                 let subscription = agent_statistics.as_mut()?;
                 Some(subscription.next().await)

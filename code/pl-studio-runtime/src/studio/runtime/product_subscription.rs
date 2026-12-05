@@ -1,6 +1,7 @@
 //! typed 产品 topic 订阅：登记接收者、读取领域基线与帧交付。
 
 use anyhow::Result;
+use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -10,7 +11,13 @@ use crate::{
 };
 
 use super::StudioRuntime;
+use super::acp_accounts::AcpAccountRuntime;
+use super::pull_observation::{PullObservation, PullStep};
+use super::settings_api::{
+    model_catalog_snapshot, model_catalog_state, read_settings_config_state,
+};
 use super::statistics::SessionCostsObservation;
+use crate::config::ConfigRuntime;
 use crate::studio::product_event_bus::ProductEventBus;
 
 const BASELINE_THREAD_PAGE_LIMIT: usize = 50;
@@ -30,10 +37,84 @@ pub struct StudioProductTopicSubscription {
 
 enum TopicSource {
     Events(ProductTopicReceiver),
+    Configuration(Box<ConfigurationObservation>),
     SessionCosts {
         read: Box<SessionCostsObservation>,
         delivery: Box<ProductEventBus>,
     },
+}
+
+struct ConfigurationObservation {
+    config: ConfigRuntime,
+    acp: AcpAccountRuntime,
+    delivery: ProductEventBus,
+    runtime_closed: CancellationToken,
+    pull: PullObservation<watch::Receiver<u64>, Option<u64>>,
+}
+
+impl ConfigurationObservation {
+    async fn next(&self, topic: &StudioProductTopic) -> Result<Option<StudioProductBaseline>> {
+        tokio::select! {
+            biased;
+            () = self.runtime_closed.cancelled() => Ok(None),
+            frame = self.pull.next(
+                StudioError::new(
+                    StudioErrorCode::Busy,
+                    "A configuration topic read is already in flight",
+                    true,
+                ),
+                |last| {
+                    let Some(baseline) = Self::read(&self.config, &self.acp, topic, *last)? else {
+                        return Ok(PullStep::WaitAgain);
+                    };
+                    *last = Some(baseline.revision);
+                    Ok(PullStep::Deliver(baseline))
+                },
+            ) => {
+                if self.runtime_closed.is_cancelled() {
+                    return Ok(None);
+                }
+                frame
+            }
+        }
+    }
+
+    fn read(
+        config: &ConfigRuntime,
+        acp: &AcpAccountRuntime,
+        topic: &StudioProductTopic,
+        last: Option<u64>,
+    ) -> Result<Option<StudioProductBaseline>> {
+        config.with_consistent_snapshot(|settings, catalog| {
+            // Test eligibility on the same owner cut used to assemble the frame.
+            let state = match topic {
+                StudioProductTopic::SettingsConfig if last != Some(settings.revision) => {
+                    StudioProductBaselineState::SettingsConfig(Box::new(
+                        read_settings_config_state(acp, settings)?,
+                    ))
+                }
+                StudioProductTopic::ModelCatalog if last != Some(catalog.revision) => {
+                    StudioProductBaselineState::ModelCatalog(Box::new(model_catalog_state(
+                        model_catalog_snapshot(settings, catalog)?,
+                    )))
+                }
+                _ => return Ok(None),
+            };
+            Ok(Some(StudioProductBaseline {
+                topic: topic.clone(),
+                revision: state.revision(),
+                state,
+            }))
+        })?
+    }
+}
+
+fn configuration_observation_closed() -> StudioError {
+    StudioError::new(
+        StudioErrorCode::Cancelled,
+        "Configuration observation closed",
+        false,
+    )
 }
 
 impl StudioProductTopicSubscription {
@@ -64,6 +145,11 @@ impl StudioProductTopicSubscription {
         if self.cancellation.is_cancelled() {
             return Ok(None);
         }
+        if let TopicSource::Configuration(read) = &self.source
+            && read.runtime_closed.is_cancelled()
+        {
+            return Ok(None);
+        }
         if let Some(baseline) = self.baseline.take() {
             return Ok(Some(StudioProductFrame::Baseline(Box::new(baseline))));
         }
@@ -73,6 +159,22 @@ impl StudioProductTopicSubscription {
                 () = self.cancellation.cancelled() => return Ok(None),
                 event = receiver.recv() => event,
             },
+            TopicSource::Configuration(read) => {
+                return Ok(read.next(&self.topic).await?.map(|frame| {
+                    let kind = match frame.state {
+                        StudioProductBaselineState::SettingsConfig(state) => {
+                            StudioProductEventKind::SettingsConfigStateChanged(state)
+                        }
+                        StudioProductBaselineState::ModelCatalog(state) => {
+                            StudioProductEventKind::ModelCatalogStateChanged(state)
+                        }
+                        _ => unreachable!(
+                            "configuration observation only reads configuration topics"
+                        ),
+                    };
+                    StudioProductFrame::Event(Box::new(read.delivery.event_envelope(kind)))
+                }));
+            }
             TopicSource::SessionCosts { read, delivery } => {
                 return Ok(read.next().await?.map(|state| {
                     StudioProductFrame::Event(Box::new(
@@ -107,13 +209,39 @@ impl StudioRuntime {
     }
 
     /// Bind delivery to the transport lifetime. Cancellation wakes idle receivers and admitted
-    /// costs reads settle before the transport releases its observation.
+    /// reads settle before the transport releases their observation.
     pub async fn subscribe_product_topic_until(
         &self,
         topic: StudioProductTopic,
         cancellation: CancellationToken,
     ) -> Result<StudioProductTopicSubscription> {
         topic.validate()?;
+        let signal = match &topic {
+            StudioProductTopic::SettingsConfig => Some(self.config_runtime.subscribe_settings()),
+            StudioProductTopic::ModelCatalog => {
+                Some(self.config_runtime.subscribe_model_catalogs())
+            }
+            _ => None,
+        };
+        if let Some(signal) = signal {
+            let read = Box::new(ConfigurationObservation {
+                config: self.config_runtime.clone(),
+                acp: self.acp_accounts.clone(),
+                delivery: self.agent_facility.product_events.clone(),
+                runtime_closed: self.observations.configuration_cancellation(),
+                pull: PullObservation::open(signal, None, cancellation.clone()),
+            });
+            let baseline = read
+                .next(&topic)
+                .await?
+                .ok_or_else(configuration_observation_closed)?;
+            return Ok(StudioProductTopicSubscription {
+                baseline: Some(baseline),
+                topic,
+                source: TopicSource::Configuration(read),
+                cancellation,
+            });
+        }
         if let StudioProductTopic::SessionCosts {
             root_thread_id: session_id,
         } = &topic
@@ -184,16 +312,14 @@ impl StudioRuntime {
                         .await,
                 ))
             }
-            StudioProductTopic::SettingsConfig => StudioProductBaselineState::SettingsConfig(
-                Box::new(self.read_settings_config_state()?),
-            ),
-            StudioProductTopic::ModelCatalog => {
-                let (settings, catalog_state) = self.config_runtime.read_with_catalog()?;
-                let catalog =
-                    super::settings_api::model_catalog_snapshot(&settings, &catalog_state)?;
-                StudioProductBaselineState::ModelCatalog(Box::new(
-                    super::settings_api::model_catalog_state(catalog),
-                ))
+            StudioProductTopic::SettingsConfig | StudioProductTopic::ModelCatalog => {
+                return Ok(ConfigurationObservation::read(
+                    &self.config_runtime,
+                    &self.acp_accounts,
+                    topic,
+                    None,
+                )?
+                .expect("configuration topic without a previous revision always has a baseline"));
             }
             StudioProductTopic::Recovery => {
                 StudioProductBaselineState::Recovery(Box::new(crate::StudioRecoveryStateSnapshot {
@@ -296,6 +422,107 @@ mod tests {
         let events = ProductEventBus::new(store, writer);
         events.initialize_directories().await?;
         Ok((temp, events))
+    }
+
+    #[tokio::test]
+    async fn configuration_topics_pull_the_latest_committed_cut_and_close_with_the_runtime()
+    -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let store = crate::ConfigStore::new(crate::ConfigPaths::from_config_dir(temp.path()));
+        store.save(&crate::StudioConfig::default_config()?)?;
+        let runtime = StudioRuntime::initialize_acp_cli(StudioRuntimeOptions {
+            studio_home: Some(temp.path().to_owned()),
+            host: StudioHostKind::Cli,
+            ..StudioRuntimeOptions::desktop()
+        })
+        .await?;
+        let owner = &runtime.config_runtime;
+        let before = owner.read()?;
+        let mut internal = runtime.agent_facility.product_events.subscribe_internal();
+        let settings_topic = StudioProductTopic::SettingsConfig;
+        let catalog_topic = StudioProductTopic::ModelCatalog;
+        owner.update(before.revision, |desired| {
+            let mut config = desired.clone();
+            config.instructions.user = "first".into();
+            Ok(config)
+        })?;
+
+        let mut settings = runtime
+            .subscribe_product_topic(settings_topic.clone())
+            .await?;
+        let mut catalogs = runtime
+            .subscribe_product_topic(catalog_topic.clone())
+            .await?;
+        let Some(StudioProductFrame::Baseline(settings_baseline)) = settings.recv().await? else {
+            anyhow::bail!("settings baseline is required");
+        };
+        assert_eq!(settings_baseline.revision, before.revision + 1);
+        assert!(matches!(
+            catalogs.recv().await?,
+            Some(StudioProductFrame::Baseline(_))
+        ));
+
+        // A -> B -> A while the receiver is idle covers both commits with one complete frame.
+        for value in ["second", "first"] {
+            owner.update(owner.read()?.revision, |desired| {
+                let mut config = desired.clone();
+                config.instructions.user = value.into();
+                Ok(config)
+            })?;
+        }
+        let expected = runtime.read_product_baseline(&settings_topic).await?;
+        let Some(StudioProductFrame::Event(event)) = settings.recv().await? else {
+            anyhow::bail!("settings update is required");
+        };
+        let StudioProductBaselineState::SettingsConfig(state) = expected.state else {
+            anyhow::bail!("wrong queried settings state");
+        };
+        assert_eq!(state.state.revision(), before.revision + 3);
+        assert_eq!(
+            event.kind,
+            StudioProductEventKind::SettingsConfigStateChanged(state)
+        );
+        assert!(futures::poll!(Box::pin(settings.recv())).is_pending());
+        assert!(futures::poll!(Box::pin(catalogs.recv())).is_pending());
+
+        let reloaded = runtime.reload_settings(before.revision + 3).await?;
+        let Some(StudioProductFrame::Event(event)) = catalogs.recv().await? else {
+            anyhow::bail!("catalog reload is required");
+        };
+        assert_eq!(
+            event.kind,
+            StudioProductEventKind::ModelCatalogStateChanged(Box::new(model_catalog_state(
+                reloaded.catalog
+            )))
+        );
+        assert!(futures::poll!(Box::pin(catalogs.recv())).is_pending());
+        while let Ok(event) = internal.try_recv() {
+            assert!(!matches!(
+                event.kind,
+                StudioProductEventKind::ModelCatalogStateChanged(_)
+                    | StudioProductEventKind::SettingsConfigStateChanged(_)
+            ));
+        }
+
+        let cancel = CancellationToken::new();
+        let mut reopened = runtime
+            .subscribe_product_topic_until(catalog_topic, cancel.clone())
+            .await?;
+        let Some(StudioProductFrame::Baseline(baseline)) = reopened.recv().await? else {
+            anyhow::bail!("reconnection must read a fresh baseline");
+        };
+        assert_eq!(baseline.revision, owner.read_catalog()?.revision);
+        cancel.cancel();
+        assert!(reopened.recv().await?.is_none());
+        let mut waiting = Box::pin(catalogs.recv());
+        assert!(futures::poll!(&mut waiting).is_pending());
+        runtime.shutdown_runtime().await?;
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_secs(5), waiting)
+                .await??
+                .is_none()
+        );
+        Ok(())
     }
 
     fn directory_event(revision: u64) -> StudioProductEventKind {

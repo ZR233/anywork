@@ -1,5 +1,6 @@
 use super::super::StudioRuntime;
 use super::super::pull_observation::{PullObservation, PullSignal, PullStep};
+use super::projection;
 use crate::StudioProductTopic;
 use crate::studio::product_event_bus::ProductTopicSignal;
 use crate::{
@@ -30,6 +31,7 @@ struct AccountMemory {
 enum AccountSignal {
     Topic(ProductTopicSignal),
     Watch(watch::Receiver<()>),
+    Configuration(watch::Receiver<u64>),
 }
 
 impl AccountSignal {
@@ -37,6 +39,7 @@ impl AccountSignal {
         match self {
             Self::Topic(signal) => signal.changed().await,
             Self::Watch(signal) => signal.changed().await,
+            Self::Configuration(signal) => signal.changed().await,
         }
     }
 
@@ -44,6 +47,9 @@ impl AccountSignal {
         match self {
             Self::Topic(signal) => signal.mark_current(),
             Self::Watch(signal) => {
+                signal.borrow_and_update();
+            }
+            Self::Configuration(signal) => {
                 signal.borrow_and_update();
             }
         }
@@ -71,33 +77,30 @@ pub(super) fn open(
             AccountSignal::Watch(runtime.chatgpt_auth.subscribe())
         }
         AccountObservationTarget::Usage => AccountSignal::Watch(runtime.account_usage.subscribe()),
-        other => {
-            let topic = match other {
-                AccountObservationTarget::Summaries => StudioProductTopic::SettingsConfig,
-                AccountObservationTarget::Detail { identity } => {
-                    let id = match identity {
-                        super::AccountIdentity::Native { account_id }
-                        | super::AccountIdentity::Acp { account_id } => account_id,
-                    };
-                    if id.trim().is_empty() {
-                        return Err(
-                            StudioError::invalid_argument("Account identity is required").into(),
-                        );
-                    }
-                    StudioProductTopic::SettingsConfig
-                }
-                AccountObservationTarget::Models { account_id } => {
-                    pl_model::config::AccountId::new(account_id)?;
-                    StudioProductTopic::ModelCatalog
-                }
+        AccountObservationTarget::Summaries => {
+            AccountSignal::Configuration(runtime.config_runtime.subscribe_settings())
+        }
+        AccountObservationTarget::Detail { identity } => {
+            let id = match identity {
+                super::AccountIdentity::Native { account_id }
+                | super::AccountIdentity::Acp { account_id } => account_id,
+            };
+            if id.trim().is_empty() {
+                return Err(StudioError::invalid_argument("Account identity is required").into());
+            }
+            AccountSignal::Configuration(runtime.config_runtime.subscribe_settings())
+        }
+        AccountObservationTarget::Models { account_id } => {
+            pl_model::config::AccountId::new(account_id)?;
+            AccountSignal::Configuration(runtime.config_runtime.subscribe_model_catalogs())
+        }
+        AccountObservationTarget::AcpAuth
+        | AccountObservationTarget::AcpInstall
+        | AccountObservationTarget::AcpLocalDetection => {
+            let topic = match &target {
                 AccountObservationTarget::AcpAuth => StudioProductTopic::AcpAuth,
                 AccountObservationTarget::AcpInstall => StudioProductTopic::AcpInstall,
-                AccountObservationTarget::AcpLocalDetection => {
-                    StudioProductTopic::AcpLocalDetection
-                }
-                AccountObservationTarget::ChatGptLogin { .. } | AccountObservationTarget::Usage => {
-                    unreachable!("handled above")
-                }
+                _ => StudioProductTopic::AcpLocalDetection,
             };
             AccountSignal::Topic(
                 runtime
@@ -137,32 +140,21 @@ impl AccountObservation {
                     true,
                 ),
                 |memory| {
-                    let target_revision = match &self.inner.target {
-                        AccountObservationTarget::Detail { identity } => Some(
-                            self.inner
-                                .runtime
-                                .config_runtime
-                                .account_configuration_revision(identity)?,
-                        ),
-                        AccountObservationTarget::Models { account_id } => Some(
-                            self.inner
-                                .runtime
-                                .config_runtime
-                                .account_catalog_revision(account_id)?,
-                        ),
-                        _ => None,
-                    };
-                    if target_revision.is_some() && target_revision == memory.target_revision {
+                    let Some((frame, revision)) = projection::read_changed(
+                        &self.inner.runtime,
+                        &self.inner.target,
+                        memory.target_revision,
+                    )?
+                    else {
                         return Ok(PullStep::WaitAgain);
-                    }
-                    let frame = self.inner.runtime.read_account_domain(&self.inner.target)?;
+                    };
                     let stamp = stamp(&frame);
                     if memory.last.as_ref().is_some_and(|old| old == stamp) {
                         return Ok(PullStep::WaitAgain);
                     }
                     // There is no await between owner read, last-delivered stamp, and returning the frame.
                     memory.last = Some(stamp.clone());
-                    memory.target_revision = target_revision;
+                    memory.target_revision = Some(revision);
                     Ok(PullStep::Deliver(frame))
                 },
             )
