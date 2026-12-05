@@ -144,6 +144,7 @@ void main() {
                 'search': window.query.search,
                 'pinnedOnly': window.query.threadIds != null,
                 'grouped': window.query.groupByWorkspace,
+                'before': window.window.before,
                 'limit': window.window.limit,
                 'rows': window.threadIds.length,
                 'workspaces': window.workspaceIds.length,

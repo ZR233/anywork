@@ -214,6 +214,41 @@ Future<void> main(List<String> args) async {
         return ready && (state['viewportHeight'] as num? ?? 0) > 0;
       });
       report['firstResultUs'] = firstResult.elapsedMicroseconds;
+      if (mode == 'expanded' && activeAgents == 0 && cycles == 0) {
+        Map<String, dynamic>? ordinaryWindow(Map<String, dynamic> state) =>
+            (state['windows'] as List)
+                .cast<Map<String, dynamic>>()
+                .where(
+                  (window) =>
+                      window['project'] == primary &&
+                      window['pinnedOnly'] == false,
+                )
+                .singleOrNull;
+        final pages = <Map<String, dynamic>>[];
+        report['pagination'] = pages;
+        final more = find.byValueKey('sidebar-more-$primary');
+        final viewport = find.byValueKey('sidebar-project-tree');
+        var state = report['opened'] as Map<String, dynamic>;
+        for (var request = 0; request < 5; request++) {
+          final previous = ordinaryWindow(state);
+          if (previous == null || previous['hasNext'] != true) break;
+          await driver.scrollUntilVisible(
+            viewport,
+            more,
+            dyScroll: -430,
+            timeout: const Duration(seconds: 60),
+          );
+          await driver.tap(more, timeout: commandTimeout);
+          state = await waitForState('larger or later directory page', (state) {
+            final current = ordinaryWindow(state);
+            return current != null &&
+                (current['before'] != previous['before'] ||
+                    current['limit'] != previous['limit']);
+          });
+          pages.add(ordinaryWindow(state)!);
+        }
+        if (pages.isNotEmpty) await observe('animate', {'fraction': '0'});
+      }
       if (activeAgents > 0) {
         final visible = await waitForState('enough visible rows', (state) {
           return (state['visibleRows'] as List).length >= activeAgents;
