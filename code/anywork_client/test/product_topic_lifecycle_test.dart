@@ -197,9 +197,11 @@ AnyworkClient _client(_TopicTransport transport, String clientId) {
 /// Minimal bootstrap facts so the real `bootstrap()` entry can run; every
 /// resident topic subscription still goes through the real registry.
 final class _BootstrapTopicTransport extends _TopicTransport {
+  var epoch = 'epoch-boot';
+
   @override
   Future<StudioBootstrap> readBootstrap() async => StudioBootstrap(
-    ownerEpoch: 'epoch-boot',
+    ownerEpoch: epoch,
     projectDirectory: ProjectDirectoryState(),
     threadDirectory: const ThreadDirectoryPage(rows: []),
     agentDirectory: AgentDirectoryState(),
@@ -301,6 +303,54 @@ ProductTopicDataFrame _threadLspEvent(ThreadLspStateSnapshot snapshot) =>
     );
 
 void main() {
+  test(
+    'cost reconnect adopts a lower revision from the new owner epoch',
+    () async {
+      final transport = _BootstrapTopicTransport();
+      final client = _client(transport, 'cost-owner-epoch');
+      client.applyBootstrap(await transport.readBootstrap());
+      const topic = SessionCostsTopic(rootThreadId: 'root');
+      final lease = client.channels.acquireSessionCosts(topic.rootThreadId);
+      final first = await transport.opened(0);
+      SessionCostsStateView costs(String epoch, int revision) =>
+          SessionCostsStateView(
+            rootThreadId: topic.rootThreadId,
+            revision: revision,
+            source: (
+              ownerEpoch: epoch,
+              sessionId: 'session',
+              archived: false,
+              ledgerRevision: BigInt.from(revision),
+              directoryRevision: BigInt.zero,
+              admittedTicket: BigInt.zero,
+              processedTicket: BigInt.zero,
+              writerStatusRevision: BigInt.zero,
+            ),
+          );
+      ProductTopicBaselineFrame baseline(SessionCostsStateView state) =>
+          ProductTopicBaselineFrame(
+            topic: topic,
+            revision: state.revision,
+            state: SessionCostsBaseline(state),
+          );
+
+      final previous = costs(transport.epoch, 30);
+      await first.emit(baseline(previous));
+      final mirror = client.existingSessionCosts(topic.rootThreadId)!;
+      expect(mirror.state.value, previous);
+
+      transport.epoch = 'epoch-reopened';
+      client.applyBootstrap(await transport.readBootstrap());
+      client.applySessionCosts(previous);
+      expect(mirror.state.loaded, isFalse);
+      final second = await transport.opened(1);
+      final current = costs(transport.epoch, 1);
+      await second.emit(baseline(current));
+      expect(mirror.state.value, current);
+      await lease.release();
+    },
+  );
+
   test('retiring cost demand releases one hundred scoped mirrors', () async {
     final transport = _TopicTransport();
     final client = _client(transport, 'repeated-cost-demand');
