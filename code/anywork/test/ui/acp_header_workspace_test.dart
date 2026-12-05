@@ -217,7 +217,7 @@ void main() {
         lifecycleRoot: ClientScope(
           owner: 'header-test',
           resourceTrace: (_, _, owner, _, phase) {
-            if (owner == 'costs:session') detailsPhases.add(phase);
+            if (owner == 'costs:root-thread') detailsPhases.add(phase);
           },
         ),
       );
@@ -234,16 +234,31 @@ void main() {
         ),
         actual: CostTotals.empty,
       );
-      void publish(int revision, CostSummary costs, {bool pending = false}) {
+      void publish(
+        int revision,
+        CostSummary costs, {
+        bool pending = false,
+        int? ledgerRevision,
+      }) {
         graph.client
-            .sessionCosts(root.sessionId)
+            .sessionCosts(root.threadId)
             .apply(
               SessionCostsStateView(
-                rootThreadId: root.sessionId,
+                rootThreadId: root.threadId,
                 revision: revision,
                 statisticsPending: pending,
+                source: (
+                  ownerEpoch: 'fixture',
+                  sessionId: root.sessionId,
+                  archived: false,
+                  ledgerRevision: BigInt.from(ledgerRevision ?? revision),
+                  directoryRevision: BigInt.zero,
+                  admittedTicket: BigInt.zero,
+                  processedTicket: BigInt.zero,
+                  writerStatusRevision: BigInt.zero,
+                ),
                 cost: SessionCostView(
-                  rootThreadId: root.sessionId,
+                  rootThreadId: root.threadId,
                   costs: costs,
                   purposeCosts: [
                     PurposeCostView(purpose: 'turn', costs: costs),
@@ -260,9 +275,7 @@ void main() {
         groups: [(id: name, utcDay: null, costs: costs)],
       );
 
-      final selected = graph.client.channels.acquireSessionCosts(
-        root.sessionId,
-      );
+      final selected = graph.client.channels.acquireSessionCosts(root.threadId);
       addTearDown(
         () => pumpClientFuture(
           tester,
@@ -295,7 +308,7 @@ void main() {
       expect(transport.reads, isEmpty);
       expect(
         graph.client.channels
-            .activeTopicRefCountViews()['sessionCosts:session'],
+            .activeTopicRefCountViews()['sessionCosts:root-thread'],
         2,
       );
       expect(detailsPhases, [
@@ -343,6 +356,9 @@ void main() {
       expect(find.text('FIRST ACCOUNT'), findsNothing);
       expect(find.text('UPDATED ACCOUNT'), findsOneWidget);
       expect(find.text(l10n.costAccountGroupsUnaligned), findsNothing);
+      publish(12, refreshed, ledgerRevision: 11);
+      await tester.pump();
+      expect(transport.reads, hasLength(2));
       await tester.tap(find.text(l10n.costPurposeMain));
       await tester.pumpAndSettle();
       expect(
@@ -357,13 +373,13 @@ void main() {
       );
       expect(
         graph.client.channels
-            .activeTopicRefCountViews()['sessionCosts:session'],
+            .activeTopicRefCountViews()['sessionCosts:root-thread'],
         1,
       );
       await tester.pumpWidget(
         _host(
           _header(
-            row: root.copyWith(sessionId: 'other'),
+            row: root.copyWith(threadId: 'other-thread', sessionId: 'other'),
             project: _project,
           ),
           graph: graph,
@@ -375,7 +391,7 @@ void main() {
         transport.reads.every((read) => read.query.sessionId == root.sessionId),
         isTrue,
       );
-      publish(12, partialUsdCosts);
+      publish(13, partialUsdCosts);
       await tester.pump();
       expect(transport.reads, hasLength(3));
       final late = transport.reads.last.result;
@@ -392,7 +408,7 @@ void main() {
         tester,
         () =>
             !graph.client.channels.activeTopicRefCountViews().containsKey(
-              'sessionCosts:session',
+              'sessionCosts:root-thread',
             ) &&
             detailsPhases.last == ClientResourcePhase.releaseCompleted,
         'dialog releases its session topic',
@@ -413,7 +429,7 @@ void main() {
     final graph = _testGraph(tester);
     final root = _root(acp: false);
     final chip = find.byKey(StudioDriverKeys.sessionCost);
-    final store = graph.client.sessionCosts(root.sessionId);
+    final store = graph.client.sessionCosts(root.threadId);
     await tester.pumpWidget(
       _host(
         _header(row: root, project: _project, agents: [_nativeAgent]),
@@ -442,7 +458,7 @@ void main() {
     expectUnresolved(l10n.sessionCostReadFailed);
     expect(insideChip(find.text(l10n.statusCost)), findsNothing);
     store.apply(
-      SessionCostsStateView(rootThreadId: root.sessionId, revision: 10),
+      SessionCostsStateView(rootThreadId: root.threadId, revision: 10),
     );
     await tester.pump();
     expect(insideChip(find.text(l10n.statusCost)), findsOneWidget);
@@ -454,14 +470,14 @@ void main() {
     await tester.pumpWidget(
       _host(
         _header(
-          row: root.copyWith(sessionId: 'next'),
+          row: root.copyWith(threadId: 'next', sessionId: 'next-session'),
           project: _project,
         ),
         graph: graph,
       ),
     );
     store.apply(
-      SessionCostsStateView(rootThreadId: root.sessionId, revision: 11),
+      SessionCostsStateView(rootThreadId: root.threadId, revision: 11),
     );
     await tester.pump();
     expectUnresolved(l10n.sessionCostUnavailable);
@@ -496,7 +512,7 @@ void main() {
     await tester.pumpWidget(
       _host(
         _header(
-          row: root.copyWith(sessionId: 'next'),
+          row: root.copyWith(threadId: 'next', sessionId: 'next-session'),
           project: _project,
         ),
         graph: replacement,

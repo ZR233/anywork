@@ -195,7 +195,7 @@ void main() {
         'initial rows',
       );
       final channels = graph.client.channels;
-      const costTopic = 'sessionCosts:session-A';
+      const costTopic = 'sessionCosts:A';
       expect(
         channels.activeTopicRefCountViews().keys.where(
           (key) => key.startsWith('sessionCosts:'),
@@ -212,7 +212,7 @@ void main() {
         () => channels.activeTopicRefCountViews()[costTopic] == 1,
         'hover mounts exactly one cost demand',
       );
-      final sharedCosts = channels.acquireSessionCosts('session-A');
+      final sharedCosts = channels.acquireSessionCosts('A');
       addTearDown(
         () => pumpClientFuture(
           tester,
@@ -567,13 +567,14 @@ void main() {
   );
 
   testWidgets(
-    'narrow session hover can scroll through all currencies and releases its topic',
+    'narrow archived session hover shows all currencies and releases its root topic',
     (tester) async {
       tester.view
         ..devicePixelRatio = 1
         ..physicalSize = const Size(440, 280);
       addTearDown(tester.view.reset);
       final row = _row('A').copyWith(
+        archived: true,
         title: '中文长标题用于验证悬浮详情在高倍率字号和矮窗口中仍可滚动',
         workspacePath: '/${List.filled(48, '长工作目录').join('/')}',
       );
@@ -584,7 +585,7 @@ void main() {
           owner: 'hover-test',
           resourceTrace: (id, _, owner, ownership, phase) {
             phases.putIfAbsent(owner, () => []).add(phase);
-            if (owner == 'topic:sessionCosts:${row.sessionId}') {
+            if (owner == 'topic:sessionCosts:${row.threadId}') {
               topicResourceIds.add(id);
             }
             if (ownership == ClientOwnership.owned &&
@@ -600,13 +601,13 @@ void main() {
       );
       void publish(int revision, String dollars) {
         graph.client
-            .sessionCosts(row.sessionId)
+            .sessionCosts(row.threadId)
             .apply(
               SessionCostsStateView(
-                rootThreadId: row.sessionId,
+                rootThreadId: row.threadId,
                 revision: revision,
                 cost: SessionCostView(
-                  rootThreadId: row.sessionId,
+                  rootThreadId: row.threadId,
                   costs: CostSummary(
                     standard: CostTotals(
                       amounts: [
@@ -654,6 +655,7 @@ void main() {
                 hostApps: _apps,
                 onSelect: (_) => selected = true,
                 onAction: (_, _) {},
+                archived: true,
               ),
             ),
             width: 220,
@@ -673,16 +675,15 @@ void main() {
       await mouse.addPointer(location: rowPosition);
       await tester.pump(const Duration(milliseconds: 200));
       await tester.pumpAndSettle();
-      final sessionId = row.sessionId;
+      final rootThreadId = row.threadId;
       final costOwners = [
-        'costs:$sessionId',
-        'topic:sessionCosts:$sessionId',
+        'costs:$rootThreadId',
+        'topic:sessionCosts:$rootThreadId',
         'owned cost source',
       ];
       expect(graph.client.selection.state.selectedThreadId, isNull);
       expect(
-        graph.client.channels
-            .activeTopicRefCountViews()['sessionCosts:session-A'],
+        graph.client.channels.activeTopicRefCountViews()['sessionCosts:A'],
         1,
       );
       publish(20, '1.235');
@@ -727,7 +728,7 @@ void main() {
         tester,
         () =>
             !graph.client.channels.activeTopicRefCountViews().containsKey(
-              'sessionCosts:session-A',
+              'sessionCosts:A',
             ) &&
             costOwners.every(
               (owner) =>
@@ -744,7 +745,7 @@ void main() {
         ]);
       }
       await tester.tapAt(rowPosition);
-      expect(selected, isTrue);
+      expect(selected, isFalse);
       expect(tester.takeException(), isNull);
     },
   );

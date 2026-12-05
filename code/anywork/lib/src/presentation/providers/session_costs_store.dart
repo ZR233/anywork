@@ -44,22 +44,24 @@ CanonicalClockState<SessionCostsStateView> sessionCostsStore(
 }
 
 final _sessionCostsDemandProvider = Provider.autoDispose
-    .family<SessionCostsStore, String>((ref, sessionId) {
+    .family<SessionCostsStore, String>((ref, rootThreadId) {
       final client = ref.watch(anyworkClientProvider);
       useClientResource(
         ref,
-        () => client.channels.acquireSessionCosts(sessionId),
-        owner: 'costs:$sessionId',
+        () => client.channels.acquireSessionCosts(rootThreadId),
+        owner: 'costs:$rootThreadId',
       );
       // Acquiring the topic installs its mirror before the first read.
-      return client.existingSessionCosts(sessionId)!;
+      return client.existingSessionCosts(rootThreadId)!;
     });
 
 /// Mounted details share the demand while their read-only state is refreshed.
 final visibleSessionCostsProvider = Provider.autoDispose
     .family<CanonicalClockState<SessionCostsStateView>, String>(
-      (ref, sessionId) =>
-          _observeCosts(ref, ref.watch(_sessionCostsDemandProvider(sessionId))),
+      (ref, rootThreadId) => _observeCosts(
+        ref,
+        ref.watch(_sessionCostsDemandProvider(rootThreadId)),
+      ),
     );
 
 CanonicalClockState<SessionCostsStateView> _observeCosts(

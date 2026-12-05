@@ -98,7 +98,11 @@ class SessionHeader extends ConsumerWidget {
                   },
                 ),
               ],
-              if (thread != null) _SessionCostChip(sessionId: thread.sessionId),
+              if (thread != null)
+                _SessionCostChip(
+                  rootThreadId: thread.threadId,
+                  sessionId: thread.sessionId,
+                ),
               if (hasWorkspaceTarget) _SessionOpenWorkspaceMenu(state: state),
             ],
           );
@@ -134,14 +138,15 @@ class SessionHeader extends ConsumerWidget {
 }
 
 class _SessionCostChip extends ConsumerWidget {
-  const _SessionCostChip({required this.sessionId});
+  const _SessionCostChip({required this.rootThreadId, required this.sessionId});
 
+  final String rootThreadId;
   final String sessionId;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final summary = ref.watch(
-      sessionCostsStoreProvider(sessionId).select((clock) {
+      sessionCostsStoreProvider(rootThreadId).select((clock) {
         final state = clock.value;
         if (clock.sync.phase == DomainSyncPhase.failed ||
             state?.readFailed == true) {
@@ -173,7 +178,10 @@ class _SessionCostChip extends ConsumerWidget {
       ),
       onPressed: () => showDialog<void>(
         context: context,
-        builder: (context) => _SessionCostDetails(sessionId: sessionId),
+        builder: (context) => _SessionCostDetails(
+          rootThreadId: rootThreadId,
+          sessionId: sessionId,
+        ),
       ),
       child: switch (summary) {
         final CostTotals totals => CostSummaryReadout(totals: totals),
@@ -190,13 +198,17 @@ class _SessionCostChip extends ConsumerWidget {
 enum _SessionCostAvailability { loading, unavailable, failed }
 
 class _SessionCostDetails extends ConsumerWidget {
-  const _SessionCostDetails({required this.sessionId});
+  const _SessionCostDetails({
+    required this.rootThreadId,
+    required this.sessionId,
+  });
 
+  final String rootThreadId;
   final String sessionId;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final clock = ref.watch(visibleSessionCostsProvider(sessionId));
+    final clock = ref.watch(visibleSessionCostsProvider(rootThreadId));
     final state = clock.value;
     final cost = state?.cost;
     final failed = clock.sync.phase == DomainSyncPhase.failed;
@@ -233,6 +245,7 @@ class _SessionCostDetails extends ConsumerWidget {
                 title: Text(l10n.costAccountTotals),
                 children: [
                   _SessionAccountCostGroups(
+                    rootThreadId: rootThreadId,
                     sessionId: sessionId,
                     displayedCosts: cost?.costs ?? CostSummary.empty,
                   ),
@@ -247,10 +260,12 @@ class _SessionCostDetails extends ConsumerWidget {
 
 class _SessionAccountCostGroups extends ConsumerWidget {
   const _SessionAccountCostGroups({
+    required this.rootThreadId,
     required this.sessionId,
     required this.displayedCosts,
   });
 
+  final String rootThreadId;
   final String sessionId;
   final CostSummary displayedCosts;
 
@@ -265,8 +280,11 @@ class _SessionAccountCostGroups extends ConsumerWidget {
       groupBy: UsageCostGroupBy.account,
     );
     ref.listen(
-      visibleSessionCostsProvider(sessionId)
-          .select((state) => state.value?.revision),
+      visibleSessionCostsProvider(rootThreadId).select(
+        (clock) =>
+            clock.value?.source?.ledgerRevision ??
+            BigInt.from(clock.value?.revision ?? 0),
+      ),
       (_, _) => ref.invalidate(costLedgerProvider(query)),
     );
     final ledger = ref.watch(costLedgerProvider(query));

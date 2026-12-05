@@ -6,7 +6,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../presentation/providers/client_provider.dart';
-import '../../../presentation/providers/cost_ledger_provider.dart';
 import '../../../presentation/providers/session_costs_store.dart';
 import '../../../shared/billing/cost_overview.dart';
 import '../../../l10n/studio_l10n.dart';
@@ -322,9 +321,8 @@ class SidebarThreadConnector extends ConsumerWidget {
         costDetailsBuilder: row.parentAgentId != null
             ? null
             : (_, compact) => _SidebarSessionCostDetails(
-                key: ValueKey((row.sessionId, archived)),
-                sessionId: row.sessionId,
-                archived: archived,
+                key: ValueKey(row.threadId),
+                rootThreadId: row.threadId,
                 compact: compact,
               ),
         onSelect: () => onSelect(row),
@@ -337,38 +335,16 @@ class SidebarThreadConnector extends ConsumerWidget {
 class _SidebarSessionCostDetails extends ConsumerWidget {
   const _SidebarSessionCostDetails({
     super.key,
-    required this.sessionId,
-    required this.archived,
+    required this.rootThreadId,
     required this.compact,
   });
 
-  final String sessionId;
-  final bool archived;
+  final String rootThreadId;
   final bool compact;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    if (archived) {
-      final ledger = ref.watch(
-        costLedgerProvider((
-          sessionId: sessionId,
-          startUtc: null,
-          endUtc: null,
-          groupBy: UsageCostGroupBy.account,
-        )),
-      );
-      if (ledger.hasError) return _costSection(context, readFailed: true);
-      final projection = ledger.value;
-      if (projection == null) return _costSection(context, loading: true);
-      return _costSection(
-        context,
-        costs: projection.costs,
-        pending: projection.health.statisticsPending,
-        gap: projection.health.statisticsGap,
-        readFailed: projection.health.readFailed,
-      );
-    }
-    final clock = ref.watch(visibleSessionCostsProvider(sessionId));
+    final clock = ref.watch(visibleSessionCostsProvider(rootThreadId));
     final state = clock.value;
     final failed = clock.sync.phase == DomainSyncPhase.failed;
     return _costSection(
