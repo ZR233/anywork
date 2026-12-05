@@ -3585,6 +3585,7 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
         CostAssessment, CostEvidence, CostValue, Currency, Money, UsageCosts, parse_decimal,
     };
     use pl_model::runtime::{ModelSubAttemptReceipt, SETTLEMENT_VERSION, model_sub_attempt_id};
+    use sea_orm::TransactionTrait;
 
     let temp = tempfile::tempdir()?;
     let home = temp.path().join("home");
@@ -3819,8 +3820,8 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
     assert_eq!(source.ledger_revision, prior_source.ledger_revision);
     assert_eq!(read.cost.as_ref(), Some(&prior));
 
-    // Deletion can commit after a successful SQL read. The admitted request
-    // rejects that cut, and the already registered observation sees the removal.
+    // Archive wakes the established observer. Delete while that same observation
+    // is paused after its SQL read and require a clear frame on its original lease.
     let removed = runtime
         .create_thread(&project.id, "Delete during cost read")
         .await?;
@@ -3834,6 +3835,13 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
         removal.recv().await?,
         Some(crate::StudioProductFrame::Baseline(_))
     ));
+    let cost_leases = calls.session_cost_registration_count();
+    let directory = &runtime.agent_facility.product_events;
+    let directory_leases = directory.session_cost_directory_registration_count();
+    runtime
+        .archive_thread("wake-cost-read".into(), removed.id.clone())
+        .await?
+        .context("archive should wake the costs observer")?;
     let pause = runtime.statistics().pause_after_session_cost_sql();
     let remove_during_read = async {
         pause.wait().await;
@@ -3843,20 +3851,17 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
         pause.wait().await;
         result
     };
-    let (read, removed) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        tokio::join!(
-            runtime.read_session_costs(&removed_session),
-            remove_during_read
-        )
+    let (event, removed) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::join!(removal.recv(), remove_during_read)
     })
     .await?;
     removed?.context("permanent deletion should commit")?;
-    let error = read.expect_err("the removed directory identity cannot validate the SQL result");
+    assert_eq!(calls.session_cost_registration_count(), cost_leases);
     assert_eq!(
-        error.downcast_ref::<crate::StudioError>().unwrap().code,
-        crate::StudioErrorCode::StaleRevision
+        directory.session_cost_directory_registration_count(),
+        directory_leases
     );
-    let event = tokio::time::timeout(std::time::Duration::from_secs(5), removal.recv()).await??;
+    let event = event?;
     let Some(crate::StudioProductFrame::Event(event)) = event else {
         anyhow::bail!("the registered observation must receive the removal");
     };
@@ -3867,7 +3872,6 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
     assert!(state.source.context("removal cut")?.session_id.is_none());
     drop(removal);
 
-    let versions = calls.subscribe_materials().borrow().versions;
     let calls_db = sea_orm::Database::connect(
         sqlite_file_options(
             &runtime.store.paths().calls_database(),
@@ -3877,6 +3881,85 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
         .await?,
     )
     .await?;
+    let mut pending = runtime
+        .subscribe_product_topic(StudioProductTopic::SessionCosts {
+            root_thread_id: other.session_id.to_string(),
+        })
+        .await?;
+    assert!(matches!(
+        pending.recv().await?,
+        Some(crate::StudioProductFrame::Baseline(_))
+    ));
+    runtime
+        .archive_thread(
+            "archive-for-pending-cut".into(),
+            other.thread_id.to_string(),
+        )
+        .await?
+        .context("archive should wake the pending observer")?;
+    // A write reservation keeps admission pending while the reader takes its next cut.
+    let reservation = calls_db
+        .begin_with_options(sea_orm::TransactionOptions {
+            sqlite_transaction_mode: Some(sea_orm::SqliteTransactionMode::Immediate),
+            ..Default::default()
+        })
+        .await?;
+    let pause = runtime.statistics().pause_after_session_cost_sql();
+    let admit_during_read = async {
+        pause.wait().await;
+        let ticket = submit(
+            other.session_id.as_str(),
+            other.thread_id.as_str(),
+            other.agent_id.as_str(),
+            "cost-root-b-pending-cut",
+        );
+        pause.wait().await;
+        ticket
+    };
+    let (next, ticket) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::join!(pending.recv(), admit_during_read)
+    })
+    .await?;
+    let Some(crate::StudioProductFrame::Event(event)) = next? else {
+        anyhow::bail!("the competing write admission must stay on the same observation");
+    };
+    let crate::StudioProductEventKind::SessionCostsChanged(state) = event.kind else {
+        anyhow::bail!("expected pending costs after the competing admission");
+    };
+    assert!(state.statistics_pending);
+    assert!(state.source.context("pending source cut")?.archived);
+    let ticket = ticket?;
+    reservation.rollback().await?;
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        calls
+            .subscribe_processed_ticket()
+            .wait_for(|done| *done >= ticket),
+    )
+    .await??;
+    let Some(crate::StudioProductFrame::Event(event)) =
+        tokio::time::timeout(std::time::Duration::from_secs(5), pending.recv()).await??
+    else {
+        anyhow::bail!("expected committed costs on the original lease");
+    };
+    let crate::StudioProductEventKind::SessionCostsChanged(state) = event.kind else {
+        anyhow::bail!("expected the settled scope state");
+    };
+    assert!(!state.statistics_pending);
+    assert_eq!(
+        state
+            .cost
+            .context("settled session costs")?
+            .costs
+            .standard
+            .amounts[0]
+            .known_amount,
+        parse_decimal("1.25")?
+    );
+    drop(pending);
+    runtime.restore_thread(other.thread_id.to_string()).await?;
+
+    let versions = calls.subscribe_materials().borrow().versions;
     let original = calls_db
         .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Sqlite,
@@ -3914,7 +3997,18 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
         0
     );
 
+    #[cfg(feature = "benchmarks")]
+    let before_full_state = calls.observation().snapshot();
     let full_state = serde_json::to_value(runtime.read_state().await?)?;
+    #[cfg(feature = "benchmarks")]
+    assert_eq!(
+        calls
+            .observation()
+            .snapshot()
+            .since(&before_full_state)
+            .counters["sql_summary_read"],
+        1
+    );
     assert_eq!(full_state["sessionCostErrors"].as_array().unwrap().len(), 1);
     let failed = &full_state["sessionCostErrors"][0];
     assert_eq!(failed["sessionId"], root.id);
@@ -3937,11 +4031,11 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
         .context("second root is readable")?;
     assert_eq!(
         other_costs.costs.standard.amounts[0].known_amount,
-        parse_decimal("1.00")?
+        parse_decimal("1.25")?
     );
     assert_eq!(
         other_costs.costs.actual.amounts[0].known_amount,
-        parse_decimal("0.40")?
+        parse_decimal("0.50")?
     );
     #[cfg(feature = "benchmarks")]
     assert_eq!(

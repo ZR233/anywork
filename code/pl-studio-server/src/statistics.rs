@@ -766,11 +766,11 @@ mod tests {
             .await?;
             db.close().await?;
 
+            let app = AppState::new(runtime.clone(), CancellationToken::new());
+            let slots = app.streams.clone();
+            let available = slots.available_permits();
             let (router, _) = crate::routes::api_router()
-                .with_state(AppState::new(
-                    runtime.clone(),
-                    tokio_util::sync::CancellationToken::new(),
-                ))
+                .with_state(app)
                 .split_for_parts();
             let response = router
                 .clone()
@@ -802,6 +802,73 @@ mod tests {
             assert_eq!(state["sessionCostErrors"][0]["error"]["code"], "storage");
             assert!(state["settingsConfig"].is_object());
             assert!(state["threadDirectory"].is_object());
+
+            let uri = format!("/api/v1/events/product?topic=sessionCosts&rootThreadId={healthy}");
+            let response = router
+                .clone()
+                .oneshot(Request::builder().uri(uri).body(Body::empty())?)
+                .await?;
+            assert_eq!(response.status(), StatusCode::OK);
+            let mut costs = response.into_body().into_data_stream();
+            let mut buffered = Vec::new();
+            // Leave the capacity-one body unread while the directory changes.
+            runtime
+                .archive_thread("sse-archive-costs".into(), healthy.clone())
+                .await?
+                .context("archive the observed session")?;
+            let (name, _, _) = tokio::time::timeout(
+                Duration::from_secs(5),
+                next_frame(&mut costs, &mut buffered),
+            )
+            .await??
+            .context("costs baseline")?;
+            assert_eq!(name, "baseline");
+            let (name, _, archived) = tokio::time::timeout(
+                Duration::from_secs(5),
+                next_frame(&mut costs, &mut buffered),
+            )
+            .await??
+            .context("archived costs update")?;
+            assert_eq!(name, "event");
+            assert_eq!(
+                archived["kind"]["sessionCostsChanged"]["source"]["archived"],
+                true
+            );
+            // Change the selected session repeatedly with its capacity-one body paused.
+            runtime.restore_thread(healthy.clone()).await?;
+            runtime
+                .archive_thread("sse-archive-costs-again".into(), healthy.clone())
+                .await?
+                .context("archive the restored session")?;
+            runtime
+                .delete_thread("sse-delete-costs".into(), healthy.clone())
+                .await?
+                .context("delete the observed session")?;
+            let removed = tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    let (name, _, frame) = next_frame(&mut costs, &mut buffered)
+                        .await?
+                        .context("same SSE stream clears deleted costs")?;
+                    assert_eq!(
+                        name, "event",
+                        "slow session-cost receivers keep their stream"
+                    );
+                    let frame = &frame["kind"]["sessionCostsChanged"];
+                    assert_eq!(frame["rootThreadId"], healthy);
+                    if frame["source"]["sessionId"].is_null() {
+                        break Ok::<_, anyhow::Error>(frame.clone());
+                    }
+                }
+            })
+            .await??;
+            assert!(removed["cost"].is_null());
+            drop(costs);
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while slots.available_permits() != available {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await?;
 
             let topic = "/api/v1/events/product?topic=modelPerformance";
             let response = router

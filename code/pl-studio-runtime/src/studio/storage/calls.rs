@@ -1221,6 +1221,19 @@ impl CallsStore {
         .await
     }
 
+    pub(crate) async fn read_session_cost_rollups(
+        &self,
+        sessions: &[&pl_protocol::SessionId],
+    ) -> Result<BTreeMap<String, Result<SessionCostRollupRead>>> {
+        summary::read_session_rollups_for(
+            &self.writer.db,
+            sessions,
+            #[cfg(feature = "benchmarks")]
+            &self.writer.observation,
+        )
+        .await
+    }
+
     pub(crate) async fn read_performance_statistics(&self) -> Result<PerformanceStatisticsRead> {
         let tx = self.writer.db.begin().await?;
         #[cfg(feature = "benchmarks")]

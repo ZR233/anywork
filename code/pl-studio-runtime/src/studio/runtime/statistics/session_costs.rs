@@ -10,12 +10,12 @@ use super::super::pull_observation::{PullObservation, PullSignal, PullStep};
 use super::StatisticsService;
 use crate::studio::product_event_bus::ThreadMetadataSignal;
 use crate::studio::storage::calls::{
-    CallsMaterialProgress, CallsStore, SessionCostRollup, SessionCostSignal,
+    CallsMaterialProgress, CallsStore, SessionCostRollup, SessionCostRollupRead, SessionCostSignal,
 };
 use crate::studio::{ProductEventBus, unix_seconds};
 use crate::{
-    StudioError, StudioErrorCode, StudioPurposeCostSnapshot, StudioSessionCostSnapshot,
-    StudioSessionCostsSource, StudioSessionCostsState,
+    StudioError, StudioErrorCode, StudioPurposeCostSnapshot, StudioSessionCostReadFailure,
+    StudioSessionCostSnapshot, StudioSessionCostsSource, StudioSessionCostsState,
 };
 
 struct WriterCut {
@@ -41,6 +41,78 @@ impl WriterCut {
                 .is_some_and(|id| calls.session_costs_pending(id, progress.processed_ticket)),
         }
     }
+}
+
+struct CostQueryCut {
+    directory_clock: u64,
+    session: Option<(String, bool)>,
+    writer: WriterCut,
+}
+
+impl CostQueryCut {
+    fn capture(
+        events: &ProductEventBus,
+        calls: &CallsStore,
+        progress: &CallsMaterialProgress,
+        session_id: &SessionId,
+    ) -> Self {
+        let (directory_clock, session) = events.session_cost_directory(session_id);
+        let writer = WriterCut::read(calls, progress, session.as_ref().map(|_| session_id));
+        Self {
+            directory_clock,
+            session,
+            writer,
+        }
+    }
+
+    fn accept(
+        self,
+        after: Self,
+        session_id: &SessionId,
+        material: SessionCostRollupRead,
+    ) -> Result<CostRead> {
+        if self.session != after.session
+            || self.writer.pending != after.writer.pending
+            || self.writer.status != after.writer.status
+        {
+            return Err(StudioError::new(
+                StudioErrorCode::StaleRevision,
+                "The session or call writer changed during the costs read",
+                true,
+            )
+            .into());
+        }
+        if let Some(rollup) = &material.rollup {
+            ensure!(
+                self.session.is_some() && rollup.session_id == session_id.as_str(),
+                "session cost row identity does not match the directory"
+            );
+        }
+        Ok(CostRead {
+            version: CostVersion {
+                ledger: material.scope_revision,
+                session: after.session,
+                writer_status: self.writer.status,
+                pending: self.writer.pending,
+            },
+            directory_clock: after.directory_clock,
+            ledger_clock: material.ledger_clock,
+            // The writer cut before SQL is a completed lower bound for the material.
+            writer: self.writer,
+            cost: material
+                .rollup
+                .map(|rollup| session_cost_snapshot(session_id, rollup)),
+        })
+    }
+}
+
+fn cost_read_error(error: anyhow::Error) -> StudioError {
+    tracing::warn!(%error, "unable to read committed session costs");
+    StudioError::new(
+        StudioErrorCode::Storage,
+        "Unable to read session costs",
+        true,
+    )
 }
 
 #[derive(PartialEq, Eq)]
@@ -136,23 +208,14 @@ impl StatisticsService {
         self.ensure_open().map_err(StudioError::from)?;
         let calls = &self.inner.calls;
         let progress = calls.subscribe_materials();
-        let before = events.session_cost_directory(session_id);
-        if missing_is_error && before.1.is_none() {
+        let before = CostQueryCut::capture(events, calls, &progress.borrow(), session_id);
+        if missing_is_error && before.session.is_none() {
             return Err(StudioError::not_found("session costs").into());
         }
-        let scope = before.1.as_ref().map(|_| session_id);
-        let before_writer = WriterCut::read(calls, &progress.borrow(), scope);
         let material = calls
-            .read_session_cost_rollup(scope)
+            .read_session_cost_rollup(before.session.as_ref().map(|_| session_id))
             .await
-            .map_err(|error| {
-                tracing::warn!(%error, "unable to read committed session costs");
-                StudioError::new(
-                    StudioErrorCode::Storage,
-                    "Unable to read session costs",
-                    true,
-                )
-            })?;
+            .map_err(cost_read_error)?;
         #[cfg(test)]
         {
             let pause = self.inner.after_cost_sql.lock().unwrap().take();
@@ -161,40 +224,8 @@ impl StatisticsService {
                 barrier.wait().await;
             }
         }
-        let writer = WriterCut::read(calls, &progress.borrow(), scope);
-        let after = events.session_cost_directory(session_id);
-        if before.1 != after.1
-            || before_writer.pending != writer.pending
-            || before_writer.status != writer.status
-        {
-            return Err(StudioError::new(
-                StudioErrorCode::StaleRevision,
-                "The session or call writer changed during the costs read",
-                true,
-            )
-            .into());
-        }
-        if let Some(rollup) = &material.rollup {
-            ensure!(
-                Some(rollup.session_id.as_str()) == scope.map(SessionId::as_str),
-                "session cost row identity does not match the directory"
-            );
-        }
-        Ok(CostRead {
-            version: CostVersion {
-                ledger: material.scope_revision,
-                session: after.1,
-                writer_status: writer.status,
-                pending: writer.pending,
-            },
-            directory_clock: after.0,
-            ledger_clock: material.ledger_clock,
-            // Progress before the SQL read is the completed lower bound for this material.
-            writer: before_writer,
-            cost: material
-                .rollup
-                .map(|rollup| session_cost_snapshot(session_id, rollup)),
-        })
+        let after = CostQueryCut::capture(events, calls, &progress.borrow(), session_id);
+        before.accept(after, session_id, material)
     }
 }
 
@@ -208,6 +239,70 @@ impl StudioRuntime {
             .await?
             .into_state(session_id, &self.owner_epoch)
             .map(|(state, _)| state)
+    }
+
+    pub(in crate::studio::runtime) async fn read_full_state_costs(
+        &self,
+        session_ids: Vec<SessionId>,
+    ) -> (
+        Vec<StudioSessionCostsState>,
+        Vec<StudioSessionCostReadFailure>,
+    ) {
+        let events = &self.agent_facility.product_events;
+        let calls = &self.statistics.inner.calls;
+        let progress = calls.subscribe_materials();
+        let before_progress = progress.borrow().clone();
+        let cuts: Vec<_> = session_ids
+            .into_iter()
+            .filter_map(|id| {
+                let cut = CostQueryCut::capture(events, calls, &before_progress, &id);
+                cut.session.is_some().then_some((id, cut))
+            })
+            .collect();
+        let keys: Vec<_> = cuts.iter().map(|(id, _)| id).collect();
+        let rows = match self.statistics.ensure_open() {
+            Ok(()) => calls
+                .read_session_cost_rollups(&keys)
+                .await
+                .map_err(cost_read_error),
+            Err(error) => Err(StudioError::from(error)),
+        };
+        let (mut costs, mut failures) = (Vec::new(), Vec::new());
+        let mut rows = match rows {
+            Ok(rows) => rows,
+            Err(error) => {
+                failures.extend(cuts.into_iter().map(|(session_id, _)| {
+                    StudioSessionCostReadFailure {
+                        session_id,
+                        error: error.clone(),
+                    }
+                }));
+                return (costs, failures);
+            }
+        };
+        let after_progress = progress.borrow().clone();
+        for (id, before) in cuts {
+            let Some(material) = rows.remove(id.as_str()) else {
+                continue;
+            };
+            let after = CostQueryCut::capture(events, calls, &after_progress, &id);
+            if after.session.is_none() {
+                continue;
+            }
+            let result = material
+                .and_then(|material| before.accept(after, &id, material))
+                .and_then(|read| read.into_state(&id, &self.owner_epoch));
+            match result {
+                Ok((state, _)) => costs.push(state),
+                Err(error) => failures.push(StudioSessionCostReadFailure {
+                    session_id: id,
+                    error: error
+                        .downcast::<StudioError>()
+                        .unwrap_or_else(cost_read_error),
+                }),
+            }
+        }
+        (costs, failures)
     }
 
     pub(in crate::studio::runtime) fn observe_session_costs(
@@ -242,6 +337,21 @@ pub(in crate::studio::runtime) struct SessionCostsObservation {
 
 impl SessionCostsObservation {
     pub(in crate::studio::runtime) async fn next(&self) -> Result<Option<StudioSessionCostsState>> {
+        match self.next_read().await {
+            Err(error)
+                if error
+                    .downcast_ref::<StudioError>()
+                    .is_some_and(|error| error.code == StudioErrorCode::StaleRevision) =>
+            {
+                // The gate kept its current registration and marked the read pending.
+                // Bound the retry here so persistent contention still surfaces to transport.
+                self.next_read().await
+            }
+            other => other,
+        }
+    }
+
+    async fn next_read(&self) -> Result<Option<StudioSessionCostsState>> {
         self.pull
             .next_async(
                 StudioError::new(

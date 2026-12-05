@@ -128,6 +128,12 @@ pub(crate) async fn product_events(
                         return;
                     }
                 }
+                StudioProductFrame::Event(event) if pulls_costs => {
+                    if !send_json(&sender, &shutdown, "event", Some(&event.event_id), &event).await
+                    {
+                        return;
+                    }
+                }
                 StudioProductFrame::Event(event) => {
                     match try_send_json(&sender, "event", Some(&event.event_id), &event) {
                         Delivery::Sent => {}

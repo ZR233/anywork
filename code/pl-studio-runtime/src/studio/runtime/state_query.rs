@@ -1,9 +1,6 @@
 use anyhow::Result;
 
-use crate::{
-    StudioError, StudioErrorCode, StudioSessionCostReadFailure, StudioSkillsStateSnapshot,
-    StudioStateSnapshot, StudioThreadDirectoryPage,
-};
+use crate::{StudioSkillsStateSnapshot, StudioStateSnapshot, StudioThreadDirectoryPage};
 
 use super::StudioRuntime;
 
@@ -19,24 +16,13 @@ impl StudioRuntime {
             .read_thread_directory()
             .await?;
         if let Some(directory) = directory.state.value() {
-            for root in &directory.rows {
-                let session_id = pl_protocol::SessionId::new(root.session_id.as_str())?;
-                match self.read_session_costs(&session_id).await {
-                    Ok(cost) if cost.cost.is_some() => snapshot.session_costs.push(cost),
-                    Ok(_) => {}
-                    Err(error) => {
-                        let error = error.downcast::<StudioError>().unwrap_or_else(|error| {
-                            tracing::warn!(%error, %session_id, "failed to read full-state session costs");
-                            StudioError::new(StudioErrorCode::Storage, "Unable to read session costs", true)
-                        });
-                        if error.code != StudioErrorCode::NotFound {
-                            snapshot
-                                .session_cost_errors
-                                .push(StudioSessionCostReadFailure { session_id, error });
-                        }
-                    }
-                }
-            }
+            let ids = directory
+                .rows
+                .iter()
+                .map(|row| pl_protocol::SessionId::new(row.session_id.as_str()))
+                .collect::<Result<Vec<_>, _>>()?;
+            (snapshot.session_costs, snapshot.session_cost_errors) =
+                self.read_full_state_costs(ids).await;
         }
         Ok(snapshot)
     }
