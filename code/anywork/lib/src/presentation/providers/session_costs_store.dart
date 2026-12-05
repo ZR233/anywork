@@ -3,6 +3,7 @@ import 'package:anywork_client/studio_client.dart'
         CanonicalClockState,
         DomainSyncPhase,
         DomainSyncStatus,
+        SessionCostsStore,
         SessionCostsStateView;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
@@ -25,7 +26,7 @@ CanonicalClockState<SessionCostsStateView> sessionCostsStore(
       .watch(anyworkClientProvider)
       .existingSessionCosts(rootThreadId);
   if (owner != null) {
-    return observeClient(ref, owner.source, (_) => ref.invalidateSelf());
+    return _observeCosts(ref, owner);
   }
   final failure = observeClientDemand(
     ref,
@@ -42,17 +43,26 @@ CanonicalClockState<SessionCostsStateView> sessionCostsStore(
   );
 }
 
-/// A mounted cost detail borrows the canonical Client topic from selection.
-final visibleSessionCostsProvider = Provider.autoDispose
-    .family<CanonicalClockState<SessionCostsStateView>, String>((
-      ref,
-      sessionId,
-    ) {
+final _sessionCostsDemandProvider = Provider.autoDispose
+    .family<SessionCostsStore, String>((ref, sessionId) {
       final client = ref.watch(anyworkClientProvider);
       useClientResource(
         ref,
         () => client.channels.acquireSessionCosts(sessionId),
         owner: 'costs:$sessionId',
       );
-      return ref.watch(sessionCostsStoreProvider(sessionId));
+      // Acquiring the topic installs its mirror before the first read.
+      return client.sessionCosts(sessionId);
     });
+
+/// Mounted details share the demand while their read-only state is refreshed.
+final visibleSessionCostsProvider = Provider.autoDispose
+    .family<CanonicalClockState<SessionCostsStateView>, String>(
+      (ref, sessionId) =>
+          _observeCosts(ref, ref.watch(_sessionCostsDemandProvider(sessionId))),
+    );
+
+CanonicalClockState<SessionCostsStateView> _observeCosts(
+  Ref ref,
+  SessionCostsStore owner,
+) => observeClient(ref, owner.source, (_) => ref.invalidateSelf());

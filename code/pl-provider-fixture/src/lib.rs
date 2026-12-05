@@ -157,7 +157,7 @@ pub fn gui_markdown_answer() -> String {
 /// control/observation routes, and it verifies the real requests against them.
 /// The GUI side is driven by the operator runbook. `--delegation-driver`
 /// only records an optional script path in evidence; the harness does not launch it.
-pub const GUI_SCENARIOS: [&str; 37] = [
+pub const GUI_SCENARIOS: [&str; 38] = [
     "gui",
     "markdown-layout",
     "storage-compaction",
@@ -188,6 +188,7 @@ pub const GUI_SCENARIOS: [&str; 37] = [
     "timeline-history-20k",
     "wait-events",
     "conversation-read-work",
+    "sidebar-profile-load",
     "delegation-routing",
     "delegation-lifecycle",
     "delegation-window",
@@ -196,6 +197,31 @@ pub const GUI_SCENARIOS: [&str; 37] = [
     "delegation-review-feedback",
     "delegation-worktree",
 ];
+
+/// Five independent, paced streams. A one-agent run consumes just the first
+/// prompt, while the five-agent run consumes every prompt in order.
+pub fn sidebar_profile_script() -> Vec<Step> {
+    let chunks = vec!["Sidebar profile stream. "; 1_300];
+    (1..=5)
+        .map(|index| {
+            Step::prompt(
+                Protocol::ResponsesHttp,
+                format!("Sidebar profile agent {index}"),
+                index,
+                Reply::PacedEvents {
+                    initial_delay_ms: 0,
+                    step_millis: 200,
+                    events: responses_text_chunks(
+                        &chunks,
+                        &format!("sidebar-profile-{index}"),
+                        "fixture-model",
+                    ),
+                },
+            )
+            .optional()
+        })
+        .collect()
+}
 
 /// Root prompts consumed by the native Mode editor acceptance, in order.
 ///

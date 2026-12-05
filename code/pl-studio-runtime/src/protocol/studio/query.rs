@@ -25,6 +25,9 @@ pub struct ThreadDirectoryQuery {
     /// Membership excluded from the independent ordinary window.
     #[serde(default)]
     pub excluded_thread_ids: Vec<String>,
+    /// Discover matching workspace groups using the same search/filter rules.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub group_by_workspace: bool,
 }
 
 /// Immutable keyset demand. A boundary is a saved sort key, not a moving row ID.
@@ -57,6 +60,8 @@ pub struct ThreadDirectoryFrame {
     pub window: ThreadDirectoryWindow,
     pub stamp: super::ResourceStamp,
     pub thread_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workspace_ids: Vec<String>,
     pub next_cursor: Option<String>,
 }
 
@@ -82,6 +87,15 @@ impl ThreadDirectoryQuery {
     pub const MAX_ID_FILTER_ITEMS: usize = 64;
 
     pub fn normalized(mut self) -> Result<Self, super::StudioError> {
+        if self.group_by_workspace
+            && (self.workspace_id.is_some()
+                || self.thread_ids.is_some()
+                || !self.excluded_thread_ids.is_empty())
+        {
+            return Err(super::StudioError::invalid_argument(
+                "Workspace group queries cannot be scoped to individual threads or workspaces",
+            ));
+        }
         fn normalize(ids: &mut Vec<String>) -> Result<(), super::StudioError> {
             if ids.len() > ThreadDirectoryQuery::MAX_ID_FILTER_ITEMS
                 || ids.iter().any(|id| id.trim().is_empty())

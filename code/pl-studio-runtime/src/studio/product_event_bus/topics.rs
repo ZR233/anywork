@@ -441,6 +441,11 @@ impl TopicChannels {
 
     /// A query dependency can change without a Thread row delta.
     pub(super) fn notify(&mut self, topic: &StudioProductTopic) {
+        if *topic == StudioProductTopic::ThreadDirectory {
+            tracing::trace!(target: "studio_directory_profile",
+                observers = self.signals.sender(topic).map_or(0, watch::Sender::receiver_count),
+                "directory invalidation published");
+        }
         self.signals.wake(topic);
     }
 }

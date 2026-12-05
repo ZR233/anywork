@@ -22173,14 +22173,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 5)
-      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
+    if (arr.length != 6)
+      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
     return BridgeThreadDirectoryFrame(
       query: dco_decode_bridge_thread_directory_query(arr[0]),
       window: dco_decode_bridge_thread_directory_window(arr[1]),
       stamp: dco_decode_bridge_resource_stamp(arr[2]),
       threadIds: dco_decode_list_String(arr[3]),
-      nextCursor: dco_decode_opt_String(arr[4]),
+      workspaceIds: dco_decode_list_String(arr[4]),
+      nextCursor: dco_decode_opt_String(arr[5]),
     );
   }
 
@@ -22259,8 +22260,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 6)
-      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
+    if (arr.length != 7)
+      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
     return BridgeThreadDirectoryQuery(
       workspaceId: dco_decode_opt_String(arr[0]),
       search: dco_decode_opt_String(arr[1]),
@@ -22268,6 +22269,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       filter: dco_decode_bridge_thread_directory_filter(arr[3]),
       threadIds: dco_decode_opt_list_String(arr[4]),
       excludedThreadIds: dco_decode_list_String(arr[5]),
+      groupByWorkspace: dco_decode_bool(arr[6]),
     );
   }
 
@@ -42761,12 +42763,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_window = sse_decode_bridge_thread_directory_window(deserializer);
     var var_stamp = sse_decode_bridge_resource_stamp(deserializer);
     var var_threadIds = sse_decode_list_String(deserializer);
+    var var_workspaceIds = sse_decode_list_String(deserializer);
     var var_nextCursor = sse_decode_opt_String(deserializer);
     return BridgeThreadDirectoryFrame(
       query: var_query,
       window: var_window,
       stamp: var_stamp,
       threadIds: var_threadIds,
+      workspaceIds: var_workspaceIds,
       nextCursor: var_nextCursor,
     );
   }
@@ -42876,6 +42880,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_filter = sse_decode_bridge_thread_directory_filter(deserializer);
     var var_threadIds = sse_decode_opt_list_String(deserializer);
     var var_excludedThreadIds = sse_decode_list_String(deserializer);
+    var var_groupByWorkspace = sse_decode_bool(deserializer);
     return BridgeThreadDirectoryQuery(
       workspaceId: var_workspaceId,
       search: var_search,
@@ -42883,6 +42888,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       filter: var_filter,
       threadIds: var_threadIds,
       excludedThreadIds: var_excludedThreadIds,
+      groupByWorkspace: var_groupByWorkspace,
     );
   }
 
@@ -63347,6 +63353,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bridge_thread_directory_window(self.window, serializer);
     sse_encode_bridge_resource_stamp(self.stamp, serializer);
     sse_encode_list_String(self.threadIds, serializer);
+    sse_encode_list_String(self.workspaceIds, serializer);
     sse_encode_opt_String(self.nextCursor, serializer);
   }
 
@@ -63437,6 +63444,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bridge_thread_directory_filter(self.filter, serializer);
     sse_encode_opt_list_String(self.threadIds, serializer);
     sse_encode_list_String(self.excludedThreadIds, serializer);
+    sse_encode_bool(self.groupByWorkspace, serializer);
   }
 
   @protected

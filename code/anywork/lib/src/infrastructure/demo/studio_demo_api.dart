@@ -305,6 +305,7 @@ final class _DemoThreadsObservation implements ThreadsObservationHandle {
         final previous = _lastFrame;
         if (previous == null ||
             previous.nextCursor != frame.nextCursor ||
+            !_sameThreadIds(previous.workspaceIds, frame.workspaceIds) ||
             !_sameThreadIds(previous.threadIds, frame.threadIds)) {
           _lastFrame = frame;
           return frame;
@@ -1948,12 +1949,26 @@ class DemoStudioTransport extends StudioTransport
         : int.tryParse(window.before!) ??
               (throw ArgumentError.value(window.before, 'before'));
     if (offset < 0) throw ArgumentError.value(window.before, 'before');
-    final threadIds = matching
-        .skip(offset)
-        .take(window.limit)
-        .map((row) => row.threadId)
-        .toList();
-    final nextOffset = offset + threadIds.length;
+    final search = query.search?.trim().toLowerCase() ?? '';
+    final ids = query.groupByWorkspace
+        ? ({
+            for (final row in matching) row.workspaceId,
+            if (!query.archived &&
+                query.filter == DirectoryFilter.all &&
+                search.isNotEmpty)
+              for (final project in projects)
+                if ('${project.name} ${project.path}'.toLowerCase().contains(
+                  search,
+                ))
+                  project.id,
+          }.toList()..sort((a, b) => b.compareTo(a)))
+        : matching.map((row) => row.threadId).toList();
+    final selectedIds = ids.skip(offset).take(window.limit).toList();
+    final threadIds = query.groupByWorkspace ? const <String>[] : selectedIds;
+    final workspaceIds = query.groupByWorkspace
+        ? selectedIds
+        : const <String>[];
+    final nextOffset = offset + selectedIds.length;
     final stamp = _demoStamp('thread-directory', _threadDirectoryRevision);
     _checkDemoFrameSize({
       'query': {
@@ -1963,18 +1978,21 @@ class DemoStudioTransport extends StudioTransport
         'filter': query.filter.name,
         'threadIds': query.threadIds,
         'excludedThreadIds': query.excludedThreadIds,
+        'groupByWorkspace': query.groupByWorkspace,
       },
       'window': {'before': window.before, 'limit': window.limit},
       'stamp': _demoStampWireFields(stamp),
       'threadIds': threadIds,
-      'nextCursor': nextOffset < matching.length ? '$nextOffset' : null,
+      'workspaceIds': workspaceIds,
+      'nextCursor': nextOffset < ids.length ? '$nextOffset' : null,
     });
     return ThreadDirectoryFrame(
       query: query,
       window: window,
       stamp: stamp,
       threadIds: threadIds,
-      nextCursor: nextOffset < matching.length ? '$nextOffset' : null,
+      workspaceIds: workspaceIds,
+      nextCursor: nextOffset < ids.length ? '$nextOffset' : null,
     );
   }
 

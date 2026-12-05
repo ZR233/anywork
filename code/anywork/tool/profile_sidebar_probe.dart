@@ -5,11 +5,13 @@ import 'package:flutter_driver/flutter_driver.dart';
 
 const commandTimeout = Duration(seconds: 20);
 const searchText = 'Fixture conversation';
+const sparseSearch = 'Fixture conversation 00009';
+const emptySearch = 'Sidebar profile no matching title';
 
 Future<void> main(List<String> args) async {
-  if (args.length < 7 || args.length > 8) {
+  if (args.length < 7 || args.length > 9) {
     throw const FormatException(
-      'usage: profile_sidebar_probe.dart GUI_LOG INVENTORY OUTPUT PID SECONDS ROUNDS MODE [CYCLES]',
+      'usage: profile_sidebar_probe.dart GUI_LOG INVENTORY OUTPUT PID SECONDS ROUNDS MODE [CYCLES [ACTIVE_AGENTS]]',
     );
   }
   final log = File(args[0]).readAsStringSync();
@@ -25,8 +27,16 @@ Future<void> main(List<String> args) async {
   final seconds = int.parse(args[4]);
   final rounds = int.parse(args[5]);
   final mode = args[6];
-  final cycles = args.length == 8 ? int.parse(args[7]) : 0;
-  if (!(const {'folded', 'expanded', 'search', 'archived'}.contains(mode))) {
+  final cycles = args.length >= 8 ? int.parse(args[7]) : 0;
+  final activeAgents = args.length == 9 ? int.parse(args[8]) : 0;
+  if (!(const {
+    'folded',
+    'expanded',
+    'search',
+    'search-sparse',
+    'search-empty',
+    'archived',
+  }.contains(mode))) {
     throw FormatException('Unknown sidebar profile mode: $mode');
   }
   if (pid < 1 || seconds < 1 || rounds < 1) {
@@ -34,6 +44,10 @@ Future<void> main(List<String> args) async {
   }
   if (cycles < 0 || (cycles != 0 && mode != 'expanded')) {
     throw const FormatException('Interaction cycles require expanded mode');
+  }
+  if (!(const {0, 1, 5}.contains(activeAgents)) ||
+      (activeAgents > 0 && (mode != 'expanded' || cycles != 0))) {
+    throw const FormatException('Use 0, 1 or 5 active agents in expanded mode');
   }
   final rows = (inventory['directory'] as List).cast<Map<String, dynamic>>();
   final primary =
@@ -75,13 +89,23 @@ Future<void> main(List<String> args) async {
     }
   }
 
-  Future<void> search() async {
+  Future<void> search([String text = searchText]) async {
     await driver.tap(
       find.byValueKey('sidebar-search'),
       timeout: commandTimeout,
     );
-    await driver.enterText(searchText, timeout: commandTimeout);
-    await waitForState('search results', (state) => _hasSearch(state));
+    await driver.enterText(text, timeout: commandTimeout);
+    await waitForState('search results', (state) => _hasSearch(state, text));
+  }
+
+  Future<void> returnToStartPage() async {
+    await driver.tap(
+      find.byValueKey('sidebar-new-session'),
+      timeout: commandTimeout,
+    );
+    await waitForState('no selected conversation', (state) {
+      return state['selectedThread'] == null;
+    });
   }
 
   final report = <String, dynamic>{
@@ -91,6 +115,7 @@ Future<void> main(List<String> args) async {
     'secondsPerRound': seconds,
     'roundsRequested': rounds,
     'cyclesRequested': cycles,
+    'activeAgents': activeAgents,
     'rounds': <Map<String, dynamic>>[],
   };
   final lifecycleFile = File('${output.path}.lifecycle.ndjson');
@@ -151,13 +176,21 @@ Future<void> main(List<String> args) async {
   try {
     await driver.runUnsynchronized(() async {
       final project = find.byValueKey('project-expand-$primary');
-      await driver.waitFor(project, timeout: commandTimeout);
+      await driver.waitFor(
+        find.byValueKey('sidebar-search'),
+        timeout: commandTimeout,
+      );
       report['initial'] = await observe();
       switch (mode) {
         case 'expanded':
+          await driver.waitFor(project, timeout: commandTimeout);
           await driver.tap(project, timeout: commandTimeout);
-        case 'search':
-          await search();
+        case 'search' || 'search-sparse' || 'search-empty':
+          await search(switch (mode) {
+            'search-sparse' => sparseSearch,
+            'search-empty' => emptySearch,
+            _ => searchText,
+          });
         case 'archived':
           await driver.tap(
             find.byValueKey('sidebar-archived'),
@@ -172,11 +205,43 @@ Future<void> main(List<String> args) async {
                 window['project'] == primary && (window['rows'] as int) > 0,
           ),
           'search' => _hasSearch(state),
+          'search-sparse' => _hasSearch(state, sparseSearch),
+          'search-empty' => _hasSearch(state, emptySearch),
           'archived' => windows.any((window) => window['archived'] == true),
           _ => (state['projectConnectors'] as List).isNotEmpty,
         };
         return ready && (state['viewportHeight'] as num? ?? 0) > 0;
       });
+      if (activeAgents > 0) {
+        final visible = await waitForState('enough visible rows', (state) {
+          return (state['visibleRows'] as List).length >= activeAgents;
+        });
+        final ids = (visible['visibleRows'] as List).cast<String>().take(
+          activeAgents,
+        );
+        for (final (index, id) in ids.indexed) {
+          final row = find.byValueKey('thread-row-$id');
+          final input = find.byValueKey('composer-input');
+          final submit = find.byValueKey('composer-submit');
+          await driver.tap(row, timeout: commandTimeout);
+          await waitForState('selected conversation $id', (state) {
+            return state['selectedThread'] == id;
+          });
+          await driver.tap(input, timeout: commandTimeout);
+          await driver.enterText(
+            'Sidebar profile agent ${index + 1}',
+            timeout: commandTimeout,
+          );
+          await driver.tap(submit, timeout: commandTimeout);
+          await waitForState('streaming conversation $id', (state) {
+            return (state['runningRows'] as List).contains(id);
+          });
+        }
+        await returnToStartPage();
+        report['streaming'] = await waitForState('all streams active', (state) {
+          return (state['runningRows'] as List).toSet().containsAll(ids);
+        });
+      }
       await observe('idle');
       save();
       for (var round = 1; round <= rounds; round++) {
@@ -200,6 +265,13 @@ Future<void> main(List<String> args) async {
           'after': after,
         });
         save();
+        if (activeAgents > 0 &&
+            [
+              (before['runningRows'] as List),
+              (after['runningRows'] as List),
+            ].any((running) => running.length != activeAgents)) {
+          throw StateError('Active stream count changed in round $round');
+        }
       }
 
       final beforeScroll = await observe('resetFrames');
@@ -216,8 +288,7 @@ Future<void> main(List<String> args) async {
       final screenshot = await driver.screenshot();
       File('${output.path}.png').writeAsBytesSync(screenshot);
       if (cycles > 0) {
-        final projectRow = find.byValueKey('project-row-$primary');
-        await driver.tap(projectRow, timeout: commandTimeout);
+        await returnToStartPage();
         final baseline = await waitForState(
           'two visible conversation rows',
           (state) => (state['visibleRows'] as List).length >= 2,
@@ -255,10 +326,7 @@ Future<void> main(List<String> args) async {
               return state['selectedThread'] == id;
             });
           }
-          await driver.tap(projectRow, timeout: commandTimeout);
-          await waitForState('no selected conversation', (state) {
-            return state['selectedThread'] == null;
-          });
+          await returnToStartPage();
           await observe('hover', {'threadId': ids.first});
           final hovered = await waitForState('hover cost demand', (state) {
             return (state['topics'] as Map)['sessionCosts:${ids.first}'] == 1;
@@ -308,9 +376,10 @@ Future<void> main(List<String> args) async {
   }
 }
 
-bool _hasSearch(Map<String, dynamic> state) => (state['windows'] as List)
-    .cast<Map<String, dynamic>>()
-    .any((window) => window['search'] == searchText);
+bool _hasSearch(Map<String, dynamic> state, [String text = searchText]) =>
+    (state['windows'] as List).cast<Map<String, dynamic>>().any(
+      (window) => window['search'] == text,
+    );
 
 String _resourceSignature(Map<String, dynamic> state) {
   final topics =

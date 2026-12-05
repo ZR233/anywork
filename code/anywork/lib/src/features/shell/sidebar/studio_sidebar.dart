@@ -29,6 +29,7 @@ class StudioSidebar extends StatefulWidget {
   const StudioSidebar({
     super.key,
     required this.data,
+    required this.workspaceGroupsBuilder,
     required this.projectStructureBuilder,
     required this.threadBuilder,
     required this.onNewSession,
@@ -44,6 +45,12 @@ class StudioSidebar extends StatefulWidget {
   });
 
   final SidebarData data;
+  final Widget Function(
+    SidebarQuerySelection selection,
+    Widget Function(List<String> workspaceIds) builder,
+    VoidCallback onPageChanged,
+  )
+  workspaceGroupsBuilder;
   final Widget Function(
     BuildContext context,
     String projectId,
@@ -106,6 +113,17 @@ class _StudioSidebarState extends State<StudioSidebar> {
       _filter != DirectoryFilter.all ||
       _archived;
 
+  SidebarQuerySelection get _selection => SidebarQuerySelection(
+    search: _querySearch,
+    filter: _filter,
+    archived: _archived,
+    expandedProjectIds: _expanded,
+  );
+
+  void _scrollToStart() {
+    if (_scroll.hasClients) _scroll.jumpTo(0);
+  }
+
   @override
   void initState() {
     super.initState();
@@ -141,6 +159,7 @@ class _StudioSidebarState extends State<StudioSidebar> {
     _searchDebounce = Timer(const Duration(milliseconds: 200), () {
       if (!mounted) return;
       setState(() => _querySearch = _search.text);
+      _scrollToStart();
     });
   }
 
@@ -250,14 +269,18 @@ class _StudioSidebarState extends State<StudioSidebar> {
                                     ),
                             ),
                           ),
-                          if (pinned.isEmpty && ordinary.isEmpty)
-                            SliverToBoxAdapter(
-                              child: Padding(
-                                padding: const EdgeInsets.all(12),
-                                child: Text(context.l10n.sidebarNoResults),
-                              ),
-                            ),
-                          ..._projectSlivers([...pinned, ...ordinary]),
+                          if (_filtered)
+                            widget.workspaceGroupsBuilder(_selection, (
+                              matches,
+                            ) {
+                              final allowed = matches.toSet();
+                              return _projectGroup([
+                                for (final id in [...pinned, ...ordinary])
+                                  if (allowed.contains(id)) id,
+                              ]);
+                            }, _scrollToStart)
+                          else
+                            _projectGroup([...pinned, ...ordinary]),
                           const SliverToBoxAdapter(child: Divider(height: 20)),
                           SliverMainAxisGroup(
                             key: StudioDriverKeys.nonProjectSessionsArea,
@@ -323,6 +346,15 @@ class _StudioSidebarState extends State<StudioSidebar> {
       ),
     );
   }
+
+  Widget _projectGroup(List<String> ids) => ids.isEmpty
+      ? SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Text(context.l10n.sidebarNoResults),
+          ),
+        )
+      : SliverMainAxisGroup(slivers: _projectSlivers(ids).toList());
 
   Iterable<Widget> _projectSlivers(List<String> ids) sync* {
     var collapsed = <String>[];
@@ -395,12 +427,7 @@ class _StudioSidebarState extends State<StudioSidebar> {
   }) => widget.projectStructureBuilder(
     context,
     projectId,
-    SidebarQuerySelection(
-      search: _querySearch,
-      filter: _filter,
-      archived: _archived,
-      expandedProjectIds: _expanded,
-    ),
+    _selection,
     empty,
     builder,
   );

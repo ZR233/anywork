@@ -4,6 +4,7 @@ import 'dart:developer';
 import 'package:anywork/main.dart' as application;
 import 'package:anywork/src/app/app_composition.dart';
 import 'package:anywork/src/features/shell/sidebar/sidebar_connectors.dart';
+import 'package:anywork_client/models.dart';
 import 'package:flutter/foundation.dart' show kProfileMode;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/widgets.dart';
@@ -98,12 +99,19 @@ void main() {
             throw StateError('The requested sidebar row is not mounted');
           }
           WidgetsBinding.instance.handlePointerEvent(
-            PointerHoverEvent(position: target),
+            PointerHoverEvent(
+              position: target,
+              kind: PointerDeviceKind.mouse,
+              device: 987,
+            ),
           );
           return ServiceExtensionResponse.result('{}');
         case 'leave':
           WidgetsBinding.instance.handlePointerEvent(
-            const PointerHoverEvent(position: Offset(0, 0)),
+            const PointerRemovedEvent(
+              kind: PointerDeviceKind.mouse,
+              device: 987,
+            ),
           );
           return ServiceExtensionResponse.result('{}');
       }
@@ -134,8 +142,10 @@ void main() {
                 'archived': window.query.archived,
                 'search': window.query.search,
                 'pinnedOnly': window.query.threadIds != null,
+                'grouped': window.query.groupByWorkspace,
                 'limit': window.window.limit,
                 'rows': window.threadIds.length,
+                'workspaces': window.workspaceIds.length,
                 'hasNext': window.nextCursor != null,
               },
           ],
@@ -146,6 +156,12 @@ void main() {
           'topics': topics,
           'commandObservers': graph.client.threadCommands.source.observerCount,
           'selectedThread': graph.client.selection.state.selectedThreadId,
+          'runningRows': [
+            for (final id in mountedRows.keys)
+              if (graph.client.threadDirectory.observedThread(id)?.backend
+                  case NativeAgentBackendView(status: ThreadStatusView.running))
+                id,
+          ],
           'transientFrameCallbacks':
               WidgetsBinding.instance.transientCallbackCount,
           'frames': action == 'frames' ? frames : null,

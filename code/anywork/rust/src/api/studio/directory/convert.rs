@@ -16,6 +16,7 @@ impl From<BridgeThreadDirectoryQuery> for p::ThreadDirectoryQuery {
             },
             thread_ids: value.thread_ids,
             excluded_thread_ids: value.excluded_thread_ids,
+            group_by_workspace: value.group_by_workspace,
         }
     }
 }
@@ -50,6 +51,7 @@ pub(crate) fn directory_frame(value: p::ThreadDirectoryFrame) -> BridgeThreadDir
             },
             thread_ids: value.query.thread_ids,
             excluded_thread_ids: value.query.excluded_thread_ids,
+            group_by_workspace: value.query.group_by_workspace,
         },
         window: BridgeThreadDirectoryWindow {
             before: value.window.before,
@@ -57,6 +59,7 @@ pub(crate) fn directory_frame(value: p::ThreadDirectoryFrame) -> BridgeThreadDir
         },
         stamp: stamp(value.stamp),
         thread_ids: value.thread_ids,
+        workspace_ids: value.workspace_ids,
         next_cursor: value.next_cursor,
     }
 }

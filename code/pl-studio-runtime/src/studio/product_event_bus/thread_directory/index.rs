@@ -42,10 +42,11 @@ impl SessionDirectoryEntry {
 pub(in crate::studio::product_event_bus) struct ThreadDirectoryIndex {
     pub(super) sessions: HashMap<String, SessionDirectoryEntry>,
     pub(super) order: BTreeSet<(i64, String)>,
+    order_by_workspace: HashMap<(String, bool), BTreeSet<(i64, String)>>,
     pub(super) thread_to_session: HashMap<String, String>,
     pub(super) agent_to_session: HashMap<String, String>,
     agent_order: BTreeSet<String>,
-    pub(super) projects: HashMap<String, String>,
+    pub(super) projects: BTreeMap<String, String>,
     pub(super) explicitly_closed: HashSet<String>,
     pub(super) deleted: HashSet<String>,
     pub(super) deleted_sessions: HashSet<String>,
@@ -88,10 +89,11 @@ impl ThreadDirectoryIndex {
         let mut index = Self {
             sessions: HashMap::new(),
             order: BTreeSet::new(),
+            order_by_workspace: HashMap::new(),
             thread_to_session: HashMap::new(),
             agent_to_session: HashMap::new(),
             agent_order: BTreeSet::new(),
-            projects: HashMap::new(),
+            projects: BTreeMap::new(),
             explicitly_closed: HashSet::new(),
             deleted: HashSet::new(),
             deleted_sessions: HashSet::new(),
@@ -123,7 +125,9 @@ impl ThreadDirectoryIndex {
             }
         }
         let key = (session.directory_sort_time(), session.session_id.clone());
+        let workspace = (session.workspace_id.clone(), session.archived);
         let mut changed_members = Vec::new();
+        let mut previous_order = None;
         if let Some(previous) = self.sessions.get_mut(&session.session_id) {
             // Session updated_at is a persistence fact, not row metadata. The root row
             // includes every common visible field; unchanged root metadata cannot affect
@@ -141,9 +145,15 @@ impl ThreadDirectoryIndex {
                     }
                 }
             }
-            self.order.remove(&(
-                previous.session.directory_sort_time(),
-                session.session_id.clone(),
+            previous_order = Some((
+                (
+                    previous.session.workspace_id.clone(),
+                    previous.session.archived,
+                ),
+                (
+                    previous.session.directory_sort_time(),
+                    session.session_id.clone(),
+                ),
             ));
             previous.session = session;
         } else {
@@ -152,9 +162,30 @@ impl ThreadDirectoryIndex {
                 SessionDirectoryEntry::new(session),
             );
         }
-        self.order.insert(key);
+        if let Some((previous_workspace, previous_key)) = previous_order
+            && (previous_workspace != workspace || previous_key != key)
+        {
+            self.remove_order(&previous_workspace, &previous_key);
+        }
+        self.order.insert(key.clone());
+        self.order_by_workspace
+            .entry(workspace)
+            .or_default()
+            .insert(key);
         for id in changed_members {
             self.metadata_signals.wake(&id);
+        }
+    }
+
+    fn remove_order(&mut self, workspace: &(String, bool), key: &(i64, String)) {
+        self.order.remove(key);
+        if let std::collections::hash_map::Entry::Occupied(mut entry) =
+            self.order_by_workspace.entry(workspace.clone())
+        {
+            entry.get_mut().remove(key);
+            if entry.get().is_empty() {
+                entry.remove();
+            }
         }
     }
 
@@ -244,10 +275,13 @@ impl ThreadDirectoryIndex {
         if let Some(agent) = self.agent_by_thread(thread_id).cloned() {
             if agent.is_root_agent() {
                 if let Some(entry) = self.sessions.remove(&agent.session_id) {
-                    self.order.remove(&(
-                        entry.session.directory_sort_time(),
-                        agent.session_id.clone(),
-                    ));
+                    self.remove_order(
+                        &(entry.session.workspace_id.clone(), entry.session.archived),
+                        &(
+                            entry.session.directory_sort_time(),
+                            agent.session_id.clone(),
+                        ),
+                    );
                     for member in entry.agents.values() {
                         self.thread_to_session.remove(&member.thread_id);
                         self.agent_to_session.remove(&member.agent_id);
@@ -551,6 +585,44 @@ impl ThreadDirectoryIndex {
             .collect()
     }
 
+    pub(super) fn matching_workspaces(
+        &self,
+        query: &ThreadDirectoryQuery,
+        before: Option<&str>,
+        limit: usize,
+    ) -> (Vec<String>, Option<String>) {
+        let search = query
+            .search
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_lowercase();
+        let mut scoped = query.clone();
+        let mut ids: Vec<String> = Vec::with_capacity(limit);
+        for (id, label) in self.projects.iter().rev() {
+            if before.is_some_and(|boundary| id.as_str() >= boundary) {
+                continue;
+            }
+            let label_matches = !query.archived
+                && query.filter == crate::ThreadDirectoryFilter::All
+                && !search.is_empty()
+                && label.contains(&search);
+            scoped.workspace_id = Some(id.clone());
+            if label_matches || !self.query(&scoped, None, 1).0.is_empty() {
+                if ids.len() == limit {
+                    let cursor = ThreadDirectoryCursor {
+                        sort_time: 0,
+                        id: ids[limit - 1].clone(),
+                    }
+                    .encode();
+                    return (ids, Some(cursor));
+                }
+                ids.push(id.clone());
+            }
+        }
+        (ids, None)
+    }
+
     pub(super) fn query(
         &self,
         query: &ThreadDirectoryQuery,
@@ -607,7 +679,16 @@ impl ThreadDirectoryIndex {
                 })
                 .collect::<BTreeSet<_>>()
         });
-        let order = included.as_ref().unwrap_or(&self.order);
+        let empty = BTreeSet::new();
+        let order = included
+            .as_ref()
+            .unwrap_or_else(|| match &query.workspace_id {
+                Some(workspace_id) => self
+                    .order_by_workspace
+                    .get(&(workspace_id.clone(), query.archived))
+                    .unwrap_or(&empty),
+                None => &self.order,
+            });
         if let Some(boundary) = boundary.as_ref() {
             for key in order.range(..boundary.clone()).rev() {
                 if !visit(key) {

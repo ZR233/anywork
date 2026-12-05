@@ -16275,6 +16275,24 @@ abstract class AppLocalizations {
   /// **'No records'**
   String get costNoRecords;
 
+  /// No description provided for @sessionCostLoading.
+  ///
+  /// In en, this message translates to:
+  /// **'Reading session costs'**
+  String get sessionCostLoading;
+
+  /// No description provided for @sessionCostUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Session costs are unavailable'**
+  String get sessionCostUnavailable;
+
+  /// No description provided for @sessionCostReadFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Unable to read session costs'**
+  String get sessionCostReadFailed;
+
   /// No description provided for @costPartial.
   ///
   /// In en, this message translates to:

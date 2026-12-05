@@ -8668,6 +8668,15 @@ class AppLocalizationsZh extends AppLocalizations {
   String get costNoRecords => '无记录';
 
   @override
+  String get sessionCostLoading => '正在读取会话费用';
+
+  @override
+  String get sessionCostUnavailable => '会话费用暂不可用';
+
+  @override
+  String get sessionCostReadFailed => '无法读取会话费用';
+
+  @override
   String get costPartial => '覆盖不完整';
 
   @override

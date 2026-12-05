@@ -167,6 +167,7 @@ fn parse_manual_gui_scenario(value: &str) -> std::result::Result<String, String>
             | "timeline-boundary"
             | "media-handoff"
             | "timeline-history"
+            | "sidebar-profile-load"
     ) {
         return Err(format!("unknown manual GUI scenario: {value}"));
     }

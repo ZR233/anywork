@@ -92,26 +92,39 @@ mixin DirectoryFeedFixture on StudioTransport {
           _closeDirectoryHandle,
         );
         _threadsHandles.add(handle);
+        final search = query.search?.trim().toLowerCase() ?? '';
+        final rows = directoryThreads.values
+            .whereType<SessionDirectoryRow>()
+            .where(
+              (row) =>
+                  row.isRootRow &&
+                  row.archived == query.archived &&
+                  (query.workspaceId == null ||
+                      row.workspaceId == query.workspaceId) &&
+                  (query.threadIds == null ||
+                      query.threadIds!.contains(row.threadId)) &&
+                  !query.excludedThreadIds.contains(row.threadId) &&
+                  row.title.toLowerCase().contains(search),
+            );
+        final groupIds = rows.map((row) => row.workspaceId).toSet().toList()
+          ..sort((left, right) => right.compareTo(left));
+        final offset = query.groupByWorkspace
+            ? int.tryParse(window.before ?? '') ?? 0
+            : 0;
+        final page = groupIds.skip(offset).take(window.limit).toList();
         handle.add(
           ThreadDirectoryFrame(
             query: query,
             window: window,
             stamp: _stamp(directoryRevision),
-            threadIds: directoryThreads.entries
-                .where((entry) {
-                  final row = entry.value;
-                  return row != null &&
-                      row.isRootRow &&
-                      row.archived == query.archived &&
-                      (query.workspaceId == null ||
-                          row.workspaceId == query.workspaceId) &&
-                      (query.threadIds == null ||
-                          query.threadIds!.contains(row.threadId)) &&
-                      !query.excludedThreadIds.contains(row.threadId);
-                })
-                .map((entry) => entry.key)
-                .take(window.limit)
-                .toList(),
+            threadIds: query.groupByWorkspace
+                ? const []
+                : rows.map((row) => row.threadId).take(window.limit).toList(),
+            workspaceIds: query.groupByWorkspace ? page : const [],
+            nextCursor:
+                query.groupByWorkspace && offset + page.length < groupIds.length
+                ? '${offset + page.length}'
+                : null,
           ),
         );
         return handle;

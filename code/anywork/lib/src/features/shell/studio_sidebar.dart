@@ -157,6 +157,12 @@ class _SidebarState extends ConsumerState<_Sidebar> {
       terminalUnavailableReason: _terminalUnavailableReason(context),
     );
     return StudioSidebar(
+      workspaceGroupsBuilder: (selection, builder, onPageChanged) =>
+          SidebarWorkspaceGroups(
+            selection: selection,
+            builder: builder,
+            onPageChanged: onPageChanged,
+          ),
       data: SidebarData(
         projectIds: state.projectIds,
         standaloneProjectId: state.standaloneProjectId,

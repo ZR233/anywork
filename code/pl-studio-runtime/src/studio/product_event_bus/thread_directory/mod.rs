@@ -115,6 +115,7 @@ impl DirectoryRead {
             window: self.window,
             stamp: self.stamp,
             thread_ids: self.rows.into_iter().map(|row| row.thread_id).collect(),
+            workspace_ids: Vec::new(),
             next_cursor: self.next_cursor,
         }
     }
@@ -155,6 +156,41 @@ impl ProductEventBus {
         window: &ThreadDirectoryWindow,
         owner_epoch: &str,
     ) -> Result<ThreadDirectoryFrame> {
+        if query.group_by_workspace {
+            let query = query.clone().normalized()?;
+            window.validate()?;
+            let cursor = window
+                .before
+                .as_deref()
+                .map(|value| {
+                    ThreadDirectoryCursor::decode(value)
+                        .filter(|cursor| cursor.sort_time == 0)
+                        .ok_or_else(|| {
+                            StudioError::invalid_argument("Invalid workspace page boundary")
+                        })
+                })
+                .transpose()?;
+            let index = self
+                .thread_index
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let (workspace_ids, next_cursor) = index.matching_workspaces(
+                &query,
+                cursor.as_ref().map(|cursor| cursor.id.as_str()),
+                window.limit as usize,
+            );
+            let frame = ThreadDirectoryFrame {
+                query,
+                window: window.clone(),
+                stamp: self.thread_stamp(owner_epoch),
+                thread_ids: Vec::new(),
+                workspace_ids,
+                next_cursor,
+            };
+            drop(index);
+            Self::check_frame_size(&frame)?;
+            return Ok(frame);
+        }
         let frame = self
             .read_threads_window_inner(query, window, owner_epoch)?
             .into_frame();
@@ -211,6 +247,10 @@ impl ProductEventBus {
         cursor: Option<&str>,
         limit: usize,
     ) -> Result<StudioThreadDirectoryPage> {
+        anyhow::ensure!(
+            !query.group_by_workspace,
+            "Workspace groups require a directory window"
+        );
         let limit = limit.clamp(1, ThreadDirectoryWindow::MAX_LIMIT as usize) as u32;
         let read = self.read_threads_window_inner(
             query,

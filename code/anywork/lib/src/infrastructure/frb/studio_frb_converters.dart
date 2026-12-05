@@ -1058,6 +1058,7 @@ ThreadDirectoryFrame _threadDirectoryFrameFromFrb(
     },
     threadIds: value.query.threadIds,
     excludedThreadIds: value.query.excludedThreadIds,
+    groupByWorkspace: value.query.groupByWorkspace,
   ),
   window: DirectoryWindow(
     before: value.window.before,
@@ -1065,6 +1066,7 @@ ThreadDirectoryFrame _threadDirectoryFrameFromFrb(
   ),
   stamp: _resourceStampFromFrb(value.stamp),
   threadIds: value.threadIds,
+  workspaceIds: value.workspaceIds,
   nextCursor: value.nextCursor,
 );
 

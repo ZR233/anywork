@@ -2,7 +2,7 @@
 
 use anyhow::{Context, Result, ensure};
 use pl_model::config::{AccountConfig, AccountId};
-use pl_model::model::ModelDefinition;
+use pl_model::model::{ModelDefinition, ModelTransportProfile};
 use pl_studio_runtime::config::{ConfigPaths, ConfigStore};
 use pl_studio_runtime::{
     StudioHostKind, StudioRuntime, StudioRuntimeOptions, ThreadDirectoryQuery,
@@ -14,23 +14,27 @@ use std::{
 };
 
 const ACCOUNT: &str = "sidebar-fixture";
-const MODEL: &str = "sidebar-fixture-model";
+const MODEL: &str = "fixture-model";
 
 fn config(home: &Path) -> Result<ConfigStore> {
     let store = ConfigStore::new(ConfigPaths::from_config_dir(home));
     let mut config = store.load_or_default()?;
     let account = AccountId::new(ACCOUNT)?;
-    config.models.accounts.clear();
-    config.models.accounts.insert(
-        account.clone(),
-        AccountConfig::from_explicit_models(
-            pl_model::protocol::providers::openai::compatible_endpoint(
-                "Sidebar fixture",
-                "http://127.0.0.1:9/v1",
-            ),
-            vec![ModelDefinition::compatible(MODEL)],
+    let mut model = ModelDefinition::compatible(MODEL);
+    model
+        .extra
+        .binding
+        .set_transport(ModelTransportProfile::responses_http());
+    let mut provider = AccountConfig::from_explicit_models(
+        pl_model::protocol::providers::openai::compatible_endpoint(
+            "Sidebar fixture",
+            "http://127.0.0.1:19332/v1",
         ),
+        vec![model],
     );
+    provider.bearer_token_env = Some("ANYWORK_SIDEBAR_PROFILE_TOKEN".into());
+    config.models.accounts.clear();
+    config.models.accounts.insert(account.clone(), provider);
     for route in config
         .models
         .routes
@@ -104,8 +108,8 @@ async fn seed(output: &Path, count: usize, interrupt: &Receiver<()>) -> Result<(
             if index % 13 == 0 && index > 0 {
                 runtime.archive_thread(format!("archive-fixture-{index}"), thread.id.clone())
                     .await?.context("archive did not settle")?;
-            } else if index % 29 == 0 || index == count - 1 {
-                if pinned.len() < 8 { pinned.push(thread.id); }
+            } else if (index % 29 == 0 || index == count - 1) && pinned.len() < 8 {
+                pinned.push(thread.id);
             }
             if index % 100 == 0 { eprintln!("seeded {}", index + 1); }
         }
@@ -128,11 +132,11 @@ async fn seed(output: &Path, count: usize, interrupt: &Receiver<()>) -> Result<(
                 raw_counts.push(serde_json::json!({"workspace":name, "workspaceId":id, "archived":archived, "threads":total}));
             }
         }
-        Ok::<_, anyhow::Error>((pinned, raw_counts))
+        Ok::<_, anyhow::Error>((primary.id, pinned, raw_counts))
     }.await;
     let stopped = runtime.shutdown_runtime().await?;
     ensure!(stopped.state.is_stopped(), "runtime did not fully stop");
-    let (pinned, counts) = seeded?;
+    let (primary_id, pinned, counts) = seeded?;
     let total: u64 = counts
         .iter()
         .map(|count| count["threads"].as_u64().unwrap_or(0))
@@ -143,6 +147,7 @@ async fn seed(output: &Path, count: usize, interrupt: &Receiver<()>) -> Result<(
     );
     let mut saved = store.load()?;
     saved.ui.pinned_thread_ids = pinned.clone();
+    saved.ui.pinned_project_ids = vec![primary_id];
     store.save(&saved)?;
     fs::write(
         output.join("inventory.json"),

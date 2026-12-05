@@ -14,6 +14,8 @@ import 'package:anywork/src/platform/terminal_launcher.dart';
 import 'package:anywork/src/platform/vscode_launcher.dart';
 import 'package:anywork/src/platform/zed_launcher.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
+import 'package:anywork_client/studio_client.dart'
+    show DomainSyncPhase, DomainSyncStatus;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -112,6 +114,8 @@ Widget _host(HeaderView state, {double width = 900, required AppGraph graph}) =>
     );
 
 class _HeaderCostTransport extends RecordingDemoTransport {
+  _HeaderCostTransport({super.lifecycleRoot});
+
   final reads =
       <({CostLedgerQuery query, Completer<CostLedgerProjection> result})>[];
 
@@ -208,7 +212,15 @@ void main() {
   testWidgets(
     'session costs update an open dialog while account grouping stays on demand',
     (tester) async {
-      final transport = _HeaderCostTransport();
+      final detailsPhases = <ClientResourcePhase>[];
+      final transport = _HeaderCostTransport(
+        lifecycleRoot: ClientScope(
+          owner: 'header-test',
+          resourceTrace: (_, _, owner, _, phase) {
+            if (owner == 'costs:session') detailsPhases.add(phase);
+          },
+        ),
+      );
       final graph = _testGraph(tester, transport: transport);
       final chip = find.byKey(StudioDriverKeys.sessionCost);
       final dialog = find.byType(AlertDialog);
@@ -286,6 +298,10 @@ void main() {
             .activeTopicRefCountViews()['sessionCosts:session'],
         2,
       );
+      expect(detailsPhases, [
+        ClientResourcePhase.registered,
+        ClientResourcePhase.acquired,
+      ]);
       for (final label in [
         l10n.costStandard,
         l10n.costActual,
@@ -308,6 +324,10 @@ void main() {
 
       publish(11, refreshed, pending: true);
       await tester.pump();
+      expect(detailsPhases, [
+        ClientResourcePhase.registered,
+        ClientResourcePhase.acquired,
+      ]);
       expect(tester.widget<AgentSwitcherMenu>(agents), same(originalAgents));
       expect(
         find.descendant(of: dialog, matching: find.text(r'$12.38')),
@@ -370,14 +390,149 @@ void main() {
       );
       await pumpClientUntil(
         tester,
-        () => !graph.client.channels.activeTopicRefCountViews().containsKey(
-          'sessionCosts:session',
-        ),
+        () =>
+            !graph.client.channels.activeTopicRefCountViews().containsKey(
+              'sessionCosts:session',
+            ) &&
+            detailsPhases.last == ClientResourcePhase.releaseCompleted,
         'dialog releases its session topic',
       );
+      expect(detailsPhases, [
+        ClientResourcePhase.registered,
+        ClientResourcePhase.acquired,
+        ClientResourcePhase.releaseRequested,
+        ClientResourcePhase.releaseCompleted,
+      ]);
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('cost trigger distinguishes absence, loading and failed reads', (
+    tester,
+  ) async {
+    final graph = _testGraph(tester);
+    final root = _root(acp: false);
+    final chip = find.byKey(StudioDriverKeys.sessionCost);
+    final store = graph.client.sessionCosts(root.sessionId);
+    await tester.pumpWidget(
+      _host(
+        _header(row: root, project: _project, agents: [_nativeAgent]),
+        graph: graph,
+      ),
+    );
+    final l10n = AppLocalizations.of(tester.element(chip));
+    final agents = tester.widget<AgentSwitcherMenu>(
+      find.byType(AgentSwitcherMenu),
+    );
+    Finder insideChip(Finder child) =>
+        find.descendant(of: chip, matching: child);
+    void expectUnresolved(String label) {
+      final readout = tester.widget<Text>(insideChip(find.text('—')));
+      expect(readout.semanticsLabel, label);
+    }
+
+    expectUnresolved(l10n.sessionCostUnavailable);
+    store.applyTransport(
+      const DomainSyncStatus(phase: DomainSyncPhase.connecting),
+    );
+    await tester.pump();
+    expectUnresolved(l10n.sessionCostLoading);
+    store.applyTransport(const DomainSyncStatus(phase: DomainSyncPhase.failed));
+    await tester.pump();
+    expectUnresolved(l10n.sessionCostReadFailed);
+    expect(insideChip(find.text(l10n.statusCost)), findsNothing);
+    store.apply(
+      SessionCostsStateView(rootThreadId: root.sessionId, revision: 10),
+    );
+    await tester.pump();
+    expect(insideChip(find.text(l10n.statusCost)), findsOneWidget);
+    expect(
+      tester.widget<AgentSwitcherMenu>(find.byType(AgentSwitcherMenu)),
+      same(agents),
+    );
+
+    await tester.pumpWidget(
+      _host(
+        _header(
+          row: root.copyWith(sessionId: 'next'),
+          project: _project,
+        ),
+        graph: graph,
+      ),
+    );
+    store.apply(
+      SessionCostsStateView(rootThreadId: root.sessionId, revision: 11),
+    );
+    await tester.pump();
+    expectUnresolved(l10n.sessionCostUnavailable);
+    expect(insideChip(find.text(l10n.statusCost)), findsNothing);
+
+    // This chip had no mirror when first read. Opening the detail must attach
+    // to the initialized canonical mirror rather than waiting on its old idle read.
+    await tester.tap(chip);
+    await tester.pump();
+    graph.client
+        .sessionCosts('next')
+        .apply(
+          const SessionCostsStateView(
+            rootThreadId: 'next',
+            revision: 5,
+            cost: SessionCostView(rootThreadId: 'next', costs: partialUsdCosts),
+          ),
+        );
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.text(r'$0.25'),
+      ),
+      findsOneWidget,
+    );
+
+    final replacement = _testGraph(tester);
+    replacement.client
+        .sessionCosts('next')
+        .apply(const SessionCostsStateView(rootThreadId: 'next', revision: 10));
+    await tester.pumpWidget(
+      _host(
+        _header(
+          row: root.copyWith(sessionId: 'next'),
+          project: _project,
+        ),
+        graph: replacement,
+      ),
+    );
+    await pumpClientUntil(
+      tester,
+      () => !graph.client.channels.activeTopicRefCountViews().containsKey(
+        'sessionCosts:next',
+      ),
+      'retire old Client cost topic while the dialog remains mounted',
+    );
+    expect(
+      replacement.client.channels
+          .activeTopicRefCountViews()['sessionCosts:next'],
+      1,
+    );
+    graph.client
+        .sessionCosts('next')
+        .apply(
+          const SessionCostsStateView(
+            rootThreadId: 'next',
+            revision: 12,
+            cost: SessionCostView(rootThreadId: 'next', costs: partialUsdCosts),
+          ),
+        );
+    await tester.pump();
+    expect(find.byType(AlertDialog), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.text(r'$0.25'),
+      ),
+      findsNothing,
+    );
+  });
 
   testWidgets('workspace menu is absent without project qualification', (
     tester,

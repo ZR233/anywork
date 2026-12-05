@@ -169,9 +169,11 @@ cargo dart --packages=.dart_tool/package_config.json tool/profile_sidebar_probe.
   "$native_pid" 60 3 expanded
 ```
 
-采样器支持 `folded`、`expanded`、`search` 和 `archived`，每次使用新的运行目录与进程。报告记录目录窗口、已加载与挂载／可见会话行、已挂载项目连接器、活动主题与引用计数、逐秒 CPU／内存原始数据和滚动帧耗时。采样结束请求产品退出，验收同时检查原生退出报告及所属后代回收。
+采样器支持 `folded`、`expanded`、`search`、`search-sparse`、`search-empty` 和 `archived`，每次使用新的运行目录与进程。报告记录目录窗口、已加载与挂载／可见会话行、已挂载项目连接器、活动主题与引用计数、逐秒 CPU／内存原始数据和滚动帧耗时。空闲取样前清除输入框焦点，避免光标动画把渲染成本计入目录空转。采样结束请求产品退出，验收同时检查原生退出报告及所属后代回收。
 
-为 `expanded` 模式再传入 `100`，可在静态取样后连续执行滚动、搜索和清除、折叠和展开、切换会话、悬浮详情打开和离开。每轮回到同一项目，并等待目录窗口、主题引用、命令观察数及 Client 资源回到该场景的起点。相邻的 `.lifecycle.ndjson` 记录资源标识、所有者作用域、真实所有者与代理的注册、获取、请求释放及完成或失败。探针使用正式 Widget 树与 Client 所有权，采集器只在专用 Profile 入口启用。活动模型流量、SQL 与 Rust 事件分发计数需要独立采集。
+为 `expanded` 模式再传入 `100`，可在静态取样后连续执行滚动、搜索和清除、折叠和展开、切换会话、悬浮详情打开和离开。每轮回到同一项目，并等待目录窗口、主题引用、命令观察数及 Client 资源回到该场景的起点。相邻的 `.lifecycle.ndjson` 记录资源标识、所有者作用域、真实所有者与代理的注册、获取、请求释放及完成或失败。探针使用正式 Widget 树与 Client 所有权，采集器只在专用 Profile 入口启用。
+
+活动智能体单独采样。用同一版造数工具准备隔离数据，再启动 `cargo run --locked -p pl-provider-fixture -- --scenario sidebar-profile-load --bind-port 19332 --ready-file <就绪文件> --status-file <请求状态文件>`。原生进程设置 `ANYWORK_SIDEBAR_PROFILE_TOKEN=fixture`，采样参数使用 `60 3 expanded 0 1` 或 `60 3 expanded 0 5`，各用新进程和干净的数据副本。探针从实际会话输入框发出请求，并在每轮前后核对运行状态与并发数。另起进程用 `RUST_LOG=warn,studio_directory_profile=trace,pl_studio_runtime::studio::product_event_bus::thread_directory=trace` 记录目录通知扇出、读取、去重后的交付和索引扫描量。日志取样独立于稳定期 CPU 和帧测量。
 
 ## 24.9 按需打开、交付与保存的证据口径
 

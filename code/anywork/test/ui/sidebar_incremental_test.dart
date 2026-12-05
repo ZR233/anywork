@@ -61,6 +61,12 @@ Widget _sidebar({
   List<String> projectIds = const ['p'],
   String? selectedProjectId = 'p',
 }) => StudioSidebar(
+  workspaceGroupsBuilder: (selection, builder, onPageChanged) =>
+      SidebarWorkspaceGroups(
+        selection: selection,
+        builder: builder,
+        onPageChanged: onPageChanged,
+      ),
   data: SidebarData(
     projectIds: projectIds,
     selectedProjectId: selectedProjectId,
@@ -366,51 +372,121 @@ void main() {
     },
   );
 
-  testWidgets('collapsed projects mount only near the viewport', (
-    tester,
-  ) async {
-    final projects = [
-      for (var index = 0; index < 80; index++)
-        StudioProject(
-          id: 'p-$index',
-          name: 'Project $index',
-          path: '/projects/$index',
-        ),
-    ];
-    final transport = _Transport();
-    final graph = testAppGraph(
-      transport: transport,
-      statisticsFeed: const TestStatisticsFeedPort(),
-    );
-    graph.client.project.applyProjectDirectory(
-      ProjectDirectoryState(revision: 1, values: projects),
-    );
-    addTearDown(() async {
-      await tester.pumpWidget(const SizedBox.shrink());
-      final report = await pumpClientFuture(
-        tester,
-        graph.close(budget: testCloseBudget()),
-        'close collapsed sidebar',
+  testWidgets(
+    'collapsed and filtered projects demand only their visible page',
+    (tester) async {
+      final projects = [
+        for (var index = 0; index < 80; index++)
+          StudioProject(
+            id: 'p-$index',
+            name: 'Project $index',
+            path: '/projects/$index',
+          ),
+      ];
+      final transport = _Transport();
+      for (var index = 0; index < projects.length; index++) {
+        transport.seedThread(
+          _row('project-session-$index').copyWith(
+            workspaceId: projects[index].id,
+            title: index == 79
+                ? 'Specific conversation'
+                : 'Conversation $index',
+            archived: index < 30,
+          ),
+        );
+      }
+      final graph = testAppGraph(
+        transport: transport,
+        statisticsFeed: const TestStatisticsFeedPort(),
       );
-      expect(report.complete, isTrue);
-    });
-    await tester.pumpWidget(
-      ProviderScope(
-        overrides: [appGraphProvider.overrideWithValue(graph)],
-        child: _host(
-          _sidebar(
-            projectIds: projects.map((project) => project.id).toList(),
-            selectedProjectId: null,
+      graph.client.project.applyProjectDirectory(
+        ProjectDirectoryState(revision: 1, values: projects),
+      );
+      addTearDown(() async {
+        await tester.pumpWidget(const SizedBox.shrink());
+        final report = await pumpClientFuture(
+          tester,
+          graph.close(budget: testCloseBudget()),
+          'close collapsed sidebar',
+        );
+        expect(report.complete, isTrue);
+      });
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [appGraphProvider.overrideWithValue(graph)],
+          child: _host(
+            _sidebar(
+              projectIds: projects.map((project) => project.id).toList(),
+              selectedProjectId: null,
+            ),
           ),
         ),
-      ),
-    );
-    final mounted = find.byType(SidebarProjectConnector);
-    expect(mounted.evaluate().length, lessThan(25));
-    expect(find.text('Project 0'), findsOneWidget);
-    expect(find.text('Project 79'), findsNothing);
-    expect(transport.openedDirectoryQueries, isEmpty);
-  });
+      );
+      final mounted = find.byType(SidebarProjectConnector);
+      expect(mounted.evaluate().length, lessThan(25));
+      expect(find.text('Project 0'), findsOneWidget);
+      expect(find.text('Project 79'), findsNothing);
+      expect(transport.openedDirectoryQueries, isEmpty);
+
+      final search = find.byKey(const ValueKey('sidebar-search'));
+      final client = graph.client.threadDirectory;
+      ThreadDirectoryFrame? groups() => client.observedWindows
+          .where((frame) => frame.query.groupByWorkspace)
+          .singleOrNull;
+      Future<void> searchFor(String value) async {
+        await tester.enterText(search, value);
+        await tester.pump(const Duration(milliseconds: 220));
+        await pumpClientUntil(
+          tester,
+          () => groups()?.query.search == value,
+          'matching workspace page',
+        );
+      }
+
+      await searchFor('no matching conversation');
+      expect(groups()!.workspaceIds, isEmpty);
+      expect(mounted, findsNothing);
+      expect(client.observedWindows, hasLength(1));
+
+      await searchFor('Specific conversation');
+      expect(groups()!.workspaceIds, ['p-79']);
+      await pumpClientUntil(
+        tester,
+        () => find
+            .byKey(StudioDriverKeys.threadRow('project-session-79'))
+            .evaluate()
+            .isNotEmpty,
+        'offscreen project search result',
+      );
+      expect(mounted, findsOneWidget);
+      expect(client.observedWindows, hasLength(2));
+
+      await tester.tap(find.byKey(const ValueKey('sidebar-search-clear')));
+      await tester.tap(find.byKey(const ValueKey('sidebar-archived')));
+      await pumpClientUntil(
+        tester,
+        () => groups()?.query.archived == true,
+        'archive workspace page',
+      );
+      final firstPage = groups()!.workspaceIds;
+      expect(firstPage, hasLength(12));
+      expect(groups()!.nextCursor, isNotNull);
+      final next = find.byKey(const ValueKey('sidebar-workspaces-next'));
+      await pumpClientUntil(tester, () => next.evaluate().isNotEmpty, 'archive page controls');
+      await tester.ensureVisible(next);
+      await tester.tap(next);
+      await pumpClientUntil(
+        tester,
+        () => groups()?.window.before != null && groups() != null,
+        'next archive workspace page',
+      );
+      expect(
+        groups()!.workspaceIds.toSet().intersection(firstPage.toSet()),
+        isEmpty,
+      );
+      expect(client.observedWindows.length, lessThanOrEqualTo(13));
+    },
+  );
 
   testWidgets(
     'narrow session hover can scroll through all currencies and releases its topic',
@@ -423,34 +499,56 @@ void main() {
         title: '中文长标题用于验证悬浮详情在高倍率字号和矮窗口中仍可滚动',
         workspacePath: '/${List.filled(48, '长工作目录').join('/')}',
       );
-      final transport = _Transport()..seedThread(row);
+      final phases = <String, List<ClientResourcePhase>>{};
+      final topicResourceIds = <ClientResourceId>{};
+      final transport = _Transport(
+        lifecycleRoot: ClientScope(
+          owner: 'hover-test',
+          resourceTrace: (id, _, owner, ownership, phase) {
+            phases.putIfAbsent(owner, () => []).add(phase);
+            if (owner == 'topic:sessionCosts:${row.sessionId}') {
+              topicResourceIds.add(id);
+            }
+            if (ownership == ClientOwnership.owned &&
+                topicResourceIds.contains(id)) {
+              phases.putIfAbsent('owned cost source', () => []).add(phase);
+            }
+          },
+        ),
+      )..seedThread(row);
       final graph = testAppGraph(
         transport: transport,
         statisticsFeed: const TestStatisticsFeedPort(),
       );
-      graph.client
-          .sessionCosts(row.sessionId)
-          .apply(
-            SessionCostsStateView(
-              rootThreadId: row.sessionId,
-              revision: 20,
-              cost: SessionCostView(
+      void publish(int revision, String dollars) {
+        graph.client
+            .sessionCosts(row.sessionId)
+            .apply(
+              SessionCostsStateView(
                 rootThreadId: row.sessionId,
-                costs: const CostSummary(
-                  standard: CostTotals(
-                    amounts: [
-                      CurrencyTotal(currency: 'USD', knownAmount: '1.235'),
-                      CurrencyTotal(currency: 'CNY', knownAmount: '3.15'),
-                      CurrencyTotal(currency: 'JPY', knownAmount: '51'),
-                    ],
-                    coverage: CostCoverage.empty,
-                    completeness: CostCompleteness.partial,
+                revision: revision,
+                cost: SessionCostView(
+                  rootThreadId: row.sessionId,
+                  costs: CostSummary(
+                    standard: CostTotals(
+                      amounts: [
+                        CurrencyTotal(currency: 'USD', knownAmount: dollars),
+                        const CurrencyTotal(
+                          currency: 'CNY',
+                          knownAmount: '3.15',
+                        ),
+                        const CurrencyTotal(currency: 'JPY', knownAmount: '51'),
+                      ],
+                      coverage: CostCoverage.empty,
+                      completeness: CostCompleteness.partial,
+                    ),
+                    actual: CostTotals.empty,
                   ),
-                  actual: CostTotals.empty,
                 ),
               ),
-            ),
-          );
+            );
+      }
+
       var selected = false;
       addTearDown(() async {
         await tester.pumpWidget(const SizedBox.shrink());
@@ -497,14 +595,35 @@ void main() {
       await mouse.addPointer(location: rowPosition);
       await tester.pump(const Duration(milliseconds: 200));
       await tester.pumpAndSettle();
+      final sessionId = row.sessionId;
+      final costOwners = [
+        'costs:$sessionId',
+        'topic:sessionCosts:$sessionId',
+        'owned cost source',
+      ];
+      expect(graph.client.selection.state.selectedThreadId, isNull);
       expect(
         graph.client.channels
             .activeTopicRefCountViews()['sessionCosts:session-A'],
         1,
       );
+      publish(20, '1.235');
+      await tester.pump();
       expect(find.text(r'$1.24'), findsOneWidget);
+      for (var step = 1; step <= 100; step++) {
+        publish(20 + step, '${step + 1}.235');
+        await tester.pump();
+        expect(find.text('\$${step + 1}.24'), findsOneWidget);
+      }
+      for (final owner in costOwners) {
+        expect(phases[owner], [
+          ClientResourcePhase.registered,
+          ClientResourcePhase.acquired,
+        ]);
+      }
+      expect(topicResourceIds, hasLength(1));
       final tooltipScroll = find.ancestor(
-        of: find.text(r'$1.24'),
+        of: find.text(r'$101.24'),
         matching: find.byType(Scrollable),
       );
       final scroll = tester.state<ScrollableState>(tooltipScroll);
@@ -528,11 +647,24 @@ void main() {
       await tester.pumpAndSettle();
       await pumpClientUntil(
         tester,
-        () => !graph.client.channels.activeTopicRefCountViews().containsKey(
-          'sessionCosts:session-A',
-        ),
+        () =>
+            !graph.client.channels.activeTopicRefCountViews().containsKey(
+              'sessionCosts:session-A',
+            ) &&
+            costOwners.every(
+              (owner) =>
+                  phases[owner]?.last == ClientResourcePhase.releaseCompleted,
+            ),
         'hover lease retired',
       );
+      for (final owner in costOwners) {
+        expect(phases[owner], [
+          ClientResourcePhase.registered,
+          ClientResourcePhase.acquired,
+          ClientResourcePhase.releaseRequested,
+          ClientResourcePhase.releaseCompleted,
+        ]);
+      }
       await tester.tapAt(rowPosition);
       expect(selected, isTrue);
       expect(tester.takeException(), isNull);
@@ -954,6 +1086,8 @@ void main() {
 
 final class _Transport extends RecordingDemoTransport
     with DirectoryFeedFixture {
+  _Transport({super.lifecycleRoot});
+
   @override
   ClientScope get lifecycleScope => contentScope;
 

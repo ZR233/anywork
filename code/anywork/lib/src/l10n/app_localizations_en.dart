@@ -9164,6 +9164,15 @@ class AppLocalizationsEn extends AppLocalizations {
   String get costNoRecords => 'No records';
 
   @override
+  String get sessionCostLoading => 'Reading session costs';
+
+  @override
+  String get sessionCostUnavailable => 'Session costs are unavailable';
+
+  @override
+  String get sessionCostReadFailed => 'Unable to read session costs';
+
+  @override
   String get costPartial => 'Partial coverage';
 
   @override

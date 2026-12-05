@@ -424,22 +424,26 @@ final class ThreadDirectoryFrame {
     required this.window,
     required this.stamp,
     required List<String> threadIds,
+    List<String> workspaceIds = const [],
     this.nextCursor,
-  }) : threadIds = List.unmodifiable(threadIds) {
+  }) : threadIds = List.unmodifiable(threadIds),
+       workspaceIds = List.unmodifiable(workspaceIds) {
     if (stamp.resourceKey != 'thread-directory') {
       throw ArgumentError.value(stamp.resourceKey, 'stamp.resourceKey');
     }
-    if (this.threadIds.any((threadId) => threadId.isEmpty)) {
-      throw ArgumentError.value(threadIds, 'threadIds');
+    if (query.groupByWorkspace
+        ? threadIds.isNotEmpty
+        : workspaceIds.isNotEmpty) {
+      throw ArgumentError('Directory identities must match the grouping');
     }
-    if (this.threadIds.toSet().length != this.threadIds.length) {
-      throw ArgumentError.value(threadIds, 'threadIds', 'IDs must be unique');
-    }
-    if (this.threadIds.length > window.limit) {
+    final ids = query.groupByWorkspace ? this.workspaceIds : this.threadIds;
+    if (ids.any((id) => id.isEmpty) ||
+        ids.toSet().length != ids.length ||
+        ids.length > window.limit) {
       throw ArgumentError.value(
-        threadIds,
-        'threadIds',
-        'IDs exceed the requested window',
+        ids,
+        'ids',
+        'Directory identities must be nonempty, unique and within the window',
       );
     }
   }
@@ -448,6 +452,7 @@ final class ThreadDirectoryFrame {
   final DirectoryWindow window;
   final ResourceStamp stamp;
   final List<String> threadIds;
+  final List<String> workspaceIds;
   final String? nextCursor;
 }
 
@@ -537,6 +542,7 @@ class DirectoryQuery {
     this.search,
     this.archived = false,
     this.filter = DirectoryFilter.all,
+    this.groupByWorkspace = false,
   }) : threadIds = null,
        excludedThreadIds = const [];
 
@@ -545,6 +551,7 @@ class DirectoryQuery {
     String? search,
     bool archived = false,
     DirectoryFilter filter = DirectoryFilter.all,
+    bool groupByWorkspace = false,
     Iterable<String>? threadIds,
     Iterable<String> excludedThreadIds = const [],
   }) {
@@ -553,6 +560,7 @@ class DirectoryQuery {
       search: search,
       archived: archived,
       filter: filter,
+      groupByWorkspace: groupByWorkspace,
       threadIds: threadIds == null
           ? null
           : _normalizeDirectoryIds(threadIds, 'threadIds'),
@@ -568,6 +576,7 @@ class DirectoryQuery {
     this.search,
     required this.archived,
     required this.filter,
+    required this.groupByWorkspace,
     required this.threadIds,
     required this.excludedThreadIds,
   });
@@ -578,6 +587,7 @@ class DirectoryQuery {
   final String? search;
   final bool archived;
   final DirectoryFilter filter;
+  final bool groupByWorkspace;
   final List<String>? threadIds;
   final List<String> excludedThreadIds;
 
@@ -588,6 +598,7 @@ class DirectoryQuery {
       search == other.search &&
       archived == other.archived &&
       filter == other.filter &&
+      groupByWorkspace == other.groupByWorkspace &&
       _stringListsEqual(threadIds, other.threadIds) &&
       _stringListsEqual(excludedThreadIds, other.excludedThreadIds);
 
@@ -597,6 +608,7 @@ class DirectoryQuery {
     search,
     archived,
     filter,
+    groupByWorkspace,
     threadIds == null,
     Object.hashAll(threadIds ?? const <String>[]),
     Object.hashAll(excludedThreadIds),

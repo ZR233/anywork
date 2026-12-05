@@ -140,11 +140,32 @@ class _SessionCostChip extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final totals = ref.watch(
-      sessionCostsStoreProvider(sessionId).select(
-        (clock) => clock.value?.cost?.costs.standard ?? CostTotals.empty,
-      ),
+    final summary = ref.watch(
+      sessionCostsStoreProvider(sessionId).select((clock) {
+        final state = clock.value;
+        if (clock.sync.phase == DomainSyncPhase.failed ||
+            state?.readFailed == true) {
+          return _SessionCostAvailability.failed;
+        }
+        if (state != null) {
+          final totals = state.cost?.costs.standard ?? CostTotals.empty;
+          if (totals.completeness != CostCompleteness.empty) return totals;
+          if (state.statisticsPending) return _SessionCostAvailability.loading;
+          if (!state.statisticsGap) return totals;
+        }
+        return switch (clock.sync.phase) {
+          DomainSyncPhase.connecting ||
+          DomainSyncPhase.reconnecting => _SessionCostAvailability.loading,
+          _ => _SessionCostAvailability.unavailable,
+        };
+      }),
     );
+    final l10n = context.l10n;
+    final unavailableLabel = switch (summary) {
+      _SessionCostAvailability.loading => l10n.sessionCostLoading,
+      _SessionCostAvailability.failed => l10n.sessionCostReadFailed,
+      _ => l10n.sessionCostUnavailable,
+    };
     return TextButton(
       key: StudioDriverKeys.sessionCost,
       style: TextButton.styleFrom(
@@ -154,10 +175,19 @@ class _SessionCostChip extends ConsumerWidget {
         context: context,
         builder: (context) => _SessionCostDetails(sessionId: sessionId),
       ),
-      child: CostSummaryReadout(totals: totals),
+      child: switch (summary) {
+        final CostTotals totals => CostSummaryReadout(totals: totals),
+        _ => Tooltip(
+          message: unavailableLabel,
+          excludeFromSemantics: true,
+          child: Text('—', semanticsLabel: unavailableLabel),
+        ),
+      },
     );
   }
 }
+
+enum _SessionCostAvailability { loading, unavailable, failed }
 
 class _SessionCostDetails extends ConsumerWidget {
   const _SessionCostDetails({required this.sessionId});
@@ -235,7 +265,7 @@ class _SessionAccountCostGroups extends ConsumerWidget {
       groupBy: UsageCostGroupBy.account,
     );
     ref.listen(
-      sessionCostsStoreProvider(sessionId)
+      visibleSessionCostsProvider(sessionId)
           .select((state) => state.value?.revision),
       (_, _) => ref.invalidate(costLedgerProvider(query)),
     );

@@ -12,6 +12,7 @@ import '../../../shared/billing/cost_overview.dart';
 import '../../../l10n/studio_l10n.dart';
 import '../../../presentation/providers/observe_client.dart';
 import '../../../presentation/providers/thread_directory_store.dart';
+import '../../../presentation/providers/use_client_resource.dart';
 import '../shell_view.dart';
 import 'sidebar_directory_owner.dart';
 import 'sidebar_views.dart';
@@ -29,6 +30,128 @@ void _refreshObservation(Future<void> refresh, String identity) {
       );
     }),
   );
+}
+
+typedef _WorkspaceGroupPage = (DirectoryQuery, DirectoryWindow);
+
+final _workspaceGroupDemandProvider = Provider.autoDispose
+    .family<DirectoryObservation<ThreadDirectoryFrame>, _WorkspaceGroupPage>((
+      ref,
+      page,
+    ) {
+      final client = ref.watch(anyworkClientProvider);
+      return useClientResource(
+        ref,
+        () => client.threadDirectory.observeThreads(page.$1, page.$2),
+        owner: 'sidebar-workspace-groups',
+      );
+    });
+
+final _workspaceGroupStateProvider = Provider.autoDispose
+    .family<
+      DirectoryObservationState<ThreadDirectoryFrame>,
+      _WorkspaceGroupPage
+    >((ref, page) {
+      final demand = ref.watch(_workspaceGroupDemandProvider(page));
+      return observeClient(ref, demand.state, (_) => ref.invalidateSelf());
+    });
+
+/// A bounded page of workspace groups from the same directory owner as rows.
+class SidebarWorkspaceGroups extends ConsumerStatefulWidget {
+  const SidebarWorkspaceGroups({
+    super.key,
+    required this.selection,
+    required this.builder,
+    required this.onPageChanged,
+  });
+
+  final SidebarQuerySelection selection;
+  final Widget Function(List<String>) builder;
+  final VoidCallback onPageChanged;
+
+  DirectoryQuery get query => DirectoryQuery(
+    search: selection.search,
+    archived: selection.archived,
+    filter: selection.filter,
+    groupByWorkspace: true,
+  );
+
+  @override
+  ConsumerState<SidebarWorkspaceGroups> createState() =>
+      _SidebarWorkspaceGroupsState();
+}
+
+class _SidebarWorkspaceGroupsState
+    extends ConsumerState<SidebarWorkspaceGroups> {
+  final _boundaries = <String>[];
+
+  @override
+  void didUpdateWidget(SidebarWorkspaceGroups oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.query != widget.query) _boundaries.clear();
+  }
+
+  void _changePage(VoidCallback change) {
+    setState(change);
+    widget.onPageChanged();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final page = (
+      widget.query,
+      DirectoryWindow(before: _boundaries.lastOrNull, limit: 12),
+    );
+    final state = ref.watch(_workspaceGroupStateProvider(page));
+    final frame = state.frame;
+    final error = state.error;
+    final next = frame?.nextCursor;
+    final material = MaterialLocalizations.of(context);
+    return SliverMainAxisGroup(
+      slivers: [
+        if (frame != null) widget.builder(frame.workspaceIds),
+        if (error != null)
+          SliverToBoxAdapter(
+            child: ListTile(
+              title: Text(error.toString()),
+              trailing: TextButton(
+                onPressed: () => _refreshObservation(
+                  ref.read(_workspaceGroupDemandProvider(page)).refresh(),
+                  'sidebar workspace groups',
+                ),
+                child: Text(context.l10n.sidebarRetry),
+              ),
+            ),
+          )
+        else if (frame == null)
+          const SliverToBoxAdapter(child: LinearProgressIndicator()),
+        if (_boundaries.isNotEmpty || next != null)
+          SliverToBoxAdapter(
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                IconButton(
+                  key: const ValueKey('sidebar-workspaces-previous'),
+                  tooltip: material.previousPageTooltip,
+                  onPressed: _boundaries.isEmpty
+                      ? null
+                      : () => _changePage(_boundaries.removeLast),
+                  icon: const Icon(Icons.chevron_left),
+                ),
+                IconButton(
+                  key: const ValueKey('sidebar-workspaces-next'),
+                  tooltip: material.nextPageTooltip,
+                  onPressed: next == null
+                      ? null
+                      : () => _changePage(() => _boundaries.add(next)),
+                  icon: const Icon(Icons.chevron_right),
+                ),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
 }
 
 /// This boundary owns one project's structural demands, never row content.

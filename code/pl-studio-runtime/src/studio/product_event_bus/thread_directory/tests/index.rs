@@ -110,6 +110,53 @@ fn cold_archived_and_distinct_child_metadata_are_memory_facts() {
 }
 
 #[test]
+fn workspace_search_pages_matching_groups_and_only_scans_the_requested_partition() {
+    let mut rows: Vec<_> = (0..200)
+        .map(|n| row(&format!("unrelated-{n}"), "unrelated", n))
+        .collect();
+    let mut target = row("target", "target-project", 300);
+    target.title = "Needle in a session title".into();
+    rows.push(target.clone());
+    let mut index = memory_index(&rows);
+    index
+        .projects
+        .insert("unrelated".into(), "unrelated".into());
+    index
+        .projects
+        .insert("target-project".into(), "unrelated label".into());
+    index
+        .projects
+        .insert("empty-project".into(), "needle in project label".into());
+    let mut query = ThreadDirectoryQuery {
+        search: Some("Needle".into()),
+        group_by_workspace: true,
+        ..Default::default()
+    };
+    let (first, cursor) = index.matching_workspaces(&query, None, 1);
+    assert_eq!(first, ["target-project"]);
+    let cursor = ThreadDirectoryCursor::decode(&cursor.unwrap()).unwrap();
+    let (last, cursor) = index.matching_workspaces(&query, Some(&cursor.id), 1);
+    assert_eq!(last, ["empty-project"]);
+    assert!(cursor.is_none());
+    query.archived = true;
+    assert!(index.matching_workspaces(&query, None, 12).0.is_empty());
+
+    target.archived = true;
+    index.insert_session(session_from_row(&target));
+    assert_eq!(
+        index.matching_workspaces(&query, None, 12).0,
+        ["target-project"]
+    );
+    query.group_by_workspace = false;
+    query.workspace_id = Some("target-project".into());
+    let (archived, _, metrics) = index.query(&query, None, 20);
+    assert_eq!(archived, vec![target]);
+    assert_eq!(metrics.scanned, 1);
+    index.delete_thread("target");
+    assert_eq!(index.query(&query, None, 20).2.scanned, 0);
+}
+
+#[test]
 fn fixed_pin_queries_and_seek_materialize_only_the_requested_window_at_scale() {
     let rows = (0..10_000)
         .map(|n| row(&format!("row-{n:05}"), "p1", n))
