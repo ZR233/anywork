@@ -223,7 +223,6 @@ impl ConnectorManager {
             }
         }
         self.publish().await;
-        self.request_publish();
         Ok(())
     }
 

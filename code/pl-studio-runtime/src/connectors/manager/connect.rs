@@ -250,7 +250,6 @@ impl ConnectorManager {
         let cancel = guard.cancel.clone();
         let mut rx = managed.connection.subscribe();
         let runtime = self.clone();
-        runtime.request_publish();
         let handle = tokio::spawn(async move {
             loop {
                 tokio::select! {
