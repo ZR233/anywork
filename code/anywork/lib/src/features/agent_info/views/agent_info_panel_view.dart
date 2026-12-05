@@ -86,7 +86,7 @@ class _AgentInfoPanelViewState extends State<AgentInfoPanelView> {
   @override
   Widget build(BuildContext context) {
     final data = widget.data;
-    return ColoredBox(
+    return Material(
       key: StudioDriverKeys.agentInfoPanel,
       color: context.colors.surface,
       child: SelectionArea(
