@@ -4035,22 +4035,23 @@ async fn cold_recovery_keeps_completed_child_behind_16_running_children_and_mark
         .capture_current(CancellationToken::new())
         .await
         .unwrap();
-    // Also mark one running child as `TaskKind::Process` (alphabetically before `task:z-parent`)
-    // to verify its synthetic cold-recovery interrupted delivery never masquerades as confirmed.
-    let proc_child_id = current
+    // Mark the newest running child as a Process. The bounded summary keeps
+    // the newest unconfirmed children, breaking equal timestamps by task ID.
+    let proc_child = current
         .state
         .tasks
-        .iter_mut()
-        .rev()
-        .find_map(|(id, task)| {
-            if task.origin_program_id.as_deref() == Some("task:z-parent") {
-                task.kind = task::TaskKind::Process;
-                Some(id.clone())
-            } else {
-                None
-            }
+        .values_mut()
+        .filter(|task| {
+            task.origin_program_id.as_deref() == Some("task:z-parent") && !task.status.is_terminal()
+        })
+        .max_by(|left, right| {
+            left.started_at_ms
+                .cmp(&right.started_at_ms)
+                .then_with(|| left.id.cmp(&right.id))
         })
         .expect("running child task");
+    proc_child.kind = task::TaskKind::Process;
+    let proc_child_id = proc_child.id.clone();
     assert!(proc_child_id.as_str() < "task:z-parent");
     assert!(
         current
