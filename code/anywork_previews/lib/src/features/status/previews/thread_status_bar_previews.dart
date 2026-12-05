@@ -1,3 +1,4 @@
+import 'package:anywork/src/shared/context_technical_summary.dart';
 import 'package:flutter/widget_previews.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:anywork_client/studio_client.dart'
@@ -7,7 +8,6 @@ import 'package:anywork/src/app/theme/material3_theme.dart';
 import 'package:anywork/src/domain/models/studio_models.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/features/status/context_usage_readout.dart';
-import 'package:anywork/src/features/status/context_technical_summary.dart';
 
 import '../../billing/previews/billing_preview_fixtures.dart';
 

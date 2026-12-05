@@ -3,7 +3,7 @@ import 'package:anywork/src/features/conversation/acp/connectors/acp_status_bar_
 import 'package:anywork/src/features/conversation/acp/view_models/acp_external_history_view_model.dart';
 import 'package:anywork/src/features/conversation/acp/view_models/acp_status_bar_view_model.dart';
 import 'package:anywork/src/presentation/providers/agent_statistics_providers.dart';
-import 'package:anywork/src/features/status/context_technical_summary.dart';
+import 'package:anywork/src/shared/context_technical_summary.dart';
 import 'package:anywork/src/shared/studio_context_usage_ring.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
 import 'package:anywork_client/acp_sessions.dart';

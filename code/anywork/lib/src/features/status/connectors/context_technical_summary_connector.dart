@@ -4,7 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../presentation/providers/agent_statistics_providers.dart';
 import '../../../presentation/providers/thread_session_store.dart';
-import '../context_technical_summary.dart';
+import '../../../shared/context_technical_summary.dart';
 
 /// Mounted by the visible tooltip. Borrows the same committed statistics
 /// already used by the status bar and the existing Native session snapshot.

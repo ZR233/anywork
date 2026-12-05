@@ -1,10 +1,10 @@
 import 'package:anywork_client/models.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../app/theme/studio_tokens.dart';
-import '../../l10n/studio_l10n.dart';
-import '../../shared/billing/cost_overview.dart';
-import '../../shared/status_detail_panel.dart';
+import '../app/theme/studio_tokens.dart';
+import '../l10n/studio_l10n.dart';
+import 'billing/cost_overview.dart';
+import 'status_detail_panel.dart';
 
 /// Committed totals for the agent whose context is shown above.
 class ContextTechnicalSummary extends StatelessWidget {
