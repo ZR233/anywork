@@ -1456,6 +1456,7 @@ mod tests {
     async fn retry_publishes_the_settled_snapshot_once() -> anyhow::Result<()> {
         let fixture = Fixture::new().await?;
         let host = &fixture.host.runtime;
+        let connection = fixture.managed.connection.subscribe();
         let before = host.read_bots().await?;
         let reply = host
             .retry_bot_connection(RetryBotConnectionRequest {
@@ -1464,6 +1465,7 @@ mod tests {
             })
             .await?;
         assert!(reply.receipt.effective && reply.receipt.durable);
+        assert!(!connection.has_changed()?);
         assert_eq!(reply.snapshot.revision, before.revision + 1);
         assert_eq!(host.read_bots().await?, reply.snapshot);
         fixture.shutdown().await

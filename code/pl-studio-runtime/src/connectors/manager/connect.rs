@@ -48,7 +48,13 @@ impl BotConnectionOwner {
     pub async fn stop(&self) -> Result<(), FeishuError> {
         let _operation = self.operations.lock().await;
         self.join_inner().await?;
-        let _ = self.state.send(BotConnectionState::Disabled);
+        self.state.send_if_modified(|state| {
+            if *state == BotConnectionState::Disabled {
+                return false;
+            }
+            *state = BotConnectionState::Disabled;
+            true
+        });
         Ok(())
     }
 
