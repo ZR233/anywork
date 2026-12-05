@@ -1381,12 +1381,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get statusCost => '费用';
 
   @override
-  String get statusTotalTokensLabel => '总词元数';
-
-  @override
-  String get statusModelLabel => '模型';
-
-  @override
   String get statusCapabilitiesTitle => '已启动项';
 
   @override
@@ -1465,43 +1459,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get statusModelMaxContextLabel => '最大上下文';
 
   @override
-  String get statusModelEffectiveWindowLabel => '有效窗口';
-
-  @override
   String get statusAutoCompactLimitLabel => '压缩阈值';
-
-  @override
-  String get statusSessionUsageSection => '会话累计';
-
-  @override
-  String get statusInputTokensLabel => '输入';
-
-  @override
-  String get statusOutputTokensLabel => '输出';
-
-  @override
-  String get statusUsageIncompleteLabel => '不完整';
-
-  @override
-  String get statusUsageNonTerminalSampleLabel => '不完整 · 缺少最终用量报告';
-
-  @override
-  String get statusCacheLabel => '缓存命中率';
-
-  @override
-  String get statusCacheHitTokensLabel => '缓存命中';
-
-  @override
-  String get statusCacheMissTokensLabel => '缓存未命中';
-
-  @override
-  String get statusCacheWriteTokensLabel => '缓存写入';
-
-  @override
-  String get statusReasoningTokensLabel => '推理词元数';
-
-  @override
-  String get statusInferenceCountLabel => '推理次数';
 
   @override
   String get sessionAllAgentsCostTooltip => '会话全部智能体费用';
@@ -7569,18 +7527,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get acpDetailSessionId => '远端会话';
 
   @override
-  String get acpContextDetailSection => '上下文明细';
-
-  @override
-  String get acpContextUsedLabel => '已用词元';
-
-  @override
-  String get acpContextCapacityLabel => '窗口容量';
-
-  @override
-  String get acpContextDeltaLabel => '较上次变化';
-
-  @override
   String get acpSessionDetailTitle => '会话信息';
 
   @override
@@ -8675,6 +8621,14 @@ class AppLocalizationsZh extends AppLocalizations {
   String get markdownCodeCopied => '已复制';
 
   @override
+  String costCurrencyCount(int count) {
+    return '$count 种币种';
+  }
+
+  @override
+  String get sidebarViewSessionDetails => '查看会话详情';
+
+  @override
   String get costStandard => '标准费用';
 
   @override
@@ -8730,7 +8684,7 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String get costZero => '0';
+  String get costZero => '0.00';
 
   @override
   String get costStatistics => '费用统计';

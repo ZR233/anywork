@@ -102,7 +102,11 @@ class SessionHeader extends ConsumerWidget {
                 ),
               ],
               if (thread != null)
-                _SessionCostChip(cost: state.sessionCost, state: costState),
+                _SessionCostChip(
+                  sessionId: thread.sessionId,
+                  cost: state.sessionCost,
+                  state: costState,
+                ),
               if (hasWorkspaceTarget) _SessionOpenWorkspaceMenu(state: state),
             ],
           );
@@ -138,7 +142,13 @@ class SessionHeader extends ConsumerWidget {
 }
 
 class _SessionCostChip extends StatelessWidget {
-  const _SessionCostChip({required this.cost, required this.state});
+  const _SessionCostChip({
+    required this.sessionId,
+    required this.cost,
+    required this.state,
+  });
+
+  final String sessionId;
 
   final SessionCostView? cost;
   final SessionCostsStateView? state;
@@ -146,6 +156,9 @@ class _SessionCostChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) => TextButton(
     key: StudioDriverKeys.sessionCost,
+    style: TextButton.styleFrom(
+      foregroundColor: context.colors.onSurfaceVariant,
+    ),
     onPressed: () => showDialog<void>(
       context: context,
       builder: (context) => AlertDialog(
@@ -156,10 +169,7 @@ class _SessionCostChip extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              CostOverview(
-                costs: cost?.costs ?? CostSummary.empty,
-                layout: CostOverviewLayout.detailed,
-              ),
+              CostDetails(costs: cost?.costs ?? CostSummary.empty),
               if (state case final status?)
                 for (final label in ledgerHealthLabels(
                   context,
@@ -172,23 +182,101 @@ class _SessionCostChip extends StatelessWidget {
                   in cost?.purposeCosts ?? const <PurposeCostView>[])
                 ExpansionTile(
                   title: Text(_purposeLabel(context, group.purpose)),
-                  children: [
-                    CostOverview(
-                      costs: group.costs,
-                      layout: CostOverviewLayout.compact,
-                    ),
-                  ],
+                  children: [CostDetails(costs: group.costs, compact: true)],
                 ),
+              _SessionAccountCosts(sessionId: sessionId),
             ],
           ),
         ),
       ),
     ),
-    child: CostOverview(
-      costs: cost?.costs ?? CostSummary.empty,
-      layout: CostOverviewLayout.inline,
-    ),
+    child: CostSummaryReadout(totals: cost?.costs.standard ?? CostTotals.empty),
   );
+}
+
+class _SessionAccountCosts extends StatelessWidget {
+  const _SessionAccountCosts({required this.sessionId});
+  final String sessionId;
+
+  @override
+  Widget build(BuildContext context) => ExpansionTile(
+    key: const ValueKey('session-costs-by-account'),
+    tilePadding: EdgeInsets.zero,
+    title: Text(context.l10n.costAccountTotals),
+    children: [_SessionAccountCostGroups(sessionId: sessionId)],
+  );
+}
+
+class _SessionAccountCostGroups extends ConsumerWidget {
+  const _SessionAccountCostGroups({required this.sessionId});
+  final String sessionId;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = context.l10n;
+    final text = context.text;
+    final query = (
+      sessionId: sessionId,
+      startUtc: null,
+      endUtc: null,
+      groupBy: UsageCostGroupBy.account,
+    );
+    ref.listen(
+      sessionCostsStoreProvider(sessionId)
+          .select((state) => state.value?.revision),
+      (_, _) => ref.invalidate(costLedgerProvider(query)),
+    );
+    final ledger = ref.watch(costLedgerProvider(query));
+    final labels = ref.watch(accountsStateProvider).accounts;
+    final projection = ledger.value;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: 8,
+      children: [
+        if (ledger.hasError)
+          Text(
+            l10n.costReadFailed,
+            style: text.bodySmall?.copyWith(color: context.colors.error),
+          )
+        else if (projection == null)
+          const LinearProgressIndicator()
+        else ...[
+          for (final line in ledgerHealthLabels(
+            context,
+            pending: projection.health.statisticsPending,
+            gap: projection.health.statisticsGap,
+            readFailed: projection.health.readFailed,
+          ))
+            Text(line, style: text.bodySmall),
+          if (projection.groups.isEmpty)
+            Text(l10n.costNoRecords, style: text.bodySmall),
+          for (final group in projection.groups)
+            StatusDetailPanel(
+              title: group.id == null
+                  ? l10n.costUnattributed
+                  : labels
+                            .where((a) => a.identity.accountId == group.id)
+                            .firstOrNull
+                            ?.name ??
+                        group.id!,
+              children: [
+                CostDetails(costs: group.costs, compact: true),
+                for (final account in labels.where(
+                  (a) => a.identity.accountId == group.id,
+                ))
+                  if (account.billingPolicy case final policy?) ...[
+                    Text(l10n.costCurrentPolicy, style: text.labelSmall),
+                    BillingPolicySummary(
+                      policy: policy,
+                      explicit: account.billingPolicyOverride != null,
+                    ),
+                  ],
+              ],
+            ),
+        ],
+      ],
+    );
+  }
 }
 
 String _purposeLabel(BuildContext context, String? purpose) =>

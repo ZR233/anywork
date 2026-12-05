@@ -7171,7 +7171,7 @@ as bool,
 /// @nodoc
 mixin _$AcpContextDetailViewState {
 
- BigInt? get used; BigInt? get size; BigInt? get previousUsed; bool get isLive; DateTime? get updatedAt;
+ BigInt? get used; BigInt? get size; bool get isLive;
 /// Create a copy of AcpContextDetailViewState
 /// with the given fields replaced by the non-null parameter values.
 @JsonKey(includeFromJson: false, includeToJson: false)
@@ -7183,20 +7183,20 @@ $AcpContextDetailViewStateCopyWith<AcpContextDetailViewState> get copyWith => _$
 @override
 bool operator ==(Object other) {
   final _this = this as AcpContextDetailViewState;
-  return identical(this, other) || (other.runtimeType == runtimeType&&other is AcpContextDetailViewState&&(identical(other.used, _this.used) || other.used == _this.used)&&(identical(other.size, _this.size) || other.size == _this.size)&&(identical(other.previousUsed, _this.previousUsed) || other.previousUsed == _this.previousUsed)&&(identical(other.isLive, _this.isLive) || other.isLive == _this.isLive)&&(identical(other.updatedAt, _this.updatedAt) || other.updatedAt == _this.updatedAt));
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is AcpContextDetailViewState&&(identical(other.used, _this.used) || other.used == _this.used)&&(identical(other.size, _this.size) || other.size == _this.size)&&(identical(other.isLive, _this.isLive) || other.isLive == _this.isLive));
 }
 
 
 @override
 int get hashCode {
   final _this = this as AcpContextDetailViewState;
-  return Object.hash(runtimeType,_this.used,_this.size,_this.previousUsed,_this.isLive,_this.updatedAt);
+  return Object.hash(runtimeType,_this.used,_this.size,_this.isLive);
 }
 
 @override
 String toString() {
   final _this = this as AcpContextDetailViewState;
-  return 'AcpContextDetailViewState(used: ${_this.used}, size: ${_this.size}, previousUsed: ${_this.previousUsed}, isLive: ${_this.isLive}, updatedAt: ${_this.updatedAt})';
+  return 'AcpContextDetailViewState(used: ${_this.used}, size: ${_this.size}, isLive: ${_this.isLive})';
 }
 
 
@@ -7207,7 +7207,7 @@ abstract mixin class $AcpContextDetailViewStateCopyWith<$Res>  {
   factory $AcpContextDetailViewStateCopyWith(AcpContextDetailViewState value, $Res Function(AcpContextDetailViewState) _then) = _$AcpContextDetailViewStateCopyWithImpl;
 @useResult
 $Res call({
- BigInt? used, BigInt? size, BigInt? previousUsed, bool isLive, DateTime? updatedAt
+ BigInt? used, BigInt? size, bool isLive
 });
 
 
@@ -7224,14 +7224,12 @@ class _$AcpContextDetailViewStateCopyWithImpl<$Res>
 
 /// Create a copy of AcpContextDetailViewState
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') @override $Res call({Object? used = freezed,Object? size = freezed,Object? previousUsed = freezed,Object? isLive = null,Object? updatedAt = freezed,}) {
+@pragma('vm:prefer-inline') @override $Res call({Object? used = freezed,Object? size = freezed,Object? isLive = null,}) {
   return _then(AcpContextDetailViewState(
 used: freezed == used ? _self.used : used // ignore: cast_nullable_to_non_nullable
 as BigInt?,size: freezed == size ? _self.size : size // ignore: cast_nullable_to_non_nullable
-as BigInt?,previousUsed: freezed == previousUsed ? _self.previousUsed : previousUsed // ignore: cast_nullable_to_non_nullable
 as BigInt?,isLive: null == isLive ? _self.isLive : isLive // ignore: cast_nullable_to_non_nullable
-as bool,updatedAt: freezed == updatedAt ? _self.updatedAt : updatedAt // ignore: cast_nullable_to_non_nullable
-as DateTime?,
+as bool,
   ));
 }
 
@@ -7316,10 +7314,10 @@ return $default(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( BigInt? used,  BigInt? size,  BigInt? previousUsed,  bool isLive,  DateTime? updatedAt)?  $default,{required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( BigInt? used,  BigInt? size,  bool isLive)?  $default,{required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case _AcpContextDetailViewState() when $default != null:
-return $default(_that.used,_that.size,_that.previousUsed,_that.isLive,_that.updatedAt);case _:
+return $default(_that.used,_that.size,_that.isLive);case _:
   return orElse();
 
 }
@@ -7337,10 +7335,10 @@ return $default(_that.used,_that.size,_that.previousUsed,_that.isLive,_that.upda
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( BigInt? used,  BigInt? size,  BigInt? previousUsed,  bool isLive,  DateTime? updatedAt)  $default,) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( BigInt? used,  BigInt? size,  bool isLive)  $default,) {final _that = this;
 switch (_that) {
 case _AcpContextDetailViewState():
-return $default(_that.used,_that.size,_that.previousUsed,_that.isLive,_that.updatedAt);case _:
+return $default(_that.used,_that.size,_that.isLive);case _:
   throw StateError('Unexpected subclass');
 
 }
@@ -7357,10 +7355,10 @@ return $default(_that.used,_that.size,_that.previousUsed,_that.isLive,_that.upda
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( BigInt? used,  BigInt? size,  BigInt? previousUsed,  bool isLive,  DateTime? updatedAt)?  $default,) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( BigInt? used,  BigInt? size,  bool isLive)?  $default,) {final _that = this;
 switch (_that) {
 case _AcpContextDetailViewState() when $default != null:
-return $default(_that.used,_that.size,_that.previousUsed,_that.isLive,_that.updatedAt);case _:
+return $default(_that.used,_that.size,_that.isLive);case _:
   return null;
 
 }
@@ -7372,14 +7370,12 @@ return $default(_that.used,_that.size,_that.previousUsed,_that.isLive,_that.upda
 
 
 class _AcpContextDetailViewState implements AcpContextDetailViewState {
-  const _AcpContextDetailViewState({this.used, this.size, this.previousUsed, this.isLive = false, this.updatedAt});
+  const _AcpContextDetailViewState({this.used, this.size, this.isLive = false});
 
 
 @override final  BigInt? used;
 @override final  BigInt? size;
-@override final  BigInt? previousUsed;
 @override@JsonKey() final  bool isLive;
-@override final  DateTime? updatedAt;
 
 /// Create a copy of AcpContextDetailViewState
 /// with the given fields replaced by the non-null parameter values.
@@ -7391,18 +7387,18 @@ _$AcpContextDetailViewStateCopyWith<_AcpContextDetailViewState> get copyWith => 
 
 @override
 bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is _AcpContextDetailViewState&&(identical(other.used, used) || other.used == used)&&(identical(other.size, size) || other.size == size)&&(identical(other.previousUsed, previousUsed) || other.previousUsed == previousUsed)&&(identical(other.isLive, isLive) || other.isLive == isLive)&&(identical(other.updatedAt, updatedAt) || other.updatedAt == updatedAt));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is _AcpContextDetailViewState&&(identical(other.used, used) || other.used == used)&&(identical(other.size, size) || other.size == size)&&(identical(other.isLive, isLive) || other.isLive == isLive));
 }
 
 
 @override
 int get hashCode {
-    return Object.hash(runtimeType,used,size,previousUsed,isLive,updatedAt);
+    return Object.hash(runtimeType,used,size,isLive);
 }
 
 @override
 String toString() {
-    return 'AcpContextDetailViewState(used: $used, size: $size, previousUsed: $previousUsed, isLive: $isLive, updatedAt: $updatedAt)';
+    return 'AcpContextDetailViewState(used: $used, size: $size, isLive: $isLive)';
 }
 
 
@@ -7413,7 +7409,7 @@ abstract mixin class _$AcpContextDetailViewStateCopyWith<$Res> implements $AcpCo
   factory _$AcpContextDetailViewStateCopyWith(_AcpContextDetailViewState value, $Res Function(_AcpContextDetailViewState) _then) = __$AcpContextDetailViewStateCopyWithImpl;
 @override @useResult
 $Res call({
- BigInt? used, BigInt? size, BigInt? previousUsed, bool isLive, DateTime? updatedAt
+ BigInt? used, BigInt? size, bool isLive
 });
 
 
@@ -7430,14 +7426,12 @@ class __$AcpContextDetailViewStateCopyWithImpl<$Res>
 
 /// Create a copy of AcpContextDetailViewState
 /// with the given fields replaced by the non-null parameter values.
-@override @pragma('vm:prefer-inline') $Res call({Object? used = freezed,Object? size = freezed,Object? previousUsed = freezed,Object? isLive = null,Object? updatedAt = freezed,}) {
+@override @pragma('vm:prefer-inline') $Res call({Object? used = freezed,Object? size = freezed,Object? isLive = null,}) {
   return _then(_AcpContextDetailViewState(
 used: freezed == used ? _self.used : used // ignore: cast_nullable_to_non_nullable
 as BigInt?,size: freezed == size ? _self.size : size // ignore: cast_nullable_to_non_nullable
-as BigInt?,previousUsed: freezed == previousUsed ? _self.previousUsed : previousUsed // ignore: cast_nullable_to_non_nullable
 as BigInt?,isLive: null == isLive ? _self.isLive : isLive // ignore: cast_nullable_to_non_nullable
-as bool,updatedAt: freezed == updatedAt ? _self.updatedAt : updatedAt // ignore: cast_nullable_to_non_nullable
-as DateTime?,
+as bool,
   ));
 }
 

@@ -1,4 +1,3 @@
-import '../../../presentation/providers/session_costs_store.dart';
 import '../../../presentation/providers/use_client_resource.dart';
 
 import 'dart:async';
@@ -8,6 +7,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../presentation/providers/client_provider.dart';
+import '../../../presentation/providers/cost_ledger_provider.dart';
+import '../../../presentation/providers/session_costs_store.dart';
+import '../../../shared/billing/cost_overview.dart';
+import '../../../l10n/studio_l10n.dart';
 import '../../../presentation/providers/observe_client.dart';
 import '../../../presentation/providers/thread_directory_store.dart';
 import '../shell_view.dart';
@@ -80,7 +83,7 @@ class _SidebarProjectConnectorState
     final project = ref.watch(sidebarProjectViewProvider(widget.projectId));
     if (project == null) {
       _owner!.configure(const [], widget.selection);
-      return const SizedBox.shrink();
+      return const SliverToBoxAdapter();
     }
     final owner = _owner!;
     owner.configure(
@@ -162,9 +165,6 @@ class SidebarThreadConnector extends ConsumerWidget {
     final view = ref.watch(sidebarThreadViewProvider(threadId));
     final removalPending = ref.watch(_threadRemovalPendingProvider(threadId));
     final row = view.metadata.frame?.row;
-    final costs = row == null || row.parentAgentId != null
-        ? null
-        : ref.watch(_visibleSessionCostsProvider(row.sessionId));
     return SidebarThreadContent(
       threadId: threadId,
       row: row,
@@ -185,7 +185,13 @@ class SidebarThreadConnector extends ConsumerWidget {
         touchMode: touchMode,
         archived: archived,
         removalPending: removalPending,
-        sessionCosts: costs,
+        costDetailsBuilder: row.parentAgentId != null
+            ? null
+            : (_) => _SidebarSessionCostDetails(
+                key: ValueKey((row.sessionId, archived)),
+                sessionId: row.sessionId,
+                archived: archived,
+              ),
         onSelect: () => onSelect(row),
         onAction: (action) => onAction(row, action),
       ),
@@ -193,15 +199,92 @@ class SidebarThreadConnector extends ConsumerWidget {
   }
 }
 
-// A rendered root row borrows the existing Client topic lease; selected rows
-// share its subscription with selection. No independent aggregation or poll.
+// Only a mounted detail requests a lease. The Client shares its topic with selection.
 final _visibleSessionCostsProvider = Provider.autoDispose
-    .family<SessionCostsStateView?, String>((ref, sessionId) {
+    .family<CanonicalClockState<SessionCostsStateView>, String>((
+      ref,
+      sessionId,
+    ) {
       final client = ref.watch(anyworkClientProvider);
       useClientResource(
         ref,
         () => client.channels.acquireSessionCosts(sessionId),
         owner: 'sidebar-session-costs:$sessionId',
       );
-      return ref.watch(sessionCostsStoreProvider(sessionId)).value;
+      return ref.watch(sessionCostsStoreProvider(sessionId));
     });
+
+class _SidebarSessionCostDetails extends ConsumerWidget {
+  const _SidebarSessionCostDetails({
+    super.key,
+    required this.sessionId,
+    required this.archived,
+  });
+
+  final String sessionId;
+  final bool archived;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    if (archived) {
+      final ledger = ref.watch(
+        costLedgerProvider((
+          sessionId: sessionId,
+          startUtc: null,
+          endUtc: null,
+          groupBy: UsageCostGroupBy.account,
+        )),
+      );
+      if (ledger.hasError) return _costSection(context, readFailed: true);
+      final projection = ledger.value;
+      if (projection == null) return _costSection(context, loading: true);
+      return _costSection(
+        context,
+        costs: projection.costs,
+        pending: projection.health.statisticsPending,
+        gap: projection.health.statisticsGap,
+        readFailed: projection.health.readFailed,
+      );
+    }
+    final clock = ref.watch(_visibleSessionCostsProvider(sessionId));
+    final state = clock.value;
+    final failed = clock.sync.phase == DomainSyncPhase.failed;
+    return _costSection(
+      context,
+      costs: state == null ? null : state.cost?.costs ?? CostSummary.empty,
+      loading: state == null && !failed,
+      pending: state?.statisticsPending ?? false,
+      gap: state?.statisticsGap ?? false,
+      readFailed: failed || (state?.readFailed ?? false),
+    );
+  }
+
+  Widget _costSection(
+    BuildContext context, {
+    CostSummary? costs,
+    bool loading = false,
+    bool pending = false,
+    bool gap = false,
+    bool readFailed = false,
+  }) {
+    final labels = ledgerHealthLabels(
+      context,
+      pending: pending,
+      gap: gap,
+      readFailed: readFailed,
+    );
+    final hasCosts = costs != null && costs != CostSummary.empty;
+    if (!hasCosts && labels.isEmpty && !loading) return const SizedBox.shrink();
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Divider(),
+        if (loading)
+          LinearProgressIndicator(semanticsLabel: context.l10n.statusCost),
+        if (hasCosts) CostDetails(costs: costs),
+        for (final label in labels) Text(label),
+      ],
+    );
+  }
+}

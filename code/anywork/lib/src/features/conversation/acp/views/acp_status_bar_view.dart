@@ -197,29 +197,22 @@ class AcpContextUsageView extends StatelessWidget {
     }
     final size = usage.size;
     final used = usage.used;
-    final hasCapacity = size != null && size > BigInt.zero;
-    final double? progress = hasCapacity
-        ? ((used ?? BigInt.zero).toDouble() / size.toDouble()).clamp(0.0, 1.0)
-        : null;
-    final Color progressColor;
-    final String semanticsValue;
-    if (!hasCapacity) {
-      progressColor = context.colors.onSurfaceVariant;
-      semanticsValue = used != null
-          ? '${_formatCompactBigInt(used)} / $tokenCountUnknown'
-          : context.l10n.acpContextNotReported;
-    } else {
-      final resolvedUsed = used ?? BigInt.zero;
-      final percentageLabel = _contextPercentageLabel(resolvedUsed, size);
-      progressColor = _contextProgressColor(
-        context,
-        used: resolvedUsed,
-        size: size,
-        clampedProgress: progress!,
-      );
-      semanticsValue =
-          '${context.l10n.acpUsageReadout(resolvedUsed.toString(), size.toString())}, $percentageLabel';
-    }
+    final capacity = _knownCapacity(size);
+    final hasReading = used != null && capacity != null;
+    final progress = hasReading ? _contextProgress(used, capacity) : null;
+    final progressColor = hasReading
+        ? _contextProgressColor(
+            context,
+            used: used,
+            size: capacity,
+            clampedProgress: progress!,
+          )
+        : context.colors.onSurfaceVariant;
+    final semanticsValue = hasReading
+        ? '${context.l10n.acpUsageReadout(used.toString(), capacity.toString())}, ${_contextPercentageLabel(used, capacity)}'
+        : used == null && capacity == null
+        ? context.l10n.acpContextNotReported
+        : '${used ?? tokenCountUnknown} / ${capacity ?? tokenCountUnknown}';
 
     final triggerKey = threadId == null
         ? null
@@ -276,151 +269,58 @@ class AcpContextDetailView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final size = state.size;
+    final capacity = _knownCapacity(state.size);
     final used = state.used;
-    final hasCapacity = size != null && size > BigInt.zero;
-    final double? progress = hasCapacity
-        ? ((used ?? BigInt.zero).toDouble() / size.toDouble()).clamp(0.0, 1.0)
-        : null;
-    final resolvedUsed = used ?? BigInt.zero;
-    final progressColor = hasCapacity
+    final hasReading = used != null && capacity != null;
+    final progress = hasReading ? _contextProgress(used, capacity) : null;
+    final progressColor = hasReading
         ? _contextProgressColor(
             context,
-            used: resolvedUsed,
-            size: size,
+            used: used,
+            size: capacity,
             clampedProgress: progress!,
           )
         : context.colors.onSurfaceVariant;
-    final percentLabel = hasCapacity
-        ? _contextPercentageLabel(resolvedUsed, size)
-        : tokenCountUnknown;
-    final emphasizePercent =
-        hasCapacity && (resolvedUsed > size || progress! >= 0.95);
-    final warningPercent =
-        hasCapacity && !emphasizePercent && progress! >= 0.72;
-    final previousUsed = state.previousUsed;
-    final BigInt? delta =
-        previousUsed != null && used != null && used != previousUsed
-        ? used - previousUsed
-        : null;
-
-    final detailRows = <Widget>[
-      if (used != null)
-        StatusDetailRow(
-          label: l10n.acpContextUsedLabel,
-          value: _formatGroupedBigInt(used),
-          valueMaxLines: 1,
-        ),
-      if (hasCapacity)
-        StatusDetailRow(
-          label: l10n.acpContextCapacityLabel,
-          value: _formatGroupedBigInt(size),
-          valueMaxLines: 1,
-        ),
-      if (delta != null)
-        StatusDetailRow(
-          label: l10n.acpContextDeltaLabel,
-          value:
-              '${delta > BigInt.zero ? '+' : '-'}${_formatGroupedBigInt(delta.abs())}',
-          valueMaxLines: 1,
-        ),
-      if (state.updatedAt != null)
-        StatusDetailRow(
-          label: l10n.acpDetailUpdatedAt,
-          value: _formatLocalTime(state.updatedAt!),
-          valueMaxLines: 1,
-        ),
-    ];
-
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
+    return StatusDetailPanel(
+      title: l10n.acpContextWindowTitle,
       children: [
-        _DetailHeaderRow(
-          title: l10n.acpContextWindowTitle,
-          badgeLabel: state.isLive
-              ? l10n.acpSnapshotLiveBadge
-              : l10n.acpSnapshotRetainedBadge,
-          badgeTone: state.isLive ? StudioTone.success : StudioTone.neutral,
+        _HeroUsageNumbers(
+          usedLabel: _formatCompactBigInt(used),
+          sizeLabel: _formatCompactBigInt(capacity),
+          percentLabel: hasReading
+              ? _contextPercentageLabel(used, capacity)
+              : tokenCountUnknown,
+          percentColor: progressColor,
         ),
-        const SizedBox(height: 8),
-        if (hasCapacity)
-          _HeroUsageNumbers(
-            usedLabel: _formatCompactBigInt(resolvedUsed),
-            sizeLabel: _formatCompactBigInt(size),
-            percentLabel: percentLabel,
-            percentColor: emphasizePercent
-                ? context.colors.error
-                : warningPercent
-                ? context.statusColors.warning
-                : context.colors.onSurface,
-          )
-        else if (used != null)
-          _HeroUsageNumbers(
-            usedLabel: _formatCompactBigInt(used),
-            sizeLabel: tokenCountUnknown,
-            percentLabel: tokenCountUnknown,
-            percentColor: context.colors.onSurfaceVariant,
-          )
-        else
-          Text(
-            l10n.acpContextNotReported,
-            style: context.text.bodySmall?.copyWith(
-              color: context.colors.onSurfaceVariant,
-            ),
-          ),
         const SizedBox(height: 8),
         ClipRRect(
           borderRadius: BorderRadius.circular(StudioRadii.pill),
           child: LinearProgressIndicator(
             value: progress ?? 0,
-            minHeight: 6,
+            minHeight: 4,
             backgroundColor: context.colors.outlineVariant.withValues(
               alpha: 0.45,
             ),
             color: progress == null ? Colors.transparent : progressColor,
           ),
         ),
-        if (hasCapacity || used != null || delta != null) ...[
-          const SizedBox(height: 7),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              Expanded(
-                child: Text(
-                  hasCapacity
-                      ? (resolvedUsed > size
-                            ? l10n.acpContextOverCapacityLabel(
-                                _formatCompactBigInt(resolvedUsed - size),
-                              )
-                            : l10n.acpContextRemainingLabel(
-                                _formatCompactBigInt(size - resolvedUsed),
-                              ))
-                      : l10n.acpContextNotReported,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: context.text.labelSmall?.copyWith(
-                    color: hasCapacity && resolvedUsed > size
-                        ? context.colors.error
-                        : context.colors.onSurfaceVariant,
-                    fontFeatures: const [FontFeature.tabularFigures()],
+        if (hasReading)
+          Text(
+            used > capacity
+                ? l10n.acpContextOverCapacityLabel(
+                    _formatCompactBigInt(used - capacity),
+                  )
+                : l10n.acpContextRemainingLabel(
+                    _formatCompactBigInt(capacity - used),
                   ),
-                ),
-              ),
-              if (delta != null) ...[
-                const SizedBox(width: 8),
-                _DeltaBadge(delta: delta),
-              ],
-            ],
-          ),
-        ],
-        if (detailRows.isNotEmpty) ...[
-          const StatusDetailDivider(),
-          StatusDetailPanel(
-            title: l10n.acpContextDetailSection,
-            children: detailRows,
-          ),
-        ],
+            style: context.text.bodySmall?.copyWith(
+              color: context.colors.onSurfaceVariant,
+            ),
+          )
+        else
+          Text(l10n.acpContextNotReported, style: context.text.bodySmall),
+        if (!state.isLive && (used != null || capacity != null))
+          Text(l10n.acpSnapshotRetainedBadge, style: context.text.bodySmall),
       ],
     );
   }
@@ -460,8 +360,7 @@ class AcpCostDetailView extends StatelessWidget {
   const AcpCostDetailView({super.key, required this.state});
   final CostSummary state;
   @override
-  Widget build(BuildContext context) =>
-      CostOverview(costs: state, layout: CostOverviewLayout.detailed);
+  Widget build(BuildContext context) => CostDetails(costs: state);
 }
 
 class AcpSessionDetailView extends StatelessWidget {
@@ -637,56 +536,14 @@ class _HeroUsageNumbers extends StatelessWidget {
       color: percentColor,
       fontFeatures: const [FontFeature.tabularFigures()],
     );
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.end,
+    return OverflowBar(
+      spacing: 12,
+      alignment: MainAxisAlignment.spaceBetween,
+      overflowAlignment: OverflowBarAlignment.end,
       children: [
-        Expanded(
-          child: FittedBox(
-            fit: BoxFit.scaleDown,
-            alignment: Alignment.centerLeft,
-            child: Text(
-              '$usedLabel / $sizeLabel',
-              maxLines: 1,
-              style: amountStyle,
-            ),
-          ),
-        ),
-        const SizedBox(width: 12),
-        Text(percentLabel, maxLines: 1, style: percentStyle),
+        Text('$usedLabel / $sizeLabel', style: amountStyle),
+        Text(percentLabel, style: percentStyle),
       ],
-    );
-  }
-}
-
-class _DeltaBadge extends StatelessWidget {
-  const _DeltaBadge({required this.delta});
-
-  final BigInt delta;
-
-  @override
-  Widget build(BuildContext context) {
-    final prefix = delta > BigInt.zero ? '+' : '-';
-    final label = '$prefix${_formatCompactBigInt(delta.abs())}';
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: context.colors.surfaceContainerHigh,
-        border: Border.all(color: context.colors.outlineVariant),
-        borderRadius: BorderRadius.circular(StudioRadii.xs),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-        child: Text(
-          label,
-          maxLines: 1,
-          style: context.text.labelSmall?.copyWith(
-            color: delta > BigInt.zero
-                ? context.colors.onSurface
-                : context.statusColors.success,
-            fontWeight: FontWeight.w600,
-            fontFeatures: const [FontFeature.tabularFigures()],
-          ),
-        ),
-      ),
     );
   }
 }
@@ -772,6 +629,13 @@ class _ServerIdentityRow extends StatelessWidget {
   }
 }
 
+BigInt? _knownCapacity(BigInt? capacity) =>
+    capacity != null && capacity > BigInt.zero ? capacity : null;
+
+double _contextProgress(BigInt used, BigInt capacity) => used >= capacity
+    ? 1
+    : ((used * BigInt.from(10000)) ~/ capacity).toInt() / 10000;
+
 Color _contextProgressColor(
   BuildContext context, {
   required BigInt used,
@@ -812,23 +676,6 @@ String _formatCompactBigInt(BigInt? value) {
   if (frac == 0) return '$sign${whole}b';
   if (frac % 10 == 0) return '$sign$whole.${frac ~/ 10}b';
   return '$sign$whole.${frac.toString().padLeft(2, '0')}b';
-}
-
-String _formatGroupedBigInt(BigInt value) {
-  final sign = value.isNegative ? '-' : '';
-  final digits = value.abs().toString();
-  if (digits.length <= 3) return '$sign$digits';
-  final buffer = StringBuffer(sign);
-  final firstGroup = digits.length % 3;
-  var index = firstGroup == 0 ? 3 : firstGroup;
-  buffer.write(digits.substring(0, index));
-  while (index < digits.length) {
-    buffer
-      ..write(',')
-      ..write(digits.substring(index, index + 3));
-    index += 3;
-  }
-  return buffer.toString();
 }
 
 String _formatLocalTime(DateTime timestamp) {
@@ -910,19 +757,9 @@ class AcpCostReadoutView extends StatelessWidget {
             : ValueKey(AcpViewKeyValues.costDetail(threadId!)),
         state: cost,
       ),
-      // The shared conversation footer remains 38 dp tall. The popover
-      // exposes the complete amounts at normal type size.
-      child: SizedBox(
-        width: 260,
-        height: 34,
-        child: FittedBox(
-          fit: BoxFit.scaleDown,
-          alignment: AlignmentDirectional.centerStart,
-          child: SizedBox(
-            width: 260,
-            child: CostOverview(costs: cost, layout: CostOverviewLayout.inline),
-          ),
-        ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 7),
+        child: CostSummaryReadout(totals: cost.standard),
       ),
     );
   }

@@ -188,21 +188,10 @@ final _nativeStatus = StatusBarView(
 );
 
 const _contextProjection = StudioContextProjection(
-  threadId: 'preview-native-thread',
-  modelId: 'claude-sonnet-4',
   contextTokens: 38400,
-  contextWindow: 200000,
   maxContextWindow: 200000,
   autoCompactLimit: 160000,
-  totalTokens: 52100,
-  promptTokens: 32000,
-  completionTokens: 20100,
-  cachedPromptTokens: 0,
-  cacheWriteTokens: 0,
-  reasoningTokens: 0,
-  inferenceCount: 4,
-  cacheUsage: CacheUsageView(),
-  hasIncompleteUsage: false,
+  hasUsage: true,
 );
 
 Widget _host(Widget child) => MaterialApp(

@@ -28,7 +28,7 @@ class _SidebarHoverDetail extends StatelessWidget {
           child: SingleChildScrollView(
             child: Padding(
               padding: const EdgeInsets.fromLTRB(14, 4, 10, 4),
-              child: detailBuilder(context),
+              child: Builder(builder: detailBuilder),
             ),
           ),
         ),

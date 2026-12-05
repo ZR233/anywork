@@ -20,7 +20,7 @@ CanonicalClockState<SessionCostsStateView> sessionCostsStore(
   String rootThreadId,
 ) {
   final owner = ref
-      .read(anyworkClientProvider)
+      .watch(anyworkClientProvider)
       .existingSessionCosts(rootThreadId);
   if (owner != null) {
     return observeClient(ref, owner.source, (_) => ref.invalidateSelf());

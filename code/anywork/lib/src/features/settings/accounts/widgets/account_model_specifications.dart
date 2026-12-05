@@ -369,7 +369,7 @@ class AccountModelPriceRow extends StatelessWidget {
                           AccountSelectableText(
                             prices[i].$2 == null || currency == null
                                 ? l10n.costUnknown
-                                : formatCostAmount(
+                                : formatCostRate(
                                     currency!,
                                     prices[i].$2!,
                                     locale: Localizations.localeOf(context)

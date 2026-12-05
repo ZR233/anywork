@@ -1460,12 +1460,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get statusCost => 'Cost';
 
   @override
-  String get statusTotalTokensLabel => 'Total tokens';
-
-  @override
-  String get statusModelLabel => 'Model';
-
-  @override
   String get statusCapabilitiesTitle => 'Started items';
 
   @override
@@ -1549,44 +1543,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get statusModelMaxContextLabel => 'Max context';
 
   @override
-  String get statusModelEffectiveWindowLabel => 'Effective window';
-
-  @override
   String get statusAutoCompactLimitLabel => 'Compact at';
-
-  @override
-  String get statusSessionUsageSection => 'Session usage';
-
-  @override
-  String get statusInputTokensLabel => 'Input';
-
-  @override
-  String get statusOutputTokensLabel => 'Output';
-
-  @override
-  String get statusUsageIncompleteLabel => 'Incomplete';
-
-  @override
-  String get statusUsageNonTerminalSampleLabel =>
-      'Incomplete · Missing final usage reports';
-
-  @override
-  String get statusCacheLabel => 'Cache hit rate';
-
-  @override
-  String get statusCacheHitTokensLabel => 'Cache read';
-
-  @override
-  String get statusCacheMissTokensLabel => 'Cache miss';
-
-  @override
-  String get statusCacheWriteTokensLabel => 'Cache write';
-
-  @override
-  String get statusReasoningTokensLabel => 'Reasoning tokens';
-
-  @override
-  String get statusInferenceCountLabel => 'Inferences';
 
   @override
   String get sessionAllAgentsCostTooltip =>
@@ -8035,18 +7992,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get acpDetailSessionId => 'Remote session';
 
   @override
-  String get acpContextDetailSection => 'Context breakdown';
-
-  @override
-  String get acpContextUsedLabel => 'Used tokens';
-
-  @override
-  String get acpContextCapacityLabel => 'Window capacity';
-
-  @override
-  String get acpContextDeltaLabel => 'Delta vs previous';
-
-  @override
   String get acpSessionDetailTitle => 'Session info';
 
   @override
@@ -9166,6 +9111,20 @@ class AppLocalizationsEn extends AppLocalizations {
   String get markdownCodeCopied => 'Copied!';
 
   @override
+  String costCurrencyCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count currencies',
+      one: '1 currency',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get sidebarViewSessionDetails => 'View session details';
+
+  @override
   String get costStandard => 'Standard Cost';
 
   @override
@@ -9221,7 +9180,7 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String get costZero => '0';
+  String get costZero => '0.00';
 
   @override
   String get costStatistics => 'Cost statistics';

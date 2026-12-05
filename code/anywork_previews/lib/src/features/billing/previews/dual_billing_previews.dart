@@ -17,12 +17,11 @@ const billingPreviewGroup = 'Billing / Dual cost';
   size: Size(590, 220),
 )
 Widget billingNativeMeteredPreview() => _preview(
-  CostOverview(
+  CostDetails(
     costs: CostSummary(
       standard: previewPriced('12.86'),
       actual: previewPriced('4.21'),
     ),
-    layout: CostOverviewLayout.dashboard,
   ),
   'native-metered',
   const Locale('en'),
@@ -37,7 +36,7 @@ Widget billingNativeSubscriptionPreview() => _preview(
   Column(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
-      CostOverview(
+      CostDetails(
         costs: CostSummary(
           standard: previewPriced('12.86'),
           actual: previewUnknown,
@@ -46,10 +45,9 @@ Widget billingNativeSubscriptionPreview() => _preview(
           policy: BillingPolicy.subscription(OveragePolicy.unknown()),
           explicit: true,
         ),
-        layout: CostOverviewLayout.detailed,
       ),
       const Divider(height: 28),
-      CostOverview(
+      CostDetails(
         costs: CostSummary(
           standard: previewPriced('12.86'),
           actual: previewZero,
@@ -58,7 +56,6 @@ Widget billingNativeSubscriptionPreview() => _preview(
           policy: BillingPolicy.subscription(OveragePolicy.included()),
           explicit: true,
         ),
-        layout: CostOverviewLayout.detailed,
       ),
     ],
   ),
@@ -71,10 +68,7 @@ Widget billingNativeSubscriptionPreview() => _preview(
   size: Size(360, 330),
 )
 Widget billingAcpReportedPreview() => _preview(
-  CostOverview(
-    costs: previewAcpCosts('0.86'),
-    layout: CostOverviewLayout.detailed,
-  ),
+  CostDetails(costs: previewAcpCosts('0.86')),
   'acp-report',
   const Locale('en'),
 );
@@ -85,7 +79,7 @@ Widget billingAcpReportedPreview() => _preview(
   size: Size(280, 260),
 )
 Widget billingAcpUnknownPreview() => _preview(
-  const CostOverview(
+  const CostDetails(
     costs: CostSummary(standard: previewUnknown, actual: previewUnknown),
   ),
   'acp-unknown',
@@ -97,13 +91,8 @@ Widget billingAcpUnknownPreview() => _preview(
   group: billingPreviewGroup,
   size: Size(240, 600),
 )
-Widget billingMixedNarrowPreview() => _preview(
-  const CostOverview(
-    costs: previewMixedCosts,
-    layout: CostOverviewLayout.detailed,
-  ),
-  'mixed-narrow',
-);
+Widget billingMixedNarrowPreview() =>
+    _preview(const CostDetails(costs: previewMixedCosts), 'mixed-narrow');
 
 @Preview(
   name: 'Mixed usage · Cost statistics · English',

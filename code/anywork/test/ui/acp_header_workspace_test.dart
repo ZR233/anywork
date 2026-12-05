@@ -172,19 +172,27 @@ void main() {
       expect(find.textContaining('快速'), findsOneWidget);
       expect(tester.takeException(), isNull);
 
-      await tester.pumpWidget(_host(state, width: 1000, graph: graph));
-      await tester.pump();
-      expect(
-        find.byKey(StudioDriverKeys.sessionOpenWorkspaceMenu),
-        findsOneWidget,
-      );
-      expect(find.byType(AgentSwitcherMenu), findsOneWidget);
-      expect(tester.takeException(), isNull);
+      for (final screenWidth in [1280.0, 1440.0, 2048.0]) {
+        tester.view
+          ..devicePixelRatio = 1
+          ..physicalSize = Size(screenWidth, 800);
+        await tester.pumpWidget(
+          _host(state, width: screenWidth - 320, graph: graph),
+        );
+        await tester.pump();
+        final workspace = find.byKey(StudioDriverKeys.sessionOpenWorkspaceMenu);
+        final cost = find.byKey(StudioDriverKeys.sessionCost);
+        final agents = find.byType(AgentSwitcherMenu);
+        expect(tester.getCenter(agents).dy, tester.getCenter(cost).dy);
+        expect(tester.getCenter(workspace).dy, tester.getCenter(cost).dy);
+        expect(tester.takeException(), isNull);
+      }
+      addTearDown(tester.view.reset);
     },
   );
 
   testWidgets(
-    'the narrow header opens both ledger dimensions and purpose details',
+    'the narrow header shows only Standard until the details are opened',
     (tester) async {
       final graph = _testGraph(tester);
       final chip = find.byKey(StudioDriverKeys.sessionCost);
@@ -208,27 +216,28 @@ void main() {
       );
       await tester.pump();
       final l10n = AppLocalizations.of(tester.element(chip));
+      expect(
+        find.descendant(of: chip, matching: find.text(r'$0.25')),
+        findsOneWidget,
+      );
+      expect(find.text(l10n.costActual), findsNothing);
+      await tester.tap(chip);
+      await tester.pumpAndSettle();
       for (final label in [
         l10n.costStandard,
         l10n.costActual,
         l10n.costPartial,
         l10n.costUnknown,
-        '≈ USD 0.25',
+        l10n.costPurposeMain,
       ]) {
         expect(
-          find.descendant(of: chip, matching: find.text(label)),
+          find.descendant(
+            of: find.byType(AlertDialog),
+            matching: find.text(label),
+          ),
           findsOneWidget,
         );
       }
-      await tester.tap(chip);
-      await tester.pumpAndSettle();
-      expect(
-        find.descendant(
-          of: find.byType(AlertDialog),
-          matching: find.text(l10n.costPurposeMain),
-        ),
-        findsOneWidget,
-      );
       expect(tester.takeException(), isNull);
     },
   );

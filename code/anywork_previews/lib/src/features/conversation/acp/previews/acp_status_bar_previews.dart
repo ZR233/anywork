@@ -45,9 +45,7 @@ Widget _popoverCardFrame(
 final _liveContextDetail = AcpContextDetailViewState(
   used: BigInt.from(64500),
   size: BigInt.from(200000),
-  previousUsed: BigInt.from(50000),
   isLive: true,
-  updatedAt: DateTime(2026, 11, 23, 10, 42, 18),
 );
 
 final _retainedCostDetail = previewAcpCosts('0.15');
@@ -83,9 +81,7 @@ final _sessionDetail = AcpSessionDetailViewState(
 final _overCapacityContextDetail = AcpContextDetailViewState(
   used: BigInt.from(215000),
   size: BigInt.from(200000),
-  previousUsed: BigInt.from(220000),
   isLive: false,
-  updatedAt: DateTime(2026, 11, 23, 9, 18, 5),
 );
 
 const _coldUnknownContextDetail = AcpContextDetailViewState(isLive: true);

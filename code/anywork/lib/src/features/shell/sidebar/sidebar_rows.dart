@@ -202,8 +202,11 @@ class SidebarThreadContent extends StatelessWidget {
           ],
         )
       else if (row == null && (loading || !loaded))
-        LinearProgressIndicator(
-          key: ValueKey('sidebar-thread-loading-$threadId'),
+        Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: LinearProgressIndicator(
+            key: ValueKey('sidebar-thread-loading-$threadId'),
+          ),
         )
       else if (row == null)
         Text(
@@ -228,7 +231,7 @@ class SidebarThreadRow extends StatelessWidget {
     this.archived = false,
     this.touchMode = false,
     this.removalPending = false,
-    this.sessionCosts,
+    this.costDetailsBuilder,
   });
 
   final SessionDirectoryRow row;
@@ -242,7 +245,7 @@ class SidebarThreadRow extends StatelessWidget {
   final bool archived;
   final bool touchMode;
   final bool removalPending;
-  final SessionCostsStateView? sessionCosts;
+  final WidgetBuilder? costDetailsBuilder;
 
   ThreadStatusView? get _status => switch (row.backend) {
     NativeAgentBackendView(:final status) => status,
@@ -264,22 +267,10 @@ class SidebarThreadRow extends StatelessWidget {
     return KeyedSubtree(
       key: StudioDriverKeys.threadRow(row.threadId),
       child: _SidebarHoverDetail(
-        detailBuilder: (context) => Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            _threadDetailCard(context),
-            if (issue != null) Text(context.recoveryIssueLabel(issue)),
-          ],
-        ),
+        detailBuilder: _threadDetail,
         child: _SidebarTile(
           selected: selected && !archived,
           title: row.title,
-          belowTitle: sessionCosts == null
-              ? null
-              : CostOverview(
-                  costs: sessionCosts!.cost?.costs ?? CostSummary.empty,
-                ),
           touchMode: touchMode,
           leadingPadding: 8,
           leading: Row(
@@ -340,15 +331,16 @@ class SidebarThreadRow extends StatelessWidget {
               ? Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    _tileIconButton(
-                      key: ValueKey(
-                        'thread-archived-workspace-${row.threadId}',
-                      ),
-                      tooltip: context.l10n.sidebarOriginalWorkspace,
-                      icon: Icons.folder_outlined,
+                    SidebarThreadMenu(
+                      row: row,
+                      archived: true,
+                      canRetryRecovery: false,
+                      blocked: false,
+                      targetDescription: row.workspacePath,
+                      hostApps: hostApps,
                       minTarget: target,
-                      onPressed: () =>
-                          onAction(SidebarThreadAction.originalWorkspace),
+                      onAction: onAction,
+                      onDetails: () => _openDetails(context),
                     ),
                     _tileIconButton(
                       key: ValueKey('thread-restore-${row.threadId}'),
@@ -388,11 +380,45 @@ class SidebarThreadRow extends StatelessWidget {
                   hostApps: hostApps,
                   minTarget: target,
                   onAction: onAction,
+                  onDetails: () => _openDetails(context),
                 ),
         ),
       ),
     );
   }
+
+  void _openDetails(BuildContext context) {
+    Tooltip.dismissAllToolTips();
+    unawaited(
+      showDialog<void>(
+        context: context,
+        builder: (context) => AlertDialog(
+          scrollable: true,
+          content: SizedBox(
+            width: _sidebarDetailCardWidth,
+            child: _threadDetail(context),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: Text(MaterialLocalizations.of(context).closeButtonLabel),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _threadDetail(BuildContext context) => Column(
+    mainAxisSize: MainAxisSize.min,
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      _threadDetailCard(context),
+      if (recoveryIssue case final issue?)
+        Text(context.recoveryIssueLabel(issue)),
+      if (costDetailsBuilder case final builder?) Builder(builder: builder),
+    ],
+  );
 
   Widget _threadDetailCard(BuildContext context) {
     final alias = project.sshAlias;

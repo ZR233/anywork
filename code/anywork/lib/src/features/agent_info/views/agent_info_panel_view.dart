@@ -32,6 +32,7 @@ class AgentInfoPanelView extends StatefulWidget {
     this.runningChildThreads = const [],
     this.onSelectChildThread,
     this.now,
+    this.costDetails,
     super.key,
   });
 
@@ -47,6 +48,7 @@ class AgentInfoPanelView extends StatefulWidget {
   final List<AgentRunningChildThreadViewData> runningChildThreads;
   final ValueChanged<String>? onSelectChildThread;
   final DateTime Function()? now;
+  final Widget? costDetails;
 
   @override
   State<AgentInfoPanelView> createState() => _AgentInfoPanelViewState();
@@ -118,6 +120,7 @@ class _AgentInfoPanelViewState extends State<AgentInfoPanelView> {
                       _configurationGrid(context, data),
                       const SizedBox(height: 18),
                     ],
+                    ?widget.costDetails,
                     if (widget.runningChildThreads.isNotEmpty) ...[
                       _runningChildThreadsSection(context),
                       const SizedBox(height: 12),

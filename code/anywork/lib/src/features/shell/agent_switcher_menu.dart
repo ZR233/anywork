@@ -1,6 +1,3 @@
-import '../../presentation/providers/agent_statistics_providers.dart';
-import '../../shared/billing/cost_overview.dart';
-
 import 'dart:async';
 
 import 'package:anywork_client/studio_client.dart';
@@ -552,17 +549,6 @@ class _AgentSwitcherMenuState extends ConsumerState<AgentSwitcherMenu> {
                         overflow: TextOverflow.ellipsis,
                         style: secondaryStyle,
                       ),
-                    ),
-                    Consumer(
-                      builder: (context, ref, _) {
-                        final costs = ref.watch(
-                          agentStatisticsStateProvider(agent.threadId)
-                              .select((state) => state?.snapshot?.costs),
-                        );
-                        return costs == null
-                            ? const SizedBox.shrink()
-                            : CostOverview(costs: costs);
-                      },
                     ),
                   ],
                 ),

@@ -2,19 +2,25 @@ import 'package:anywork/src/shared/billing/cost_format.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  test('formats zero, large and sub-cent amounts without binary rounding', () {
-    for (final (currency, amount, text) in [
-      ('USD', '0', 'USD 0.00'),
-      ('CNY', '0.00000009', 'CNY 0.00000009'),
-      (
-        'USD',
-        '1234567890123456789012.00001000',
-        'USD 1,234,567,890,123,456,789,012.00001',
-      ),
-      ('JPY', '1234567.01', 'JPY 1,234,567.01'),
+  test('settled amounts round half up without losing decimal precision', () {
+    for (final (input, output) in [
+      ('0', r'$0.00'),
+      ('0.0000145', r'$0.00'),
+      ('0.0049', r'$0.00'),
+      ('0.005', r'$0.01'),
+      ('1.2', r'$1.20'),
+      ('1.235', r'$1.24'),
+      ('12345678901234567890.995', r'$12,345,678,901,234,567,891.00'),
     ]) {
-      expect(formatCostAmount(currency, amount, locale: 'en'), text);
+      expect(
+        formatCostAmount('USD', input, locale: 'en'),
+        output,
+        reason: input,
+      );
     }
+    expect(formatCostAmount('JPY', '7', locale: 'en'), 'JPY 7.00');
+    expect(formatCostAmount('CNY', '12', locale: 'zh'), '¥12.00');
+    expect(formatCostRate('USD', '0.000001', locale: 'en'), 'USD 0.000001');
   });
 
   test('exact comparison drives integer bars within a currency', () {

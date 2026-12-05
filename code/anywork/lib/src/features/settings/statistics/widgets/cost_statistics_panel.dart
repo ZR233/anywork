@@ -154,10 +154,9 @@ class _CostStatisticsPanelState extends State<CostStatisticsPanel> {
             if (widget.loading) const LinearProgressIndicator(),
             if (widget.error) Text(l10n.costReadFailed),
             if (data != null) ...[
-              CostOverview(
+              CostDetails(
                 key: const ValueKey('statistics-dual-cost-overview'),
                 costs: data.costs,
-                layout: CostOverviewLayout.dashboard,
               ),
               for (final line in ledgerHealthLabels(
                 context,

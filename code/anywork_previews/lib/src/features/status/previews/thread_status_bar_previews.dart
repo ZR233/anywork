@@ -36,21 +36,10 @@ final _statusFixture = StatusBarView(
 );
 
 const _contextProjection = StudioContextProjection(
-  threadId: 'preview-thread',
-  modelId: 'preview-model',
   contextTokens: 28400,
-  contextWindow: 128000,
   maxContextWindow: 128000,
   autoCompactLimit: 96000,
-  totalTokens: 9200,
-  promptTokens: 5800,
-  completionTokens: 3400,
-  cachedPromptTokens: 0,
-  cacheWriteTokens: 0,
-  reasoningTokens: 0,
-  inferenceCount: 2,
-  cacheUsage: CacheUsageView(),
-  hasIncompleteUsage: false,
+  hasUsage: true,
 );
 
 const _services = StartedItemsState(

@@ -171,6 +171,46 @@ void main() {
         () => find.text('Row A').evaluate().isNotEmpty,
         'initial rows',
       );
+      final channels = graph.client.channels;
+      const costTopic = 'sessionCosts:session-A';
+      expect(
+        channels.activeTopicRefCountViews().keys.where(
+          (key) => key.startsWith('sessionCosts:'),
+        ),
+        isEmpty,
+      );
+      expect(transport.openedMetadataThreadIds.length, lessThan(20));
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      addTearDown(mouse.removePointer);
+      await mouse.addPointer(location: tester.getCenter(find.text('Row A')));
+      await tester.pump(const Duration(seconds: 1));
+      await pumpClientUntil(
+        tester,
+        () => channels.activeTopicRefCountViews()[costTopic] == 1,
+        'hover mounts exactly one cost demand',
+      );
+      final sharedCosts = channels.acquireSessionCosts('session-A');
+      addTearDown(
+        () => pumpClientFuture(
+          tester,
+          sharedCosts.release(),
+          'release shared cost demand on failure',
+        ),
+      );
+      expect(channels.activeTopicRefCountViews()[costTopic], 2);
+      await mouse.moveTo(const Offset(700, 500));
+      await tester.pumpAndSettle();
+      await pumpClientUntil(
+        tester,
+        () => channels.activeTopicRefCountViews()[costTopic] == 1,
+        'hover closes while the other consumer retains the topic',
+      );
+      await pumpClientFuture(
+        tester,
+        sharedCosts.release(),
+        'release shared cost demand',
+      );
+      expect(channels.activeTopicRefCountViews(), isNot(contains(costTopic)));
       final search = find.byKey(const ValueKey('sidebar-search'));
       final openedBefore = transport.openedDirectoryQueries.length;
       await tester.enterText(search, 'Row');
@@ -193,7 +233,7 @@ void main() {
       final focus = editable.focusNode;
       expect(focus.hasFocus, isTrue);
       final scroll = tester
-          .widget<SingleChildScrollView>(
+          .widget<CustomScrollView>(
             find.byKey(const ValueKey('sidebar-project-tree')),
           )
           .controller!;
@@ -290,12 +330,21 @@ void main() {
           'release shared metadata on failure',
         ),
       );
+      final beforeScrollClose = transport.directoryCloseCalls;
+      scroll.jumpTo(scroll.position.maxScrollExtent);
+      await pumpClientUntil(
+        tester,
+        () => transport.directoryCloseCalls > beforeScrollClose,
+        'offscreen row metadata close completes',
+      );
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
       transport.emitThread(acp.copyWith(title: 'Shared A'), 'A', revision: 6);
-      await shared.state
-          .waitFor((state) => state.frame?.row?.title == 'Shared A')
-          .timeout(const Duration(seconds: 5));
+      await pumpClientUntil(
+        tester,
+        () => shared.state.value.frame?.row?.title == 'Shared A',
+        'the other metadata subscriber still receives updates',
+      );
       expect(shared.state.value.closed, isFalse);
       await pumpClientFuture(
         tester,
