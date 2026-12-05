@@ -8,7 +8,7 @@ import '../../presentation/providers/session_costs_store.dart';
 import 'dart:async';
 
 import 'package:anywork_client/studio_client.dart'
-    show AnyworkClient, PlanRuntimeView;
+    show AnyworkClient, DomainSyncPhase, PlanRuntimeView;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/gestures.dart' show DragStartBehavior;
 import 'package:flutter/services.dart';

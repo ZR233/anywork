@@ -47,22 +47,26 @@ class ContextTechnicalSummaryConnector extends ConsumerWidget {
                     : null,
                 hitRate: runtime?.cacheUsage.hitRate,
                 cachePartial: runtime?.cacheUsage.hasIncompleteUsage ?? false,
-                usagePartial: runtime?.hasIncompleteUsage ?? false,
               );
             }),
           )
         : null;
 
     return ContextTechnicalSummary(
-      inputTokens: stats?.input.knownOrNull,
-      outputTokens: stats?.output.knownOrNull,
-      reasoningTokens: stats?.reasoning.knownOrNull,
-      calls: native ? runtime?.calls : stats?.internalCalls.knownOrNull,
+      input: stats?.input ?? const KnownCounter(),
+      output: stats?.output ?? const KnownCounter(),
+      reasoning: stats?.reasoning ?? const KnownCounter(),
+      calls: native
+          ? switch (runtime?.calls) {
+              final value? => KnownCounter(
+                known: value,
+                completeness: StatisticsCompleteness.complete,
+              ),
+              null => const KnownCounter(),
+            }
+          : stats?.internalCalls ?? const KnownCounter(),
+      native: native,
       cacheHitRate: runtime?.hitRate,
-      usagePartial:
-          (runtime?.usagePartial ?? false) ||
-          stats?.input.completeness == StatisticsCompleteness.partial ||
-          stats?.output.completeness == StatisticsCompleteness.partial,
       cachePartial: runtime?.cachePartial ?? false,
       costs: stats?.costs ?? CostSummary.empty,
       costPending: stats?.pending ?? false,

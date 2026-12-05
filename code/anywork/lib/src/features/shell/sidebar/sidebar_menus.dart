@@ -65,6 +65,7 @@ class SidebarProjectMenu extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return StudioMenuButton.icon(
+      onOpen: Tooltip.dismissAllToolTips,
       key: menuKey,
       tooltip: context.l10n.sidebarProjects,
       icon: const Icon(Icons.more_horiz, size: 18),
@@ -151,6 +152,7 @@ class SidebarThreadMenu extends StatelessWidget {
     return SizedBox.square(
       dimension: minTarget,
       child: StudioMenuButton.icon(
+        onOpen: Tooltip.dismissAllToolTips,
         key: StudioDriverKeys.threadMenu(row.threadId),
         tooltip: MaterialLocalizations.of(context).showMenuTooltip,
         icon: const Icon(Icons.more_horiz, size: 18),

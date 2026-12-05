@@ -589,7 +589,7 @@ final class HeaderViewProvider
   }
 }
 
-String _$headerViewHash() => r'ed13c5ce7750ddbdfc515f65760efacb19146533';
+String _$headerViewHash() => r'a8e9ea687b675aeae8eba6060a53f8f24d04b44c';
 
 /// 目的地会话的输入区事实。草稿仍由 interaction 域覆盖；这里只提供 canonical 会话。
 ///

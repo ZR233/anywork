@@ -10,12 +10,12 @@ import 'status_detail_panel.dart';
 class ContextTechnicalSummary extends StatelessWidget {
   const ContextTechnicalSummary({
     super.key,
-    this.inputTokens,
-    this.outputTokens,
-    this.reasoningTokens,
-    this.calls,
+    this.input = const KnownCounter(),
+    this.output = const KnownCounter(),
+    this.reasoning = const KnownCounter(),
+    this.calls = const KnownCounter(),
+    this.native = false,
     this.cacheHitRate,
-    this.usagePartial = false,
     this.cachePartial = false,
     this.costs = CostSummary.empty,
     this.costPending = false,
@@ -23,12 +23,12 @@ class ContextTechnicalSummary extends StatelessWidget {
     this.costReadFailed = false,
   });
 
-  final int? inputTokens;
-  final int? outputTokens;
-  final int? reasoningTokens;
-  final int? calls;
+  final KnownCounter input;
+  final KnownCounter output;
+  final KnownCounter reasoning;
+  final KnownCounter calls;
+  final bool native;
   final double? cacheHitRate;
-  final bool usagePartial;
   final bool cachePartial;
   final CostSummary costs;
   final bool costPending;
@@ -38,24 +38,26 @@ class ContextTechnicalSummary extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
+    String counter(KnownCounter value) => [
+      formatTokenCount(value.knownOrNull),
+      if (value.completeness == StatisticsCompleteness.partial)
+        l10n.contextPartial,
+    ].join(' · ');
     final usage = <Widget>[
-      if (inputTokens != null || outputTokens != null)
+      if (input.isKnown || output.isKnown)
         StatusDetailRow(
           label: '${l10n.contextInputTokens} / ${l10n.contextOutputTokens}',
-          value: [
-            '${formatTokenCount(inputTokens)} / ${formatTokenCount(outputTokens)}',
-            if (usagePartial) l10n.contextPartial,
-          ].join(' · '),
+          value: '${counter(input)} / ${counter(output)}',
         ),
-      if (reasoningTokens case final value? when value > 0)
+      if (reasoning.isKnown && reasoning.known > 0)
         StatusDetailRow(
           label: l10n.contextReasoningTokens,
-          value: formatTokenCount(value),
+          value: counter(reasoning),
         ),
-      if (calls case final value?)
+      if (calls.isKnown)
         StatusDetailRow(
-          label: l10n.contextModelCalls,
-          value: formatTokenCount(value),
+          label: native ? l10n.contextModelCalls : l10n.contextAcpInternalCalls,
+          value: counter(calls),
         ),
       if (cacheHitRate != null || cachePartial)
         StatusDetailRow(

@@ -21,17 +21,41 @@ class CostSummaryReadout extends StatelessWidget {
             ? l10n.costCurrencyCount(totals.amounts.length)
             : _totalLabels(context, totals).single,
     };
-    return ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 152),
-      child: Text(
-        value,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        semanticsLabel:
-            '${l10n.costStandard}: ${_totalLabels(context, totals).join(', ')}',
-        style: Theme.of(context).textTheme.labelLarge?.copyWith(
-          color: Theme.of(context).colorScheme.onSurfaceVariant,
-          fontFeatures: const [FontFeature.tabularFigures()],
+    final partial = totals.completeness == CostCompleteness.partial;
+    final style = Theme.of(context).textTheme.labelLarge?.copyWith(
+      color: Theme.of(context).colorScheme.onSurfaceVariant,
+      fontFeatures: const [FontFeature.tabularFigures()],
+    );
+    return Semantics(
+      excludeSemantics: true,
+      label: [
+        l10n.costStandard,
+        _totalLabels(context, totals).join(', '),
+        if (partial) l10n.costPartialSubtotal,
+      ].join(' · '),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 152),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          spacing: 5,
+          children: [
+            Flexible(
+              child: Text(
+                value,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: style,
+              ),
+            ),
+            if (partial)
+              Text(
+                l10n.costPartialShort,
+                maxLines: 1,
+                style: style?.copyWith(
+                  fontSize: Theme.of(context).textTheme.labelSmall?.fontSize,
+                ),
+              ),
+          ],
         ),
       ),
     );

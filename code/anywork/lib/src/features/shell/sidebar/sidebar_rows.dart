@@ -245,7 +245,7 @@ class SidebarThreadRow extends StatelessWidget {
   final bool archived;
   final bool touchMode;
   final bool removalPending;
-  final WidgetBuilder? costDetailsBuilder;
+  final Widget Function(BuildContext context, bool compact)? costDetailsBuilder;
 
   ThreadStatusView? get _status => switch (row.backend) {
     NativeAgentBackendView(:final status) => status,
@@ -267,7 +267,7 @@ class SidebarThreadRow extends StatelessWidget {
     return KeyedSubtree(
       key: StudioDriverKeys.threadRow(row.threadId),
       child: _SidebarHoverDetail(
-        detailBuilder: _threadDetail,
+        detailBuilder: (context) => _threadDetail(context, compact: true),
         child: _SidebarTile(
           selected: selected && !archived,
           title: row.title,
@@ -290,7 +290,10 @@ class SidebarThreadRow extends StatelessWidget {
           ),
           onTap: archived || removalPending || issue?.blocksAccess == true
               ? null
-              : onSelect,
+              : () {
+                  Tooltip.dismissAllToolTips();
+                  onSelect();
+                },
           leadingActionsAlwaysVisible: pinned && !archived,
           leadingActions: archived
               ? null
@@ -396,7 +399,7 @@ class SidebarThreadRow extends StatelessWidget {
           scrollable: true,
           content: SizedBox(
             width: _sidebarDetailCardWidth,
-            child: _threadDetail(context),
+            child: _threadDetail(context, compact: false),
           ),
           actions: [
             TextButton(
@@ -409,14 +412,15 @@ class SidebarThreadRow extends StatelessWidget {
     );
   }
 
-  Widget _threadDetail(BuildContext context) => Column(
+  Widget _threadDetail(BuildContext context, {required bool compact}) => Column(
     mainAxisSize: MainAxisSize.min,
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
       _threadDetailCard(context),
       if (recoveryIssue case final issue?)
         Text(context.recoveryIssueLabel(issue)),
-      if (costDetailsBuilder case final builder?) Builder(builder: builder),
+      if (costDetailsBuilder case final builder?)
+        Builder(builder: (context) => builder(context, compact)),
     ],
   );
 

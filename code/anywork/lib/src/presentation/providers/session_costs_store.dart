@@ -4,10 +4,12 @@ import 'package:anywork_client/studio_client.dart'
         DomainSyncPhase,
         DomainSyncStatus,
         SessionCostsStateView;
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import 'client_provider.dart';
 import 'observe_client.dart';
+import 'use_client_resource.dart';
 
 export 'package:anywork_client/studio_client.dart' show CanonicalClockState;
 
@@ -39,3 +41,18 @@ CanonicalClockState<SessionCostsStateView> sessionCostsStore(
     ),
   );
 }
+
+/// A mounted cost detail borrows the canonical Client topic from selection.
+final visibleSessionCostsProvider = Provider.autoDispose
+    .family<CanonicalClockState<SessionCostsStateView>, String>((
+      ref,
+      sessionId,
+    ) {
+      final client = ref.watch(anyworkClientProvider);
+      useClientResource(
+        ref,
+        () => client.channels.acquireSessionCosts(sessionId),
+        owner: 'costs:$sessionId',
+      );
+      return ref.watch(sessionCostsStoreProvider(sessionId));
+    });

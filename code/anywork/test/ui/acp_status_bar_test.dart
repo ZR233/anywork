@@ -44,6 +44,7 @@ AgentStatisticsSnapshot _agentSnapshot(
   AgentContextStatistics? context,
   CostSummary? cost,
   AgentUsageTotals totals = const AgentUsageTotals(),
+  StatisticsHealth health = const StatisticsHealth(),
 }) => AgentStatisticsSnapshot(
   agent: agent,
   ownerEpoch: 'owner-1',
@@ -82,7 +83,7 @@ AgentStatisticsSnapshot _agentSnapshot(
   context: context,
   totals: totals,
   costs: cost ?? CostSummary.empty,
-  health: const StatisticsHealth(),
+  health: health,
 );
 
 AgentContextStatistics _context(Object used, int size, {int? previous}) => (
@@ -759,6 +760,14 @@ void main() {
             known: 24500,
             completeness: StatisticsCompleteness.complete,
           ),
+          reasoningTokens: KnownCounter(
+            known: 121,
+            completeness: StatisticsCompleteness.partial,
+          ),
+        ),
+        knownInternalApiCalls: KnownCounter(
+          known: 20,
+          completeness: StatisticsCompleteness.partial,
         ),
       );
       feed.emitSnapshot(
@@ -797,7 +806,10 @@ void main() {
       expect(find.text('32%'), findsOneWidget);
       expect(find.text('剩余可用 135.5k'), findsOneWidget);
 
-      expect(find.text('183.4k / 24.5k · 部分'), findsOneWidget);
+      expect(find.text('183.4k · 部分 / 24.5k'), findsOneWidget);
+      expect(find.text('121 · 部分'), findsOneWidget);
+      expect(find.text('已核实的内部调用'), findsOneWidget);
+      expect(find.text('20 · 部分'), findsOneWidget);
       expect(find.text(r'$0.00'), findsOneWidget);
       expect(find.text('缓存命中率'), findsNothing);
       feed.emitSnapshot(
@@ -807,10 +819,12 @@ void main() {
           context: _context(64500, 200000, previous: 50000),
           totals: totals,
           cost: _cost('1.235'),
+          health: const StatisticsHealth(statisticsPending: true),
         ),
       );
       await tester.pumpAndSettle();
       expect(find.text(r'$1.24'), findsOneWidget);
+      expect(find.text('费用账本更新中'), findsOneWidget);
       expect(
         tester.widget<AcpContextUsageView>(find.byType(AcpContextUsageView)),
         same(ring),

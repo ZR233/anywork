@@ -9,6 +9,7 @@ import '../../../l10n/studio_l10n.dart';
 import '../../../shared/host_app_artwork.dart';
 import '../../../shared/studio_badges.dart';
 import '../../../shared/studio_driver_keys.dart';
+import '../../../shared/studio_hover_detail.dart';
 import '../../../shared/widgets/studio_menu_button.dart';
 import '../recovery_issue_indicator.dart';
 import 'sidebar_models.dart';
@@ -47,6 +48,7 @@ class StudioSidebar extends StatefulWidget {
     BuildContext context,
     String projectId,
     SidebarQuerySelection selection,
+    Widget empty,
     Widget Function(StudioProject project, SidebarProjectStructure structure)
     builder,
   )
@@ -255,54 +257,7 @@ class _StudioSidebarState extends State<StudioSidebar> {
                                 child: Text(context.l10n.sidebarNoResults),
                               ),
                             ),
-                          for (final projectId in [...pinned, ...ordinary])
-                            _projectStructure(projectId, (project, structure) {
-                              if (!_showProject(project, structure)) {
-                                return const SliverToBoxAdapter();
-                              }
-                              final expanded =
-                                  _filtered || _expanded.contains(project.id);
-                              return SliverMainAxisGroup(
-                                slivers: [
-                                  SliverToBoxAdapter(
-                                    child: KeyedSubtree(
-                                      key: _projectKeys.putIfAbsent(
-                                        project.id,
-                                        GlobalKey.new,
-                                      ),
-                                      child: SidebarProjectRow(
-                                        project: project,
-                                        selected:
-                                            data.selectedProjectId ==
-                                                project.id &&
-                                            !data.hasSelectedThread,
-                                        expanded: expanded,
-                                        pinned: data.pinnedProjectIds.contains(
-                                          project.id,
-                                        ),
-                                        touchMode: _touchInput,
-                                        recoveryIssue: structure.recoveryIssue,
-                                        onToggle: () => _change(() {
-                                          if (!_expanded.remove(project.id)) {
-                                            _expanded.add(project.id);
-                                          }
-                                        }),
-                                        onSelect: () =>
-                                            widget.onSelectProject(project),
-                                        onNewSession: () =>
-                                            widget.onNewProjectSession(project),
-                                        onAction: (action) => widget
-                                            .onProjectAction(project, action),
-                                      ),
-                                    ),
-                                  ),
-                                  if (expanded) _threads(project, structure),
-                                  const SliverToBoxAdapter(
-                                    child: SizedBox(height: 4),
-                                  ),
-                                ],
-                              );
-                            }),
+                          ..._projectSlivers([...pinned, ...ordinary]),
                           const SliverToBoxAdapter(child: Divider(height: 20)),
                           SliverMainAxisGroup(
                             key: StudioDriverKeys.nonProjectSessionsArea,
@@ -369,10 +324,75 @@ class _StudioSidebarState extends State<StudioSidebar> {
     );
   }
 
+  Iterable<Widget> _projectSlivers(List<String> ids) sync* {
+    var collapsed = <String>[];
+    for (final id in ids) {
+      if (_filtered || _expanded.contains(id)) {
+        if (collapsed.isNotEmpty) yield _collapsedProjects(collapsed);
+        collapsed = <String>[];
+        yield _projectStructure(id, (project, structure) {
+          if (!_showProject(project, structure)) {
+            return const SliverToBoxAdapter();
+          }
+          return SliverMainAxisGroup(
+            slivers: [
+              SliverToBoxAdapter(
+                child: _projectHeader(project, structure, expanded: true),
+              ),
+              _threads(project, structure),
+            ],
+          );
+        });
+      } else {
+        collapsed.add(id);
+      }
+    }
+    if (collapsed.isNotEmpty) yield _collapsedProjects(collapsed);
+  }
+
+  Widget _collapsedProjects(List<String> ids) => SliverList.builder(
+    addAutomaticKeepAlives: false,
+    itemCount: ids.length,
+    itemBuilder: (context, index) => _projectStructure(
+      ids[index],
+      (project, structure) =>
+          _projectHeader(project, structure, expanded: false),
+      empty: const SizedBox(height: 36),
+    ),
+  );
+
+  Widget _projectHeader(
+    StudioProject project,
+    SidebarProjectStructure structure, {
+    required bool expanded,
+  }) => Padding(
+    padding: const EdgeInsets.only(bottom: 4),
+    child: KeyedSubtree(
+      key: _projectKeys.putIfAbsent(project.id, GlobalKey.new),
+      child: SidebarProjectRow(
+        project: project,
+        selected:
+            widget.data.selectedProjectId == project.id &&
+            !widget.data.hasSelectedThread,
+        expanded: expanded,
+        pinned: widget.data.pinnedProjectIds.contains(project.id),
+        touchMode: _touchInput,
+        recoveryIssue: structure.recoveryIssue,
+        onToggle: () => _change(() {
+          if (!_expanded.remove(project.id)) _expanded.add(project.id);
+        }),
+        onSelect: () => widget.onSelectProject(project),
+        onNewSession: () => widget.onNewProjectSession(project),
+        onAction: (action) => widget.onProjectAction(project, action),
+      ),
+    ),
+  );
+
   Widget _projectStructure(
     String projectId,
-    Widget Function(StudioProject, SidebarProjectStructure) builder,
-  ) => widget.projectStructureBuilder(
+    Widget Function(StudioProject, SidebarProjectStructure) builder, {
+    Widget empty = const SliverToBoxAdapter(),
+  }) => widget.projectStructureBuilder(
     context,
     projectId,
     SidebarQuerySelection(
@@ -381,6 +401,7 @@ class _StudioSidebarState extends State<StudioSidebar> {
       archived: _archived,
       expandedProjectIds: _expanded,
     ),
+    empty,
     builder,
   );
 

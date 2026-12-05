@@ -107,10 +107,23 @@ Widget _threadStatusBarPreview({VoidCallback? onOpenPlan, bool dark = false}) =>
               contextReadout: ContextUsageReadout(
                 projection: _contextProjection,
                 summaryBuilder: (_) => ContextTechnicalSummary(
-                  inputTokens: 2400000,
-                  outputTokens: 128000,
-                  reasoningTokens: 32000,
-                  calls: 42,
+                  input: const KnownCounter(
+                    known: 2400000,
+                    completeness: StatisticsCompleteness.complete,
+                  ),
+                  output: const KnownCounter(
+                    known: 128000,
+                    completeness: StatisticsCompleteness.complete,
+                  ),
+                  reasoning: const KnownCounter(
+                    known: 32000,
+                    completeness: StatisticsCompleteness.complete,
+                  ),
+                  calls: const KnownCounter(
+                    known: 42,
+                    completeness: StatisticsCompleteness.complete,
+                  ),
+                  native: true,
                   cacheHitRate: .92,
                   costs: CostSummary(
                     standard: previewPriced('12.375'),

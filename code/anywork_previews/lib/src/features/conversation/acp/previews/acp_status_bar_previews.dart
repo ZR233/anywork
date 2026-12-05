@@ -5,6 +5,7 @@ import 'package:anywork/src/app/theme/studio_tokens.dart';
 import 'package:anywork/src/features/conversation/acp/acp_views.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/shared/context_technical_summary.dart';
+import 'package:anywork_client/models.dart';
 import 'package:flutter/widget_previews.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -52,9 +53,14 @@ final _liveContextDetail = AcpContextDetailViewState(
 final _retainedCostDetail = previewAcpCosts('0.15');
 
 final _technicalSummary = ContextTechnicalSummary(
-  inputTokens: 183400,
-  outputTokens: 24500,
-  usagePartial: true,
+  input: const KnownCounter(
+    known: 183400,
+    completeness: StatisticsCompleteness.partial,
+  ),
+  output: const KnownCounter(
+    known: 24500,
+    completeness: StatisticsCompleteness.complete,
+  ),
   costs: _retainedCostDetail,
 );
 

@@ -42,8 +42,8 @@ Widget _wholeSidebar({required double width, double textScale = 1}) =>
         height: 900,
         child: StudioSidebar(
           data: sidebarPreviewData,
-          projectStructureBuilder: (context, projectId, selection, builder) =>
-              builder(
+          projectStructureBuilder:
+              (context, projectId, selection, empty, builder) => builder(
                 sidebarPreviewProjects.singleWhere(
                   (project) => project.id == projectId,
                 ),

@@ -3,11 +3,7 @@ part of 'studio_sidebar.dart';
 /// 详情卡期望宽度；超过可用窗口时按真实尺寸收敛，窄抽屉中自动收窄。
 const double _sidebarDetailCardWidth = 300.0;
 
-/// 侧栏行的按需悬浮详情宿主。
-///
-/// 只读提示直接使用 Material [Tooltip.richMessage]：显隐、窗口避让和
-/// 安全区收敛都是框架行为。浮层忽略指针、不抢占输入焦点，因此不会
-/// 挡住行选择或更多菜单。内容尺寸受当前窗口约束，不另造定位或互斥。
+/// Reuses the pointer-interactive, bounded Studio detail surface.
 class _SidebarHoverDetail extends StatelessWidget {
   const _SidebarHoverDetail({required this.child, required this.detailBuilder});
 
@@ -15,30 +11,33 @@ class _SidebarHoverDetail extends StatelessWidget {
   final WidgetBuilder detailBuilder;
 
   @override
-  Widget build(BuildContext context) {
-    final size = MediaQuery.sizeOf(context);
-    final maxWidth = (size.width - 48).clamp(0.0, _sidebarDetailCardWidth);
-    return Tooltip(
-      richMessage: WidgetSpan(
-        child: ConstrainedBox(
-          constraints: BoxConstraints(
-            maxWidth: maxWidth,
-            maxHeight: size.height * 0.6,
-          ),
-          child: SingleChildScrollView(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(14, 4, 10, 4),
-              child: Builder(builder: detailBuilder),
-            ),
-          ),
-        ),
-      ),
-      decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.surfaceContainerHigh,
-        borderRadius: BorderRadius.circular(StudioRadii.sm),
-      ),
-      ignorePointer: true,
-      child: child,
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      final widthBeside =
+          MediaQuery.sizeOf(context).width - constraints.maxWidth - 72;
+      final fitsBeside = widthBeside >= 140;
+      return StudioHoverDetail(
+        maxWidth: fitsBeside
+            ? widthBeside.clamp(140, _sidebarDetailCardWidth).toDouble()
+            : _sidebarDetailCardWidth,
+        positionDelegate: fitsBeside ? _besideRow : null,
+        detailBuilder: detailBuilder,
+        child: child,
+      );
+    },
+  );
+
+  static Offset _besideRow(TooltipPositionContext geometry) {
+    final right = geometry.target.dx + geometry.targetSize.width / 2;
+    final maxX = (geometry.overlaySize.width - geometry.tooltipSize.width)
+        .clamp(0.0, double.infinity);
+    final maxY = (geometry.overlaySize.height - geometry.tooltipSize.height)
+        .clamp(0.0, double.infinity);
+    return Offset(
+      right.clamp(0.0, maxX).toDouble(),
+      (geometry.target.dy - geometry.targetSize.height / 2 - 12)
+          .clamp(0.0, maxY)
+          .toDouble(),
     );
   }
 }

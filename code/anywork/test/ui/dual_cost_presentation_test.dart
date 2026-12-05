@@ -86,6 +86,45 @@ CostTotals _priced(String amount, {String currency = 'USD'}) => CostTotals(
 
 void main() {
   testWidgets(
+    'toolbar identifies partial subtotals without adding another line',
+    (tester) async {
+      final semantics = tester.ensureSemantics();
+      try {
+        for (final (totals, label) in [
+          (CostTotals.empty, 'Cost'),
+          (_unknown, '—'),
+          (_zero, '0.00'),
+          (_priced('0.0000145'), r'$0.00'),
+          (partialUsdCosts.standard, r'$0.25'),
+          (_mixed.standard, '2 currencies'),
+        ]) {
+          await tester.pumpWidget(
+            _host(CostSummaryReadout(totals: totals), width: 140),
+          );
+          expect(find.text(label), findsOneWidget);
+          final partial = totals.completeness == CostCompleteness.partial;
+          expect(find.text('Partial'), partial ? findsOneWidget : findsNothing);
+          expect(
+            find.bySemanticsLabel(
+              RegExp(r'Known subtotal.*Some costs are unknown'),
+            ),
+            partial ? findsOneWidget : findsNothing,
+          );
+          if (partial) {
+            expect(
+              tester.getCenter(find.text(label)).dy,
+              closeTo(tester.getCenter(find.text('Partial')).dy, 2),
+            );
+          }
+          expect(tester.takeException(), isNull);
+        }
+      } finally {
+        semantics.dispose();
+      }
+    },
+  );
+
+  testWidgets(
     'details retain multiscale evidence and a real zero in narrow width',
     (tester) async {
       await tester.pumpWidget(

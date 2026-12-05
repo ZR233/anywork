@@ -1463,6 +1463,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get contextModelCalls => '模型调用';
 
   @override
+  String get contextAcpInternalCalls => '已核实的内部调用';
+
+  @override
   String get contextCacheHitRate => '缓存命中率';
 
   @override
@@ -8666,6 +8669,18 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get costPartial => '覆盖不完整';
+
+  @override
+  String get costAccountGroupsUnaligned => '账号分组与上方总额尚未同步';
+
+  @override
+  String get costAccountGroupsRefreshing => '正在刷新账号分组…';
+
+  @override
+  String get costPartialSubtotal => '已知小计，部分费用未知';
+
+  @override
+  String get costPartialShort => '部分';
 
   @override
   String get costEstimated => '估算';

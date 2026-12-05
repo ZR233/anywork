@@ -1547,6 +1547,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get contextModelCalls => 'Model calls';
 
   @override
+  String get contextAcpInternalCalls => 'Verified internal calls';
+
+  @override
   String get contextCacheHitRate => 'Cache hit rate';
 
   @override
@@ -9162,6 +9165,19 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get costPartial => 'Partial coverage';
+
+  @override
+  String get costAccountGroupsUnaligned =>
+      'Account groups and session totals are out of sync';
+
+  @override
+  String get costAccountGroupsRefreshing => 'Refreshing account groups…';
+
+  @override
+  String get costPartialSubtotal => 'Known subtotal. Some costs are unknown.';
+
+  @override
+  String get costPartialShort => 'Partial';
 
   @override
   String get costEstimated => 'Estimated';

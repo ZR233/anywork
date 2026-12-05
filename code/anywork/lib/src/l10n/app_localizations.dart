@@ -2849,6 +2849,12 @@ abstract class AppLocalizations {
   /// **'Model calls'**
   String get contextModelCalls;
 
+  /// No description provided for @contextAcpInternalCalls.
+  ///
+  /// In en, this message translates to:
+  /// **'Verified internal calls'**
+  String get contextAcpInternalCalls;
+
   /// No description provided for @contextCacheHitRate.
   ///
   /// In en, this message translates to:
@@ -16274,6 +16280,30 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Partial coverage'**
   String get costPartial;
+
+  /// No description provided for @costAccountGroupsUnaligned.
+  ///
+  /// In en, this message translates to:
+  /// **'Account groups and session totals are out of sync'**
+  String get costAccountGroupsUnaligned;
+
+  /// No description provided for @costAccountGroupsRefreshing.
+  ///
+  /// In en, this message translates to:
+  /// **'Refreshing account groups…'**
+  String get costAccountGroupsRefreshing;
+
+  /// No description provided for @costPartialSubtotal.
+  ///
+  /// In en, this message translates to:
+  /// **'Known subtotal. Some costs are unknown.'**
+  String get costPartialSubtotal;
+
+  /// No description provided for @costPartialShort.
+  ///
+  /// In en, this message translates to:
+  /// **'Partial'**
+  String get costPartialShort;
 
   /// No description provided for @costEstimated.
   ///

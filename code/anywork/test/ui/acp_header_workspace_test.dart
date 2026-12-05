@@ -1,8 +1,12 @@
+import 'dart:async';
+
 import '../support/cost_fixtures.dart';
 
 import 'package:anywork/src/app/app_graph.dart';
 import 'package:anywork/src/app/theme/material3_theme.dart';
+import 'package:anywork/src/domain/models/cost_ledger.dart';
 import 'package:anywork/src/domain/models/studio_models.dart';
+import 'package:anywork_client/statistics.dart' show StatisticsHealth;
 import 'package:anywork/src/features/shell/agent_switcher_menu.dart';
 import 'package:anywork/src/features/shell/studio_shell.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
@@ -63,7 +67,6 @@ HeaderView _header({
   required SessionDirectoryRow? row,
   required StudioProject? project,
   List<StudioAgentView> agents = const [],
-  SessionCostView? sessionCost,
 }) => HeaderView(
   selectedRootRow: row,
   selectedProject: project,
@@ -80,7 +83,6 @@ HeaderView _header({
     activeMcpServers: [],
     activeLspServers: [],
   ),
-  sessionCost: sessionCost,
   pendingInteractions: const [],
 );
 
@@ -109,9 +111,21 @@ Widget _host(HeaderView state, {double width = 900, required AppGraph graph}) =>
       ),
     );
 
-AppGraph _testGraph(WidgetTester tester) {
+class _HeaderCostTransport extends RecordingDemoTransport {
+  final reads =
+      <({CostLedgerQuery query, Completer<CostLedgerProjection> result})>[];
+
+  @override
+  Future<CostLedgerProjection> readCostLedger(CostLedgerQuery query) {
+    final result = Completer<CostLedgerProjection>();
+    reads.add((query: query, result: result));
+    return result.future;
+  }
+}
+
+AppGraph _testGraph(WidgetTester tester, {RecordingDemoTransport? transport}) {
   final graph = testAppGraph(
-    transport: RecordingDemoTransport(),
+    transport: transport ?? RecordingDemoTransport(),
     clientId: 'acp-header-test',
     statisticsFeed: const TestStatisticsFeedPort(),
   );
@@ -192,52 +206,175 @@ void main() {
   );
 
   testWidgets(
-    'the narrow header shows only Standard until the details are opened',
+    'session costs update an open dialog while account grouping stays on demand',
     (tester) async {
-      final graph = _testGraph(tester);
+      final transport = _HeaderCostTransport();
+      final graph = _testGraph(tester, transport: transport);
       final chip = find.byKey(StudioDriverKeys.sessionCost);
+      final dialog = find.byType(AlertDialog);
+      final agents = find.byType(AgentSwitcherMenu);
+      final root = _root(acp: false);
+      const refreshed = CostSummary(
+        standard: CostTotals(
+          amounts: [CurrencyTotal(currency: 'USD', knownAmount: '12.375')],
+          completeness: CostCompleteness.complete,
+          coverage: CostCoverage.empty,
+        ),
+        actual: CostTotals.empty,
+      );
+      void publish(int revision, CostSummary costs, {bool pending = false}) {
+        graph.client
+            .sessionCosts(root.sessionId)
+            .apply(
+              SessionCostsStateView(
+                rootThreadId: root.sessionId,
+                revision: revision,
+                statisticsPending: pending,
+                cost: SessionCostView(
+                  rootThreadId: root.sessionId,
+                  costs: costs,
+                  purposeCosts: [
+                    PurposeCostView(purpose: 'turn', costs: costs),
+                  ],
+                ),
+              ),
+            );
+      }
+
+      CostLedgerProjection groups(CostSummary costs, String name) => (
+        revision: BigInt.one,
+        costs: costs,
+        health: const StatisticsHealth(),
+        groups: [(id: name, utcDay: null, costs: costs)],
+      );
+
+      final selected = graph.client.channels.acquireSessionCosts(
+        root.sessionId,
+      );
+      addTearDown(
+        () => pumpClientFuture(
+          tester,
+          selected.release(),
+          'release selection lease',
+        ),
+      );
+      publish(10, partialUsdCosts);
       await tester.pumpWidget(
         _host(
-          _header(
-            row: _root(acp: false),
-            project: _project,
-            agents: [_nativeAgent],
-            sessionCost: const SessionCostView(
-              rootThreadId: 'root-thread',
-              costs: partialUsdCosts,
-              purposeCosts: [
-                PurposeCostView(purpose: 'turn', costs: partialUsdCosts),
-              ],
-            ),
-          ),
+          _header(row: root, project: _project, agents: [_nativeAgent]),
           width: 360,
           graph: graph,
         ),
       );
       await tester.pump();
       final l10n = AppLocalizations.of(tester.element(chip));
+      final originalAgents = tester.widget<AgentSwitcherMenu>(agents);
       expect(
         find.descendant(of: chip, matching: find.text(r'$0.25')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: chip, matching: find.text(l10n.costPartialShort)),
         findsOneWidget,
       );
       expect(find.text(l10n.costActual), findsNothing);
       await tester.tap(chip);
       await tester.pumpAndSettle();
+      expect(transport.reads, isEmpty);
+      expect(
+        graph.client.channels
+            .activeTopicRefCountViews()['sessionCosts:session'],
+        2,
+      );
       for (final label in [
         l10n.costStandard,
         l10n.costActual,
         l10n.costPartial,
-        l10n.costUnknown,
         l10n.costPurposeMain,
       ]) {
         expect(
-          find.descendant(
-            of: find.byType(AlertDialog),
-            matching: find.text(label),
-          ),
+          find.descendant(of: dialog, matching: find.text(label)),
           findsOneWidget,
         );
       }
+      await tester.tap(find.text(l10n.costAccountTotals));
+      await tester.pump();
+      expect(transport.reads.single.query.sessionId, root.sessionId);
+      transport.reads.single.result.complete(
+        groups(partialUsdCosts, 'FIRST ACCOUNT'),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('FIRST ACCOUNT'), findsOneWidget);
+
+      publish(11, refreshed, pending: true);
+      await tester.pump();
+      expect(tester.widget<AgentSwitcherMenu>(agents), same(originalAgents));
+      expect(
+        find.descendant(of: dialog, matching: find.text(r'$12.38')),
+        findsOneWidget,
+      );
+      expect(find.text(l10n.costPending), findsOneWidget);
+      expect(find.text(l10n.costAccountGroupsRefreshing), findsOneWidget);
+      expect(transport.reads, hasLength(2));
+      transport.reads.last.result.complete(
+        groups(refreshed, 'UPDATED ACCOUNT'),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('FIRST ACCOUNT'), findsNothing);
+      expect(find.text('UPDATED ACCOUNT'), findsOneWidget);
+      expect(find.text(l10n.costAccountGroupsUnaligned), findsNothing);
+      await tester.tap(find.text(l10n.costPurposeMain));
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(of: dialog, matching: find.text(r'$12.38')),
+        findsNWidgets(3),
+      );
+
+      await pumpClientFuture(
+        tester,
+        selected.release(),
+        'switch selection while dialog is open',
+      );
+      expect(
+        graph.client.channels
+            .activeTopicRefCountViews()['sessionCosts:session'],
+        1,
+      );
+      await tester.pumpWidget(
+        _host(
+          _header(
+            row: root.copyWith(sessionId: 'other'),
+            project: _project,
+          ),
+          graph: graph,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('UPDATED ACCOUNT'), findsOneWidget);
+      expect(
+        transport.reads.every((read) => read.query.sessionId == root.sessionId),
+        isTrue,
+      );
+      publish(12, partialUsdCosts);
+      await tester.pump();
+      expect(transport.reads, hasLength(3));
+      final late = transport.reads.last.result;
+      await tester.tapAt(const Offset(5, 5));
+      await tester.pumpAndSettle();
+      late.complete(groups(partialUsdCosts, 'LATE ACCOUNT'));
+      await tester.pumpAndSettle();
+      expect(find.text('LATE ACCOUNT'), findsNothing);
+      expect(
+        find.descendant(of: chip, matching: find.text(r'$0.25')),
+        findsNothing,
+      );
+      await pumpClientUntil(
+        tester,
+        () => !graph.client.channels.activeTopicRefCountViews().containsKey(
+          'sessionCosts:session',
+        ),
+        'dialog releases its session topic',
+      );
       expect(tester.takeException(), isNull);
     },
   );

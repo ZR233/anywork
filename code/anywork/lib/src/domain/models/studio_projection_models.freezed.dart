@@ -564,7 +564,7 @@ as String?,
 /// @nodoc
 mixin _$HeaderView {
 
- SessionDirectoryRow? get selectedRootRow; StudioProject? get selectedProject; String? get selectedProjectId; List<SessionDirectoryRow> get workspaceRows; List<StudioAgentView> get agents; String? get selectedThreadId; ThreadRuntimeView get runtime; SessionCostView? get sessionCost; List<PendingInteraction> get pendingInteractions;
+ SessionDirectoryRow? get selectedRootRow; StudioProject? get selectedProject; String? get selectedProjectId; List<SessionDirectoryRow> get workspaceRows; List<StudioAgentView> get agents; String? get selectedThreadId; ThreadRuntimeView get runtime; List<PendingInteraction> get pendingInteractions;
 /// Create a copy of HeaderView
 /// with the given fields replaced by the non-null parameter values.
 @JsonKey(includeFromJson: false, includeToJson: false)
@@ -576,20 +576,20 @@ $HeaderViewCopyWith<HeaderView> get copyWith => _$HeaderViewCopyWithImpl<HeaderV
 @override
 bool operator ==(Object other) {
   final _this = this as HeaderView;
-  return identical(this, other) || (other.runtimeType == runtimeType&&other is HeaderView&&(identical(other.selectedRootRow, _this.selectedRootRow) || other.selectedRootRow == _this.selectedRootRow)&&(identical(other.selectedProject, _this.selectedProject) || other.selectedProject == _this.selectedProject)&&(identical(other.selectedProjectId, _this.selectedProjectId) || other.selectedProjectId == _this.selectedProjectId)&&const DeepCollectionEquality().equals(other.workspaceRows, _this.workspaceRows)&&const DeepCollectionEquality().equals(other.agents, _this.agents)&&(identical(other.selectedThreadId, _this.selectedThreadId) || other.selectedThreadId == _this.selectedThreadId)&&(identical(other.runtime, _this.runtime) || other.runtime == _this.runtime)&&(identical(other.sessionCost, _this.sessionCost) || other.sessionCost == _this.sessionCost)&&const DeepCollectionEquality().equals(other.pendingInteractions, _this.pendingInteractions));
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is HeaderView&&(identical(other.selectedRootRow, _this.selectedRootRow) || other.selectedRootRow == _this.selectedRootRow)&&(identical(other.selectedProject, _this.selectedProject) || other.selectedProject == _this.selectedProject)&&(identical(other.selectedProjectId, _this.selectedProjectId) || other.selectedProjectId == _this.selectedProjectId)&&const DeepCollectionEquality().equals(other.workspaceRows, _this.workspaceRows)&&const DeepCollectionEquality().equals(other.agents, _this.agents)&&(identical(other.selectedThreadId, _this.selectedThreadId) || other.selectedThreadId == _this.selectedThreadId)&&(identical(other.runtime, _this.runtime) || other.runtime == _this.runtime)&&const DeepCollectionEquality().equals(other.pendingInteractions, _this.pendingInteractions));
 }
 
 
 @override
 int get hashCode {
   final _this = this as HeaderView;
-  return Object.hash(runtimeType,_this.selectedRootRow,_this.selectedProject,_this.selectedProjectId,const DeepCollectionEquality().hash(_this.workspaceRows),const DeepCollectionEquality().hash(_this.agents),_this.selectedThreadId,_this.runtime,_this.sessionCost,const DeepCollectionEquality().hash(_this.pendingInteractions));
+  return Object.hash(runtimeType,_this.selectedRootRow,_this.selectedProject,_this.selectedProjectId,const DeepCollectionEquality().hash(_this.workspaceRows),const DeepCollectionEquality().hash(_this.agents),_this.selectedThreadId,_this.runtime,const DeepCollectionEquality().hash(_this.pendingInteractions));
 }
 
 @override
 String toString() {
   final _this = this as HeaderView;
-  return 'HeaderView(selectedRootRow: ${_this.selectedRootRow}, selectedProject: ${_this.selectedProject}, selectedProjectId: ${_this.selectedProjectId}, workspaceRows: ${_this.workspaceRows}, agents: ${_this.agents}, selectedThreadId: ${_this.selectedThreadId}, runtime: ${_this.runtime}, sessionCost: ${_this.sessionCost}, pendingInteractions: ${_this.pendingInteractions})';
+  return 'HeaderView(selectedRootRow: ${_this.selectedRootRow}, selectedProject: ${_this.selectedProject}, selectedProjectId: ${_this.selectedProjectId}, workspaceRows: ${_this.workspaceRows}, agents: ${_this.agents}, selectedThreadId: ${_this.selectedThreadId}, runtime: ${_this.runtime}, pendingInteractions: ${_this.pendingInteractions})';
 }
 
 
@@ -600,7 +600,7 @@ abstract mixin class $HeaderViewCopyWith<$Res>  {
   factory $HeaderViewCopyWith(HeaderView value, $Res Function(HeaderView) _then) = _$HeaderViewCopyWithImpl;
 @useResult
 $Res call({
- SessionDirectoryRow? selectedRootRow, StudioProject? selectedProject, String? selectedProjectId, List<SessionDirectoryRow> workspaceRows, List<StudioAgentView> agents, String? selectedThreadId, ThreadRuntimeView runtime, SessionCostView? sessionCost, List<PendingInteraction> pendingInteractions
+ SessionDirectoryRow? selectedRootRow, StudioProject? selectedProject, String? selectedProjectId, List<SessionDirectoryRow> workspaceRows, List<StudioAgentView> agents, String? selectedThreadId, ThreadRuntimeView runtime, List<PendingInteraction> pendingInteractions
 });
 
 
@@ -617,7 +617,7 @@ class _$HeaderViewCopyWithImpl<$Res>
 
 /// Create a copy of HeaderView
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') @override $Res call({Object? selectedRootRow = freezed,Object? selectedProject = freezed,Object? selectedProjectId = freezed,Object? workspaceRows = null,Object? agents = null,Object? selectedThreadId = freezed,Object? runtime = null,Object? sessionCost = freezed,Object? pendingInteractions = null,}) {
+@pragma('vm:prefer-inline') @override $Res call({Object? selectedRootRow = freezed,Object? selectedProject = freezed,Object? selectedProjectId = freezed,Object? workspaceRows = null,Object? agents = null,Object? selectedThreadId = freezed,Object? runtime = null,Object? pendingInteractions = null,}) {
   return _then(HeaderView(
 selectedRootRow: freezed == selectedRootRow ? _self.selectedRootRow : selectedRootRow // ignore: cast_nullable_to_non_nullable
 as SessionDirectoryRow?,selectedProject: freezed == selectedProject ? _self.selectedProject : selectedProject // ignore: cast_nullable_to_non_nullable
@@ -626,8 +626,7 @@ as String?,workspaceRows: null == workspaceRows ? _self.workspaceRows : workspac
 as List<SessionDirectoryRow>,agents: null == agents ? _self.agents : agents // ignore: cast_nullable_to_non_nullable
 as List<StudioAgentView>,selectedThreadId: freezed == selectedThreadId ? _self.selectedThreadId : selectedThreadId // ignore: cast_nullable_to_non_nullable
 as String?,runtime: null == runtime ? _self.runtime : runtime // ignore: cast_nullable_to_non_nullable
-as ThreadRuntimeView,sessionCost: freezed == sessionCost ? _self.sessionCost : sessionCost // ignore: cast_nullable_to_non_nullable
-as SessionCostView?,pendingInteractions: null == pendingInteractions ? _self.pendingInteractions : pendingInteractions // ignore: cast_nullable_to_non_nullable
+as ThreadRuntimeView,pendingInteractions: null == pendingInteractions ? _self.pendingInteractions : pendingInteractions // ignore: cast_nullable_to_non_nullable
 as List<PendingInteraction>,
   ));
 }
@@ -713,10 +712,10 @@ return $default(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( SessionDirectoryRow? selectedRootRow,  StudioProject? selectedProject,  String? selectedProjectId,  List<SessionDirectoryRow> workspaceRows,  List<StudioAgentView> agents,  String? selectedThreadId,  ThreadRuntimeView runtime,  SessionCostView? sessionCost,  List<PendingInteraction> pendingInteractions)?  $default,{required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( SessionDirectoryRow? selectedRootRow,  StudioProject? selectedProject,  String? selectedProjectId,  List<SessionDirectoryRow> workspaceRows,  List<StudioAgentView> agents,  String? selectedThreadId,  ThreadRuntimeView runtime,  List<PendingInteraction> pendingInteractions)?  $default,{required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case _HeaderView() when $default != null:
-return $default(_that.selectedRootRow,_that.selectedProject,_that.selectedProjectId,_that.workspaceRows,_that.agents,_that.selectedThreadId,_that.runtime,_that.sessionCost,_that.pendingInteractions);case _:
+return $default(_that.selectedRootRow,_that.selectedProject,_that.selectedProjectId,_that.workspaceRows,_that.agents,_that.selectedThreadId,_that.runtime,_that.pendingInteractions);case _:
   return orElse();
 
 }
@@ -734,10 +733,10 @@ return $default(_that.selectedRootRow,_that.selectedProject,_that.selectedProjec
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( SessionDirectoryRow? selectedRootRow,  StudioProject? selectedProject,  String? selectedProjectId,  List<SessionDirectoryRow> workspaceRows,  List<StudioAgentView> agents,  String? selectedThreadId,  ThreadRuntimeView runtime,  SessionCostView? sessionCost,  List<PendingInteraction> pendingInteractions)  $default,) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( SessionDirectoryRow? selectedRootRow,  StudioProject? selectedProject,  String? selectedProjectId,  List<SessionDirectoryRow> workspaceRows,  List<StudioAgentView> agents,  String? selectedThreadId,  ThreadRuntimeView runtime,  List<PendingInteraction> pendingInteractions)  $default,) {final _that = this;
 switch (_that) {
 case _HeaderView():
-return $default(_that.selectedRootRow,_that.selectedProject,_that.selectedProjectId,_that.workspaceRows,_that.agents,_that.selectedThreadId,_that.runtime,_that.sessionCost,_that.pendingInteractions);case _:
+return $default(_that.selectedRootRow,_that.selectedProject,_that.selectedProjectId,_that.workspaceRows,_that.agents,_that.selectedThreadId,_that.runtime,_that.pendingInteractions);case _:
   throw StateError('Unexpected subclass');
 
 }
@@ -754,10 +753,10 @@ return $default(_that.selectedRootRow,_that.selectedProject,_that.selectedProjec
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( SessionDirectoryRow? selectedRootRow,  StudioProject? selectedProject,  String? selectedProjectId,  List<SessionDirectoryRow> workspaceRows,  List<StudioAgentView> agents,  String? selectedThreadId,  ThreadRuntimeView runtime,  SessionCostView? sessionCost,  List<PendingInteraction> pendingInteractions)?  $default,) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( SessionDirectoryRow? selectedRootRow,  StudioProject? selectedProject,  String? selectedProjectId,  List<SessionDirectoryRow> workspaceRows,  List<StudioAgentView> agents,  String? selectedThreadId,  ThreadRuntimeView runtime,  List<PendingInteraction> pendingInteractions)?  $default,) {final _that = this;
 switch (_that) {
 case _HeaderView() when $default != null:
-return $default(_that.selectedRootRow,_that.selectedProject,_that.selectedProjectId,_that.workspaceRows,_that.agents,_that.selectedThreadId,_that.runtime,_that.sessionCost,_that.pendingInteractions);case _:
+return $default(_that.selectedRootRow,_that.selectedProject,_that.selectedProjectId,_that.workspaceRows,_that.agents,_that.selectedThreadId,_that.runtime,_that.pendingInteractions);case _:
   return null;
 
 }
@@ -769,7 +768,7 @@ return $default(_that.selectedRootRow,_that.selectedProject,_that.selectedProjec
 
 
 class _HeaderView implements HeaderView {
-  const _HeaderView({required this.selectedRootRow, required this.selectedProject, required this.selectedProjectId, required  List<SessionDirectoryRow> workspaceRows, required  List<StudioAgentView> agents, required this.selectedThreadId, required this.runtime, required this.sessionCost, required  List<PendingInteraction> pendingInteractions}): _workspaceRows = workspaceRows,_agents = agents,_pendingInteractions = pendingInteractions;
+  const _HeaderView({required this.selectedRootRow, required this.selectedProject, required this.selectedProjectId, required  List<SessionDirectoryRow> workspaceRows, required  List<StudioAgentView> agents, required this.selectedThreadId, required this.runtime, required  List<PendingInteraction> pendingInteractions}): _workspaceRows = workspaceRows,_agents = agents,_pendingInteractions = pendingInteractions;
 
 
 @override final  SessionDirectoryRow? selectedRootRow;
@@ -791,7 +790,6 @@ class _HeaderView implements HeaderView {
 
 @override final  String? selectedThreadId;
 @override final  ThreadRuntimeView runtime;
-@override final  SessionCostView? sessionCost;
  final  List<PendingInteraction> _pendingInteractions;
 @override List<PendingInteraction> get pendingInteractions {
   if (_pendingInteractions is EqualUnmodifiableListView) return _pendingInteractions;
@@ -810,18 +808,18 @@ _$HeaderViewCopyWith<_HeaderView> get copyWith => __$HeaderViewCopyWithImpl<_Hea
 
 @override
 bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is _HeaderView&&(identical(other.selectedRootRow, selectedRootRow) || other.selectedRootRow == selectedRootRow)&&(identical(other.selectedProject, selectedProject) || other.selectedProject == selectedProject)&&(identical(other.selectedProjectId, selectedProjectId) || other.selectedProjectId == selectedProjectId)&&const DeepCollectionEquality().equals(other.workspaceRows, _workspaceRows)&&const DeepCollectionEquality().equals(other.agents, _agents)&&(identical(other.selectedThreadId, selectedThreadId) || other.selectedThreadId == selectedThreadId)&&(identical(other.runtime, runtime) || other.runtime == runtime)&&(identical(other.sessionCost, sessionCost) || other.sessionCost == sessionCost)&&const DeepCollectionEquality().equals(other.pendingInteractions, _pendingInteractions));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is _HeaderView&&(identical(other.selectedRootRow, selectedRootRow) || other.selectedRootRow == selectedRootRow)&&(identical(other.selectedProject, selectedProject) || other.selectedProject == selectedProject)&&(identical(other.selectedProjectId, selectedProjectId) || other.selectedProjectId == selectedProjectId)&&const DeepCollectionEquality().equals(other.workspaceRows, _workspaceRows)&&const DeepCollectionEquality().equals(other.agents, _agents)&&(identical(other.selectedThreadId, selectedThreadId) || other.selectedThreadId == selectedThreadId)&&(identical(other.runtime, runtime) || other.runtime == runtime)&&const DeepCollectionEquality().equals(other.pendingInteractions, _pendingInteractions));
 }
 
 
 @override
 int get hashCode {
-    return Object.hash(runtimeType,selectedRootRow,selectedProject,selectedProjectId,const DeepCollectionEquality().hash(_workspaceRows),const DeepCollectionEquality().hash(_agents),selectedThreadId,runtime,sessionCost,const DeepCollectionEquality().hash(_pendingInteractions));
+    return Object.hash(runtimeType,selectedRootRow,selectedProject,selectedProjectId,const DeepCollectionEquality().hash(_workspaceRows),const DeepCollectionEquality().hash(_agents),selectedThreadId,runtime,const DeepCollectionEquality().hash(_pendingInteractions));
 }
 
 @override
 String toString() {
-    return 'HeaderView(selectedRootRow: $selectedRootRow, selectedProject: $selectedProject, selectedProjectId: $selectedProjectId, workspaceRows: $workspaceRows, agents: $agents, selectedThreadId: $selectedThreadId, runtime: $runtime, sessionCost: $sessionCost, pendingInteractions: $pendingInteractions)';
+    return 'HeaderView(selectedRootRow: $selectedRootRow, selectedProject: $selectedProject, selectedProjectId: $selectedProjectId, workspaceRows: $workspaceRows, agents: $agents, selectedThreadId: $selectedThreadId, runtime: $runtime, pendingInteractions: $pendingInteractions)';
 }
 
 
@@ -832,7 +830,7 @@ abstract mixin class _$HeaderViewCopyWith<$Res> implements $HeaderViewCopyWith<$
   factory _$HeaderViewCopyWith(_HeaderView value, $Res Function(_HeaderView) _then) = __$HeaderViewCopyWithImpl;
 @override @useResult
 $Res call({
- SessionDirectoryRow? selectedRootRow, StudioProject? selectedProject, String? selectedProjectId, List<SessionDirectoryRow> workspaceRows, List<StudioAgentView> agents, String? selectedThreadId, ThreadRuntimeView runtime, SessionCostView? sessionCost, List<PendingInteraction> pendingInteractions
+ SessionDirectoryRow? selectedRootRow, StudioProject? selectedProject, String? selectedProjectId, List<SessionDirectoryRow> workspaceRows, List<StudioAgentView> agents, String? selectedThreadId, ThreadRuntimeView runtime, List<PendingInteraction> pendingInteractions
 });
 
 
@@ -849,7 +847,7 @@ class __$HeaderViewCopyWithImpl<$Res>
 
 /// Create a copy of HeaderView
 /// with the given fields replaced by the non-null parameter values.
-@override @pragma('vm:prefer-inline') $Res call({Object? selectedRootRow = freezed,Object? selectedProject = freezed,Object? selectedProjectId = freezed,Object? workspaceRows = null,Object? agents = null,Object? selectedThreadId = freezed,Object? runtime = null,Object? sessionCost = freezed,Object? pendingInteractions = null,}) {
+@override @pragma('vm:prefer-inline') $Res call({Object? selectedRootRow = freezed,Object? selectedProject = freezed,Object? selectedProjectId = freezed,Object? workspaceRows = null,Object? agents = null,Object? selectedThreadId = freezed,Object? runtime = null,Object? pendingInteractions = null,}) {
   return _then(_HeaderView(
 selectedRootRow: freezed == selectedRootRow ? _self.selectedRootRow : selectedRootRow // ignore: cast_nullable_to_non_nullable
 as SessionDirectoryRow?,selectedProject: freezed == selectedProject ? _self.selectedProject : selectedProject // ignore: cast_nullable_to_non_nullable
@@ -858,8 +856,7 @@ as String?,workspaceRows: null == workspaceRows ? _self._workspaceRows : workspa
 as List<SessionDirectoryRow>,agents: null == agents ? _self._agents : agents // ignore: cast_nullable_to_non_nullable
 as List<StudioAgentView>,selectedThreadId: freezed == selectedThreadId ? _self.selectedThreadId : selectedThreadId // ignore: cast_nullable_to_non_nullable
 as String?,runtime: null == runtime ? _self.runtime : runtime // ignore: cast_nullable_to_non_nullable
-as ThreadRuntimeView,sessionCost: freezed == sessionCost ? _self.sessionCost : sessionCost // ignore: cast_nullable_to_non_nullable
-as SessionCostView?,pendingInteractions: null == pendingInteractions ? _self._pendingInteractions : pendingInteractions // ignore: cast_nullable_to_non_nullable
+as ThreadRuntimeView,pendingInteractions: null == pendingInteractions ? _self._pendingInteractions : pendingInteractions // ignore: cast_nullable_to_non_nullable
 as List<PendingInteraction>,
   ));
 }

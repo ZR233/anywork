@@ -88,7 +88,6 @@ void main() {
                   activeMcpServers: [],
                   activeLspServers: [],
                 ),
-                sessionCost: null,
                 pendingInteractions: const [],
               ),
             ),

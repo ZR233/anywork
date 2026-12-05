@@ -1,8 +1,7 @@
-import '../../../presentation/providers/use_client_resource.dart';
-
 import 'dart:async';
 
 import 'package:anywork_client/studio_client.dart';
+import 'package:flutter/foundation.dart' show setEquals;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -39,10 +38,12 @@ class SidebarProjectConnector extends ConsumerStatefulWidget {
     required this.projectId,
     required this.selection,
     required this.builder,
+    required this.empty,
   });
 
   final String projectId;
   final SidebarQuerySelection selection;
+  final Widget empty;
   final Widget Function(
     StudioProject project,
     SidebarProjectStructure structure,
@@ -83,7 +84,7 @@ class _SidebarProjectConnectorState
     final project = ref.watch(sidebarProjectViewProvider(widget.projectId));
     if (project == null) {
       _owner!.configure(const [], widget.selection);
-      return const SliverToBoxAdapter();
+      return widget.empty;
     }
     final owner = _owner!;
     owner.configure(
@@ -125,18 +126,16 @@ class _SidebarProjectConnectorState
   }
 }
 
-final _threadRemovalPendingProvider = Provider.autoDispose.family<bool, String>(
-  (ref, threadId) {
-    final commands = ref.watch(anyworkClientProvider).threadCommands;
-    final pending = commands.isThreadRemovalPending(threadId);
-    observeClient(ref, commands.source, (_) {
-      if (pending != commands.isThreadRemovalPending(threadId)) {
-        ref.invalidateSelf();
-      }
-    });
-    return pending;
-  },
-);
+final _threadRemovalPendingProvider = Provider.autoDispose<Set<String>>((ref) {
+  final commands = ref.watch(anyworkClientProvider).threadCommands;
+  final pending = commands.pendingThreadRemovals;
+  observeClient(ref, commands.source, (_) {
+    if (!setEquals(pending, commands.pendingThreadRemovals)) {
+      ref.invalidateSelf();
+    }
+  });
+  return pending;
+});
 
 /// Stable thread identity is the only source of this row's content.
 class SidebarThreadConnector extends ConsumerWidget {
@@ -163,7 +162,11 @@ class SidebarThreadConnector extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final view = ref.watch(sidebarThreadViewProvider(threadId));
-    final removalPending = ref.watch(_threadRemovalPendingProvider(threadId));
+    final removalPending = ref.watch(
+      _threadRemovalPendingProvider.select(
+        (pending) => pending.contains(threadId),
+      ),
+    );
     final row = view.metadata.frame?.row;
     return SidebarThreadContent(
       threadId: threadId,
@@ -187,10 +190,11 @@ class SidebarThreadConnector extends ConsumerWidget {
         removalPending: removalPending,
         costDetailsBuilder: row.parentAgentId != null
             ? null
-            : (_) => _SidebarSessionCostDetails(
+            : (_, compact) => _SidebarSessionCostDetails(
                 key: ValueKey((row.sessionId, archived)),
                 sessionId: row.sessionId,
                 archived: archived,
+                compact: compact,
               ),
         onSelect: () => onSelect(row),
         onAction: (action) => onAction(row, action),
@@ -199,30 +203,17 @@ class SidebarThreadConnector extends ConsumerWidget {
   }
 }
 
-// Only a mounted detail requests a lease. The Client shares its topic with selection.
-final _visibleSessionCostsProvider = Provider.autoDispose
-    .family<CanonicalClockState<SessionCostsStateView>, String>((
-      ref,
-      sessionId,
-    ) {
-      final client = ref.watch(anyworkClientProvider);
-      useClientResource(
-        ref,
-        () => client.channels.acquireSessionCosts(sessionId),
-        owner: 'sidebar-session-costs:$sessionId',
-      );
-      return ref.watch(sessionCostsStoreProvider(sessionId));
-    });
-
 class _SidebarSessionCostDetails extends ConsumerWidget {
   const _SidebarSessionCostDetails({
     super.key,
     required this.sessionId,
     required this.archived,
+    required this.compact,
   });
 
   final String sessionId;
   final bool archived;
+  final bool compact;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -246,7 +237,7 @@ class _SidebarSessionCostDetails extends ConsumerWidget {
         readFailed: projection.health.readFailed,
       );
     }
-    final clock = ref.watch(_visibleSessionCostsProvider(sessionId));
+    final clock = ref.watch(visibleSessionCostsProvider(sessionId));
     final state = clock.value;
     final failed = clock.sync.phase == DomainSyncPhase.failed;
     return _costSection(
@@ -282,7 +273,7 @@ class _SidebarSessionCostDetails extends ConsumerWidget {
         const Divider(),
         if (loading)
           LinearProgressIndicator(semanticsLabel: context.l10n.statusCost),
-        if (hasCosts) CostDetails(costs: costs),
+        if (hasCosts) CostDetails(costs: costs, compact: compact),
         for (final label in labels) Text(label),
       ],
     );
