@@ -22,6 +22,28 @@ anywork release notes are generated from Conventional Commits by Release Please.
 - 用户输入与公开外部收件在首次可靠接纳时即成为不可变完成记录，后续消费/恢复不重复发布；旧会话中仅保存在执行历史的材料不猜测回填完成顺序。Plan/交互资源引用改随原 State 的必填 `businessRefs` 与专用变化通知交付，Thread State schema 升至17；删除 `ChatBatch.current` 及旧展示投影 DTO，调用方使用原内容范围/集合查询，不从历史回放重建可操作业务状态。
 - 工具作者接口迁至独立 `pl-agent-tool`；移除 `pl_core::tool::opaque::Tool`、旧工具声明构造器及重复参数 helper。普通 JSON 作者改用可选 typed/宏与 `pl_tool::binding`，raw/dynamic 工具直接实现新消费契约。注册先准备身份和声明，再附着 `RuntimeTool`；控制权限仍显式配置在注册值上。现有模型 wire、会话历史与用户数据格式保持。升级示例见 [工具接口说明](code/pl-agent-tool/README.md)。
 
+## [6.76.0](https://github.com/ZR233/anywork/compare/v6.75.0...v6.76.0) (2026-12-05)
+
+
+### ⚠ BREAKING CHANGES
+
+* **billing:** 统一标准费用与实际费用双维计费，重构模型费率、统计账本及 GUI 布局 ([#753](https://github.com/ZR233/anywork/issues/753))
+* **studio:** 收敛工作区工具装配、关闭流程与历史读取 ([#751](https://github.com/ZR233/anywork/issues/751))
+
+### Features
+
+* **lua:** 支持 run_code 具名原始参数、可空投影与子工具独立回执 ([#752](https://github.com/ZR233/anywork/issues/752)) ([89c7c2a](https://github.com/ZR233/anywork/commit/89c7c2a42db332e8e46a740941e8d82f3b8da0e2))
+* **studio:** 统一飞书会话工具对 ACP 的运行时分发并支持 ACP 执行中停止并发送 ([#757](https://github.com/ZR233/anywork/issues/757)) ([3e7c62d](https://github.com/ZR233/anywork/commit/3e7c62dfa2c3bc0e159c9f8d2748006343b1d013))
+
+
+### Refactoring
+
+* **billing:** 统一标准费用与实际费用双维计费，重构模型费率、统计账本及 GUI 布局 ([#753](https://github.com/ZR233/anywork/issues/753)) ([4a2705c](https://github.com/ZR233/anywork/commit/4a2705cb63445f5ac9d5458815db20d4d2e0dca6))
+* **config:** 统一配置文档提交与观察 ([#755](https://github.com/ZR233/anywork/issues/755)) ([e49b656](https://github.com/ZR233/anywork/commit/e49b6566fe3ed4a8cf1f007c49d42ae5909a9ecd))
+* **conversation:** 收敛 Current、History 与时间线管线 ([#749](https://github.com/ZR233/anywork/issues/749)) ([dcf6948](https://github.com/ZR233/anywork/commit/dcf6948ddc8c160dfefff9dc7465dc9ea9e5d0df))
+* **plan:** 自主规划与按需用户确认 ([#748](https://github.com/ZR233/anywork/issues/748)) ([d144ead](https://github.com/ZR233/anywork/commit/d144eadddf6316bb930f8347296f72045d6ffe26))
+* **studio:** 收敛工作区工具装配、关闭流程与历史读取 ([#751](https://github.com/ZR233/anywork/issues/751)) ([fcf0b48](https://github.com/ZR233/anywork/commit/fcf0b488fc13dab577e5588fd7d82fb94b592060))
+
 ## [6.75.0](https://github.com/ZR233/anywork/compare/v6.74.0...v6.75.0) (2026-12-04)
 
 
