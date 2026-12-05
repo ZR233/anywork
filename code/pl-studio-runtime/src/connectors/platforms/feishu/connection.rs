@@ -1,4 +1,3 @@
-use crate::connectors::port::publish_connection_state;
 use std::{sync::Arc, time::Duration};
 
 use tokio::sync::watch;
@@ -17,7 +16,7 @@ use super::{
 use crate::{
     BotConnectionState,
     connectors::{
-        port::{InboundHost, PlatformConnector},
+        port::{InboundHost, PlatformConnector, publish_connection_state},
         types::InboundDecision,
     },
     studio::unix_seconds,
