@@ -98,18 +98,6 @@ pub(super) async fn migrate_from_legacy(db: &impl ConnectionTrait) -> Result<()>
 /// so an unattributed group cannot collide with a literal purpose.
 const ALL_PURPOSES: &str = "";
 
-/// Cold rebuild for paths that replace ledger history outside the batch writer.
-pub(super) async fn refresh_agent_costs(
-    db: &impl ConnectionTrait,
-    agent: &CallAgentKey,
-) -> Result<()> {
-    let (key, reducer) = agent_read::agent_cost_reducer(db, agent).await?;
-    // Thread deletion and identity backfill must invalidate the writer's seeds
-    // in the same transaction as their ledger changes.
-    advance_projection_revision(db).await?;
-    refresh_costs(db, agent, &key, &reducer).await
-}
-
 /// Cold updates such as permanent deletion and identity backfill share one
 /// commit stamp and write one rollup per affected session.
 pub(super) async fn refresh_changed_sessions<'a>(
@@ -129,16 +117,6 @@ pub(super) async fn refresh_changed_sessions<'a>(
         refresh_session_rollup(db, session).await?;
     }
     Ok(())
-}
-
-pub(super) async fn refresh_costs(
-    db: &impl ConnectionTrait,
-    agent: &CallAgentKey,
-    key: &pl_studio_statistics::AgentKey,
-    reducer: &pl_studio_statistics::CostReducer,
-) -> Result<()> {
-    let rollup = refresh_agent_material(db, agent, key, reducer).await?;
-    finish_session_rollup(db, agent, rollup.as_ref()).await
 }
 
 pub(super) async fn finish_session_rollup(

@@ -178,6 +178,15 @@ impl ProductEventBus {
         }
     }
 
+    #[cfg(test)]
+    pub(in crate::studio) fn session_cost_directory_registration_count(&self) -> usize {
+        self.thread_index
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .session_cost_signals
+            .len()
+    }
+
     pub async fn read_thread_directory(&self) -> Result<StudioThreadDirectoryState> {
         let index = self
             .thread_index

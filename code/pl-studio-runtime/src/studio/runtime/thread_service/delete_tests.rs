@@ -3963,8 +3963,10 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
     assert_eq!(archived.ledger_revision, prior_source.ledger_revision);
     assert!(archived.directory_revision > prior_source.directory_revision);
     assert_eq!(calls.subscribe_materials().borrow().versions, versions);
+    let directory = &runtime.agent_facility.product_events;
     drop(first);
     assert_eq!(calls.session_cost_registration_count(), 0);
+    assert_eq!(directory.session_cost_directory_registration_count(), 0);
     for _ in 0..100 {
         let lease = runtime
             .subscribe_product_topic(StudioProductTopic::SessionCosts {
@@ -3972,8 +3974,10 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
             })
             .await?;
         assert_eq!(calls.session_cost_registration_count(), 1);
+        assert_eq!(directory.session_cost_directory_registration_count(), 1);
         drop(lease);
         assert_eq!(calls.session_cost_registration_count(), 0);
+        assert_eq!(directory.session_cost_directory_registration_count(), 0);
     }
     runtime.shutdown_runtime().await?;
     let reopened = StudioRuntime::initialize(options(&home)).await?;
