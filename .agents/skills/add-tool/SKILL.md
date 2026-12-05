@@ -48,6 +48,7 @@ Native 的 `run_code` 作者声明为 Text，统一由模型适配层处理协�
 - 外部 MCP 的程序值只来自 `structuredContent`。`mcp.call` 成功有结构值时返回原始 JSON 字符串（含 `"null"`），无输出 schema 的成功回执缺结构值时返回 `nil`；已声明 schema 的成功回执缺值时明确失败。`isError=true` 保持调用失败，`pcall` 的 `err.output` 在有已观察结构值时为 JSON 字符串，缺值则为 `nil`；不能把协议 content record 冒充程序值。禁止为外部 MCP 保留 `tools.mcp__*` 旧表入口或普通 native 占用 `mcp__` 前缀。发现回执的调用形式和参数说明派生自同一份作者声明。直接调用 `discover_tools` 时用 `op=list` 搜索，或用 `op=details` 和 `ids` 读取声明。`run_code` 常驻入口独立于本次冻结的业务绑定数量。
 - 私有后端错误在宿主边界保留原始 typed 值及显式受信访问入口；对外标准 source 链、序列化和 Debug 只含安全诊断。保留原始来源不等于把凭据或私有远端诊断沿错误链写入模型与历史。
 - 普通 JSON helper 从业务返回值生成 JSON data 与默认 Text，复用共用呈现，不创建旧 `application/json@1` 结果信封，也不猜测 content/message/path。编码失败保留 JsonOutputError 的阶段与 serde source，明确可能已有副作用，不重执行。
+- 后台完成通知只带事件类型、任务 ID、任务类别和终态。作者内容紧随通知交付一次。需要主动查询任务时，快照才生成有界预览；分页读取仍保留原件字节。
 - 完整作者结果与实际 delivered_context 保留各自含义，等价内容可共享不可变材料。状态发布不能覆盖已保存的完成结果；有界缓存裁剪后通过原保存 owner 回读。预览、命令 capture 或临时路径不能冒充可靠资源，完整命令捕获由 `details.command` 接入资源保留。重开只读原保存材料，不调用当前渲染器。
 - 图片通过显式 `ContextContent::Media` 交付，先依据已提交终态确认允许交付；取消、中断及调用失败的媒体保留在原件，不自动进入父脚本结果。普通 Resource 仅在脚本输出明确选择其 ID 时交付，不凭 MIME 自动展示；领域 Opaque 不猜媒体。需要专用产品呈现时，将明确详情交给所属 artifact，例如 `fileDisplay`。详情不自动进入模型上下文，不再把专用 JSON 回执编码成 Opaque 结果信封。
 - 普通模型调用消费 content，Hosted 调用消费 data，必须依据实际 caller，不能用工具的 Hosted 资格替代。同一声明允许两类 caller 时一起验证；Responses 的 output_schema 仅约束字符串中的 JSON，普通内容可使用官方内容数组，不能靠放宽 schema 或解析正文规避协议边界。具体映射遵循 `design/06`。
@@ -66,7 +67,7 @@ MCP 输入投影使用统一策略而非工具名特例：JSON 保留完整 sche
 适配，再做唯一句柄擦除；声明准备失败不能消耗活实例。结果保留原业务失败及已观测输出，
 不公开私有错误链，不因传输、编码或归档失败重执行工具。
 
-Host MCP 同时投影作者 content 与 data。错误的结构化诊断通过 `_meta["io.anywork/error"]` 传递，已观察 data 仍按原声明编码。外部 MCP 若只有失败文本，适配层保留该文本作为原因。只在存在 data 时提供 `structuredContent`，用明确的对象载体 `{"result": data}`；输出 schema 描述相同载体并保留作者 schema 的独立引用根。普通 Native 协议读取 content，Hosted 程序调用读取 data 与配套 schema；历史缺值走明确缺值分支，不解析文字补造。任何返回字段都不能代替真实错误状态或授权。
+Host MCP 同时投影作者 content 与 data。错误的结构化诊断通过 `_meta["io.anywork/error"]` 传递。外部 MCP 若只有失败文本，适配层保留该文本作为原因。存在 data 时，JSON 对象直接作为 `structuredContent`；数组、标量和显式 null 使用协议要求的对象载体 `{"result": data}`。输出 schema 按同一形状投影并保留作者 schema 的独立引用根。普通 Native 协议读取 content，Hosted 程序调用读取 data 与配套 schema；缺值保持缺值，文本保持原文。实际错误状态和授权由宿主决定。
 
 工作区、命令、路径、文件权限、LSP、MCP、SSH 与归档由工具后端负责；文件许可不隐含 exec/Git/MCP 权限。CallContext 由宿主分配，参数不扩大能力。
 

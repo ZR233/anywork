@@ -91,7 +91,7 @@ impl ToolProjection {
         let output_schema = if publish_output_schema {
             definition
                 .output_schema()
-                .map(output_envelope)
+                .map(output_projection)
                 .transpose()?
         } else {
             None
@@ -147,15 +147,11 @@ impl ToolProjection {
     /// Apply once when freezing a binding that can hand off pending execution.
     pub fn with_pending_output_schema(mut self) -> Self {
         if let Some(schema) = self.declaration.output_schema.as_mut() {
-            let result = schema
-                .get_mut("properties")
-                .and_then(Value::as_object_mut)
-                .and_then(|properties| properties.get_mut("result"))
-                .expect("prepared output schema has a result property");
-            let final_result = std::mem::take(result);
-            *result = json!({"anyOf": [
-                final_result,
-                {
+            schema
+                .get_mut("anyOf")
+                .and_then(Value::as_array_mut)
+                .expect("prepared output schema has its result alternatives")
+                .push(json!({
                     "type":"object",
                     "properties":{
                         "taskId":{"type":"string","minLength":1},
@@ -164,8 +160,7 @@ impl ToolProjection {
                     },
                     "required":["taskId","status","message"],
                     "additionalProperties":false
-                }
-            ]});
+                }));
         }
         self
     }
@@ -233,7 +228,7 @@ fn input_envelope(input: Value) -> Map<String, Value> {
     ])
 }
 
-fn output_envelope(schema: &Value) -> Result<Map<String, Value>, ProjectionError> {
+fn output_projection(schema: &Value) -> Result<Map<String, Value>, ProjectionError> {
     let output = match schema {
         Value::Bool(_) => schema.clone(),
         Value::Object(schema) => {
@@ -245,12 +240,28 @@ fn output_envelope(schema: &Value) -> Result<Map<String, Value>, ProjectionError
         }
         _ => return Err(ProjectionError::InvalidOutputSchema),
     };
+    let output_type = schema.get("type").and_then(Value::as_str);
+    let author = json!({"$ref": "#/$defs/authorOutput"});
+    let mut alternatives = match output_type {
+        Some("object") => vec![author],
+        Some(_) => Vec::new(),
+        None => vec![author],
+    };
+    if output_type != Some("object") {
+        alternatives.push(json!({
+            "type":"object",
+            "properties":{
+                "result":{"$ref":"#/$defs/authorOutput","not":{"type":"object"}}
+            },
+            "required":["result"],
+            "additionalProperties":false
+        }));
+    }
     Ok(Map::from_iter([
         ("$schema".into(), DIALECT.into()),
         ("type".into(), "object".into()),
-        ("properties".into(), json!({"result": output})),
-        ("required".into(), json!(["result"])),
-        ("additionalProperties".into(), false.into()),
+        ("$defs".into(), json!({"authorOutput": output})),
+        ("anyOf".into(), Value::Array(alternatives)),
     ]))
 }
 
@@ -406,7 +417,7 @@ mod tests {
     }
 
     #[test]
-    fn output_transport_envelope_preserves_author_schema_resource_and_finality() {
+    fn output_projection_preserves_author_schema_resource_and_finality() {
         let author = json!({
             "$schema": DIALECT,
             "$id": "https://example.test/answer",
@@ -418,42 +429,44 @@ mod tests {
             .with_output_schema(author.clone())
             .unwrap();
         let projection = ToolProjection::prepare(&definition, JsonInput::Object, true).unwrap();
+        let mut expected = json!({
+            "$schema": DIALECT,
+            "type":"object",
+            "$defs":{"authorOutput":author},
+            "anyOf":[
+                {"$ref":"#/$defs/authorOutput"},
+                {
+                    "type":"object",
+                    "properties":{"result":{"$ref":"#/$defs/authorOutput","not":{"type":"object"}}},
+                    "required":["result"],
+                    "additionalProperties":false
+                }
+            ]
+        });
         assert_eq!(
             projection.declaration().output_schema.as_ref().unwrap(),
-            json!({
-                "$schema": DIALECT,
-                "type":"object",
-                "properties":{"result":author},
-                "required":["result"],
-                "additionalProperties":false
-            })
-            .as_object()
-            .unwrap()
+            expected.as_object().unwrap(),
         );
+        expected["anyOf"].as_array_mut().unwrap().push(json!({
+            "type":"object",
+            "properties":{
+                "taskId":{"type":"string","minLength":1},
+                "status":{"const":"running"},
+                "message":{"type":"string"}
+            },
+            "required":["taskId","status","message"],
+            "additionalProperties":false
+        }));
         let can_handoff = projection.with_pending_output_schema();
         assert_eq!(
             can_handoff.declaration().output_schema.as_ref().unwrap(),
-            json!({
-                "$schema": DIALECT,
-                "type":"object",
-                "properties":{"result":{"anyOf":[
-                    author,
-                    {
-                        "type":"object",
-                        "properties":{
-                            "taskId":{"type":"string","minLength":1},
-                            "status":{"const":"running"},
-                            "message":{"type":"string"}
-                        },
-                        "required":["taskId","status","message"],
-                        "additionalProperties":false
-                    }
-                ]}},
-                "required":["result"],
-                "additionalProperties":false
-            })
-            .as_object()
-            .unwrap()
+            expected.as_object().unwrap(),
+        );
+        let object = output_projection(&json!({"type":"object","required":["answer"]})).unwrap();
+        assert_eq!(object["anyOf"], json!([{"$ref":"#/$defs/authorOutput"}]));
+        assert_eq!(
+            object["$defs"]["authorOutput"]["required"],
+            json!(["answer"])
         );
         assert!(
             ToolProjection::prepare(&definition, JsonInput::Object, false)
@@ -468,15 +481,16 @@ mod tests {
     #[test]
     fn output_schema_rejects_incompatible_embedded_dialect_and_relative_identity() {
         assert_eq!(
-            output_envelope(&json!({"$schema":"http://json-schema.org/draft-07/schema#"})),
+            output_projection(&json!({"$schema":"http://json-schema.org/draft-07/schema#"})),
             Err(ProjectionError::UnsupportedDialect)
         );
         assert_eq!(
-            output_envelope(&json!({"$id":"relative.json"})),
+            output_projection(&json!({"$id":"relative.json"})),
             Err(ProjectionError::InvalidSchemaId)
         );
-        let schema = output_envelope(&json!({"type":"array", "items":{"type":"integer"}})).unwrap();
-        let resource = &schema["properties"]["result"];
+        let schema =
+            output_projection(&json!({"type":"array", "items":{"type":"integer"}})).unwrap();
+        let resource = &schema["$defs"]["authorOutput"];
         assert_eq!(resource["type"], "array");
         assert_eq!(resource["$schema"], DIALECT);
         assert!(
@@ -492,24 +506,24 @@ mod tests {
         for keyword in ["$ref", "$dynamicRef"] {
             let schema = json!({"properties":{"answer":{keyword:"other.json#/$defs/value"}}});
             assert_eq!(
-                output_envelope(&schema),
+                output_projection(&schema),
                 Err(ProjectionError::MissingReferenceBase(keyword))
             );
             let mut based = schema.clone();
             based["$id"] = "https://example.test/answer.json".into();
-            assert!(output_envelope(&based).is_ok());
+            assert!(output_projection(&based).is_ok());
         }
         let recursive = json!({"$defs":{"child":{"$ref":"#"}},"$ref":"#/$defs/child",
             "const":{"$ref":"not-a-schema.json","$schema":"user data"}});
-        let envelope = output_envelope(&recursive).unwrap();
+        let envelope = output_projection(&recursive).unwrap();
         assert_eq!(
-            envelope["properties"]["result"]["$defs"],
+            envelope["$defs"]["authorOutput"]["$defs"],
             recursive["$defs"]
         );
         assert_eq!(
-            envelope["properties"]["result"]["const"],
+            envelope["$defs"]["authorOutput"]["const"],
             recursive["const"]
         );
-        assert!(output_envelope(&json!({"$id":"urn:example:answer","$ref":"#"})).is_ok());
+        assert!(output_projection(&json!({"$id":"urn:example:answer","$ref":"#"})).is_ok());
     }
 }

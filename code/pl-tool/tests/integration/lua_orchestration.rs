@@ -411,14 +411,22 @@ async fn run_code_propagates_any_tools_typed_failure_to_the_program_receipt() {
         .try_into()
         .unwrap();
     assert_eq!(report.event["status"], "failed");
-    let preview = report.event["preview"].as_str().unwrap();
+    let output = report
+        .content
+        .iter()
+        .filter_map(|item| match item {
+            ContextContent::Text { text } => Some(text.as_ref()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
     for expected in [
         "check_fixture",
         "values[1]",
         "line 3",
         "declared input schema",
     ] {
-        assert!(preview.contains(expected), "{preview}");
+        assert!(output.contains(expected), "{output}");
     }
     let program = effects
         .iter()
@@ -519,7 +527,6 @@ async fn run_code_validates_submission_before_admission_and_reports_compile_fail
         .try_into()
         .unwrap();
     assert_eq!(report.source_id, id);
-    assert_eq!(report.event["resultRef"], id);
     assert_eq!(report.event["status"], "failed");
     let delivery = effects
         .iter()
@@ -780,7 +787,6 @@ async fn one_exec_overlaps_catalog_searches_and_queries_the_selected_ids() {
         .unwrap();
     assert_eq!(report.source_id, id);
     assert_eq!(report.event["id"], id);
-    assert_eq!(report.event["resultRef"], id);
     assert_eq!(report.event["kind"], "program");
     assert_eq!(report.event["status"], "succeeded");
     let [ContextContent::Text { text }] = report.content else {
@@ -924,7 +930,6 @@ fn assert_program_wire_delivery(body: &Value, provider_call_id: &str, expected: 
         panic!("expected one terminal user message for {id}: {completions:?}");
     };
     let event: Value = serde_json::from_str(parts[0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!(event["resultRef"], id);
     assert_eq!(event["status"], "succeeded");
     assert_eq!(parts[1]["text"], expected);
 }

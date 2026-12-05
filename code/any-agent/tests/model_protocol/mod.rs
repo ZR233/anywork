@@ -82,7 +82,7 @@ fn assert_program_completion(body: &Value, call_id: &str, output: &str) {
         *header,
         json!({
             "event": "task_completed", "id": task_id, "kind": "program",
-            "status": "succeeded", "resultRef": task_id, "preview": output,
+            "status": "succeeded",
         })
     );
     assert_eq!(content, output);

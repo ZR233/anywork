@@ -1973,7 +1973,7 @@ mod tests {
                 response["result"]["isError"] != true,
                 "MCP tool failed: {response}"
             );
-            Ok(response["result"]["structuredContent"]["result"].clone())
+            Ok(response["result"]["structuredContent"].clone())
         }
     }
 

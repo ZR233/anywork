@@ -278,9 +278,23 @@ fn reports(context: &ContextSnapshot) -> Vec<Value> {
                 }
             )
         })
-        .filter_map(|record| match record.content.first() {
-            Some(ContextContent::Text { text }) => {
-                Some(serde_json::from_str(text).expect("structured report"))
+        .filter_map(|record| match record.content.split_first() {
+            Some((ContextContent::Text { text }, body)) => {
+                let mut event: Value = serde_json::from_str(text).expect("structured report");
+                if event["event"] == "task_completed" {
+                    assert!(event.get("preview").is_none());
+                    assert!(event.get("resultRef").is_none());
+                    event["output"] = json!(
+                        body.iter()
+                            .filter_map(|item| match item {
+                                ContextContent::Text { text } => Some(text.as_ref()),
+                                _ => None,
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    );
+                }
+                Some(event)
             }
             _ => None,
         })
@@ -492,7 +506,7 @@ async fn successful_nested_effect_survives_program_failure_and_is_queryable_with
         .iter()
         .find(|event| event["event"] == "task_completed" && event["id"] == program_id)
         .expect("Program completion is delivered through the Inbox");
-    let preview = completed["preview"].as_str().expect("preview text");
+    let preview = completed["output"].as_str().expect("preview text");
     for fragment in [
         "WARNING:",
         "do not blindly replay",
@@ -568,7 +582,7 @@ async fn program_failure_without_admitted_children_has_no_replay_warning() {
         .into_iter()
         .find(|event| event["event"] == "task_completed" && event["id"] == "task:empty-program")
         .expect("Program completion is delivered");
-    let preview = completed["preview"].as_str().expect("preview text");
+    let preview = completed["output"].as_str().expect("preview text");
     assert!(!preview.contains("Admitted child operations:"));
     assert!(!preview.contains("do not blindly replay"));
     terminal.respond.send(vec![]).unwrap();
@@ -677,7 +691,7 @@ async fn failed_nested_child_is_reported_and_queryable_after_program_failure() {
         .find(|event| {
             event["event"] == "task_completed" && event["id"] == "task:child-failed-program"
         })
-        .and_then(|event| event["preview"].as_str().map(str::to_owned))
+        .and_then(|event| event["output"].as_str().map(str::to_owned))
         .expect("Program completion preview");
     for fragment in [child_id.as_str(), "status=failed", "child operation failed"] {
         assert!(
@@ -697,7 +711,7 @@ async fn failed_nested_child_is_reported_and_queryable_after_program_failure() {
 }
 
 #[tokio::test]
-async fn long_program_output_cannot_evict_nested_failure_summary_from_preview() {
+async fn long_program_output_starts_with_nested_failure_summary() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     let (thread, mut steps) = model_thread();
@@ -771,8 +785,9 @@ async fn long_program_output_cannot_evict_nested_failure_summary_from_preview() 
         .find(|event| {
             event["event"] == "task_completed" && event["id"] == "task:long-output-program"
         })
-        .and_then(|event| event["preview"].as_str().map(str::to_owned))
-        .expect("task completion preview");
+        .and_then(|event| event["output"].as_str().map(str::to_owned))
+        .expect("task completion output");
+    let preview = super::background::utf8_prefix(&preview, 4096);
     for fragment in [
         "do not blindly replay",
         child_id.as_str(),
@@ -780,7 +795,6 @@ async fn long_program_output_cannot_evict_nested_failure_summary_from_preview() 
     ] {
         assert!(preview.contains(fragment), "missing {fragment:?}");
     }
-    assert!(preview.len() <= 4096, "preview exceeds the model budget");
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     terminal.respond.send(vec![]).unwrap();
     complete(running).await;
@@ -876,7 +890,7 @@ async fn cancelled_and_timed_out_programs_keep_admitted_child_summaries() {
                 event["event"] == "task_completed" && event["id"] == format!("task:{call_id}")
             })
             .expect("terminal Inbox event");
-        let preview = completion["preview"].as_str().expect("preview text");
+        let preview = completion["output"].as_str().expect("preview text");
         assert!(preview.contains(&child_id), "{preview}");
         assert!(preview.contains("do not blindly replay"), "{preview}");
         assert_eq!(
@@ -1004,7 +1018,7 @@ async fn program_failure_summarizes_success_failure_and_running_process_children
     let preview = reports(&terminal.request.context)
         .into_iter()
         .find(|event| event["event"] == "task_completed" && event["id"] == "task:mixed-children")
-        .and_then(|event| event["preview"].as_str().map(str::to_owned))
+        .and_then(|event| event["output"].as_str().map(str::to_owned))
         .expect("Program completion preview");
     for fragment in [
         success_id.as_str(),
@@ -1251,7 +1265,6 @@ async fn receipts_pair_once_and_second_program_completion_wakes_before_first() {
     assert_eq!(event[0]["event"], "task_completed");
     assert_eq!(event[0]["id"], "task:b");
     assert_eq!(event[0]["status"], "succeeded");
-    assert_eq!(event[0]["resultRef"], "task:b");
     assert_eq!(
         thread.snapshot().tasks["task:a"].status,
         task::TaskStatus::Running
@@ -1556,7 +1569,7 @@ async fn process_wait_timeout_resumes_program_and_leaves_one_later_process_notic
     assert_eq!(program_delivery[0]["id"], "task:waiter");
     assert_eq!(program_delivery[0]["status"], "succeeded");
     assert!(
-        program_delivery[0]["preview"]
+        program_delivery[0]["output"]
             .as_str()
             .unwrap()
             .contains("wait expired")
@@ -1718,7 +1731,7 @@ async fn process_completed_before_registration_of_wait_is_observed_without_extra
     assert_eq!(delivered.len(), 1);
     assert_eq!(delivered[0]["id"], "task:observer");
     assert!(
-        delivered[0]["preview"]
+        delivered[0]["output"]
             .as_str()
             .unwrap()
             .contains("exitCode")
@@ -1984,7 +1997,7 @@ async fn interaction_pauses_program_clocks_until_the_original_program_resumes() 
     assert_eq!(delivered.len(), 2);
     assert_eq!(delivered[1]["event"], "task_completed");
     assert_eq!(delivered[1]["id"], "task:questions");
-    assert!(delivered[1]["preview"].as_str().unwrap().contains("green"));
+    assert!(delivered[1]["output"].as_str().unwrap().contains("green"));
     terminal.respond.send(vec![]).unwrap();
     assert_eq!(complete(running).await.model_steps, 3);
     thread.close().await.unwrap();
@@ -2928,7 +2941,7 @@ async fn cold_current_preserves_a_delivered_program_and_settles_an_unrestorable_
     let reports_before_save = reports(&completed.request.context);
     assert_eq!(reports_before_save.len(), 1);
     assert!(
-        reports_before_save[0]["preview"]
+        reports_before_save[0]["output"]
             .as_str()
             .unwrap()
             .contains("original completed value")
@@ -3069,7 +3082,7 @@ async fn late_cancelled_program_returning_ok_keeps_nested_failure_summary() {
         })
         .expect("late-cancelled Program completion event");
     assert_eq!(event["status"], "cancelled");
-    let preview = event["preview"].as_str().expect("completion preview");
+    let preview = event["output"].as_str().expect("completion preview");
     for fragment in [
         "do not blindly replay",
         child_id.as_str(),
@@ -3480,7 +3493,7 @@ async fn recovered_interrupted_program_surfaces_admitted_child_summary() {
         })
         .expect("recovered interrupted Program report");
     assert_eq!(event["status"], "interrupted");
-    let preview = event["preview"].as_str().expect("interrupted preview");
+    let preview = event["output"].as_str().expect("interrupted preview");
     let pid_child_id = pid_child_ids
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -3621,7 +3634,7 @@ async fn nested_failure_summary_survives_completed_ledger_eviction() {
         .find(|event| {
             event["event"] == "task_completed" && event["id"] == "task:many-children-program"
         })
-        .and_then(|event| event["preview"].as_str().map(str::to_owned))
+        .and_then(|event| event["output"].as_str().map(str::to_owned))
         .expect("many-children completion preview");
     let latest_id = recorded.last().expect("latest child ID");
     let earliest_id = recorded.first().expect("earliest child ID");
@@ -3844,7 +3857,7 @@ async fn raw_args_program_failure_summary_omits_child_dynamic_text_while_get_rea
     let preview = reports(&terminal.request.context)
         .into_iter()
         .find(|event| event["event"] == "task_completed" && event["id"] == "task:raw-parent")
-        .and_then(|event| event["preview"].as_str().map(str::to_owned))
+        .and_then(|event| event["output"].as_str().map(str::to_owned))
         .expect("raw parent preview");
     assert!(preview.contains(&ok_id), "{preview}");
     assert!(preview.contains(&err_id), "{preview}");
@@ -4073,7 +4086,7 @@ async fn cold_recovery_keeps_completed_child_behind_16_running_children_and_mark
     let preview = reports(&request.request.context)
         .into_iter()
         .find(|event| event["event"] == "task_completed" && event["id"] == "task:z-parent")
-        .and_then(|event| event["preview"].as_str().map(str::to_owned))
+        .and_then(|event| event["output"].as_str().map(str::to_owned))
         .expect("z-parent cold recovery preview");
     assert!(
         preview.contains(&completed_child_id),

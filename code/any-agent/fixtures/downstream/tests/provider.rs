@@ -141,7 +141,7 @@ async fn opt_in_tool_result_survives_close_and_restore_without_reexecution() {
                             report
                                 == json!({
                                     "event": "task_completed", "id": task_id, "kind": "program",
-                                    "preview": "42", "resultRef": task_id, "status": "succeeded",
+                                    "status": "succeeded",
                                 })
                         })
                     })

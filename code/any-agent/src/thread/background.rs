@@ -146,7 +146,7 @@ pub(super) fn result_context(
 ) -> Vec<ContextContent> {
     let completed = serde_json::json!({
         "event": "task_completed", "id": task.id, "kind": task.kind,
-        "status": status, "resultRef": task.id, "preview": output_preview(&content),
+        "status": status,
     });
     content.insert(
         0,

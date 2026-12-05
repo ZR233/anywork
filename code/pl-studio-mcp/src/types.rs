@@ -107,10 +107,10 @@ impl HostResult {
             CallToolResult::success(content)
         };
         // ToolProjection applies the output schema for this transport field.
-        response.structured_content = self
-            .result
-            .data()
-            .map(|value| serde_json::json!({"result": value}));
+        response.structured_content = self.result.data().map(|value| match value {
+            Value::Object(_) => value.clone(),
+            _ => serde_json::json!({"result": value}),
+        });
         let mut meta = call_metadata(call_id);
         if let Some(details) = self.result.details() {
             meta.0.insert("io.anywork/details".into(), details.clone());
