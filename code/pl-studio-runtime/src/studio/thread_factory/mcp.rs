@@ -997,7 +997,6 @@ impl StudioThreadFactory {
     }
 
     pub(crate) async fn reconcile_open_threads_for_scopes(&self, scopes: &[McpScope]) {
-        let include_all = scopes.iter().any(|scope| matches!(scope, McpScope::Host));
         let owners = self
             .resource_scopes()
             .iter()
@@ -1008,7 +1007,7 @@ impl StudioThreadFactory {
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .clone()
             })
-            .filter(|owner| include_all || scopes.contains(&owner.scope))
+            .filter(|owner| scopes.contains(&owner.scope))
             .collect::<Vec<_>>();
         for owner in owners {
             if let Some(scope) = self.resource_scope(&owner.thread_id) {
@@ -1532,6 +1531,108 @@ mod refresh_tests {
         ssh.close(&fixture.events).await?;
         host.close(&fixture.events).await?;
         other.close(&fixture.events).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn explicit_ssh_reload_reconciles_open_owner_after_host_reverts() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let store = StudioStore::open(temp.path().join("data/studio.sqlite")).await?;
+        let fixture = close_factory(&store)?;
+        let factory = &fixture.factory;
+        let paths = crate::config::ConfigPaths::from_config_dir(
+            store.paths().home().join("isolated-test-config"),
+        );
+        let directory = paths.mcp_host_dir();
+        let saved_directory = directory.with_extension("saved");
+        std::fs::create_dir_all(&directory)?;
+        let document = directory.join("shared.toml");
+        let peer = temp.path().join("peer.py");
+        std::fs::write(&peer, mcp_stdio::STDIO_MCP_SCRIPT)?;
+        let original = format!(
+            "schema_version = 1\nid = 'shared'\nkind = 'server'\ntransport = 'stdio'\ncommand = 'python3'\nargs = {}\nstartup_timeout_secs = 5\n[env]\nMCP_NO_RESOURCES = '1'\n",
+            serde_json::to_string(&["-u".to_owned(), peer.display().to_string()])?,
+        );
+        std::fs::write(&document, &original)?;
+
+        let scope = |alias: &str| McpScope::Ssh {
+            ssh_alias: alias.into(),
+        };
+        let a = scope("a");
+        let b = scope("b");
+        let resources_a = Arc::new(NativeResources::default());
+        let resources_b = Arc::new(NativeResources::default());
+        let owner_a = owner(factory, &resources_a, "a", a.clone(), temp.path())?;
+        let owner_b = owner(factory, &resources_b, "b", b.clone(), temp.path())?;
+        let config = &fixture.config;
+        let events = fixture.events.clone();
+        config.install_mcp_catalog_publisher(move |snapshot| {
+            events.emit_mcp_catalog(snapshot);
+        })?;
+        config.reload_thread_mcp_catalog(&a)?;
+        factory.reconcile_mcp_owner(&owner_a).await?;
+        factory.reconcile_mcp_owner(&owner_b).await?;
+        owner_b.start_watcher(factory.clone());
+        let baseline = config.mcp_catalog_snapshot(&b)?;
+
+        for host_unreadable in [false, true] {
+            let previous = owner_b.runtime.acquire_turn_lease().await?.authorization();
+            assert!(previous.is_active());
+            if host_unreadable {
+                std::fs::rename(&directory, &saved_directory)?;
+                std::fs::write(&directory, "not a directory")?;
+            } else {
+                std::fs::write(&document, format!("{original}EXTERNAL_REVISION = 'H1'\n"))?;
+            }
+            // Thread-only reload coordinates A, but revokes B's old authority immediately.
+            config.reload_thread_mcp_catalog(&a)?;
+            factory.reconcile_mcp_owner(&owner_a).await?;
+            assert!(!previous.is_active());
+            assert_eq!(config.mcp_catalog_snapshot(&b)?, baseline);
+            if host_unreadable {
+                assert!(
+                    !config
+                        .mcp_catalog_snapshot(&McpScope::Host)?
+                        .diagnostics
+                        .is_empty()
+                );
+                std::fs::remove_file(&directory)?;
+                std::fs::rename(&saved_directory, &directory)?;
+            } else {
+                std::fs::write(&document, &original)?;
+            }
+            let mut events = fixture.events.subscribe_internal();
+            let (catalog, affected) = config.reload_mcp_catalog(&b)?;
+            assert_eq!(catalog, baseline);
+            assert_eq!(affected.as_slice(), std::slice::from_ref(&b));
+            factory.reconcile_open_threads_for_scopes(&affected).await;
+            // Inspect the real actor directly. This lease request cannot schedule reconciliation.
+            tokio::time::timeout(Duration::from_secs(10), async {
+                let mut tick = tokio::time::interval(Duration::from_millis(20));
+                loop {
+                    if let Ok(lease) = owner_b.runtime.acquire_turn_lease().await
+                        && lease.authorization().is_active()
+                        && lease.authorization() != previous
+                        && lease.server_ids().iter().any(|id| id == "shared")
+                    {
+                        break;
+                    }
+                    tick.tick().await;
+                }
+            })
+            .await?;
+            while let Ok(event) = events.try_recv() {
+                assert!(!matches!(
+                    event.kind,
+                    crate::StudioProductEventKind::McpCatalogChanged(_)
+                ));
+            }
+
+            // Restore the Host scan before the next scenario so H0→failure revokes again.
+            config.reload_thread_mcp_catalog(&a)?;
+        }
+        owner_a.close(&fixture.events).await?;
+        owner_b.close(&fixture.events).await?;
         Ok(())
     }
 

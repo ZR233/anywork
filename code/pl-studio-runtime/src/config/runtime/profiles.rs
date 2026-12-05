@@ -1,7 +1,7 @@
 use super::super::{self as config, AgentProfilesSnapshot};
 use super::{
-    ConfigRuntime, ConfigRuntimeError, ConfigRuntimeResult, ConfigRuntimeSnapshot,
-    ResolvedAgentProfile, config_runtime_poisoned,
+    ConfigRuntime, ConfigRuntimeResult, ConfigRuntimeSnapshot, ResolvedAgentProfile,
+    config_runtime_poisoned,
 };
 use crate::{PureError, studio::unix_seconds};
 
@@ -156,24 +156,17 @@ impl ConfigRuntime {
             .lock()
             .map_err(|_| config_runtime_poisoned())?;
         let current = self.read()?;
-        use config::agent_profile::{
-            current_user_profile, profile_revision, validate_user_agent_profile_id,
-            validate_user_profile, write_user_profile,
-        };
-        let paths = self.store.paths();
-        paths.ensure_user_configuration()?;
-        validate_user_agent_profile_id(profile_id)?;
-        let path = paths.agents_dir().join(format!("{profile_id}.toml"));
-        let existing = current_user_profile(&path, profile_id)?;
-        let actual = existing.as_ref().map(profile_revision).transpose()?;
-        if expected_revision != actual.as_deref() {
-            return Err(ConfigRuntimeError::ProfileConflict(profile_id.into()));
-        }
-        validate_user_profile(profile_id, profile, &current.config, &current.acp)?;
-        if existing.as_ref() == Some(profile) {
+        let Some(committed) = config::agent_profile::save_profile(
+            self.store.paths(),
+            profile_id,
+            profile,
+            &current.config,
+            &current.acp,
+            config::agent_profile::ProfileSave::Checked(expected_revision),
+        )?
+        else {
             return Ok((current, false));
-        }
-        write_user_profile(&path, profile)?;
+        };
         let next = ConfigRuntimeSnapshot {
             revision: current.revision.saturating_add(1),
             updated_at: unix_seconds(),
@@ -188,8 +181,12 @@ impl ConfigRuntime {
             .snapshot = next.clone();
         // 配置命令采用一次新的目录扫描；资源未变化时不提升 revision、不通知观察者。
         // scan 不持有 state 写锁（与 `update` / `reload_from_disk` 一致）。
-        self.profiles
-            .adopt_scan(self.store.paths(), &next.config, &next.acp);
+        self.profiles.adopt_scan_with_commit(
+            self.store.paths(),
+            &next.config,
+            &next.acp,
+            Some(committed),
+        );
         // 同一 command 边界内同步通知身份 owner，随后才释放 command 锁。
         self.notify_settings_committed(&next);
         Ok((next, true))

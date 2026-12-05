@@ -128,6 +128,12 @@ type ScopeScanner = dyn Fn(&ConfigPaths, &pl_model::config::AgentModelConfig, &M
     + Send
     + Sync;
 
+struct ScopeAdoption {
+    snapshot: McpCatalogSnapshot,
+    primary_catalog_changed: bool,
+    affected_scopes: Vec<McpScope>,
+}
+
 type CatalogPublisher = dyn Fn(McpCatalogSnapshot) + Send + Sync;
 
 #[derive(Clone, Default)]
@@ -228,8 +234,8 @@ impl McpCatalogResource {
         models: &pl_model::config::AgentModelConfig,
         scope: &McpScope,
     ) -> Result<(McpCatalogSnapshot, bool)> {
-        let (snapshot, changed) = self.adopt_scopes(paths, models, scope, BTreeSet::new(), None)?;
-        Ok((snapshot, changed.contains(scope)))
+        let adoption = self.adopt_scopes(paths, models, scope, BTreeSet::new(), None)?;
+        Ok((adoption.snapshot, adoption.primary_catalog_changed))
     }
 
     pub fn adopt_scan_with_inheritance(
@@ -243,7 +249,13 @@ impl McpCatalogResource {
         } else {
             BTreeSet::new()
         };
-        self.adopt_scopes(paths, models, scope, scopes, None)
+        let mut adoption = self.adopt_scopes(paths, models, scope, scopes, None)?;
+        // A settings command explicitly requests coordination for this scope, even if
+        // another operation already adopted its latest catalog and authorization.
+        if !adoption.affected_scopes.contains(scope) {
+            adoption.affected_scopes.insert(0, scope.clone());
+        }
+        Ok((adoption.snapshot, adoption.affected_scopes))
     }
 
     /// Rescans Host and all tracked scopes with the same physical Host read.
@@ -278,7 +290,7 @@ impl McpCatalogResource {
         primary: &McpScope,
         mut publish: BTreeSet<McpScope>,
         required: Option<&McpScope>,
-    ) -> Result<(McpCatalogSnapshot, Vec<McpScope>)> {
+    ) -> Result<ScopeAdoption> {
         let mut host = None;
         let primary_scan = self.scan_scope(paths, models, primary, &mut host)?;
         publish.remove(primary);
@@ -310,14 +322,17 @@ impl McpCatalogResource {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut notifications = Vec::new();
-        let mut changed = Vec::new();
+        let mut catalog_changed = Vec::new();
+        let mut affected_scopes = Vec::new();
         let mut adopt = |scopes: &mut BTreeMap<McpScope, ScopeResourceState>,
                          scope: &McpScope,
-                         scan: ScopedMcpScan| {
+                         scan: ScopedMcpScan,
+                         affected_scopes: &mut Vec<McpScope>| {
             use std::collections::btree_map::Entry;
             match scopes.entry(scope.clone()) {
                 Entry::Vacant(entry) => {
-                    changed.push(scope.clone());
+                    catalog_changed.push(scope.clone());
+                    affected_scopes.push(scope.clone());
                     entry.insert(ScopeResourceState::new(scan));
                 }
                 Entry::Occupied(entry) => {
@@ -325,11 +340,12 @@ impl McpCatalogResource {
                     if state.scan.effective_servers != scan.effective_servers
                         || !state.authorization.is_active()
                     {
+                        affected_scopes.push(scope.clone());
                         state.authorization.revoke();
                         state.authorization = any_agent::tool::opaque::ToolAuthorization::unique();
                     }
                     if state.scan != scan {
-                        changed.push(scope.clone());
+                        catalog_changed.push(scope.clone());
                         state.revision = state.revision.saturating_add(1);
                         state.scan = scan;
                         notifications.push((state.updates.clone(), state.revision));
@@ -337,20 +353,24 @@ impl McpCatalogResource {
                 }
             }
         };
-        adopt(&mut scopes, primary, primary_scan);
+        adopt(&mut scopes, primary, primary_scan, &mut affected_scopes);
         let snapshot = scopes[primary].snapshot(primary);
         let mut scope_error = None;
         for (scope, result) in scans {
             match result {
-                Ok(scan) if publish.contains(&scope) => adopt(&mut scopes, &scope, scan),
+                Ok(scan) if publish.contains(&scope) => {
+                    adopt(&mut scopes, &scope, scan, &mut affected_scopes);
+                }
                 result => {
                     if host_changed
                         && let Some(state) = scopes.get(&scope)
+                        && state.authorization.is_active()
                         && !result.as_ref().is_ok_and(|scan| {
                             scan.effective_servers == state.scan.effective_servers
                         })
                     {
                         state.authorization.revoke();
+                        affected_scopes.push(scope.clone());
                     }
                     if required == Some(&scope) {
                         scope_error = result.err();
@@ -359,7 +379,7 @@ impl McpCatalogResource {
             }
         }
         let publication = self.publisher.get().map(|publish| {
-            let snapshots = changed
+            let snapshots = catalog_changed
                 .iter()
                 .map(|scope| scopes[scope].snapshot(scope))
                 .collect::<Vec<_>>();
@@ -374,7 +394,14 @@ impl McpCatalogResource {
                 publish(snapshot);
             }
         }
-        scope_error.map_or(Ok((snapshot, changed)), Err)
+        scope_error.map_or(
+            Ok(ScopeAdoption {
+                snapshot,
+                primary_catalog_changed: catalog_changed.contains(primary),
+                affected_scopes,
+            }),
+            Err,
+        )
     }
 
     fn tracked_scopes(&self) -> BTreeSet<McpScope> {
@@ -1821,7 +1848,7 @@ mod tests {
         );
         let (_, changed) =
             resource.adopt_scan_with_inheritance(&paths, &models, &McpScope::Host)?;
-        assert!(changed.is_empty());
+        assert_eq!(changed, [McpScope::Host]);
         assert_eq!(publications.lock().unwrap().len(), 2);
         assert!(!ssh_updates.has_changed().unwrap());
 

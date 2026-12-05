@@ -90,11 +90,22 @@ impl AgentProfilesResource {
         config: &StudioConfig,
         acp: &super::AcpDefinitionsSnapshot,
     ) {
+        self.adopt_scan_with_commit(paths, config, acp, None);
+    }
+
+    pub(super) fn adopt_scan_with_commit(
+        &self,
+        paths: &ConfigPaths,
+        config: &StudioConfig,
+        acp: &super::AcpDefinitionsSnapshot,
+        committed: Option<crate::AgentProfile>,
+    ) {
         let catalog = AgentProfileCatalog::discover_for_settings_with_check(
             paths,
             config,
             acp,
             self.native_check,
+            committed,
         );
         self.publish(catalog);
     }

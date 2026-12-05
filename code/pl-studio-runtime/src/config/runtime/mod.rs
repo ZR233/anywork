@@ -1470,12 +1470,20 @@ mod tests {
             .unwrap()
             .definition
             .revision;
+        let path = runtime.store.paths().agents_dir().join("acp-child.toml");
+        let original = std::fs::read_to_string(&path).unwrap();
+        let formatted = format!("# Keep external formatting\n{original}");
+        std::fs::write(&path, &formatted).unwrap();
+        let strict =
+            super::super::AgentProfileCatalog::load_validated(runtime.store.paths()).unwrap();
+        assert_eq!(strict[0].definition.revision, opened);
         let before = runtime.read().unwrap();
         let updates = runtime.profiles.subscribe();
         let (unchanged, changed) = runtime
             .save_user_agent_profile(Some(&opened), "acp-child", &profile)
             .unwrap();
         assert!(!changed);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), formatted);
         assert_eq!(unchanged.revision, before.revision);
         assert!(!updates.has_changed().unwrap());
         runtime
@@ -1490,7 +1498,6 @@ mod tests {
             runtime.save_user_agent_profile(Some(&opened), "acp-child", &profile),
             Err(ConfigRuntimeError::ProfileConflict(_))
         ));
-        let path = runtime.store.paths().agents_dir().join("acp-child.toml");
         assert!(
             std::fs::read_to_string(path)
                 .unwrap()
@@ -1521,6 +1528,29 @@ mod tests {
             );
         }
 
+        let broken = runtime
+            .store
+            .paths()
+            .agents_dir()
+            .join("offline-repair.toml");
+        std::fs::write(&broken, "broken TOML [").unwrap();
+        assert!(matches!(
+            runtime.save_user_agent_profile(None, "offline-repair", &profile),
+            Err(ConfigRuntimeError::Migration(_))
+        ));
+        assert_eq!(std::fs::read_to_string(&broken).unwrap(), "broken TOML [");
+        let current = runtime.read().unwrap();
+        assert!(
+            crate::config::save_user_agent_profile(
+                runtime.store.paths(),
+                "offline-repair",
+                &profile,
+                &current.config,
+                &current.acp,
+            )
+            .unwrap()
+        );
+        assert!(super::super::AgentProfileCatalog::load_validated(runtime.store.paths()).is_ok());
         let error = runtime
             .resolve_agent_profile("acp-child")
             .expect_err("Native resolver must not fabricate an ACP model route");
