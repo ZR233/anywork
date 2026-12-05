@@ -86,9 +86,16 @@ async fn run_writer(
                         fail_entry(&shared, &pending[index], &failure);
                     }
                     let ticket = pending[completed - 1].ticket;
-                    pending.drain(..completed);
                     // No receipt may outrun the commit of the outer transaction.
                     advance_processed(&shared, ticket);
+                    shared.wake_cost_sessions(
+                        pending
+                            .iter()
+                            .take(completed)
+                            .filter_map(|entry| entry.mutation.cost_session())
+                            .collect::<BTreeSet<_>>(),
+                    );
+                    pending.drain(..completed);
                 }
                 deferred
             }
@@ -106,6 +113,12 @@ async fn run_writer(
             clear_reservation(&shared);
             if let Some(last) = pending.back() {
                 advance_processed(&shared, last.ticket);
+                shared.wake_cost_sessions(
+                    pending
+                        .iter()
+                        .filter_map(|entry| entry.mutation.cost_session())
+                        .collect::<BTreeSet<_>>(),
+                );
             }
             continue;
         }
@@ -294,7 +307,7 @@ pub(super) fn publish_status(shared: &CallsWriter) {
         .unwrap_or_else(|error| error.into_inner())
         .clone();
     let gap = shared.statistics_gap.load(Ordering::Acquire);
-    shared.materials.send_if_modified(|progress| {
+    if shared.materials.send_if_modified(|progress| {
         if progress.last_error == error && progress.statistics_gap == gap {
             return false;
         }
@@ -302,7 +315,9 @@ pub(super) fn publish_status(shared: &CallsWriter) {
         progress.statistics_gap = gap;
         progress.versions.status += 1;
         true
-    });
+    }) {
+        shared.writer_health.send_replace(());
+    }
 }
 
 fn fail_entry(shared: &CallsWriter, entry: &QueuedCallMutation, message: &str) {

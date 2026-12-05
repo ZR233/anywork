@@ -1268,10 +1268,68 @@ async fn session_rollups_are_exact_through_multiple_agents_backfill_and_deletion
         .delete_threads_and_agents(&["beta-thread".into()], &[beta])
         .await?;
     assert_eq!(store.session_cost_rollups().await?, first);
+    let before_remove = store.read_session_cost_rollup(Some("session")).await?;
     store
         .delete_threads_and_agents(&["alpha-thread".into()], &[alpha])
         .await?;
     assert!(store.session_cost_rollups().await?.is_empty());
+    let removed = store.read_session_cost_rollup(Some("session")).await?;
+    assert!(removed.rollup.is_none());
+    assert!(removed.scope_revision > before_remove.scope_revision);
+    assert_eq!(
+        store
+            .read_session_cost_rollup(Some("never-seen"))
+            .await?
+            .scope_revision,
+        0
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn committed_batch_writes_once_and_notifies_every_affected_session() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
+    let db = &store.writer.db;
+    db.execute_unprepared(
+        "CREATE TABLE observed_rollup_writes (session_id TEXT NOT NULL);
+         CREATE TRIGGER observe_rollup_write AFTER INSERT ON session_cost_rollups BEGIN
+             INSERT INTO observed_rollup_writes VALUES (NEW.session_id);
+         END;",
+    )
+    .await?;
+    let mut first = store.subscribe_session_costs("first");
+    let mut second = store.subscribe_session_costs("second");
+    let mut idle = store.subscribe_session_costs("idle");
+    for (session, id) in [("first", "alpha"), ("second", "beta"), ("first", "gamma")] {
+        let identity = CallIdentity::new(agent(session, id)?, "instance")?;
+        store
+            .native_call_sink_for_agent(session, id, None, Some(identity))
+            .publish(native_event(id, 10, 0.25)?);
+    }
+    first.receiver().borrow_and_update();
+    second.receiver().borrow_and_update();
+    assert!(store.session_costs_pending("first", store.processed_ticket()));
+    assert!(!store.session_costs_pending("idle", store.processed_ticket()));
+    store.start().await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        first.receiver().changed().await?;
+        second.receiver().changed().await
+    })
+    .await??;
+    assert!(!idle.receiver().has_changed()?);
+    assert!(!store.session_costs_pending("first", store.processed_ticket()));
+    assert!(!store.statistics_gap());
+    assert_eq!(
+        cells(
+            db,
+            "SELECT quote(session_id) FROM observed_rollup_writes ORDER BY session_id",
+            1
+        )
+        .await?,
+        expected(&[&["'first'"], &["'second'"]])
+    );
+    store.close().await?;
     Ok(())
 }
 
@@ -1326,6 +1384,23 @@ async fn v13_and_original_v14_materialize_rollups_without_rewriting_agent_summar
     db.close().await?;
     let reopened = CallsStore::prepare(&path).await?;
     assert_eq!(reopened.session_cost_rollups().await?, migrated);
+    assert_eq!(
+        summary::read_material(&reopened.writer.db, None).await?,
+        summary
+    );
+    reopened.close().await?;
+    drop(reopened);
+    let db = raw_database(&path).await?;
+    db.execute_unprepared(
+        "ALTER TABLE session_cost_rollups DROP COLUMN committed_revision; PRAGMA user_version=2",
+    )
+    .await?;
+    db.close().await?;
+    let reopened = CallsStore::prepare(&path).await?;
+    assert_eq!(reopened.session_cost_rollups().await?, migrated);
+    let cut = reopened.read_session_cost_rollup(Some("session")).await?;
+    assert!(cut.scope_revision > 0);
+    assert_eq!(cut.scope_revision, cut.ledger_clock);
     assert_eq!(
         summary::read_material(&reopened.writer.db, None).await?,
         summary

@@ -28,6 +28,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::studio::product_event_bus::{TopicLease, TopicMap};
 use crate::{InferenceBillingRecord, LegacyCostAmount};
 #[cfg(test)]
 use any_agent::model::ModelUsage;
@@ -246,6 +247,12 @@ pub(crate) struct PerformanceStatisticsRead {
     pub(crate) native_summary: Vec<PerformanceSummaryRow>,
 }
 
+pub(crate) struct SessionCostRollupRead {
+    pub(crate) ledger_clock: u64,
+    pub(crate) scope_revision: u64,
+    pub(crate) rollup: Option<SessionCostRollup>,
+}
+
 mod batch;
 mod dual_costs;
 mod queue;
@@ -267,6 +274,8 @@ struct CallsWriter {
     admitted_ticket: AtomicU64,
     processed_ticket: watch::Sender<u64>,
     materials: watch::Sender<CallsMaterialProgress>,
+    writer_health: watch::Sender<()>,
+    session_cost_signals: Mutex<TopicMap<watch::Sender<()>, String>>,
     /// Encoded bytes of the batch currently being written; a read-only pressure observation.
     in_flight_bytes: AtomicU64,
     stopping: AtomicBool,
@@ -284,7 +293,45 @@ pub(crate) struct CallsStore {
     task: Arc<tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>,
 }
 
+pub(crate) struct SessionCostSignal {
+    receiver: Option<watch::Receiver<()>>,
+    writer: std::sync::Weak<CallsWriter>,
+    registration: TopicLease<String>,
+}
+
+impl SessionCostSignal {
+    pub(crate) fn receiver(&mut self) -> &mut watch::Receiver<()> {
+        self.receiver
+            .as_mut()
+            .expect("live session costs registration")
+    }
+}
+
+impl Drop for SessionCostSignal {
+    fn drop(&mut self) {
+        self.receiver.take();
+        if let Some(writer) = self.writer.upgrade() {
+            writer.session_cost_signals().reclaim(&self.registration);
+        }
+    }
+}
+
 impl CallsWriter {
+    fn session_cost_signals(
+        &self,
+    ) -> std::sync::MutexGuard<'_, TopicMap<watch::Sender<()>, String>> {
+        self.session_cost_signals
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn wake_cost_sessions<'a>(&self, ids: impl IntoIterator<Item = &'a str>) {
+        let mut signals = self.session_cost_signals();
+        for id in ids {
+            signals.wake(id);
+        }
+    }
+
     fn agent_progress(
         &self,
     ) -> std::sync::MutexGuard<'_, BTreeMap<CallAgentKey, CallAgentProgress>> {
@@ -327,6 +374,7 @@ impl CallsWriter {
             });
         }
         let ticket = self.admitted_ticket.fetch_add(1, Ordering::AcqRel) + 1;
+        let cost_session = mutation.cost_session();
         let attributed = if let Some(agent) = mutation.agent() {
             self.agent_progress()
                 .entry(agent.clone())
@@ -334,8 +382,15 @@ impl CallsWriter {
                 .admitted = ticket;
             true
         } else {
+            if let Some(session) = cost_session {
+                self.agent_progress()
+                    .entry(CallAgentKey::unbound(session))
+                    .or_default()
+                    .admitted = ticket;
+            }
             false
         };
+        self.wake_cost_sessions(cost_session);
         queue.push_back(QueuedCallMutation {
             ticket,
             accepted_at: tokio::time::Instant::now(),
@@ -443,6 +498,8 @@ impl CallsStore {
             admitted_ticket: AtomicU64::new(0),
             processed_ticket,
             materials: watch::channel(CallsMaterialProgress::default()).0,
+            writer_health: watch::channel(()).0,
+            session_cost_signals: Mutex::default(),
             in_flight_bytes: AtomicU64::new(0),
             stopping: AtomicBool::new(false),
             deleted_threads: Mutex::new(BTreeSet::new()),
@@ -618,6 +675,14 @@ impl CallsStore {
                 }
                 tx.commit().await?;
                 if !affected_agents.is_empty() || !affected_roots.is_empty() || !agents.is_empty() {
+                    writer.wake_cost_sessions(
+                        affected_agents
+                            .iter()
+                            .chain(&agents)
+                            .map(|agent| agent.session_id.as_str())
+                            .chain(affected_roots.iter().map(String::as_str))
+                            .collect::<BTreeSet<_>>(),
+                    );
                     writer
                         .materials
                         .send_modify(|progress| progress.versions.costs += 1);
@@ -795,6 +860,30 @@ impl CallsStore {
         self.writer.materials.subscribe()
     }
 
+    pub(crate) fn subscribe_writer_health(&self) -> watch::Receiver<()> {
+        self.writer.writer_health.subscribe()
+    }
+
+    pub(crate) fn subscribe_session_costs(&self, session_id: &str) -> SessionCostSignal {
+        let (receiver, registration) = self
+            .writer
+            .session_cost_signals()
+            .subscribe(session_id.to_owned());
+        SessionCostSignal {
+            receiver: Some(receiver),
+            writer: Arc::downgrade(&self.writer),
+            registration,
+        }
+    }
+
+    pub(crate) fn session_costs_pending(&self, session_id: &str, processed: u64) -> bool {
+        self.writer
+            .agent_progress()
+            .range(CallAgentKey::unbound(session_id)..)
+            .take_while(|(key, _)| key.session_id == session_id)
+            .any(|(_, progress)| progress.admitted > processed)
+    }
+
     /// Best-effort call statistics. Full task identities and deliveries belong to history.sqlite.
     /// An unavailable/full statistics queue never blocks the executing Thread.
     ///
@@ -893,7 +982,10 @@ impl CallsStore {
         &self,
         mappings: &[ThreadAgentMapping],
     ) -> Result<usize> {
-        identity::backfill(&self.writer.db, mappings).await
+        let (updated, sessions) = identity::backfill(&self.writer.db, mappings).await?;
+        self.writer
+            .wake_cost_sessions(sessions.iter().map(String::as_str));
+        Ok(updated)
     }
 
     /// 写入器是否已封闭准入；受理失败后据此区分"关闭"与"队列满"。
@@ -1112,7 +1204,7 @@ impl CallsStore {
     pub(crate) async fn read_session_cost_rollup(
         &self,
         session_id: Option<&str>,
-    ) -> Result<(u64, Option<SessionCostRollup>)> {
+    ) -> Result<SessionCostRollupRead> {
         summary::read_session_rollup(
             &self.writer.db,
             session_id,

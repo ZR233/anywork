@@ -30,8 +30,8 @@ use super::ids::unix_seconds;
 use super::storage::write_behind::ThreadWriteBehindWriter;
 pub(in crate::studio) use thread_directory::NativeAgentObservation;
 pub(crate) use thread_directory::ThreadMetadataSignal;
-pub(in crate::studio) use topics::ProductEventReceiver;
 pub(crate) use topics::ProductTopicSignal;
+pub(in crate::studio) use topics::{ProductEventReceiver, TopicLease, TopicMap};
 use topics::{ProductPublication, TopicChannels};
 pub use topics::{ProductTopicReceiver, ProductTopicRecvError, ProductTopicTryRecvError};
 

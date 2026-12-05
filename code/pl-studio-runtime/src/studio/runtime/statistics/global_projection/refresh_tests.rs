@@ -146,7 +146,12 @@ async fn retry_receipts_reach_the_committed_session_costs() -> anyhow::Result<()
         .with_context(|| format!("waiting for the model retry: {:?}", provider.recorded()))?;
     let cost = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            if let (_, Some(cost)) = store.calls().read_session_cost_rollup(Some(id)).await? {
+            if let Some(cost) = store
+                .calls()
+                .read_session_cost_rollup(Some(id))
+                .await?
+                .rollup
+            {
                 return Ok::<_, anyhow::Error>(cost);
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -194,7 +199,11 @@ async fn retry_receipts_reach_the_committed_session_costs() -> anyhow::Result<()
     assert!(!final_state.statistics_gap);
     assert!(!final_state.statistics_pending);
     assert!(!final_state.read_failed);
-    let (_, final_cost) = store.calls().read_session_cost_rollup(Some(id)).await?;
+    let final_cost = store
+        .calls()
+        .read_session_cost_rollup(Some(id))
+        .await?
+        .rollup;
     let final_cost = final_cost.context("final cost after the original writer drains")?;
     assert_eq!(final_cost.costs.actual.coverage.unknown_records, 2);
     assert_eq!(final_cost.costs.standard.coverage.unknown_records, 0);
@@ -226,7 +235,7 @@ async fn retry_receipts_reach_the_committed_session_costs() -> anyhow::Result<()
         "reopened-summary".into(),
     );
     owner.initialize_projection().await;
-    let (_, cost) = calls.read_session_cost_rollup(Some(id)).await?;
+    let cost = calls.read_session_cost_rollup(Some(id)).await?.rollup;
     assert_eq!(cost, Some(final_cost));
     assert!(!owner.snapshot().await.statistics_gap);
     owner.close().await?;
@@ -332,7 +341,7 @@ async fn close_publishes_each_threads_latest_saved_summary_after_observer_cancel
             .calls()
             .read_session_cost_rollup(Some("root"))
             .await?
-            .1
+            .rollup
             .is_none()
     );
     // Studio broadcasts observer cancellation before Thread writers finish. Final close must
@@ -382,7 +391,7 @@ async fn close_publishes_each_threads_latest_saved_summary_after_observer_cancel
     let snapshot = owner.snapshot().await;
     assert!(!snapshot.statistics_pending);
     assert!(!snapshot.read_failed);
-    let (_, cost) = calls.read_session_cost_rollup(Some("root")).await?;
+    let cost = calls.read_session_cost_rollup(Some("root")).await?.rollup;
     let cost = super::super::session_costs::session_cost_snapshot(
         "root",
         cost.expect("final saved summaries must be visible"),
@@ -414,7 +423,10 @@ async fn close_publishes_each_threads_latest_saved_summary_after_observer_cancel
         .expect("the unreported call has an unattributed purpose bucket");
     assert!(unbound.costs.standard.amounts.is_empty());
     assert!(unbound.costs.standard.coverage.unknown_records > 0);
-    let (_, other_cost) = calls.read_session_cost_rollup(Some("other-root")).await?;
+    let other_cost = calls
+        .read_session_cost_rollup(Some("other-root"))
+        .await?
+        .rollup;
     let other_cost = other_cost.expect("other root still has its own cost");
     assert_eq!(
         other_cost.costs.standard.amounts[0]

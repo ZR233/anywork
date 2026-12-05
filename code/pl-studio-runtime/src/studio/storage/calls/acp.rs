@@ -643,6 +643,7 @@ pub(super) async fn delete_cost_state(
         }
     }
     if !agents.is_empty() {
+        summary::advance_projection_revision(db).await?;
         for session in agents
             .iter()
             .map(|agent| agent.session_id.as_str())
@@ -650,7 +651,6 @@ pub(super) async fn delete_cost_state(
         {
             summary::refresh_session_rollup(db, session).await?;
         }
-        summary::advance_projection_revision(db).await?;
     }
     Ok(())
 }

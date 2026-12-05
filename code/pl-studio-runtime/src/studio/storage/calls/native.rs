@@ -4,7 +4,7 @@ use any_agent::thread::ApiCallEventSink;
 
 #[derive(Debug)]
 pub(super) struct NativeCall {
-    root_thread_id: Arc<str>,
+    pub(super) root_thread_id: Arc<str>,
     pub(super) thread_id: Arc<str>,
     run_id: Option<Arc<str>>,
     pub(super) identity: Option<CallIdentity>,

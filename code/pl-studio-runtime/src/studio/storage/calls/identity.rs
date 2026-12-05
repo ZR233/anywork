@@ -129,7 +129,7 @@ pub(super) async fn ensure_thread_owner(
 pub(super) async fn backfill(
     db: &DatabaseConnection,
     mappings: &[ThreadAgentMapping],
-) -> Result<usize> {
+) -> Result<(usize, BTreeSet<String>)> {
     let mut unique = BTreeMap::new();
     for mapping in mappings {
         ensure!(
@@ -189,12 +189,17 @@ pub(super) async fn backfill(
             changed_agents.insert(&mapping.agent);
         }
     }
-    for agent in changed_agents {
+    for agent in &changed_agents {
         summary::refresh_agent_costs(&tx, agent).await?;
     }
-    for root in changed_roots {
-        summary::refresh_unbound_costs(&tx, &root).await?;
+    for root in &changed_roots {
+        summary::refresh_unbound_costs(&tx, root).await?;
     }
     tx.commit().await?;
-    Ok(updated)
+    changed_roots.extend(
+        changed_agents
+            .into_iter()
+            .map(|agent| agent.session_id.clone()),
+    );
+    Ok((updated, changed_roots))
 }

@@ -1089,7 +1089,10 @@ async fn statistics_reads_do_not_wait_for_the_jsonl_lease() -> Result<()> {
         tokio::time::timeout(Duration::from_secs(2), store.read_performance_statistics()).await??;
     assert!(read.history.is_empty());
     assert!(read.summary.is_empty());
-    let (_, costs) = store.read_session_cost_rollup(Some("not-present")).await?;
+    let costs = store
+        .read_session_cost_rollup(Some("not-present"))
+        .await?
+        .rollup;
     assert!(costs.is_none());
     drop(lease);
     store.close().await?;
@@ -1172,7 +1175,10 @@ async fn acp_text_performance_is_durable_and_stays_out_of_native_summary() -> Re
     );
     assert!(history[0].has_throughput_sample);
     assert!(statistics.summary.is_empty());
-    let (_, rollup) = reopened.read_session_cost_rollup(Some("session-1")).await?;
+    let rollup = reopened
+        .read_session_cost_rollup(Some("session-1"))
+        .await?
+        .rollup;
     let rollup = rollup.context("committed cost projection")?;
     assert_eq!(rollup.root_thread_id, "session-1");
     for dimension in [&rollup.costs.standard, &rollup.costs.actual] {

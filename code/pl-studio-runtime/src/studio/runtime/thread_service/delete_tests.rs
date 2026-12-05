@@ -3612,14 +3612,7 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
         standard: known("0.25", CostEvidence::OfficialTariff)?,
         actual: known("0.10", CostEvidence::ProviderConfirmed)?,
     };
-    let mut roots = Vec::new();
-    for id in ["cost-root-a", "cost-root-b"] {
-        let root = runtime.create_thread_with_id(id, &project.id, id).await?;
-        if id == "cost-root-a" {
-            runtime.ensure_thread_owner(&root.id).await?.flush().await?;
-            let child = cold_child(&runtime, &root.clone().into(), "cost-child").await?;
-            cold_child(&runtime, &child, "cost-grandchild").await?;
-        }
+    let submit = |root_id: &str, id: &str| -> Result<u64> {
         let billing: InferenceBillingRecord = serde_json::from_value(serde_json::json!({
             "inferenceId": model_sub_attempt_id(id, 0),
             "purpose": "turn",
@@ -3654,11 +3647,11 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
         let admission = calls.admitted_ticket();
         calls
             .native_call_sink_for_agent(
-                id,
-                id,
+                root_id,
+                root_id,
                 None,
                 Some(CallIdentity::new(
-                    CallAgentKey::new(id, id)?,
+                    CallAgentKey::new(root_id, root_id)?,
                     "archive-fixture",
                 )?),
             )
@@ -3677,6 +3670,17 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
             ticket > admission,
             "settlement must reach the real call writer"
         );
+        Ok(ticket)
+    };
+    let mut roots = Vec::new();
+    for id in ["cost-root-a", "cost-root-b"] {
+        let root = runtime.create_thread_with_id(id, &project.id, id).await?;
+        if id == "cost-root-a" {
+            runtime.ensure_thread_owner(&root.id).await?.flush().await?;
+            let child = cold_child(&runtime, &root.clone().into(), "cost-child").await?;
+            cold_child(&runtime, &child, "cost-grandchild").await?;
+        }
+        let ticket = submit(id, id)?;
         let mut processed = calls.subscribe_processed_ticket();
         tokio::time::timeout(
             std::time::Duration::from_secs(10),
@@ -3705,6 +3709,34 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
     assert_eq!(
         prior.costs.actual.amounts[0].known_amount,
         parse_decimal("0.10")?
+    );
+
+    // Keep the first read waiting while successive commits change only the second root.
+    // Test both deliveries and real SQLite reads through the same product topic.
+    #[cfg(feature = "benchmarks")]
+    let before_unrelated = calls.observation().snapshot();
+    {
+        let mut next = Box::pin(first.recv());
+        assert!(futures::poll!(next.as_mut()).is_pending());
+        for attempt in ["cost-root-b-later", "cost-root-b-latest"] {
+            let ticket = submit(&roots[1], attempt)?;
+            let mut processed = calls.subscribe_processed_ticket();
+            tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                processed.wait_for(|done| *done >= ticket),
+            )
+            .await??;
+        }
+        assert!(futures::poll!(next.as_mut()).is_pending());
+    }
+    #[cfg(feature = "benchmarks")]
+    assert_eq!(
+        calls
+            .observation()
+            .snapshot()
+            .since(&before_unrelated)
+            .counters["sql_summary_read"],
+        0,
     );
 
     let versions = calls.subscribe_materials().borrow().versions;
@@ -3761,7 +3793,14 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
         .await?
         .cost
         .context("second root is readable")?;
-    assert_eq!(other.costs, prior.costs);
+    assert_eq!(
+        other.costs.standard.amounts[0].known_amount,
+        parse_decimal("0.75")?
+    );
+    assert_eq!(
+        other.costs.actual.amounts[0].known_amount,
+        parse_decimal("0.30")?
+    );
     #[cfg(feature = "benchmarks")]
     assert_eq!(
         calls.observation().snapshot().since(&before_other).counters["sql_summary_read"],

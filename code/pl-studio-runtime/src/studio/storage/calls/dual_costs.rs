@@ -160,7 +160,8 @@ pub(super) async fn introduce_session_rollups(db: &impl ConnectionTrait) -> Resu
     db.execute_unprepared(
         "CREATE TABLE session_cost_rollups (
             session_id TEXT PRIMARY KEY NOT NULL,
-            rollup_json TEXT NOT NULL
+            rollup_json TEXT NOT NULL,
+            committed_revision INTEGER NOT NULL DEFAULT 0 CHECK(committed_revision >= 0)
         ) WITHOUT ROWID;",
     )
     .await?;

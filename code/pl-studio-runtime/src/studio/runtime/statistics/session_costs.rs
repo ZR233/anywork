@@ -8,72 +8,91 @@ use super::super::StudioRuntime;
 use super::super::pull_observation::{PullObservation, PullSignal, PullStep};
 use super::StatisticsService;
 use crate::studio::product_event_bus::ThreadMetadataSignal;
-use crate::studio::storage::calls::{CallsMaterialProgress, CallsStore, SessionCostRollup};
+use crate::studio::storage::calls::{
+    CallsMaterialProgress, CallsStore, SessionCostRollup, SessionCostSignal,
+};
 use crate::studio::{ProductEventBus, unix_seconds};
 use crate::{
     StudioError, StudioErrorCode, StudioPurposeCostSnapshot, StudioSessionCostSnapshot,
     StudioSessionCostsSource, StudioSessionCostsState,
 };
 
-#[derive(Clone, Copy, PartialEq, Eq)]
 struct WriterCut {
     admitted: u64,
     processed: u64,
     status: u64,
     gap: bool,
+    pending: bool,
 }
 
 impl WriterCut {
-    fn read(calls: &CallsStore, progress: &CallsMaterialProgress) -> Self {
+    fn read(
+        calls: &CallsStore,
+        progress: &CallsMaterialProgress,
+        session_id: Option<&str>,
+    ) -> Self {
         Self {
             admitted: calls.admitted_ticket(),
             processed: progress.processed_ticket,
             status: progress.versions.status,
             gap: progress.statistics_gap,
+            pending: session_id
+                .is_some_and(|id| calls.session_costs_pending(id, progress.processed_ticket)),
         }
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 struct CostVersion {
-    directory: u64,
     ledger: u64,
-    writer: WriterCut,
+    session: Option<(String, bool)>,
+    writer_status: u64,
+    pending: bool,
 }
 
-impl CostVersion {
+struct CostRead {
+    version: CostVersion,
+    directory_clock: u64,
+    ledger_clock: u64,
+    writer: WriterCut,
+    cost: Option<StudioSessionCostSnapshot>,
+}
+
+impl CostRead {
     fn compatibility_revision(&self) -> Result<u64> {
-        // Each component advances independently within the same runtime epoch.
+        // Keep the existing scalar monotonic even at removal. These global clocks do not
+        // participate in delivering or rejecting scope updates.
         [
-            self.directory,
+            self.directory_clock,
             self.writer.admitted,
             self.writer.processed,
             self.writer.status,
         ]
         .into_iter()
-        .try_fold(self.ledger, u64::checked_add)
+        .try_fold(self.ledger_clock, u64::checked_add)
         .filter(|revision| i64::try_from(*revision).is_ok())
         .ok_or_else(|| anyhow::anyhow!("session costs revision exhausted"))
     }
-}
 
-struct CostRead {
-    version: CostVersion,
-    session: Option<(String, bool)>,
-    cost: Option<StudioSessionCostSnapshot>,
-}
-
-impl CostRead {
-    fn into_state(self, root: &str, owner_epoch: &str) -> Result<StudioSessionCostsState> {
-        let (session_id, archived) = self.session.map_or((None, false), |(session, archived)| {
-            (Some(session), archived)
-        });
-        Ok(StudioSessionCostsState {
+    fn into_state(
+        self,
+        root: &str,
+        owner_epoch: &str,
+    ) -> Result<(StudioSessionCostsState, CostVersion)> {
+        let revision = self.compatibility_revision()?;
+        let (session_id, archived) = self
+            .version
+            .session
+            .as_ref()
+            .map_or((None, false), |(session, archived)| {
+                (Some(session.clone()), *archived)
+            });
+        let state = StudioSessionCostsState {
             root_thread_id: root.to_owned(),
-            revision: self.version.compatibility_revision()?,
+            revision,
             updated_at: unix_seconds(),
-            statistics_pending: self.version.writer.admitted > self.version.writer.processed,
-            statistics_gap: self.version.writer.gap,
+            statistics_pending: self.version.pending,
+            statistics_gap: self.writer.gap,
             read_failed: false,
             cost: self.cost,
             source: Some(StudioSessionCostsSource {
@@ -81,12 +100,13 @@ impl CostRead {
                 session_id,
                 archived,
                 ledger_revision: self.version.ledger,
-                directory_revision: self.version.directory,
-                admitted_ticket: self.version.writer.admitted,
-                processed_ticket: self.version.writer.processed,
-                writer_status_revision: self.version.writer.status,
+                directory_revision: self.directory_clock,
+                admitted_ticket: self.writer.admitted,
+                processed_ticket: self.writer.processed,
+                writer_status_revision: self.writer.status,
             }),
-        })
+        };
+        Ok((state, self.version))
     }
 }
 
@@ -104,23 +124,25 @@ impl StatisticsService {
         if missing_is_error && before.1.is_none() {
             return Err(StudioError::not_found("root session").into());
         }
-        let before_writer = WriterCut::read(calls, &progress.borrow());
         let session_id = before.1.as_ref().map(|(id, _)| id.as_str());
-        let (ledger, rollup) =
-            calls
-                .read_session_cost_rollup(session_id)
-                .await
-                .map_err(|error| {
-                    tracing::warn!(%error, "unable to read committed session costs");
-                    StudioError::new(
-                        StudioErrorCode::Storage,
-                        "Unable to read session costs",
-                        true,
-                    )
-                })?;
-        let writer = WriterCut::read(calls, &progress.borrow());
+        let before_writer = WriterCut::read(calls, &progress.borrow(), session_id);
+        let material = calls
+            .read_session_cost_rollup(session_id)
+            .await
+            .map_err(|error| {
+                tracing::warn!(%error, "unable to read committed session costs");
+                StudioError::new(
+                    StudioErrorCode::Storage,
+                    "Unable to read session costs",
+                    true,
+                )
+            })?;
+        let writer = WriterCut::read(calls, &progress.borrow(), session_id);
         let after = events.session_cost_directory(root);
-        if before != after || before_writer != writer {
+        if before.1 != after.1
+            || before_writer.pending != writer.pending
+            || before_writer.status != writer.status
+        {
             return Err(StudioError::new(
                 StudioErrorCode::StaleRevision,
                 "The session or call writer changed during the costs read",
@@ -128,7 +150,7 @@ impl StatisticsService {
             )
             .into());
         }
-        if let Some(rollup) = &rollup {
+        if let Some(rollup) = &material.rollup {
             ensure!(
                 Some(rollup.root_thread_id.as_str()) == session_id,
                 "session cost row identity does not match the directory"
@@ -136,12 +158,17 @@ impl StatisticsService {
         }
         Ok(CostRead {
             version: CostVersion {
-                directory: after.0,
-                ledger,
-                writer,
+                ledger: material.scope_revision,
+                session: after.1,
+                writer_status: writer.status,
+                pending: writer.pending,
             },
-            session: after.1,
-            cost: rollup.map(|rollup| session_cost_snapshot(root, rollup)),
+            directory_clock: after.0,
+            ledger_clock: material.ledger_clock,
+            writer,
+            cost: material
+                .rollup
+                .map(|rollup| session_cost_snapshot(root, rollup)),
         })
     }
 }
@@ -155,6 +182,7 @@ impl StudioRuntime {
             .read_session_costs(&self.agent_facility.product_events, root, true)
             .await?
             .into_state(root, &self.owner_epoch)
+            .map(|(state, _)| state)
     }
 
     pub(in crate::studio::runtime) fn observe_session_costs(
@@ -163,10 +191,14 @@ impl StudioRuntime {
         cancellation: CancellationToken,
     ) -> SessionCostsObservation {
         let events = self.agent_facility.product_events.clone();
+        let calls = self.statistics.inner.calls.clone();
         let signals = CostSignals {
             directory: events.subscribe_thread_metadata(&root),
-            materials: self.statistics.inner.calls.subscribe_materials(),
-            calls: self.statistics.inner.calls.clone(),
+            writer_health: calls.subscribe_writer_health(),
+            costs: None,
+            calls,
+            events: events.clone(),
+            root: root.clone(),
             seen: None,
         };
         SessionCostsObservation {
@@ -204,11 +236,12 @@ impl SessionCostsObservation {
                     if last.as_ref() == Some(&read.version) {
                         return PullStep::WaitAgain;
                     }
-                    let version = read.version;
-                    let state = read.into_state(&self.root, &self.owner_epoch);
-                    if state.is_ok() {
-                        *last = Some(version);
-                    }
+                    let state =
+                        read.into_state(&self.root, &self.owner_epoch)
+                            .map(|(state, version)| {
+                                *last = Some(version);
+                                state
+                            });
                     PullStep::Deliver(state)
                 },
             )
@@ -219,28 +252,46 @@ impl SessionCostsObservation {
 
 struct CostSignals {
     directory: ThreadMetadataSignal,
-    materials: watch::Receiver<CallsMaterialProgress>,
+    writer_health: watch::Receiver<()>,
+    costs: Option<(String, SessionCostSignal)>,
     calls: CallsStore,
-    seen: Option<(u64, WriterCut)>,
+    events: ProductEventBus,
+    root: String,
+    seen: Option<(String, bool)>,
 }
 
 impl PullSignal for CostSignals {
     async fn changed(&mut self) -> Result<(), watch::error::RecvError> {
-        tokio::select! {
-            directory = self.directory.changed() => directory,
-            materials = self.materials.wait_for(|progress| {
-                self.seen != Some((progress.versions.costs, WriterCut::read(&self.calls, progress)))
-            }) => materials.map(|_| ()),
+        loop {
+            tokio::select! {
+                directory = self.directory.changed() => {
+                    directory?;
+                    if self.events.session_cost_directory(&self.root).1 != self.seen {
+                        return Ok(());
+                    }
+                }
+                health = self.writer_health.changed() => return health,
+                costs = async {
+                    match &mut self.costs {
+                        Some((_, signal)) => signal.receiver().changed().await,
+                        None => std::future::pending().await,
+                    }
+                } => return costs,
+            }
         }
     }
 
     fn mark_current(&mut self) {
         self.directory.mark_current();
-        let progress = self.materials.borrow_and_update();
-        self.seen = Some((
-            progress.versions.costs,
-            WriterCut::read(&self.calls, &progress),
-        ));
+        self.writer_health.borrow_and_update();
+        self.seen = self.events.session_cost_directory(&self.root).1;
+        let session_id = self.seen.as_ref().map(|(id, _)| id);
+        if self.costs.as_ref().map(|(id, _)| id) != session_id {
+            self.costs = session_id.map(|id| (id.clone(), self.calls.subscribe_session_costs(id)));
+        }
+        if let Some((_, signal)) = &mut self.costs {
+            signal.receiver().borrow_and_update();
+        }
     }
 }
 
