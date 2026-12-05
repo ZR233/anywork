@@ -109,22 +109,6 @@ class _SidebarWorkspaceGroupsState
     final material = MaterialLocalizations.of(context);
     return SliverMainAxisGroup(
       slivers: [
-        if (frame != null) widget.builder(frame.workspaceIds),
-        if (error != null)
-          SliverToBoxAdapter(
-            child: ListTile(
-              title: Text(error.toString()),
-              trailing: TextButton(
-                onPressed: () => _refreshObservation(
-                  ref.read(_workspaceGroupDemandProvider(page)).refresh(),
-                  'sidebar workspace groups',
-                ),
-                child: Text(context.l10n.sidebarRetry),
-              ),
-            ),
-          )
-        else if (frame == null)
-          const SliverToBoxAdapter(child: LinearProgressIndicator()),
         if (_boundaries.isNotEmpty || next != null)
           SliverToBoxAdapter(
             child: Row(
@@ -149,6 +133,22 @@ class _SidebarWorkspaceGroupsState
               ],
             ),
           ),
+        if (frame != null) widget.builder(frame.workspaceIds),
+        if (error != null)
+          SliverToBoxAdapter(
+            child: ListTile(
+              title: Text(error.toString()),
+              trailing: TextButton(
+                onPressed: () => _refreshObservation(
+                  ref.read(_workspaceGroupDemandProvider(page)).refresh(),
+                  'sidebar workspace groups',
+                ),
+                child: Text(context.l10n.sidebarRetry),
+              ),
+            ),
+          )
+        else if (frame == null)
+          const SliverToBoxAdapter(child: LinearProgressIndicator()),
       ],
     );
   }
