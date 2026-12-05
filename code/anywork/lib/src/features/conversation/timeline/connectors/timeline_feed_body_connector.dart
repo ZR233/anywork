@@ -177,14 +177,15 @@ class _TimelineVisibleReadState<T> extends State<TimelineVisibleRead<T>> {
       }
       if (visible && _request == null) {
         final generation = ++_generation;
-        setState(
-          () => _request = Future.sync(
-            () => widget.read(
-              feed,
-              () => mounted && generation == _generation && feed.isActive(),
-            ),
+        final request = Future<T>.sync(
+          () => widget.read(
+            feed,
+            () => mounted && generation == _generation && feed.isActive(),
           ),
         );
+        setState(() {
+          _request = request;
+        });
       }
     });
   }

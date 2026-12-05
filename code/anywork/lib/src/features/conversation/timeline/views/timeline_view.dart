@@ -379,7 +379,11 @@ class _TimelineViewState extends State<TimelineView> {
       rendered = TimelineVisibleRead<TimelineItem>(
         key: ValueKey(deferred),
         pending: Column(
-          children: [original, const LinearProgressIndicator(minHeight: 1)],
+          children: [
+            if (model is TimelineUserMessage || model is TimelineAssistantText)
+              original,
+            const LinearProgressIndicator(minHeight: 1),
+          ],
         ),
         read: (feed, current) async {
           final read = feed.readBoundaryDetail;
