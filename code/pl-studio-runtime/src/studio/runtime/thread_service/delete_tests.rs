@@ -3681,6 +3681,27 @@ async fn project_archive_settles_all_roots_once_without_new_call_material() -> R
          WHEN NEW.object_kind='modelPerformance'
          BEGIN INSERT INTO statistics_cache_writes VALUES (json_extract(NEW.payload_json,'$.revision')); END;",
     ).await?;
+    let cache_writes = || async {
+        db.query_one_raw(Statement::from_string(
+            DatabaseBackend::Sqlite,
+            "SELECT count(*) AS writes FROM statistics_cache_writes",
+        ))
+        .await?
+        .context("statistics cache write count")?
+        .try_get::<i64>("", "writes")
+        .map_err(anyhow::Error::from)
+    };
+    let empty_workspace = temp.path().join("empty-workspace");
+    tokio::fs::create_dir_all(&empty_workspace).await?;
+    let empty_project = runtime.open_project(&empty_workspace).await?;
+    let revision = projection.snapshot().await.revision;
+    runtime
+        .archive_project(&empty_project.id)
+        .await?
+        .context("archive accepted the empty project")?;
+    assert_eq!(cache_writes().await?, 0);
+    assert_eq!(projection.snapshot().await.revision, revision);
+
     let versions = calls.subscribe_materials().borrow().versions;
     let calls_db = sea_orm::Database::connect(
         sqlite_file_options(
@@ -3716,14 +3737,7 @@ async fn project_archive_settles_all_roots_once_without_new_call_material() -> R
         .await?
         .context("archive changed the project directory")?;
     assert_eq!(calls.subscribe_materials().borrow().versions, versions);
-    let writes = db
-        .query_one_raw(Statement::from_string(
-            DatabaseBackend::Sqlite,
-            "SELECT count(*) AS writes FROM statistics_cache_writes",
-        ))
-        .await?
-        .context("statistics cache write count")?;
-    assert_eq!(writes.try_get::<i64>("", "writes")?, 1);
+    assert_eq!(cache_writes().await?, 1);
     #[cfg(feature = "benchmarks")]
     {
         let archive = calls.observation().snapshot().since(&before_archive);

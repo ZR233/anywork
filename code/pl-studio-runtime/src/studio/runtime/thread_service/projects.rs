@@ -500,10 +500,12 @@ impl StudioRuntime {
             .await?;
         self.archive_published(&mut archive).await?;
         self.forget_project_lsp_probe(&project).await;
-        self.statistics
-            .global()
-            .settle_directory_change(false)
-            .await?;
+        if !thread_ids.is_empty() {
+            self.statistics
+                .global()
+                .settle_directory_change(false)
+                .await?;
+        }
         Ok(Some(project))
     }
 
