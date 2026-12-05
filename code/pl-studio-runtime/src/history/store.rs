@@ -269,7 +269,7 @@ impl HistoryStore {
                 let existing = db::event(&tx, &event.event_id).await?.ok_or_else(|| {
                     HistoryError::Integrity(format!("event {} was not inserted", event.event_id))
                 })?;
-                ensure_same_event(&tx, &existing, &event).await?;
+                ensure_same_event(&tx, &existing, event).await?;
                 existing.record.seq
             };
             head = head.max(seq);

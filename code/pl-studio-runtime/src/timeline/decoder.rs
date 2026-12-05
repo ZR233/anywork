@@ -77,7 +77,7 @@ pub(crate) fn decode_boundary_content(
             data_ref: envelope
                 .data_ref
                 .as_ref()
-                .map(|reference| super::member_decoder::data_body_ref(reference)),
+                .map(super::member_decoder::data_body_ref),
         })
     });
 
@@ -173,9 +173,9 @@ pub(crate) fn decode_boundary_content(
             .and_then(|v| v.as_str())
             .unwrap_or("resolved")
             .to_owned();
-        let document = find_inline_text(&envelope, &[], &["plan.document"]);
-        let document_ref = find_primary_body_ref(&envelope, &record.event_id, &["plan.document"]);
-        let feedback = find_inline_text(&envelope, &[], &["plan.feedback"]);
+        let document = find_inline_text(envelope, &[], &["plan.document"]);
+        let document_ref = find_primary_body_ref(envelope, &record.event_id, &["plan.document"]);
+        let feedback = find_inline_text(envelope, &[], &["plan.feedback"]);
         return TimelineItem::PlanResolution {
             id,
             seq: record.seq,
@@ -252,7 +252,7 @@ pub(crate) fn decode_boundary_content(
             ))
     {
         let text = find_inline_text(
-            &envelope,
+            envelope,
             &[HistoryBodyRole::Body.as_str()],
             &["body", "accepted.payload"],
         )
@@ -340,7 +340,7 @@ pub(crate) fn decode_boundary_content(
             summary: tool_name,
             payload_json: serde_json::to_string(envelope)
                 .unwrap_or_else(|_| record.payload_json.clone()),
-            bodies: manifest_bodies(&envelope, &record.event_id),
+            bodies: manifest_bodies(envelope, &record.event_id),
             occurred_at_ms,
         };
     }
@@ -356,9 +356,9 @@ pub(crate) fn decode_boundary_content(
             Some(ThreadTextChannel::User) => "user",
             None => "final",
         };
-        let text = find_inline_text(&envelope, &[HistoryBodyRole::Body.as_str()], &["body"])
+        let text = find_inline_text(envelope, &[HistoryBodyRole::Body.as_str()], &["body"])
             .unwrap_or_default();
-        let body_ref = find_primary_body_ref(&envelope, &record.event_id, &["body"]);
+        let body_ref = find_primary_body_ref(envelope, &record.event_id, &["body"]);
         let outcome = outcome_label(&envelope.meta.state).to_owned();
         return TimelineItem::AssistantText {
             id,

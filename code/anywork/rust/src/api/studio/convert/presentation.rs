@@ -147,9 +147,7 @@ fn work_group_status(value: protocol::WorkGroupStatus) -> BridgeWorkGroupStatus 
     }
 }
 
-fn deferred_boundary(
-    value: Box<protocol::DeferredBoundaryContent>,
-) -> BridgeDeferredBoundaryContent {
+fn deferred_boundary(value: protocol::DeferredBoundaryContent) -> BridgeDeferredBoundaryContent {
     BridgeDeferredBoundaryContent {
         event_id: value.event_id,
         data_ref: value.data_ref.map(body_ref),
@@ -172,7 +170,7 @@ pub(crate) fn timeline_item(value: protocol::TimelineItem) -> Result<BridgeTimel
         } => BridgeTimelineItem::UserMessage {
             id,
             seq,
-            deferred: deferred.map(deferred_boundary),
+            deferred: deferred.map(|value| deferred_boundary(*value)),
             turn_id,
             input_id,
             channel,
@@ -242,7 +240,7 @@ pub(crate) fn timeline_item(value: protocol::TimelineItem) -> Result<BridgeTimel
         } => BridgeTimelineItem::Compaction {
             id,
             seq,
-            deferred: deferred.map(deferred_boundary),
+            deferred: deferred.map(|value| deferred_boundary(*value)),
             turn_id,
             summary,
             outcome,
@@ -263,7 +261,7 @@ pub(crate) fn timeline_item(value: protocol::TimelineItem) -> Result<BridgeTimel
         } => BridgeTimelineItem::PlanResolution {
             id,
             seq,
-            deferred: deferred.map(deferred_boundary),
+            deferred: deferred.map(|value| deferred_boundary(*value)),
             turn_id,
             decision,
             document,
@@ -289,7 +287,7 @@ pub(crate) fn timeline_item(value: protocol::TimelineItem) -> Result<BridgeTimel
         } => BridgeTimelineItem::ConnectionNotice {
             id,
             seq,
-            deferred: deferred.map(deferred_boundary),
+            deferred: deferred.map(|value| deferred_boundary(*value)),
             turn_id,
             scope,
             state,
@@ -315,7 +313,7 @@ pub(crate) fn timeline_item(value: protocol::TimelineItem) -> Result<BridgeTimel
         } => BridgeTimelineItem::TurnOutcome {
             id,
             seq,
-            deferred: deferred.map(deferred_boundary),
+            deferred: deferred.map(|value| deferred_boundary(*value)),
             turn_id,
             input_id,
             outcome,
@@ -340,7 +338,7 @@ pub(crate) fn timeline_item(value: protocol::TimelineItem) -> Result<BridgeTimel
         } => BridgeTimelineItem::StandaloneTool {
             id,
             seq,
-            deferred: deferred.map(deferred_boundary),
+            deferred: deferred.map(|value| deferred_boundary(*value)),
             turn_id,
             call_id,
             tool_name,

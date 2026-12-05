@@ -2582,7 +2582,7 @@ async fn work_members_page_by_first_occurrence_at_one_cut_with_batched_cross_gro
         }
     }
     let body = "large reasoning body ".repeat(8_000);
-    let mut reasoning = make_text_event(
+    let reasoning = make_text_event(
         "reasoning",
         HistoryEventKind::ReasoningCompleted,
         None,
@@ -2590,8 +2590,6 @@ async fn work_members_page_by_first_occurrence_at_one_cut_with_batched_cross_gro
         "turn",
         db,
     )?;
-    // Imported rows can lack the indexed entity column while preserving their envelope identity.
-    reasoning.entity_id = None;
     batch.push(reasoning);
     store.accept_batch(&batch).await?;
     let reader = store.reader();
@@ -2740,8 +2738,7 @@ async fn work_page_keeps_typed_details_across_large_events_and_page_byte_limits(
             database,
         )
     };
-    let mut cross = with_extension(call("cross")?, &large)?;
-    cross.call_id = None;
+    let cross = with_extension(call("cross")?, &large)?;
     let wait = serde_json::json!({
         "intent": {"kind": "events", "data": {"targets": (0..2_000).map(|index|
             format!("observed-tool-{index}-{}", "x".repeat(32))).collect::<Vec<_>>()}},

@@ -161,8 +161,8 @@ class ToolMemberItem extends WorkGroupMemberAdapter {
       defaults: {
         if (earlier is Map<String, Object?>)
           for (final key in ['invocation', 'execution', 'wait'])
-            if (earlier[key] != null) key: earlier[key],
-        if (item.data['wait'] case final wait?) 'wait': wait,
+            key: ?earlier[key],
+        'wait': ?item.data['wait'],
       },
     ),
   );

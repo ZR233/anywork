@@ -364,14 +364,16 @@ pub(super) fn references(event: &HistoryEvent) -> Result<(Vec<String>, Vec<Histo
             bodies.push(presentation);
         }
     }
-    for link in event
-        .bodies
-        .iter()
-        .filter(|body| body.role.as_str() == body::CONTENT_LINK)
-    {
-        let entry = body::decode_catalog_link(&link.bytes, &link.body_key)
-            .map_err(|error| HistoryError::InvalidEvent(error.to_string()))?;
-        bodies.extend(entry.reference);
+    if event.payload_schema == EVENT_SCHEMA {
+        for link in event
+            .bodies
+            .iter()
+            .filter(|body| body.role.as_str() == body::CONTENT_LINK)
+        {
+            let entry = body::decode_catalog_link(&link.bytes, &link.body_key)
+                .map_err(|error| HistoryError::InvalidEvent(error.to_string()))?;
+            bodies.extend(entry.reference);
+        }
     }
     Ok((events, bodies))
 }
