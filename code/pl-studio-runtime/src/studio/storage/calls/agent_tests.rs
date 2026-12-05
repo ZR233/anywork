@@ -2022,7 +2022,16 @@ async fn cost_state(
         account_id: "agy".into(),
         external_session_id: external.into(),
     };
-    let owner = agent("session-1", "agent-1")?;
+    let Some(owner) = db.query_one_raw(statement(
+        "SELECT session_id,agent_id FROM acp_cost_owners WHERE account_id=? AND external_session_id=?",
+        vec![remote.account_id.clone().into(), remote.external_session_id.clone().into()],
+    )).await? else {
+        return Ok(None);
+    };
+    let owner = CallAgentKey::new(
+        owner.try_get::<String>("", "session_id")?,
+        owner.try_get::<String>("", "agent_id")?,
+    )?;
     let state = agent_read::AgentCostState::load_remote_reports(db, &owner, &remote).await?;
     state
         .reducer
