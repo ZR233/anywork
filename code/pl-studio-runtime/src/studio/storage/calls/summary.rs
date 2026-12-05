@@ -261,10 +261,10 @@ pub(super) async fn query_costs(
 ) -> Result<pl_studio_statistics::CostProjection> {
     use pl_studio_statistics::{CostGroup, CostGroupKey, CostProjection, CostQueryTotals};
     let revision = u64::try_from(projection_revision(db).await?)?;
-    if query.time_range.is_none() {
-        if let Some(projection) = query_committed_costs(db, query, revision).await? {
-            return Ok(projection);
-        }
+    if query.time_range.is_none()
+        && let Some(projection) = query_committed_costs(db, query, revision).await?
+    {
+        return Ok(projection);
     }
     let mut overall = CostQueryTotals::default();
     let mut groups = BTreeMap::<CostGroupKey, CostQueryTotals>::new();

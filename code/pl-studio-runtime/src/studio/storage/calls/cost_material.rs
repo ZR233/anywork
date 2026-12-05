@@ -399,25 +399,23 @@ impl CostBatch {
     ) -> Result<()> {
         let mut remotes = BTreeSet::new();
         for (prompt, retract) in [(before, true), (after, false)] {
-            if let Some(prompt) = prompt {
-                if let Some(scope) = &prompt.acp_cost_scope {
-                    remotes.insert(scope.session.clone());
-                } else {
-                    self.apply_uncovered(db, agent, prompt, retract).await?;
-                    remotes
-                        .extend(coverage_remotes(db, agent, prompt.account_id.as_deref()).await?);
-                    // Material changed earlier in the same transaction may not have been written yet.
-                    remotes.extend(self.remotes.iter().filter_map(
-                        |((owner, remote), (_, current))| {
-                            (owner == agent
-                                && !current.rules.is_empty()
-                                && prompt
-                                    .account_id
-                                    .as_deref()
-                                    .is_none_or(|account| account == remote.account_id))
-                            .then(|| remote.clone())
-                        },
-                    ));
+            let Some(prompt) = prompt else { continue };
+            if let Some(scope) = &prompt.acp_cost_scope {
+                remotes.insert(scope.session.clone());
+                continue;
+            }
+            self.apply_uncovered(db, agent, prompt, retract).await?;
+            remotes.extend(coverage_remotes(db, agent, prompt.account_id.as_deref()).await?);
+            // Material changed earlier in this transaction may not have been written yet.
+            for ((owner, remote), (_, current)) in &self.remotes {
+                if owner == agent
+                    && !current.rules.is_empty()
+                    && prompt
+                        .account_id
+                        .as_deref()
+                        .is_none_or(|account| account == remote.account_id)
+                {
+                    remotes.insert(remote.clone());
                 }
             }
         }
