@@ -70,6 +70,7 @@ pub struct BridgeBodyRef {
     pub body_id: String,
     pub owner_event_id: String,
     pub body_key: String,
+    pub logical_key: Option<String>,
     pub role: String,
     pub byte_length: u64,
     pub media_type: Option<String>,
@@ -113,15 +114,23 @@ pub enum BridgeWorkGroupStatus {
     Cancelled,
 }
 
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct BridgeDeferredBoundaryContent {
+    pub event_id: String,
+    pub data_ref: Option<BridgeBodyRef>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum BridgeTimelineItem {
     UserMessage {
         id: String,
         seq: u64,
+        deferred: Option<BridgeDeferredBoundaryContent>,
         turn_id: Option<String>,
         input_id: Option<String>,
         channel: String,
         text: String,
+        body_ref: Option<BridgeBodyRef>,
         attachments_json: String,
         occurred_at_ms: Option<i64>,
     },
@@ -153,6 +162,7 @@ pub enum BridgeTimelineItem {
     Compaction {
         id: String,
         seq: u64,
+        deferred: Option<BridgeDeferredBoundaryContent>,
         turn_id: Option<String>,
         summary: String,
         outcome: String,
@@ -163,6 +173,7 @@ pub enum BridgeTimelineItem {
     PlanResolution {
         id: String,
         seq: u64,
+        deferred: Option<BridgeDeferredBoundaryContent>,
         turn_id: Option<String>,
         decision: String,
         document: Option<String>,
@@ -173,6 +184,7 @@ pub enum BridgeTimelineItem {
     ConnectionNotice {
         id: String,
         seq: u64,
+        deferred: Option<BridgeDeferredBoundaryContent>,
         turn_id: Option<String>,
         scope: String,
         state: String,
@@ -188,6 +200,7 @@ pub enum BridgeTimelineItem {
     TurnOutcome {
         id: String,
         seq: u64,
+        deferred: Option<BridgeDeferredBoundaryContent>,
         turn_id: Option<String>,
         input_id: Option<String>,
         outcome: String,
@@ -198,6 +211,7 @@ pub enum BridgeTimelineItem {
     StandaloneTool {
         id: String,
         seq: u64,
+        deferred: Option<BridgeDeferredBoundaryContent>,
         turn_id: Option<String>,
         call_id: String,
         tool_name: String,
@@ -280,18 +294,28 @@ pub enum BridgeMemberHeadKind {
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct BridgeWorkMemberDetail {
-    pub member: BridgeWorkGroupMember,
-    pub contents: Vec<BridgeBodyRef>,
-    pub catalogs: Vec<String>,
+    pub member: Option<BridgeWorkGroupMember>,
+    pub start: Option<BridgeWorkMemberStage>,
+    pub latest: Option<BridgeWorkMemberStage>,
     pub stages: Vec<BridgeWorkMemberStage>,
     pub next: Option<String>,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
+pub enum BridgeEventContent {
+    Inline { json: String },
+    Ref { reference: BridgeBodyRef },
+    Invalid { reason: String },
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
 pub struct BridgeWorkMemberStage {
     pub seq: u64,
+    pub event_id: String,
     pub contract: String,
-    pub data_json: String,
+    pub data: BridgeEventContent,
+    pub contents: Vec<BridgeBodyRef>,
+    pub catalog: Option<String>,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]

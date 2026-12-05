@@ -985,6 +985,86 @@ void main() {
         find.text('Retired member detail', findRichText: true),
         findsNothing,
       );
+      feed.onReadWorkMember = (_, cursor) async => switch (cursor) {
+        null => const WorkMemberDetail(
+          WorkGroupReasoning(
+            id: 'reasoning-2',
+            seq: 3,
+            text: 'Stable finished body',
+            summary: 'Sealed reasoning',
+            outcome: 'completed',
+          ),
+          next: 'stages-first',
+        ),
+        'stages-first' => const WorkMemberDetail(
+          null,
+          stages: [
+            WorkMemberStage(
+              seq: 2,
+              eventId: 'phase-2',
+              contract: 'test.phase@1',
+              data: InlineEventContent('first-stage-value'),
+              contents: [],
+            ),
+          ],
+          next: 'stages-next',
+        ),
+        'stages-next' => const WorkMemberDetail(
+          null,
+          stages: [
+            WorkMemberStage(
+              seq: 3,
+              eventId: 'phase-3',
+              contract: 'test.phase@2',
+              data: InlineEventContent('second-stage-value'),
+              contents: [],
+            ),
+          ],
+        ),
+        _ => throw ArgumentError.value(cursor),
+      };
+      await tester.ensureVisible(sealed.first);
+      await tester.tap(sealed.first);
+      await pumpClientUntil(
+        tester,
+        () => find
+            .text('Stable finished body', findRichText: true)
+            .evaluate()
+            .isNotEmpty,
+        'stable member card',
+      );
+      final phases = find.text('Earlier recorded stages');
+      expect(feed.detailRequests.map((request) => request.$2), [null, null]);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(phases);
+      await tester.pumpAndSettle();
+      await tester.tap(phases.hitTestable());
+      await pumpClientUntil(
+        tester,
+        () => find.text('"first-stage-value"').evaluate().isNotEmpty,
+        'first original stage',
+      );
+      final nextPhase = find.text('Next page');
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(nextPhase);
+      await tester.pumpAndSettle();
+      await tester.tap(nextPhase.hitTestable());
+      await pumpClientUntil(
+        tester,
+        () => find.text('"second-stage-value"').evaluate().isNotEmpty,
+        'next original stage',
+      );
+      expect(
+        find.text('Stable finished body', findRichText: true),
+        findsOneWidget,
+      );
+      expect(find.text('"first-stage-value"'), findsNothing);
+      expect(feed.detailRequests.map((request) => request.$2), [
+        null,
+        null,
+        'stages-first',
+        'stages-next',
+      ]);
       expect(
         find.text('Final answer from turn 1', findRichText: true),
         findsOneWidget,

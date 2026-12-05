@@ -16,8 +16,8 @@ use crate::api::studio::{
     types::{
         BridgeBodyRef, BridgeBodyWindow, BridgeConversationEvent, BridgeError,
         BridgeLiveStatusSnapshot, BridgeSessionDetailKind, BridgeSessionDetailWindow,
-        BridgeSessionMetaSnapshot, BridgeTimelinePatch, BridgeWorkGroupMemberPage,
-        BridgeWorkMemberContentPage, BridgeWorkMemberDetail,
+        BridgeSessionMetaSnapshot, BridgeTimelineItem, BridgeTimelinePatch,
+        BridgeWorkGroupMemberPage, BridgeWorkMemberContentPage, BridgeWorkMemberDetail,
     },
 };
 
@@ -225,6 +225,20 @@ impl BridgeConversationFeed {
                         .read_work_member_contents(catalog, cursor)
                         .await?,
                 ))
+            })
+            .await
+    }
+
+    pub async fn read_boundary_detail(
+        &self,
+        event_id: String,
+    ) -> Result<BridgeTimelineItem, BridgeError> {
+        let resource = self.inner.get();
+        resource
+            .query(async {
+                Ok(presentation::timeline_item(
+                    resource.feed.read_boundary_detail(event_id).await?,
+                )?)
             })
             .await
     }

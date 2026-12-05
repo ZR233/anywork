@@ -7963,8 +7963,7 @@ mod migration_tests {
         let ev4_payload = serde_json::to_string(&crate::history::body::EventPayloadEnvelope {
             head: None,
             data_ref: None,
-            contents_ref: None,
-            has_content_catalog: false,
+            content_catalog: None,
             contract: "anywork.event/1".into(),
             item_type: "text".into(),
             meta: crate::history::HistoryEventMeta {

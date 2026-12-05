@@ -8,6 +8,7 @@ import '../../../../l10n/studio_l10n.dart';
 import '../connectors/timeline_feed_body_connector.dart';
 import '../state/tool_presentation.dart';
 import '../tools/tool_item_view.dart';
+import '../tools/tool_item_registry.dart';
 import '../widgets/content_layout_witness.dart';
 import '../widgets/timeline_activity_row.dart';
 import '../widgets/timeline_content_range_view.dart';
@@ -23,6 +24,7 @@ import 'work_group_presentation.dart';
 class WorkGroupMemberView extends StatelessWidget {
   const WorkGroupMemberView({
     required this.member,
+    this.startData,
     this.forwardedCalls = const [],
     this.additionalContentBuilder,
     this.isLive = false,
@@ -40,6 +42,7 @@ class WorkGroupMemberView extends StatelessWidget {
   });
 
   final WorkGroupMember member;
+  final EventContent? startData;
   final List<WorkGroupToolCall> forwardedCalls;
   final WidgetBuilder? additionalContentBuilder;
   final bool isLive;
@@ -73,6 +76,7 @@ class WorkGroupMemberView extends StatelessWidget {
       WorkGroupMemberContext(
         buildContext: context,
         member: member,
+        startData: startData,
         isLive: isLive,
         now: now,
         bodyBuilder: bodyBuilder,
@@ -207,7 +211,7 @@ class _HistoricalWorkMemberState extends State<HistoricalWorkMemberView> {
     _detail = null;
   }
 
-  void _load([String? cursor]) {
+  void _load() {
     final request = ++_request;
     final reference = widget.head.reference;
     bool isCurrent() =>
@@ -217,7 +221,7 @@ class _HistoricalWorkMemberState extends State<HistoricalWorkMemberView> {
         widget.isDisplayActive();
     _detail = () async {
       try {
-        final member = await widget.read(widget.head, isCurrent, cursor);
+        final member = await widget.read(widget.head, isCurrent, null);
         return AsyncSnapshot.withData(ConnectionState.done, member);
       } catch (error, stack) {
         return AsyncSnapshot<WorkMemberDetail>.withError(
@@ -270,12 +274,30 @@ class _HistoricalWorkMemberState extends State<HistoricalWorkMemberView> {
                 );
               }
               final page = detail.data!;
+              final member = page.member!;
+              final request = _request;
+              final reference = head.reference;
+              bool isCurrent() =>
+                  mounted &&
+                  _request == request &&
+                  widget.head.reference == reference &&
+                  widget.isDisplayActive();
+              final stages = [
+                if (page.start != null) page.start!,
+                if (page.latest != null) page.latest!,
+              ];
+              final visibleBodies = switch (member) {
+                WorkGroupToolCall(:final bodies) ||
+                WorkGroupFileChange(:final bodies) => bodies,
+                _ => const <BodyRef>[],
+              };
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   TimelineBodyReadIntent(
                     child: WorkGroupMemberView(
-                      member: page.member,
+                      member: member,
+                      startData: page.start?.data,
                       detailsOnly: true,
                       bodyBuilder: widget.bodyBuilder,
                       attachmentBuilder: widget.attachmentBuilder,
@@ -304,46 +326,69 @@ class _HistoricalWorkMemberState extends State<HistoricalWorkMemberView> {
                             ),
                     ),
                   ),
-                  for (final reference in page.contents)
-                    _memberContentWindow(
-                      head.id,
-                      reference,
-                      reference.bodyKey == 'history.event.contents'
-                          ? l10n.timelineMemberContentDirectory
-                          : l10n.timelineMemberData,
-                    ),
-                  for (final catalog in page.catalogs)
-                    _MemberCatalog(
-                      key: ValueKey(catalog),
-                      itemId: head.id,
-                      read: (cursor) => widget.readCatalog(catalog, cursor),
-                    ),
-                  if (page.stages.isNotEmpty)
-                    TimelineExpandableItem(
-                      titleBuilder: (_, expanded) => TimelineActivityRow(
-                        icon: Icons.data_object,
-                        label: l10n.timelineMemberEarlierStages,
-                        expandable: true,
-                        expanded: expanded,
+                  for (final stage in stages) ...[
+                    if (stage.data case ReferencedEventContent(
+                      :final reference,
+                    ))
+                      _memberContentWindow(
+                        head.id,
+                        reference,
+                        l10n.timelineMemberData,
                       ),
-                      children: [
+                    if (stage == page.latest &&
+                        timelineToolItemRegistry.lookupExact(stage.contract) ==
+                            null &&
+                        member is WorkGroupToolCall &&
+                        member.presentationContract != null &&
+                        stage.data is InlineEventContent)
+                      TimelineExpandableItem(
+                        titleBuilder: (_, expanded) => TimelineActivityRow(
+                          icon: Icons.data_object,
+                          label: l10n.timelineMemberData,
+                          expandable: true,
+                          expanded: expanded,
+                        ),
+                        children: [
+                          SelectableText(
+                            const JsonEncoder.withIndent(
+                              '  ',
+                            ).convert((stage.data as InlineEventContent).value),
+                          ),
+                        ],
+                      ),
+                    if (stage.catalog case final catalog?)
+                      _MemberContentPager<WorkMemberContentPage>(
+                        key: ValueKey(catalog),
+                        label: l10n.timelineMemberContentDirectory,
+                        read: (cursor) => widget.readCatalog(catalog, cursor),
+                        next: (page) => page.next,
+                        entries: (page) => [
+                          for (final body in page.contents)
+                            if (!visibleBodies.contains(body))
+                              _memberContentWindow(
+                                head.id,
+                                body,
+                                body.logicalKey ?? body.bodyKey,
+                              ),
+                        ],
+                      ),
+                  ],
+                  if (page.next case final stagesStart?)
+                    _MemberContentPager<WorkMemberDetail>(
+                      key: ValueKey(stagesStart),
+                      label: l10n.timelineMemberEarlierStages,
+                      read: (cursor) =>
+                          widget.read(head, isCurrent, cursor ?? stagesStart),
+                      next: (page) => page.next,
+                      entries: (page) => [
                         for (final stage in page.stages)
-                          ListTile(
-                            key: ValueKey(stage.seq),
-                            title: Text(stage.contract),
-                            subtitle: SelectableText(
-                              const JsonEncoder.withIndent('  ')
-                                  .convert(stage.data),
-                            ),
+                          _buildStage(
+                            context,
+                            head.id,
+                            stage,
+                            widget.readCatalog,
                           ),
                       ],
-                    ),
-                  if (page.next case final next?)
-                    TextButton(
-                      onPressed: () => setState(() => _load(next)),
-                      child: Text(
-                        MaterialLocalizations.of(context).nextPageTooltip,
-                      ),
                     ),
                 ],
               );
@@ -442,30 +487,97 @@ class _HistoricalWorkMemberState extends State<HistoricalWorkMemberView> {
       value == null ? null : DateTime.fromMillisecondsSinceEpoch(value);
 }
 
-Widget _memberContentWindow(String item, BodyRef reference, String label) =>
-    TimelineBodyReadIntent(
-      key: ValueKey(reference.bodyId),
-      enabled: false,
-      child: TimelineFeedBodyConnector(
-        itemId: item,
-        reference: reference,
-        label: label,
-        witness: (_, child) => child,
+Widget _buildStage(
+  BuildContext context,
+  String memberId,
+  WorkMemberStage stage,
+  Future<WorkMemberContentPage> Function(String, String?) readCatalog,
+) => Column(
+  key: ValueKey(stage.eventId),
+  crossAxisAlignment: CrossAxisAlignment.stretch,
+  children: [
+    Text('${stage.seq} · ${stage.contract}'),
+    switch (stage.data) {
+      InlineEventContent(:final value) => SelectableText(
+        const JsonEncoder.withIndent('  ').convert(value),
       ),
+      ReferencedEventContent(:final reference) => _memberContentWindow(
+        memberId,
+        reference,
+        context.l10n.timelineMemberData,
+      ),
+      InvalidEventContent(:final reason) => Text(reason),
+    },
+    for (final body in stage.contents)
+      _memberContentWindow(memberId, body, body.logicalKey ?? body.bodyKey),
+    if (stage.catalog case final catalog?)
+      _MemberContentPager<WorkMemberContentPage>(
+        key: ValueKey(catalog),
+        label: context.l10n.timelineMemberContentDirectory,
+        read: (cursor) => readCatalog(catalog, cursor),
+        next: (page) => page.next,
+        entries: (page) => [
+          for (final body in page.contents)
+            _memberContentWindow(
+              memberId,
+              body,
+              body.logicalKey ?? body.bodyKey,
+            ),
+        ],
+      ),
+  ],
+);
+
+Widget _memberContentWindow(String item, BodyRef reference, String label) {
+  final identity = (
+    reference.ownerEventId,
+    reference.bodyId,
+    reference.logicalKey ?? reference.bodyKey,
+  );
+  if (reference.inlineText case final text?) {
+    return TimelineExpandableItem(
+      key: ValueKey(identity),
+      titleBuilder: (_, expanded) => TimelineActivityRow(
+        icon: Icons.description_outlined,
+        label: label,
+        expandable: true,
+        expanded: expanded,
+      ),
+      children: [SelectableText(text)],
     );
-
-class _MemberCatalog extends StatefulWidget {
-  const _MemberCatalog({required this.itemId, required this.read, super.key});
-
-  final String itemId;
-  final Future<WorkMemberContentPage> Function(String?) read;
-
-  @override
-  State<_MemberCatalog> createState() => _MemberCatalogState();
+  }
+  return TimelineBodyReadIntent(
+    key: ValueKey(identity),
+    enabled: false,
+    child: TimelineFeedBodyConnector(
+      itemId: item,
+      reference: reference,
+      label: label,
+      witness: (_, child) => child,
+    ),
+  );
 }
 
-class _MemberCatalogState extends State<_MemberCatalog> {
-  Future<WorkMemberContentPage>? _load;
+class _MemberContentPager<T> extends StatefulWidget {
+  const _MemberContentPager({
+    super.key,
+    required this.label,
+    required this.read,
+    required this.next,
+    required this.entries,
+  });
+
+  final String label;
+  final Future<T> Function(String?) read;
+  final String? Function(T) next;
+  final List<Widget> Function(T) entries;
+
+  @override
+  State<_MemberContentPager<T>> createState() => _MemberContentPagerState<T>();
+}
+
+class _MemberContentPagerState<T> extends State<_MemberContentPager<T>> {
+  Future<T>? _load;
   String? _cursor;
 
   void _read(String? cursor) => setState(() {
@@ -474,46 +586,56 @@ class _MemberCatalogState extends State<_MemberCatalog> {
   });
 
   @override
-  Widget build(BuildContext context) {
-    final l10n = context.l10n;
-    if (_load == null) {
-      return TextButton(
-        onPressed: () => _read(null),
-        child: Text(l10n.timelineMemberContentDirectory),
-      );
-    }
-    return FutureBuilder(
-      future: _load,
-      builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting) {
-          return const LinearProgressIndicator(minHeight: 1);
-        }
-        if (snapshot.hasError) {
-          return TextButton(
-            onPressed: () => _read(_cursor),
-            child: Text('${l10n.timelineItemBodyRetry} · ${snapshot.error}'),
-          );
-        }
-        final page = snapshot.data!;
-        final localizations = MaterialLocalizations.of(context);
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            for (final body in page.contents)
-              _memberContentWindow(widget.itemId, body, body.bodyKey),
-            if (_cursor != null)
-              TextButton(
-                onPressed: () => _read(null),
-                child: Text(localizations.firstPageTooltip),
-              ),
-            if (page.next case final next?)
-              TextButton(
-                onPressed: () => _read(next),
-                child: Text(localizations.nextPageTooltip),
-              ),
-          ],
-        );
-      },
-    );
-  }
+  Widget build(BuildContext context) => TimelineExpandableItem(
+    titleBuilder: (_, expanded) => TimelineActivityRow(
+      icon: Icons.data_object,
+      label: widget.label,
+      expandable: true,
+      expanded: expanded,
+    ),
+    onExpansionChanged: (expanded) {
+      if (expanded) {
+        _read(null);
+      } else {
+        setState(() => _load = null);
+      }
+    },
+    children: [
+      if (_load != null)
+        FutureBuilder<T>(
+          future: _load,
+          builder: (context, snapshot) {
+            if (snapshot.connectionState != ConnectionState.done) {
+              return const LinearProgressIndicator(minHeight: 1);
+            }
+            if (snapshot.hasError) {
+              return TextButton(
+                onPressed: () => _read(_cursor),
+                child: Text(
+                  '${context.l10n.timelineItemBodyRetry} · ${snapshot.error}',
+                ),
+              );
+            }
+            final page = snapshot.data as T;
+            final localizations = MaterialLocalizations.of(context);
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                ...widget.entries(page),
+                if (_cursor != null)
+                  TextButton(
+                    onPressed: () => _read(null),
+                    child: Text(localizations.firstPageTooltip),
+                  ),
+                if (widget.next(page) case final next?)
+                  TextButton(
+                    onPressed: () => _read(next),
+                    child: Text(localizations.nextPageTooltip),
+                  ),
+              ],
+            );
+          },
+        ),
+    ],
+  );
 }

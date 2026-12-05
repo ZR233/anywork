@@ -915,6 +915,10 @@ class _SubmissionConversationFeed implements ConversationFeedHandle {
   }) => original.readWorkMemberContents(catalog: catalog, cursor: cursor);
 
   @override
+  Future<TimelineItem> readBoundaryDetail({required String eventId}) =>
+      original.readBoundaryDetail(eventId: eventId);
+
+  @override
   Future<BodyWindow> readBodyWindow({
     required BodyRef reference,
     required int offset,

@@ -491,6 +491,14 @@ final class _ObservedFeed implements ConversationFeedHandle {
   }
 
   @override
+  Future<TimelineItem> readBoundaryDetail({required String eventId}) async {
+    if (owner._retired) throw const ClientResourceClosed();
+    final item = await native.readBoundaryDetail(eventId: eventId);
+    if (owner._retired) throw const ClientResourceClosed();
+    return item;
+  }
+
+  @override
   Future<BodyWindow> readBodyWindow({
     required BodyRef reference,
     required int offset,

@@ -217,6 +217,7 @@ pub(super) fn read(
             body_id,
             owner_event_id: item.clone(),
             body_key: "body".into(),
+            logical_key: None,
             role: "body".into(),
             byte_length: body.total as u64,
             media_type: Some(media_type.into()),

@@ -97,8 +97,75 @@ class ToolMemberItem extends WorkGroupMemberAdapter {
   Widget build(WorkGroupMemberContext context) {
     final member = context.member as WorkGroupToolCall;
     final item = timelineFeedMember(member);
+    final known =
+        item.presentationContract == null ||
+        timelineToolItemRegistry.lookupExact(item.presentationContract) != null;
+    final latest = item.eventContent;
+    final start = context.startData;
+    final latestRef = _boundedReference(latest, known);
+    final startRef = _boundedReference(
+      start,
+      known &&
+          (item.data['invocation'] == null ||
+              member.execution == null && item.data['execution'] == null ||
+              item.data['wait'] == null && member.waitJson != null),
+    );
+    if (latestRef != null || latest is InlineEventContent && startRef != null) {
+      return TimelineVisibleRead<({Object? latest, Object? start})>(
+        key: ValueKey((latestRef, startRef)),
+        read: (feed, current) async => (
+          latest: latestRef == null
+              ? (latest as InlineEventContent).value
+              : await feed.readEventData(latestRef, isCurrent: current),
+          start: startRef == null
+              ? _inlineValue(start)
+              : await feed.readEventData(startRef, isCurrent: current),
+        ),
+        builder: (data) =>
+            _buildResolvedTool(context, member, item, data.latest, data.start),
+      );
+    }
+    if (latest is InlineEventContent && start is InlineEventContent && known) {
+      return _buildResolvedTool(
+        context,
+        member,
+        item,
+        latest.value,
+        start.value,
+      );
+    }
     return _buildForItem(context, member, item);
   }
+
+  static Object? _inlineValue(EventContent? content) =>
+      content is InlineEventContent ? content.value : null;
+
+  static BodyRef? _boundedReference(EventContent? data, bool needed) =>
+      data is ReferencedEventContent &&
+          needed &&
+          data.reference.byteLength <= timelineEventDataBudget
+      ? data.reference
+      : null;
+
+  Widget _buildResolvedTool(
+    WorkGroupMemberContext context,
+    WorkGroupToolCall member,
+    ChatItemPresentation item,
+    Object? value,
+    Object? earlier,
+  ) => _buildForItem(
+    context,
+    member,
+    item.withResolvedData(
+      value,
+      defaults: {
+        if (earlier is Map<String, Object?>)
+          for (final key in ['invocation', 'execution', 'wait'])
+            if (earlier[key] != null) key: earlier[key],
+        if (item.data['wait'] case final wait?) 'wait': wait,
+      },
+    ),
+  );
 
   Widget _buildForItem(
     WorkGroupMemberContext context,
@@ -140,6 +207,7 @@ class ToolMemberItem extends WorkGroupMemberAdapter {
           );
 
     if (reading is UnavailableToolCard &&
+        item.eventContent is! ReferencedEventContent &&
         _hasToolEnvelope(member.payloadJson)) {
       final invocation = item.data['invocation'];
       final name =

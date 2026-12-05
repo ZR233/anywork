@@ -78,6 +78,13 @@ final class FrbConversationFeedHandle
   );
 
   @override
+  Future<TimelineItem> readBoundaryDetail({required String eventId}) =>
+      _raw._guardedCall(
+        () => _raw.handle.readBoundaryDetail(eventId: eventId),
+        _timelineItemFromFrb,
+      );
+
+  @override
   Future<BodyWindow> readBodyWindow({
     required BodyRef reference,
     required int offset,

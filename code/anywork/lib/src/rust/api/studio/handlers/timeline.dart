@@ -53,6 +53,8 @@ abstract class BridgeConversationFeed implements RustOpaqueInterface {
     required int maxBytes,
   });
 
+  Future<BridgeTimelineItem> readBoundaryDetail({required String eventId});
+
   Future<BridgeSessionDetailWindow> readSessionDetail({
     required BridgeSessionDetailKind kind,
     required BigInt offset,

@@ -496,9 +496,9 @@ fn bounded_work_projection(selected: &str) -> String {
                count(*) OVER () AS scanned
         FROM selected JOIN history_events USING (seq)
     )
-    SELECT {D_COLUMNS}, b.member, b.ordinal<b.scanned OR b.scanned=?4 AS has_more
+    SELECT {D_COLUMNS}, b.member, b.ordinal<b.scanned AS has_more
     FROM sized b JOIN history_events d ON d.seq=b.seq
-    WHERE b.total<=?5
+    WHERE b.total<=?5 AND b.ordinal<?4
     ORDER BY d.seq"
     )
 }
@@ -542,6 +542,11 @@ pub(super) async fn work_member_events(
     byte_budget: u32,
     projection: WorkProjection,
 ) -> Result<Vec<WorkRecord>> {
+    let query_limit = if matches!(projection, WorkProjection::Detail) {
+        65i64
+    } else {
+        64
+    };
     let key = work_member_id("");
     let sql = projection.sql(&format!(
         "WITH requested AS (SELECT value AS id FROM json_each(?1)),
@@ -560,11 +565,84 @@ pub(super) async fn work_member_events(
          )"
     ));
     let rows = db.query_all_raw(statement(&sql, vec![
-        ids.into(), number(after)?.into(), number(upper)?.into(), 64i64.into(), i64::from(byte_budget).into(),
+        ids.into(), number(after)?.into(), number(upper)?.into(), query_limit.into(), i64::from(byte_budget).into(),
     ])).await.inspect(|_| {
         tracing::debug!(target: "conversation_work", history_sql_read = 1u64, "work member events");
     })?;
     rows.into_iter().map(decode_work_row).collect()
+}
+
+pub(super) async fn latest_work_revisions(
+    db: &impl ConnectionTrait,
+    member: &str,
+    lower: u64,
+    upper: u64,
+    limit: usize,
+) -> Result<Vec<WorkRecord>> {
+    let key = work_member_id("d.");
+    let sql = format!(
+        "WITH candidates AS (
+            SELECT seq FROM (SELECT d.seq FROM history_events d
+                WHERE d.call_id=substr(?1,6) AND d.timeline_role=1 AND ({key})=?1
+                AND d.seq>?2 AND d.seq<=?3 ORDER BY d.seq DESC LIMIT ?4)
+            WHERE ?1 LIKE 'call:%'
+            UNION SELECT seq FROM (SELECT d.seq FROM history_events d
+                WHERE d.entity_id=?1 AND d.timeline_role=1 AND ({key})=?1
+                AND d.seq>?2 AND d.seq<=?3 ORDER BY d.seq DESC LIMIT ?4)
+            UNION SELECT seq FROM history_events d
+                WHERE d.event_id=?1 AND d.timeline_role=1 AND ({key})=?1
+                AND d.seq>?2 AND d.seq<=?3
+         ), chosen AS (
+            SELECT seq FROM candidates ORDER BY seq DESC LIMIT ?4
+         )
+         SELECT {D_COLUMNS}, ?1 AS member, 0 AS has_more
+         FROM chosen JOIN history_events d USING (seq) ORDER BY d.seq DESC"
+    );
+    let rows = db.query_all_raw(statement(&sql, vec![
+        member.into(), number(lower)?.into(), number(upper)?.into(), number(limit as u64)?.into(),
+    ])).await.inspect(|_| {
+        tracing::debug!(target: "conversation_work", history_sql_read = 1u64, "latest work revisions");
+    })?;
+    rows.into_iter().map(decode_work_row).collect()
+}
+
+pub(super) async fn work_content_provider(
+    db: &impl ConnectionTrait,
+    member: &str,
+    between: std::ops::Range<u64>,
+    logical_key: &str,
+) -> Result<Option<Record>> {
+    let link_key = super::body::catalog_link_key(logical_key);
+    let identity = work_member_id("d.");
+    let query = format!(
+        "SELECT {D_COLUMNS} FROM history_events d
+         WHERE d.seq>=?1 AND d.seq<?2 AND d.timeline_role=1
+           AND (d.call_id=substr(?3,6) OR d.entity_id=?3 OR d.event_id=?3)
+           AND ({identity})=?3 AND d.payload_schema=?6 AND json_valid(d.payload_json)
+           AND CASE json_extract(d.payload_json,'$.contentCatalog')
+             WHEN 'bodies' THEN EXISTS (SELECT 1 FROM history_bodies b
+                   WHERE b.owner_event_id=d.event_id AND b.body_key=?4)
+             WHEN 'links' THEN EXISTS (SELECT 1 FROM history_bodies b
+                   WHERE b.owner_event_id=d.event_id AND b.body_key=?5)
+             ELSE EXISTS (SELECT 1 FROM json_each(d.payload_json,'$.bodies') b
+                   WHERE b.type='object' AND b.value ->> '$.key'=?4)
+           END
+         ORDER BY d.seq DESC LIMIT 1"
+    );
+    db.query_one_raw(statement(
+        &query,
+        vec![
+            number(between.start)?.into(),
+            number(between.end)?.into(),
+            member.into(),
+            logical_key.into(),
+            link_key.into(),
+            super::EVENT_SCHEMA.into(),
+        ],
+    ))
+    .await?
+    .map(decode_row)
+    .transpose()
 }
 
 pub(super) async fn original_by_entity(
@@ -793,6 +871,34 @@ pub(super) async fn body(db: &impl ConnectionTrait, id: &str) -> Result<Option<B
     query_body(db, id, "").await
 }
 
+pub(super) async fn body_by_key(
+    db: &impl ConnectionTrait,
+    owner: &str,
+    key: &str,
+) -> Result<Option<Body>> {
+    db.query_one_raw(statement(
+        "SELECT body_id,owner_event_id,ordinal,body_key,role,byte_length,media_type,digest
+         FROM history_bodies WHERE owner_event_id=? AND body_key=?",
+        vec![owner.into(), key.into()],
+    ))
+    .await?
+    .map(decode_body)
+    .transpose()
+}
+
+pub(super) async fn event_sequence(db: &impl ConnectionTrait, id: &str) -> Result<Option<u64>> {
+    db.query_one_raw(statement(
+        "SELECT seq FROM history_events WHERE event_id=?",
+        vec![id.into()],
+    ))
+    .await?
+    .map(|row| {
+        u64::try_from(row.try_get::<i64>("", "seq")?)
+            .map_err(|_| HistoryError::Integrity("negative event sequence".into()))
+    })
+    .transpose()
+}
+
 pub(super) async fn owned_body(db: &impl ConnectionTrait, id: &str) -> Result<Option<Body>> {
     let result = query_body(
         db,
@@ -842,6 +948,52 @@ pub(super) async fn bodies(
     after: Option<u64>,
     limit: usize,
 ) -> Result<Vec<Body>> {
+    query_bodies(db, owner, after, limit, "").await
+}
+
+pub(super) async fn catalog_bodies(
+    db: &impl ConnectionTrait,
+    owner: &str,
+    after: Option<u64>,
+    limit: usize,
+    catalog: super::ContentCatalog,
+) -> Result<Vec<Body>> {
+    use super::{EVENT_DATA, body::CONTENT_LINK};
+    use crate::studio::storage::tool_task::BODY_KEY;
+    let filter = match catalog {
+        super::ContentCatalog::Links => format!("AND role='{CONTENT_LINK}'"),
+        super::ContentCatalog::Bodies => {
+            format!("AND role NOT IN ('{CONTENT_LINK}','{EVENT_DATA}') AND body_key!='{BODY_KEY}'")
+        }
+    };
+    query_bodies(db, owner, after, limit, &filter).await
+}
+
+pub(super) async fn public_bodies(
+    db: &impl ConnectionTrait,
+    owner: &str,
+    after: Option<u64>,
+    limit: usize,
+) -> Result<Vec<Body>> {
+    use super::body::CONTENT_LINK;
+    use crate::studio::storage::tool_task::BODY_KEY;
+    query_bodies(
+        db,
+        owner,
+        after,
+        limit,
+        &format!("AND role!='{CONTENT_LINK}' AND body_key!='{BODY_KEY}'"),
+    )
+    .await
+}
+
+async fn query_bodies(
+    db: &impl ConnectionTrait,
+    owner: &str,
+    after: Option<u64>,
+    limit: usize,
+    visibility: &str,
+) -> Result<Vec<Body>> {
     if limit == 0 {
         return Ok(Vec::new());
     }
@@ -858,7 +1010,7 @@ pub(super) async fn bodies(
         .query_all_raw(statement(
             &format!(
                 "SELECT body_id,owner_event_id,ordinal,body_key,role,byte_length,media_type,digest \
-                 FROM history_bodies WHERE {filter} ORDER BY ordinal ASC LIMIT ?"
+                 FROM history_bodies WHERE {filter} {visibility} ORDER BY ordinal ASC LIMIT ?"
             ),
             values,
         ))

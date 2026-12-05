@@ -129,3 +129,19 @@ async fn maximum_history_body_window_reads_the_full_64k_original() -> Result<()>
     store.close().await?;
     Ok(())
 }
+
+/// Writes records representing physical corruption after application validation.
+pub(crate) async fn insert_damaged_stage_fixture(
+    path: &std::path::Path,
+    events: &[super::HistoryEvent],
+) -> super::Result<u64> {
+    let db = super::schema::connect(path, false, false).await?;
+    let mut latest = 0;
+    for event in events {
+        latest = super::db::insert_event(&db, event)
+            .await?
+            .expect("unique fixture event");
+    }
+    db.close().await?;
+    Ok(latest)
+}

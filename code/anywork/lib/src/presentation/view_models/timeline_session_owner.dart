@@ -149,6 +149,9 @@ final class TimelineDisplayLease implements TimelineUiControllers {
     ),
   );
 
+  Future<TimelineItem> readBoundaryDetail(String eventId) =>
+      _query((feed) => feed.readBoundaryDetail(eventId: eventId));
+
   Future<BodyWindow> readBodyWindow(
     BodyRef reference, {
     required int offset,
@@ -172,7 +175,7 @@ final class TimelineDisplayLease implements TimelineUiControllers {
       cursor: cursor,
     );
     if (!isCurrent()) throw StateError('Work member detail retired');
-    if (detail.member.id != head.id) {
+    if (cursor == null ? detail.member?.id != head.id : detail.member != null) {
       throw const FormatException('Work member identity changed');
     }
     return detail;

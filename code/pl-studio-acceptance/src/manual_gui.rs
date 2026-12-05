@@ -5524,7 +5524,8 @@ mod plan_recovery_history_tests {
             original_kind: ChatAtomKind::Plan,
             tool_name: None,
         });
-        event.payload_schema = "anywork.event/1".into();
+        event.entity_id = Some(id.into());
+        event.payload_schema = pl_studio_runtime::history::EVENT_SCHEMA.into();
         event.payload_json = serde_json::json!({
             "contract": "anywork.event/1",
             "type": "plan",
@@ -6851,10 +6852,13 @@ mod history_fault_tests {
                     &database_id,
                 )?;
                 let envelope = EventPayloadEnvelope {
-                    head: None,
+                    head: is_tool.then(|| pl_studio_runtime::history::EventDisplayHead {
+                        status: "succeeded".into(),
+                        preview: None,
+                    }),
                     data_ref: None,
-                    contents_ref: None,
-                    has_content_catalog: false,
+
+        content_catalog: None,
                     contract: "anywork.event/1".into(),
                     item_type: if is_tool { "tool" } else { "text" }.into(),
                     meta: HistoryEventMeta {
@@ -6888,8 +6892,7 @@ mod history_fault_tests {
                     turn_id: atom.turn_id.clone(),
                     captured_at: None,
                 };
-                event.payload_schema = "anywork.event/1".into();
-                event.payload_json = serde_json::to_string(&envelope)?;
+                pl_studio_runtime::history::prepare_event_envelope(&mut event, &database_id, envelope)?;
                 events.push(event);
             }
             store.accept_batch(&events).await?;
@@ -6942,8 +6945,8 @@ mod history_fault_tests {
             let envelope = EventPayloadEnvelope {
                 head: None,
                 data_ref: None,
-                contents_ref: None,
-                has_content_catalog: false,
+
+                content_catalog: None,
                 contract: "anywork.event/1".into(),
                 item_type: "tool".into(),
                 meta: HistoryEventMeta {
@@ -6970,8 +6973,11 @@ mod history_fault_tests {
                 turn_id: atom.turn_id,
                 captured_at: Some(0),
             };
-            event.payload_schema = "anywork.event/1".into();
-            event.payload_json = serde_json::to_string(&envelope)?;
+            pl_studio_runtime::history::prepare_event_envelope(
+                &mut event,
+                store.database_id(),
+                envelope,
+            )?;
             let events = [event];
             store.accept_batch(&events).await?;
             store.flush().await?;

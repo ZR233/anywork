@@ -1243,6 +1243,30 @@ pub(crate) async fn feed_work_member_contents(
     ))
 }
 
+#[derive(Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct FeedBoundaryDetailRequest {
+    event_id: String,
+}
+
+#[utoipa::path(post, path = "/api/v1/threads/{thread_id}/feed/{feed_id}/boundary-detail",
+    operation_id = "thread.readFeedBoundaryDetail",
+    params(("thread_id" = String, Path), ("feed_id" = String, Path)),
+    request_body = FeedBoundaryDetailRequest,
+    responses(StudioApiErrors, (status = 200, body = Object)))]
+pub(crate) async fn feed_boundary_detail(
+    State(state): State<AppState>,
+    Path((thread_id, feed_id)): Path<(String, String)>,
+    ApiJson(request): ApiJson<FeedBoundaryDetailRequest>,
+) -> Result<Json<pl_studio_runtime::TimelineItem>, ApiError> {
+    let lease = state
+        .timelines
+        .borrow_by_id(&thread_id, &feed_id, &state.shutdown)?;
+    Ok(Json(
+        lease.feed()?.read_boundary_detail(request.event_id).await?,
+    ))
+}
+
 #[utoipa::path(post, path = "/api/v1/threads/{thread_id}/feed/{feed_id}/body",
     operation_id = "thread.readFeedBody",
     params(("thread_id" = String, Path), ("feed_id" = String, Path)),
@@ -1535,7 +1559,10 @@ mod tests {
         let Json(result) = detail(first.members[0].reference.clone())
             .await
             .map_err(|error| error.0)?;
-        assert_eq!(result.member.id(), "one");
+        assert_eq!(
+            result.member.as_ref().expect("initial member card").id(),
+            "one"
+        );
         assert!(
             detail(first.next.clone().expect("list cursor"))
                 .await

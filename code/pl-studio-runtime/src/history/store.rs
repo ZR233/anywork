@@ -254,37 +254,15 @@ impl HistoryStore {
                     event.event_id
                 )));
             }
-            // Non-display business records retain their own immutable codecs.
-            // Product facts are packed before reaching the atomic event writer.
-            let prepared = if event.payload_schema == "anywork.event/1" {
-                super::decode_event_envelope(&event.to_record())
-                    .ok()
-                    .map(|envelope| {
-                        let mut event = event.clone();
-                        crate::studio::runtime::chat_item::prepare_product_history(
-                            &mut event,
-                            &self.inner.database_id,
-                            envelope,
-                        )?;
-                        Ok::<_, HistoryError>(event)
-                    })
-                    .transpose()?
-            } else {
-                None
-            };
-            let event = match prepared {
-                Some(event) => std::borrow::Cow::Owned(event),
-                None => std::borrow::Cow::Borrowed(event),
-            };
-            let size = validate::event(&event)?;
-            let seq = if let Some(seq) = db::insert_event(&tx, &event).await? {
+            let size = validate::event(event)?;
+            let seq = if let Some(seq) = db::insert_event(&tx, event).await? {
                 bytes = bytes.saturating_add(size);
                 if inserted.len() >= self.inner.limits.batch_events as usize
                     || bytes > self.inner.limits.batch_bytes as usize
                 {
                     return Err(HistoryError::Capacity);
                 }
-                db::insert_bodies(&tx, &event).await?;
+                db::insert_bodies(&tx, event).await?;
                 inserted.push(event);
                 seq
             } else {
@@ -419,7 +397,7 @@ async fn check_references(
     event: &HistoryEvent,
     database_id: &str,
 ) -> Result<()> {
-    let (event_refs, body_refs) = validate::references(event);
+    let (event_refs, body_refs) = validate::references(event)?;
     for event_id in event_refs {
         if !db::event_exists(tx, &event_id).await? {
             return Err(HistoryError::InvalidEvent(format!(
@@ -436,6 +414,8 @@ async fn check_references(
                 body.owner == reference.owner_event_id
                     && body.key == reference.body_key
                     && reference.byte_length <= body.length
+                    && (reference.body_key != super::EVENT_DATA
+                        || reference.byte_length == body.length)
             })
         {
             return Err(HistoryError::InvalidEvent(format!(

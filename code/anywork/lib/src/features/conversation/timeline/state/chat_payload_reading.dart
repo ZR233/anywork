@@ -107,7 +107,35 @@ ToolCardReading readToolCard(
   String? arguments,
   ToolExecutionMetadata? execution,
 }) {
+  if (item.eventContent is ReferencedEventContent) {
+    return const UnavailableToolCard(
+      '业务内容尚未读取',
+      kind: ToolCardUnavailableKind.deferred,
+    );
+  }
   final adapter = timelineToolItemRegistry.resolveForChatItem(item);
+  if (item.eventContent case InlineEventContent(:final value)
+      when item.publicToolName != null &&
+          (value is! Map<String, Object?> ||
+              (item.presentationContract != null &&
+                  timelineToolItemRegistry.lookupExact(
+                        item.presentationContract,
+                      ) ==
+                      null &&
+                  !value.containsKey('invocation')))) {
+    return DecodedToolCard(
+      TimelineToolPresentation(
+        id: item.id,
+        toolCallId: item.toolCallId ?? item.id,
+        name: item.publicToolName!,
+        presentationContract: adapter.id,
+        statusString: item.publicStatus ?? 'unknown',
+        arguments: arguments ?? item.inlineText('tool.arguments') ?? '',
+        output: item.inlineText('tool.result') ?? '',
+        execution: execution,
+      ),
+    );
+  }
   try {
     final invocation = chatObject(item.data['invocation'], 'invocation');
     final state = chatObject(item.data['state'], 'state');

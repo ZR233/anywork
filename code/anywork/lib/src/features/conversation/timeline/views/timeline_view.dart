@@ -17,6 +17,8 @@ import '../../composer/views/composer_submission_status.dart';
 import '../../../../shared/latest_scroll.dart';
 import '../state/chat_item_presentation.dart';
 import '../state/timeline_display_unit.dart';
+import '../state/timeline_feed_projection.dart';
+import '../connectors/timeline_feed_body_connector.dart';
 import '../state/timeline_ui_controllers.dart';
 import '../state/timeline_view_state.dart';
 import '../../../../shared/studio_markdown.dart';
@@ -320,7 +322,8 @@ class _TimelineViewState extends State<TimelineView> {
           if (isRemoved == true) {
             return const SizedBox.shrink();
           }
-          if (chatItemPresentationOf(message)?.isKnownEmptyText == true) {
+          if (timelineFeedItemOf(message)?.deferred == null &&
+              chatItemPresentationOf(message)?.isKnownEmptyText == true) {
             return const SizedBox.shrink();
           }
           return ChatMessage(
@@ -366,8 +369,57 @@ class _TimelineViewState extends State<TimelineView> {
       isDisplayActive: widget.isDisplayActive,
       groupMembersBuilder: widget.groupMembersBuilder,
     );
-    final rendered =
+    final original =
         widget.canonicalPresentationBuilder?.call(item, render) ?? render(item);
+    final model = timelineFeedItemOf(message);
+    final deferred = model?.deferred;
+    final Widget rendered;
+    if (model != null && deferred != null) {
+      final reference = deferred.dataRef;
+      if (reference != null && reference.byteLength > timelineEventDataBudget) {
+        rendered = Column(
+          children: [
+            original,
+            TimelineFeedBodyConnector(
+              itemId: item.id,
+              reference: reference,
+              label: context.l10n.timelineMemberData,
+              witness: (_, child) => child,
+            ),
+          ],
+        );
+      } else {
+        rendered = TimelineVisibleRead<TimelineItem>(
+          key: ValueKey(deferred),
+          pending: Column(
+            children: [
+              if (model is TimelineUserMessage) original,
+              const LinearProgressIndicator(minHeight: 1),
+            ],
+          ),
+          read: (feed, current) async {
+            final read = feed.readBoundaryDetail;
+            if (read == null) {
+              throw StateError('Boundary detail reader unavailable');
+            }
+            final resolved = await read(deferred.eventId);
+            if (!current() ||
+                resolved.id != model.id ||
+                resolved.seq != model.seq ||
+                resolved.deferred != null) {
+              throw StateError(
+                'Boundary detail no longer matches the visible event',
+              );
+            }
+            return resolved;
+          },
+          builder: (resolved) =>
+              render(chatItemPresentationOf(timelineFeedMessage(resolved))!),
+        );
+      }
+    } else {
+      rendered = original;
+    }
     if (!promptBubble) return rendered;
     return Align(
       alignment: AlignmentDirectional.centerEnd,

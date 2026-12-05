@@ -78,6 +78,7 @@ fn body_ref(value: protocol::BodyRef) -> BridgeBodyRef {
         body_id: value.body_id,
         owner_event_id: value.owner_event_id,
         body_key: value.body_key,
+        logical_key: value.logical_key,
         role: value.role,
         byte_length: value.byte_length,
         media_type: value.media_type,
@@ -91,6 +92,7 @@ pub(crate) fn runtime_body_ref(value: BridgeBodyRef) -> protocol::BodyRef {
         body_id: value.body_id,
         owner_event_id: value.owner_event_id,
         body_key: value.body_key,
+        logical_key: value.logical_key,
         role: value.role,
         byte_length: value.byte_length,
         media_type: value.media_type,
@@ -145,24 +147,37 @@ fn work_group_status(value: protocol::WorkGroupStatus) -> BridgeWorkGroupStatus 
     }
 }
 
-fn timeline_item(value: protocol::TimelineItem) -> Result<BridgeTimelineItem> {
+fn deferred_boundary(
+    value: Box<protocol::DeferredBoundaryContent>,
+) -> BridgeDeferredBoundaryContent {
+    BridgeDeferredBoundaryContent {
+        event_id: value.event_id,
+        data_ref: value.data_ref.map(body_ref),
+    }
+}
+
+pub(crate) fn timeline_item(value: protocol::TimelineItem) -> Result<BridgeTimelineItem> {
     Ok(match value {
         protocol::TimelineItem::UserMessage {
             id,
             seq,
+            deferred,
             turn_id,
             input_id,
             channel,
             text,
+            body_ref: text_body,
             attachments,
             occurred_at_ms,
         } => BridgeTimelineItem::UserMessage {
             id,
             seq,
+            deferred: deferred.map(deferred_boundary),
             turn_id,
             input_id,
             channel,
             text,
+            body_ref: text_body.map(body_ref),
             attachments_json: serde_json::to_string(&attachments)?,
             occurred_at_ms,
         },
@@ -217,6 +232,7 @@ fn timeline_item(value: protocol::TimelineItem) -> Result<BridgeTimelineItem> {
         protocol::TimelineItem::Compaction {
             id,
             seq,
+            deferred,
             turn_id,
             summary,
             outcome,
@@ -226,6 +242,7 @@ fn timeline_item(value: protocol::TimelineItem) -> Result<BridgeTimelineItem> {
         } => BridgeTimelineItem::Compaction {
             id,
             seq,
+            deferred: deferred.map(deferred_boundary),
             turn_id,
             summary,
             outcome,
@@ -236,6 +253,7 @@ fn timeline_item(value: protocol::TimelineItem) -> Result<BridgeTimelineItem> {
         protocol::TimelineItem::PlanResolution {
             id,
             seq,
+            deferred,
             turn_id,
             decision,
             document,
@@ -245,6 +263,7 @@ fn timeline_item(value: protocol::TimelineItem) -> Result<BridgeTimelineItem> {
         } => BridgeTimelineItem::PlanResolution {
             id,
             seq,
+            deferred: deferred.map(deferred_boundary),
             turn_id,
             decision,
             document,
@@ -255,6 +274,7 @@ fn timeline_item(value: protocol::TimelineItem) -> Result<BridgeTimelineItem> {
         protocol::TimelineItem::ConnectionNotice {
             id,
             seq,
+            deferred,
             turn_id,
             scope,
             state,
@@ -269,6 +289,7 @@ fn timeline_item(value: protocol::TimelineItem) -> Result<BridgeTimelineItem> {
         } => BridgeTimelineItem::ConnectionNotice {
             id,
             seq,
+            deferred: deferred.map(deferred_boundary),
             turn_id,
             scope,
             state,
@@ -284,6 +305,7 @@ fn timeline_item(value: protocol::TimelineItem) -> Result<BridgeTimelineItem> {
         protocol::TimelineItem::TurnOutcome {
             id,
             seq,
+            deferred,
             turn_id,
             input_id,
             outcome,
@@ -293,6 +315,7 @@ fn timeline_item(value: protocol::TimelineItem) -> Result<BridgeTimelineItem> {
         } => BridgeTimelineItem::TurnOutcome {
             id,
             seq,
+            deferred: deferred.map(deferred_boundary),
             turn_id,
             input_id,
             outcome,
@@ -304,6 +327,7 @@ fn timeline_item(value: protocol::TimelineItem) -> Result<BridgeTimelineItem> {
         protocol::TimelineItem::StandaloneTool {
             id,
             seq,
+            deferred,
             turn_id,
             call_id,
             tool_name,
@@ -316,6 +340,7 @@ fn timeline_item(value: protocol::TimelineItem) -> Result<BridgeTimelineItem> {
         } => BridgeTimelineItem::StandaloneTool {
             id,
             seq,
+            deferred: deferred.map(deferred_boundary),
             turn_id,
             call_id,
             tool_name,
@@ -421,19 +446,30 @@ pub(crate) fn work_member_head(value: protocol::WorkMemberHead) -> BridgeWorkMem
 
 pub(crate) fn work_member_detail(value: protocol::WorkMemberDetail) -> BridgeWorkMemberDetail {
     BridgeWorkMemberDetail {
-        member: work_group_member(*value.member),
-        contents: value.contents.into_iter().map(body_ref).collect(),
-        catalogs: value.catalogs,
-        stages: value
-            .stages
-            .into_iter()
-            .map(|stage| BridgeWorkMemberStage {
-                seq: stage.seq,
-                contract: stage.contract,
-                data_json: stage.data.to_string(),
-            })
-            .collect(),
+        member: value.member.map(|member| work_group_member(*member)),
+        start: value.start.map(|stage| work_member_stage(*stage)),
+        latest: value.latest.map(|stage| work_member_stage(*stage)),
+        stages: value.stages.into_iter().map(work_member_stage).collect(),
         next: value.next,
+    }
+}
+
+fn work_member_stage(stage: protocol::WorkMemberStage) -> BridgeWorkMemberStage {
+    BridgeWorkMemberStage {
+        seq: stage.seq,
+        event_id: stage.event_id,
+        contract: stage.contract,
+        data: match stage.data {
+            protocol::EventContent::Inline { value } => BridgeEventContent::Inline {
+                json: value.to_string(),
+            },
+            protocol::EventContent::Ref { reference } => BridgeEventContent::Ref {
+                reference: body_ref(reference),
+            },
+            protocol::EventContent::Invalid { reason } => BridgeEventContent::Invalid { reason },
+        },
+        contents: stage.contents.into_iter().map(body_ref).collect(),
+        catalog: stage.catalog,
     }
 }
 

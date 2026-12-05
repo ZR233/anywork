@@ -91,7 +91,15 @@ pub(crate) fn prepare_product_history(
     mut envelope: EventPayloadEnvelope,
 ) -> crate::history::Result<()> {
     if envelope.head.is_none() {
-        envelope.head = history_display_head(&event.to_record(), &envelope);
+        envelope.head = history_display_head(&event.to_record(), &envelope).or_else(|| {
+            (event.timeline_role == HistoryTimelineRole::Work).then(|| {
+                crate::history::EventDisplayHead {
+                    status: crate::timeline::member_decoder::outcome_label(&envelope.meta.state)
+                        .into(),
+                    preview: None,
+                }
+            })
+        });
     }
     if envelope.meta.entity_id.is_empty() {
         return Err(crate::history::HistoryError::InvalidEvent(
@@ -256,8 +264,7 @@ pub(crate) fn build_event_from_draft(
     let envelope = EventPayloadEnvelope {
         head: None,
         data_ref: None,
-        contents_ref: None,
-        has_content_catalog: false,
+        content_catalog: None,
         contract: "anywork.event/1".into(),
         item_type,
         meta: event_meta(atom, presentation_contract, single_visibility)?,
@@ -321,8 +328,7 @@ pub(crate) fn build_active_tool_event(
     let envelope = EventPayloadEnvelope {
         head: None,
         data_ref: None,
-        contents_ref: None,
-        has_content_catalog: false,
+        content_catalog: None,
         contract: "anywork.event/1".into(),
         item_type,
         meta: event_meta(atom, presentation_contract, None)?,
@@ -346,8 +352,7 @@ pub(crate) fn build_active_state_event(
     let envelope = EventPayloadEnvelope {
         head: None,
         data_ref: None,
-        contents_ref: None,
-        has_content_catalog: false,
+        content_catalog: None,
         contract: "anywork.event/1".into(),
         item_type: item_type.to_owned(),
         meta: event_meta(atom, None, None)?,
@@ -369,8 +374,7 @@ pub(crate) fn build_connection_event(
     let envelope = EventPayloadEnvelope {
         head: None,
         data_ref: None,
-        contents_ref: None,
-        has_content_catalog: false,
+        content_catalog: None,
         contract: "anywork.event/1".into(),
         item_type: "connection".into(),
         meta: HistoryEventMeta {

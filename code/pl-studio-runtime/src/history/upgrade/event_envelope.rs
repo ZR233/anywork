@@ -231,7 +231,10 @@ async fn convert_events(db: &impl ConnectionTrait, database_id: &str) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::history::{HistoryEventKind, HistoryLimits, HistoryStore, HistoryTimelineRole};
+    use crate::history::{
+        EventPayloadEnvelope, HistoryEventKind, HistoryEventMeta, HistoryLimits, HistoryStore,
+        HistoryTimelineRole,
+    };
 
     #[tokio::test]
     async fn maintenance_preserves_custom_json_and_reopens_idempotently() -> Result<()> {
@@ -319,7 +322,11 @@ mod tests {
                 .work_member_detail(head.reference.clone(), None)
                 .await?;
             assert!(serde_json::to_vec(&detail)?.len() < 16 * 1024);
-            let content = &detail.contents[0];
+            let crate::timeline::EventContent::Ref { reference: content } =
+                &detail.latest.unwrap().data
+            else {
+                panic!("large Data is external");
+            };
             assert_eq!(content.byte_length, expected.len() as u64);
             for offset in [0, 64 * 1024, expected.len() - 64 * 1024] {
                 let window = crate::timeline::TimelineDataLayer::read_body_window(
@@ -334,6 +341,42 @@ mod tests {
                     &expected[offset..offset + 64 * 1024]
                 );
             }
+        }
+        for (index, data) in [
+            serde_json::json!([null, {"measurement": 3}]),
+            serde_json::json!(false),
+            serde_json::Value::Null,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut source = event.clone();
+            source.event_id = format!("opaque-{index}");
+            let envelope = EventPayloadEnvelope {
+                meta: HistoryEventMeta {
+                    entity_id: source.event_id.clone(),
+                    tool: None,
+                    ..decode_event_envelope(&event.to_record())?.meta
+                },
+                data: data.clone(),
+                ..decode_event_envelope(&event.to_record())?
+            };
+            crate::studio::runtime::chat_item::prepare_product_history(
+                &mut source,
+                store.database_id(),
+                envelope,
+            )?;
+            let id = format!("call:{}", source.event_id);
+            store.accept_batch(&[source]).await?;
+            let heads = reader.work_member_page(None, None, None, page).await?;
+            let head = heads.members.iter().find(|head| head.id == id).unwrap();
+            let detail = reader
+                .work_member_detail(head.reference.clone(), None)
+                .await?;
+            assert_eq!(
+                detail.latest.unwrap().data,
+                crate::timeline::EventContent::Inline { value: data }
+            );
         }
         let heads = reader.work_member_page(None, None, None, page).await?;
         let head = heads
@@ -351,7 +394,9 @@ mod tests {
         let detail = reader
             .work_member_detail(head.reference.clone(), None)
             .await?;
-        let [content] = detail.contents.as_slice() else {
+        let crate::timeline::EventContent::Ref { reference: content } =
+            &detail.latest.unwrap().data
+        else {
             panic!("large Data is external");
         };
         let reference = crate::history::HistoryEventBodyRef {

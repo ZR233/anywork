@@ -153,6 +153,7 @@ class WorkGroupMemberContext {
   const WorkGroupMemberContext({
     required this.buildContext,
     required this.member,
+    this.startData,
     this.isLive = false,
     this.now,
     this.bodyBuilder,
@@ -168,6 +169,7 @@ class WorkGroupMemberContext {
 
   final BuildContext buildContext;
   final WorkGroupMember member;
+  final EventContent? startData;
   final bool isLive;
   final DateTime Function()? now;
   final Widget Function(String id, String text)? bodyBuilder;

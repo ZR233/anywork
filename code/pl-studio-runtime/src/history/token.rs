@@ -60,6 +60,10 @@ pub(super) enum Token {
         event_id: String,
         through: u64,
     },
+    ContentPage {
+        catalog: String,
+        after: u64,
+    },
     Page {
         cut: HistoryCut,
         query: Query,

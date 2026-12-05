@@ -243,6 +243,10 @@ final class RecordingConversationFeed implements ConversationFeedHandle {
   }) => inner.readWorkMemberContents(catalog: catalog, cursor: cursor);
 
   @override
+  Future<TimelineItem> readBoundaryDetail({required String eventId}) =>
+      inner.readBoundaryDetail(eventId: eventId);
+
+  @override
   Future<BodyWindow> readBodyWindow({
     required BodyRef reference,
     required int offset,

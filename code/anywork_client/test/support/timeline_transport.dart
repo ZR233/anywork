@@ -161,6 +161,10 @@ class TestConversationFeed implements ConversationFeedHandle {
   }) async => throw UnsupportedError('No work member catalog in this fixture');
 
   @override
+  Future<TimelineItem> readBoundaryDetail({required String eventId}) async =>
+      throw StateError('No deferred boundary fixture');
+
+  @override
   Future<BodyWindow> readBodyWindow({
     required BodyRef reference,
     required int offset,

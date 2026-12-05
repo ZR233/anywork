@@ -34,6 +34,7 @@ abstract interface class ConversationFeedHandle {
     required String catalog,
     String? cursor,
   });
+  Future<TimelineItem> readBoundaryDetail({required String eventId});
   Future<BodyWindow> readBodyWindow({
     required BodyRef reference,
     required int offset,

@@ -20,13 +20,16 @@ mod writer_lease;
 #[cfg(test)]
 mod reader_regression_tests;
 #[cfg(test)]
+pub(crate) use reader_regression_tests::insert_damaged_stage_fixture;
+#[cfg(test)]
 mod scale;
 
-pub(crate) use body::{EVENT_CONTENTS, EVENT_DATA, prepare_event_envelope, public_event};
 pub use body::{
-    EVENT_SCHEMA, EventDisplayHead, EventPayloadEnvelope, PendingBody, decode_event_envelope,
-    pack_bodies, read_event_body_bytes, stream_body_reference,
+    ContentCatalog, EVENT_SCHEMA, EventData, EventDisplayHead, EventPayloadEnvelope, PendingBody,
+    decode_event_envelope, pack_bodies, prepare_event_envelope, read_event_body_bytes,
+    resolve_event_data, stream_body_reference,
 };
+pub(crate) use body::{EVENT_DATA, public_event};
 pub use reader::HistoryReader;
 pub use store::{HistoryStore, HistoryStoreShare};
 pub(crate) use types::milliseconds_from_seconds;

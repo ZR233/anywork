@@ -78,13 +78,16 @@ pub enum MemberHeadKind {
     },
 }
 
-/// One bounded page of the selected member's detail and deferred content.
+/// The initial response owns the stable card. Continuations contain only stages.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkMemberDetail {
-    pub member: Box<WorkGroupMember>,
-    pub contents: Vec<BodyRef>,
-    pub catalogs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member: Option<Box<WorkGroupMember>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<Box<WorkMemberStage>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest: Option<Box<WorkMemberStage>>,
     pub stages: Vec<WorkMemberStage>,
     pub next: Option<String>,
 }
@@ -93,8 +96,19 @@ pub struct WorkMemberDetail {
 #[serde(rename_all = "camelCase")]
 pub struct WorkMemberStage {
     pub seq: u64,
+    pub event_id: String,
     pub contract: String,
-    pub data: serde_json::Value,
+    pub data: EventContent,
+    pub contents: Vec<BodyRef>,
+    pub catalog: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum EventContent {
+    Inline { value: serde_json::Value },
+    Ref { reference: BodyRef },
+    Invalid { reason: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -113,6 +127,8 @@ pub struct BodyRef {
     pub body_id: String,
     pub owner_event_id: String,
     pub body_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logical_key: Option<String>,
     pub role: String,
     pub byte_length: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -153,11 +169,15 @@ pub enum TimelineItem {
         id: TimelineItemId,
         seq: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        deferred: Option<Box<DeferredBoundaryContent>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         turn_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         input_id: Option<String>,
         channel: String,
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        body_ref: Option<BodyRef>,
         attachments: Vec<serde_json::Value>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         occurred_at_ms: Option<i64>,
@@ -200,6 +220,8 @@ pub enum TimelineItem {
         id: TimelineItemId,
         seq: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        deferred: Option<Box<DeferredBoundaryContent>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         turn_id: Option<String>,
         summary: String,
         outcome: String,
@@ -213,6 +235,8 @@ pub enum TimelineItem {
     PlanResolution {
         id: TimelineItemId,
         seq: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        deferred: Option<Box<DeferredBoundaryContent>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         turn_id: Option<String>,
         decision: String,
@@ -228,6 +252,8 @@ pub enum TimelineItem {
     ConnectionNotice {
         id: TimelineItemId,
         seq: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        deferred: Option<Box<DeferredBoundaryContent>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         turn_id: Option<String>,
         scope: String,
@@ -249,6 +275,8 @@ pub enum TimelineItem {
         id: TimelineItemId,
         seq: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        deferred: Option<Box<DeferredBoundaryContent>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         turn_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         input_id: Option<String>,
@@ -263,6 +291,8 @@ pub enum TimelineItem {
     StandaloneTool {
         id: TimelineItemId,
         seq: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        deferred: Option<Box<DeferredBoundaryContent>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         turn_id: Option<String>,
         call_id: String,
@@ -287,6 +317,13 @@ pub enum TimelineItem {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         occurred_at_ms: Option<i64>,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeferredBoundaryContent {
+    pub event_id: String,
+    pub data_ref: Option<BodyRef>,
 }
 
 impl TimelineItem {

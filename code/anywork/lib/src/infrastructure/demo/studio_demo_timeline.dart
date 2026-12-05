@@ -132,6 +132,10 @@ final class DemoConversationFeedHandle
   }) async => throw _demoQueryFailure('Invalid Demo work member catalog');
 
   @override
+  Future<TimelineItem> readBoundaryDetail({required String eventId}) async =>
+      throw StateError('Demo history has no deferred boundaries');
+
+  @override
   Future<BodyWindow> readBodyWindow({
     required BodyRef reference,
     required int offset,

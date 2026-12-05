@@ -20,6 +20,7 @@ pub(super) fn manifest_to_body_ref(
             body_id: reference.body_id.clone(),
             owner_event_id: reference.owner_event_id.clone(),
             body_key: reference.body_key.clone(),
+            logical_key: (entry.key != reference.body_key).then(|| entry.key.clone()),
             role: entry.role.clone(),
             byte_length: entry.byte_length,
             media_type: entry.media_type.clone(),
@@ -27,6 +28,34 @@ pub(super) fn manifest_to_body_ref(
         });
     }
     None
+}
+
+pub(crate) fn data_body_ref(reference: &crate::history::HistoryEventBodyRef) -> BodyRef {
+    BodyRef {
+        database_id: reference.database_id.clone(),
+        body_id: reference.body_id.clone(),
+        owner_event_id: reference.owner_event_id.clone(),
+        body_key: reference.body_key.clone(),
+        logical_key: None,
+        role: reference.body_key.clone(),
+        byte_length: reference.byte_length,
+        media_type: Some("application/json".into()),
+        inline_text: None,
+    }
+}
+
+pub(crate) fn manifest_content(entry: &HistoryBodyManifestEntry, owner_event_id: &str) -> BodyRef {
+    manifest_to_body_ref(entry, owner_event_id).unwrap_or_else(|| BodyRef {
+        database_id: String::new(),
+        body_id: String::new(),
+        owner_event_id: owner_event_id.to_owned(),
+        body_key: entry.key.clone(),
+        logical_key: None,
+        role: entry.role.clone(),
+        byte_length: entry.byte_length,
+        media_type: entry.media_type.clone(),
+        inline_text: Some(entry.inline_text.clone().unwrap_or_default()),
+    })
 }
 
 pub(super) fn manifest_bodies(
@@ -88,7 +117,7 @@ pub(super) fn find_primary_body_ref(
         .and_then(|b| manifest_to_body_ref(b, owner_event_id))
 }
 
-pub(super) fn outcome_label(state: &HistoryEntityState) -> &'static str {
+pub(crate) fn outcome_label(state: &HistoryEntityState) -> &'static str {
     match state {
         HistoryEntityState::Unknown => "unknown",
         HistoryEntityState::KnownActive { .. } => "active",
@@ -729,6 +758,17 @@ pub(crate) fn decode_history_work_member(
     id: &str,
 ) -> Option<WorkGroupMember> {
     decode_member(record, envelope, Some(id))
+}
+
+/// Named content expected by the existing card adapters.
+pub(crate) fn work_card_content_keys(member: &WorkGroupMember) -> &'static [&'static str] {
+    match member {
+        WorkGroupMember::ToolCall { .. } => {
+            &["tool.arguments", "tool.result", "tool.output-artifacts"]
+        }
+        WorkGroupMember::FileChange { .. } => &["body"],
+        _ => &[],
+    }
 }
 
 fn decode_member(

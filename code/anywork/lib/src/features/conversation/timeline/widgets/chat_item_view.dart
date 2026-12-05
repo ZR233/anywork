@@ -149,6 +149,30 @@ class _ChatItemViewState extends State<ChatItemView> {
         ),
       );
     }
+    if (item.eventContent case ReferencedEventContent(:final reference)
+        when item.type == 'tool') {
+      if (reference.byteLength <= timelineEventDataBudget &&
+          (item.presentationContract == null ||
+              timelineToolItemRegistry.lookupExact(item.presentationContract) !=
+                  null)) {
+        return TimelineVisibleRead<Object?>(
+          key: ValueKey(reference),
+          read: (feed, current) =>
+              feed.readEventData(reference, isCurrent: current),
+          builder: (data) => ChatItemView(
+            item: item.withResolvedData(data),
+            bodyBuilder: widget.bodyBuilder,
+            attachmentBuilder: widget.attachmentBuilder,
+          ),
+        );
+      }
+      return TimelineFeedBodyConnector(
+        itemId: item.id,
+        reference: reference,
+        label: item.publicToolName ?? context.l10n.timelineMemberData,
+        witness: (_, child) => child,
+      );
+    }
     Widget content;
     try {
       content = _content(context);

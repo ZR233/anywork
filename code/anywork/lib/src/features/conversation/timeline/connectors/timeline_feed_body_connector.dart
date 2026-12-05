@@ -3,11 +3,16 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:anywork_client/models.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../../l10n/studio_l10n.dart';
 import '../state/timeline_display_unit.dart';
+import '../widgets/content_layout_witness.dart';
 import '../widgets/timeline_content_range_view.dart';
+
+const timelineEventDataBudget = 512 * 1024;
 
 typedef TimelineFeedBodyReader = ({
   Object identity,
@@ -28,11 +33,13 @@ class TimelineFeedContent extends InheritedWidget {
     required this.readBodyWindow,
     required super.child,
     this.generation,
+    this.readBoundaryDetail,
     super.key,
   });
 
   final Object identity;
   final int? generation;
+  final Future<TimelineItem> Function(String)? readBoundaryDetail;
   final bool Function() isActive;
   final Future<BodyWindow> Function(
     BodyRef, {
@@ -69,6 +76,18 @@ class TimelineFeedContent extends InheritedWidget {
     return null;
   }
 
+  Future<Object?> readEventData(
+    BodyRef reference, {
+    required bool Function() isCurrent,
+  }) async {
+    if (reference.byteLength > timelineEventDataBudget) {
+      throw StateError('History Data exceeds the presentation budget');
+    }
+    final text = await readCompleteText(reference, isCurrent: isCurrent);
+    if (text == null) throw StateError('History content read retired');
+    return jsonDecode(text);
+  }
+
   static TimelineFeedContent? of(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<TimelineFeedContent>();
 
@@ -76,6 +95,113 @@ class TimelineFeedContent extends InheritedWidget {
   bool updateShouldNotify(TimelineFeedContent oldWidget) =>
       !identical(identity, oldWidget.identity) ||
       generation != oldWidget.generation;
+}
+
+/// Owns one visible immutable read. The feed still owns the native request.
+class TimelineVisibleRead<T> extends StatefulWidget {
+  const TimelineVisibleRead({
+    super.key,
+    required this.read,
+    required this.builder,
+    this.pending,
+  });
+
+  final Future<T> Function(TimelineFeedContent, bool Function()) read;
+  final Widget Function(T) builder;
+  final Widget? pending;
+
+  @override
+  State<TimelineVisibleRead<T>> createState() => _TimelineVisibleReadState<T>();
+}
+
+class _TimelineVisibleReadState<T> extends State<TimelineVisibleRead<T>> {
+  TimelineFeedContent? _feed;
+  ScrollPosition? _scroll;
+  Future<T>? _request;
+  int _generation = 0;
+  bool _scheduled = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final feed = TimelineFeedContent.of(context);
+    if (!identical(feed?.identity, _feed?.identity) ||
+        feed?.generation != _feed?.generation) {
+      _retire();
+    }
+    _feed = feed;
+    final scroll = Scrollable.maybeOf(context)?.position;
+    if (scroll != _scroll) {
+      _scroll?.removeListener(_schedule);
+      _scroll = scroll;
+      _scroll?.addListener(_schedule);
+    }
+  }
+
+  @override
+  void dispose() {
+    _scroll?.removeListener(_schedule);
+    super.dispose();
+  }
+
+  void _retire() {
+    _generation++;
+    _request = null;
+  }
+
+  void _schedule() {
+    if (_scheduled) return;
+    _scheduled = true;
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      _scheduled = false;
+      if (!mounted) return;
+      final feed = _feed;
+      final render = context.findRenderObject();
+      final visible =
+          feed != null &&
+          feed.isActive() &&
+          render is RenderBox &&
+          render.hasSize &&
+          timelinePaintRectVisible(render, Offset.zero & render.size);
+      if (!visible && _request != null) setState(_retire);
+      if (visible && _request == null) {
+        final generation = ++_generation;
+        setState(
+          () => _request = Future.sync(
+            () => widget.read(
+              feed,
+              () => mounted && generation == _generation && feed.isActive(),
+            ),
+          ),
+        );
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => TimelinePaintObserver(
+    onComposition: _schedule,
+    child: FutureBuilder<T>(
+      future: _request,
+      builder: (context, snapshot) {
+        if (snapshot.connectionState != ConnectionState.done) {
+          return widget.pending ?? const LinearProgressIndicator(minHeight: 1);
+        }
+        if (snapshot.hasError) {
+          return TextButton(
+            onPressed: () {
+              setState(_retire);
+              _schedule();
+            },
+            child: Text(
+              '${context.l10n.timelineItemBodyRetry} · ${snapshot.error}',
+            ),
+          );
+        }
+        return widget.builder(snapshot.data as T);
+      },
+    ),
+  );
 }
 
 List<int> _checkedWindowBytes(

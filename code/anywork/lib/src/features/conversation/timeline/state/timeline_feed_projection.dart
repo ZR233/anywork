@@ -20,6 +20,7 @@ Message timelineFeedMessage(
       :final channel,
       :final text,
       :final attachments,
+      :final bodyRef,
       :final occurredAtMs,
     ) =>
       _item(
@@ -32,7 +33,12 @@ Message timelineFeedMessage(
           _ => 'unknown',
         },
         data: {'attachments': attachments},
-        bodies: [_text('body', text)],
+        bodies: [
+          if (bodyRef != null)
+            _body(bodyRef, key: 'body')
+          else
+            _text('body', text),
+        ],
       ),
     TimelineAssistantText(
       :final text,
@@ -305,7 +311,9 @@ ChatItemPresentation _payload(
     }
   }
   for (final ref in refs) {
-    if (!bound.contains(ref)) bodies[ref.bodyKey] = _body(ref);
+    if (!bound.contains(ref)) {
+      bodies[ref.logicalKey ?? ref.bodyKey] = _body(ref);
+    }
   }
   for (final entry in inline.entries) {
     if (bodies[entry.key]?.hasInline != true &&
@@ -323,7 +331,10 @@ ChatItemPresentation _payload(
     authorId: decoded.authorId,
     createdAt: _date(time) ?? decoded.createdAt,
     presentationContract: contract ?? decoded.presentationContract,
-    toolCallId: callId,
+    toolCallId: callId ?? decoded.toolCallId,
+    eventContent: decoded.eventContent,
+    publicToolName: decoded.publicToolName,
+    publicStatus: decoded.publicStatus,
     turnId: turnId,
   );
 }
@@ -376,7 +387,7 @@ ChatBodyPresentation _text(String key, String text) => ChatBodyPresentation(
 );
 
 ChatBodyPresentation _body(BodyRef ref, {String? key}) => ChatBodyPresentation(
-  key: key ?? ref.bodyKey,
+  key: key ?? ref.logicalKey ?? ref.bodyKey,
   byteLength: ref.byteLength,
   mediaType: ref.mediaType,
   inlineText: ref.inlineText,

@@ -33,7 +33,10 @@ final class ChatItemPresentation {
     this.recoveryNotice,
     this.toolCallId,
     this.turnId,
-  });
+    EventContent? eventContent,
+    this.publicToolName,
+    this.publicStatus,
+  }) : eventContent = eventContent ?? InlineEventContent(data);
 
   final String id;
   final ChatItemCompatibility compatibility;
@@ -50,6 +53,9 @@ final class ChatItemPresentation {
   final StudioModelRecoveryNotice? recoveryNotice;
   final String? toolCallId;
   final String? turnId;
+  final EventContent eventContent;
+  final String? publicToolName;
+  final String? publicStatus;
 
   bool get showsTextCopy =>
       authorId == 'user' || authorId == 'parentAgent' || finalTurnDelivery;
@@ -117,7 +123,14 @@ final class ChatItemPresentation {
       final contract = json['contract'];
       final type = json['type'];
       final rawData = json['data'];
-      if (contract != 'anywork.chat/1' && contract != 'anywork.event/1') {
+      final rawMeta = json['meta'];
+      final productEnvelope =
+          rawMeta is Map<String, dynamic> &&
+          rawMeta['entityId'] is String &&
+          rawMeta['entityKind'] is String;
+      if (contract != 'anywork.chat/1' &&
+          contract != 'anywork.event/1' &&
+          !(productEnvelope && contract is String)) {
         return ChatItemPresentation(
           id: id,
           compatibility: ChatItemCompatibility.unknown,
@@ -128,37 +141,47 @@ final class ChatItemPresentation {
           diagnostic: contract is String ? '不支持的载荷契约: $contract' : null,
         );
       }
-      final rawMeta = json['meta'];
       if (contract == 'anywork.event/1' &&
           rawMeta != null &&
           rawMeta is! Map<String, dynamic>) {
         throw const FormatException('Payload meta must be an object');
       }
       final meta = rawMeta is Map<String, dynamic> ? rawMeta : null;
-      final Map<String, dynamic> data;
-      if (rawData is Map<String, dynamic>) {
-        data = rawData;
-      } else if (contract == 'anywork.event/1' && json['dataRef'] is Map) {
-        // Only public status and invocation identity are needed to open an
-        // existing tool card. The author's Data still has its own reader.
-        final head = json['head'];
-        final tool = meta?['tool'];
-        data = {
-          if (tool is Map)
-            'invocation': {
-              'toolCallId': tool['callId'],
-              'name': tool['name'],
-              'presentationContract': meta?['presentationContract'],
-            },
-          if (head is Map)
-            'state': {
-              'kind': head['status'],
-              if (head['preview'] case final Map preview) 'output': preview,
-            },
-        };
-      } else {
-        throw const FormatException('Payload data is invalid');
+      if (!json.containsKey('data')) {
+        throw const FormatException('Payload data is required');
       }
+      final stored = json['dataRef'];
+      final EventContent eventContent;
+      if (stored == null) {
+        eventContent = InlineEventContent(rawData);
+      } else if (stored
+          case {
+            'databaseId': final String databaseId,
+            'bodyId': final String bodyId,
+            'ownerEventId': final String owner,
+            'bodyKey': 'history.event.data',
+            'byteLength': final int length,
+          }
+          when rawData == null) {
+        eventContent = ReferencedEventContent(
+          BodyRef(
+            databaseId: databaseId,
+            bodyId: bodyId,
+            ownerEventId: owner,
+            bodyKey: 'history.event.data',
+            role: 'history.event.data',
+            byteLength: length,
+            mediaType: 'application/json',
+          ),
+        );
+      } else {
+        throw const FormatException('Invalid deferred Data reference');
+      }
+      final data = rawData is Map<String, Object?>
+          ? rawData
+          : const <String, Object?>{};
+      final head = json['head'];
+      final tool = meta?['tool'];
       if (type is! String) {
         throw const FormatException('Payload type is invalid');
       }
@@ -218,7 +241,8 @@ final class ChatItemPresentation {
           (invocation is Map<String, dynamic>
               ? invocation['presentationContract']
               : null) ??
-          meta?['presentationContract'];
+          meta?['presentationContract'] ??
+          (productEnvelope && contract != 'anywork.event/1' ? contract : null);
       if (marker != null && marker is! String) {
         throw const FormatException('Invalid presentation contract');
       }
@@ -262,6 +286,10 @@ final class ChatItemPresentation {
         createdAt: createdAt,
         authorId: author,
         presentationContract: marker as String?,
+        eventContent: eventContent,
+        toolCallId: tool is Map ? tool['callId'] as String? : null,
+        publicToolName: tool is Map ? tool['name'] as String? : null,
+        publicStatus: head is Map ? head['status'] as String? : null,
       );
     } on FormatException catch (error) {
       return _malformed(id, raw, error.message);
@@ -269,6 +297,32 @@ final class ChatItemPresentation {
       return _malformed(id, raw, error.toString());
     }
   }
+
+  ChatItemPresentation withResolvedData(
+    Object? value, {
+    Map<String, Object?> defaults = const {},
+  }) => ChatItemPresentation(
+    id: id,
+    compatibility: compatibility,
+    type: type,
+    data: value is Map<String, Object?>
+        ? Map.unmodifiable({...defaults, ...value})
+        : const {},
+    eventContent: InlineEventContent(value),
+    publicToolName: publicToolName,
+    publicStatus: publicStatus,
+    bodies: bodies,
+    raw: raw,
+    createdAt: createdAt,
+    authorId: authorId,
+    presentationContract: presentationContract,
+    diagnostic: diagnostic,
+    displayUnit: displayUnit,
+    finalTurnDelivery: finalTurnDelivery,
+    recoveryNotice: recoveryNotice,
+    toolCallId: toolCallId,
+    turnId: turnId,
+  );
 
   static ChatItemPresentation _malformed(
     String id,

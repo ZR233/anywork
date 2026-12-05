@@ -74,8 +74,8 @@ fn single(id: &str, run: RuntimeEpoch, database_id: &str, body: &[u8]) -> Histor
     let envelope = EventPayloadEnvelope {
         head: None,
         data_ref: None,
-        contents_ref: None,
-        has_content_catalog: false,
+
+        content_catalog: None,
         contract: "anywork.event/1".into(),
         item_type: "text".into(),
         meta,
@@ -85,8 +85,8 @@ fn single(id: &str, run: RuntimeEpoch, database_id: &str, body: &[u8]) -> Histor
         turn_id: Some("turn-a".into()),
         captured_at: None,
     };
-    event.payload_schema = "anywork.event/1".into();
-    event.payload_json = serde_json::to_string(&envelope).expect("encode test envelope");
+    pl_studio_runtime::history::prepare_event_envelope(&mut event, database_id, envelope)
+        .expect("prepare test envelope");
     event
 }
 
@@ -117,10 +117,17 @@ fn work_tool_event(
     });
     let manifest = pack_bodies(&mut event, pending_bodies, database_id)?;
     let envelope = EventPayloadEnvelope {
-        head: None,
+        head: Some(pl_studio_runtime::history::EventDisplayHead {
+            status: data
+                .pointer("/state/kind")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("running")
+                .into(),
+            preview: None,
+        }),
         data_ref: None,
-        contents_ref: None,
-        has_content_catalog: false,
+
+        content_catalog: None,
         contract: "anywork.event/1".into(),
         item_type: "tool".into(),
         meta,
@@ -130,8 +137,7 @@ fn work_tool_event(
         turn_id: turn_id.map(str::to_owned),
         captured_at: None,
     };
-    event.payload_schema = "anywork.event/1".into();
-    event.payload_json = serde_json::to_string(&envelope)?;
+    pl_studio_runtime::history::prepare_event_envelope(&mut event, database_id, envelope)?;
     Ok(event)
 }
 async fn raw(path: &Path) -> Result<DatabaseConnection> {
@@ -1230,7 +1236,7 @@ async fn product_envelope_bounds_inline_content_and_preserves_body_bytes() -> Re
     // complete encoded envelope exceeds the same budget.
     let exact_16k = vec![b'a'; INLINE_BODY_MAX_BYTES];
     let ev_inline = single("inline-16k", run, &db_id, &exact_16k);
-    assert!(ev_inline.bodies.is_empty());
+    assert_eq!(ev_inline.bodies.len(), 1);
 
     // 2. 16_385 UTF-8 bytes -> spilled to history_bodies
     let over_16k = vec![b'b'; INLINE_BODY_MAX_BYTES + 1];
@@ -1259,21 +1265,28 @@ async fn product_envelope_bounds_inline_content_and_preserves_body_bytes() -> Re
     assert!(manifest_overflow[0].reference.is_none());
     assert!(manifest_overflow[1].inline_text.is_none());
     assert!(manifest_overflow[1].reference.is_some());
-    ev_overflow.payload_schema = "anywork.event/1".into();
-    ev_overflow.payload_json = serde_json::to_string(&EventPayloadEnvelope {
-        head: None,
-        data_ref: None,
-        contents_ref: None,
-        has_content_catalog: false,
-        contract: "anywork.event/1".into(),
-        item_type: "tool".into(),
-        meta: event_meta("overflow-tool", false),
-        data: serde_json::json!({}),
-        bodies: manifest_overflow,
-        source_order: None,
-        turn_id: None,
-        captured_at: None,
-    })?;
+    ev_overflow.entity_id = Some("overflow-tool".into());
+    pl_studio_runtime::history::prepare_event_envelope(
+        &mut ev_overflow,
+        &db_id,
+        EventPayloadEnvelope {
+            head: Some(pl_studio_runtime::history::EventDisplayHead {
+                status: "succeeded".into(),
+                preview: None,
+            }),
+            data_ref: None,
+
+            content_catalog: None,
+            contract: "anywork.event/1".into(),
+            item_type: "tool".into(),
+            meta: event_meta("overflow-tool", false),
+            data: serde_json::json!({}),
+            bodies: manifest_overflow,
+            source_order: None,
+            turn_id: None,
+            captured_at: None,
+        },
+    )?;
 
     // 4. Attachment & non-UTF-8 binary under 16 KiB -> NEVER inlined
     let mut ev_binary = HistoryEvent::new(
@@ -1303,21 +1316,28 @@ async fn product_envelope_bounds_inline_content_and_preserves_body_bytes() -> Re
             .iter()
             .all(|b| b.inline_text.is_none() && b.reference.is_some())
     );
-    ev_binary.payload_schema = "anywork.event/1".into();
-    ev_binary.payload_json = serde_json::to_string(&EventPayloadEnvelope {
-        head: None,
-        data_ref: None,
-        contents_ref: None,
-        has_content_catalog: false,
-        contract: "anywork.event/1".into(),
-        item_type: "tool".into(),
-        meta: event_meta("binary-tool", false),
-        data: serde_json::json!({}),
-        bodies: manifest_bin,
-        source_order: None,
-        turn_id: None,
-        captured_at: None,
-    })?;
+    ev_binary.entity_id = Some("binary-tool".into());
+    pl_studio_runtime::history::prepare_event_envelope(
+        &mut ev_binary,
+        &db_id,
+        EventPayloadEnvelope {
+            head: Some(pl_studio_runtime::history::EventDisplayHead {
+                status: "succeeded".into(),
+                preview: None,
+            }),
+            data_ref: None,
+
+            content_catalog: None,
+            contract: "anywork.event/1".into(),
+            item_type: "tool".into(),
+            meta: event_meta("binary-tool", false),
+            data: serde_json::json!({}),
+            bodies: manifest_bin,
+            source_order: None,
+            turn_id: None,
+            captured_at: None,
+        },
+    )?;
 
     store
         .accept_batch(&[ev_inline, ev_blob, ev_overflow, ev_binary])

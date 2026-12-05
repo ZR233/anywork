@@ -384,6 +384,47 @@ impl ConversationFeed {
         Ok(page)
     }
 
+    pub async fn read_boundary_detail(&self, event_id: String) -> Result<super::TimelineItem> {
+        use crate::history::{
+            HistoryDemand, HistoryError, HistoryTimelineRole, decode_event_envelope,
+            resolve_event_data,
+        };
+        let reader = self.history_reader()?;
+        let record = reader
+            .read_event(
+                event_id,
+                HistoryDemand {
+                    max_rows: 1,
+                    max_bytes: 64 * 1024,
+                },
+            )
+            .await?;
+        if record.timeline_role != HistoryTimelineRole::Boundary {
+            return Err(HistoryError::InvalidCursor.into());
+        }
+        let mut envelope = decode_event_envelope(&record)?;
+        envelope.data = resolve_event_data(&reader, &envelope, 512 * 1024).await?;
+        envelope.data_ref = None;
+        if let Some(catalog) = envelope.content_catalog.take() {
+            // These are the existing named presentation bodies. The resolver
+            // uses the same logical directory as member pages and file viewers.
+            let keys: &[&str] = if record.kind == crate::history::HistoryEventKind::PlanResolved {
+                &["plan.document", "plan.feedback"]
+            } else if envelope.meta.tool.is_some() {
+                &["tool.arguments", "tool.result", "tool.output-artifacts"]
+            } else {
+                &["body", "accepted.payload"]
+            };
+            for key in keys {
+                if let Some(entry) = reader.named_catalog_content(&record, catalog, key).await? {
+                    envelope.bodies.push(entry);
+                }
+            }
+        }
+        self.ensure_active()?;
+        Ok(super::decoder::decode_boundary_content(&record, &envelope))
+    }
+
     pub async fn reset_to_latest(&self, limit: u32) -> Result<TimelinePatch> {
         self.ensure_active()?;
         // Keep the rebuilt cut and its first patch in the same ordering as live appends.

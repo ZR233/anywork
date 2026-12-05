@@ -1054,6 +1054,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   dco_decode_box_autoadd_bridge_current_persistence_snapshot(dynamic raw);
 
   @protected
+  BridgeDeferredBoundaryContent
+  dco_decode_box_autoadd_bridge_deferred_boundary_content(dynamic raw);
+
+  @protected
   BridgeDegradedResource dco_decode_box_autoadd_bridge_degraded_resource(
     dynamic raw,
   );
@@ -1640,6 +1644,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   BridgeWeeklyPriceAdjustment
   dco_decode_box_autoadd_bridge_weekly_price_adjustment(dynamic raw);
+
+  @protected
+  BridgeWorkGroupMember dco_decode_box_autoadd_bridge_work_group_member(
+    dynamic raw,
+  );
+
+  @protected
+  BridgeWorkMemberStage dco_decode_box_autoadd_bridge_work_member_stage(
+    dynamic raw,
+  );
 
   @protected
   BridgeWorkflowDefinition dco_decode_box_autoadd_bridge_workflow_definition(
@@ -2941,6 +2955,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   dco_decode_bridge_deep_seek_web_search_settings_dto(dynamic raw);
 
   @protected
+  BridgeDeferredBoundaryContent dco_decode_bridge_deferred_boundary_content(
+    dynamic raw,
+  );
+
+  @protected
   BridgeDegradedResource dco_decode_bridge_degraded_resource(dynamic raw);
 
   @protected
@@ -3008,6 +3027,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeErrorCode dco_decode_bridge_error_code(dynamic raw);
+
+  @protected
+  BridgeEventContent dco_decode_bridge_event_content(dynamic raw);
 
   @protected
   BridgeExitIntent dco_decode_bridge_exit_intent(dynamic raw);
@@ -5243,6 +5265,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   dco_decode_opt_box_autoadd_bridge_current_persistence_snapshot(dynamic raw);
 
   @protected
+  BridgeDeferredBoundaryContent?
+  dco_decode_opt_box_autoadd_bridge_deferred_boundary_content(dynamic raw);
+
+  @protected
   BridgeDelegationMode? dco_decode_opt_box_autoadd_bridge_delegation_mode(
     dynamic raw,
   );
@@ -5507,6 +5533,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   BridgeWeeklyPriceAdjustment?
   dco_decode_opt_box_autoadd_bridge_weekly_price_adjustment(dynamic raw);
+
+  @protected
+  BridgeWorkGroupMember? dco_decode_opt_box_autoadd_bridge_work_group_member(
+    dynamic raw,
+  );
+
+  @protected
+  BridgeWorkMemberStage? dco_decode_opt_box_autoadd_bridge_work_member_stage(
+    dynamic raw,
+  );
 
   @protected
   BridgeWorkflowDefinition?
@@ -6767,6 +6803,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeDeferredBoundaryContent
+  sse_decode_box_autoadd_bridge_deferred_boundary_content(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeDegradedResource sse_decode_box_autoadd_bridge_degraded_resource(
     SseDeserializer deserializer,
   );
@@ -7531,6 +7573,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   BridgeWeeklyPriceAdjustment
   sse_decode_box_autoadd_bridge_weekly_price_adjustment(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeWorkGroupMember sse_decode_box_autoadd_bridge_work_group_member(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeWorkMemberStage sse_decode_box_autoadd_bridge_work_member_stage(
     SseDeserializer deserializer,
   );
 
@@ -9232,6 +9284,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeDeferredBoundaryContent sse_decode_bridge_deferred_boundary_content(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeDegradedResource sse_decode_bridge_degraded_resource(
     SseDeserializer deserializer,
   );
@@ -9321,6 +9378,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeErrorCode sse_decode_bridge_error_code(SseDeserializer deserializer);
+
+  @protected
+  BridgeEventContent sse_decode_bridge_event_content(
+    SseDeserializer deserializer,
+  );
 
   @protected
   BridgeExitIntent sse_decode_bridge_exit_intent(SseDeserializer deserializer);
@@ -12102,6 +12164,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeDeferredBoundaryContent?
+  sse_decode_opt_box_autoadd_bridge_deferred_boundary_content(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeDelegationMode? sse_decode_opt_box_autoadd_bridge_delegation_mode(
     SseDeserializer deserializer,
   );
@@ -12448,6 +12516,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   BridgeWeeklyPriceAdjustment?
   sse_decode_opt_box_autoadd_bridge_weekly_price_adjustment(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeWorkGroupMember? sse_decode_opt_box_autoadd_bridge_work_group_member(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeWorkMemberStage? sse_decode_opt_box_autoadd_bridge_work_member_stage(
     SseDeserializer deserializer,
   );
 
@@ -13903,6 +13981,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_bridge_deferred_boundary_content(
+    BridgeDeferredBoundaryContent self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_bridge_degraded_resource(
     BridgeDegradedResource self,
     SseSerializer serializer,
@@ -14745,6 +14829,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_bridge_weekly_price_adjustment(
     BridgeWeeklyPriceAdjustment self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_bridge_work_group_member(
+    BridgeWorkGroupMember self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_bridge_work_member_stage(
+    BridgeWorkMemberStage self,
     SseSerializer serializer,
   );
 
@@ -16804,6 +16900,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_bridge_deferred_boundary_content(
+    BridgeDeferredBoundaryContent self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_bridge_degraded_resource(
     BridgeDegradedResource self,
     SseSerializer serializer,
@@ -16911,6 +17013,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_bridge_error_code(
     BridgeErrorCode self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_bridge_event_content(
+    BridgeEventContent self,
     SseSerializer serializer,
   );
 
@@ -20227,6 +20335,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_bridge_deferred_boundary_content(
+    BridgeDeferredBoundaryContent? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_bridge_delegation_mode(
     BridgeDelegationMode? self,
     SseSerializer serializer,
@@ -20596,6 +20710,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_bridge_weekly_price_adjustment(
     BridgeWeeklyPriceAdjustment? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_bridge_work_group_member(
+    BridgeWorkGroupMember? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_bridge_work_member_stage(
+    BridgeWorkMemberStage? self,
     SseSerializer serializer,
   );
 

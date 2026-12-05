@@ -141,8 +141,7 @@ fn text_original(
     let envelope = EventPayloadEnvelope {
         head: None,
         data_ref: None,
-        contents_ref: None,
-        has_content_catalog: false,
+        content_catalog: None,
         contract: "anywork.event/1".into(),
         item_type: "text".into(),
         meta,
@@ -155,8 +154,7 @@ fn text_original(
         turn_id: Some(turn_id),
         captured_at: None,
     };
-    event.payload_schema = "anywork.event/1".into();
-    event.payload_json = serde_json::to_string(&envelope)?;
+    crate::studio::runtime::chat_item::prepare_product_history(&mut event, database_id, envelope)?;
     Ok(event)
 }
 

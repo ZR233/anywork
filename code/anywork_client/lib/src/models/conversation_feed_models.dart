@@ -22,6 +22,7 @@ final class BodyRef {
     required this.bodyKey,
     required this.role,
     required this.byteLength,
+    this.logicalKey,
     this.mediaType,
     this.inlineText,
   });
@@ -29,6 +30,7 @@ final class BodyRef {
   final String bodyId;
   final String ownerEventId;
   final String bodyKey;
+  final String? logicalKey;
   final String role;
   final int byteLength;
   final String? mediaType;
@@ -41,6 +43,7 @@ final class BodyRef {
           bodyId == other.bodyId &&
           ownerEventId == other.ownerEventId &&
           bodyKey == other.bodyKey &&
+          logicalKey == other.logicalKey &&
           role == other.role &&
           byteLength == other.byteLength &&
           mediaType == other.mediaType &&
@@ -52,6 +55,7 @@ final class BodyRef {
     bodyId,
     ownerEventId,
     bodyKey,
+    logicalKey,
     role,
     byteLength,
     mediaType,
@@ -196,19 +200,38 @@ final class SessionMetaSnapshot {
 enum WorkGroupStatus { active, completed, failed, cancelled }
 
 sealed class TimelineItem {
-  const TimelineItem({required this.id});
+  const TimelineItem({required this.id, this.deferred});
   final String id;
+  final DeferredBoundaryContent? deferred;
   int get seq;
+}
+
+final class DeferredBoundaryContent {
+  const DeferredBoundaryContent({required this.eventId, this.dataRef});
+
+  final String eventId;
+  final BodyRef? dataRef;
+
+  @override
+  bool operator ==(Object other) =>
+      other is DeferredBoundaryContent &&
+      eventId == other.eventId &&
+      dataRef == other.dataRef;
+
+  @override
+  int get hashCode => Object.hash(eventId, dataRef);
 }
 
 final class TimelineUserMessage extends TimelineItem {
   TimelineUserMessage({
     required super.id,
+    super.deferred,
     required this.seq,
     this.turnId,
     this.inputId,
     required this.channel,
     required this.text,
+    this.bodyRef,
     required Iterable<Object?> attachments,
     this.occurredAtMs,
   }) : attachments = _freezeJsonList(attachments);
@@ -217,6 +240,7 @@ final class TimelineUserMessage extends TimelineItem {
   final String? inputId;
   final String channel;
   final String text;
+  final BodyRef? bodyRef;
   final List<Object?> attachments;
   final int? occurredAtMs;
   @override
@@ -224,22 +248,26 @@ final class TimelineUserMessage extends TimelineItem {
       identical(this, other) ||
       other is TimelineUserMessage &&
           id == other.id &&
+          deferred == other.deferred &&
           seq == other.seq &&
           turnId == other.turnId &&
           inputId == other.inputId &&
           channel == other.channel &&
           text == other.text &&
+          bodyRef == other.bodyRef &&
           _jsonEquals(attachments, other.attachments) &&
           occurredAtMs == other.occurredAtMs;
   @override
   int get hashCode => Object.hashAll([
     TimelineUserMessage,
     id,
+    deferred,
     seq,
     turnId,
     inputId,
     channel,
     text,
+    bodyRef,
     _jsonHash(attachments),
     occurredAtMs,
   ]);
@@ -358,6 +386,7 @@ final class TimelineWorkGroup extends TimelineItem {
 final class TimelineCompaction extends TimelineItem {
   const TimelineCompaction({
     required super.id,
+    super.deferred,
     required this.seq,
     this.turnId,
     required this.summary,
@@ -378,6 +407,7 @@ final class TimelineCompaction extends TimelineItem {
       identical(this, other) ||
       other is TimelineCompaction &&
           id == other.id &&
+          deferred == other.deferred &&
           seq == other.seq &&
           turnId == other.turnId &&
           summary == other.summary &&
@@ -389,6 +419,7 @@ final class TimelineCompaction extends TimelineItem {
   int get hashCode => Object.hashAll([
     TimelineCompaction,
     id,
+    deferred,
     seq,
     turnId,
     summary,
@@ -402,6 +433,7 @@ final class TimelineCompaction extends TimelineItem {
 final class TimelinePlanResolution extends TimelineItem {
   const TimelinePlanResolution({
     required super.id,
+    super.deferred,
     required this.seq,
     this.turnId,
     required this.decision,
@@ -422,6 +454,7 @@ final class TimelinePlanResolution extends TimelineItem {
       identical(this, other) ||
       other is TimelinePlanResolution &&
           id == other.id &&
+          deferred == other.deferred &&
           seq == other.seq &&
           turnId == other.turnId &&
           decision == other.decision &&
@@ -433,6 +466,7 @@ final class TimelinePlanResolution extends TimelineItem {
   int get hashCode => Object.hashAll([
     TimelinePlanResolution,
     id,
+    deferred,
     seq,
     turnId,
     decision,
@@ -446,6 +480,7 @@ final class TimelinePlanResolution extends TimelineItem {
 final class TimelineConnectionNotice extends TimelineItem {
   const TimelineConnectionNotice({
     required super.id,
+    super.deferred,
     required this.seq,
     this.turnId,
     required this.scope,
@@ -476,6 +511,7 @@ final class TimelineConnectionNotice extends TimelineItem {
       identical(this, other) ||
       other is TimelineConnectionNotice &&
           id == other.id &&
+          deferred == other.deferred &&
           seq == other.seq &&
           turnId == other.turnId &&
           scope == other.scope &&
@@ -492,6 +528,7 @@ final class TimelineConnectionNotice extends TimelineItem {
   int get hashCode => Object.hashAll([
     TimelineConnectionNotice,
     id,
+    deferred,
     seq,
     turnId,
     scope,
@@ -510,6 +547,7 @@ final class TimelineConnectionNotice extends TimelineItem {
 final class TimelineTurnOutcome extends TimelineItem {
   const TimelineTurnOutcome({
     required super.id,
+    super.deferred,
     required this.seq,
     this.turnId,
     this.inputId,
@@ -530,6 +568,7 @@ final class TimelineTurnOutcome extends TimelineItem {
       identical(this, other) ||
       other is TimelineTurnOutcome &&
           id == other.id &&
+          deferred == other.deferred &&
           seq == other.seq &&
           turnId == other.turnId &&
           inputId == other.inputId &&
@@ -541,6 +580,7 @@ final class TimelineTurnOutcome extends TimelineItem {
   int get hashCode => Object.hashAll([
     TimelineTurnOutcome,
     id,
+    deferred,
     seq,
     turnId,
     inputId,
@@ -554,6 +594,7 @@ final class TimelineTurnOutcome extends TimelineItem {
 final class TimelineStandaloneTool extends TimelineItem {
   TimelineStandaloneTool({
     required super.id,
+    super.deferred,
     required this.seq,
     this.turnId,
     required this.callId,
@@ -580,6 +621,7 @@ final class TimelineStandaloneTool extends TimelineItem {
       identical(this, other) ||
       other is TimelineStandaloneTool &&
           id == other.id &&
+          deferred == other.deferred &&
           seq == other.seq &&
           turnId == other.turnId &&
           callId == other.callId &&
@@ -594,6 +636,7 @@ final class TimelineStandaloneTool extends TimelineItem {
   int get hashCode => Object.hashAll([
     TimelineStandaloneTool,
     id,
+    deferred,
     seq,
     turnId,
     callId,
@@ -748,29 +791,54 @@ final class FallbackMemberHead extends MemberHeadKind {
 final class WorkMemberDetail {
   const WorkMemberDetail(
     this.member, {
-    this.contents = const [],
-    this.catalogs = const [],
+    this.start,
+    this.latest,
     this.stages = const [],
     this.next,
   });
 
-  final WorkGroupMember member;
-  final List<String> catalogs;
+  final WorkGroupMember? member;
+  final WorkMemberStage? start;
+  final WorkMemberStage? latest;
   final List<WorkMemberStage> stages;
-  final List<BodyRef> contents;
   final String? next;
+}
+
+sealed class EventContent {
+  const EventContent();
+}
+
+final class InlineEventContent extends EventContent {
+  const InlineEventContent(this.value);
+  final Object? value;
+}
+
+final class ReferencedEventContent extends EventContent {
+  const ReferencedEventContent(this.reference);
+  final BodyRef reference;
+}
+
+final class InvalidEventContent extends EventContent {
+  const InvalidEventContent(this.reason);
+  final String reason;
 }
 
 final class WorkMemberStage {
   const WorkMemberStage({
     required this.seq,
+    required this.eventId,
     required this.contract,
     required this.data,
+    required this.contents,
+    this.catalog,
   });
 
   final int seq;
+  final String eventId;
   final String contract;
-  final Object? data;
+  final EventContent data;
+  final List<BodyRef> contents;
+  final String? catalog;
 }
 
 final class WorkMemberContentPage {
@@ -872,6 +940,7 @@ BodyRef _workBodyRef(Map<String, Object?> json) => BodyRef(
   bodyId: json['bodyId'] as String,
   ownerEventId: json['ownerEventId'] as String,
   bodyKey: json['bodyKey'] as String,
+  logicalKey: json['logicalKey'] as String?,
   role: json['role'] as String,
   byteLength: json['byteLength'] as int,
   mediaType: json['mediaType'] as String?,

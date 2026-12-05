@@ -519,11 +519,8 @@ impl HistoryReader {
         reference: crate::timeline::WorkMemberRef,
         cursor: Option<String>,
     ) -> Result<crate::timeline::WorkMemberDetail> {
-        use crate::timeline::{WorkMemberDetail, merge_work_group_member};
-        // The smaller input budget leaves room for typed fields and JSON escaping
-        // when inline data is encoded for transport. Payload bytes never enter it.
-        const INPUT_BUDGET: u32 = 128 * 1024;
-        const OUTPUT_BUDGET: usize = 1024 * 1024;
+        use crate::timeline::{WorkGroupMember, WorkMemberDetail, merge_work_group_member};
+
         self.run(move |reader| async move {
             let Token::WorkMember {
                 through,
@@ -534,16 +531,6 @@ impl HistoryReader {
             else {
                 return Err(HistoryError::InvalidCursor);
             };
-            let after = match cursor {
-                Some(cursor) => match reader.inner.codec.decode(&cursor)? {
-                    Token::WorkMemberDetail {
-                        reference: owner,
-                        after,
-                    } if owner == reference && after >= first_seq && after < upper => after,
-                    _ => return Err(HistoryError::InvalidCursor),
-                },
-                None => lower,
-            };
             let snapshot = reader.snapshot().await?;
             if through > snapshot.head || upper > through || first_seq <= lower || first_seq > upper
             {
@@ -553,88 +540,194 @@ impl HistoryReader {
                 .await?
                 .ok_or_else(|| HistoryError::NotFound("work group member".into()))?;
             let ids = serde_json::to_string(&[&anchor.id])?;
-            let prior = if anchor.needs_prior && after == lower {
-                db::prior_work_calls(
-                    &snapshot.tx,
-                    &ids,
-                    lower,
-                    0,
-                    INPUT_BUDGET,
-                    db::WorkProjection::Detail,
-                )
-                .await?
-            } else {
-                Vec::new()
+            let mut detail = WorkMemberDetail {
+                member: None,
+                start: None,
+                latest: None,
+                stages: Vec::new(),
+                next: None,
             };
-            let rows = db::work_member_events(
-                &snapshot.tx,
-                &ids,
-                after,
-                upper,
-                INPUT_BUDGET,
-                db::WorkProjection::Detail,
-            )
-            .await?;
-            let next = match rows.last() {
-                Some(last) if last.has_more && last.record.seq < upper => {
-                    Some(reader.inner.codec.encode(Token::WorkMemberDetail {
-                        reference,
-                        after: last.record.seq,
-                    })?)
-                }
-                _ => None,
-            };
-            let mut member = None;
-            let mut contents = Vec::new();
-            let mut catalogs = Vec::new();
-            let mut stages = Vec::new();
             let mut read_rows = 0;
             let mut read_bytes = 0;
-            for row in prior.into_iter().chain(rows) {
-                read_rows += 1;
-                read_bytes += row.record.payload_json.len();
-                let owner = row.record.event_id.clone();
-                let (next_member, has_content_catalog, stage) =
-                    read_work_member(row, &mut contents)?;
-                stages.extend(stage);
-                if has_content_catalog {
-                    catalogs.push(reader.inner.codec.encode(Token::MemberContents {
-                        event_id: owner,
+            if let Some(cursor) = cursor {
+                let Token::WorkMemberDetail {
+                    reference: owner,
+                    after,
+                } = reader.inner.codec.decode(&cursor)?
+                else {
+                    return Err(HistoryError::InvalidCursor);
+                };
+                if owner != reference || after < lower || after >= upper {
+                    return Err(HistoryError::InvalidCursor);
+                }
+                let rows = db::work_member_events(
+                    &snapshot.tx,
+                    &ids,
+                    after,
+                    upper,
+                    128 * 1024,
+                    db::WorkProjection::Detail,
+                )
+                .await?;
+                for row in rows {
+                    read_rows += 1;
+                    read_bytes += row.record.payload_json.len();
+                    let has_more = row.has_more && row.record.seq < upper;
+                    let after = row.record.seq;
+                    detail
+                        .stages
+                        .push(reader.member_stage(&row.record, through)?);
+                    detail.next = has_more
+                        .then(|| {
+                            reader.inner.codec.encode(Token::WorkMemberDetail {
+                                reference: reference.clone(),
+                                after,
+                            })
+                        })
+                        .transpose()?;
+                }
+            } else {
+                // Search backwards by the member's indexes. A damaged revision can be
+                // inspected as a stage but cannot overwrite the last valid public card.
+                let mut tail = upper;
+                let mut invalid = None;
+                let latest = loop {
+                    let rows =
+                        db::latest_work_revisions(&snapshot.tx, &anchor.id, lower, tail, 1).await?;
+                    let Some(row) = rows.into_iter().next() else {
+                        break invalid
+                            .ok_or_else(|| HistoryError::NotFound("work group member".into()))?;
+                    };
+                    read_rows += 1;
+                    read_bytes += row.record.payload_json.len();
+                    let member = read_work_member(&row);
+                    if !matches!(member, WorkGroupMember::Fallback { .. }) {
+                        break (row, member);
+                    }
+                    tail = row.record.seq.saturating_sub(1);
+                    if invalid.is_none() {
+                        invalid = Some((row, member));
+                    }
+                };
+                let (latest, member) = latest;
+                let mut member =
+                    project_work_card(&snapshot.tx, &latest, member, through, reader.database_id())
+                        .await?;
+                let has_stages = latest.record.seq > first_seq || read_rows > 1;
+                let start = if anchor.needs_prior {
+                    db::prior_work_calls(
+                        &snapshot.tx,
+                        &ids,
+                        lower,
+                        0,
+                        128 * 1024,
+                        db::WorkProjection::Detail,
+                    )
+                    .await?
+                    .into_iter()
+                    .next()
+                } else if latest.record.seq != first_seq {
+                    db::work_member_events(
+                        &snapshot.tx,
+                        &ids,
+                        first_seq - 1,
+                        first_seq,
+                        128 * 1024,
+                        db::WorkProjection::Detail,
+                    )
+                    .await?
+                    .into_iter()
+                    .next()
+                } else {
+                    None
+                };
+                if let Some(start) = start {
+                    read_rows += 1;
+                    read_bytes += start.record.payload_json.len();
+                    let mut start_member = project_work_card(
+                        &snapshot.tx,
+                        &start,
+                        read_work_member(&start),
                         through,
+                        reader.database_id(),
+                    )
+                    .await?;
+                    merge_work_group_member(&mut start_member, member);
+                    member = start_member;
+                    detail.start = Some(Box::new(reader.member_stage(&start.record, through)?));
+                }
+                if let WorkGroupMember::ToolCall {
+                    arguments,
+                    result_preview,
+                    bodies,
+                    ..
+                } = &mut member
+                    && latest.record.seq > first_seq
+                {
+                    for (key, inline) in [
+                        ("tool.arguments", arguments),
+                        ("tool.result", result_preview),
+                    ] {
+                        if inline.is_some()
+                            || bodies.iter().any(|body| {
+                                body.logical_key.as_deref().unwrap_or(&body.body_key) == key
+                            })
+                        {
+                            continue;
+                        }
+                        let Some(provider) = db::work_content_provider(
+                            &snapshot.tx,
+                            &anchor.id,
+                            first_seq..latest.record.seq,
+                            key,
+                        )
+                        .await?
+                        else {
+                            continue;
+                        };
+                        let Ok(envelope) = decode_event_envelope(&provider.record) else {
+                            continue;
+                        };
+                        if let Some(entry) = super::body::resolve_named_entry(
+                            &snapshot.tx,
+                            &provider.record,
+                            envelope,
+                            key,
+                            through,
+                            reader.database_id(),
+                        )
+                        .await?
+                        {
+                            if let Some(text) = entry.inline_text {
+                                *inline = Some(text);
+                            } else {
+                                bodies.push(crate::timeline::member_decoder::manifest_content(
+                                    &entry,
+                                    &provider.record.event_id,
+                                ));
+                            }
+                        }
+                    }
+                }
+                // The last real revision controls the public state. The stage cursor
+                // starts at the group's lower bound, excluding any cross-group start.
+                detail.latest = Some(Box::new(reader.member_stage(&latest.record, through)?));
+                detail.member = Some(Box::new(member));
+                if has_stages {
+                    detail.next = Some(reader.inner.codec.encode(Token::WorkMemberDetail {
+                        reference,
+                        after: lower,
                     })?);
                 }
-                if let Some(previous) = &mut member {
-                    merge_work_group_member(previous, next_member);
-                } else {
-                    member = Some(next_member);
-                }
             }
-            let member =
-                member.ok_or_else(|| HistoryError::NotFound("work group member".into()))?;
-            if matches!(
-                member,
-                crate::timeline::WorkGroupMember::ToolCall { .. }
-                    | crate::timeline::WorkGroupMember::Agent { .. }
-                    | crate::timeline::WorkGroupMember::Skill { .. }
-                    | crate::timeline::WorkGroupMember::FileChange { .. }
-            ) && stages.last().is_some_and(|stage| stage.seq == member.seq())
-            {
-                stages.pop();
-            }
-            let detail = WorkMemberDetail {
-                member: Box::new(member),
-                contents,
-                catalogs,
-                stages,
-                next,
-            };
             let encoded_bytes = serde_json::to_vec(&detail)?.len();
-            if encoded_bytes > OUTPUT_BUDGET {
+            if encoded_bytes > 1024 * 1024 {
                 return Err(HistoryError::Integrity(
                     "member detail exceeds the response budget".into(),
                 ));
             }
-            tracing::debug!(target: "conversation_work", work_detail_members = 1,
+            tracing::debug!(target: "conversation_work",
+                work_detail_members = usize::from(detail.member.is_some()),
                 work_read_rows = read_rows, work_read_payload_bytes = read_bytes,
                 work_returned_bytes = encoded_bytes, "history work member detail read");
             snapshot.tx.commit().await?;
@@ -643,51 +736,147 @@ impl HistoryReader {
         .await
     }
 
+    pub(crate) async fn named_catalog_content(
+        &self,
+        event: &HistoryEventRecord,
+        catalog: ContentCatalog,
+        key: &str,
+    ) -> Result<Option<HistoryBodyManifestEntry>> {
+        let owner = event.event_id.clone();
+        let seq = event.seq;
+        let key = key.to_owned();
+        self.run(move |reader| async move {
+            let snapshot = reader.snapshot().await?;
+            let stored = db::event(&snapshot.tx, &owner)
+                .await?
+                .filter(|record| record.record.seq == seq)
+                .ok_or(HistoryError::InvalidCursor)?;
+            if decode_event_envelope(&stored.record)?.content_catalog != Some(catalog) {
+                return Err(HistoryError::InvalidCursor);
+            }
+            let entry =
+                match super::body::catalog_named_body(&snapshot.tx, &owner, &key, catalog).await? {
+                    Some(body) => Some(
+                        super::body::catalog_entry(
+                            &snapshot.tx,
+                            &body,
+                            catalog,
+                            snapshot.head,
+                            reader.database_id(),
+                        )
+                        .await?,
+                    ),
+                    None => None,
+                };
+            snapshot.tx.commit().await?;
+            Ok(entry)
+        })
+        .await
+    }
+
+    pub(crate) fn content_catalog_ref(&self, event_id: String, through: u64) -> Result<String> {
+        self.inner
+            .codec
+            .encode(Token::MemberContents { event_id, through })
+    }
+
+    /// Reads logical entries of a product event with a declared external directory.
+    pub async fn event_contents(
+        &self,
+        event: &HistoryEventRecord,
+        through: u64,
+        cursor: Option<String>,
+    ) -> Result<(Vec<HistoryBodyManifestEntry>, Option<String>)> {
+        let catalog = self.content_catalog_ref(event.event_id.clone(), through)?;
+        let (_, entries, next) = self.logical_content_page(catalog, cursor).await?;
+        Ok((entries, next))
+    }
+
     pub(crate) async fn work_member_contents(
         &self,
         catalog: String,
         cursor: Option<String>,
     ) -> Result<crate::timeline::WorkMemberContentPage> {
-        let Token::MemberContents {
-            event_id,
-            through: _,
-        } = self.inner.codec.decode(&catalog)?
-        else {
-            return Err(HistoryError::InvalidCursor);
-        };
-        let page = self
-            .list_bodies(
-                event_id,
-                cursor,
-                HistoryDemand {
-                    max_rows: 32,
-                    max_bytes: 128 * 1024,
-                },
-            )
-            .await?;
+        let (owner, entries, next) = self.logical_content_page(catalog, cursor).await?;
         Ok(crate::timeline::WorkMemberContentPage {
-            next: page.next,
-            contents: page
-                .entries
-                .into_iter()
-                .filter(|entry| {
-                    !matches!(
-                        entry.body_key.as_str(),
-                        super::EVENT_DATA | super::EVENT_CONTENTS
-                    )
-                })
-                .map(|entry| crate::timeline::BodyRef {
-                    database_id: entry.reference.database_id,
-                    body_id: entry.reference.body_id,
-                    owner_event_id: entry.reference.owner_event_id,
-                    body_key: entry.body_key,
-                    role: entry.role.as_str().into(),
-                    byte_length: entry.reference.byte_length,
-                    media_type: entry.media_type,
-                    inline_text: None,
-                })
+            contents: entries
+                .iter()
+                .map(|entry| crate::timeline::member_decoder::manifest_content(entry, &owner))
                 .collect(),
+            next,
         })
+    }
+
+    pub(crate) async fn logical_content_page(
+        &self,
+        catalog: String,
+        cursor: Option<String>,
+    ) -> Result<(String, Vec<HistoryBodyManifestEntry>, Option<String>)> {
+        const ROWS: usize = 32;
+        const BYTES: usize = 128 * 1024;
+        self.run(move |reader| async move {
+            let Token::MemberContents { event_id, through } =
+                reader.inner.codec.decode(&catalog)?
+            else {
+                return Err(HistoryError::InvalidCursor);
+            };
+            let after = match cursor {
+                Some(cursor) => match reader.inner.codec.decode(&cursor)? {
+                    Token::ContentPage {
+                        catalog: owner,
+                        after,
+                    } if owner == catalog => Some(after),
+                    _ => return Err(HistoryError::InvalidCursor),
+                },
+                None => None,
+            };
+            let snapshot = reader.snapshot().await?;
+            let owner = db::event(&snapshot.tx, &event_id)
+                .await?
+                .filter(|event| event.record.seq <= through && through <= snapshot.head)
+                .ok_or(HistoryError::InvalidCursor)?;
+            let layout = decode_event_envelope(&owner.record)?
+                .content_catalog
+                .ok_or(HistoryError::InvalidCursor)?;
+            let bodies =
+                db::catalog_bodies(&snapshot.tx, &event_id, after, ROWS + 1, layout).await?;
+            let mut entries = Vec::new();
+            let mut continuation = None;
+            let mut encoded = 0usize;
+            for (index, body) in bodies.iter().take(ROWS).enumerate() {
+                let entry = super::body::catalog_entry(
+                    &snapshot.tx,
+                    body,
+                    layout,
+                    through,
+                    reader.database_id(),
+                )
+                .await?;
+                let next = (index + 1 < bodies.len())
+                    .then(|| {
+                        reader.inner.codec.encode(Token::ContentPage {
+                            catalog: catalog.clone(),
+                            after: body.ordinal,
+                        })
+                    })
+                    .transpose()?;
+                let content = crate::timeline::member_decoder::manifest_content(&entry, &event_id);
+                encoded += serde_json::to_vec(&content)?.len() + 1;
+                if encoded + next.as_ref().map_or(0, String::len) + 64 > BYTES {
+                    if entries.is_empty() {
+                        return Err(HistoryError::InvalidDemand(
+                            "single content descriptor exceeds byte demand".into(),
+                        ));
+                    }
+                    break;
+                }
+                entries.push(entry);
+                continuation = next;
+            }
+            snapshot.tx.commit().await?;
+            Ok((event_id, entries, continuation))
+        })
+        .await
     }
 
     pub async fn work_range_page(
@@ -1324,12 +1513,8 @@ impl HistoryReader {
             if !db::event_exists(&snapshot.tx, &event_id).await? {
                 return Err(HistoryError::NotFound(event_id));
             }
-            let fetch_limit = demand.max_rows as usize + 2;
-            let all_bodies: Vec<_> = db::bodies(&snapshot.tx, &event_id, after, fetch_limit)
-                .await?
-                .into_iter()
-                .filter(|body| is_public_body_key(&body.key))
-                .collect();
+            let fetch_limit = demand.max_rows as usize + 1;
+            let all_bodies = db::public_bodies(&snapshot.tx, &event_id, after, fetch_limit).await?;
             snapshot.tx.commit().await?;
 
             let mut entries = Vec::new();
@@ -1409,14 +1594,60 @@ impl HistoryReader {
                 .ok_or_else(|| HistoryError::NotFound(reference.body_id.clone()))?;
             validate_body_ref(&reference, &body)?;
             require_public_body(&body)?;
-            let bytes = db::window(&tx, &body, offset, length).await?;
+            let remaining = reference.byte_length.checked_sub(offset).ok_or_else(|| {
+                HistoryError::InvalidDemand("body read offset exceeds reference length".into())
+            })?;
+            let bytes = db::window(
+                &tx,
+                &body,
+                offset,
+                length.min(remaining.min(u64::from(u32::MAX)) as u32),
+            )
+            .await?;
             tx.commit().await?;
             Ok(HistoryBodyWindow {
                 offset,
                 bytes,
-                total_length: body.length,
+                total_length: reference.byte_length,
                 media_type: body.media_type,
             })
+        })
+        .await
+    }
+
+    pub(super) async fn read_complete_body(
+        &self,
+        reference: HistoryEventBodyRef,
+    ) -> Result<Vec<u8>> {
+        if reference.database_id != self.database_id() || reference.byte_start != 0 {
+            return Err(HistoryError::InvalidCursor);
+        }
+        self.run(move |reader| async move {
+            let tx = reader.store.reader.begin().await?;
+            let body = db::owned_body(&tx, &reference.body_id)
+                .await?
+                .ok_or_else(|| HistoryError::NotFound(reference.body_id.clone()))?;
+            validate_body_ref(&reference, &body)?;
+            require_public_body(&body)?;
+            let bytes = if reference.byte_length == body.length {
+                db::read_verified_body(&tx, &body).await?
+            } else {
+                let mut bytes = Vec::new();
+                while (bytes.len() as u64) < reference.byte_length {
+                    let offset = bytes.len() as u64;
+                    let want = (reference.byte_length - offset).min(BODY_CHUNK_BYTES as u64) as u32;
+                    let window = db::window(&tx, &body, offset, want).await?;
+                    if window.len() != want as usize {
+                        return Err(HistoryError::Integrity(
+                            "history body range ended early".into(),
+                        ));
+                    }
+                    bytes.extend_from_slice(&window);
+                }
+                bytes
+            };
+            tx.commit().await?;
+            Ok(bytes)
         })
         .await
     }
@@ -1432,6 +1663,9 @@ impl HistoryReader {
                 .ok_or_else(|| HistoryError::NotFound(reference.body_id.clone()))?;
             validate_body_ref(&reference, &body)?;
             require_public_body(&body)?;
+            if reference.byte_length != body.length {
+                return Err(HistoryError::InvalidCursor);
+            }
             let mut hasher = Sha256::new();
             let mut offset = 0u64;
             while offset < body.length {
@@ -1535,115 +1769,110 @@ fn work_prior_ids(anchors: &[db::WorkMemberAnchor]) -> Result<Option<String>> {
     }
 }
 
-fn read_work_member(
-    mut row: db::WorkRecord,
-    contents: &mut Vec<crate::timeline::BodyRef>,
-) -> Result<(
-    crate::timeline::WorkGroupMember,
-    bool,
-    Option<crate::timeline::WorkMemberStage>,
-)> {
-    use crate::timeline::member_decoder::{decode_history_work_member, fallback_work_group_member};
-
-    let Ok(mut envelope) = decode_event_envelope(&row.record) else {
-        return Ok((
-            fallback_work_group_member(
-                &row.record,
-                row.member_id,
-                "Invalid work event payload".into(),
-            ),
-            false,
-            None,
-        ));
-    };
-    for reference in [&envelope.data_ref, &envelope.contents_ref]
-        .into_iter()
-        .flatten()
-    {
-        if reference.owner_event_id == row.record.event_id
-            && matches!(
-                reference.body_key.as_str(),
-                super::EVENT_DATA | super::EVENT_CONTENTS
-            )
-        {
-            contents.push(crate::timeline::BodyRef {
-                database_id: reference.database_id.clone(),
-                body_id: reference.body_id.clone(),
-                owner_event_id: reference.owner_event_id.clone(),
-                body_key: reference.body_key.clone(),
-                role: reference.body_key.clone(),
-                byte_length: reference.byte_length,
-                media_type: Some("application/json".into()),
-                inline_text: None,
+impl ReaderQuery {
+    fn member_stage(
+        &self,
+        record: &HistoryEventRecord,
+        through: u64,
+    ) -> Result<crate::timeline::WorkMemberStage> {
+        use crate::timeline::{
+            EventContent, WorkMemberStage,
+            member_decoder::{data_body_ref, manifest_content},
+        };
+        let Ok(envelope) = decode_event_envelope(record) else {
+            return Ok(WorkMemberStage {
+                seq: record.seq,
+                event_id: record.event_id.clone(),
+                contract: record.payload_schema.clone(),
+                data: EventContent::Invalid {
+                    reason: "Invalid work event payload".into(),
+                },
+                contents: Vec::new(),
+                catalog: None,
             });
-        }
-    }
-    if let Some(call) = row.member_id.strip_prefix("call:")
-        && row.record.call_id.as_deref().is_none_or(str::is_empty)
-    {
-        row.record.call_id = Some(call.to_owned());
-    }
-    if row.record.tool_name.as_deref().is_none_or(str::is_empty) {
-        row.record.tool_name = envelope.meta.tool.as_ref().map(|tool| tool.name.clone());
-    }
-    if matches!(
-        row.record.kind,
-        HistoryEventKind::ToolCompleted | HistoryEventKind::ToolBackgrounded
-    ) {
-        let count = envelope.bodies.len();
-        envelope.bodies.retain(|entry| {
-            is_public_body_key(&entry.key)
-                && entry
-                    .reference
-                    .as_ref()
-                    .is_none_or(|reference| is_public_body_key(&reference.body_key))
-        });
-        if envelope.bodies.len() != count {
-            row.record.payload_json = serde_json::to_string(&envelope)?;
-        }
-    }
-    let mut member = decode_history_work_member(&row.record, &envelope, &row.member_id)
-        .unwrap_or_else(|| {
-            fallback_work_group_member(&row.record, row.member_id, "Unhandled work event".into())
-        });
-    if let crate::timeline::WorkGroupMember::ToolCall {
-        arguments,
-        result_preview,
-        payload_json,
-        ..
-    } = &mut member
-    {
-        let mut redundant = false;
-        for entry in &mut envelope.bodies {
-            let inline = match entry.key.as_str() {
-                "tool.arguments" => arguments.as_ref(),
-                "tool.result" => result_preview.as_ref(),
-                _ => None,
-            };
-            if inline.is_some() && inline == entry.inline_text.as_ref() && entry.reference.is_none()
-            {
-                // Flutter consumes the typed value for this key. Keep the manifest
-                // entry in place to preserve order and metadata.
-                entry.inline_text = None;
-                redundant = true;
-            }
-        }
-        if redundant {
-            *payload_json = serde_json::to_string(&envelope)?;
-        }
-    }
-    let stage = envelope
-        .data_ref
-        .is_none()
-        .then_some(crate::timeline::WorkMemberStage {
-            seq: row.record.seq,
+        };
+        let data = match envelope.data_content()? {
+            EventData::Inline(data) => EventContent::Inline {
+                value: data.clone(),
+            },
+            EventData::Ref(reference) => EventContent::Ref {
+                reference: data_body_ref(reference),
+            },
+        };
+        let contents = envelope
+            .bodies
+            .iter()
+            .filter(|entry| super::body::is_public_manifest_entry(entry))
+            .map(|entry| manifest_content(entry, &record.event_id))
+            .collect();
+        let catalog = envelope
+            .content_catalog
+            .map(|_| {
+                self.inner.codec.encode(Token::MemberContents {
+                    event_id: record.event_id.clone(),
+                    through,
+                })
+            })
+            .transpose()?;
+        Ok(WorkMemberStage {
+            seq: record.seq,
+            event_id: record.event_id.clone(),
             contract: envelope
                 .meta
                 .presentation_contract
                 .unwrap_or(envelope.contract),
-            data: envelope.data,
+            data,
+            contents,
+            catalog,
+        })
+    }
+}
+
+fn read_work_member(row: &db::WorkRecord) -> crate::timeline::WorkGroupMember {
+    use crate::timeline::member_decoder::{decode_history_work_member, fallback_work_group_member};
+    // Keep internal body references out of both typed bodies and the open payload.
+    let decoded = super::body::public_event(row.record.clone())
+        .ok()
+        .and_then(|record| {
+            let envelope = decode_event_envelope(&record).ok()?;
+            decode_history_work_member(&record, &envelope, &row.member_id)
         });
-    Ok((member, envelope.has_content_catalog, stage))
+    decoded.unwrap_or_else(|| {
+        fallback_work_group_member(
+            &row.record,
+            row.member_id.clone(),
+            "Invalid or unsupported work event payload".into(),
+        )
+    })
+}
+
+async fn project_work_card(
+    tx: &DatabaseTransaction,
+    row: &db::WorkRecord,
+    member: crate::timeline::WorkGroupMember,
+    through: u64,
+    database_id: &str,
+) -> Result<crate::timeline::WorkGroupMember> {
+    use crate::timeline::member_decoder::{decode_history_work_member, work_card_content_keys};
+    let keys = work_card_content_keys(&member);
+    if keys.is_empty() {
+        return Ok(member);
+    }
+    let record = super::body::public_event(row.record.clone())?;
+    let mut envelope = decode_event_envelope(&record)?;
+    let Some(catalog) = envelope.content_catalog else {
+        return Ok(member);
+    };
+    for key in keys {
+        if let Some(body) =
+            super::body::catalog_named_body(tx, &record.event_id, key, catalog).await?
+        {
+            envelope
+                .bodies
+                .push(super::body::catalog_entry(tx, &body, catalog, through, database_id).await?);
+        }
+    }
+    Ok(decode_history_work_member(&record, &envelope, &row.member_id).unwrap_or(member))
 }
 
 fn require_public_body(body: &Body) -> Result<()> {
@@ -1671,7 +1900,6 @@ fn validate_body_ref(reference: &HistoryEventBodyRef, body: &Body) -> Result<()>
             .byte_start
             .checked_add(reference.byte_length)
             .is_none_or(|end| end > body.length)
-        || reference.byte_length != body.length
     {
         return Err(HistoryError::InvalidCursor);
     }
