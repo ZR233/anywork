@@ -11,7 +11,7 @@ impl StudioRuntime {
         crate::thread_assembler::delegation_models::DelegationModels {
             config: self.config_runtime.clone(),
             store: self.store.clone(),
-            performance: self.model_performance.clone(),
+            statistics: self.statistics.clone(),
         }
     }
 
@@ -47,7 +47,7 @@ impl StudioRuntime {
 mod projection {
     use crate::config::{ConfigPaths, ConfigRuntime, ConfigStore, StudioConfig};
     use crate::studio::storage::write_behind::ThreadWriteBehindWriter;
-    use crate::studio::{GlobalStatisticsProjection, ProductEventBus, StudioStore};
+    use crate::studio::{ProductEventBus, StatisticsService, StudioStore};
     use crate::thread_assembler::delegation_models::DelegationModels;
     use crate::{
         DelegationModelResult, GetDelegationModelRequest, GetDelegationModelsRequest,
@@ -126,13 +126,12 @@ mod projection {
         let store = StudioStore::open_memory().await?;
         let events =
             ProductEventBus::new(store.clone(), ThreadWriteBehindWriter::new(store.clone()));
-        let performance =
-            GlobalStatisticsProjection::new(store.clone(), events, "projection-test".into());
+        let statistics = StatisticsService::new(store.clone(), events, "projection-test".into());
         Ok(Projection {
             models: DelegationModels {
                 config,
                 store,
-                performance,
+                statistics,
             },
             _home: home,
         })

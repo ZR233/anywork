@@ -96,7 +96,6 @@ struct PerformanceMaterial {
 
 struct PerformanceObserver {
     stopping: tokio_util::sync::CancellationToken,
-    changed: Arc<tokio::sync::Notify>,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
@@ -166,7 +165,6 @@ impl GlobalStatisticsProjection {
             product_events,
             observer: Some(Arc::new(PerformanceObserver {
                 stopping: tokio_util::sync::CancellationToken::new(),
-                changed: Arc::new(tokio::sync::Notify::new()),
                 task: Mutex::new(None),
             })),
             project_lock: Arc::new(tokio::sync::Mutex::new(())),
@@ -348,10 +346,6 @@ impl GlobalStatisticsProjection {
             published.scoped_updated_at = unix_seconds();
         }
         let global = global_changed.then(|| published.global.clone());
-        drop(published);
-        if let Some(snapshot) = &global {
-            self.statistics.publish(snapshot);
-        }
         (global, events)
     }
 
@@ -397,7 +391,6 @@ impl GlobalStatisticsProjection {
             }
             published.global.clone()
         };
-        self.statistics.publish(&global);
         (Some(global), events)
     }
 
@@ -409,16 +402,12 @@ impl GlobalStatisticsProjection {
         )
     }
 
-    /// 归档或删除会话后发布领域更新。
-    pub(crate) async fn remove_session(&self, _root_thread_id: &str) -> Result<(), PureError> {
-        self.settle_session_removal(false).await
-    }
-
-    pub(crate) async fn delete_session(&self, _root_thread_id: &str) -> Result<(), PureError> {
-        self.settle_session_removal(true).await
-    }
-
-    async fn settle_session_removal(&self, require_persistence: bool) -> Result<(), PureError> {
+    /// Settle one committed directory change, even when call material has not advanced.
+    pub(crate) async fn settle_directory_change(
+        &self,
+        require_persistence: bool,
+    ) -> Result<(), PureError> {
+        let _guard = self.project_lock.lock().await;
         self.cache.advance();
         if let Err(error) = self.cache.persist(&self.store).await {
             if require_persistence {
@@ -426,7 +415,7 @@ impl GlobalStatisticsProjection {
             }
             tracing::warn!(error = %error, "model performance cache persist failed");
         }
-        self.emit_snapshot_after_flush();
+        self.project_locked(true, false).await;
         Ok(())
     }
 
@@ -506,15 +495,6 @@ impl GlobalStatisticsProjection {
         })
     }
 
-    /// Mark the single periodic observer dirty. A later reliable Summary is observed even when
-    /// no further model invocation occurs; neither notification performs a separate projection.
-    fn emit_snapshot_after_flush(&self) {
-        self.start_observer();
-        if let Some(observer) = &self.observer {
-            observer.changed.notify_one();
-        }
-    }
-
     fn start_observer(&self) {
         let Some(observer) = &self.observer else {
             return;
@@ -534,7 +514,6 @@ impl GlobalStatisticsProjection {
         }
         let mut progress = self.store.calls().subscribe_materials();
         let stopping = observer.stopping.clone();
-        let changed = observer.changed.clone();
         let mut owner = self.clone();
         owner.observer = None;
         let mut refresh = tokio::time::interval_at(
@@ -551,7 +530,6 @@ impl GlobalStatisticsProjection {
                         if change.is_err() { break; }
                         dirty = true;
                     },
-                    () = changed.notified() => dirty = true,
                     _ = refresh.tick() => {
                         if !dirty { continue; }
                         dirty = false;
@@ -604,12 +582,6 @@ impl GlobalStatisticsProjection {
         self.publish_locked_projection(true, true).await;
     }
 
-    /// 显式恢复目录后重投影费用可见性；不激活 Thread、不执行历史或修改计费事实。
-    pub(crate) async fn refresh_directory_visibility(&self) {
-        let _guard = self.project_lock.lock().await;
-        self.publish_locked_projection(true, false).await;
-    }
-
     /// 把一次投影读取发布到两个领域：全局性能事件 + 逐 root 作用域费用事件。
     ///
     /// 调用库读取、提交与发布在同 owner 内经 `project_lock` 串行：较旧的异步读取
@@ -619,10 +591,17 @@ impl GlobalStatisticsProjection {
         self.publish_locked_projection(false, false).await;
     }
 
+    async fn publish_locked_projection(&self, force_costs: bool, force_performance: bool) {
+        self.project_locked(force_costs, force_performance).await;
+        if let Err(error) = self.cache.persist(&self.store).await {
+            tracing::warn!(error = %error, "model performance cache persist failed");
+        }
+    }
+
     /// 读取、在同一次 `published` 锁内原子采用、再在锁外按 typed topics 发布变化事实。
     ///
     /// 全局与作用域在同一次锁内采用；锁内不 send/await，发布事实全部在锁外发出。
-    async fn publish_locked_projection(&self, force_costs: bool, force_performance: bool) {
+    async fn project_locked(&self, force_costs: bool, force_performance: bool) {
         let projection = self.read_projection(force_costs, force_performance).await;
         let flags = self.statistics_flags();
         let (global, scoped_events) = match projection {
@@ -632,15 +611,20 @@ impl GlobalStatisticsProjection {
                 self.commit_read_failure(flags.0, flags.1, request).await
             }
         };
+        self.publish_changes(global, scoped_events);
+    }
+
+    fn publish_changes(
+        &self,
+        global: Option<StudioModelPerformanceSnapshot>,
+        scoped_events: Vec<StudioSessionCostsState>,
+    ) {
         if let Some(global) = global {
+            self.statistics.publish(&global);
             let _ = self.product_events.emit_model_performance_state(global);
         }
         for state in scoped_events {
             self.product_events.emit_session_costs(state);
-        }
-        // 有界产品对象（revision/更新时间）只在投影前进点写盘；查询不写盘。
-        if let Err(error) = self.cache.persist(&self.store).await {
-            tracing::warn!(error = %error, "model performance cache persist failed");
         }
     }
 }
@@ -1110,6 +1094,7 @@ mod tests {
         let (initial, scoped) = owner.commit_projection(projection(), (false, false)).await;
         let initial = initial.expect("first projection must publish");
         assert!(scoped.is_empty());
+        owner.publish_changes(Some(initial.clone()), scoped);
         let feed = owner.subscribe_statistics();
         let first = feed.next().await?.expect("first publication");
         let scope = feed.open_scope(&first.owner_epoch, &first.feed_id, first.delivery_sequence)?;
@@ -1146,8 +1131,9 @@ mod tests {
         assert_eq!(scoped.len(), 1);
         assert!(scoped[0].cost.is_some());
 
-        let (pending, _) = owner.commit_projection(projection(), (true, false)).await;
+        let (pending, scoped) = owner.commit_projection(projection(), (true, false)).await;
         let pending = pending.expect("pending flag changes are public");
+        owner.publish_changes(Some(pending.clone()), scoped);
         assert!(Arc::ptr_eq(&initial.summaries, &pending.summaries));
         assert!(Arc::ptr_eq(&initial.history, &pending.history));
         let next = feed.next().await?.expect("status publication");
@@ -1160,8 +1146,9 @@ mod tests {
             performance: true,
             costs: true,
         };
-        let (failed, _) = owner.commit_read_failure(true, true, failed_request).await;
+        let (failed, scoped) = owner.commit_read_failure(true, true, failed_request).await;
         let failed = failed.expect("failure must publish");
+        owner.publish_changes(Some(failed.clone()), scoped);
         assert!(failed.read_failed);
         assert!(Arc::ptr_eq(&initial.summaries, &failed.summaries));
         let (duplicate_failure, scoped) =

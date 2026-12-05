@@ -214,9 +214,28 @@ async fn permanent_delete_revokes_agent_statistics_before_removing_the_ledger() 
         Some(AgentStatisticsEvent::Snapshot(_))
     ));
 
+    let db = runtime.store.database();
+    db.execute_unprepared(
+        "CREATE TRIGGER reject_statistics_delete BEFORE INSERT ON studio_objects
+         WHEN NEW.object_kind='modelPerformance'
+         BEGIN SELECT RAISE(ABORT,'statistics cache write rejected'); END",
+    )
+    .await?;
+    let error = runtime
+        .delete_thread("delete-statistics-root".into(), root.id.clone())
+        .await
+        .expect_err("strict delete must report persistence failure");
+    assert!(format!("{error:#}").contains("statistics cache write rejected"));
+    assert_eq!(
+        runtime.store.thread_delete(&root.id).await?.unwrap().phase,
+        DeletePhase::DataDeleted,
+    );
+    db.execute_unprepared("DROP TRIGGER reject_statistics_delete")
+        .await?;
     runtime
         .delete_thread("delete-statistics-root".into(), root.id.clone())
-        .await?;
+        .await?
+        .context("retry must finalize the original deletion")?;
 
     let revoked = runtime
         .query_agent_statistics(agent.clone())
@@ -3519,4 +3538,109 @@ mod recovery {
         }
         Ok(())
     }
+}
+
+#[tokio::test]
+async fn project_archive_settles_all_roots_once_without_new_call_material() -> Result<()> {
+    use crate::studio::storage::calls::{CallRetention, CallStatus};
+    use crate::{InferenceAccounting, InferenceBillingRecord, StudioProductTopic};
+
+    let temp = tempfile::tempdir()?;
+    let home = temp.path().join("home");
+    let _endpoint = configure(&home).await?;
+    let workspace = temp.path().join("workspace");
+    tokio::fs::create_dir_all(&workspace).await?;
+    let runtime = StudioRuntime::initialize(options(&home)).await?;
+    let project = runtime.open_project(&workspace).await?;
+    let events = &runtime.agent_facility.product_events;
+    let calls = runtime.store.calls();
+    let mut roots = Vec::new();
+    for id in ["cost-root-a", "cost-root-b"] {
+        let root = runtime.create_thread_with_id(id, &project.id, id).await?;
+        let billing: InferenceBillingRecord = serde_json::from_value(serde_json::json!({
+            "inferenceId": id,
+            "accountId": "fixture",
+            "modelId": "fixture",
+            "accounting": InferenceAccounting {
+                usage: crate::UsageReport { output_tokens: Some(10), ..Default::default() },
+                ..Default::default()
+            },
+            "timing": crate::InferenceTiming { response_millis: 100, ..Default::default() },
+            "recordedAt": crate::studio::unix_seconds(),
+        }))?;
+        let ticket =
+            calls.admit_billing(id, id, &billing, CallStatus::Committed, CallRetention::Turn)?;
+        let mut processed = calls.subscribe_processed_ticket();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            processed.wait_for(|done| *done >= ticket),
+        )
+        .await??;
+        roots.push(root.id);
+    }
+    let projection = runtime.statistics().global();
+    projection.initialize_projection().await;
+    let mut observed = Vec::new();
+    for id in &roots {
+        let prior = projection.session_costs_snapshot(id).await;
+        assert!(prior.cost.is_some(), "{id} must have materialized costs");
+        let receiver = events.subscribe_topic(&StudioProductTopic::SessionCosts {
+            root_thread_id: id.clone(),
+        });
+        observed.push((id, prior, receiver));
+    }
+    let db = runtime.store.database();
+    db.execute_unprepared(
+        "CREATE TABLE statistics_cache_writes (revision INTEGER);
+         CREATE TRIGGER statistics_cache_insert AFTER INSERT ON studio_objects
+         WHEN NEW.object_kind='modelPerformance'
+         BEGIN INSERT INTO statistics_cache_writes VALUES (json_extract(NEW.payload_json,'$.revision')); END;
+         CREATE TRIGGER statistics_cache_update AFTER UPDATE ON studio_objects
+         WHEN NEW.object_kind='modelPerformance'
+         BEGIN INSERT INTO statistics_cache_writes VALUES (json_extract(NEW.payload_json,'$.revision')); END;",
+    ).await?;
+    let versions = calls.subscribe_materials().borrow().versions;
+    runtime
+        .archive_project(&project.id)
+        .await?
+        .context("archive changed the project directory")?;
+    assert_eq!(calls.subscribe_materials().borrow().versions, versions);
+    let writes = db
+        .query_one(Statement::from_string(
+            DatabaseBackend::Sqlite,
+            "SELECT count(*) AS writes FROM statistics_cache_writes",
+        ))
+        .await?
+        .context("statistics cache write count")?;
+    assert_eq!(writes.try_get::<i64>("", "writes")?, 1);
+    for (id, prior, receiver) in &mut observed {
+        let hidden = projection.session_costs_snapshot(id).await;
+        assert!(
+            hidden.cost.is_none(),
+            "archived costs remain visible for {id}"
+        );
+        assert!(hidden.revision > prior.revision);
+        assert!(matches!(
+            receiver.try_recv()?.kind,
+            crate::StudioProductEventKind::SessionCostsChanged(state) if state == hidden
+        ));
+        assert_eq!(
+            receiver.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+        );
+    }
+
+    runtime.open_project(&workspace).await?;
+    for (id, prior, receiver) in &mut observed {
+        runtime.restore_thread((*id).clone()).await?;
+        let restored = projection.session_costs_snapshot(id).await;
+        assert_eq!(restored.cost, prior.cost);
+        assert!(matches!(
+            receiver.try_recv()?.kind,
+            crate::StudioProductEventKind::SessionCostsChanged(state) if state == restored
+        ));
+    }
+    assert_eq!(calls.subscribe_materials().borrow().versions, versions);
+    runtime.shutdown_runtime().await?;
+    Ok(())
 }

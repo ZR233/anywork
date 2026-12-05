@@ -100,8 +100,10 @@ pub(crate) use shutdown_progress::ShutdownProgressBus;
 pub(crate) use skill_catalog::SkillCatalogRuntime;
 pub use skill_catalog::{SkillSearchResult, SkillsStateSnapshot};
 pub use ssh::{SshPasswordUpdate, SshServerRuntimeEntry};
+#[cfg(feature = "benchmarks")]
+pub(crate) use statistics::GlobalStatisticsProjection;
+pub(crate) use statistics::StatisticsService;
 pub use statistics::{AgentStatisticsEvent, AgentStatisticsFeed};
-pub(crate) use statistics::{GlobalStatisticsProjection, StatisticsService};
 use thread_title::ThreadTitleTasks;
 pub(crate) use updater::StudioUpdateRuntime;
 pub use updater::{
@@ -266,7 +268,6 @@ pub struct StudioRuntime {
     /// Short local CLI probe; owns its operation and supervised cleanup.
     acp_detection: acp_detection::AcpLocalDetectionRuntime,
     /// 全局性能/费用投影的句柄：与 `statistics` 内的 owner 共享同一 cache 与 feed。
-    model_performance: GlobalStatisticsProjection,
     /// 唯一的统计服务：按 Agent 的写端、读端与订阅。
     statistics: StatisticsService,
     updater: StudioUpdateRuntime,

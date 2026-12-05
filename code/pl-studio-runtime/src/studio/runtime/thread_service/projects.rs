@@ -500,9 +500,10 @@ impl StudioRuntime {
             .await?;
         self.archive_published(&mut archive).await?;
         self.forget_project_lsp_probe(&project).await;
-        for thread_id in &thread_ids {
-            self.model_performance.remove_session(thread_id).await?;
-        }
+        self.statistics
+            .global()
+            .settle_directory_change(false)
+            .await?;
         Ok(Some(project))
     }
 

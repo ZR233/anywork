@@ -76,7 +76,7 @@ mod tests {
     use crate::studio::runtime::bot_archive_test_host::BotArchiveTestHost;
 
     #[tokio::test]
-    async fn settings_reload_publishes_each_model_catalog_revision_once() -> Result<()> {
+    async fn settings_reload_publishes_each_settings_and_catalog_revision_once() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let host = BotArchiveTestHost::new(temp.path()).await?;
         let runtime = &host.runtime;
@@ -89,18 +89,24 @@ mod tests {
         runtime.publish_settings_state()?;
 
         let mut revisions = Vec::new();
+        let mut settings_revisions = Vec::new();
         loop {
             match events.try_recv() {
-                Ok(event) => {
-                    if let StudioProductEventKind::ModelCatalogStateChanged(snapshot) = event.kind {
-                        revisions.push(snapshot.state.revision());
+                Ok(event) => match event.kind {
+                    StudioProductEventKind::ModelCatalogStateChanged(snapshot) => {
+                        revisions.push(snapshot.state.revision())
                     }
-                }
+                    StudioProductEventKind::SettingsConfigStateChanged(snapshot) => {
+                        settings_revisions.push(snapshot.state.revision())
+                    }
+                    _ => {}
+                },
                 Err(tokio::sync::broadcast::error::TryRecvError::Empty) => break,
                 Err(error) => return Err(error.into()),
             }
         }
         assert_eq!(revisions, [reloaded.catalog.revision]);
+        assert_eq!(settings_revisions, [reloaded.config.revision]);
         runtime.shutdown_runtime().await?;
         Ok(())
     }

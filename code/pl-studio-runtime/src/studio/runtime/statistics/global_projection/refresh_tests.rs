@@ -250,7 +250,7 @@ async fn changes_wait_for_the_next_period_and_idle_periods_do_not_publish() -> a
     assert!(!owner.snapshot().await.statistics_gap);
 
     tokio::time::pause();
-    owner.emit_snapshot_after_flush();
+    owner.start_observer();
     store.calls().mark_statistics_gap();
     // A status-only material change needs no asynchronous SQL read. Let the real observer
     // consume its wakeups without advancing the clock: immediate publication is a failure.
