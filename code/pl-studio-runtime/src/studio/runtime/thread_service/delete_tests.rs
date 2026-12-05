@@ -3755,8 +3755,9 @@ async fn project_archive_settles_all_roots_once_without_new_call_material() -> R
         other_events.try_recv()?.kind,
         crate::StudioProductEventKind::SessionCostsChanged(state) if state == other
     ));
-    calls_db.execute_raw(replace_rollup(original)).await?;
-    calls_db.close().await?;
+    calls_db
+        .execute_raw(replace_rollup(original.clone()))
+        .await?;
     let recovered =
         tokio::time::timeout(std::time::Duration::from_secs(5), failed_events.recv()).await??;
     let crate::StudioProductEventKind::SessionCostsChanged(recovered) = recovered.kind else {
@@ -3776,6 +3777,28 @@ async fn project_archive_settles_all_roots_once_without_new_call_material() -> R
     assert!(matches!(
         other_events.try_recv(),
         Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
+
+    let mut statistics_events = events.subscribe_topic(&StudioProductTopic::ModelPerformance);
+    let global_before = projection.snapshot().await;
+    calls_db.execute_raw(replace_rollup("{".into())).await?;
+    projection.initialize_projection().await;
+    let failed_global = projection.snapshot().await;
+    assert!(failed_global.read_failed);
+    assert!(matches!(
+        statistics_events.try_recv()?.kind,
+        crate::StudioProductEventKind::ModelPerformanceStateChanged(state)
+            if state == failed_global
+    ));
+    calls_db.execute_raw(replace_rollup(original)).await?;
+    calls_db.close().await?;
+    let recovered =
+        tokio::time::timeout(std::time::Duration::from_secs(10), statistics_events.recv())
+            .await??;
+    assert!(matches!(
+        recovered.kind,
+        crate::StudioProductEventKind::ModelPerformanceStateChanged(state)
+            if !state.read_failed && state.summaries == global_before.summaries
     ));
     assert_eq!(calls.subscribe_materials().borrow().versions, versions);
     runtime.shutdown_runtime().await?;

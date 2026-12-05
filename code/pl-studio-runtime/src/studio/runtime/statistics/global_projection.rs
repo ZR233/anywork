@@ -43,6 +43,10 @@ use crate::{PureError, StudioSessionCostSnapshot, StudioSessionCostsState};
 /// 作用域费用缓存的条目上限；超限时优先淘汰已清除（`cost == None`）的最旧条目。
 const SCOPED_COST_LIMIT: usize = 256;
 const PROJECTION_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+// Up to one global read and three root reads per retry pass. Once a pass
+// spends its budget, let the next tick continue from the last attempted root.
+const RESTORE_READS_PER_TICK: usize = 3;
+const RETRY_PASS_BUDGET: std::time::Duration = std::time::Duration::from_millis(250);
 
 #[derive(Clone)]
 pub(crate) struct GlobalStatisticsProjection {
@@ -65,6 +69,7 @@ struct PublishedProjection {
     material_versions: Option<CallsMaterialVersions>,
     /// Failed requested categories are cleared only by adopting those actually read materials.
     failed_reads: StatisticsReadRequest,
+    failed_material_versions: CallsMaterialVersions,
     pending_restores: BTreeSet<String>,
     global: StudioModelPerformanceSnapshot,
     native_summaries: Vec<StudioModelPerformanceSummary>,
@@ -120,6 +125,7 @@ struct PerformanceProjection {
 #[derive(Debug)]
 struct ProjectionReadFailure {
     request: StatisticsReadRequest,
+    versions: CallsMaterialVersions,
     error: PureError,
 }
 
@@ -209,6 +215,7 @@ impl GlobalStatisticsProjection {
                     costs: false,
                     performance: false,
                 },
+                failed_material_versions: CallsMaterialVersions::default(),
                 pending_restores: BTreeSet::new(),
                 global,
                 native_summaries: Vec::new(),
@@ -490,45 +497,106 @@ impl GlobalStatisticsProjection {
         self.cache.persist(&self.store).await
     }
 
-    async fn adopt_restored_cost(&self, root: &str) {
-        let read = self.store.calls().read_session_cost_rollup(root).await;
-        // A directory commit can land while SQLite is reading. Never republish an
-        // archived or deleted session while its command is waiting for project_lock.
-        let visible = self
-            .store
+    fn session_is_visible(&self, root: &str) -> bool {
+        self.store
             .catalog()
             .get_session(root)
-            .is_some_and(|session| !session.archived);
+            .is_some_and(|session| !session.archived)
+    }
+
+    async fn adopt_restored_cost(&self, root: &str) {
+        let read = if self.session_is_visible(root) {
+            Some(self.store.calls().read_session_cost_rollup(root).await)
+        } else {
+            None
+        };
         let mut published = self.published.lock().await;
         let (cost, failed) = match read {
-            _ if !visible => {
-                published.pending_restores.remove(root);
-                (None, false)
-            }
-            Ok(rollup) => {
+            // A directory commit can land while SQLite is reading.
+            Some(Ok(rollup)) if self.session_is_visible(root) => {
                 published.pending_restores.remove(root);
                 (rollup.as_ref().map(session_cost_snapshot), false)
             }
-            Err(error) => {
+            Some(Err(error)) if self.session_is_visible(root) => {
                 if published.pending_restores.insert(root.to_owned()) {
                     tracing::warn!(%error, root, "restored session costs could not be read");
                 }
                 (None, true)
             }
+            _ => {
+                published.pending_restores.remove(root);
+                (None, false)
+            }
         };
         let event = published.update_directory_cost(root, cost, failed);
         evict_cleared(&mut published);
         drop(published);
-        if let Some(event) = event {
-            self.product_events.emit_session_costs(event);
-        }
+        self.publish_changes(None, event);
     }
 
-    async fn retry_restored_costs_locked(&self) {
-        let pending = self.published.lock().await.pending_restores.clone();
-        for root in pending {
-            self.adopt_restored_cost(&root).await;
+    async fn retry_reads(
+        &self,
+        cursor: &mut Option<String>,
+        dirty: bool,
+        stopping: &tokio_util::sync::CancellationToken,
+    ) -> (bool, bool) {
+        let started = tokio::time::Instant::now();
+        let (failed_before, roots_before);
+        {
+            let _guard = self.project_lock.lock().await;
+            let published = self.published.lock().await;
+            failed_before = published.failed_reads;
+            roots_before = published.pending_restores.len();
+            drop(published);
+            if !stopping.is_cancelled()
+                && (dirty || failed_before.costs || failed_before.performance)
+            {
+                self.publish_locked_projection(failed_before.costs, failed_before.performance)
+                    .await;
+            }
         }
+        let mut attempted = BTreeSet::new();
+        for index in 0..RESTORE_READS_PER_TICK {
+            // Give scoped reads a turn even if the global read spent the budget.
+            if index > 0 && started.elapsed() >= RETRY_PASS_BUDGET {
+                break;
+            }
+            // Recheck under the same lock as archive, restore and full adoption.
+            let _guard = self.project_lock.lock().await;
+            if stopping.is_cancelled() {
+                break;
+            }
+            let next = {
+                let published = self.published.lock().await;
+                let pending = &published.pending_restores;
+                cursor
+                    .as_ref()
+                    .and_then(|last| {
+                        pending
+                            .range::<String, _>((
+                                std::ops::Bound::Excluded(last),
+                                std::ops::Bound::Unbounded,
+                            ))
+                            .next()
+                    })
+                    .or_else(|| pending.first())
+                    .cloned()
+            };
+            let Some(next) = next else { break };
+            if !attempted.insert(next.clone()) {
+                break;
+            }
+            self.adopt_restored_cost(&next).await;
+            *cursor = Some(next);
+        }
+        let published = self.published.lock().await;
+        let remaining = published.failed_reads.costs
+            || published.failed_reads.performance
+            || !published.pending_restores.is_empty();
+        let progressed = (failed_before.costs && !published.failed_reads.costs)
+            || (failed_before.performance && !published.failed_reads.performance)
+            || published.pending_restores.len() < roots_before;
+        (remaining, progressed)
     }
 
     async fn read_projection(
@@ -538,12 +606,22 @@ impl GlobalStatisticsProjection {
     ) -> Result<PerformanceProjection, ProjectionReadFailure> {
         let calls = self.store.calls();
         let versions = calls.subscribe_materials().borrow().versions;
-        let previous = self.published.lock().await.material_versions;
-        let costs = force_costs || previous.is_none_or(|old| old.costs != versions.costs);
-        let request = StatisticsReadRequest {
-            costs,
-            performance: force_performance
-                || previous.is_none_or(|old| old.performance != versions.performance),
+        let request = {
+            let published = self.published.lock().await;
+            let needs_costs = published
+                .material_versions
+                .is_none_or(|old| old.costs != versions.costs)
+                && (!published.failed_reads.costs
+                    || published.failed_material_versions.costs != versions.costs);
+            let needs_performance = published
+                .material_versions
+                .is_none_or(|old| old.performance != versions.performance)
+                && (!published.failed_reads.performance
+                    || published.failed_material_versions.performance != versions.performance);
+            StatisticsReadRequest {
+                costs: force_costs || needs_costs,
+                performance: force_performance || needs_performance,
+            }
         };
         if !request.costs && !request.performance {
             return Ok(PerformanceProjection {
@@ -562,6 +640,7 @@ impl GlobalStatisticsProjection {
             .await
             .map_err(|error| ProjectionReadFailure {
                 request,
+                versions,
                 error: memory_error(error),
             })?;
         let performance = match (read.history, read.summary, read.native_summary) {
@@ -574,6 +653,7 @@ impl GlobalStatisticsProjection {
             _ => {
                 return Err(ProjectionReadFailure {
                     request,
+                    versions,
                     error: PureError::MemoryError("incomplete statistics material read".into()),
                 });
             }
@@ -621,6 +701,9 @@ impl GlobalStatisticsProjection {
         refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         *slot = Some(handle.spawn(async move {
             let mut dirty = false;
+            let mut cursor = None;
+            let mut retry_after = tokio::time::Instant::now();
+            let mut backoff = PROJECTION_REFRESH_INTERVAL;
             loop {
                 tokio::select! {
                     () = stopping.cancelled() => break,
@@ -629,17 +712,33 @@ impl GlobalStatisticsProjection {
                         dirty = true;
                     },
                     _ = refresh.tick() => {
-                        if !dirty && owner.published.lock().await.pending_restores.is_empty() {
-                            continue;
-                        }
-                        let _guard = owner.project_lock.lock().await;
-                        if dirty {
-                            dirty = false;
+                        let retry_due = tokio::time::Instant::now() >= retry_after && {
+                            let state = owner.published.lock().await;
+                            state.failed_reads.costs || state.failed_reads.performance
+                                || !state.pending_restores.is_empty()
+                        };
+                        let materials_changed = std::mem::take(&mut dirty);
+                        if materials_changed {
                             // A commit racing the read stays unseen for the next period.
                             let _observed = progress.borrow_and_update().clone();
-                            owner.publish_locked_projection(false, false).await;
                         }
-                        owner.retry_restored_costs_locked().await;
+                        if retry_due {
+                            let (remaining, progressed) =
+                                owner.retry_reads(&mut cursor, materials_changed, &stopping).await;
+                            if progressed || !remaining {
+                                backoff = PROJECTION_REFRESH_INTERVAL;
+                            }
+                            if remaining {
+                                retry_after = tokio::time::Instant::now() + backoff;
+                                if !progressed {
+                                    backoff = (backoff * 2).min(std::time::Duration::from_secs(8));
+                                }
+                            } else {
+                                retry_after = tokio::time::Instant::now();
+                            }
+                        } else if materials_changed {
+                            owner.publish_projection().await;
+                        }
                     },
                 }
             }
@@ -665,7 +764,10 @@ impl GlobalStatisticsProjection {
             calls.mark_statistics_gap();
             tracing::warn!(%error, "failed to finish call statistics before final publication");
         }
-        self.publish_projection().await;
+        let _guard = self.project_lock.lock().await;
+        let failed = self.published.lock().await.failed_reads;
+        self.publish_locked_projection(failed.costs, failed.performance)
+            .await;
         Ok(())
     }
 
@@ -692,7 +794,6 @@ impl GlobalStatisticsProjection {
     async fn publish_projection(&self) {
         let _guard = self.project_lock.lock().await;
         self.publish_locked_projection(false, false).await;
-        self.retry_restored_costs_locked().await;
     }
 
     async fn publish_locked_projection(&self, force_costs: bool, force_performance: bool) {
@@ -710,7 +811,20 @@ impl GlobalStatisticsProjection {
         let flags = self.statistics_flags();
         let (global, scoped_events) = match projection {
             Ok(projection) => self.commit_projection(projection, flags).await,
-            Err(ProjectionReadFailure { error, request }) => {
+            Err(ProjectionReadFailure {
+                error,
+                request,
+                versions,
+            }) => {
+                {
+                    let mut published = self.published.lock().await;
+                    if request.costs {
+                        published.failed_material_versions.costs = versions.costs;
+                    }
+                    if request.performance {
+                        published.failed_material_versions.performance = versions.performance;
+                    }
+                }
                 tracing::warn!(error = %error, "model performance projection read failed");
                 self.commit_read_failure(flags.0, flags.1, request).await
             }
@@ -721,7 +835,7 @@ impl GlobalStatisticsProjection {
     fn publish_changes(
         &self,
         global: Option<StudioModelPerformanceSnapshot>,
-        scoped_events: Vec<StudioSessionCostsState>,
+        scoped_events: impl IntoIterator<Item = StudioSessionCostsState>,
     ) {
         if let Some(global) = global {
             self.statistics.publish(&global);

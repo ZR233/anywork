@@ -6,34 +6,17 @@ use super::super::StudioRuntime;
 
 impl StudioRuntime {
     pub(crate) fn publish_settings_state(&self) -> Result<()> {
-        // Keep Settings publication in commit order. The watch already holds the
-        // initial baseline and the most recent Settings revision delivered to observers.
-        self.config_runtime
-            .with_consistent_snapshot(|settings, catalog_state| {
-                let events = &self.agent_facility.product_events;
-                self.observations.model_catalog_publication.publish(
-                    events,
-                    catalog_state.revision,
-                    || super::super::settings_api::model_catalog_snapshot(settings, catalog_state),
-                )?;
-                if settings.revision > self.settings_updates.borrow().revision {
-                    let accounts = self
-                        .acp_accounts
-                        .settings_view(settings.revision, &settings.acp)?;
-                    let config =
-                        super::super::settings_api::settings_config_snapshot(settings, accounts)?;
-                    self.settings_updates.send_replace(settings.clone());
-                    events.emit_settings_config_state(crate::StudioSettingsConfigStateSnapshot {
-                        state: crate::ObservedResource::ready(
-                            config.revision,
-                            config.updated_at,
-                            config,
-                        ),
-                    });
-                }
-                Ok::<_, anyhow::Error>(())
-            })??;
-        Ok(())
+        let publication = &self.observations.model_catalog_publication;
+        let results = publication.publish_committed(
+            &self.config_runtime,
+            &self.agent_facility.product_events,
+            &self.acp_accounts,
+            &self.settings_updates,
+        )?;
+        if results.needs_retry() {
+            publication.retry.notify_one();
+        }
+        results.result()
     }
 
     /// 返回当前所有恢复问题的快照。

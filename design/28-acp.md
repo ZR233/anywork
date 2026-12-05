@@ -246,7 +246,7 @@ ACP v1 协议无标准执行中消息注入或并发排队语义，不启用不�
 
 ### 统计观测、费用归属与 AGY 测量
 
-ACP 和 Native 的统计入口最终进入同一 `StatisticsService`。ACP 保留实际接入、估算与对端报送的证据边界。会话归档与恢复按统一目录可见性投影显示费用，原 ACP 观测及双维账本事实继续由原写入路径持有。
+ACP 和 Native 的统计入口最终进入同一 `StatisticsService`。ACP 保留实际接入、估算与对端报送的证据边界。会话归档与恢复按统一目录可见性投影显示费用，原 ACP 观测及双维账本事实继续由原写入路径持有。费用展示按根读取已提交的账本汇总，无需枚举或激活 ACP 成员。恢复失败使用 [18.2.2](./18-studio-state.md#1822-统计观察与不可变读取) 的共享调度与关闭边界，根费用成功后由原主题更新。
 
 
 `pl-acp` 通过可选的 `OpenRequest.on_statistics_observation`（`OnStatisticsObservation`）交付协议边界的原始统计事实。会话在锁内确定事实归属，在锁外交付。回调使用 `try_send` 等非阻塞的有界受理方式。消费者按 run 匹配事实，首条用量或终态可以早于 `PromptStarted` 到达。User 和 Host 发给对端的 prompt 都产生统计记录。
