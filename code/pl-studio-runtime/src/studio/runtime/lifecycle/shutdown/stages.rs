@@ -314,7 +314,6 @@ pub(super) mod stage_order {
     pub(in crate::studio::runtime::lifecycle::shutdown) const PERSISTENCE: usize = 1;
     pub(in crate::studio::runtime::lifecycle::shutdown) const MODEL_CATALOG: usize = 2;
     pub(in crate::studio::runtime::lifecycle::shutdown) const RECOVERY: usize = 3;
-    pub(in crate::studio::runtime::lifecycle::shutdown) const MODEL_REFRESH: usize = 4;
     pub(in crate::studio::runtime::lifecycle::shutdown) const TITLE: usize = 5;
     pub(in crate::studio::runtime::lifecycle::shutdown) const LSP_STATE: usize = 10;
     pub(in crate::studio::runtime::lifecycle::shutdown) const LSP_STOP: usize = 11;

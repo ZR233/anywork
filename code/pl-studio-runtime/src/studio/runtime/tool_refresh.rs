@@ -108,10 +108,6 @@ impl CatalogSources {
             )),
             // Tool registration consumes the Mode frozen in this Thread; the next turn adopts catalog edits.
             StudioProductEventKind::ThreadModeCatalogChanged(_) => None,
-            StudioProductEventKind::ModelCatalogStateChanged(value) => Some((
-                "model-catalogs".into(),
-                model_catalog_witness(value.as_ref()),
-            )),
             StudioProductEventKind::McpCatalogChanged(value) => {
                 let key = match &value.scope {
                     crate::McpScope::Host => "mcp-catalog:host".to_owned(),
@@ -132,6 +128,7 @@ impl CatalogSources {
             StudioProductEventKind::ThreadDirectoryChanged(_)
             | StudioProductEventKind::AgentDirectoryChanged(_)
             | StudioProductEventKind::SettingsConfigStateChanged(_)
+            | StudioProductEventKind::ModelCatalogStateChanged(_)
             | StudioProductEventKind::RecoveryStateChanged(_)
             | StudioProductEventKind::ModelPerformanceStateChanged(_)
             | StudioProductEventKind::SessionCostsChanged(_)
@@ -151,46 +148,18 @@ impl CatalogSources {
     }
 }
 
-/// Secret-free identity of one published model directory observation.
-///
-/// The witness carries only directory facts that can change tool availability: account ids, the
-/// effective chat catalog slugs and whether the inventory behind them was replaced. Service-only
-/// slugs stay out of the effective chat catalog, so the inventory success watermark is what moves
-/// when a new observation replaces the cached one. Probe progress, status timestamps and failure
-/// text are excluded: they change without changing any installed tool, and a published directory
-/// that is unchanged must not replan the catalog again. No endpoint, header or credential enters
-/// the witness.
-fn model_catalog_witness(
-    value: &crate::protocol::StudioModelCatalogStateSnapshot,
-) -> serde_json::Value {
-    let accounts = value.state.value().map(|snapshot| {
-        snapshot
-            .accounts
-            .iter()
-            .map(|account| {
-                let mut models = account
-                    .effective_models
-                    .iter()
-                    .map(|model| model.model_id.as_str())
-                    .collect::<Vec<_>>();
-                models.sort_unstable();
-                let facts = serde_json::json!({
-                    "models": models,
-                    "supported": account.model_catalog.supported,
-                    "source": account.model_catalog.source,
-                    "inventorySuccessAt": account.model_catalog.last_success_at,
-                });
-                (account.account_id.clone(), facts)
-            })
-            .collect::<BTreeMap<_, _>>()
-    });
-    serde_json::json!({ "accounts": accounts })
-}
-
 #[derive(Clone, Default)]
 pub(super) struct ToolRefresh {
     task: background_task::BackgroundTaskSlot,
     stopping: tokio_util::sync::CancellationToken,
+    #[cfg(test)]
+    scans: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    #[cfg(test)]
+    prepared: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    #[cfg(test)]
+    configuration_checked: std::sync::Arc<tokio::sync::Notify>,
+    #[cfg(test)]
+    scanned: std::sync::Arc<tokio::sync::Notify>,
 }
 
 impl StudioRuntime {
@@ -202,7 +171,8 @@ impl StudioRuntime {
             return;
         }
         let stopping = self.tool_refresh.stopping.clone();
-        let mut settings = self.settings_updates.subscribe();
+        let mut settings = self.config_runtime.subscribe_settings();
+        let mut catalogs = self.config_runtime.subscribe_model_catalogs();
         let mut profiles = self.config_runtime.subscribe_agent_profiles();
         let mut events = self.agent_facility.product_events.subscribe_internal();
         let mut ssh_ready = self.ssh_manager.subscribe_ready();
@@ -220,7 +190,9 @@ impl StudioRuntime {
                     break;
                 }
                 settings.borrow_and_update();
-                if let Ok(revision) = runtime.config_runtime.native_runtime_revision() {
+                catalogs.borrow_and_update();
+                let native_revision = runtime.config_runtime.native_runtime_revision().ok();
+                if let Some(revision) = native_revision {
                     sources.0.insert("settings".into(), revision.to_string());
                 }
                 profiles.borrow_and_update();
@@ -236,6 +208,11 @@ impl StudioRuntime {
                         .0
                         .insert(format!("ssh-ready:{server}"), revision.to_string());
                 }
+                #[cfg(test)]
+                runtime
+                    .tool_refresh
+                    .scans
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let active = runtime
                     .sessions
                     .observed_threads()
@@ -344,6 +321,8 @@ impl StudioRuntime {
                         }
                     });
                 }
+                #[cfg(test)]
+                runtime.tool_refresh.scanned.notify_one();
                 tokio::select! {
                     () = stopping.cancelled() => break,
                     finished = tasks.join_next(), if !tasks.is_empty() => {
@@ -354,7 +333,25 @@ impl StudioRuntime {
                         let revision = sources.0.get("refresh").and_then(|value| value.parse::<u64>().ok()).unwrap_or_default().saturating_add(1);
                         sources.0.insert("refresh".into(), revision.to_string());
                     },
-                    changed = settings.changed() => if changed.is_err() { break; },
+                    open = async {
+                        loop {
+                            let changed = tokio::select! {
+                                changed = settings.changed() => changed,
+                                changed = catalogs.changed() => changed,
+                            };
+                            if changed.is_err() {
+                                break false;
+                            }
+                            // changed() marks the wake before reading the owner. A newer commit
+                            // can still wake us, even if it raced with this qualification read.
+                            let revision = runtime.config_runtime.native_runtime_revision().ok();
+                            #[cfg(test)]
+                            runtime.tool_refresh.configuration_checked.notify_one();
+                            if revision != native_revision {
+                                break true;
+                            }
+                        }
+                    } => if !open { break; },
                     changed = profiles.changed() => if changed.is_err() { break; },
                     changed = ssh_ready.changed() => if changed.is_err() { break; },
                     event = events.recv_catalog_change() => match event {
@@ -434,6 +431,10 @@ impl StudioRuntime {
         // The candidate and its fingerprint describe the same observed authorization.
         // Reading live bot configuration again could assemble a newer grant under this key.
         let bot_tools_enabled = sources.0.keys().any(|key| key.starts_with("bot-tools:"));
+        #[cfg(test)]
+        self.tool_refresh
+            .prepared
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         tracing::debug!(target: "thread_preparation", thread_id = %id, stage = "catalog_refresh", "starting");
         let attempt = cancellation.child_token();
         let result = {

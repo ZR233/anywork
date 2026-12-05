@@ -1511,10 +1511,13 @@ mod refresh_tests {
         host.mark_settings_revision(settings.revision);
         let mut updates = host.runtime.subscribe();
         host.start_watcher(factory.clone());
-        let settings = fixture
-            .config
-            .replace(settings.revision, settings.canonical_config().clone())?;
-        host.request_settings_reconcile(settings.revision);
+        let committed = fixture.config.update(settings.revision, |desired| {
+            let mut next = desired.clone();
+            next.instructions.user = "Reconcile after a settings change".into();
+            Ok(next)
+        })?;
+        assert!(committed.revision > settings.revision);
+        host.request_settings_reconcile(committed.revision);
         tokio::time::timeout(Duration::from_secs(5), async {
             updates.recv().await?;
             let _command = host.command_lock.lock().await;

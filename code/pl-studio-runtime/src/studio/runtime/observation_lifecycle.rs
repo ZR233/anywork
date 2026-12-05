@@ -88,7 +88,6 @@ pub(super) enum RuntimeObserver {
     Profiles,
     Persistence,
     Lsp,
-    ModelRefresh,
 }
 
 impl RuntimeObserver {
@@ -97,22 +96,19 @@ impl RuntimeObserver {
             Self::Profiles => "agentProfiles",
             Self::Persistence => "persistenceObserver",
             Self::Lsp => "lspState",
-            Self::ModelRefresh => "modelRefresh",
         }
     }
 }
 
 pub(super) struct RuntimeObservationOwner {
     root: ScopeOwner<ObservationCleanupError>,
+    configuration_closed: CancellationToken,
     profiles: ScopeOwner<ObservationCleanupError>,
     persistence_projection: ScopeOwner<ObservationCleanupError>,
     lsp_projection: ScopeOwner<ObservationCleanupError>,
-    model_refresh: ScopeOwner<ObservationCleanupError>,
-    pub(super) model_catalog_publication: super::model_refresh::ModelCatalogPublication,
     profiles_start: ObserverStart,
     persistence_start: ObserverStart,
     lsp_start: ObserverStart,
-    model_refresh_start: ObserverStart,
 }
 
 impl RuntimeObservationOwner {
@@ -125,13 +121,11 @@ impl RuntimeObservationOwner {
                 .child("persistenceObserver")
                 .expect("new observer root"),
             lsp_projection: scope.child("lspState").expect("new observer root"),
-            model_refresh: scope.child("modelRefresh").expect("new observer root"),
-            model_catalog_publication: Default::default(),
             root,
+            configuration_closed: CancellationToken::new(),
             profiles_start: ObserverStart::default(),
             persistence_start: ObserverStart::default(),
             lsp_start: ObserverStart::default(),
-            model_refresh_start: ObserverStart::default(),
         }
     }
 
@@ -140,7 +134,6 @@ impl RuntimeObservationOwner {
             RuntimeObserver::Profiles => &self.profiles,
             RuntimeObserver::Persistence => &self.persistence_projection,
             RuntimeObserver::Lsp => &self.lsp_projection,
-            RuntimeObserver::ModelRefresh => &self.model_refresh,
         }
     }
 
@@ -153,13 +146,17 @@ impl RuntimeObservationOwner {
             RuntimeObserver::Profiles => &self.profiles_start,
             RuntimeObserver::Persistence => &self.persistence_start,
             RuntimeObserver::Lsp => &self.lsp_start,
-            RuntimeObserver::ModelRefresh => &self.model_refresh_start,
         };
         start.get_or_init(self.child(observer).handle(), observer.label(), create)
     }
 
     pub(super) fn request_close(&self) {
+        self.configuration_closed.cancel();
         self.root.request_close();
+    }
+
+    pub(super) fn configuration_cancellation(&self) -> CancellationToken {
+        self.configuration_closed.clone()
     }
 
     pub(super) async fn close(

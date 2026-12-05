@@ -479,7 +479,6 @@ impl StudioRuntime {
             next.ui.pinned_thread_ids.retain(|id| !ids.contains(id));
             Ok(next)
         })?;
-        self.publish_settings_state()?;
         Ok(())
     }
 

@@ -77,7 +77,7 @@ impl StudioRuntime {
             .save_acp_definition(&account, request.expected_document_revision)?;
         let changed = previous != state.acp;
         // 连接身份若变化，旧代次在发布前被撤消；设置快照返回新的 connection revision。
-        self.run_settings_command(
+        self.settings_command_reply(
             request.operation_id,
             &state,
             changed,
@@ -109,7 +109,7 @@ impl StudioRuntime {
             }
         })?;
         let changed = true;
-        self.run_settings_command(
+        self.settings_command_reply(
             request.operation_id,
             &state,
             changed,

@@ -1,4 +1,4 @@
-//! Studio Settings 命令层：把各类设置更新请求写入配置 runtime 并发布 canonical snapshot。
+//! Studio Settings 命令与权威查询。
 
 mod account_usage;
 mod profiles;
@@ -28,9 +28,8 @@ mod view;
 use account_edit::invalid_settings_argument;
 pub(crate) use view::{
     account_model_catalog, account_settings, model_catalog_snapshot, model_catalog_state,
-    settings_config_snapshot, settings_state_response,
 };
-use view::{normalized_optional, normalized_string_list};
+use view::{normalized_optional, normalized_string_list, settings_config_snapshot};
 
 fn set_list_membership(list: &mut Vec<String>, id: String, present: bool) {
     let id = id.trim();
@@ -42,18 +41,26 @@ fn set_list_membership(list: &mut Vec<String>, id: String, present: bool) {
     }
 }
 
-impl StudioRuntime {
-    fn run_settings_command(
-        &self,
-        operation_id: String,
-        state: &crate::ConfigRuntimeSnapshot,
-        changed: bool,
-        effect: CommandEffectPoint,
-    ) -> Result<SettingsCommandReply> {
-        self.publish_settings_state()?;
-        self.settings_command_reply(operation_id, state, changed, effect)
-    }
+/// 调用方须持有配置提交边界，以便与同步更新的 ACP 连接代次对齐。
+fn project_settings_config(
+    acp: &super::acp_accounts::AcpAccountRuntime,
+    state: &crate::ConfigRuntimeSnapshot,
+) -> Result<crate::SettingsConfigSnapshot> {
+    let acp_accounts = acp.settings_view(state.revision, &state.acp)?;
+    settings_config_snapshot(state, acp_accounts)
+}
 
+pub(super) fn read_settings_config_state(
+    acp: &super::acp_accounts::AcpAccountRuntime,
+    state: &crate::ConfigRuntimeSnapshot,
+) -> Result<crate::StudioSettingsConfigStateSnapshot> {
+    let config = project_settings_config(acp, state)?;
+    Ok(crate::StudioSettingsConfigStateSnapshot {
+        state: crate::ObservedResource::ready(config.revision, config.updated_at, config),
+    })
+}
+
+impl StudioRuntime {
     async fn with_chatgpt_account_claim<T>(
         &self,
         intent: &crate::AccountAuthenticationIntent,
@@ -72,31 +79,13 @@ impl StudioRuntime {
         // 外层是命令边界错误，内层是投影错误；两层都保留为命令错误，不丢弃任何一层。
         self.config_runtime
             .with_consistent_snapshot(|state, catalog| {
-                let acp_accounts = self
-                    .acp_accounts
-                    .settings_view(state.revision, &state.acp)?;
-                settings_state_response(state, catalog, acp_accounts)
+                Ok(SettingsStateResponse {
+                    config: project_settings_config(&self.acp_accounts, state)?,
+                    catalog: model_catalog_snapshot(state, catalog)?,
+                })
             })
             .map_err(anyhow::Error::from)
             .flatten()
-    }
-
-    /// `SettingsConfig` topic 的单域 canonical 快照：与命令回执使用同一投影与同一序列化边界。
-    pub(super) fn read_settings_config_state(
-        &self,
-    ) -> Result<crate::StudioSettingsConfigStateSnapshot> {
-        let projected = self
-            .config_runtime
-            .with_consistent_snapshot(|state, _catalog| {
-                let acp_accounts = self
-                    .acp_accounts
-                    .settings_view(state.revision, &state.acp)?;
-                settings_config_snapshot(state, acp_accounts)
-            })?;
-        let config = projected?;
-        Ok(crate::StudioSettingsConfigStateSnapshot {
-            state: crate::ObservedResource::ready(config.revision, config.updated_at, config),
-        })
     }
 
     /// Reads the canonical built-in account and model catalog.
@@ -388,7 +377,6 @@ impl StudioRuntime {
                 changed = desired != &config;
                 Ok(config)
             })?;
-        self.publish_settings_state()?;
         if mark_skills_stale {
             self.skills.mark_all_stale().await;
         }
@@ -411,7 +399,7 @@ impl StudioRuntime {
                 config.runtime.permission_mode = mode;
                 Ok(config)
             })?;
-        self.run_settings_command(
+        self.settings_command_reply(
             request.operation_id,
             &state,
             changed,
@@ -421,7 +409,6 @@ impl StudioRuntime {
 
     pub async fn reload_settings(&self, expected_revision: u64) -> Result<SettingsStateResponse> {
         self.config_runtime.reload_from_disk(expected_revision)?;
-        self.publish_settings_state()?;
         self.skills.mark_all_stale().await;
         self.read_settings()
     }
@@ -459,7 +446,7 @@ impl StudioRuntime {
                 )?)
             })
             .await?;
-        self.run_settings_command(
+        self.settings_command_reply(
             request.operation_id,
             &state,
             true,
@@ -496,7 +483,7 @@ impl StudioRuntime {
                 next.models.accounts.insert(account_id.clone(), account);
                 Ok(next)
             })?;
-        self.run_settings_command(
+        self.settings_command_reply(
             request.operation_id,
             &state,
             changed,
@@ -524,7 +511,7 @@ impl StudioRuntime {
                 account.billing_policy = value;
                 Ok(next)
             })?;
-        self.run_settings_command(
+        self.settings_command_reply(
             request.operation_id,
             &state,
             changed,
@@ -592,7 +579,7 @@ impl StudioRuntime {
         let state = self
             .config_runtime
             .replace(request.expected_revision, next)?;
-        self.run_settings_command(
+        self.settings_command_reply(
             request.operation_id,
             &state,
             current.canonical_config() != state.canonical_config(),
@@ -626,7 +613,7 @@ impl StudioRuntime {
                 Ok(next)
             },
         )?;
-        self.run_settings_command(
+        self.settings_command_reply(
             request.operation_id,
             &state,
             changed,
@@ -651,7 +638,7 @@ impl StudioRuntime {
         self.chatgpt_auth
             .discard_account(&request.account_id)
             .await?;
-        self.run_settings_command(
+        self.settings_command_reply(
             request.operation_id,
             &state,
             current.canonical_config() != state.canonical_config(),

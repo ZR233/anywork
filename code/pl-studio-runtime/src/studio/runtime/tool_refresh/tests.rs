@@ -19,6 +19,105 @@ const BOT_TOOL_IDS: [&str; 4] = [
 ];
 const REFRESH_TIMEOUT: Duration = Duration::from_secs(10);
 
+#[tokio::test]
+async fn display_only_configuration_notifications_do_not_scan_threads() -> anyhow::Result<()> {
+    use pl_model::model::ModelDefinition;
+    use pl_model::protocol::discovery::{ModelCatalogQueryError, ModelCatalogQueryResult};
+    use std::sync::atomic::Ordering;
+
+    let home = tempfile::tempdir()?;
+    let provider = FixtureServer::start(Vec::new()).await?;
+    let settings = discovery_fixture::configuration(&provider)?;
+    let id = settings
+        .models
+        .accounts
+        .first_key_value()
+        .unwrap()
+        .0
+        .clone();
+    ConfigStore::new(ConfigPaths::from_config_dir(home.path())).save(&settings)?;
+    let runtime = StudioRuntime::initialize_acp_cli(crate::StudioRuntimeOptions {
+        host: crate::StudioHostKind::Cli,
+        ..options(home.path())
+    })
+    .await?;
+    let config = &runtime.config_runtime;
+    let refresh = &runtime.tool_refresh;
+    let checked =
+        || tokio::time::timeout(REFRESH_TIMEOUT, refresh.configuration_checked.notified());
+    let scanned = || tokio::time::timeout(REFRESH_TIMEOUT, refresh.scanned.notified());
+    let generation = config.model_catalog_generation(&id)?;
+    scanned().await?;
+    config.update(config.read()?.revision, |desired| {
+        let mut next = desired.clone();
+        next.ui.follow_active_turn = !next.ui.follow_active_turn;
+        Ok(next)
+    })?;
+    checked().await?;
+    let scans = refresh.scans.load(Ordering::Relaxed);
+    let prepared = refresh.prepared.load(Ordering::Relaxed);
+
+    for _ in 0..100 {
+        config.update(config.read()?.revision, |desired| {
+            let mut next = desired.clone();
+            next.ui.follow_active_turn = !next.ui.follow_active_turn;
+            Ok(next)
+        })?;
+        checked().await?;
+    }
+    let probe = config
+        .begin_model_catalog_probe(id.clone(), generation, "timeout".into())?
+        .context("timeout probe")?;
+    checked().await?;
+    config.finish_model_catalog_probe(probe, Err(ModelCatalogQueryError::Timeout))?;
+    checked().await?;
+    assert_eq!(refresh.scans.load(Ordering::Relaxed), scans);
+    assert_eq!(refresh.prepared.load(Ordering::Relaxed), prepared);
+
+    let probe = config
+        .begin_model_catalog_probe(id.clone(), generation, "success".into())?
+        .context("effective catalog probe")?;
+    checked().await?;
+    let identity = probe.query.identity().to_owned();
+    config.finish_model_catalog_probe(
+        probe,
+        Ok(ModelCatalogQueryResult::Updated {
+            identity,
+            etag: None,
+            models: vec![ModelDefinition::compatible("catalog-gate-model")],
+        }),
+    )?;
+    checked().await?;
+    scanned().await?;
+    assert!(refresh.scans.load(Ordering::Relaxed) > scans);
+    assert!(
+        config.read()?.config.models.accounts[&id]
+            .effective_catalog(None)?
+            .iter()
+            .any(|entry| entry.model.base.slug == "catalog-gate-model")
+    );
+    let scans = refresh.scans.load(Ordering::Relaxed);
+    let unchanged = config
+        .begin_model_catalog_probe(id.clone(), generation, "unchanged".into())?
+        .context("unchanged catalog probe")?;
+    checked().await?;
+    let identity = unchanged.query.identity().to_owned();
+    config.finish_model_catalog_probe(
+        unchanged,
+        Ok(ModelCatalogQueryResult::NotModified {
+            identity,
+            etag: None,
+        }),
+    )?;
+    checked().await?;
+    assert_eq!(refresh.scans.load(Ordering::Relaxed), scans);
+    runtime.tool_catalog_updates.notify_one();
+    scanned().await?;
+    assert!(refresh.scans.load(Ordering::Relaxed) > scans);
+    runtime.shutdown_runtime().await?;
+    Ok(())
+}
+
 #[test]
 fn cancelled_or_superseded_catalog_refresh_does_not_settle_the_attempt() {
     let cases = [

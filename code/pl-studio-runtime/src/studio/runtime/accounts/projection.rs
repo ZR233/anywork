@@ -2,27 +2,51 @@ use super::super::StudioRuntime;
 use crate::protocol::*;
 use anyhow::Result;
 use pl_model::config::AccountId;
+use tokio_util::sync::CancellationToken;
 use url::Url;
 
 use crate::account_usage::supports_account_usage;
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static TARGET_PROJECTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 pub(super) fn read(
     runtime: &StudioRuntime,
     target: &AccountObservationTarget,
 ) -> Result<AccountDomainFrame> {
-    match target {
+    read_changed(runtime, target, None, &[]).map(|frame| {
+        frame
+            .expect("a query without a previous revision always returns a frame")
+            .0
+    })
+}
+
+pub(super) fn read_changed(
+    runtime: &StudioRuntime,
+    target: &AccountObservationTarget,
+    previous: Option<Option<u64>>,
+    cancellation: &[&CancellationToken],
+) -> Result<Option<(AccountDomainFrame, Option<u64>)>> {
+    // These topics have per-target change clocks, while the wire stamp still represents
+    // the source revision used by existing command receipts and clients.
+    let frame = match target {
         AccountObservationTarget::ChatGptLogin { login_id } => {
             let snapshot = runtime.chatgpt_auth.read(login_id)?;
-            Ok(AccountDomainFrame::ChatGptLogin {
+            AccountDomainFrame::ChatGptLogin {
                 stamp: runtime
                     .resource_stamp(format!("chatgpt-login:{login_id}"), snapshot.revision),
                 snapshot,
-            })
+            }
         }
         AccountObservationTarget::Summaries => {
-            runtime
+            return runtime
                 .config_runtime
-                .with_account_projection(|config, _| {
+                .with_observed_snapshot(cancellation, |config, _| {
+                    if previous == Some(Some(config.revision)) {
+                        return Ok(None);
+                    }
                     let mut accounts = Vec::with_capacity(config.config.models.accounts.len());
                     let desired = config.canonical_config();
                     let account_catalog = desired
@@ -122,7 +146,7 @@ pub(super) fn read(
                             },
                         });
                     }
-                    Ok(AccountDomainFrame::Summaries {
+                    let frame = AccountDomainFrame::Summaries {
                         stamp: runtime.resource_stamp("settings", config.revision),
                         accounts,
                         acp_diagnostics: config
@@ -139,45 +163,67 @@ pub(super) fn read(
                                 message: "ACP定义无法加载，请检查文件格式和必填字段。".into(),
                             })
                             .collect(),
-                    })
-                })?
+                    };
+                    Ok(Some((frame, Some(config.revision))))
+                });
         }
-        AccountObservationTarget::Detail { identity } => runtime
-            .config_runtime
-            .with_account_projection(|config, _| {
-                let account = match identity {
-                    AccountIdentity::Native { account_id } => {
-                        let id = AccountId::new(account_id)?;
-                        config
-                            .canonical_config()
-                            .models
-                            .accounts
-                            .get(&id)
-                            .map(|account| {
-                                super::super::settings_api::account_settings(config, &id, account)
+        AccountObservationTarget::Detail { identity } => {
+            return runtime.config_runtime.with_account_projection(
+                identity,
+                cancellation,
+                |config, _, revisions| {
+                    let revision = revisions.map(|(settings, _)| settings);
+                    if previous == Some(revision) {
+                        return Ok(None);
+                    }
+                    #[cfg(test)]
+                    TARGET_PROJECTIONS.set(TARGET_PROJECTIONS.get() + 1);
+                    let account = match identity {
+                        AccountIdentity::Native { account_id } => {
+                            let id = AccountId::new(account_id)?;
+                            config
+                                .canonical_config()
+                                .models
+                                .accounts
+                                .get(&id)
+                                .map(|account| {
+                                    super::super::settings_api::account_settings(
+                                        config, &id, account,
+                                    )
                                     .map(Box::new)
                                     .map(AccountDetail::Native)
-                            })
-                            .transpose()?
-                    }
-                    AccountIdentity::Acp { account_id } => runtime
-                        .acp_accounts
-                        .settings_view(config.revision, &config.acp)?
-                        .into_iter()
-                        .find(|account| &account.account_id == account_id)
-                        .map(AccountDetail::Acp),
-                };
-                Ok(AccountDomainFrame::Detail {
-                    stamp: runtime.resource_stamp("settings", config.revision),
-                    identity: identity.clone(),
-                    account,
-                })
-            })?,
+                                })
+                                .transpose()?
+                        }
+                        AccountIdentity::Acp { account_id } => runtime
+                            .acp_accounts
+                            .account_settings_view(config.revision, &config.acp, account_id)?
+                            .map(AccountDetail::Acp),
+                    };
+                    let frame = AccountDomainFrame::Detail {
+                        stamp: runtime.resource_stamp("settings", config.revision),
+                        identity: identity.clone(),
+                        account,
+                    };
+                    Ok(Some((frame, revision)))
+                },
+            );
+        }
         AccountObservationTarget::Models { account_id } => {
             let id = AccountId::new(account_id)?;
-            runtime
-                .config_runtime
-                .with_account_projection(|config, catalog| {
+            let identity = AccountIdentity::Native {
+                account_id: account_id.clone(),
+            };
+            return runtime.config_runtime.with_account_projection(
+                &identity,
+                cancellation,
+                |config, catalog, revisions| {
+                    let revision = revisions.map(|(_, catalog)| catalog);
+                    if previous == Some(revision) {
+                        return Ok(None);
+                    }
+                    #[cfg(test)]
+                    TARGET_PROJECTIONS.set(TARGET_PROJECTIONS.get() + 1);
                     let value = config
                         .config
                         .models
@@ -187,45 +233,50 @@ pub(super) fn read(
                             let status = catalog.catalogs.get(&id).cloned().ok_or_else(|| {
                                 anyhow::anyhow!("account catalog status is missing")
                             })?;
-                            super::super::settings_api::account_model_catalog(account_id, account, status)
+                            super::super::settings_api::account_model_catalog(
+                                account_id, account, status,
+                            )
                         })
                         .transpose()?;
-                    Ok(AccountDomainFrame::Models {
+                    let frame = AccountDomainFrame::Models {
                         stamp: runtime.resource_stamp("model-catalog", catalog.revision),
                         account_id: account_id.clone(),
                         catalog: value,
-                    })
-                })?
+                    };
+                    Ok(Some((frame, revision)))
+                },
+            );
         }
         AccountObservationTarget::Usage => {
             let (revision, accounts) = runtime.account_usage.observations();
-            Ok(AccountDomainFrame::Usage {
+            AccountDomainFrame::Usage {
                 stamp: runtime.resource_stamp("account-usage", revision),
                 accounts,
-            })
+            }
         }
         AccountObservationTarget::AcpAuth => {
             let snapshot = runtime.acp_accounts.read_state();
-            Ok(AccountDomainFrame::AcpAuth {
+            AccountDomainFrame::AcpAuth {
                 stamp: runtime.resource_stamp("acp-auth", snapshot.revision),
                 snapshot,
-            })
+            }
         }
         AccountObservationTarget::AcpInstall => {
             let snapshot = runtime.acp_install.read_state();
-            Ok(AccountDomainFrame::AcpInstall {
+            AccountDomainFrame::AcpInstall {
                 stamp: runtime.resource_stamp("acp-install", snapshot.revision),
                 snapshot,
-            })
+            }
         }
         AccountObservationTarget::AcpLocalDetection => {
             let snapshot = runtime.read_acp_local_detection_state();
-            Ok(AccountDomainFrame::AcpLocalDetection {
+            AccountDomainFrame::AcpLocalDetection {
                 stamp: runtime.resource_stamp("acp-local-detection", snapshot.revision),
                 snapshot,
-            })
+            }
         }
-    }
+    };
+    Ok(Some((frame, None)))
 }
 
 fn display_endpoint(base_url: &str) -> Option<String> {

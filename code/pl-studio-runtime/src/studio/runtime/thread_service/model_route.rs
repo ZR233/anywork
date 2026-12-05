@@ -133,11 +133,6 @@ impl StudioRuntime {
                 Ok(updated) => {
                     confirmed_settings = updated;
                     mode_default_saved = true;
-                    if let Err(error) = self.publish_settings_state() {
-                        warning = Some(format!(
-                            "current Thread and Mode default were saved, but the Settings event was not published: {error}"
-                        ));
-                    }
                 }
                 Err(error) => {
                     default_changed = false;

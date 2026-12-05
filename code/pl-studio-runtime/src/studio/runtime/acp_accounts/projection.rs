@@ -60,32 +60,58 @@ impl AcpAccountRuntime {
         }
         let mut accounts = Vec::with_capacity(config.definitions.len());
         for (account_id, account) in &config.definitions {
-            let Some(slot) = registry.slots.get(account_id) else {
-                return Err(stale_settings_error());
-            };
-            if slot.retired || slot.identity != ConnectionIdentity::of(account) {
-                return Err(stale_settings_error());
-            }
-            accounts.push(AcpAccountSettings {
-                account_id: account_id.clone(),
-                name: account.definition.display_name.clone(),
-                template: account.definition.template_kind().map(provider_dto),
-                enabled: account.definition.enabled,
-                billing_policy: account.definition.billing_policy.clone(),
-                command: match &account.definition.launch {
-                    AcpLaunch::Command { command, .. } => Some(command.clone()),
-                    _ => None,
-                },
-                args: match &account.definition.launch {
-                    AcpLaunch::Command { args, .. } => args.clone(),
-                    _ => Vec::new(),
-                },
-                env: account.definition.env.clone(),
-                document_revision: account.document_revision,
-                connection_revision: slot.revision,
-            });
+            accounts.push(Self::project_settings(&registry, account_id, account)?);
         }
         Ok(accounts)
+    }
+
+    /// Reads only the requested entry at the same ACP admission cut as the full Settings view.
+    pub(crate) fn account_settings_view(
+        &self,
+        settings_revision: u64,
+        config: &AcpDefinitionsSnapshot,
+        account_id: &str,
+    ) -> Result<Option<AcpAccountSettings>> {
+        let registry = self.inner.lock();
+        if registry.settings_revision != settings_revision {
+            return Err(stale_settings_error());
+        }
+        config
+            .definitions
+            .get(account_id)
+            .map(|account| Self::project_settings(&registry, account_id, account))
+            .transpose()
+    }
+
+    fn project_settings(
+        registry: &super::registry::Registry,
+        account_id: &str,
+        account: &crate::config::AcpDefinitionEntry,
+    ) -> Result<AcpAccountSettings> {
+        let Some(slot) = registry.slots.get(account_id) else {
+            return Err(stale_settings_error());
+        };
+        if slot.retired || slot.identity != ConnectionIdentity::of(account) {
+            return Err(stale_settings_error());
+        }
+        Ok(AcpAccountSettings {
+            account_id: account_id.to_owned(),
+            name: account.definition.display_name.clone(),
+            template: account.definition.template_kind().map(provider_dto),
+            enabled: account.definition.enabled,
+            billing_policy: account.definition.billing_policy.clone(),
+            command: match &account.definition.launch {
+                AcpLaunch::Command { command, .. } => Some(command.clone()),
+                _ => None,
+            },
+            args: match &account.definition.launch {
+                AcpLaunch::Command { args, .. } => args.clone(),
+                _ => Vec::new(),
+            },
+            env: account.definition.env.clone(),
+            document_revision: account.document_revision,
+            connection_revision: slot.revision,
+        })
     }
 }
 

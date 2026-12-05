@@ -43,7 +43,6 @@ impl StudioRuntime {
         super::super::composer::staging::reap_previous_uploads(&store).await?;
         let local_executor = pl_remote_helper::Executor::local()?;
         let owner_epoch = crate::studio::ids::new_id("runtime");
-        let (settings_updates, _) = tokio::sync::watch::channel(config_runtime.read()?);
         // 进程级共享 writer 先于所有 owner 构造：ProductEventBus 与
         // ThreadRepository 共用同一 write-behind 队列。
         let writer = ThreadWriteBehindWriter::new(store.clone());
@@ -144,7 +143,6 @@ impl StudioRuntime {
         let thread_observations = super::super::thread_observation::ThreadObservations::new(
             super::super::thread_observation::ObservationServices {
                 config: config_runtime.clone(),
-                settings_updates: settings_updates.subscribe(),
                 store: store.clone(),
                 events: product_events.clone(),
                 sessions: sessions.downgrade(),
@@ -165,7 +163,6 @@ impl StudioRuntime {
             startup_recovery: None,
             observations,
             thread_observations,
-            settings_updates,
             model_catalog_tasks: Default::default(),
             tool_refresh: Default::default(),
             rejected_tools,

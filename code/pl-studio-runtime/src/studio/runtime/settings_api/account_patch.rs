@@ -157,7 +157,7 @@ impl StudioRuntime {
                 )?)
             })
             .await?;
-        self.run_settings_command(
+        self.settings_command_reply(
             request.operation_id,
             &state,
             changed,
@@ -193,7 +193,7 @@ impl StudioRuntime {
                     Ok(next)
                 },
             )?;
-        self.run_settings_command(
+        self.settings_command_reply(
             request.operation_id,
             &state,
             changed,
@@ -257,7 +257,7 @@ impl StudioRuntime {
                     Ok(next)
                 },
             )?;
-        self.run_settings_command(
+        self.settings_command_reply(
             request.operation_id,
             &state,
             changed,

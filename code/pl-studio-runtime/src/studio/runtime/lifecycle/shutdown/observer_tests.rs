@@ -60,7 +60,6 @@ async fn runtime_with_fresh_observer(root: &std::path::Path) -> Result<StudioRun
         RuntimeObserver::Profiles,
         RuntimeObserver::Persistence,
         RuntimeObserver::Lsp,
-        RuntimeObserver::ModelRefresh,
     ] {
         assert!(runtime.observations.close(observer, None).await.is_clean());
     }
@@ -240,7 +239,6 @@ async fn failed_projection_is_reported_once_and_never_acks_service_stop_or_start
     );
     assert!(stage(&report, "agentProfiles").is_done());
     assert!(stage(&report, "persistenceObserver").is_done());
-    assert!(stage(&report, "modelRefresh").is_done());
     assert!(!stage(&report, "lspStop").is_done());
     assert!(!stage(&report, "ssh").is_done());
     assert_no_service_started(&runtime).await;

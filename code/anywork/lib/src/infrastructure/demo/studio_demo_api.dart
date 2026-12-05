@@ -25,7 +25,7 @@ import 'package:anywork_client/model_directory.dart';
 import 'package:anywork_client/lifecycle.dart';
 import 'package:anywork_client/studio_ports.dart';
 import 'package:flutter/foundation.dart'
-    show visibleForTesting, listEquals, mapEquals;
+    show visibleForTesting, protected, listEquals, mapEquals;
 
 import '../../domain/models/studio_models.dart';
 import '../../platform/error_log.dart';
@@ -905,14 +905,13 @@ class DemoStudioTransport extends StudioTransport
       AccountModelsRestore() => <AccountModelView>[],
       AccountModelsSet(:final models) => [
         for (final model in models)
-          AccountModelView(
-            modelId: model.modelId,
-            displayName: model.displayName,
-            reasoningEfforts: const [],
-            wireApi: model.wireApi,
-            contextWindow: model.contextWindow,
-            maxOutputTokens: model.maxOutputTokens,
-            origin: ModelOrigin.manual,
+          _demoModelWithAutoCompact(
+            _demoManualModel(model).copyWith(
+              connectionMode: current.modelConnectionModes[model.modelId],
+              enabled: current.modelEnabledOverrides[model.modelId],
+            ),
+            const ModelContextView(),
+            current.autoCompactLimits[model.modelId]?.overrideLimit,
           ),
       ],
     };
@@ -929,13 +928,13 @@ class DemoStudioTransport extends StudioTransport
       baseUrl: text(command.baseUrl, current.baseUrl, template?.baseUrl),
       protocol: text(command.protocol, current.protocol, template?.protocol),
       templateId: templateId,
+      credentialRequired: template?.credentialEnv.isNotEmpty ?? true,
       hasBearerToken: switch (command.secret.action) {
         AccountSecretAction.preserve => current.hasBearerToken,
         AccountSecretAction.clear => false,
         AccountSecretAction.replace =>
-          command.secret.value?.isEmpty != false
-              ? current.hasBearerToken
-              : true,
+          command.secret.value?.trim().isNotEmpty == true ||
+              current.hasBearerToken,
       },
       models: [
         for (final model in current.models)
@@ -948,19 +947,28 @@ class DemoStudioTransport extends StudioTransport
         ..removeWhere((id, _) => removed.contains(id)),
       autoCompactLimits: {...current.autoCompactLimits}
         ..removeWhere((id, _) => removed.contains(id)),
-      usageQueryRevision:
-          command.baseUrl is AccountTextKeep &&
-              command.protocol is AccountTextKeep &&
-              command.templateId is AccountTextKeep &&
-              command.secret.action == AccountSecretAction.preserve
-          ? current.usageQueryRevision
-          : ++_usageIdentitySequence,
     );
+    final connectionChanged =
+        next.baseUrl != current.baseUrl ||
+        next.protocol != current.protocol ||
+        next.templateId != current.templateId ||
+        next.hasBearerToken != current.hasBearerToken ||
+        (command.secret.action == AccountSecretAction.replace &&
+            command.secret.value?.trim().isNotEmpty == true);
+    if (connectionChanged) _modelSyncs.remove(command.identity);
+    final committed = connectionChanged
+        ? next.copyWith(
+            usageQueryRevision: ++_usageIdentitySequence,
+            modelCatalog: ModelCatalogStatusView(
+              supported: template?.supportsModelDiscovery ?? true,
+              queryGeneration: ++_modelQuerySequence,
+            ),
+          )
+        : next;
     _accounts = [
       for (final account in before.accounts)
-        account.id == current.id ? next : account,
+        account.id == current.id ? committed : account,
     ];
-    _settingsRevision++;
     return _demoSettingsReply(operationId, before);
   }
 
@@ -976,24 +984,47 @@ class DemoStudioTransport extends StudioTransport
     final current = before.accounts
         .where((account) => account.id == identity.accountId)
         .firstOrNull;
-    if (current == null ||
-        !current.models.any((model) => model.modelId == identity.modelId)) {
+    final model = current?.models
+        .where((model) => model.modelId == identity.modelId)
+        .firstOrNull;
+    if (current == null || model == null) {
       throw ArgumentError('Account model is unavailable');
     }
-    final next = current.withAutoCompactLimit(
-      AccountModelAutoCompactView(
-        modelId: identity.modelId,
-        overrideLimit: switch (intent) {
-          SetAutoCompactLimit(:final limit) => limit,
-          ClearAutoCompactLimit() => null,
-        },
-      ),
+    final automatic = model.origin == ModelOrigin.manual
+        ? const ModelContextView()
+        : _accountCatalog
+                  .modelsFor(current.catalogId)
+                  .where((candidate) => candidate.modelId == model.modelId)
+                  .firstOrNull
+                  ?.context ??
+              const ModelContextView();
+    final limit = switch (intent) {
+      SetAutoCompactLimit(:final limit) => limit,
+      ClearAutoCompactLimit() => null,
+    };
+    final override = _demoAutoCompactOverride(automatic, limit);
+    final overrides = {...current.autoCompactLimits};
+    if (override == null) {
+      overrides.remove(model.modelId);
+    } else {
+      overrides[model.modelId] = AccountModelAutoCompactView(
+        modelId: model.modelId,
+        overrideLimit: override,
+      );
+    }
+    final next = current.copyWith(
+      autoCompactLimits: overrides,
+      models: [
+        for (final candidate in current.models)
+          candidate.modelId == model.modelId
+              ? _demoModelWithAutoCompact(candidate, automatic, override)
+              : candidate,
+      ],
     );
     _accounts = [
       for (final account in before.accounts)
         account.id == current.id ? next : account,
     ];
-    _settingsRevision++;
     return _demoSettingsReply(operationId, before);
   }
 
@@ -1043,9 +1074,12 @@ class DemoStudioTransport extends StudioTransport
               )
             : account,
     ];
-    _settingsRevision++;
     return _demoSettingsReply(operationId, before);
   }
+
+  /// An asynchronous fixture response, controlled by tests of overlapping probes.
+  @protected
+  Future<void> waitForDemoModelProbe(OperationId operationId) => Future.value();
 
   @override
   Future<ModelSyncAdmission> syncAccountModels(
@@ -1081,19 +1115,33 @@ class DemoStudioTransport extends StudioTransport
     );
     _modelSyncs[identity] = admission;
     void publish(bool probing) {
+      final failed =
+          !probing && account.credentialRequired && !account.hasBearerToken;
+      final success = !probing && !failed;
+      final checkedAt = DateTime.now().millisecondsSinceEpoch ~/ 1000;
       _accounts = [
         for (final item in _accounts ?? [_demoDefaultAccount()])
           item.id == identity.accountId
               ? item.copyWith(
                   modelCatalog: ModelCatalogStatusView(
                     supported: true,
-                    source: item.modelCatalog.source,
+                    source: success
+                        ? ModelCatalogSource.online
+                        : item.modelCatalog.source,
                     probing: probing,
                     operationId: operationId.value,
                     queryGeneration: admission.queryGeneration,
-                    lastSuccessAt: item.modelCatalog.lastSuccessAt,
-                    checkedAt: item.modelCatalog.checkedAt,
-                    error: item.modelCatalog.error,
+                    lastSuccessAt: success
+                        ? checkedAt
+                        : item.modelCatalog.lastSuccessAt,
+                    checkedAt: probing
+                        ? item.modelCatalog.checkedAt
+                        : checkedAt,
+                    error: failed
+                        ? const ModelCatalogErrorView(
+                            ModelCatalogFailure.configuration,
+                          )
+                        : null,
                     cacheWarning: item.modelCatalog.cacheWarning,
                   ),
                 )
@@ -1107,11 +1155,15 @@ class DemoStudioTransport extends StudioTransport
 
     publish(true);
     _runDemoJob(() async {
-      await Future<void>.value();
+      await waitForDemoModelProbe(operationId);
       if (_runtimeExiting) return;
-      if (identical(_modelSyncs[identity], admission)) {
-        publish(false);
+      final current = _accounts
+          ?.where((item) => item.id == identity.accountId)
+          .firstOrNull;
+      if (identical(_modelSyncs[identity], admission) &&
+          current?.usageQueryRevision == account.usageQueryRevision) {
         _modelSyncs.remove(identity);
+        publish(false);
       }
     });
     return admission;
@@ -2548,19 +2600,21 @@ class DemoStudioTransport extends StudioTransport
       billingPolicy: account.billingPolicy == null
           ? previous?.billingPolicy
           : account.billingPolicy!.value,
-      documentRevision:
-          (previous?.documentRevision ?? BigInt.zero) + BigInt.one,
+      documentRevision: previous?.documentRevision ?? BigInt.zero,
       connectionRevision: identityChanged
           ? (previous?.connectionRevision ?? 0) + 1
           : previous.connectionRevision,
     );
+    if (saved == previous) return _demoSettingsReply(operationId, before);
+    final committed = saved.copyWith(
+      documentRevision: saved.documentRevision + BigInt.one,
+    );
     _acpAccounts = [
       for (final candidate in _acpAccounts)
         if (candidate.accountId != saved.accountId) candidate,
-      saved,
+      committed,
     ];
-    _demoAcpAuth.retain(saved);
-    _settingsRevision += 1;
+    _demoAcpAuth.retain(committed);
     return _demoSettingsReply(operationId, before);
   }
 
@@ -2585,7 +2639,6 @@ class DemoStudioTransport extends StudioTransport
         if (account.accountId != accountId) account,
     ];
     _demoAcpAuth.forget(accountId);
-    _settingsRevision += 1;
     return _demoSettingsReply(operationId, before);
   }
 
@@ -2899,8 +2952,7 @@ class DemoStudioTransport extends StudioTransport
     } else {
       _disabledSystemAgents.add(profileId);
     }
-    _settingsRevision += 1;
-    _emitAgentProfilesUpdate();
+    if (changed) _emitAgentProfilesUpdate();
     return _demoSettingsReply(operationId, before, changed: changed);
   }
 
@@ -2927,6 +2979,15 @@ class DemoStudioTransport extends StudioTransport
         retryable: false,
       );
     }
+    if (previous != null &&
+        previous.definition.displayName == draft.definition.displayName &&
+        previous.definition.description == draft.definition.description &&
+        previous.definition.whenToUse == draft.definition.whenToUse &&
+        previous.binding == draft.binding &&
+        previous.enabled == draft.enabled &&
+        previous.workspaceMode == draft.workspaceMode) {
+      return _demoSettingsReply(operationId, before, changed: false);
+    }
     _userAgentProfiles[draft.id] = AgentProfileView(
       definition: AgentDefinitionView(
         definitionId: draft.id,
@@ -2942,13 +3003,8 @@ class DemoStudioTransport extends StudioTransport
       enabled: draft.enabled,
       workspaceMode: draft.workspaceMode,
     );
-    _settingsRevision += 1;
     _emitAgentProfilesUpdate();
-    return _demoSettingsReply(
-      operationId,
-      before,
-      changed: previous != _userAgentProfiles[draft.id],
-    );
+    return _demoSettingsReply(operationId, before, changed: true);
   }
 
   @override
@@ -3359,17 +3415,85 @@ class DemoStudioTransport extends StudioTransport
     }
   }
 
-  /// settings 写入的 canonical 事实同时经 topic 交付。
-  ///
-  /// 真实侧每次 `publish_settings_state` 都发布 `SettingsConfigStateChanged` 与
-  /// `ModelCatalogStateChanged`，只让命令返回快照会让仅依赖 topic 的观察者停在旧值，
-  /// demo 因此与真实 bridge 语义分叉（design/25 §25.10）。
-  SettingsStateSnapshot _settingsWriteResult() {
-    final state = _demoSettingsState();
-    _publishProductPayload(SettingsConfigStateChangedPayload(state));
-    _publishProductPayload(ModelCatalogStateChangedPayload(state));
-    return state;
+  ({SettingsStateSnapshot snapshot, bool changed}) _settingsWriteResult(
+    SettingsStateSnapshot before, {
+    bool? changed,
+  }) {
+    final next = _demoSettingsState();
+    final settingsChanged =
+        changed ??
+        !_sameDemoFacts(_demoSettingsFacts(before), _demoSettingsFacts(next));
+    final catalogChanged = !_sameDemoFacts(
+      _demoCatalogFacts(before),
+      _demoCatalogFacts(next),
+    );
+    if (!settingsChanged && !catalogChanged) {
+      return (snapshot: before, changed: false);
+    }
+    if (settingsChanged) _settingsRevision++;
+    if (catalogChanged) _modelCatalogRevision++;
+    final snapshot = _demoSettingsState();
+    if (settingsChanged) {
+      _publishProductPayload(SettingsConfigStateChangedPayload(snapshot));
+    }
+    if (catalogChanged) {
+      _publishProductPayload(ModelCatalogStateChangedPayload(snapshot));
+    }
+    return (snapshot: snapshot, changed: settingsChanged || catalogChanged);
   }
+
+  // Compare the delivered descriptors. Nested capability and pricing objects
+  // belong to the immutable fixture and retain their identity across edits.
+  Map<String, Object?> _demoCatalogFacts(SettingsStateSnapshot snapshot) => {
+    for (final account in snapshot.accounts)
+      account.id: [
+        (
+          account.modelCatalog.supported,
+          account.modelCatalog.source,
+          account.modelCatalog.probing,
+          account.modelCatalog.queryGeneration,
+          account.modelCatalog.operationId,
+          account.modelCatalog.lastSuccessAt,
+          account.modelCatalog.checkedAt,
+          account.modelCatalog.error?.kind,
+          account.modelCatalog.error?.httpStatus,
+          account.modelCatalog.cacheWarning,
+        ),
+        {
+          for (final entry in account.autoCompactLimits.entries)
+            entry.key: entry.value.overrideLimit,
+        },
+        for (final model in account.models)
+          [
+            model.modelId,
+            model.displayName,
+            model.reasoningEfforts,
+            model.serviceTiers,
+            model.typeSupport,
+            model.description,
+            model.wireApi,
+            model.enabled,
+            model.supportedConnectionModes,
+            model.defaultConnectionMode,
+            model.connectionMode,
+            model.contextWindow,
+            model.maxContextWindow,
+            model.context,
+            model.maxOutputTokens,
+            model.inputCapabilities,
+            model.outputModalities,
+            model.capabilities,
+            model.reasoningLabel,
+            model.defaultReasoningEffort,
+            model.standardPricing,
+            model.accountPricing,
+            model.billingPolicy,
+            model.billingPolicyExplicit,
+            model.baseInstructions,
+            model.origin,
+          ],
+      ],
+  };
 
   ResourceStamp _demoStamp(String key, int revision) => ResourceStamp(
     resourceKey: key,
@@ -3403,26 +3527,8 @@ class DemoStudioTransport extends StudioTransport
     bool? changed,
     EffectPoint effect = EffectPoint.futureSession,
   }) {
-    final next = _demoSettingsState();
-    List<Object?> catalogs(SettingsStateSnapshot snapshot) => [
-      for (final account in snapshot.accounts)
-        [
-          account.id,
-          for (final model in account.models)
-            [
-              model.modelId,
-              model.enabled,
-              model.connectionMode,
-              model.context.autoCompactLimit,
-            ],
-          for (final entry in account.autoCompactLimits.entries)
-            [entry.key, entry.value.overrideLimit],
-        ],
-    ];
-    if (!_sameDemoFacts(catalogs(before), catalogs(next))) {
-      _modelCatalogRevision++;
-    }
-    final snapshot = _settingsWriteResult();
+    final committed = _settingsWriteResult(before, changed: changed);
+    final snapshot = committed.snapshot;
     return SettingsCommandReply(
       snapshot: snapshot,
       accountFrames: [
@@ -3464,12 +3570,7 @@ class DemoStudioTransport extends StudioTransport
       ],
       receipt: _demoReceipt(
         operationId,
-        changed:
-            changed ??
-            !_sameDemoFacts(
-              _demoSettingsFacts(before),
-              _demoSettingsFacts(snapshot),
-            ),
+        changed: committed.changed,
         targets: [_demoStamp('settings', snapshot.revision)],
         effect: effect,
       ),
@@ -3494,14 +3595,7 @@ class DemoStudioTransport extends StudioTransport
     s.delegation.mode,
     s.delegation.preference,
     s.permissionMode,
-    {
-      for (final account in s.acpAccounts)
-        account.accountId: [
-          account.name,
-          account.template?.wire ?? '',
-          account.connectionRevision,
-        ],
-    },
+    {for (final account in s.acpAccounts) account.accountId: account},
     {
       for (final p in s.accounts)
         p.id: [
@@ -3511,6 +3605,7 @@ class DemoStudioTransport extends StudioTransport
           p.baseUrl,
           p.bearerToken,
           p.hasBearerToken,
+          p.usageQueryRevision,
           p.defaultModelId,
           p.billingPolicy,
           p.billingPolicyOverride,
@@ -4186,7 +4281,6 @@ class DemoStudioTransport extends StudioTransport
                 : candidate,
         ];
     }
-    _settingsRevision += 1;
     return _demoSettingsReply(
       operationId,
       before,
@@ -4255,7 +4349,6 @@ class DemoStudioTransport extends StudioTransport
           effort: selectedEffort ?? '',
         ),
       ];
-      _settingsRevision += 1;
     }
     final route = ThreadModelRouteView(
       accountId: accountId,
@@ -4269,7 +4362,9 @@ class DemoStudioTransport extends StudioTransport
       threadId,
       (current) => current.copyWith(modelRoute: route),
     );
-    final settings = modeDefaultSaved ? _settingsWriteResult() : current;
+    final settings = modeDefaultSaved
+        ? _settingsWriteResult(current).snapshot
+        : current;
     return ThreadModelRouteCommandReply(
       receipt: _demoReceipt(
         operationId,
@@ -6058,7 +6153,6 @@ class DemoStudioTransport extends StudioTransport
   }) async {
     final before = _demoSettingsState();
     _permissionMode = mode;
-    _settingsRevision += 1;
     return _demoSettingsReply(operationId, before);
   }
 
@@ -6082,9 +6176,14 @@ class DemoStudioTransport extends StudioTransport
     _accounts = [
       for (final account in current.accounts) account,
       for (final account in converted)
-        account.copyWith(usageQueryRevision: ++_usageIdentitySequence),
+        account.copyWith(
+          usageQueryRevision: ++_usageIdentitySequence,
+          modelCatalog: ModelCatalogStatusView(
+            supported: account.modelCatalog.supported,
+            queryGeneration: ++_modelQuerySequence,
+          ),
+        ),
     ];
-    _settingsRevision += 1;
     return _demoSettingsReply(operationId, before);
   }
 
@@ -6100,7 +6199,6 @@ class DemoStudioTransport extends StudioTransport
       throw StateError('Account is unavailable: $accountId');
     }
     _defaultAccountId = accountId;
-    _settingsRevision += 1;
     return _demoSettingsReply(operationId, before);
   }
 
@@ -6127,7 +6225,6 @@ class DemoStudioTransport extends StudioTransport
       throw StateError('unknown demo account: $accountId');
     }
     _accounts = accounts;
-    _settingsRevision += 1;
     return _demoSettingsReply(operationId, before);
   }
 
@@ -6164,7 +6261,6 @@ class DemoStudioTransport extends StudioTransport
             ],
           ),
     ];
-    _settingsRevision += 1;
     return _demoSettingsReply(operationId, before);
   }
 
@@ -6186,7 +6282,6 @@ class DemoStudioTransport extends StudioTransport
             billingPolicy: billingPolicy ?? account.inferredBillingPolicy,
           ),
     ];
-    _settingsRevision += 1;
     return _demoSettingsReply(operationId, before);
   }
 
@@ -6238,6 +6333,7 @@ class DemoStudioTransport extends StudioTransport
     if (!current.accounts.any((account) => account.id == replacement)) {
       throw StateError('Replacement account is unavailable: $replacement');
     }
+    _modelSyncs.remove(NativeAccountIdentity(accountId));
     _accounts = [
       for (final account in current.accounts)
         if (account.id != accountId) account,
@@ -6245,7 +6341,6 @@ class DemoStudioTransport extends StudioTransport
     _defaultAccountId = _defaultAccountId == accountId
         ? replacement
         : _defaultAccountId;
-    _settingsRevision += 1;
     return _demoSettingsReply(operationId, before);
   }
 
