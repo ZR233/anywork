@@ -23,7 +23,6 @@ import 'commands/settings_commands.dart';
 import 'commands/thread_commands.dart';
 import 'commands/command_lane.dart';
 import '../modes/domain/mode_editor_owner.dart';
-import 'agent_directory_queries.dart';
 import 'stores/project_store.dart';
 import 'stores/settings_store.dart';
 import 'stores/selection_store.dart';
@@ -523,8 +522,8 @@ class AnyworkClient {
   ThreadMcpStore? existingThreadMcp(String threadId) => _threadMcp[threadId];
   ThreadLspStore? existingThreadLsp(String threadId) => _threadLsp[threadId];
   SkillsStore? existingSkills(String workspaceId) => _skills[workspaceId];
-  SessionCostsStore? existingSessionCosts(String rootThreadId) =>
-      _sessionCosts[rootThreadId];
+  SessionCostsStore? existingSessionCosts(String sessionId) =>
+      _sessionCosts[sessionId];
   ChildInteractionStore? existingChildInteractions(String hostThreadId) =>
       _childInteractions[hostThreadId];
   Iterable<McpStore> get ownedMcpCatalogs =>
@@ -534,8 +533,6 @@ class AnyworkClient {
   Iterable<ThreadLspStore> get ownedThreadLsp =>
       List.unmodifiable(_threadLsp.values);
   Iterable<SkillsStore> get ownedSkills => List.unmodifiable(_skills.values);
-  Iterable<SessionCostsStore> get ownedSessionCosts =>
-      List.unmodifiable(_sessionCosts.values);
   Iterable<ChildInteractionStore> get ownedChildInteractions =>
       List.unmodifiable(_childInteractions.values);
   List<ProductTopic> get applicationTopics =>
@@ -557,11 +554,27 @@ class AnyworkClient {
     workspaceId,
     () => _mirror(() => SkillsStore(workspaceId)),
   );
-  SessionCostsStore sessionCosts(String rootThreadId) =>
-      _sessionCosts.putIfAbsent(
-        rootThreadId,
-        () => _mirror(() => SessionCostsStore(rootThreadId)),
-      );
+  SessionCostsStore sessionCosts(String sessionId) => _sessionCosts.putIfAbsent(
+    sessionId,
+    () => _mirror(() => SessionCostsStore(sessionId)),
+  );
+
+  void applySessionCosts(SessionCostsStateView state) {
+    final epoch = state.source?.ownerEpoch;
+    if (epoch != null &&
+        _runtimeOwnerEpoch != null &&
+        epoch != _runtimeOwnerEpoch) {
+      return;
+    }
+    _sessionCosts[state.sessionId]?.apply(state);
+  }
+
+  void retireSessionCosts(String sessionId) {
+    final owner = _sessionCosts.remove(sessionId);
+    if (owner == null) return;
+    owner.retire();
+  }
+
   ChildInteractionStore childInteractions(String hostThreadId) =>
       _childInteractions.putIfAbsent(
         hostThreadId,
@@ -755,12 +768,8 @@ class AnyworkClient {
   void retryResource(ProductTopic topic) {
     _ensureOpen();
     final selected = selection.state;
-    final selectedSession = threadDirectory
-        .observedThread(selected.selectedThreadId ?? '')
-        ?.sessionId;
     if (topic is SkillsTopic &&
-            topic.workspaceId == selected.selectedProjectId ||
-        topic is SessionCostsTopic && topic.rootThreadId == selectedSession) {
+        topic.workspaceId == selected.selectedProjectId) {
       // Admission may have failed before a topic owner existed. Retry logical
       // demand here rather than asking an observer to create that owner.
       _selectionChanged(selected);
@@ -878,6 +887,10 @@ class AnyworkClient {
         modelCatalogLoaded = false;
         modelCatalogRevision = 0;
         settings.resetForOwner();
+        for (final entry in List.of(_sessionCosts.entries)) {
+          entry.value.resetForOwner();
+          channels.retryTopic(SessionCostsTopic(sessionId: entry.key));
+        }
         settingsWrites.requireOwner(owner);
       }
     } finally {
@@ -904,9 +917,6 @@ class AnyworkClient {
     for (final entry in snapshot.skillsByProject.entries) {
       skills(entry.key).apply(entry.value);
     }
-    for (final entry in snapshot.sessionCostsByRoot.entries) {
-      sessionCosts(entry.key).apply(entry.value);
-    }
     if (selection.state.selectedProjectId == null &&
         selection.state.selectedThreadId == null) {
       selection.restoreStartup(
@@ -925,16 +935,7 @@ class AnyworkClient {
   void _selectionChanged(SelectionStoreState next) {
     if (_closed) return;
     final workspaceId = next.selectedProjectId;
-    final sessionId = AgentDirectoryQueries.sessionId(
-      threadId: next.selectedThreadId,
-      agents: project.state.agents?.values ?? const [],
-      rows: [
-        if (threadDirectory.observedThread(next.selectedThreadId ?? '')
-            case final row?)
-          row,
-      ],
-    );
-    final topicKey = '$workspaceId/$sessionId';
+    final topicKey = '$workspaceId';
     if (_selectionTopicKey != topicKey) {
       final previous = _selectionTopics;
       _selectionTopics = null;
@@ -954,7 +955,6 @@ class AnyworkClient {
           'selection-topics',
           () => channels.acquireTopics([
             if (workspaceId != null) SkillsTopic(workspaceId: workspaceId),
-            if (sessionId != null) SessionCostsTopic(rootThreadId: sessionId),
           ]),
         );
         if (!identical(_selectionTopicResources, resources)) return;
@@ -1074,6 +1074,9 @@ class AnyworkClient {
         _joinOwner('bootstrap', boot, budget),
     ];
     await Future.wait(work);
+    for (final root in List.of(_sessionCosts.keys)) {
+      retireSessionCosts(root);
+    }
     _applicationTopics = null;
     _selectionTopics = null;
     _releaseMirrorsIfResolved();

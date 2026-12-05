@@ -197,9 +197,11 @@ AnyworkClient _client(_TopicTransport transport, String clientId) {
 /// Minimal bootstrap facts so the real `bootstrap()` entry can run; every
 /// resident topic subscription still goes through the real registry.
 final class _BootstrapTopicTransport extends _TopicTransport {
+  var epoch = 'epoch-boot';
+
   @override
   Future<StudioBootstrap> readBootstrap() async => StudioBootstrap(
-    ownerEpoch: 'epoch-boot',
+    ownerEpoch: epoch,
     projectDirectory: ProjectDirectoryState(),
     threadDirectory: const ThreadDirectoryPage(rows: []),
     agentDirectory: AgentDirectoryState(),
@@ -302,14 +304,76 @@ ProductTopicDataFrame _threadLspEvent(ThreadLspStateSnapshot snapshot) =>
 
 void main() {
   test(
+    'cost reconnect adopts a lower revision from the new owner epoch',
+    () async {
+      final transport = _BootstrapTopicTransport();
+      final client = _client(transport, 'cost-owner-epoch');
+      client.applyBootstrap(await transport.readBootstrap());
+      const topic = SessionCostsTopic(sessionId: 'root');
+      final lease = client.channels.acquireSessionCosts(topic.sessionId);
+      final first = await transport.opened(0);
+      SessionCostsStateView costs(String epoch, int revision) =>
+          SessionCostsStateView(
+            sessionId: topic.sessionId,
+            revision: revision,
+            source: (
+              ownerEpoch: epoch,
+              sessionId: topic.sessionId,
+              archived: false,
+              ledgerRevision: BigInt.from(revision),
+              directoryRevision: BigInt.zero,
+              admittedTicket: BigInt.zero,
+              processedTicket: BigInt.zero,
+              writerStatusRevision: BigInt.zero,
+            ),
+          );
+      ProductTopicBaselineFrame baseline(SessionCostsStateView state) =>
+          ProductTopicBaselineFrame(
+            topic: topic,
+            revision: state.revision,
+            state: SessionCostsBaseline(state),
+          );
+
+      final previous = costs(transport.epoch, 30);
+      await first.emit(baseline(previous));
+      final mirror = client.existingSessionCosts(topic.sessionId)!;
+      expect(mirror.state.value, previous);
+
+      transport.epoch = 'epoch-reopened';
+      client.applyBootstrap(await transport.readBootstrap());
+      client.applySessionCosts(previous);
+      expect(mirror.state.loaded, isFalse);
+      final second = await transport.opened(1);
+      final current = costs(transport.epoch, 1);
+      await second.emit(baseline(current));
+      expect(mirror.state.value, current);
+      await lease.release();
+    },
+  );
+
+  test('retiring cost demand releases one hundred scoped mirrors', () async {
+    final transport = _TopicTransport();
+    final client = _client(transport, 'repeated-cost-demand');
+    for (var index = 0; index < 100; index++) {
+      final root = 'root-$index';
+      final lease = client.channels.acquireSessionCosts(root);
+      await transport.opened(index);
+      expect(client.existingSessionCosts(root), isNotNull);
+      await lease.release();
+      expect(client.existingSessionCosts(root), isNull);
+    }
+    expect((await client.close(budget: _budget())).complete, isTrue);
+  });
+
+  test(
     'session cost topic updates saved usage completeness at the same amount',
     () async {
       final transport = _TopicTransport();
       final client = _client(transport, 'session-cost');
-      const rootThreadId = 'root';
-      const topic = SessionCostsTopic(rootThreadId: rootThreadId);
-      final lease = client.channels.acquireSessionCosts(rootThreadId);
-      final costs = client.existingSessionCosts(rootThreadId)!;
+      const sessionId = 'root';
+      const topic = SessionCostsTopic(sessionId: sessionId);
+      final lease = client.channels.acquireSessionCosts(sessionId);
+      final costs = client.existingSessionCosts(sessionId)!;
       final source = await transport.opened(0);
       const amount = CurrencyTotal(currency: 'USD', knownAmount: '0.25');
 
@@ -319,10 +383,10 @@ void main() {
           revision: 1,
           state: SessionCostsBaseline(
             SessionCostsStateView(
-              rootThreadId: rootThreadId,
+              sessionId: sessionId,
               revision: 1,
               cost: SessionCostView(
-                rootThreadId: rootThreadId,
+                sessionId: sessionId,
                 costs: CostSummary(
                   standard: CostTotals(
                     amounts: [amount],
@@ -349,10 +413,10 @@ void main() {
             createdAt: DateTime.utc(2026),
             payload: const SessionCostsChangedPayload(
               SessionCostsStateView(
-                rootThreadId: rootThreadId,
+                sessionId: sessionId,
                 revision: 2,
                 cost: SessionCostView(
-                  rootThreadId: rootThreadId,
+                  sessionId: sessionId,
                   costs: CostSummary(
                     standard: CostTotals(
                       amounts: [amount],
@@ -390,8 +454,9 @@ void main() {
       expect(client.existingSessionCosts('root'), isNull);
       final leases = client.channels.acquireTopics([
         const SkillsTopic(workspaceId: 'project'),
-        const SessionCostsTopic(rootThreadId: 'root'),
+        const SessionCostsTopic(sessionId: 'root'),
       ]);
+      final details = client.channels.acquireSessionCosts('root');
       final skills = client.existingSkills('project')!;
       final costs = client.existingSessionCosts('root')!;
       expect(skills.state.loaded, isFalse);
@@ -416,10 +481,10 @@ void main() {
       );
       await costSource.emit(
         const ProductTopicBaselineFrame(
-          topic: SessionCostsTopic(rootThreadId: 'root'),
+          topic: SessionCostsTopic(sessionId: 'root'),
           revision: 3,
           state: SessionCostsBaseline(
-            SessionCostsStateView(rootThreadId: 'root', revision: 3),
+            SessionCostsStateView(sessionId: 'root', revision: 3),
           ),
         ),
       );
@@ -428,6 +493,23 @@ void main() {
       expect(skills.state.value?.skills, ['skill']);
       expect(costs.state.revision, 3);
       await leases.release();
+      expect(client.existingSessionCosts('root'), same(costs));
+      await details.release();
+      expect(client.existingSessionCosts('root'), isNull);
+      final reopened = client.channels.acquireSessionCosts('root');
+      final newSource = await transport.opened(2);
+      await newSource.emit(
+        const ProductTopicBaselineFrame(
+          topic: SessionCostsTopic(sessionId: 'root'),
+          revision: 1,
+          state: SessionCostsBaseline(
+            SessionCostsStateView(sessionId: 'root', revision: 1),
+          ),
+        ),
+      );
+      expect(client.existingSessionCosts('root'), isNot(same(costs)));
+      expect(client.existingSessionCosts('root')!.state.revision, 1);
+      await reopened.release();
       expect((await client.close(budget: _budget())).complete, isTrue);
     },
   );

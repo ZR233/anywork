@@ -277,6 +277,13 @@ async fn admitted_version(db: &DatabaseConnection) -> Result<Option<i64>> {
                     .contains("cost_projection_revision"),
                 "current cost revision column is missing; existing data preserved"
             );
+            ensure!(
+                maintenance < 3
+                    || manager
+                        .has_column(dual_costs::SESSION_ROLLUPS_TABLE, "committed_revision")
+                        .await?,
+                "current session cost stamp is missing; existing data preserved"
+            );
         }
         Ok(Some(version))
     } else {
@@ -974,14 +981,23 @@ async fn finish_summary_maintenance(db: &DatabaseConnection) -> Result<()> {
     if revision == 0 {
         backfill_requested_service_tier(&tx).await?;
     }
-    if revision < 2 {
-        if !SchemaManager::new(&tx)
-            .has_table(dual_costs::SESSION_ROLLUPS_TABLE)
+    if revision < 3 {
+        let schema = SchemaManager::new(&tx);
+        if !schema.has_table(dual_costs::SESSION_ROLLUPS_TABLE).await? {
+            dual_costs::introduce_session_rollups(&tx).await?;
+        } else if !schema
+            .has_column(dual_costs::SESSION_ROLLUPS_TABLE, "committed_revision")
             .await?
         {
-            dual_costs::introduce_session_rollups(&tx).await?;
+            tx.execute_unprepared(
+                "ALTER TABLE session_cost_rollups ADD COLUMN committed_revision INTEGER NOT NULL
+                     DEFAULT 0 CHECK(committed_revision >= 0);
+                 UPDATE session_cost_rollups SET committed_revision =
+                     (SELECT cost_projection_revision FROM calls_meta WHERE id=1);",
+            )
+            .await?;
         }
-        tx.execute_unprepared("PRAGMA user_version=2").await?;
+        tx.execute_unprepared("PRAGMA user_version=3").await?;
     }
     tx.commit().await?;
     Ok(())
@@ -994,7 +1010,7 @@ async fn summary_maintenance_revision(db: &impl ConnectionTrait) -> Result<i64> 
         .context("calls maintenance revision missing")?
         .try_get("", "user_version")?;
     ensure!(
-        (0..=2).contains(&revision),
+        (0..=3).contains(&revision),
         "unsupported calls maintenance revision {revision}"
     );
     Ok(revision)
@@ -2517,14 +2533,7 @@ mod storage_fault_tests {
                     "{id}"
                 );
             }
-            let summary = store
-                .read_statistics(StatisticsReadRequest {
-                    costs: false,
-                    performance: true,
-                })
-                .await?
-                .summary
-                .unwrap();
+            let summary = store.read_performance_statistics().await?.summary;
             assert_eq!(summary.len(), 1);
             assert_eq!(summary[0].requested_service_tier, None);
             assert_eq!(summary[0].sample_count, 2);
@@ -2827,15 +2836,7 @@ mod storage_fault_tests {
         )
         .await??;
         assert_eq!(
-            store
-                .read_statistics(StatisticsReadRequest {
-                    costs: false,
-                    performance: true,
-                },)
-                .await?
-                .summary
-                .expect("performance summary requested")[0]
-                .sample_count,
+            store.read_performance_statistics().await?.summary[0].sample_count,
             1
         );
         assert_legacy_costs_not_reclassified(&store, 3.0).await?;
@@ -2843,15 +2844,7 @@ mod storage_fault_tests {
         let reopened = CallsStore::open(&path).await?;
         assert!(!reopened.statistics_gap());
         assert_eq!(
-            reopened
-                .read_statistics(StatisticsReadRequest {
-                    costs: false,
-                    performance: true,
-                },)
-                .await?
-                .summary
-                .expect("performance summary requested")[0]
-                .sample_count,
+            reopened.read_performance_statistics().await?.summary[0].sample_count,
             1
         );
         assert_legacy_costs_not_reclassified(&reopened, 3.0).await?;

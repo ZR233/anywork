@@ -4,7 +4,7 @@ use crate::studio::storage::write_behind::ThreadWriteBehindWriter;
 use std::time::Duration;
 
 #[tokio::test]
-async fn retry_receipts_reach_the_periodic_session_costs() -> anyhow::Result<()> {
+async fn retry_receipts_reach_the_committed_session_costs() -> anyhow::Result<()> {
     use crate::studio::storage::thread_writer::{ThreadStorageSink, storage_fault_tests};
     use any_agent::{
         context::ContextContent,
@@ -146,14 +146,19 @@ async fn retry_receipts_reach_the_periodic_session_costs() -> anyhow::Result<()>
         .with_context(|| format!("waiting for the model retry: {:?}", provider.recorded()))?;
     let cost = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            if let Some(cost) = owner.session_costs_snapshot(id).await.cost {
-                break cost;
+            if let Some(cost) = store
+                .calls()
+                .read_session_cost_rollup(Some(&pl_protocol::SessionId::new(id)?))
+                .await?
+                .rollup
+            {
+                return Ok::<_, anyhow::Error>(cost);
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
-    .expect("a committed receipt must reach product costs while the retry is held");
+    .expect("a committed receipt must reach product costs while the retry is held")?;
     let partial = store.calls().thread_usage(id).await?;
     assert_eq!(partial.totals.inference_count, 1);
     assert_eq!(partial.diagnostics.incomplete_calls, 1);
@@ -190,13 +195,16 @@ async fn retry_receipts_reach_the_periodic_session_costs() -> anyhow::Result<()>
     let complete = store.calls().thread_usage(id).await?;
     assert_eq!(complete.totals.inference_count, 2);
     assert_eq!(complete.totals.total_tokens, 34);
-    let final_state = owner.session_costs_snapshot(id).await;
+    let final_state = owner.snapshot().await;
     assert!(!final_state.statistics_gap);
     assert!(!final_state.statistics_pending);
     assert!(!final_state.read_failed);
-    let final_cost = final_state
-        .cost
-        .context("final cost after the original writer drains")?;
+    let final_cost = store
+        .calls()
+        .read_session_cost_rollup(Some(&pl_protocol::SessionId::new(id)?))
+        .await?
+        .rollup;
+    let final_cost = final_cost.context("final cost after the original writer drains")?;
     assert_eq!(final_cost.costs.actual.coverage.unknown_records, 2);
     assert_eq!(final_cost.costs.standard.coverage.unknown_records, 0);
     assert_eq!(
@@ -227,9 +235,12 @@ async fn retry_receipts_reach_the_periodic_session_costs() -> anyhow::Result<()>
         "reopened-summary".into(),
     );
     owner.initialize_projection().await;
-    let state = owner.session_costs_snapshot(id).await;
-    assert_eq!(state.cost, Some(final_cost));
-    assert!(!state.statistics_gap);
+    let cost = calls
+        .read_session_cost_rollup(Some(&pl_protocol::SessionId::new(id)?))
+        .await?
+        .rollup;
+    assert_eq!(cost, Some(final_cost));
+    assert!(!owner.snapshot().await.statistics_gap);
     owner.close().await?;
     writer.shutdown().await?;
     reopened.close().await?;
@@ -245,7 +256,7 @@ async fn changes_wait_for_the_next_period_and_idle_periods_do_not_publish() -> a
     let mut receiver = events.subscribe_topic(&crate::StudioProductTopic::ModelPerformance);
     let owner = GlobalStatisticsProjection::new(store.clone(), events, "periodic-refresh".into());
     // Establish the initial material before starting the observer or virtual clock.
-    owner.publish_locked_projection(true, true).await;
+    owner.publish_locked_projection(true).await;
     receiver.try_recv()?;
     assert!(!owner.snapshot().await.statistics_gap);
     #[cfg(feature = "benchmarks")]
@@ -328,7 +339,14 @@ async fn close_publishes_each_threads_latest_saved_summary_after_observer_cancel
     let events = ProductEventBus::new(store.clone(), writer.clone());
     let owner = GlobalStatisticsProjection::new(store.clone(), events, "final-refresh".into());
     owner.initialize_projection().await;
-    assert!(owner.session_costs_snapshot("root").await.cost.is_none());
+    assert!(
+        store
+            .calls()
+            .read_session_cost_rollup(Some(&pl_protocol::SessionId::new("root")?))
+            .await?
+            .rollup
+            .is_none()
+    );
     // Studio broadcasts observer cancellation before Thread writers finish. Final close must
     // still adopt summaries committed during that drain, without waiting for another tick.
     owner.request_close();
@@ -373,12 +391,17 @@ async fn close_publishes_each_threads_latest_saved_summary_after_observer_cancel
     assert!(!progress.borrow().statistics_gap);
 
     owner.close().await?;
-    let snapshot = owner.session_costs_snapshot("root").await;
+    let snapshot = owner.snapshot().await;
     assert!(!snapshot.statistics_pending);
     assert!(!snapshot.read_failed);
-    let cost = snapshot
-        .cost
-        .expect("final saved summaries must be visible");
+    let cost = calls
+        .read_session_cost_rollup(Some(&pl_protocol::SessionId::new("root")?))
+        .await?
+        .rollup;
+    let cost = super::super::session_costs::session_cost_snapshot(
+        &pl_protocol::SessionId::new("root")?,
+        cost.expect("final saved summaries must be visible"),
+    );
     assert_eq!(
         cost.costs
             .standard
@@ -406,11 +429,11 @@ async fn close_publishes_each_threads_latest_saved_summary_after_observer_cancel
         .expect("the unreported call has an unattributed purpose bucket");
     assert!(unbound.costs.standard.amounts.is_empty());
     assert!(unbound.costs.standard.coverage.unknown_records > 0);
-    let other_cost = owner
-        .session_costs_snapshot("other-root")
-        .await
-        .cost
-        .unwrap();
+    let other_cost = calls
+        .read_session_cost_rollup(Some(&pl_protocol::SessionId::new("other-root")?))
+        .await?
+        .rollup;
+    let other_cost = other_cost.expect("other root still has its own cost");
     assert_eq!(
         other_cost.costs.standard.amounts[0]
             .known_amount

@@ -495,7 +495,7 @@ async fn health(State(_state): State<AppState>) -> Result<Json<HealthResponse>, 
     }))
 }
 
-#[utoipa::path(get, path = "/api/v1/state", operation_id = "studio.readState", responses(StudioApiErrors, (status = 200, description = "Canonical Studio state")))]
+#[utoipa::path(get, path = "/api/v1/state", operation_id = "studio.readState", responses(StudioApiErrors, (status = 200, description = "Canonical Studio state with optional sessionCostErrors for failed session cost reads")))]
 async fn read_state(State(state): State<AppState>) -> Result<impl IntoResponse, ApiError> {
     Ok(Json(
         state.runtime.read_state().await.map_err(ApiError::from)?,
@@ -510,7 +510,7 @@ async fn read_state(State(state): State<AppState>) -> Result<impl IntoResponse, 
     params(
         ("topic" = String, Query, description = "typed 产品 topic（camelCase 标签）"),
         ("workspaceId" = Option<String>, Query, description = "Skills topic 的项目作用域"),
-        ("rootThreadId" = Option<String>, Query, description = "SessionCosts topic 的根会话作用域"),
+        ("rootThreadId" = Option<String>, Query, description = "SessionCosts topic 的会话身份（兼容字段名）"),
         ("hostThreadId" = Option<String>, Query, description = "ChildInteractions topic 的宿主会话作用域")
     ),
     responses(StudioApiErrors, (status = 200, description = "Canonical topic baseline"))

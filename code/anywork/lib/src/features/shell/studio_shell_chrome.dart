@@ -141,7 +141,7 @@ class _SessionCostChip extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final summary = ref.watch(
-      sessionCostsStoreProvider(sessionId).select((clock) {
+      visibleSessionCostsProvider(sessionId).select((clock) {
         final state = clock.value;
         if (clock.sync.phase == DomainSyncPhase.failed ||
             state?.readFailed == true) {
@@ -171,10 +171,17 @@ class _SessionCostChip extends ConsumerWidget {
       style: TextButton.styleFrom(
         foregroundColor: context.colors.onSurfaceVariant,
       ),
-      onPressed: () => showDialog<void>(
-        context: context,
-        builder: (context) => _SessionCostDetails(sessionId: sessionId),
-      ),
+      onPressed: () {
+        if (summary == _SessionCostAvailability.failed) {
+          ref
+              .read(anyworkClientProvider)
+              .retryResource(SessionCostsTopic(sessionId: sessionId));
+        }
+        showDialog<void>(
+          context: context,
+          builder: (context) => _SessionCostDetails(sessionId: sessionId),
+        );
+      },
       child: switch (summary) {
         final CostTotals totals => CostSummaryReadout(totals: totals),
         _ => Tooltip(
@@ -265,9 +272,19 @@ class _SessionAccountCostGroups extends ConsumerWidget {
       groupBy: UsageCostGroupBy.account,
     );
     ref.listen(
-      visibleSessionCostsProvider(sessionId)
-          .select((state) => state.value?.revision),
-      (_, _) => ref.invalidate(costLedgerProvider(query)),
+      visibleSessionCostsProvider(sessionId).select((clock) {
+        final state = clock.value;
+        if (state == null) return null;
+        final source = state.source;
+        return (
+          sessionId,
+          source?.ownerEpoch,
+          source?.ledgerRevision ?? BigInt.from(state.revision),
+        );
+      }),
+      (_, stamp) {
+        if (stamp != null) ref.invalidate(costLedgerProvider(query));
+      },
     );
     final ledger = ref.watch(costLedgerProvider(query));
     final labels = ref.watch(accountsStateProvider).accounts;

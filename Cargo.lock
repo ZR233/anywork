@@ -4565,6 +4565,7 @@ dependencies = [
  "pl-studio-runtime",
  "pl-studio-update",
  "reqwest",
+ "sea-orm",
  "serde",
  "serde_json",
  "tempfile",

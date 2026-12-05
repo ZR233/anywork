@@ -7,8 +7,28 @@ use super::StudioRuntime;
 const STATE_THREAD_PAGE_LIMIT: usize = 50;
 
 impl StudioRuntime {
-    /// Reads the complete canonical Studio state without causing lifecycle side effects.
+    /// Explicit full-state request used by the public HTTP compatibility endpoint.
     pub async fn read_state(&self) -> Result<StudioStateSnapshot> {
+        let mut snapshot = self.read_bootstrap_state().await?;
+        let directory = self
+            .agent_facility
+            .product_events
+            .read_thread_directory()
+            .await?;
+        if let Some(directory) = directory.state.value() {
+            let ids = directory
+                .rows
+                .iter()
+                .map(|row| pl_protocol::SessionId::new(row.session_id.as_str()))
+                .collect::<Result<Vec<_>, _>>()?;
+            (snapshot.session_costs, snapshot.session_cost_errors) =
+                self.read_full_state_costs(ids).await;
+        }
+        Ok(snapshot)
+    }
+
+    /// Desktop bootstrap has no costs demand. Those reads belong to the active topic leases.
+    pub async fn read_bootstrap_state(&self) -> Result<StudioStateSnapshot> {
         let runtime = self.runtime_snapshot().await?;
         let project_directory = self
             .agent_facility
@@ -52,7 +72,6 @@ impl StudioRuntime {
                 ));
             }
         }
-        let session_costs = self.statistics.global().published_session_costs().await;
         Ok(StudioStateSnapshot {
             owner_epoch: self.owner_epoch.clone(),
             runtime,
@@ -72,7 +91,8 @@ impl StudioRuntime {
             lsp,
             skills_by_project,
             thread_mode_catalog: self.read_thread_mode_catalog(),
-            session_costs,
+            session_costs: Vec::new(),
+            session_cost_errors: Vec::new(),
             updater: self.read_update_state().await,
             persistence: self.agent_facility.product_events.persistence_state(),
             persistence_queue: self.agent_facility.product_events.persistence_queue_state(),

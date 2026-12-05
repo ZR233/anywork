@@ -137,13 +137,13 @@ pub struct StudioModelCatalogStateSnapshot {
     pub state: ObservedResource<crate::ModelCatalogSnapshot>,
 }
 
-/// 一个根会话的作用域费用事实；revision 按 root 独立单调。
+/// 一个根会话的作用域费用事实，修订只在同一所有者纪元内比较。
 ///
-/// `cost == None` 是显式清除（例如该 root 已归档），不是零费用；清除断言该 root
-/// 不再向此 scope 的消费者提供费用事实。
+/// `cost == None` 表示没有费用材料。真实零值、未知和不完整账目由费用覆盖状态表达。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct StudioSessionCostsState {
+    /// The historical wire field rootThreadId carries the SessionId.
     pub root_thread_id: String,
     pub revision: u64,
     pub updated_at: i64,
@@ -154,6 +154,22 @@ pub struct StudioSessionCostsState {
     #[serde(default)]
     pub read_failed: bool,
     pub cost: Option<StudioSessionCostSnapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<StudioSessionCostsSource>,
+}
+
+/// Authoritative cuts underlying the compatible scalar costs revision.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioSessionCostsSource {
+    pub owner_epoch: String,
+    pub session_id: Option<String>,
+    pub archived: bool,
+    pub ledger_revision: u64,
+    pub directory_revision: u64,
+    pub admitted_ticket: u64,
+    pub processed_ticket: u64,
+    pub writer_status_revision: u64,
 }
 
 /// 进程级持久化队列快照：协调器真实观测值加上发布 revision 与时间戳基线。
@@ -195,6 +211,7 @@ pub struct StudioAgentProfileDiagnostic {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct StudioSessionCostSnapshot {
+    /// The historical wire field rootThreadId carries the SessionId.
     pub root_thread_id: String,
     pub purpose_costs: Vec<StudioPurposeCostSnapshot>,
     pub costs: crate::CostSummary,
@@ -248,6 +265,14 @@ impl From<SkillsStateSnapshot> for StudioSkillsStateSnapshot {
     }
 }
 
+/// A session whose committed costs could not be read during an explicit full-state request.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioSessionCostReadFailure {
+    pub session_id: pl_protocol::SessionId,
+    pub error: crate::StudioError,
+}
+
 /// Complete Studio query snapshot shared by FRB and HTTP adapters.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -265,6 +290,8 @@ pub struct StudioStateSnapshot {
     pub skills_by_project: Vec<StudioSkillsStateSnapshot>,
     pub thread_mode_catalog: ThreadModeCatalogSnapshot,
     pub session_costs: Vec<StudioSessionCostsState>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub session_cost_errors: Vec<StudioSessionCostReadFailure>,
     pub updater: StudioUpdateStateSnapshot,
     pub persistence: PersistenceStateSnapshot,
     pub persistence_queue: StudioPersistenceQueueStateSnapshot,

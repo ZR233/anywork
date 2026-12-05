@@ -1013,22 +1013,9 @@ impl StudioRuntime {
                     .map(|input| input.accepted_sequence)
             })
         });
-        let accepted = match accepted {
-            Some(cursor) => Some(cursor),
-            None => self
-                .store
-                .load_current_read_only(&crate::Thread::from(thread.clone()))
-                .await?
-                .and_then(|current| {
-                    current
-                        .state
-                        .inputs
-                        .iter()
-                        .find(|record| record.input.id == journal.request.operation_id)
-                        .map(|record| record.accepted_sequence)
-                }),
-        };
-        let accepted = match accepted {
+        // Current omits the admission fence. A restored input has a zero sequence;
+        // recover the original receipt from History even if the input is still pending.
+        let accepted = match accepted.filter(|&cursor| cursor != 0) {
             Some(cursor) => Some(cursor),
             None => {
                 self.native_acceptance_from_history(thread_id, &journal.request.operation_id)

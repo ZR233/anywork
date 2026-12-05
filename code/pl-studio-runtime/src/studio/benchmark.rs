@@ -222,7 +222,7 @@ impl PublicationFixture {
     async fn measure(&self) -> Result<(Duration, Vec<OperationSample>, Value)> {
         let started = Instant::now();
         // Await the real materialization entry, not a mirror projection. This read-only workload
-        // does not mutate the owner revision, so it makes no cache-persistence success claim.
+        // only measures the bounded performance material and its publication.
         self.owner.initialize_projection().await;
         let elapsed = started.elapsed();
         let snapshot = self.owner.snapshot().await;
@@ -242,8 +242,6 @@ impl PublicationFixture {
             samples == HISTORY_SAMPLES as u64,
             "benchmark publication lost usable throughput samples"
         );
-        let costs = self.owner.published_session_costs().await;
-        ensure!(costs.len() == 32, "benchmark publication lost root costs");
         Ok((
             elapsed,
             vec![OperationSample::new(
@@ -251,8 +249,7 @@ impl PublicationFixture {
                 1,
                 elapsed,
             )],
-            json!({"historyCount": snapshot.history.len(), "usableSamples": samples,
-                "rootCostCount": costs.len()}),
+            json!({"historyCount": snapshot.history.len(), "usableSamples": samples}),
         ))
     }
 }
@@ -770,7 +767,7 @@ fn cost_identity(rows: &[SessionCostRollup]) -> Value {
         rows.iter()
             .map(|row| {
                 json!([
-                    row.root_thread_id,
+                    row.session_id,
                     amounts(&row.costs),
                     row.purpose_costs
                         .iter()

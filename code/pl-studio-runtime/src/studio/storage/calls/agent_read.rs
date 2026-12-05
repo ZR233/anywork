@@ -1046,7 +1046,12 @@ mod tests {
         // The test inserted physical ledger rows directly; the writer would build
         // this material in the same transaction as those inserts.
         let tx = db.begin().await?;
-        summary::refresh_agent_costs(&tx, &key).await?;
+        summary::refresh_changed_sessions(
+            &tx,
+            std::iter::once(&key),
+            &BTreeSet::from([key.session_id.clone()]),
+        )
+        .await?;
         tx.commit().await?;
         let material = store.read_agent_material(&key).await?;
         assert!(material.exists);

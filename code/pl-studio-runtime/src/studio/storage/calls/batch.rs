@@ -194,19 +194,26 @@ pub(super) async fn apply_material_batch(
         batch.completed += 1;
     }
 
-    for agent in changed_cost_agents {
-        let state = match staged.remove(&agent) {
-            Some(state) => state,
-            None => agent_read::AgentCostState::load(&tx, &agent).await?,
-        };
-        summary::refresh_costs(&tx, &agent, &state.key, &state.reducer).await?;
-        staged.insert(agent, state);
-    }
     let revision = if changes.costs {
         summary::advance_projection_revision(&tx).await?
     } else {
         revision
     };
+    let changed_cost_agents: Vec<_> = changed_cost_agents.into_iter().collect();
+    for agents in changed_cost_agents.chunk_by(|left, right| left.session_id == right.session_id) {
+        let mut rollup = None;
+        for agent in agents {
+            let state = match staged.remove(agent) {
+                Some(state) => state,
+                None => agent_read::AgentCostState::load(&tx, agent).await?,
+            };
+            rollup =
+                summary::refresh_agent_material(&tx, agent, &state.key, &state.reducer).await?;
+            staged.insert(agent.clone(), state);
+        }
+        let last = agents.last().expect("nonempty session batch");
+        summary::finish_session_rollup(&tx, last, rollup.as_ref()).await?;
+    }
     if changes.performance {
         #[cfg(feature = "benchmarks")]
         shared

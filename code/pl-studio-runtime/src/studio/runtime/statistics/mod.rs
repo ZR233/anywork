@@ -18,6 +18,7 @@ mod agent_projection;
 pub(crate) mod global_projection;
 mod ingress;
 mod native;
+mod session_costs;
 mod sink;
 #[cfg(test)]
 mod tests;
@@ -40,6 +41,7 @@ use crate::studio::storage::calls::{CallAgentKey, CallsStore, ThreadAgentMapping
 use crate::studio::{ProductEventBus, StudioStore};
 
 pub(crate) use global_projection::GlobalStatisticsProjection;
+pub(super) use session_costs::SessionCostsObservation;
 pub(crate) use sink::StatisticsSink;
 
 use agent_projection::{AgentProjection, Publication, cold_snapshot, fold_material, storage_key};
@@ -388,6 +390,8 @@ struct ServiceInner {
     lifecycle: Mutex<Lifecycle>,
     wake: Arc<Notify>,
     cancellation: CancellationToken,
+    #[cfg(test)]
+    after_cost_sql: Mutex<Option<Arc<tokio::sync::Barrier>>>,
 }
 
 impl Drop for ServiceInner {
@@ -595,6 +599,8 @@ impl StatisticsService {
             }),
             wake: Arc::new(Notify::new()),
             cancellation: CancellationToken::new(),
+            #[cfg(test)]
+            after_cost_sql: Mutex::new(None),
         });
         let task = tokio::spawn(run_projection(
             Arc::downgrade(&inner),

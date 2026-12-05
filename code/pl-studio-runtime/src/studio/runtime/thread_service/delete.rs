@@ -408,10 +408,6 @@ impl StudioRuntime {
             .product_events
             .drain_directory_writes()
             .await?;
-        self.statistics
-            .global()
-            .settle_directory_change(true)
-            .await?;
         operation.phase = DeletePhase::Published;
         operation.members.clear();
         operation.changed()?;

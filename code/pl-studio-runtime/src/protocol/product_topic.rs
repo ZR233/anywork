@@ -30,23 +30,36 @@ pub enum StudioProductTopic {
     SettingsConfig,
     ModelCatalog,
     Recovery,
-    McpCatalog { scope: crate::McpScope },
-    ThreadMcp { thread_id: String },
-    ThreadLsp { thread_id: String },
+    McpCatalog {
+        scope: crate::McpScope,
+    },
+    ThreadMcp {
+        thread_id: String,
+    },
+    ThreadLsp {
+        thread_id: String,
+    },
     Lsp,
-    Skills { workspace_id: String },
+    Skills {
+        workspace_id: String,
+    },
     ThreadModeCatalog,
     AcpAuth,
     AcpInstall,
     AcpLocalDetection,
     ModelPerformance,
-    SessionCosts { root_thread_id: String },
+    /// The historical wire field rootThreadId carries the SessionId.
+    SessionCosts {
+        root_thread_id: String,
+    },
     Updater,
     Persistence,
     PersistenceQueue,
     AgentProfiles,
     Bots,
-    ChildInteractions { host_thread_id: String },
+    ChildInteractions {
+        host_thread_id: String,
+    },
 }
 
 /// typed topic 请求的唯一失败形态：带作用域 topic 的身份为空。

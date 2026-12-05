@@ -28,6 +28,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::studio::product_event_bus::{TopicLease, TopicMap};
 use crate::{InferenceBillingRecord, LegacyCostAmount};
 #[cfg(test)]
 use any_agent::model::ModelUsage;
@@ -151,7 +152,8 @@ impl CallRetention {
 /// 单个 root 会话的费用聚合投影（由调用库摘要聚合得到）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct SessionCostRollup {
-    pub(crate) root_thread_id: String,
+    #[serde(rename = "root_thread_id")]
+    pub(crate) session_id: String,
     pub(crate) costs: pl_studio_statistics::CostSummary,
     pub(crate) purpose_costs: Vec<PurposeCostRollup>,
     /// Finest normalized scale of any constituent Agent amount before folding.
@@ -239,18 +241,17 @@ pub(crate) struct CallAgentProgress {
     pub(crate) gap: bool,
 }
 
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct StatisticsReadRequest {
-    pub(crate) costs: bool,
-    pub(crate) performance: bool,
+/// Performance materials captured in one short SQLite read transaction.
+pub(crate) struct PerformanceStatisticsRead {
+    pub(crate) history: Vec<PerformanceSampleRow>,
+    pub(crate) summary: Vec<PerformanceSummaryRow>,
+    pub(crate) native_summary: Vec<PerformanceSummaryRow>,
 }
 
-/// Requested materials come from one short SQLite read transaction, not the JSONL writer lock.
-pub(crate) struct CallsStatisticsRead {
-    pub(crate) costs: Option<Vec<SessionCostRollup>>,
-    pub(crate) history: Option<Vec<PerformanceSampleRow>>,
-    pub(crate) summary: Option<Vec<PerformanceSummaryRow>>,
-    pub(crate) native_summary: Option<Vec<PerformanceSummaryRow>>,
+pub(crate) struct SessionCostRollupRead {
+    pub(crate) ledger_clock: u64,
+    pub(crate) scope_revision: u64,
+    pub(crate) rollup: Option<SessionCostRollup>,
 }
 
 mod batch;
@@ -274,6 +275,8 @@ struct CallsWriter {
     admitted_ticket: AtomicU64,
     processed_ticket: watch::Sender<u64>,
     materials: watch::Sender<CallsMaterialProgress>,
+    writer_health: watch::Sender<()>,
+    session_cost_signals: Mutex<TopicMap<watch::Sender<()>, String>>,
     /// Encoded bytes of the batch currently being written; a read-only pressure observation.
     in_flight_bytes: AtomicU64,
     stopping: AtomicBool,
@@ -291,7 +294,45 @@ pub(crate) struct CallsStore {
     task: Arc<tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>,
 }
 
+pub(crate) struct SessionCostSignal {
+    receiver: Option<watch::Receiver<()>>,
+    writer: std::sync::Weak<CallsWriter>,
+    registration: TopicLease<String>,
+}
+
+impl SessionCostSignal {
+    pub(crate) fn receiver(&mut self) -> &mut watch::Receiver<()> {
+        self.receiver
+            .as_mut()
+            .expect("live session costs registration")
+    }
+}
+
+impl Drop for SessionCostSignal {
+    fn drop(&mut self) {
+        self.receiver.take();
+        if let Some(writer) = self.writer.upgrade() {
+            writer.session_cost_signals().reclaim(&self.registration);
+        }
+    }
+}
+
 impl CallsWriter {
+    fn session_cost_signals(
+        &self,
+    ) -> std::sync::MutexGuard<'_, TopicMap<watch::Sender<()>, String>> {
+        self.session_cost_signals
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn wake_cost_sessions<'a>(&self, ids: impl IntoIterator<Item = &'a str>) {
+        let mut signals = self.session_cost_signals();
+        for id in ids {
+            signals.wake(id);
+        }
+    }
+
     fn agent_progress(
         &self,
     ) -> std::sync::MutexGuard<'_, BTreeMap<CallAgentKey, CallAgentProgress>> {
@@ -334,6 +375,7 @@ impl CallsWriter {
             });
         }
         let ticket = self.admitted_ticket.fetch_add(1, Ordering::AcqRel) + 1;
+        let cost_session = mutation.cost_session();
         let attributed = if let Some(agent) = mutation.agent() {
             self.agent_progress()
                 .entry(agent.clone())
@@ -341,8 +383,15 @@ impl CallsWriter {
                 .admitted = ticket;
             true
         } else {
+            if let Some(session) = cost_session {
+                self.agent_progress()
+                    .entry(CallAgentKey::unbound(session))
+                    .or_default()
+                    .admitted = ticket;
+            }
             false
         };
+        self.wake_cost_sessions(cost_session);
         queue.push_back(QueuedCallMutation {
             ticket,
             accepted_at: tokio::time::Instant::now(),
@@ -352,7 +401,7 @@ impl CallsWriter {
         #[cfg(feature = "benchmarks")]
         self.observation.queue(queue.len(), queue.bytes);
         drop(queue);
-        if attributed {
+        if attributed || ticket.saturating_sub(1) <= *self.processed_ticket.borrow() {
             self.materials.send_modify(|_| {});
         }
         self.work_notify.notify_one();
@@ -450,6 +499,8 @@ impl CallsStore {
             admitted_ticket: AtomicU64::new(0),
             processed_ticket,
             materials: watch::channel(CallsMaterialProgress::default()).0,
+            writer_health: watch::channel(()).0,
+            session_cost_signals: Mutex::default(),
             in_flight_bytes: AtomicU64::new(0),
             stopping: AtomicBool::new(false),
             deleted_threads: Mutex::new(BTreeSet::new()),
@@ -613,18 +664,20 @@ impl CallsStore {
                         .await?;
                     }
                 }
-                acp::delete_cost_state(&tx, &agents).await?;
-                for agent in affected_agents
-                    .iter()
-                    .filter(|agent| !agents.contains(agent))
-                {
-                    summary::refresh_agent_costs(&tx, agent).await?;
-                }
-                for root in &affected_roots {
-                    summary::refresh_unbound_costs(&tx, root).await?;
-                }
+                let mut changed_sessions = acp::delete_cost_state(&tx, &agents).await?;
+                changed_sessions
+                    .extend(affected_agents.iter().map(|agent| agent.session_id.clone()));
+                changed_sessions.extend(affected_roots.iter().cloned());
+                affected_agents.retain(|agent| !agents.contains(agent));
+                affected_agents.extend(
+                    affected_roots
+                        .iter()
+                        .map(|root| CallAgentKey::unbound(root)),
+                );
+                summary::refresh_changed_sessions(&tx, &affected_agents, &changed_sessions).await?;
                 tx.commit().await?;
-                if !affected_agents.is_empty() || !affected_roots.is_empty() || !agents.is_empty() {
+                if !changed_sessions.is_empty() {
+                    writer.wake_cost_sessions(changed_sessions.iter().map(String::as_str));
                     writer
                         .materials
                         .send_modify(|progress| progress.versions.costs += 1);
@@ -802,6 +855,42 @@ impl CallsStore {
         self.writer.materials.subscribe()
     }
 
+    pub(crate) fn subscribe_writer_health(&self) -> watch::Receiver<()> {
+        self.writer.writer_health.subscribe()
+    }
+
+    pub(crate) fn subscribe_session_costs(
+        &self,
+        session_id: &pl_protocol::SessionId,
+    ) -> SessionCostSignal {
+        let (receiver, registration) = self
+            .writer
+            .session_cost_signals()
+            .subscribe(session_id.to_string());
+        SessionCostSignal {
+            receiver: Some(receiver),
+            writer: Arc::downgrade(&self.writer),
+            registration,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn session_cost_registration_count(&self) -> usize {
+        self.writer.session_cost_signals().len()
+    }
+
+    pub(crate) fn session_costs_pending(
+        &self,
+        session_id: &pl_protocol::SessionId,
+        processed: u64,
+    ) -> bool {
+        self.writer
+            .agent_progress()
+            .range(CallAgentKey::unbound(session_id.as_str())..)
+            .take_while(|(key, _)| key.session_id == session_id.as_str())
+            .any(|(_, progress)| progress.admitted > processed)
+    }
+
     /// Best-effort call statistics. Full task identities and deliveries belong to history.sqlite.
     /// An unavailable/full statistics queue never blocks the executing Thread.
     ///
@@ -900,7 +989,10 @@ impl CallsStore {
         &self,
         mappings: &[ThreadAgentMapping],
     ) -> Result<usize> {
-        identity::backfill(&self.writer.db, mappings).await
+        let (updated, sessions) = identity::backfill(&self.writer.db, mappings).await?;
+        self.writer
+            .wake_cost_sessions(sessions.iter().map(String::as_str));
+        Ok(updated)
     }
 
     /// 写入器是否已封闭准入；受理失败后据此区分"关闭"与"队列满"。
@@ -1116,43 +1208,48 @@ impl CallsStore {
         Ok(projection)
     }
 
-    pub(crate) async fn read_statistics(
+    pub(crate) async fn read_session_cost_rollup(
         &self,
-        request: StatisticsReadRequest,
-    ) -> Result<CallsStatisticsRead> {
-        let tx = self.writer.db.begin().await?;
-        let costs = if request.costs {
-            Some(
-                summary::read_rollups(
-                    &tx,
-                    #[cfg(feature = "benchmarks")]
-                    &self.writer.observation,
-                )
-                .await?,
-            )
-        } else {
-            None
-        };
-        let (history, summary, native_summary) = if request.performance {
+        session_id: Option<&pl_protocol::SessionId>,
+    ) -> Result<SessionCostRollupRead> {
+        summary::read_session_rollup(
+            &self.writer.db,
+            session_id.map(pl_protocol::SessionId::as_str),
             #[cfg(feature = "benchmarks")]
-            {
-                self.writer.observation.recent_read_started();
-                self.writer
-                    .observation
-                    .increment(observation::Metric::RecentIndexSql);
-                self.writer
-                    .observation
-                    .increment(observation::Metric::PerformanceSummarySql);
-            }
-            let history = performance::read_history(&tx, PERFORMANCE_SAMPLE_LIMIT as u32).await?;
-            let (summary, native_summary) = performance::read_summary(&tx).await?;
-            (Some(history), Some(summary), Some(native_summary))
-        } else {
-            (None, None, None)
-        };
+            &self.writer.observation,
+        )
+        .await
+    }
+
+    pub(crate) async fn read_session_cost_rollups(
+        &self,
+        sessions: &[&pl_protocol::SessionId],
+    ) -> Result<BTreeMap<String, Result<SessionCostRollupRead>>> {
+        summary::read_session_rollups_for(
+            &self.writer.db,
+            sessions,
+            #[cfg(feature = "benchmarks")]
+            &self.writer.observation,
+        )
+        .await
+    }
+
+    pub(crate) async fn read_performance_statistics(&self) -> Result<PerformanceStatisticsRead> {
+        let tx = self.writer.db.begin().await?;
+        #[cfg(feature = "benchmarks")]
+        {
+            self.writer.observation.recent_read_started();
+            self.writer
+                .observation
+                .increment(observation::Metric::RecentIndexSql);
+            self.writer
+                .observation
+                .increment(observation::Metric::PerformanceSummarySql);
+        }
+        let history = performance::read_history(&tx, PERFORMANCE_SAMPLE_LIMIT as u32).await?;
+        let (summary, native_summary) = performance::read_summary(&tx).await?;
         tx.commit().await?;
-        Ok(CallsStatisticsRead {
-            costs,
+        Ok(PerformanceStatisticsRead {
             history,
             summary,
             native_summary,

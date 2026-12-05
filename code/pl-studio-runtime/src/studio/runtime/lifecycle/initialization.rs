@@ -346,12 +346,8 @@ impl StudioRuntime {
             })
             .map_err(|error| internal("begin_initialize", error))?;
         observer(StudioStartupStage::ReadingProjects);
-        let (usage, performance, directory, leases, ssh, skills) = tokio::join!(
+        let (usage, directory, leases, ssh, skills) = tokio::join!(
             timed_step("prepare_account_usage", self.account_usage.load_cache()),
-            timed_step(
-                "prepare_model_performance",
-                self.statistics.global().load_cache()
-            ),
             timed_step(
                 "prepare_directories",
                 self.agent_facility.product_events.initialize_directories()
@@ -366,7 +362,6 @@ impl StudioRuntime {
         let mut failures = Vec::new();
         for (step, result) in [
             ("account_usage", usage),
-            ("model_performance", performance),
             ("directories", directory),
             ("system_skills", skills),
         ] {

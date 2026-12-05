@@ -567,13 +567,14 @@ void main() {
   );
 
   testWidgets(
-    'narrow session hover can scroll through all currencies and releases its topic',
+    'narrow archived session hover shows all currencies and releases its root topic',
     (tester) async {
       tester.view
         ..devicePixelRatio = 1
         ..physicalSize = const Size(440, 280);
       addTearDown(tester.view.reset);
       final row = _row('A').copyWith(
+        archived: true,
         title: '中文长标题用于验证悬浮详情在高倍率字号和矮窗口中仍可滚动',
         workspacePath: '/${List.filled(48, '长工作目录').join('/')}',
       );
@@ -603,10 +604,10 @@ void main() {
             .sessionCosts(row.sessionId)
             .apply(
               SessionCostsStateView(
-                rootThreadId: row.sessionId,
+                sessionId: row.sessionId,
                 revision: revision,
                 cost: SessionCostView(
-                  rootThreadId: row.sessionId,
+                  sessionId: row.sessionId,
                   costs: CostSummary(
                     standard: CostTotals(
                       amounts: [
@@ -654,6 +655,7 @@ void main() {
                 hostApps: _apps,
                 onSelect: (_) => selected = true,
                 onAction: (_, _) {},
+                archived: true,
               ),
             ),
             width: 220,
@@ -744,7 +746,7 @@ void main() {
         ]);
       }
       await tester.tapAt(rowPosition);
-      expect(selected, isTrue);
+      expect(selected, isFalse);
       expect(tester.takeException(), isNull);
     },
   );

@@ -30,8 +30,8 @@ use super::ids::unix_seconds;
 use super::storage::write_behind::ThreadWriteBehindWriter;
 pub(in crate::studio) use thread_directory::NativeAgentObservation;
 pub(crate) use thread_directory::ThreadMetadataSignal;
-pub(in crate::studio) use topics::ProductEventReceiver;
 pub(crate) use topics::ProductTopicSignal;
+pub(in crate::studio) use topics::{ProductEventReceiver, TopicLease, TopicMap};
 use topics::{ProductPublication, TopicChannels};
 pub use topics::{ProductTopicReceiver, ProductTopicRecvError, ProductTopicTryRecvError};
 
@@ -211,13 +211,7 @@ impl ProductEventBus {
 
     /// 发布一条 canonical 事实：分配全局序列，按 topic 分发并同步内部通道。
     pub fn emit(&self, kind: StudioProductEventKind) -> StudioProductEventEnvelope {
-        let sequence = self.sequence.fetch_add(1, Ordering::Relaxed) + 1;
-        let envelope = StudioProductEventEnvelope {
-            event_id: format!("studio-product-{sequence}"),
-            sequence,
-            created_at: unix_seconds(),
-            kind,
-        };
+        let envelope = self.event_envelope(kind);
         if self.internal.receiver_count() > 0 {
             let _ = self
                 .internal
@@ -228,6 +222,20 @@ impl ProductEventBus {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .dispatch(&envelope);
         envelope
+    }
+
+    /// Allocate a delivery sequence for a frame assembled by its own consumer.
+    pub(in crate::studio) fn event_envelope(
+        &self,
+        kind: StudioProductEventKind,
+    ) -> StudioProductEventEnvelope {
+        let sequence = self.sequence.fetch_add(1, Ordering::Relaxed) + 1;
+        StudioProductEventEnvelope {
+            event_id: format!("studio-product-{sequence}"),
+            sequence,
+            created_at: unix_seconds(),
+            kind,
+        }
     }
 
     fn initialize_revision(&self, state: &DomainRevision) {

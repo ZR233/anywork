@@ -15,7 +15,7 @@ import 'package:anywork/src/platform/vscode_launcher.dart';
 import 'package:anywork/src/platform/zed_launcher.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
 import 'package:anywork_client/studio_client.dart'
-    show DomainSyncPhase, DomainSyncStatus;
+    show DomainSyncPhase, DomainSyncStatus, ProductTopicObservation;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -69,13 +69,14 @@ HeaderView _header({
   required SessionDirectoryRow? row,
   required StudioProject? project,
   List<StudioAgentView> agents = const [],
+  String? selectedThreadId,
 }) => HeaderView(
   selectedRootRow: row,
   selectedProject: project,
   selectedProjectId: project?.id,
   workspaceRows: [?row],
   agents: agents,
-  selectedThreadId: row?.threadId,
+  selectedThreadId: selectedThreadId ?? row?.threadId,
   runtime: const ThreadRuntimeView(
     modelId: '',
     contextTokens: 0,
@@ -118,6 +119,19 @@ class _HeaderCostTransport extends RecordingDemoTransport {
 
   final reads =
       <({CostLedgerQuery query, Completer<CostLedgerProjection> result})>[];
+
+  final rootCostOpens = <ClientResourceId>[];
+
+  @override
+  Future<ProductTopicObservation> openProductTopic(
+    ProductTopic topic, {
+    required ClientResourceId resourceId,
+  }) {
+    if (topic is SessionCostsTopic && topic.sessionId == 'session') {
+      rootCostOpens.add(resourceId);
+    }
+    return super.openProductTopic(topic, resourceId: resourceId);
+  }
 
   @override
   Future<CostLedgerProjection> readCostLedger(CostLedgerQuery query) {
@@ -213,11 +227,15 @@ void main() {
     'session costs update an open dialog while account grouping stays on demand',
     (tester) async {
       final detailsPhases = <ClientResourcePhase>[];
+      final transportPhases = <ClientResourceId, List<ClientResourcePhase>>{};
       final transport = _HeaderCostTransport(
         lifecycleRoot: ClientScope(
           owner: 'header-test',
-          resourceTrace: (_, _, owner, _, phase) {
+          resourceTrace: (id, _, owner, _, phase) {
             if (owner == 'costs:session') detailsPhases.add(phase);
+            if (owner == 'scripted-topic-owner') {
+              (transportPhases[id] ??= []).add(phase);
+            }
           },
         ),
       );
@@ -234,16 +252,32 @@ void main() {
         ),
         actual: CostTotals.empty,
       );
-      void publish(int revision, CostSummary costs, {bool pending = false}) {
+      void publish(
+        int revision,
+        CostSummary costs, {
+        bool pending = false,
+        int? ledgerRevision,
+        String ownerEpoch = 'fixture',
+      }) {
         graph.client
             .sessionCosts(root.sessionId)
             .apply(
               SessionCostsStateView(
-                rootThreadId: root.sessionId,
+                sessionId: root.sessionId,
                 revision: revision,
                 statisticsPending: pending,
+                source: (
+                  ownerEpoch: ownerEpoch,
+                  sessionId: root.sessionId,
+                  archived: false,
+                  ledgerRevision: BigInt.from(ledgerRevision ?? revision),
+                  directoryRevision: BigInt.zero,
+                  admittedTicket: BigInt.zero,
+                  processedTicket: BigInt.zero,
+                  writerStatusRevision: BigInt.zero,
+                ),
                 cost: SessionCostView(
-                  rootThreadId: root.sessionId,
+                  sessionId: root.sessionId,
                   costs: costs,
                   purposeCosts: [
                     PurposeCostView(purpose: 'turn', costs: costs),
@@ -260,17 +294,6 @@ void main() {
         groups: [(id: name, utcDay: null, costs: costs)],
       );
 
-      final selected = graph.client.channels.acquireSessionCosts(
-        root.sessionId,
-      );
-      addTearDown(
-        () => pumpClientFuture(
-          tester,
-          selected.release(),
-          'release selection lease',
-        ),
-      );
-      publish(10, partialUsdCosts);
       await tester.pumpWidget(
         _host(
           _header(row: root, project: _project, agents: [_nativeAgent]),
@@ -282,6 +305,13 @@ void main() {
       final l10n = AppLocalizations.of(tester.element(chip));
       final originalAgents = tester.widget<AgentSwitcherMenu>(agents);
       expect(
+        graph.client.channels
+            .activeTopicRefCountViews()['sessionCosts:session'],
+        1,
+      );
+      publish(10, partialUsdCosts);
+      await tester.pump();
+      expect(
         find.descendant(of: chip, matching: find.text(r'$0.25')),
         findsOneWidget,
       );
@@ -290,13 +320,31 @@ void main() {
         findsOneWidget,
       );
       expect(find.text(l10n.costActual), findsNothing);
+      const materialUpdates = 100;
+      final chipBeforeUpdates = tester.widget<TextButton>(chip);
+      for (var offset = 1; offset <= materialUpdates; offset++) {
+        publish(10 + offset, partialUsdCosts);
+        await tester.pump();
+      }
+      expect(transport.rootCostOpens, hasLength(1));
+      final originalTopic = transport.rootCostOpens.single;
+      expect(transportPhases[originalTopic], [
+        ClientResourcePhase.registered,
+        ClientResourcePhase.acquired,
+      ]);
+      expect(detailsPhases, [
+        ClientResourcePhase.registered,
+        ClientResourcePhase.acquired,
+      ]);
+      expect(tester.widget<TextButton>(chip), same(chipBeforeUpdates));
+
       await tester.tap(chip);
       await tester.pumpAndSettle();
       expect(transport.reads, isEmpty);
       expect(
         graph.client.channels
             .activeTopicRefCountViews()['sessionCosts:session'],
-        2,
+        1,
       );
       expect(detailsPhases, [
         ClientResourcePhase.registered,
@@ -322,7 +370,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('FIRST ACCOUNT'), findsOneWidget);
 
-      publish(11, refreshed, pending: true);
+      publish(11 + materialUpdates, refreshed, pending: true);
       await tester.pump();
       expect(detailsPhases, [
         ClientResourcePhase.registered,
@@ -343,41 +391,92 @@ void main() {
       expect(find.text('FIRST ACCOUNT'), findsNothing);
       expect(find.text('UPDATED ACCOUNT'), findsOneWidget);
       expect(find.text(l10n.costAccountGroupsUnaligned), findsNothing);
+      publish(
+        12 + materialUpdates,
+        refreshed,
+        ledgerRevision: 11 + materialUpdates,
+      );
+      await tester.pump();
+      expect(transport.reads, hasLength(2));
+      final chipBeforeAccountChange = tester.widget<TextButton>(chip);
+      publish(
+        13 + materialUpdates,
+        refreshed,
+        ledgerRevision: 12 + materialUpdates,
+      );
+      await tester.pump();
+      expect(transport.reads, hasLength(3));
+      transport.reads.last.result.complete(
+        groups(refreshed, 'MATERIAL ACCOUNT'),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('MATERIAL ACCOUNT'), findsOneWidget);
+      expect(tester.widget<TextButton>(chip), same(chipBeforeAccountChange));
+      expect(tester.widget<AgentSwitcherMenu>(agents), same(originalAgents));
+      expect(
+        find.descendant(of: chip, matching: find.text(r'$12.38')),
+        findsOneWidget,
+      );
+
+      publish(
+        14 + materialUpdates,
+        refreshed,
+        ledgerRevision: 12 + materialUpdates,
+        ownerEpoch: 'restarted',
+      );
+      await tester.pump();
+      expect(transport.reads, hasLength(4));
+      transport.reads.last.result.complete(
+        groups(refreshed, 'RESTART ACCOUNT'),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('RESTART ACCOUNT'), findsOneWidget);
+
       await tester.tap(find.text(l10n.costPurposeMain));
       await tester.pumpAndSettle();
       expect(
         find.descendant(of: dialog, matching: find.text(r'$12.38')),
         findsNWidgets(3),
       );
-
-      await pumpClientFuture(
-        tester,
-        selected.release(),
-        'switch selection while dialog is open',
+      await tester.pumpWidget(
+        _host(
+          _header(
+            row: root,
+            project: _project,
+            agents: [_nativeAgent],
+            selectedThreadId: 'child-thread',
+          ),
+          graph: graph,
+        ),
       );
       expect(
         graph.client.channels
             .activeTopicRefCountViews()['sessionCosts:session'],
         1,
       );
+      expect(detailsPhases, [
+        ClientResourcePhase.registered,
+        ClientResourcePhase.acquired,
+      ]);
+
       await tester.pumpWidget(
         _host(
           _header(
-            row: root.copyWith(sessionId: 'other'),
+            row: root.copyWith(threadId: 'other-thread', sessionId: 'other'),
             project: _project,
           ),
           graph: graph,
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('UPDATED ACCOUNT'), findsOneWidget);
+      expect(find.text('RESTART ACCOUNT'), findsOneWidget);
       expect(
         transport.reads.every((read) => read.query.sessionId == root.sessionId),
         isTrue,
       );
-      publish(12, partialUsdCosts);
+      publish(15 + materialUpdates, partialUsdCosts, ownerEpoch: 'restarted');
       await tester.pump();
-      expect(transport.reads, hasLength(3));
+      expect(transport.reads, hasLength(5));
       final late = transport.reads.last.result;
       await tester.tapAt(const Offset(5, 5));
       await tester.pumpAndSettle();
@@ -394,10 +493,19 @@ void main() {
             !graph.client.channels.activeTopicRefCountViews().containsKey(
               'sessionCosts:session',
             ) &&
-            detailsPhases.last == ClientResourcePhase.releaseCompleted,
+            detailsPhases.last == ClientResourcePhase.releaseCompleted &&
+            transportPhases[originalTopic]?.last ==
+                ClientResourcePhase.releaseCompleted,
         'dialog releases its session topic',
       );
       expect(detailsPhases, [
+        ClientResourcePhase.registered,
+        ClientResourcePhase.acquired,
+        ClientResourcePhase.releaseRequested,
+        ClientResourcePhase.releaseCompleted,
+      ]);
+      expect(transport.rootCostOpens, [originalTopic]);
+      expect(transportPhases[originalTopic], [
         ClientResourcePhase.registered,
         ClientResourcePhase.acquired,
         ClientResourcePhase.releaseRequested,
@@ -413,13 +521,14 @@ void main() {
     final graph = _testGraph(tester);
     final root = _root(acp: false);
     final chip = find.byKey(StudioDriverKeys.sessionCost);
-    final store = graph.client.sessionCosts(root.sessionId);
     await tester.pumpWidget(
       _host(
         _header(row: root, project: _project, agents: [_nativeAgent]),
         graph: graph,
       ),
     );
+    await tester.pumpAndSettle();
+    final store = graph.client.existingSessionCosts(root.sessionId)!;
     final l10n = AppLocalizations.of(tester.element(chip));
     final agents = tester.widget<AgentSwitcherMenu>(
       find.byType(AgentSwitcherMenu),
@@ -431,6 +540,14 @@ void main() {
       expect(readout.semanticsLabel, label);
     }
 
+    store.apply(
+      SessionCostsStateView(
+        sessionId: root.sessionId,
+        revision: 5,
+        statisticsGap: true,
+      ),
+    );
+    await tester.pump();
     expectUnresolved(l10n.sessionCostUnavailable);
     store.applyTransport(
       const DomainSyncStatus(phase: DomainSyncPhase.connecting),
@@ -441,9 +558,7 @@ void main() {
     await tester.pump();
     expectUnresolved(l10n.sessionCostReadFailed);
     expect(insideChip(find.text(l10n.statusCost)), findsNothing);
-    store.apply(
-      SessionCostsStateView(rootThreadId: root.sessionId, revision: 10),
-    );
+    store.apply(SessionCostsStateView(sessionId: root.sessionId, revision: 10));
     await tester.pump();
     expect(insideChip(find.text(l10n.statusCost)), findsOneWidget);
     expect(
@@ -454,32 +569,33 @@ void main() {
     await tester.pumpWidget(
       _host(
         _header(
-          row: root.copyWith(sessionId: 'next'),
+          row: root.copyWith(threadId: 'next', sessionId: 'next-session'),
           project: _project,
         ),
         graph: graph,
       ),
     );
-    store.apply(
-      SessionCostsStateView(rootThreadId: root.sessionId, revision: 11),
+    await pumpClientUntil(
+      tester,
+      () => graph.client.existingSessionCosts(root.sessionId) == null,
+      'retire the previous top-bar session topic',
     );
-    await tester.pump();
-    expectUnresolved(l10n.sessionCostUnavailable);
-    expect(insideChip(find.text(l10n.statusCost)), findsNothing);
+    expect(insideChip(find.text(l10n.statusCost)), findsOneWidget);
 
-    // This chip had no mirror when first read. Opening the detail must attach
-    // to the initialized canonical mirror rather than waiting on its old idle read.
+    // The button and details share the one mounted demand for this session.
     await tester.tap(chip);
     await tester.pump();
-    graph.client
-        .sessionCosts('next')
-        .apply(
-          const SessionCostsStateView(
-            rootThreadId: 'next',
-            revision: 5,
-            cost: SessionCostView(rootThreadId: 'next', costs: partialUsdCosts),
-          ),
-        );
+    final next = graph.client.existingSessionCosts('next-session')!;
+    next.apply(
+      const SessionCostsStateView(
+        sessionId: 'next-session',
+        revision: 5,
+        cost: SessionCostView(
+          sessionId: 'next-session',
+          costs: partialUsdCosts,
+        ),
+      ),
+    );
     await tester.pumpAndSettle();
     expect(
       find.descendant(
@@ -491,12 +607,14 @@ void main() {
 
     final replacement = _testGraph(tester);
     replacement.client
-        .sessionCosts('next')
-        .apply(const SessionCostsStateView(rootThreadId: 'next', revision: 10));
+        .sessionCosts('next-session')
+        .apply(
+          const SessionCostsStateView(sessionId: 'next-session', revision: 10),
+        );
     await tester.pumpWidget(
       _host(
         _header(
-          row: root.copyWith(sessionId: 'next'),
+          row: root.copyWith(threadId: 'next', sessionId: 'next-session'),
           project: _project,
         ),
         graph: replacement,
@@ -505,24 +623,26 @@ void main() {
     await pumpClientUntil(
       tester,
       () => !graph.client.channels.activeTopicRefCountViews().containsKey(
-        'sessionCosts:next',
+        'sessionCosts:next-session',
       ),
       'retire old Client cost topic while the dialog remains mounted',
     );
     expect(
       replacement.client.channels
-          .activeTopicRefCountViews()['sessionCosts:next'],
+          .activeTopicRefCountViews()['sessionCosts:next-session'],
       1,
     );
-    graph.client
-        .sessionCosts('next')
-        .apply(
-          const SessionCostsStateView(
-            rootThreadId: 'next',
-            revision: 12,
-            cost: SessionCostView(rootThreadId: 'next', costs: partialUsdCosts),
-          ),
-        );
+    expect(graph.client.existingSessionCosts('next-session'), isNull);
+    graph.client.applySessionCosts(
+      const SessionCostsStateView(
+        sessionId: 'next-session',
+        revision: 12,
+        cost: SessionCostView(
+          sessionId: 'next-session',
+          costs: partialUsdCosts,
+        ),
+      ),
+    );
     await tester.pump();
     expect(find.byType(AlertDialog), findsOneWidget);
     expect(

@@ -160,7 +160,8 @@ pub(super) async fn introduce_session_rollups(db: &impl ConnectionTrait) -> Resu
     db.execute_unprepared(
         "CREATE TABLE session_cost_rollups (
             session_id TEXT PRIMARY KEY NOT NULL,
-            rollup_json TEXT NOT NULL
+            rollup_json TEXT NOT NULL,
+            committed_revision INTEGER NOT NULL DEFAULT 0 CHECK(committed_revision >= 0)
         ) WITHOUT ROWID;",
     )
     .await?;
@@ -516,7 +517,12 @@ mod tests {
             .context("ACP state")?;
         assert_eq!(state.try_get::<i64>("", "source_sequence")?, 4);
         assert_eq!(state.try_get::<String>("", "reported_decimal")?, "0.35");
-        summary::refresh_agent_costs(&tx, &agent).await?;
+        summary::refresh_changed_sessions(
+            &tx,
+            std::iter::once(&agent),
+            &BTreeSet::from([agent.session_id.clone()]),
+        )
+        .await?;
         tx.commit().await?;
         reopened.close().await?;
 

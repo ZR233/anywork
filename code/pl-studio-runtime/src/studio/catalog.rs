@@ -110,16 +110,6 @@ impl CatalogStore {
         sessions
     }
 
-    pub(in crate::studio) fn archived_session_ids(&self) -> std::collections::HashSet<String> {
-        self.store
-            .lock()
-            .sessions
-            .iter()
-            .filter(|session| session.archived)
-            .map(|session| session.session_id.clone())
-            .collect()
-    }
-
     pub(in crate::studio) fn get_session(
         &self,
         session_id: &str,

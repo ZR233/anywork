@@ -31,7 +31,6 @@ class StudioBootstrap {
     required this.persistenceState,
     this.persistenceQueueState,
     this.agentProfilesState,
-    this.sessionCostsByRoot = const {},
     this.selectedProjectId,
     this.selectedThreadId,
   });
@@ -49,7 +48,6 @@ class StudioBootstrap {
   final PersistenceStateSnapshot persistenceState;
   final PersistenceQueueStateView? persistenceQueueState;
   final AgentProfilesStateView? agentProfilesState;
-  final Map<String, SessionCostsStateView> sessionCostsByRoot;
   final String? selectedProjectId;
   final String? selectedThreadId;
 }

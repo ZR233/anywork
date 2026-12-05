@@ -47,7 +47,7 @@ enum Delivery {
     params(
         ("topic" = String, Query, description = "typed 产品 topic（camelCase 标签）"),
         ("workspaceId" = Option<String>, Query, description = "Skills topic 的项目作用域"),
-        ("rootThreadId" = Option<String>, Query, description = "SessionCosts topic 的根会话作用域"),
+        ("rootThreadId" = Option<String>, Query, description = "SessionCosts topic 的会话身份（兼容字段名）"),
         ("hostThreadId" = Option<String>, Query, description = "ChildInteractions topic 的宿主会话作用域")
     ),
     responses(StudioApiErrors, (status = 200, description = "Product topic event stream; sessionCosts carries StudioSessionCostSnapshot", body = String, content_type = "text/event-stream"))
@@ -63,15 +63,20 @@ pub(crate) async fn product_events(
         .clone()
         .try_acquire_owned()
         .map_err(|_| ApiError::overloaded())?;
+    let shutdown = state.shutdown.child_token();
     let mut events = state
         .runtime
-        .subscribe_product_topic(topic)
+        .subscribe_product_topic_until(topic, shutdown.clone())
         .await
         .map_err(ApiError::from)?;
-    let shutdown = state.shutdown.clone();
     let has_cursor = headers.contains_key("last-event-id");
     let resync = topic_resync_path(events.topic());
-    let (sender, receiver) = mpsc::channel(64);
+    let pulls_costs = matches!(
+        events.topic(),
+        pl_studio_runtime::StudioProductTopic::SessionCosts { .. }
+    );
+    let capacity = if pulls_costs { 1 } else { 64 };
+    let (sender, receiver) = mpsc::channel(capacity);
     tokio::spawn(async move {
         let _permit = permit;
         if has_cursor
@@ -89,17 +94,42 @@ pub(crate) async fn product_events(
             return;
         }
         loop {
+            let mut next = std::pin::pin!(events.recv());
             let frame = tokio::select! {
-                _ = shutdown.cancelled() => break,
-                frame = events.recv() => match frame {
+                _ = sender.closed() => {
+                    shutdown.cancel();
+                    let _ = next.await;
+                    break;
+                }
+                frame = &mut next => match frame {
                     Ok(Some(frame)) => frame,
-                    Ok(None) | Err(_) => break,
+                    Ok(None) => break,
+                    Err(_) => {
+                        if pulls_costs {
+                            let _ = flush_stale(
+                                &sender,
+                                &shutdown,
+                                StaleEvent {
+                                    reason: "queryUnavailable",
+                                    dropped: None,
+                                    resync: resync.clone(),
+                                },
+                            ).await;
+                        }
+                        break;
+                    }
                 },
             };
             match frame {
                 StudioProductFrame::Baseline(baseline) => {
                     let event_id = format!("topic:{}", baseline.revision);
                     if !send_json(&sender, &shutdown, "baseline", Some(&event_id), &*baseline).await
+                    {
+                        return;
+                    }
+                }
+                StudioProductFrame::Event(event) if pulls_costs => {
+                    if !send_json(&sender, &shutdown, "event", Some(&event.event_id), &event).await
                     {
                         return;
                     }

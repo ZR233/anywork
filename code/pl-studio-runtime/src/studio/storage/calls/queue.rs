@@ -28,6 +28,16 @@ impl CallMutation {
         }
     }
 
+    pub(super) fn cost_session(&self) -> Option<&str> {
+        self.agent()
+            .map(|agent| agent.session_id.as_str())
+            .or_else(|| match self {
+                Self::Native(event) => Some(&event.root_thread_id),
+                Self::Billing(record) => record.root_thread_id.as_deref(),
+                _ => None,
+            })
+    }
+
     /// 估算条目保留字节，用于队列与批次的压力预算；只序列化轻量记录。
     pub(super) fn estimated_bytes(&self) -> usize {
         match self {

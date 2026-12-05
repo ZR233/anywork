@@ -147,7 +147,7 @@ ProductTopic _productTopicFromBridge(frb_topic_types.BridgeProductTopic topic) {
     frb_topic_types.BridgeProductTopic_ThreadModeCatalog() =>
       const ThreadModeCatalogTopic(),
     frb_topic_types.BridgeProductTopic_SessionCosts(:final rootThreadId) =>
-      SessionCostsTopic(rootThreadId: rootThreadId),
+      SessionCostsTopic(sessionId: rootThreadId),
     frb_topic_types.BridgeProductTopic_ChildInteractions(:final hostThreadId) =>
       ChildInteractionsTopic(hostThreadId: hostThreadId),
     frb_topic_types.BridgeProductTopic_Updater() => const UpdaterTopic(),
@@ -187,7 +187,7 @@ ProductTopic _productPayloadTopicFromBridge(
     frb.BridgeProductEventPayload_ThreadModeCatalogChanged() =>
       const ThreadModeCatalogTopic(),
     frb.BridgeProductEventPayload_SessionCostsChanged(:final field0) =>
-      SessionCostsTopic(rootThreadId: field0.rootThreadId),
+      SessionCostsTopic(sessionId: field0.rootThreadId),
     frb.BridgeProductEventPayload_ChildInteractionsChanged(:final field0) =>
       ChildInteractionsTopic(hostThreadId: field0.hostThreadId),
     frb.BridgeProductEventPayload_UpdaterStateChanged() => const UpdaterTopic(),
@@ -228,10 +228,8 @@ frb_topic_types.BridgeProductTopic bridgeProductTopic(ProductTopic topic) {
       frb_topic_types.BridgeProductTopic.skills(workspaceId: workspaceId),
     ThreadModeCatalogTopic() =>
       const frb_topic_types.BridgeProductTopic.threadModeCatalog(),
-    SessionCostsTopic(:final rootThreadId) =>
-      frb_topic_types.BridgeProductTopic.sessionCosts(
-        rootThreadId: rootThreadId,
-      ),
+    SessionCostsTopic(:final sessionId) =>
+      frb_topic_types.BridgeProductTopic.sessionCosts(rootThreadId: sessionId),
     ChildInteractionsTopic(:final hostThreadId) =>
       frb_topic_types.BridgeProductTopic.childInteractions(
         hostThreadId: hostThreadId,
@@ -700,10 +698,6 @@ StudioBootstrap studioBootstrapFromFrbSnapshot(
       value.persistenceQueue,
     ),
     agentProfilesState: _agentProfilesStateFromFrb(value.agentProfiles),
-    sessionCostsByRoot: {
-      for (final session in value.sessionCosts)
-        session.rootThreadId: _sessionCostsStateFromFrb(session),
-    },
     selectedProjectId: null,
     selectedThreadId: null,
   );
@@ -873,21 +867,34 @@ ResourceStamp _resourceStampFromFrb(frb_command.BridgeResourceStamp value) =>
       revision: value.revision.toInt(),
     );
 
-/// A null cost clears the session projection; it does not mean known zero.
+/// A null cost carries no fee material.
 SessionCostsStateView _sessionCostsStateFromFrb(
   frb.BridgeSessionCostsState value,
 ) {
   final updatedAt = value.updatedAt.toInt();
   return SessionCostsStateView(
-    rootThreadId: value.rootThreadId,
+    sessionId: value.rootThreadId,
     revision: value.revision.toInt(),
     updatedAt: updatedAt == 0 ? null : dateFromUnix(value.updatedAt),
     statisticsPending: value.statisticsPending,
     statisticsGap: value.statisticsGap,
     readFailed: value.readFailed,
+    source: switch (value.source) {
+      final source? => (
+        ownerEpoch: source.ownerEpoch,
+        sessionId: source.sessionId,
+        archived: source.archived,
+        ledgerRevision: source.ledgerRevision,
+        directoryRevision: source.directoryRevision,
+        admittedTicket: source.admittedTicket,
+        processedTicket: source.processedTicket,
+        writerStatusRevision: source.writerStatusRevision,
+      ),
+      null => null,
+    },
     cost: switch (value.cost) {
       final cost? => SessionCostView(
-        rootThreadId: cost.rootThreadId,
+        sessionId: cost.rootThreadId,
         purposeCosts: [
           for (final purpose in cost.purposeCosts)
             PurposeCostView(

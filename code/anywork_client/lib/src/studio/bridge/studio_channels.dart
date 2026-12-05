@@ -48,8 +48,8 @@ class StudioChannels {
         _client.threadLsp(threadId);
       case SkillsTopic(:final workspaceId):
         _client.skills(workspaceId);
-      case SessionCostsTopic(:final rootThreadId):
-        _client.sessionCosts(rootThreadId);
+      case SessionCostsTopic(:final sessionId):
+        _client.sessionCosts(sessionId);
       case ChildInteractionsTopic(:final hostThreadId):
         _client.childInteractions(hostThreadId);
       default:
@@ -70,8 +70,8 @@ class StudioChannels {
   BridgeTopicLease acquirePersistenceQueue() =>
       acquireTopic(const PersistenceQueueTopic());
 
-  BridgeTopicLease acquireSessionCosts(String rootThreadId) =>
-      acquireTopic(SessionCostsTopic(rootThreadId: rootThreadId));
+  BridgeTopicLease acquireSessionCosts(String sessionId) =>
+      acquireTopic(SessionCostsTopic(sessionId: sessionId));
 
   BridgeTopicLease acquireMcpCatalog(McpScope scope) =>
       acquireTopic(McpCatalogTopic(scope: scope));
@@ -106,6 +106,10 @@ class StudioChannels {
     ProductTopicConnectionStateView? view,
   ) {
     if (_disposed) return;
+    if (view == null && topic is SessionCostsTopic) {
+      _client.retireSessionCosts(topic.sessionId);
+      return;
+    }
     _applyTransport(topic, DomainSyncStatus.fromConnection(view));
   }
 
@@ -179,8 +183,8 @@ class StudioChannels {
         _client.existingSkills(workspaceId)?.state,
       ),
       ThreadModeCatalogTopic() => _clock(_client.modeCatalog.state),
-      SessionCostsTopic(:final rootThreadId) => _clock(
-        _client.existingSessionCosts(rootThreadId)?.state,
+      SessionCostsTopic(:final sessionId) => _clock(
+        _client.existingSessionCosts(sessionId)?.state,
       ),
       ChildInteractionsTopic(:final hostThreadId) => _clock(
         _client.existingChildInteractions(hostThreadId)?.state.canonical,
@@ -244,7 +248,7 @@ class StudioChannels {
       case ThreadModeCatalogBaseline(:final state):
         _client.modeCatalog.apply(state);
       case SessionCostsBaseline(:final state):
-        _client.existingSessionCosts(state.rootThreadId)?.apply(state);
+        _client.applySessionCosts(state);
       case ChildInteractionsBaseline(:final state):
         _client.existingChildInteractions(state.hostThreadId)?.accept(state);
       case UpdaterBaseline(:final state):
@@ -298,7 +302,7 @@ class StudioChannels {
       case ThreadModeCatalogChangedPayload(:final state):
         _client.modeCatalog.apply(state);
       case SessionCostsChangedPayload(:final state):
-        _client.existingSessionCosts(state.rootThreadId)?.apply(state);
+        _client.applySessionCosts(state);
       case ChildInteractionsChangedPayload(:final state):
         _client.existingChildInteractions(state.hostThreadId)?.accept(state);
       case UpdaterStateChangedPayload(:final state):
@@ -342,8 +346,8 @@ class StudioChannels {
         _client.existingSkills(workspaceId)?.applyTransport(sync);
       case ThreadModeCatalogTopic():
         _client.modeCatalog.applyTransport(sync);
-      case SessionCostsTopic(:final rootThreadId):
-        _client.existingSessionCosts(rootThreadId)?.applyTransport(sync);
+      case SessionCostsTopic(:final sessionId):
+        _client.existingSessionCosts(sessionId)?.applyTransport(sync);
       case ChildInteractionsTopic(:final hostThreadId):
         _client.existingChildInteractions(hostThreadId)?.applyTransport(sync);
       case UpdaterTopic():

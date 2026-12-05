@@ -75,21 +75,21 @@ class PurposeCostView {
 class SessionCostView {
   const SessionCostView({
     this.purposeCosts = const [],
-    required this.rootThreadId,
+    required this.sessionId,
     required this.costs,
   });
-  final String rootThreadId;
+  final String sessionId;
   final List<PurposeCostView> purposeCosts;
   final CostSummary costs;
   @override
   bool operator ==(Object other) =>
       other is SessionCostView &&
-      rootThreadId == other.rootThreadId &&
+      sessionId == other.sessionId &&
       listEquals(purposeCosts, other.purposeCosts) &&
       costs == other.costs;
   @override
   int get hashCode =>
-      Object.hash(rootThreadId, Object.hashAll(purposeCosts), costs);
+      Object.hash(sessionId, Object.hashAll(purposeCosts), costs);
 }
 
 /// 由已报告输入样本累计出的 prompt cache 有效用量。

@@ -57,7 +57,21 @@ pub(super) mod tests;
 pub(crate) struct ThreadMetadataSignal {
     receiver: Option<watch::Receiver<()>>,
     index: Weak<Mutex<ThreadDirectoryIndex>>,
-    registration: TopicLease<String>,
+    registration: DirectorySignalRegistration,
+}
+
+enum DirectorySignalRegistration {
+    Thread(TopicLease<String>),
+    SessionCosts(TopicLease<String>),
+}
+
+impl DirectorySignalRegistration {
+    #[cfg(test)]
+    fn generation(&self) -> u64 {
+        match self {
+            Self::Thread(lease) | Self::SessionCosts(lease) => lease.generation(),
+        }
+    }
 }
 
 impl ThreadMetadataSignal {
@@ -74,7 +88,12 @@ impl Drop for ThreadMetadataSignal {
             let mut index = index
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            index.metadata_signals.reclaim(&self.registration);
+            match &self.registration {
+                DirectorySignalRegistration::Thread(lease) => index.metadata_signals.reclaim(lease),
+                DirectorySignalRegistration::SessionCosts(lease) => {
+                    index.session_cost_signals.reclaim(lease)
+                }
+            }
         }
     }
 }
@@ -139,8 +158,33 @@ impl ProductEventBus {
         ThreadMetadataSignal {
             receiver: Some(receiver),
             index: Arc::downgrade(&self.thread_index),
-            registration,
+            registration: DirectorySignalRegistration::Thread(registration),
         }
+    }
+
+    pub(in crate::studio) fn subscribe_session_cost_directory(
+        &self,
+        session_id: &pl_protocol::SessionId,
+    ) -> ThreadMetadataSignal {
+        let mut index = self
+            .thread_index
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (receiver, registration) = index.session_cost_signals.subscribe(session_id.to_string());
+        ThreadMetadataSignal {
+            receiver: Some(receiver),
+            index: Arc::downgrade(&self.thread_index),
+            registration: DirectorySignalRegistration::SessionCosts(registration),
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::studio) fn session_cost_directory_registration_count(&self) -> usize {
+        self.thread_index
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .session_cost_signals
+            .len()
     }
 
     pub async fn read_thread_directory(&self) -> Result<StudioThreadDirectoryState> {
@@ -409,6 +453,22 @@ impl ProductEventBus {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .directory_facts(thread_id)
             .map(|(session, agent)| (session.clone(), agent.clone()))
+    }
+
+    /// Session eligibility and the directory clock, independent of member metadata.
+    pub(in crate::studio) fn session_cost_directory(
+        &self,
+        session_id: &pl_protocol::SessionId,
+    ) -> (u64, Option<(String, bool)>) {
+        let index = self
+            .thread_index
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (revision, _) = self.revision(&self.revisions.thread);
+        let session = index
+            .get_session(session_id.as_str())
+            .map(|entry| (entry.workspace_id.clone(), entry.archived));
+        (revision, session)
     }
 
     pub(in crate::studio) fn directory_member(

@@ -112,12 +112,12 @@ pub(super) const TOPIC_CHANNEL_CAPACITY: usize = 256;
 
 /// 代次保护的 sender 表。旧凭证只能回收自己登记的那一代。
 #[derive(Debug)]
-pub(in crate::studio::product_event_bus) struct TopicMap<S, K = StudioProductTopic> {
+pub(in crate::studio) struct TopicMap<S, K = StudioProductTopic> {
     entries: BTreeMap<K, TopicEntry<S>>,
     generation: u64,
 }
 
-pub(in crate::studio::product_event_bus) struct TopicLease<K> {
+pub(in crate::studio) struct TopicLease<K> {
     key: K,
     generation: u64,
 }
@@ -129,9 +129,7 @@ impl<K> TopicLease<K> {
     }
 }
 
-pub(in crate::studio::product_event_bus) trait TopicSender:
-    Sized
-{
+pub(in crate::studio) trait TopicSender: Sized {
     type Receiver;
     fn open() -> Self;
     fn receiver_count(&self) -> usize;
@@ -184,10 +182,7 @@ where
     K: Clone + Ord,
     S: TopicSender,
 {
-    pub(in crate::studio::product_event_bus) fn subscribe(
-        &mut self,
-        key: K,
-    ) -> (S::Receiver, TopicLease<K>) {
+    pub(in crate::studio) fn subscribe(&mut self, key: K) -> (S::Receiver, TopicLease<K>) {
         if !self.entries.contains_key(&key) {
             let generation = self.next_generation();
             self.entries.insert(
@@ -204,7 +199,7 @@ where
         (receiver, TopicLease { key, generation })
     }
 
-    pub(in crate::studio::product_event_bus) fn reclaim(&mut self, lease: &TopicLease<K>) {
+    pub(in crate::studio) fn reclaim(&mut self, lease: &TopicLease<K>) {
         if self.entries.get(&lease.key).is_some_and(|entry| {
             entry.generation == lease.generation && entry.sender.receiver_count() == 0
         }) {
@@ -213,7 +208,7 @@ where
     }
 
     #[cfg(test)]
-    pub(in crate::studio::product_event_bus) fn len(&self) -> usize {
+    pub(in crate::studio) fn len(&self) -> usize {
         self.entries.len()
     }
 
@@ -240,7 +235,7 @@ where
 
 impl<K: Ord> TopicMap<watch::Sender<()>, K> {
     /// 没有接收者时回收空通道；否则只发布最新唤醒，不积压业务值。
-    pub(in crate::studio::product_event_bus) fn wake<Q>(&mut self, key: &Q)
+    pub(in crate::studio) fn wake<Q>(&mut self, key: &Q)
     where
         K: std::borrow::Borrow<Q>,
         Q: Ord + ?Sized,
