@@ -71,14 +71,11 @@ pub(crate) async fn product_events(
         .map_err(ApiError::from)?;
     let has_cursor = headers.contains_key("last-event-id");
     let resync = topic_resync_path(events.topic());
-    let capacity = if matches!(
+    let pulls_costs = matches!(
         events.topic(),
         pl_studio_runtime::StudioProductTopic::SessionCosts { .. }
-    ) {
-        1
-    } else {
-        64
-    };
+    );
+    let capacity = if pulls_costs { 1 } else { 64 };
     let (sender, receiver) = mpsc::channel(capacity);
     tokio::spawn(async move {
         let _permit = permit;
@@ -106,7 +103,21 @@ pub(crate) async fn product_events(
                 }
                 frame = &mut next => match frame {
                     Ok(Some(frame)) => frame,
-                    Ok(None) | Err(_) => break,
+                    Ok(None) => break,
+                    Err(_) => {
+                        if pulls_costs {
+                            let _ = flush_stale(
+                                &sender,
+                                &shutdown,
+                                StaleEvent {
+                                    reason: "queryUnavailable",
+                                    dropped: None,
+                                    resync: resync.clone(),
+                                },
+                            ).await;
+                        }
+                        break;
+                    }
                 },
             };
             match frame {
