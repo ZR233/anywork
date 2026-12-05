@@ -6,7 +6,7 @@ use crate::mcp::McpHealthSnapshot;
 use pl_protocol::{PureError, Result};
 use rmcp::model::CallToolResult;
 use serde_json::Value;
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::approval::ToolEffect;
@@ -83,6 +83,7 @@ impl McpRuntime {
     pub fn new(connector: McpConnector) -> Self {
         let (commands, receiver) = mpsc::unbounded_channel();
         let (updates, _) = broadcast::channel(64);
+        let (catalog_updates, catalog) = watch::channel(0);
         let notification_commands = commands.clone();
         let connector = connector.with_tool_list_changed(move |server_id, identity, event| {
             let _ = notification_commands.send(RuntimeCommand::ConnectionEvent {
@@ -95,6 +96,7 @@ impl McpRuntime {
         let handle = McpRuntimeHandle {
             commands: commands.clone(),
             updates: updates.clone(),
+            catalog,
             shutdown_completion: shutdown_completion.clone(),
         };
         tokio::spawn(worker::run(
@@ -102,6 +104,7 @@ impl McpRuntime {
             receiver,
             commands,
             updates,
+            catalog_updates,
             shutdown_completion,
         ));
         Self { handle }
@@ -118,6 +121,7 @@ impl McpRuntime {
 pub struct McpRuntimeHandle {
     commands: mpsc::UnboundedSender<RuntimeCommand>,
     updates: broadcast::Sender<()>,
+    catalog: watch::Receiver<u64>,
     /// Single-owned closing completion shared by every handle clone and the worker.
     shutdown_completion: ShutdownCompletion,
 }
@@ -157,6 +161,11 @@ impl fmt::Debug for McpRuntimeHandle {
 }
 
 impl McpRuntimeHandle {
+    /// Watches committed changes to the active generation or its lease availability.
+    pub fn subscribe_tool_catalog(&self) -> watch::Receiver<u64> {
+        self.catalog.clone()
+    }
+
     /// 订阅 generation 或 health 变化通知。
     pub fn subscribe(&self) -> broadcast::Receiver<()> {
         self.updates.subscribe()
@@ -632,6 +641,7 @@ mod tests {
         let handle = McpRuntimeHandle {
             commands,
             updates,
+            catalog: watch::channel(0).1,
             shutdown_completion: ShutdownCompletion::default(),
         };
         let request_handle = handle.clone();

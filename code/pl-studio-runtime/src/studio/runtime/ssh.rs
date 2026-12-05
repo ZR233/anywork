@@ -35,7 +35,6 @@ impl StudioRuntime {
             for alias in &reload.changed_aliases {
                 self.thread_factory.invalidate_ssh_bindings(alias);
             }
-            self.tool_catalog_updates.notify_one();
         }
         for (alias, error) in &reload.disconnect_errors {
             tracing::error!(%alias, %error, "reloaded SSH profile has pending connection cleanup");
@@ -167,7 +166,6 @@ impl StudioRuntime {
 
     fn revoke_ssh_workspace(&self, alias: &str) {
         self.thread_factory.invalidate_ssh_bindings(alias);
-        self.tool_catalog_updates.notify_one();
     }
 
     pub async fn authenticate_ssh_server(

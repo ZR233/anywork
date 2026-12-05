@@ -89,7 +89,7 @@ async fn display_only_configuration_notifications_do_not_scan_threads() -> anyho
     )?;
     checked().await?;
     scanned().await?;
-    assert!(refresh.scans.load(Ordering::Relaxed) > scans);
+    assert_eq!(refresh.scans.load(Ordering::Relaxed), scans);
     assert!(
         config.read()?.config.models.accounts[&id]
             .effective_catalog(None)?
@@ -111,9 +111,6 @@ async fn display_only_configuration_notifications_do_not_scan_threads() -> anyho
     )?;
     checked().await?;
     assert_eq!(refresh.scans.load(Ordering::Relaxed), scans);
-    runtime.tool_catalog_updates.notify_one();
-    scanned().await?;
-    assert!(refresh.scans.load(Ordering::Relaxed) > scans);
     runtime.shutdown_runtime().await?;
     Ok(())
 }
@@ -222,7 +219,7 @@ async fn bot_tool_catalog_tracks_project_authorization() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
-async fn catalog_refresh_retries_a_previous_fingerprint_after_another_bundle_installs()
+async fn catalog_refresh_retries_previous_inputs_after_another_bundle_installs()
 -> anyhow::Result<()> {
     let root = tempfile::tempdir()?;
     let (runtime, mut provider) = discovery_host(&root.path().join("home")).await?;
@@ -242,9 +239,23 @@ async fn catalog_refresh_retries_a_previous_fingerprint_after_another_bundle_ins
             if let Some(revision) = save {
                 save_fixture_bot(&runtime, &project.id, revision, tools_enabled).await?;
             }
-            let mut sources = CatalogSources::default();
-            sources.observe_bots(&runtime.read_bots().await?);
-            let (_updates, latest) = tokio::sync::watch::channel(sources.clone());
+            let (_native_updates, native) =
+                watch::channel(runtime.config_runtime.native_runtime_revision().ok());
+            let (_retry_updates, retry) = watch::channel(0);
+            let (_bot_updates, bot_config) = tokio::sync::watch::channel(0);
+            let mut latest = SourceSubscriptions {
+                native,
+                retry,
+                profiles: None,
+                executor: None,
+                members: None,
+                mcp_authority: None,
+                mcp_catalog: None,
+                skills: None,
+                lsp: None,
+                bot_config: Some(bot_config),
+            };
+            let sources = latest.read_and_mark(Some((0, tools_enabled)));
             let before = thread.snapshot().runtime_bundle.revision;
             // The grant can be installed and visible before the original worker stores its
             // settlement. Reproduce that cut by keeping the last remembered attempt as-is.
@@ -366,25 +377,34 @@ async fn prepared_catalog_matches_the_bot_authorization_in_its_sources() -> anyh
         let stopping = tokio_util::sync::CancellationToken::new();
         let mut attempted = None;
 
-        let without_authorization = CatalogSources::default();
         save_fixture_bot(&runtime, &project.id, 0, true).await?;
-        let mut with_authorization = CatalogSources::default();
-        with_authorization.observe_bots(&runtime.read_bots().await?);
 
-        for (sources, authorized, revoke) in [
-            (&without_authorization, false, false),
-            (&with_authorization, true, false),
-            (&without_authorization, false, true),
-        ] {
+        for (authorized, revoke) in [(false, false), (true, false), (false, true)] {
             if revoke {
                 save_fixture_bot(&runtime, &project.id, 1, false).await?;
             }
-            let (_updates, latest) = tokio::sync::watch::channel(sources.clone());
+            let (_native_updates, native) =
+                watch::channel(runtime.config_runtime.native_runtime_revision().ok());
+            let (_retry_updates, retry) = watch::channel(0);
+            let (_bot_updates, bot_config) = tokio::sync::watch::channel(0);
+            let mut latest = SourceSubscriptions {
+                native,
+                retry,
+                profiles: None,
+                executor: None,
+                members: None,
+                mcp_authority: None,
+                mcp_catalog: None,
+                skills: None,
+                lsp: None,
+                bot_config: Some(bot_config),
+            };
+            let sources = latest.read_and_mark(Some((0, authorized)));
             let before = thread.snapshot().runtime_bundle.revision;
             tokio::time::timeout(
                 REFRESH_TIMEOUT,
                 runtime.refresh_thread_catalog(
-                    sources,
+                    &sources,
                     &mut attempted,
                     &record.id,
                     &thread,
@@ -454,4 +474,86 @@ async fn assert_bot_tools(
         );
     }
     Ok(())
+}
+
+#[tokio::test]
+async fn catalog_refresh_only_prepares_the_authorized_active_workspace_at_scale()
+-> anyhow::Result<()> {
+    use crate::studio::store::directory::{DirectoryDelta, SessionDirectoryUpsert};
+    use std::sync::atomic::Ordering;
+
+    for (history, active) in [(10, 1), (100, 2), (1000, 4)] {
+        let root = tempfile::tempdir()?;
+        let (runtime, provider) = discovery_host(&root.path().join("home")).await?;
+        let result = async {
+            let workspace = root.path().join("selected");
+            let unrelated = root.path().join("unrelated");
+            std::fs::create_dir(&workspace)?;
+            std::fs::create_dir(&unrelated)?;
+            let project = runtime.open_project(&workspace).await?;
+            let other_project = runtime.open_project(&unrelated).await?;
+            let mut history_delta = DirectoryDelta::default();
+            for index in 0..history {
+                let session_id = format!("cold-{index}");
+                let (mut delta, _, _) = DirectoryDelta::register_session(SessionDirectoryUpsert {
+                    session_id,
+                    workspace_id: &project.id,
+                    title: "Cold catalog fixture",
+                    mode: crate::mode::ThreadModeId::auto(),
+                    workspace_mode: crate::ThreadWorkspaceMode::Local,
+                    workspace_path: workspace.to_string_lossy().into_owned(),
+                    role: crate::config::ROOT_AGENT_ROUTE_KEY,
+                });
+                history_delta.session_upserts.append(&mut delta.session_upserts);
+                history_delta.agent_upserts.append(&mut delta.agent_upserts);
+            }
+            runtime.agent_facility.product_events.commit_directory(history_delta).await?;
+            assert!(runtime.sessions.observed_threads().is_empty());
+
+            let mut threads = Vec::new();
+            for index in 0..active {
+                let workspace_id = if index == 0 { &project.id } else { &other_project.id };
+                let record = runtime.create_thread(workspace_id, "Active catalog fixture").await?;
+                threads.push(runtime.ensure_thread_owner(&record.id).await?);
+            }
+            for thread in &threads {
+                wait_for_catalog_after(thread, 1).await?;
+            }
+            let revisions = threads.iter().map(|thread| thread.snapshot().runtime_bundle.revision)
+                .collect::<Vec<_>>();
+            let before = runtime.tool_refresh.prepared.load(Ordering::Relaxed);
+            let start = std::time::Instant::now();
+            save_fixture_bot(&runtime, &project.id, 0, true).await?;
+            wait_for_catalog_after(&threads[0], revisions[0]).await?;
+            let elapsed = start.elapsed();
+            let prepared = runtime.tool_refresh.prepared.load(Ordering::Relaxed) - before;
+            assert_eq!(prepared, 1);
+            for (thread, revision) in threads.iter().zip(revisions).skip(1) {
+                assert_eq!(thread.snapshot().runtime_bundle.revision, revision);
+            }
+            assert_eq!(runtime.sessions.observed_threads().len(), active);
+            assert_eq!(runtime.tool_refresh.scans.load(Ordering::Relaxed), active);
+            eprintln!("catalog scope history={history} active={active} candidates={prepared} elapsed_us={}", elapsed.as_micros());
+            Ok::<_, anyhow::Error>(())
+        }.await;
+        let shutdown = runtime.shutdown_runtime().await;
+        let requests = provider.finish().await;
+        result?;
+        shutdown?;
+        requests?;
+    }
+    Ok(())
+}
+
+async fn wait_for_catalog_after(thread: &AgentHost, initial: u64) -> anyhow::Result<()> {
+    let mut snapshots = thread.subscribe();
+    tokio::time::timeout(REFRESH_TIMEOUT, async {
+        while let Some(snapshot) = snapshots.next().await {
+            if snapshot.runtime_bundle.revision > initial {
+                return Ok(());
+            }
+        }
+        anyhow::bail!("thread closed during catalog refresh");
+    })
+    .await?
 }

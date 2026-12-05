@@ -70,6 +70,7 @@ pub(crate) struct ThreadToolLifetime {
     qualification_gate: std::sync::Mutex<()>,
     target_invalidated: std::sync::atomic::AtomicBool,
     lsp_binding_updates: std::sync::Arc<tokio::sync::Notify>,
+    pub(in crate::studio) refresh_updates: tokio::sync::watch::Sender<u64>,
 }
 
 impl ThreadToolLifetime {
@@ -81,6 +82,7 @@ impl ThreadToolLifetime {
             qualification_gate: std::sync::Mutex::new(()),
             target_invalidated: std::sync::atomic::AtomicBool::new(false),
             lsp_binding_updates,
+            refresh_updates: tokio::sync::watch::Sender::new(0),
         }
     }
 
@@ -93,6 +95,10 @@ impl ThreadToolLifetime {
         self.lsp_binding_updates.notify_one();
     }
 
+    pub(in crate::studio) fn request_tool_refresh(&self) {
+        self.refresh_updates.send_modify(|revision| *revision += 1);
+    }
+
     pub(crate) fn target_invalidated(&self) -> bool {
         self.target_invalidated
             .load(std::sync::atomic::Ordering::Acquire)
@@ -102,6 +108,7 @@ impl ThreadToolLifetime {
         self.target_invalidated
             .store(true, std::sync::atomic::Ordering::Release);
         self.lsp_binding_updates.notify_one();
+        self.request_tool_refresh();
     }
 
     pub(crate) fn qualification_guard(&self) -> std::sync::MutexGuard<'_, ()> {
@@ -119,6 +126,12 @@ impl Default for ThreadToolLifetime {
 }
 
 impl StudioThreadFactory {
+    pub(in crate::studio) fn retry_tool_refresh(&self, id: &str) {
+        if let Some(binding) = self.binding_snapshot(id) {
+            binding.lifetime.request_tool_refresh();
+        }
+    }
+
     pub(crate) fn binding_snapshots(&self) -> std::collections::BTreeMap<String, ToolBinding> {
         let scopes = self
             .scopes

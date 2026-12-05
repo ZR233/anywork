@@ -241,7 +241,6 @@ pub struct StudioRuntime {
     model_catalog_tasks: model_catalog::ModelCatalogTasks,
     tool_refresh: tool_refresh::ToolRefresh,
     rejected_tools: rejected_tools::RejectedToolOwners,
-    tool_catalog_updates: std::sync::Arc<tokio::sync::Notify>,
     sessions: crate::session::SessionTable,
     thread_factory: crate::studio::thread_factory::StudioThreadFactory,
     instance_lock: super::runtime_lock::RuntimeLockOwner,

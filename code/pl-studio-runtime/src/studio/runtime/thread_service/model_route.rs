@@ -107,7 +107,6 @@ impl StudioRuntime {
             .get(route_extension_id)
             .context("committed route missing")?
             .revision;
-        self.tool_catalog_updates.notify_one();
 
         let mut confirmed_settings = settings.clone();
         let mut default_changed = false;

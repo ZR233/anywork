@@ -87,6 +87,7 @@ pub enum SshConnectionState {
 
 type ServerControl = Arc<Mutex<()>>;
 type CloseObservation = watch::Receiver<Option<Result<(), SshError>>>;
+type ReadyConnections = Arc<std::sync::Mutex<HashMap<String, watch::Sender<Option<ExecutorId>>>>>;
 
 struct SshConnection {
     profile: Arc<SshServerProfile>,
@@ -179,7 +180,7 @@ pub struct SshManager {
     connecting: Arc<Mutex<HashMap<String, ConnectionAttempt>>>,
     desired_connections: Arc<RwLock<HashMap<String, Arc<ConnectionIntent>>>>,
     states: Arc<RwLock<HashMap<String, watch::Sender<SshConnectionState>>>>,
-    ready_revisions: watch::Sender<BTreeMap<String, u64>>,
+    ready_connections: ReadyConnections,
     directories: Arc<Mutex<HashMap<String, Arc<BrowseCursor>>>>,
     controls: Arc<Mutex<HashMap<String, ServerControl>>>,
     admission: Arc<Mutex<bool>>,
@@ -210,7 +211,7 @@ impl SshManager {
             connecting: Default::default(),
             desired_connections: Default::default(),
             states: Default::default(),
-            ready_revisions: watch::channel(Default::default()).0,
+            ready_connections: Default::default(),
             directories: Default::default(),
             controls: Default::default(),
             admission: Arc::new(Mutex::new(true)),
@@ -590,8 +591,20 @@ impl SshManager {
         self.ensure_state(server_id).await.subscribe()
     }
 
-    pub fn subscribe_ready(&self) -> watch::Receiver<BTreeMap<String, u64>> {
-        self.ready_revisions.subscribe()
+    /// Observe successful transport publication for one alias without opening a connection.
+    pub async fn subscribe_executor(&self, alias: &str) -> watch::Receiver<Option<ExecutorId>> {
+        let connections = self.connections.lock().await;
+        let mut updates = self
+            .ready_connections
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        updates.retain(|_, sender| sender.receiver_count() != 0);
+        updates
+            .entry(alias.to_owned())
+            .or_insert_with(|| {
+                watch::Sender::new(connections.get(alias).map(|entry| entry.executor.id()))
+            })
+            .subscribe()
     }
 
     /// 完成架构探测、helper bootstrap 与协议握手。

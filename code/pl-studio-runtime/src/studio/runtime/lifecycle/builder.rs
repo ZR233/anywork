@@ -166,7 +166,6 @@ impl StudioRuntime {
             model_catalog_tasks: Default::default(),
             tool_refresh: Default::default(),
             rejected_tools,
-            tool_catalog_updates: Default::default(),
             sessions,
             thread_factory,
             instance_lock: RuntimeLockOwner::new(None),

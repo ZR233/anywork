@@ -228,6 +228,9 @@ impl SessionRuntime {
             .get_mut(&spec.id)
             .ok_or(ThreadError::Closed)?;
         entry.native_mut()?.ready = ready;
+        if ready && let Some(services) = &state.agent_services {
+            services.factory.publish_native_tool_admission(&spec.id);
+        }
         Ok::<_, ThreadAssemblyError>(())
     }
 

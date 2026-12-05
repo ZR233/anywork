@@ -17,7 +17,7 @@ impl SkillCatalogRuntime {
             .read()
             .await
             .get(workspace_id)
-            .cloned()
+            .map(|workspace| workspace.snapshot.clone())
             .unwrap_or_else(|| empty_snapshot(workspace_id))
     }
 

@@ -99,6 +99,8 @@ ACP 配置完全按真实列表的顺序、名称、分组及类型动态渲染�
 
 ## 25.3 版本域与资源戳（Stamps）
 
+工具可用性由 Rust 的实际执行所有者维护。Flutter 可以分别观察 MCP 状态、LSP 状态、技能目录和机器人状态。打开或关闭这些观察、加载会话行和变更统计修订均不影响正在运行的原生工具目录。原生工具目录的输入及安装顺序见 [18.2.4](./18-studio-state.md#1824-原生工具目录的定向刷新)。
+
 前端状态管理严格区分五类不可混用的版本域标识：
 - **`ResourceStamp`**：由 `(ResourceKey, OwnerEpoch, Revision)` 组成，仅在同一资源、同一 `OwnerEpoch` 下可比。所有者代次更换后必须采纳新基线，旧 `epoch` 的回执不得由新 `epoch` 满足。
 - **Current 与 History**：History event `seq`、opaque `HistoryCut`、Next 游标与 Current 的 `owner_id/revision` 分属不同版本域；正文 `generation`、reader generation 和页面显示代次也不得互相替代。

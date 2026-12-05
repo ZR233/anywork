@@ -62,10 +62,18 @@ impl SshManager {
             self.close_owned_connection(alias, connection).await?;
             return Err(SshError::Cancelled);
         }
-        self.connections
-            .lock()
-            .await
-            .insert(alias.into(), connection.clone());
+        {
+            let mut connections = self.connections.lock().await;
+            connections.insert(alias.into(), connection.clone());
+            if let Some(updates) = self
+                .ready_connections
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(alias)
+            {
+                updates.send_replace(Some(connection.executor.id()));
+            }
+        }
         self.ensure_state(alias)
             .await
             .send_replace(SshConnectionState::Ready {
@@ -76,10 +84,6 @@ impl SshManager {
                     .into(),
                 architecture: connection.executor.target_info().arch.clone(),
             });
-        self.ready_revisions.send_modify(|revisions| {
-            let revision = revisions.entry(alias.into()).or_default();
-            *revision = revision.saturating_add(1);
-        });
         drop(desired);
         let manager = self.clone();
         let alias = alias.to_owned();

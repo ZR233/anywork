@@ -167,19 +167,25 @@ impl RuntimeWorker {
         error: String,
     ) {
         let mut changed = false;
-        for generation in self.generations.values_mut() {
+        let mut active_changed = false;
+        for (id, generation) in &mut self.generations {
             if let Some(server) = generation.servers.get_mut(server_id) {
                 let same_session = server
                     .session
                     .as_ref()
                     .is_some_and(|session| Arc::ptr_eq(identity, &session.identity));
                 if same_session && server.availability != McpAvailabilityKind::Unavailable {
+                    active_changed |= *id == self.current
+                        && server.availability == McpAvailabilityKind::Available;
                     server.availability = McpAvailabilityKind::Unavailable;
                     server.message = Some(error.clone());
                     server.last_checked_at = Some(unix_seconds());
                     changed = true;
                 }
             }
+        }
+        if active_changed {
+            self.emit_catalog_update();
         }
         if changed {
             self.emit_update();
