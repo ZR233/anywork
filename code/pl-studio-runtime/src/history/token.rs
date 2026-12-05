@@ -56,8 +56,9 @@ pub(super) enum Token {
         reference: String,
         after: u64,
     },
-    MemberContents {
+    EventContents {
         event_id: String,
+        event_seq: u64,
         through: u64,
     },
     ContentPage {

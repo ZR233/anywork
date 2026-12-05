@@ -237,10 +237,11 @@ final class RecordingConversationFeed implements ConversationFeedHandle {
   }
 
   @override
-  Future<WorkMemberContentPage> readWorkMemberContents({
+  Future<TimelineContentPage> readEventContents({
     required String catalog,
     String? cursor,
-  }) => inner.readWorkMemberContents(catalog: catalog, cursor: cursor);
+    List<String> keys = const [],
+  }) => inner.readEventContents(catalog: catalog, cursor: cursor);
 
   @override
   Future<TimelineItem> readBoundaryDetail({required String eventId}) =>

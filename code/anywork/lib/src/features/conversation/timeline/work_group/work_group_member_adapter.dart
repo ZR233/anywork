@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:anywork_client/models.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -154,6 +156,7 @@ class WorkGroupMemberContext {
     required this.buildContext,
     required this.member,
     this.startData,
+    this.latestData,
     this.isLive = false,
     this.now,
     this.bodyBuilder,
@@ -170,6 +173,7 @@ class WorkGroupMemberContext {
   final BuildContext buildContext;
   final WorkGroupMember member;
   final EventContent? startData;
+  final EventContent? latestData;
   final bool isLive;
   final DateTime Function()? now;
   final Widget Function(String id, String text)? bodyBuilder;
@@ -182,6 +186,39 @@ class WorkGroupMemberContext {
   final bool initiallyExpanded;
   final ValueChanged<bool>? onExpansionChanged;
   final WidgetBuilder? additionalContentBuilder;
+
+  Map<String, Object?>? get startingData => switch (startData) {
+    InlineEventContent(value: final Map<String, Object?> value) => value,
+    _ => null,
+  };
+
+  ({Map<String, Object?>? data, String? formattedJson}) readPayload(
+    String livePayload,
+  ) {
+    final latest = latestData;
+    if (latest != null) {
+      if (latest case InlineEventContent(:final value)) {
+        return (
+          data: value is Map<String, Object?> ? value : null,
+          formattedJson: const JsonEncoder.withIndent('  ').convert(value),
+        );
+      }
+      return (data: null, formattedJson: null);
+    }
+    try {
+      final root = jsonDecode(livePayload);
+      if (root is Map<String, Object?>) {
+        final data = root.containsKey('data') ? root['data'] : root;
+        return (
+          data: data is Map<String, Object?> ? data : null,
+          formattedJson: const JsonEncoder.withIndent('  ').convert(root),
+        );
+      }
+    } on FormatException {
+      // Live observations can omit payload data during initial delivery.
+    }
+    return (data: null, formattedJson: null);
+  }
 
   AppLocalizations get l10n => buildContext.l10n;
 }

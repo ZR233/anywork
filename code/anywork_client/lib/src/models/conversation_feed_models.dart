@@ -207,19 +207,25 @@ sealed class TimelineItem {
 }
 
 final class DeferredBoundaryContent {
-  const DeferredBoundaryContent({required this.eventId, this.dataRef});
+  const DeferredBoundaryContent({
+    required this.eventId,
+    this.dataRef,
+    this.catalog,
+  });
 
   final String eventId;
   final BodyRef? dataRef;
+  final String? catalog;
 
   @override
   bool operator ==(Object other) =>
       other is DeferredBoundaryContent &&
       eventId == other.eventId &&
-      dataRef == other.dataRef;
+      dataRef == other.dataRef &&
+      catalog == other.catalog;
 
   @override
-  int get hashCode => Object.hash(eventId, dataRef);
+  int get hashCode => Object.hash(eventId, dataRef, catalog);
 }
 
 final class TimelineUserMessage extends TimelineItem {
@@ -276,6 +282,7 @@ final class TimelineUserMessage extends TimelineItem {
 final class TimelineAssistantText extends TimelineItem {
   const TimelineAssistantText({
     required super.id,
+    super.deferred,
     required this.seq,
     this.turnId,
     this.attemptId,
@@ -302,6 +309,7 @@ final class TimelineAssistantText extends TimelineItem {
       identical(this, other) ||
       other is TimelineAssistantText &&
           id == other.id &&
+          deferred == other.deferred &&
           seq == other.seq &&
           turnId == other.turnId &&
           attemptId == other.attemptId &&
@@ -653,6 +661,7 @@ final class TimelineStandaloneTool extends TimelineItem {
 final class TimelineFallback extends TimelineItem {
   const TimelineFallback({
     required super.id,
+    super.deferred,
     required this.seq,
     required this.eventId,
     required this.eventKind,
@@ -671,6 +680,7 @@ final class TimelineFallback extends TimelineItem {
       identical(this, other) ||
       other is TimelineFallback &&
           id == other.id &&
+          deferred == other.deferred &&
           seq == other.seq &&
           eventId == other.eventId &&
           eventKind == other.eventKind &&
@@ -841,8 +851,8 @@ final class WorkMemberStage {
   final String? catalog;
 }
 
-final class WorkMemberContentPage {
-  const WorkMemberContentPage(this.contents, {this.next});
+final class TimelineContentPage {
+  const TimelineContentPage(this.contents, {this.next});
 
   final List<BodyRef> contents;
   final String? next;

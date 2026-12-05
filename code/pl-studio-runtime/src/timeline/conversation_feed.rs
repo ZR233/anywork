@@ -373,13 +373,16 @@ impl ConversationFeed {
         Ok(detail)
     }
 
-    pub async fn read_work_member_contents(
+    pub async fn read_event_contents(
         &self,
         catalog: String,
         cursor: Option<String>,
-    ) -> Result<super::WorkMemberContentPage> {
+        keys: Vec<String>,
+    ) -> Result<super::TimelineContentPage> {
         let reader = self.history_reader()?;
-        let page = reader.work_member_contents(catalog, cursor).await?;
+        let page = reader
+            .timeline_event_contents(catalog, cursor, keys)
+            .await?;
         self.ensure_active()?;
         Ok(page)
     }
@@ -403,26 +406,37 @@ impl ConversationFeed {
             return Err(HistoryError::InvalidCursor.into());
         }
         let mut envelope = decode_event_envelope(&record)?;
-        envelope.data = resolve_event_data(&reader, &envelope, 512 * 1024).await?;
-        envelope.data_ref = None;
-        if let Some(catalog) = envelope.content_catalog.take() {
-            // These are the existing named presentation bodies. The resolver
-            // uses the same logical directory as member pages and file viewers.
+        const DATA_BUDGET: usize = 512 * 1024;
+        if envelope
+            .data_ref
+            .as_ref()
+            .is_some_and(|reference| reference.byte_length <= DATA_BUDGET as u64)
+        {
+            envelope.data = resolve_event_data(&reader, &envelope, DATA_BUDGET).await?;
+            envelope.data_ref = None;
+        }
+        let catalog = if envelope.content_catalog.is_some() {
+            let through = reader.head().await?;
             let keys: &[&str] = if record.kind == crate::history::HistoryEventKind::PlanResolved {
                 &["plan.document", "plan.feedback"]
             } else if envelope.meta.tool.is_some() {
                 &["tool.arguments", "tool.result", "tool.output-artifacts"]
             } else {
-                &["body", "accepted.payload"]
+                &["body"]
             };
-            for key in keys {
-                if let Some(entry) = reader.named_catalog_content(&record, catalog, key).await? {
-                    envelope.bodies.push(entry);
-                }
-            }
-        }
+            envelope.bodies.extend(
+                reader
+                    .named_catalog_contents(&record, through, keys)
+                    .await?,
+            );
+            Some(reader.content_catalog_ref(&record, through)?)
+        } else {
+            None
+        };
         self.ensure_active()?;
-        Ok(super::decoder::decode_boundary_content(&record, &envelope))
+        Ok(super::decoder::decode_boundary_content(
+            &record, &envelope, catalog,
+        ))
     }
 
     pub async fn reset_to_latest(&self, limit: u32) -> Result<TimelinePatch> {

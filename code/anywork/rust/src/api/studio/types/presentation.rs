@@ -118,6 +118,7 @@ pub enum BridgeWorkGroupStatus {
 pub struct BridgeDeferredBoundaryContent {
     pub event_id: String,
     pub data_ref: Option<BridgeBodyRef>,
+    pub catalog: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -137,6 +138,7 @@ pub enum BridgeTimelineItem {
     AssistantText {
         id: String,
         seq: u64,
+        deferred: Option<BridgeDeferredBoundaryContent>,
         turn_id: Option<String>,
         attempt_id: Option<String>,
         channel: String,
@@ -225,6 +227,7 @@ pub enum BridgeTimelineItem {
     Fallback {
         id: String,
         seq: u64,
+        deferred: Option<BridgeDeferredBoundaryContent>,
         event_id: String,
         event_kind: String,
         reason: String,
@@ -319,7 +322,7 @@ pub struct BridgeWorkMemberStage {
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
-pub struct BridgeWorkMemberContentPage {
+pub struct BridgeTimelineContentPage {
     pub contents: Vec<BridgeBodyRef>,
     pub next: Option<String>,
 }

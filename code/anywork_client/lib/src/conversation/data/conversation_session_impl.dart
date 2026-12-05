@@ -477,14 +477,16 @@ final class _ObservedFeed implements ConversationFeedHandle {
   }
 
   @override
-  Future<WorkMemberContentPage> readWorkMemberContents({
+  Future<TimelineContentPage> readEventContents({
     required String catalog,
     String? cursor,
+    List<String> keys = const [],
   }) async {
     if (owner._retired) throw const ClientResourceClosed();
-    final page = await native.readWorkMemberContents(
+    final page = await native.readEventContents(
       catalog: catalog,
       cursor: cursor,
+      keys: keys,
     );
     if (owner._retired) throw const ClientResourceClosed();
     return page;

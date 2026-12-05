@@ -55,15 +55,16 @@ abstract class BridgeConversationFeed implements RustOpaqueInterface {
 
   Future<BridgeTimelineItem> readBoundaryDetail({required String eventId});
 
+  Future<BridgeTimelineContentPage> readEventContents({
+    required String catalog,
+    String? cursor,
+    required List<String> keys,
+  });
+
   Future<BridgeSessionDetailWindow> readSessionDetail({
     required BridgeSessionDetailKind kind,
     required BigInt offset,
     required int maxBytes,
-  });
-
-  Future<BridgeWorkMemberContentPage> readWorkMemberContents({
-    required String catalog,
-    String? cursor,
   });
 
   Future<BridgeWorkMemberDetail> readWorkMemberDetail({

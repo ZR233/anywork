@@ -66,12 +66,17 @@ final class FrbConversationFeedHandle
   );
 
   @override
-  Future<WorkMemberContentPage> readWorkMemberContents({
+  Future<TimelineContentPage> readEventContents({
     required String catalog,
     String? cursor,
+    List<String> keys = const [],
   }) => _raw._guardedCall(
-    () => _raw.handle.readWorkMemberContents(catalog: catalog, cursor: cursor),
-    (page) => WorkMemberContentPage(
+    () => _raw.handle.readEventContents(
+      catalog: catalog,
+      cursor: cursor,
+      keys: keys,
+    ),
+    (page) => TimelineContentPage(
       page.contents.map(_bodyRefFromFrb).toList(growable: false),
       next: page.next,
     ),

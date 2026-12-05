@@ -113,7 +113,7 @@ pub enum EventContent {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct WorkMemberContentPage {
+pub struct TimelineContentPage {
     pub contents: Vec<BodyRef>,
     pub next: Option<String>,
 }
@@ -135,6 +135,12 @@ pub struct BodyRef {
     pub media_type: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inline_text: Option<String>,
+}
+
+impl BodyRef {
+    pub(crate) fn content_key(&self) -> &str {
+        self.logical_key.as_deref().unwrap_or(&self.body_key)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -185,6 +191,8 @@ pub enum TimelineItem {
     AssistantText {
         id: TimelineItemId,
         seq: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        deferred: Option<Box<DeferredBoundaryContent>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         turn_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -309,6 +317,8 @@ pub enum TimelineItem {
     Fallback {
         id: TimelineItemId,
         seq: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        deferred: Option<Box<DeferredBoundaryContent>>,
         event_id: String,
         event_kind: String,
         reason: String,
@@ -324,6 +334,8 @@ pub enum TimelineItem {
 pub struct DeferredBoundaryContent {
     pub event_id: String,
     pub data_ref: Option<BodyRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog: Option<String>,
 }
 
 impl TimelineItem {

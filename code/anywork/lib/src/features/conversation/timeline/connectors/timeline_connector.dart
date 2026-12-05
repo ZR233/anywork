@@ -250,6 +250,7 @@ class _TimelineConnectorBodyState
       isActive: rows.isActive,
       readBodyWindow: lease.readBodyWindow,
       readBoundaryDetail: lease.readBoundaryDetail,
+      readEventContents: lease.readEventContents,
       child: TimelineView(
         key: ObjectKey(lease),
         threadId: threadId,

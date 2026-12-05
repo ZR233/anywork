@@ -239,15 +239,7 @@ fn validate_product_envelope(event: &HistoryEvent) -> Result<()> {
     }
     let mut keys = BTreeSet::new();
     for entry in &envelope.bodies {
-        if entry.key.is_empty()
-            || entry.key == EVENT_DATA
-            || entry.inline_text.as_ref().is_some_and(|text| {
-                text.len() as u64 != entry.byte_length || entry.reference.is_some()
-            })
-            || entry
-                .reference
-                .as_ref()
-                .is_some_and(|reference| reference.byte_length != entry.byte_length)
+        if !valid_manifest_entry(entry)
             || !keys.insert(&entry.key)
             || (envelope.content_catalog.is_some() && body::is_public_manifest_entry(entry))
         {
@@ -287,6 +279,30 @@ fn validate_product_envelope(event: &HistoryEvent) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+pub(super) fn valid_manifest_entry(entry: &super::HistoryBodyManifestEntry) -> bool {
+    !entry.key.is_empty()
+        && !entry.role.is_empty()
+        && (body::is_public_manifest_entry(entry)
+            || (entry.key == crate::studio::storage::tool_task::BODY_KEY
+                && entry
+                    .reference
+                    .as_ref()
+                    .is_none_or(|reference| reference.body_key == entry.key)))
+        && !matches!(entry.role.as_str(), EVENT_DATA | body::CONTENT_LINK)
+        && match (&entry.inline_text, &entry.reference) {
+            (Some(text), None) => text.len() as u64 == entry.byte_length,
+            (None, Some(reference)) => {
+                !reference.database_id.is_empty()
+                    && !reference.owner_event_id.is_empty()
+                    && !reference.body_id.is_empty()
+                    && !reference.body_key.is_empty()
+                    && reference.byte_start == 0
+                    && reference.byte_length == entry.byte_length
+            }
+            _ => false,
+        }
 }
 
 pub(super) fn query(query: &HistoryEventsQuery) -> Result<()> {
@@ -370,6 +386,11 @@ pub(super) fn references(event: &HistoryEvent) -> Result<(Vec<String>, Vec<Histo
             .iter()
             .filter(|body| body.role.as_str() == body::CONTENT_LINK)
         {
+            if link.media_type.as_deref() != Some("application/json") {
+                return Err(HistoryError::InvalidEvent(
+                    "logical content link requires JSON media type".into(),
+                ));
+            }
             let entry = body::decode_catalog_link(&link.bytes, &link.body_key)
                 .map_err(|error| HistoryError::InvalidEvent(error.to_string()))?;
             bodies.extend(entry.reference);

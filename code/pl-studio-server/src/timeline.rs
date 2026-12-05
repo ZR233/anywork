@@ -31,8 +31,8 @@ use pl_studio_runtime::{
     },
     timeline::{
         BodyRef, BodyWindow, ConversationFeed, LiveStatusSnapshot, SessionDetailKind,
-        SessionDetailWindow, SessionMetaSnapshot, TimelinePatch, WorkGroupMemberPage,
-        WorkMemberContentPage, WorkMemberDetail, WorkMemberRef,
+        SessionDetailWindow, SessionMetaSnapshot, TimelineContentPage, TimelinePatch,
+        WorkGroupMemberPage, WorkMemberDetail, WorkMemberRef,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -1217,28 +1217,30 @@ pub(crate) async fn feed_work_member(
 
 #[derive(Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct FeedMemberContentsRequest {
+pub(crate) struct FeedEventContentsRequest {
     catalog: String,
     cursor: Option<String>,
+    #[serde(default)]
+    keys: Vec<String>,
 }
 
-#[utoipa::path(post, path = "/api/v1/threads/{thread_id}/feed/{feed_id}/work-member-contents",
-    operation_id = "thread.readFeedWorkMemberContents",
+#[utoipa::path(post, path = "/api/v1/threads/{thread_id}/feed/{feed_id}/event-contents",
+    operation_id = "thread.readFeedEventContents",
     params(("thread_id" = String, Path), ("feed_id" = String, Path)),
-    request_body = FeedMemberContentsRequest,
+    request_body = FeedEventContentsRequest,
     responses(StudioApiErrors, (status = 200, body = Object)))]
-pub(crate) async fn feed_work_member_contents(
+pub(crate) async fn feed_event_contents(
     State(state): State<AppState>,
     Path((thread_id, feed_id)): Path<(String, String)>,
-    ApiJson(request): ApiJson<FeedMemberContentsRequest>,
-) -> Result<Json<WorkMemberContentPage>, ApiError> {
+    ApiJson(request): ApiJson<FeedEventContentsRequest>,
+) -> Result<Json<TimelineContentPage>, ApiError> {
     let lease = state
         .timelines
         .borrow_by_id(&thread_id, &feed_id, &state.shutdown)?;
     Ok(Json(
         lease
             .feed()?
-            .read_work_member_contents(request.catalog, request.cursor)
+            .read_event_contents(request.catalog, request.cursor, request.keys)
             .await?,
     ))
 }

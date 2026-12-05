@@ -243,13 +243,20 @@ fn decode_agent_member(
     occurred_at_ms: Option<i64>,
 ) -> WorkGroupMember {
     let (agent_id, name, summary) = agent_labels(record, &envelope.data, &entity_id);
+    let preview = envelope
+        .head
+        .as_ref()
+        .and_then(|head| head.preview.as_ref());
     WorkGroupMember::Agent {
         id: entity_id,
         seq: record.seq,
-        agent_id,
-        name,
-        status: agent_status(&record.kind, &envelope.meta.state, &envelope.data).to_owned(),
-        summary,
+        agent_id: display_label(preview, "agentId", agent_id),
+        name: display_label(preview, "name", name),
+        status: envelope.head.as_ref().map_or_else(
+            || agent_status(&record.kind, &envelope.meta.state, &envelope.data).to_owned(),
+            |head| head.status.clone(),
+        ),
+        summary: display_label(preview, "summary", summary),
         payload_json: record.payload_json.clone(),
         started_at_ms: envelope.meta.started_at.or(occurred_at_ms),
         finished_at_ms: envelope.meta.finished_at,
@@ -340,14 +347,22 @@ fn decode_skill_member(
     occurred_at_ms: Option<i64>,
 ) -> WorkGroupMember {
     let (name, summary) = skill_labels(&envelope.data);
+    let preview = envelope
+        .head
+        .as_ref()
+        .and_then(|head| head.preview.as_ref());
     WorkGroupMember::Skill {
         id: entity_id,
         seq: record.seq,
-        name,
-        summary,
+        name: display_label(preview, "name", name),
+        summary: display_label(preview, "summary", summary),
         payload_json: record.payload_json.clone(),
         occurred_at_ms,
     }
+}
+
+fn display_label(preview: Option<&serde_json::Value>, key: &str, fallback: String) -> String {
+    non_empty_str(preview.and_then(|value| value.get(key))).map_or(fallback, str::to_owned)
 }
 
 pub(crate) fn skill_labels(data: &serde_json::Value) -> (String, String) {
@@ -883,8 +898,8 @@ pub fn merge_work_group_member(existing: &mut WorkGroupMember, incoming: WorkGro
             ] {
                 if incoming_text.is_some() {
                     *inline = incoming_text;
-                    bodies.retain(|body| body.body_key != key);
-                } else if new_bodies.iter().any(|body| body.body_key == key) {
+                    bodies.retain(|body| body.content_key() != key);
+                } else if new_bodies.iter().any(|body| body.content_key() == key) {
                     *inline = None;
                 }
             }
@@ -892,7 +907,7 @@ pub fn merge_work_group_member(existing: &mut WorkGroupMember, incoming: WorkGro
             for body in new_bodies {
                 if let Some(existing_body) = bodies
                     .iter_mut()
-                    .find(|existing_body| existing_body.body_key == body.body_key)
+                    .find(|existing_body| existing_body.content_key() == body.content_key())
                 {
                     *existing_body = body;
                 } else {

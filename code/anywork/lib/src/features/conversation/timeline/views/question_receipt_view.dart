@@ -36,22 +36,23 @@ final class TimelineQuestionReceiptEntry {
 
 /// Read-only user-input Q&A receipt using the unified timeline interaction card.
 ///
-/// The `entriesBuilder` is strictly deferred until the user expands the card so
+/// The `entryBuilder` is strictly deferred until the user expands the card so
 /// collapsed receipts never trigger deferred body reads or expose hidden items.
 class TimelineQuestionReceiptView extends StatelessWidget {
   const TimelineQuestionReceiptView({
     super.key,
     required this.statusKind,
     required this.questionCount,
-    required this.entriesBuilder,
+    required this.entryBuilder,
+    required this.copyText,
     this.initiallyExpanded = false,
     this.onExpansionChanged,
   });
 
   final String statusKind;
   final int questionCount;
-  final List<TimelineQuestionReceiptEntry> Function(BuildContext context)
-  entriesBuilder;
+  final Widget Function(BuildContext context, int index) entryBuilder;
+  final FutureOr<String?> Function(BuildContext context) copyText;
   final bool initiallyExpanded;
   final ValueChanged<bool>? onExpansionChanged;
 
@@ -87,29 +88,18 @@ class TimelineQuestionReceiptView extends StatelessWidget {
       bodyBuilder: questionCount <= 0
           ? null
           : (context) {
-              final entries = entriesBuilder(context);
               final content = Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  if (entries.isNotEmpty)
-                    Align(
-                      alignment: AlignmentDirectional.centerEnd,
-                      child: StudioCopyIconButton(
-                        tooltip: l10n.timelineUserInputCopyReceipt,
-                        copiedTooltip: l10n.agentInfoCopied,
-                        textBuilder: () async {
-                          final blocks = <String>[];
-                          for (final entry in entries) {
-                            if (!context.mounted) return null;
-                            final text = await entry.copyText?.call();
-                            if (text == null) return null;
-                            if (text.isNotEmpty) blocks.add(text);
-                          }
-                          return blocks.join('\n\n');
-                        },
-                      ),
+                  Align(
+                    alignment: AlignmentDirectional.centerEnd,
+                    child: StudioCopyIconButton(
+                      tooltip: l10n.timelineUserInputCopyReceipt,
+                      copiedTooltip: l10n.agentInfoCopied,
+                      textBuilder: () => copyText(context),
                     ),
-                  for (var i = 0; i < entries.length; i++) ...[
+                  ),
+                  for (var i = 0; i < questionCount; i++) ...[
                     if (i > 0) ...[
                       const SizedBox(height: 12),
                       Divider(
@@ -121,7 +111,7 @@ class TimelineQuestionReceiptView extends StatelessWidget {
                       ),
                       const SizedBox(height: 12),
                     ],
-                    _QuestionEntryRow(index: i, entry: entries[i]),
+                    entryBuilder(context, i),
                   ],
                 ],
               );
@@ -133,8 +123,12 @@ class TimelineQuestionReceiptView extends StatelessWidget {
   }
 }
 
-class _QuestionEntryRow extends StatelessWidget {
-  const _QuestionEntryRow({required this.index, required this.entry});
+class TimelineQuestionReceiptEntryView extends StatelessWidget {
+  const TimelineQuestionReceiptEntryView({
+    super.key,
+    required this.index,
+    required this.entry,
+  });
 
   final int index;
   final TimelineQuestionReceiptEntry entry;

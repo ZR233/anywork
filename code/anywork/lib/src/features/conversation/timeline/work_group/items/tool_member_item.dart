@@ -100,52 +100,18 @@ class ToolMemberItem extends WorkGroupMemberAdapter {
     final known =
         item.presentationContract == null ||
         timelineToolItemRegistry.lookupExact(item.presentationContract) != null;
-    final latest = item.eventContent;
-    final start = context.startData;
-    final latestRef = _boundedReference(latest, known);
-    final startRef = _boundedReference(
-      start,
-      known &&
-          (item.data['invocation'] == null ||
-              member.execution == null && item.data['execution'] == null ||
-              item.data['wait'] == null && member.waitJson != null),
-    );
-    if (latestRef != null || latest is InlineEventContent && startRef != null) {
-      return TimelineVisibleRead<({Object? latest, Object? start})>(
-        key: ValueKey((latestRef, startRef)),
-        read: (feed, current) async => (
-          latest: latestRef == null
-              ? (latest as InlineEventContent).value
-              : await feed.readEventData(latestRef, isCurrent: current),
-          start: startRef == null
-              ? _inlineValue(start)
-              : await feed.readEventData(startRef, isCurrent: current),
-        ),
-        builder: (data) =>
-            _buildResolvedTool(context, member, item, data.latest, data.start),
-      );
-    }
-    if (latest is InlineEventContent && start is InlineEventContent && known) {
-      return _buildResolvedTool(
-        context,
-        member,
-        item,
-        latest.value,
-        start.value,
-      );
+    if ((context.latestData ?? item.eventContent)
+        case InlineEventContent(:final value)
+        when known &&
+            (context.latestData != null || context.startData != null)) {
+      final start = switch (context.startData) {
+        InlineEventContent(:final value) => value,
+        _ => null,
+      };
+      return _buildResolvedTool(context, member, item, value, start);
     }
     return _buildForItem(context, member, item);
   }
-
-  static Object? _inlineValue(EventContent? content) =>
-      content is InlineEventContent ? content.value : null;
-
-  static BodyRef? _boundedReference(EventContent? data, bool needed) =>
-      data is ReferencedEventContent &&
-          needed &&
-          data.reference.byteLength <= timelineEventDataBudget
-      ? data.reference
-      : null;
 
   Widget _buildResolvedTool(
     WorkGroupMemberContext context,

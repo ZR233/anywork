@@ -110,7 +110,7 @@ async fn export_single_original<S: ContentBlobSink>(
     .await?;
 
     let contents_manifest =
-        stream_body_manifest(history, &detail.event_id, &envelope, through, sink).await?;
+        stream_body_manifest(history, &detail, &envelope, through, sink).await?;
 
     let header = ChatItemHeaderExportV4::from_history(&detail);
     let header_payload_fingerprint =
@@ -135,11 +135,12 @@ async fn export_single_original<S: ContentBlobSink>(
 
 async fn stream_body_manifest<S: ContentBlobSink>(
     history: &HistoryReader,
-    event_id: &str,
+    event: &HistoryEventRecord,
     envelope: &crate::history::EventPayloadEnvelope,
     through: u64,
     sink: &mut S,
 ) -> Result<ExportedBlobV4> {
+    let event_id = event.event_id.as_str();
     let mut writer = sink.begin_blob().await?;
     let mut exported_body_ids = HashSet::new();
 
@@ -150,11 +151,11 @@ async fn stream_body_manifest<S: ContentBlobSink>(
         write_manifest_entry(history, event_id, entry, sink, &mut writer).await?;
     }
     if envelope.content_catalog.is_some() {
-        let catalog = history.content_catalog_ref(event_id.to_owned(), through)?;
+        let catalog = history.content_catalog_ref(event, through)?;
         let mut cursor = None;
         loop {
             let (_, entries, next) = history
-                .logical_content_page(catalog.clone(), cursor)
+                .logical_content_page(catalog.clone(), cursor, Vec::new())
                 .await?;
             for entry in &entries {
                 write_manifest_entry(history, event_id, entry, sink, &mut writer).await?;

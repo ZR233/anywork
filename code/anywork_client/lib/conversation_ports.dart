@@ -30,9 +30,10 @@ abstract interface class ConversationFeedHandle {
     required String reference,
     String? cursor,
   });
-  Future<WorkMemberContentPage> readWorkMemberContents({
+  Future<TimelineContentPage> readEventContents({
     required String catalog,
     String? cursor,
+    List<String> keys = const [],
   });
   Future<TimelineItem> readBoundaryDetail({required String eventId});
   Future<BodyWindow> readBodyWindow({

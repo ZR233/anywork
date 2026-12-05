@@ -204,11 +204,16 @@ sealed class BridgeCurrentStateField with _$BridgeCurrentStateField {
 class BridgeDeferredBoundaryContent {
   final String eventId;
   final BridgeBodyRef? dataRef;
+  final String? catalog;
 
-  const BridgeDeferredBoundaryContent({required this.eventId, this.dataRef});
+  const BridgeDeferredBoundaryContent({
+    required this.eventId,
+    this.dataRef,
+    this.catalog,
+  });
 
   @override
-  int get hashCode => eventId.hashCode ^ dataRef.hashCode;
+  int get hashCode => eventId.hashCode ^ dataRef.hashCode ^ catalog.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -216,7 +221,8 @@ class BridgeDeferredBoundaryContent {
       other is BridgeDeferredBoundaryContent &&
           runtimeType == other.runtimeType &&
           eventId == other.eventId &&
-          dataRef == other.dataRef;
+          dataRef == other.dataRef &&
+          catalog == other.catalog;
 }
 
 @freezed
@@ -508,6 +514,24 @@ class BridgeSessionMetaSnapshot {
           executionPresent == other.executionPresent;
 }
 
+class BridgeTimelineContentPage {
+  final List<BridgeBodyRef> contents;
+  final String? next;
+
+  const BridgeTimelineContentPage({required this.contents, this.next});
+
+  @override
+  int get hashCode => contents.hashCode ^ next.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BridgeTimelineContentPage &&
+          runtimeType == other.runtimeType &&
+          contents == other.contents &&
+          next == other.next;
+}
+
 @freezed
 sealed class BridgeTimelineItem with _$BridgeTimelineItem {
   const BridgeTimelineItem._();
@@ -527,6 +551,7 @@ sealed class BridgeTimelineItem with _$BridgeTimelineItem {
   const factory BridgeTimelineItem.assistantText({
     required String id,
     required BigInt seq,
+    BridgeDeferredBoundaryContent? deferred_,
     String? turnId,
     String? attemptId,
     required String channel,
@@ -615,6 +640,7 @@ sealed class BridgeTimelineItem with _$BridgeTimelineItem {
   const factory BridgeTimelineItem.fallback({
     required String id,
     required BigInt seq,
+    BridgeDeferredBoundaryContent? deferred_,
     required String eventId,
     required String eventKind,
     required String reason,
@@ -1171,24 +1197,6 @@ class BridgeWorkGroupMemberPage {
 }
 
 enum BridgeWorkGroupStatus { active, completed, failed, cancelled }
-
-class BridgeWorkMemberContentPage {
-  final List<BridgeBodyRef> contents;
-  final String? next;
-
-  const BridgeWorkMemberContentPage({required this.contents, this.next});
-
-  @override
-  int get hashCode => contents.hashCode ^ next.hashCode;
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is BridgeWorkMemberContentPage &&
-          runtimeType == other.runtimeType &&
-          contents == other.contents &&
-          next == other.next;
-}
 
 class BridgeWorkMemberDetail {
   final BridgeWorkGroupMember? member;

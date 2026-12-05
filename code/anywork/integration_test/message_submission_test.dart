@@ -909,10 +909,11 @@ class _SubmissionConversationFeed implements ConversationFeedHandle {
   }) => original.readWorkMemberDetail(reference: reference, cursor: cursor);
 
   @override
-  Future<WorkMemberContentPage> readWorkMemberContents({
+  Future<TimelineContentPage> readEventContents({
     required String catalog,
     String? cursor,
-  }) => original.readWorkMemberContents(catalog: catalog, cursor: cursor);
+    List<String> keys = const [],
+  }) => original.readEventContents(catalog: catalog, cursor: cursor);
 
   @override
   Future<TimelineItem> readBoundaryDetail({required String eventId}) =>

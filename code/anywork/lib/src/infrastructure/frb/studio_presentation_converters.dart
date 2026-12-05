@@ -125,6 +125,7 @@ DeferredBoundaryContent? _deferredBoundaryFromFrb(
     ? null
     : DeferredBoundaryContent(
         eventId: value.eventId,
+        catalog: value.catalog,
         dataRef: value.dataRef == null ? null : _bodyRefFromFrb(value.dataRef!),
       );
 
@@ -147,6 +148,7 @@ TimelineItem _timelineItemFromFrb(
   final frb_presentation.BridgeTimelineItem_AssistantText row =>
     TimelineAssistantText(
       id: row.id,
+      deferred: _deferredBoundaryFromFrb(row.deferred_),
       seq: exactTimelineInt(row.seq, 'sequence'),
       turnId: row.turnId,
       attemptId: row.attemptId,
@@ -261,6 +263,7 @@ TimelineItem _timelineItemFromFrb(
     ),
   final frb_presentation.BridgeTimelineItem_Fallback row => TimelineFallback(
     id: row.id,
+    deferred: _deferredBoundaryFromFrb(row.deferred_),
     seq: exactTimelineInt(row.seq, 'sequence'),
     eventId: row.eventId,
     eventKind: row.eventKind,

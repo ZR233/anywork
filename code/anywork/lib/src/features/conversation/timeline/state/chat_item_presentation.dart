@@ -36,6 +36,7 @@ final class ChatItemPresentation {
     EventContent? eventContent,
     this.publicToolName,
     this.publicStatus,
+    this.contentCatalog,
   }) : eventContent = eventContent ?? InlineEventContent(data);
 
   final String id;
@@ -56,6 +57,7 @@ final class ChatItemPresentation {
   final EventContent eventContent;
   final String? publicToolName;
   final String? publicStatus;
+  final String? contentCatalog;
 
   bool get showsTextCopy =>
       authorId == 'user' || authorId == 'parentAgent' || finalTurnDelivery;
@@ -311,6 +313,7 @@ final class ChatItemPresentation {
     eventContent: InlineEventContent(value),
     publicToolName: publicToolName,
     publicStatus: publicStatus,
+    contentCatalog: contentCatalog,
     bodies: bodies,
     raw: raw,
     createdAt: createdAt,
@@ -349,6 +352,17 @@ final class ChatBodyPresentation {
     this.feedReference,
     this.storedBodyIdentity,
   });
+  factory ChatBodyPresentation.fromReference(
+    BodyRef reference, {
+    String? key,
+  }) => ChatBodyPresentation(
+    key: key ?? reference.logicalKey ?? reference.bodyKey,
+    byteLength: reference.byteLength,
+    mediaType: reference.mediaType,
+    inlineText: reference.inlineText,
+    feedReference: reference,
+  );
+
   final String key;
   final int byteLength;
   final String? mediaType;

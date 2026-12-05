@@ -375,13 +375,16 @@ fn prepare_catalog(
                 entry.key
             )));
         }
+        let encoded = serde_json::to_vec(&entry)?;
+        decode_catalog_link(&encoded, &key)
+            .map_err(|error| HistoryError::InvalidEvent(error.to_string()))?;
         external_value(
             event,
             database_id,
             &key,
             HistoryBodyRole::from_string(CONTENT_LINK.into()),
             Some("application/json".into()),
-            serde_json::to_vec(&entry)?,
+            encoded,
         )?;
     }
     Ok(ContentCatalog::Links)
@@ -556,10 +559,11 @@ pub async fn read_event_body_bytes(
     }
     let entry = if event.payload_schema == EVENT_SCHEMA {
         let envelope = decode_event_envelope(event)?;
-        if let Some(catalog) = envelope.content_catalog {
+        if envelope.content_catalog.is_some() {
             reader
-                .named_catalog_content(event, catalog, body_key)
+                .named_catalog_contents(event, reader.head().await?, &[body_key])
                 .await?
+                .pop()
         } else {
             envelope
                 .bodies
@@ -689,8 +693,13 @@ pub(super) async fn resolve_named_entry(
 }
 
 pub(super) fn decode_catalog_link(bytes: &[u8], key: &str) -> Result<HistoryBodyManifestEntry> {
+    enforce_max_u64(bytes.len() as u64, Some(super::HEAD_MAX_BYTES))?;
     let entry: HistoryBodyManifestEntry = serde_json::from_slice(bytes)?;
-    if !is_public_manifest_entry(&entry) || catalog_link_key(&entry.key) != key {
+    if !super::validate::valid_manifest_entry(&entry)
+        || entry.reference.is_none()
+        || !is_public_manifest_entry(&entry)
+        || catalog_link_key(&entry.key) != key
+    {
         return Err(HistoryError::Integrity(
             "invalid logical content directory link".into(),
         ));
@@ -715,6 +724,7 @@ pub(super) async fn catalog_entry(
             reference: Some(body.reference(database_id)),
         },
         ContentCatalog::Links if body.role.as_str() == CONTENT_LINK => {
+            enforce_max_u64(body.length, Some(super::HEAD_MAX_BYTES))?;
             let bytes = super::db::read_verified_body(tx, body).await?;
             let entry = decode_catalog_link(&bytes, &body.key)?;
             if let Some(reference) = &entry.reference {

@@ -411,7 +411,9 @@ async fn event_retries_are_exact_and_sql_enforces_immutable_facts() -> Result<()
         first
     );
     let mut inline_conflict = event.clone();
-    inline_conflict.payload_json = "{}".into();
+    let mut original: serde_json::Value = serde_json::from_str(&event.payload_json)?;
+    original["bodies"][0]["inlineText"] = "changed!".into();
+    inline_conflict.payload_json = original.to_string();
     assert!(matches!(
         store.accept_batch(&[inline_conflict.clone()]).await,
         Err(HistoryError::Conflict(_))
@@ -1136,7 +1138,8 @@ async fn schema26_index_derived_timeline_and_work_range_ascending_pagination() -
     let db_id = store.database_id().to_owned();
 
     let make_work = |id: &str, ts: i64, call_id: &str| -> Result<HistoryEvent> {
-        let mut meta = event_meta(id, false);
+        let entity_id = format!("tool:{call_id}");
+        let mut meta = event_meta(&entity_id, false);
         meta.entity_kind = HistoryEntityKind::ToolCall;
         meta.text_channel = None;
         meta.tool = Some(HistoryToolIdentity {
@@ -1151,7 +1154,7 @@ async fn schema26_index_derived_timeline_and_work_range_ascending_pagination() -
             Some("turn-1"),
             call_id,
             "exec",
-            &format!("tool:{call_id}"),
+            &entity_id,
             meta,
             serde_json::json!({
                 "invocation": { "toolCallId": call_id, "name": "exec" },

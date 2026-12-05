@@ -151,6 +151,7 @@ fn deferred_boundary(value: protocol::DeferredBoundaryContent) -> BridgeDeferred
     BridgeDeferredBoundaryContent {
         event_id: value.event_id,
         data_ref: value.data_ref.map(body_ref),
+        catalog: value.catalog,
     }
 }
 
@@ -182,6 +183,7 @@ pub(crate) fn timeline_item(value: protocol::TimelineItem) -> Result<BridgeTimel
         protocol::TimelineItem::AssistantText {
             id,
             seq,
+            deferred,
             turn_id,
             attempt_id,
             channel,
@@ -194,6 +196,7 @@ pub(crate) fn timeline_item(value: protocol::TimelineItem) -> Result<BridgeTimel
         } => BridgeTimelineItem::AssistantText {
             id,
             seq,
+            deferred: deferred.map(|value| deferred_boundary(*value)),
             turn_id,
             attempt_id,
             channel,
@@ -352,6 +355,7 @@ pub(crate) fn timeline_item(value: protocol::TimelineItem) -> Result<BridgeTimel
         protocol::TimelineItem::Fallback {
             id,
             seq,
+            deferred,
             event_id,
             event_kind,
             reason,
@@ -360,6 +364,7 @@ pub(crate) fn timeline_item(value: protocol::TimelineItem) -> Result<BridgeTimel
         } => BridgeTimelineItem::Fallback {
             id,
             seq,
+            deferred: deferred.map(|value| deferred_boundary(*value)),
             event_id,
             event_kind,
             reason,
@@ -471,10 +476,10 @@ fn work_member_stage(stage: protocol::WorkMemberStage) -> BridgeWorkMemberStage 
     }
 }
 
-pub(crate) fn work_member_content_page(
-    value: protocol::WorkMemberContentPage,
-) -> BridgeWorkMemberContentPage {
-    BridgeWorkMemberContentPage {
+pub(crate) fn timeline_content_page(
+    value: protocol::TimelineContentPage,
+) -> BridgeTimelineContentPage {
+    BridgeTimelineContentPage {
         contents: value.contents.into_iter().map(body_ref).collect(),
         next: value.next,
     }
@@ -906,6 +911,7 @@ mod tests {
             let item = protocol::TimelineItem::AssistantText {
                 id: "msg:7".into(),
                 seq: 7,
+                deferred: None,
                 turn_id: Some("turn".into()),
                 attempt_id: None,
                 channel: "commentary".into(),

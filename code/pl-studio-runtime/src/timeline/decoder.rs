@@ -29,10 +29,15 @@ pub fn work_group_item_id(first_seq: u64) -> TimelineItemId {
     format!("work:{first_seq}")
 }
 
-fn fallback_boundary(record: &HistoryEventRecord, reason: String) -> TimelineItem {
+fn fallback_boundary(
+    record: &HistoryEventRecord,
+    reason: String,
+    deferred: Option<Box<DeferredBoundaryContent>>,
+) -> TimelineItem {
     TimelineItem::Fallback {
         id: boundary_item_id(record.seq),
         seq: record.seq,
+        deferred,
         event_id: record.event_id.clone(),
         event_kind: record.kind.as_str().to_owned(),
         reason,
@@ -53,20 +58,24 @@ pub fn decode_boundary_item(record: &HistoryEventRecord) -> TimelineItem {
         return fallback_boundary(
             record,
             format!("unsupported payload_schema {}", record.payload_schema),
+            None,
         );
     }
 
     let envelope = match decode_event_envelope(record) {
         Ok(env) => env,
-        Err(error) => return fallback_boundary(record, format!("invalid event envelope: {error}")),
+        Err(error) => {
+            return fallback_boundary(record, format!("invalid event envelope: {error}"), None);
+        }
     };
 
-    decode_boundary_content(record, &envelope)
+    decode_boundary_content(record, &envelope, None)
 }
 
 pub(crate) fn decode_boundary_content(
     record: &HistoryEventRecord,
     envelope: &crate::history::EventPayloadEnvelope,
+    catalog: Option<String>,
 ) -> TimelineItem {
     let id = boundary_item_id(record.seq);
     let occurred_at_ms = record.occurred_at.or(Some(record.recorded_at));
@@ -74,6 +83,7 @@ pub(crate) fn decode_boundary_content(
     let deferred = (envelope.data_ref.is_some() || envelope.content_catalog.is_some()).then(|| {
         Box::new(DeferredBoundaryContent {
             event_id: record.event_id.clone(),
+            catalog,
             data_ref: envelope
                 .data_ref
                 .as_ref()
@@ -251,12 +261,10 @@ pub(crate) fn decode_boundary_content(
                 Some(ThreadTextChannel::User | ThreadTextChannel::ParentAgent)
             ))
     {
-        let text = find_inline_text(
-            envelope,
-            &[HistoryBodyRole::Body.as_str()],
-            &["body", "accepted.payload"],
-        )
-        .unwrap_or_default();
+        let body = envelope.bodies.iter().find(|entry| entry.key == "body");
+        let text = body
+            .and_then(|entry| entry.inline_text.clone())
+            .unwrap_or_default();
         let input_id = match &record.source {
             Some(ChatSourceId::Input { input_id }) => Some(input_id.clone()),
             _ => None,
@@ -280,11 +288,9 @@ pub(crate) fn decode_boundary_content(
             input_id,
             channel,
             text,
-            body_ref: find_primary_body_ref(
-                envelope,
-                &record.event_id,
-                &["body", "accepted.payload"],
-            ),
+            body_ref: body.and_then(|entry| {
+                super::member_decoder::manifest_to_body_ref(entry, &record.event_id)
+            }),
             attachments,
             occurred_at_ms,
         };
@@ -363,6 +369,7 @@ pub(crate) fn decode_boundary_content(
         return TimelineItem::AssistantText {
             id,
             seq: record.seq,
+            deferred,
             turn_id,
             attempt_id: record.attempt_id.clone(),
             channel: channel.to_owned(),
@@ -378,6 +385,7 @@ pub(crate) fn decode_boundary_content(
     fallback_boundary(
         record,
         format!("unhandled timeline boundary kind {}", record.kind.as_str()),
+        deferred,
     )
 }
 

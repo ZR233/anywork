@@ -155,9 +155,10 @@ class TestConversationFeed implements ConversationFeedHandle {
   }) async => throw UnsupportedError('No work member detail in this fixture');
 
   @override
-  Future<WorkMemberContentPage> readWorkMemberContents({
+  Future<TimelineContentPage> readEventContents({
     required String catalog,
     String? cursor,
+    List<String> keys = const [],
   }) async => throw UnsupportedError('No work member catalog in this fixture');
 
   @override

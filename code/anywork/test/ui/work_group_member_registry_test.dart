@@ -651,6 +651,117 @@ void main() {
     },
   );
 
+  testWidgets(
+    'historical adapters read real details using their shared Data scope',
+    (tester) async {
+      const agent = WorkGroupAgent(
+        id: 'agent',
+        seq: 1,
+        agentId: 'agent-id',
+        name: 'Actual reviewer',
+        status: 'failed',
+        summary: 'Public preview',
+        payloadJson: '{"data":null}',
+      );
+      const skill = WorkGroupSkill(
+        id: 'skill',
+        seq: 2,
+        name: 'Actual skill',
+        summary: 'Public preview',
+        payloadJson: '{"data":null}',
+      );
+      final file = WorkGroupFileChange(
+        id: 'file',
+        seq: 3,
+        summary: 'src/main.rs',
+        payloadJson: '{"data":null}',
+        bodies: const [],
+      );
+      final cases = <(WorkGroupMember, Map<String, Object?>, List<String>)>[
+        (
+          agent,
+          {
+            'identity': {
+              'role': 'reviewer-role',
+              'taskSummary': 'real delegated task',
+            },
+            'outcome': {
+              'kind': 'failed',
+              'data': {'reason': 'real explanation'},
+            },
+          },
+          ['reviewer-role', 'real delegated task', 'real explanation'],
+        ),
+        (
+          skill,
+          {
+            'activation': {
+              'name': 'Actual skill',
+              'source': 'project scope',
+              'description': 'real skill description',
+            },
+          },
+          ['Actual skill', 'project scope', 'real skill description'],
+        ),
+        (
+          file,
+          {'path': 'src/main.rs', 'action': 'replaced'},
+          ['src/main.rs', 'replaced'],
+        ),
+      ];
+      for (final (member, data, details) in cases) {
+        final original = jsonEncode({...data, 'authorExtension': 'x' * 5130});
+        final reference = BodyRef(
+          databaseId: 'history',
+          bodyId: 'data',
+          ownerEventId: member.id,
+          bodyKey: 'history.event.data',
+          role: 'history.event.data',
+          byteLength: utf8.encode(original).length,
+        );
+        var reads = 0;
+
+        Future<void> present(EventContent content) async {
+          await tester.pumpWidget(
+            _host(
+              TimelineFeedContent(
+                identity: content,
+                isActive: () => true,
+                readBodyWindow:
+                    (body, {required offset, required maxBytes}) async {
+                      expect(body, reference);
+                      reads++;
+                      return BodyWindow(
+                        offset: offset,
+                        text: original,
+                        totalBytes: reference.byteLength,
+                        eof: true,
+                      );
+                    },
+                child: WorkGroupMemberView(
+                  key: ValueKey(content),
+                  member: member,
+                  latestData: content,
+                  detailsOnly: true,
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          for (final expected in details) {
+            expect(find.textContaining(expected), findsWidgets);
+          }
+          expect(tester.takeException(), isNull);
+        }
+
+        await present(InlineEventContent(data));
+        expect(reads, 0);
+        await present(ReferencedEventContent(reference));
+        expect(reads, 1);
+      }
+    },
+  );
+
   testWidgets('file change opens the published body window on demand', (
     tester,
   ) async {

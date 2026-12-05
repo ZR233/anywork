@@ -158,6 +158,7 @@ Message timelineFeedMessage(
         refs: bodies,
         contract: presentationContract,
         callId: callId,
+        contentCatalog: item.deferred?.catalog,
       ),
     TimelineFallback(:final reason, :final rawPreview, :final occurredAtMs) =>
       _fallback(item.id, reason, rawPreview, occurredAtMs),
@@ -287,6 +288,7 @@ ChatItemPresentation _payload(
   String? callId,
   String? turnId,
   String? waitJson,
+  String? contentCatalog,
   Map<String, String> inline = const {},
 }) {
   final decoded = ChatItemPresentation.decodePayloadJson(id, raw);
@@ -300,12 +302,17 @@ ChatItemPresentation _payload(
     return _fallback(id, error.message, raw, time);
   }
   final bodies = {for (final body in decoded.bodies) body.key: body};
-  final stored = {for (final ref in refs) (ref.bodyId, ref.bodyKey): ref};
+  final stored = {
+    for (final ref in refs)
+      (ref.logicalKey ?? ref.bodyKey, ref.bodyId, ref.bodyKey): ref,
+  };
   final bound = <BodyRef>{};
   for (final body in decoded.bodies) {
     // Migrated history may store a different physical key for the same field.
     // Keep the manifest key for presentation and the typed ref for reads.
-    if (stored[body.storedBodyIdentity] case final ref?) {
+    final identity = body.storedBodyIdentity;
+    if (identity == null) continue;
+    if (stored[(body.key, identity.$1, identity.$2)] case final ref?) {
       bodies[body.key] = _body(ref, key: body.key);
       bound.add(ref);
     }
@@ -335,6 +342,7 @@ ChatItemPresentation _payload(
     eventContent: decoded.eventContent,
     publicToolName: decoded.publicToolName,
     publicStatus: decoded.publicStatus,
+    contentCatalog: contentCatalog,
     turnId: turnId,
   );
 }
@@ -386,10 +394,5 @@ ChatBodyPresentation _text(String key, String text) => ChatBodyPresentation(
   inlineText: text,
 );
 
-ChatBodyPresentation _body(BodyRef ref, {String? key}) => ChatBodyPresentation(
-  key: key ?? ref.logicalKey ?? ref.bodyKey,
-  byteLength: ref.byteLength,
-  mediaType: ref.mediaType,
-  inlineText: ref.inlineText,
-  feedReference: ref,
-);
+ChatBodyPresentation _body(BodyRef ref, {String? key}) =>
+    ChatBodyPresentation.fromReference(ref, key: key);

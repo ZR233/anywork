@@ -736,48 +736,28 @@ impl HistoryReader {
         .await
     }
 
-    pub(crate) async fn named_catalog_content(
+    pub(crate) async fn named_catalog_contents(
         &self,
         event: &HistoryEventRecord,
-        catalog: ContentCatalog,
-        key: &str,
-    ) -> Result<Option<HistoryBodyManifestEntry>> {
-        let owner = event.event_id.clone();
-        let seq = event.seq;
-        let key = key.to_owned();
-        self.run(move |reader| async move {
-            let snapshot = reader.snapshot().await?;
-            let stored = db::event(&snapshot.tx, &owner)
-                .await?
-                .filter(|record| record.record.seq == seq)
-                .ok_or(HistoryError::InvalidCursor)?;
-            if decode_event_envelope(&stored.record)?.content_catalog != Some(catalog) {
-                return Err(HistoryError::InvalidCursor);
-            }
-            let entry =
-                match super::body::catalog_named_body(&snapshot.tx, &owner, &key, catalog).await? {
-                    Some(body) => Some(
-                        super::body::catalog_entry(
-                            &snapshot.tx,
-                            &body,
-                            catalog,
-                            snapshot.head,
-                            reader.database_id(),
-                        )
-                        .await?,
-                    ),
-                    None => None,
-                };
-            snapshot.tx.commit().await?;
-            Ok(entry)
-        })
-        .await
+        through: u64,
+        keys: &[&str],
+    ) -> Result<Vec<HistoryBodyManifestEntry>> {
+        let catalog = self.content_catalog_ref(event, through)?;
+        let names = keys.iter().map(|key| (*key).to_owned()).collect();
+        let (_, entries, _) = self.logical_content_page(catalog, None, names).await?;
+        Ok(entries)
     }
 
-    pub(crate) fn content_catalog_ref(&self, event_id: String, through: u64) -> Result<String> {
-        self.inner
-            .codec
-            .encode(Token::MemberContents { event_id, through })
+    pub(crate) fn content_catalog_ref(
+        &self,
+        event: &HistoryEventRecord,
+        through: u64,
+    ) -> Result<String> {
+        self.inner.codec.encode(Token::EventContents {
+            event_id: event.event_id.clone(),
+            event_seq: event.seq,
+            through,
+        })
     }
 
     /// Reads logical entries of a product event with a declared external directory.
@@ -787,18 +767,21 @@ impl HistoryReader {
         through: u64,
         cursor: Option<String>,
     ) -> Result<(Vec<HistoryBodyManifestEntry>, Option<String>)> {
-        let catalog = self.content_catalog_ref(event.event_id.clone(), through)?;
-        let (_, entries, next) = self.logical_content_page(catalog, cursor).await?;
+        let catalog = self.content_catalog_ref(event, through)?;
+        let (_, entries, next) = self
+            .logical_content_page(catalog, cursor, Vec::new())
+            .await?;
         Ok((entries, next))
     }
 
-    pub(crate) async fn work_member_contents(
+    pub(crate) async fn timeline_event_contents(
         &self,
         catalog: String,
         cursor: Option<String>,
-    ) -> Result<crate::timeline::WorkMemberContentPage> {
-        let (owner, entries, next) = self.logical_content_page(catalog, cursor).await?;
-        Ok(crate::timeline::WorkMemberContentPage {
+        keys: Vec<String>,
+    ) -> Result<crate::timeline::TimelineContentPage> {
+        let (owner, entries, next) = self.logical_content_page(catalog, cursor, keys).await?;
+        Ok(crate::timeline::TimelineContentPage {
             contents: entries
                 .iter()
                 .map(|entry| crate::timeline::member_decoder::manifest_content(entry, &owner))
@@ -811,12 +794,29 @@ impl HistoryReader {
         &self,
         catalog: String,
         cursor: Option<String>,
+        keys: Vec<String>,
     ) -> Result<(String, Vec<HistoryBodyManifestEntry>, Option<String>)> {
         const ROWS: usize = 32;
         const BYTES: usize = 128 * 1024;
+        let named = !keys.is_empty();
+        if keys.len() > 8
+            || named && cursor.is_some()
+            || keys.iter().any(|key| {
+                key.is_empty()
+                    || key.len() > super::HEAD_MAX_BYTES
+                    || !super::body::is_named_content_key(key)
+            })
+        {
+            return Err(HistoryError::InvalidDemand(
+                "invalid named content request".into(),
+            ));
+        }
         self.run(move |reader| async move {
-            let Token::MemberContents { event_id, through } =
-                reader.inner.codec.decode(&catalog)?
+            let Token::EventContents {
+                event_id,
+                event_seq,
+                through,
+            } = reader.inner.codec.decode(&catalog)?
             else {
                 return Err(HistoryError::InvalidCursor);
             };
@@ -833,13 +833,29 @@ impl HistoryReader {
             let snapshot = reader.snapshot().await?;
             let owner = db::event(&snapshot.tx, &event_id)
                 .await?
-                .filter(|event| event.record.seq <= through && through <= snapshot.head)
+                .filter(|event| {
+                    event.record.seq == event_seq
+                        && event_seq <= through
+                        && through <= snapshot.head
+                })
                 .ok_or(HistoryError::InvalidCursor)?;
             let layout = decode_event_envelope(&owner.record)?
                 .content_catalog
                 .ok_or(HistoryError::InvalidCursor)?;
-            let bodies =
-                db::catalog_bodies(&snapshot.tx, &event_id, after, ROWS + 1, layout).await?;
+            let bodies = if named {
+                let mut bodies = Vec::with_capacity(keys.len());
+                for key in keys {
+                    if let Some(body) =
+                        super::body::catalog_named_body(&snapshot.tx, &event_id, &key, layout)
+                            .await?
+                    {
+                        bodies.push(body);
+                    }
+                }
+                bodies
+            } else {
+                db::catalog_bodies(&snapshot.tx, &event_id, after, ROWS + 1, layout).await?
+            };
             let mut entries = Vec::new();
             let mut continuation = None;
             let mut encoded = 0usize;
@@ -852,7 +868,7 @@ impl HistoryReader {
                     reader.database_id(),
                 )
                 .await?;
-                let next = (index + 1 < bodies.len())
+                let next = (!named && index + 1 < bodies.len())
                     .then(|| {
                         reader.inner.codec.encode(Token::ContentPage {
                             catalog: catalog.clone(),
@@ -863,9 +879,9 @@ impl HistoryReader {
                 let content = crate::timeline::member_decoder::manifest_content(&entry, &event_id);
                 encoded += serde_json::to_vec(&content)?.len() + 1;
                 if encoded + next.as_ref().map_or(0, String::len) + 64 > BYTES {
-                    if entries.is_empty() {
+                    if named || entries.is_empty() {
                         return Err(HistoryError::InvalidDemand(
-                            "single content descriptor exceeds byte demand".into(),
+                            "content descriptors exceed byte demand".into(),
                         ));
                     }
                     break;
@@ -1807,12 +1823,7 @@ impl ReaderQuery {
             .collect();
         let catalog = envelope
             .content_catalog
-            .map(|_| {
-                self.inner.codec.encode(Token::MemberContents {
-                    event_id: record.event_id.clone(),
-                    through,
-                })
-            })
+            .map(|_| self.content_catalog_ref(record, through))
             .transpose()?;
         Ok(WorkMemberStage {
             seq: record.seq,

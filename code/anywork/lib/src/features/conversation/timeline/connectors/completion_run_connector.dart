@@ -176,7 +176,7 @@ class _MembersState extends State<CompletionRunConnector>
               cursor: cursor,
             ),
             readCatalog: (catalog, cursor) =>
-                widget.content.readWorkMemberContents(catalog, cursor: cursor),
+                widget.content.readEventContents(catalog, cursor: cursor),
             bodyBuilder: widget.bodyBuilder,
             monotonicMicros: widget.monotonicMicros,
             onContentLayout: widget.onContentLayout,

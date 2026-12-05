@@ -181,11 +181,13 @@ final class TimelineDisplayLease implements TimelineUiControllers {
     return detail;
   });
 
-  Future<WorkMemberContentPage> readWorkMemberContents(
+  Future<TimelineContentPage> readEventContents(
     String catalog, {
     String? cursor,
+    List<String> keys = const [],
   }) => _query(
-    (feed) => feed.readWorkMemberContents(catalog: catalog, cursor: cursor),
+    (feed) =>
+        feed.readEventContents(catalog: catalog, cursor: cursor, keys: keys),
   );
 
   Future<T> _query<T>(Future<T> Function(ConversationFeedHandle) run) async {

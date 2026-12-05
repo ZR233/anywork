@@ -126,9 +126,10 @@ final class DemoConversationFeedHandle
   }) async => _resource.readMember(reference, cursor);
 
   @override
-  Future<WorkMemberContentPage> readWorkMemberContents({
+  Future<TimelineContentPage> readEventContents({
     required String catalog,
     String? cursor,
+    List<String> keys = const [],
   }) async => throw _demoQueryFailure('Invalid Demo work member catalog');
 
   @override

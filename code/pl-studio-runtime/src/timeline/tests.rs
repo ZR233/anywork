@@ -3253,7 +3253,7 @@ async fn oversized_member_details_keep_all_bodies_and_do_not_block_later_heads()
                 let mut aliases = Vec::new();
                 loop {
                     let page = reader
-                        .work_member_contents(catalog.clone(), cursor.clone())
+                        .timeline_event_contents(catalog.clone(), cursor.clone(), Vec::new())
                         .await?;
                     for body in page.contents {
                         if let Some(alias) = body.logical_key.as_deref() {
@@ -3278,7 +3278,9 @@ async fn oversized_member_details_keep_all_bodies_and_do_not_block_later_heads()
             }
             let mut cursor = None;
             let attachment = loop {
-                let page = reader.work_member_contents(catalog.clone(), cursor).await?;
+                let page = reader
+                    .timeline_event_contents(catalog.clone(), cursor, Vec::new())
+                    .await?;
                 if let Some(attachment) = page
                     .contents
                     .into_iter()
@@ -3298,6 +3300,73 @@ async fn oversized_member_details_keep_all_bodies_and_do_not_block_later_heads()
         next = page.next;
     }
     assert!(next.is_none());
+
+    let source = events
+        .iter()
+        .find(|event| event.event_id == "one-large-manifest-0")
+        .context("large event with aliased contents")?;
+    let link = source
+        .bodies
+        .iter()
+        .find_map(|body| {
+            let descriptor = serde_json::from_slice::<serde_json::Value>(&body.bytes).ok()?;
+            (descriptor["key"] == "logical-receipt").then_some((body, descriptor))
+        })
+        .context("real logical link to the earlier owner")?;
+    for (case, change, valid) in [
+        ("valid-link", serde_json::Value::Null, true),
+        (
+            "missing-descriptor",
+            serde_json::json!({"reference": null}),
+            false,
+        ),
+        (
+            "conflicting-inline",
+            serde_json::json!({"inlineText": ""}),
+            false,
+        ),
+        (
+            "inconsistent-length",
+            serde_json::json!({"byteLength": 1}),
+            false,
+        ),
+        (
+            "oversized-descriptor",
+            serde_json::json!({"mediaType": "x".repeat(18 * 1024)}),
+            false,
+        ),
+    ] {
+        let mut event = source.clone();
+        event.event_id = case.into();
+        let mut envelope = crate::history::decode_event_envelope(&source.to_record())?;
+        envelope.data = serde_json::Value::Null;
+        envelope.data_ref = None;
+        envelope.bodies.clear();
+        event.payload_json = serde_json::to_string(&envelope)?;
+        let (link, mut descriptor) = (link.0, link.1.clone());
+        if let Some(fields) = change.as_object() {
+            for (key, value) in fields {
+                descriptor[key] = value.clone();
+            }
+        }
+        let mut stored = crate::history::HistoryBody::new(
+            link.body_key.clone(),
+            link.role.clone(),
+            serde_json::to_vec(&descriptor)?,
+        );
+        stored.media_type.clone_from(&link.media_type);
+        event.bodies = vec![stored];
+        let result = store.accept_batch(&[event]).await;
+        if valid {
+            result?;
+        } else {
+            assert!(
+                matches!(result, Err(crate::history::HistoryError::InvalidEvent(ref error)) if
+                    error.contains("logical content") || error.contains("exceeds budget")),
+                "{case}: {result:?}",
+            );
+        }
+    }
     reader.close().await;
     store.close().await?;
     Ok(())

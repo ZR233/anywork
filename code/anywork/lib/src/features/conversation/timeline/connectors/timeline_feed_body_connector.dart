@@ -34,12 +34,19 @@ class TimelineFeedContent extends InheritedWidget {
     required super.child,
     this.generation,
     this.readBoundaryDetail,
+    this.readEventContents,
     super.key,
   });
 
   final Object identity;
   final int? generation;
   final Future<TimelineItem> Function(String)? readBoundaryDetail;
+  final Future<TimelineContentPage> Function(
+    String, {
+    String? cursor,
+    List<String> keys,
+  })?
+  readEventContents;
   final bool Function() isActive;
   final Future<BodyWindow> Function(
     BodyRef, {
@@ -104,11 +111,13 @@ class TimelineVisibleRead<T> extends StatefulWidget {
     required this.read,
     required this.builder,
     this.pending,
+    this.retainWhileMounted = false,
   });
 
   final Future<T> Function(TimelineFeedContent, bool Function()) read;
   final Widget Function(T) builder;
   final Widget? pending;
+  final bool retainWhileMounted;
 
   @override
   State<TimelineVisibleRead<T>> createState() => _TimelineVisibleReadState<T>();
@@ -163,7 +172,9 @@ class _TimelineVisibleReadState<T> extends State<TimelineVisibleRead<T>> {
           render is RenderBox &&
           render.hasSize &&
           timelinePaintRectVisible(render, Offset.zero & render.size);
-      if (!visible && _request != null) setState(_retire);
+      if (!visible && _request != null && !widget.retainWhileMounted) {
+        setState(_retire);
+      }
       if (visible && _request == null) {
         final generation = ++_generation;
         setState(
@@ -375,7 +386,7 @@ class _TimelineFeedBodyState extends State<TimelineFeedBodyConnector> {
     final window = _window;
     return TimelineContentRangeView(
       itemId: widget.itemId,
-      contentKey: widget.reference.bodyKey,
+      contentKey: widget.reference.logicalKey ?? widget.reference.bodyKey,
       label: widget.label,
       disclosed: _disclosed,
       loading: _loading,

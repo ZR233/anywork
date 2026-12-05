@@ -69,12 +69,14 @@ pub(crate) fn history_display_head(
         }
         Kind::Agent => {
             let (id, name, summary) = agent_labels(record, data, &meta.entity_id);
+            let summary = summary.chars().take(200).collect::<String>();
             let preview = json!({"agentId": id, "name": name, "summary": summary});
             (agent_status(&record.kind, &meta.state, data), Some(preview))
         }
         Kind::FileChange => ("", Some(json!({"summary": file_label(data)}))),
         Kind::Skill => {
             let (name, summary) = skill_labels(data);
+            let summary = summary.chars().take(200).collect::<String>();
             ("", Some(json!({"name": name, "summary": summary})))
         }
         _ => return None,
