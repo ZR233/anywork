@@ -254,6 +254,10 @@ final class _JsonReader {
   bool boolean(String key) =>
       _require(key, (value) => _boolean(value, at(key)));
 
+  /// An optional boolean; absent and null both yield null.
+  bool? optionalBoolean(String key) =>
+      _optional(key, (value) => _boolean(value, at(key)));
+
   /// A required enum label; unknown labels are rejected.
   E enumeration<E extends Enum>(String key, List<E> values) =>
       _require(key, (value) => _enumeration(value, at(key), values));

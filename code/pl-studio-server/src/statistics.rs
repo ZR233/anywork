@@ -174,6 +174,8 @@ pub(crate) struct UsageCostQuery {
     /// Optional grouping; totals and groups use the same selection and revision.
     #[param(inline)]
     group_by: Option<UsageCostGrouping>,
+    /// Include detailed cumulative-report coverage in an unfiltered summary.
+    include_report_details: Option<bool>,
 }
 
 impl UsageCostQuery {
@@ -224,6 +226,7 @@ pub(crate) async fn usage_costs(
         scope,
         time_range: query.time_range()?,
         group_by: query.group_by.map(Into::into),
+        include_report_details: query.include_report_details.unwrap_or_default(),
     };
     Ok(Json(state.runtime.query_usage_costs(&selection).await?))
 }
@@ -411,7 +414,8 @@ mod tests {
                 "accountId",
                 "startUtc",
                 "endUtc",
-                "groupBy"
+                "groupBy",
+                "includeReportDetails",
             ],
         );
         assert_eq!(
@@ -760,7 +764,7 @@ mod tests {
             let db = Database::connect(format!("sqlite://{}?mode=rw", database.display())).await?;
             db.execute_raw(Statement::from_sql_and_values(
                 DatabaseBackend::Sqlite,
-                "INSERT INTO session_cost_rollups(session_id,rollup_json) VALUES (?,'{')",
+                "INSERT INTO session_cost_rollups(session_id,aggregate_json) VALUES (?,'{')",
                 [affected.id.clone().into()],
             ))
             .await?;

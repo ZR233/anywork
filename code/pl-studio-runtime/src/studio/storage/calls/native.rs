@@ -147,8 +147,26 @@ pub(super) async fn add_thread_usage(
     thread_id: &str,
     receipt: &pl_model::runtime::ModelSubAttemptReceipt,
     identity: Option<&CallIdentity>,
-) -> Result<()> {
-    let mut summary = read_thread_usage(tx, thread_id).await?;
+) -> Result<Option<usage::UsageChange>> {
+    let row = tx
+        .query_one_raw(statement(
+            "SELECT summary_json, session_id FROM call_usage_totals WHERE thread_id=?",
+            vec![thread_id.into()],
+        ))
+        .await?;
+    let (mut summary, attributed) = if let Some(row) = row {
+        (
+            serde_json::from_str(&row.try_get::<String>("", "summary_json")?)?,
+            row.try_get::<Option<String>>("", "session_id")?.is_some(),
+        )
+    } else {
+        (any_agent::thread::UsageSummary::default(), false)
+    };
+    let before = if attributed && identity.is_some() {
+        Some(usage::thread_contribution(&summary)?)
+    } else {
+        None
+    };
     fold_receipt(&mut summary, thread_id, receipt);
     tx.execute_raw(statement(
         "INSERT INTO call_usage_totals(thread_id,summary_json,session_id,agent_id) VALUES(?,?,?,?)
@@ -167,7 +185,14 @@ pub(super) async fn add_thread_usage(
         ],
     ))
     .await?;
-    Ok(())
+    identity
+        .map(|_| {
+            Ok(usage::UsageChange {
+                before,
+                after: Some(usage::thread_contribution(&summary)?),
+            })
+        })
+        .transpose()
 }
 
 pub(crate) fn fold_receipt(

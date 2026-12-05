@@ -53,15 +53,18 @@ AppGraph createProductionAppGraph({ClientResourceTrace? resourceTrace}) {
 /// In-process demo composition. Used by the demo entry and adapter tests.
 AppGraph createDemoAppGraph() {
   final root = ClientScope(owner: 'demo-application');
+  final transport = DemoStudioTransport(
+    contentScope: root.child('transport-content'),
+    lspActivityLoop: true,
+  );
   return AppGraph(
     scope: root.child('app'),
     closeLifecycleRoot: (budget) => root.close(budget: budget),
-    transport: DemoStudioTransport(
-      contentScope: root.child('transport-content'),
-      lspActivityLoop: true,
-    ),
+    transport: transport,
     statisticsFeed: DemoStatisticsFeedPort(),
-    agentStatistics: DemoAgentStatisticsPort(),
+    agentStatistics: DemoAgentStatisticsPort(
+      readRuntime: transport.statisticsRuntime,
+    ),
     startupHost: ImmediateStudioStartupHost(),
   );
 }

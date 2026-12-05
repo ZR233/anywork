@@ -750,11 +750,7 @@ async fn terminal_facts_commit_before_they_publish_and_replays_change_no_amount(
             .iter()
             .all(|amount| amount.known_amount.is_zero())
     );
-    assert!(
-        actual.coverage.session_reports[0]
-            .unresolved_scope
-            .contains(&pl_studio_statistics::AcpCostGap::AdoptedPrefix)
-    );
+    assert!(actual.coverage.has_unresolved_reports);
     assert_eq!(
         fixture.service.query_cost(member.agent.clone()).await?,
         snapshot.costs
@@ -1526,6 +1522,39 @@ async fn writes_without_observers_never_read_the_database() -> Result<()> {
         1
     );
     assert_eq!(reads(), 4, "only the changed Agent's material is read");
+
+    let other_baseline = fixture.service.query_agent(unwatched.agent.clone()).await?;
+    let mut current = updated;
+    let mut output = 30;
+    // Keep both receivers registered while publishing separately committed updates.
+    // Vary the values deterministically, including a reported zero.
+    for index in 0..100 {
+        let tokens = (index * 31 + 25) % 121;
+        output += tokens;
+        watched_sink.try_submit(StatisticsInput::Terminal(Box::new(terminal(
+            &format!("acp:watched:{index}"),
+            tokens,
+            1_000,
+        ))))?;
+        let next = wait_for(&mut subscription, |snapshot| {
+            snapshot.totals.acp_prompts.succeeded == index + 3
+                && !snapshot.health.statistics_pending
+        })
+        .await?;
+        assert!(next.committed_revision > current.committed_revision);
+        assert_eq!(next.totals.estimated.output_tokens.known, output);
+        current = next;
+    }
+    assert_eq!(
+        reads(),
+        104,
+        "each relevant commit used one existing observation"
+    );
+    assert_eq!(
+        fixture.service.query_agent(unwatched.agent.clone()).await?,
+        other_baseline,
+        "unrelated consumers keep exactly the same material and revision"
+    );
 
     drop((watched_sink, unwatched_sink));
     fixture.close().await

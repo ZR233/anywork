@@ -20,6 +20,7 @@ final class AgentStatisticsSnapshot {
     required this.agent,
     required this.ownerEpoch,
     required this.revision,
+    this.committedRevision = 0,
     required this.updatedAt,
     required this.totals,
     required this.costs,
@@ -57,6 +58,7 @@ final class AgentStatisticsSnapshot {
         agent: reader.object('agent', AgentKey._read),
         ownerEpoch: reader.nonBlankString('ownerEpoch'),
         revision: reader.unsigned('revision'),
+        committedRevision: reader.optionalUnsigned('committedRevision') ?? 0,
         updatedAt: reader.integer('updatedAt'),
         active: reader.optionalObject('active', ActiveStatistics._read),
         context: reader.optionalObject(
@@ -88,6 +90,9 @@ final class AgentStatisticsSnapshot {
   /// Monotonic within [ownerEpoch]; equal revisions carry equal material.
   final int revision;
 
+  /// Durable material revision for this agent.
+  final int committedRevision;
+
   /// Publication time in UTC seconds.
   final int updatedAt;
 
@@ -102,6 +107,7 @@ final class AgentStatisticsSnapshot {
     'agent': agent.toJson(),
     'ownerEpoch': ownerEpoch,
     'revision': revision,
+    'committedRevision': committedRevision,
     'updatedAt': updatedAt,
     'active': active?.toJson(),
     'context': switch (context) {
@@ -126,6 +132,7 @@ final class AgentStatisticsSnapshot {
           agent == other.agent &&
           ownerEpoch == other.ownerEpoch &&
           revision == other.revision &&
+          committedRevision == other.committedRevision &&
           updatedAt == other.updatedAt &&
           active == other.active &&
           context == other.context &&
@@ -139,6 +146,7 @@ final class AgentStatisticsSnapshot {
     agent,
     ownerEpoch,
     revision,
+    committedRevision,
     updatedAt,
     active,
     context,

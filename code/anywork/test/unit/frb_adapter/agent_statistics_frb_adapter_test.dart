@@ -93,6 +93,7 @@ final _bridgeSnapshot = frb.BridgeAgentStatisticsSnapshot(
   agent: _bridgeAgent,
   ownerEpoch: 'owner-1',
   revision: BigInt.from(7),
+  committedRevision: BigInt.from(5),
   updatedAt: PlatformInt64Util.from(1700000000),
   active: frb.BridgeActiveStatistics(
     instanceId: 'instance',
@@ -132,6 +133,13 @@ final _bridgeSnapshot = frb.BridgeAgentStatisticsSnapshot(
     costs: _terminalCosts,
   ),
   totals: frb.BridgeAgentUsageTotals(
+    nativeInferenceCalls: _counter(1),
+    nativeCacheUsage: frb.BridgeNativeCacheUsage(
+      sampleCount: BigInt.one,
+      inputTokens: BigInt.from(100),
+      readTokens: BigInt.from(25),
+      incomplete: false,
+    ),
     measured: frb.BridgeTokenCounters(
       inputTokens: _counter(100),
       outputTokens: _counter(320),
@@ -471,6 +479,7 @@ void main() {
               agent: _bridgeAgent,
               ownerEpoch: 'owner-1',
               revision: BigInt.from(8),
+              committedRevision: BigInt.from(6),
               updatedAt: PlatformInt64Util.from(1700000001),
               totals: _bridgeSnapshot.totals,
               costs: _bridgeSnapshot.costs,

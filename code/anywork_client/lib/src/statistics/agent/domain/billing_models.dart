@@ -208,6 +208,7 @@ final class CostCoverage {
     required this.nativeAttempts,
     required this.acpPrompts,
     required this.sessionReports,
+    this.hasUnresolvedReports = false,
     required this.arithmeticGap,
     required this.recordConflict,
   });
@@ -237,6 +238,8 @@ final class CostCoverage {
       'sessionReports',
       AcpCostScopeCoverage._read,
     ),
+    hasUnresolvedReports:
+        reader.optionalBoolean('hasUnresolvedReports') ?? false,
     arithmeticGap: reader.boolean('arithmeticGap'),
     recordConflict: reader.boolean('recordConflict'),
   );
@@ -246,6 +249,7 @@ final class CostCoverage {
   final CostRecordCoverage nativeAttempts;
   final CostRecordCoverage acpPrompts;
   final List<AcpCostScopeCoverage> sessionReports;
+  final bool hasUnresolvedReports;
   final bool arithmeticGap;
   final bool recordConflict;
   Map<String, Object?> toJson() => {
@@ -255,6 +259,7 @@ final class CostCoverage {
     'nativeAttempts': nativeAttempts.toJson(),
     'acpPrompts': acpPrompts.toJson(),
     'sessionReports': [for (final item in sessionReports) item.toJson()],
+    if (hasUnresolvedReports) 'hasUnresolvedReports': true,
     'arithmeticGap': arithmeticGap,
     'recordConflict': recordConflict,
   };
@@ -267,6 +272,7 @@ final class CostCoverage {
       nativeAttempts == other.nativeAttempts &&
       acpPrompts == other.acpPrompts &&
       listEquals(sessionReports, other.sessionReports) &&
+      hasUnresolvedReports == other.hasUnresolvedReports &&
       arithmeticGap == other.arithmeticGap &&
       recordConflict == other.recordConflict;
   @override
@@ -277,6 +283,7 @@ final class CostCoverage {
     nativeAttempts,
     acpPrompts,
     Object.hashAll(sessionReports),
+    hasUnresolvedReports,
     arithmeticGap,
     recordConflict,
   );

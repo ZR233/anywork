@@ -31,6 +31,9 @@ pub struct AgentStatisticsSnapshot {
     pub owner_epoch: String,
     /// Monotonic within `owner_epoch`; equal revisions carry equal material.
     pub revision: u64,
+    /// Durable revision of the committed material for this Agent.
+    #[serde(default)]
+    pub committed_revision: u64,
     /// Publication time in UTC seconds.
     pub updated_at: i64,
     pub active: Option<ActiveStatistics>,
@@ -48,6 +51,7 @@ impl AgentStatisticsSnapshot {
             agent,
             owner_epoch: owner_epoch.into(),
             revision: 0,
+            committed_revision: 0,
             updated_at,
             active: None,
             context: None,
@@ -177,6 +181,16 @@ pub struct OutcomeCounts {
     pub unknown: u64,
 }
 
+/// Native prompt-cache totals from samples with a comparable input/read pair.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeCacheUsage {
+    pub sample_count: u64,
+    pub input_tokens: u64,
+    pub read_tokens: u64,
+    pub incomplete: bool,
+}
+
 /// Known usage of one agent. Measured and estimated tokens are accumulated separately, and an
 /// ACP prompt is never counted as an API request.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -184,6 +198,11 @@ pub struct OutcomeCounts {
 pub struct AgentUsageTotals {
     /// Tokens of measured terminals (Native API reports, AGY-verified ACP prompts).
     pub measured: TokenCounters,
+    /// Inference count used by the Native execution usage display.
+    #[serde(default)]
+    pub native_inference_calls: KnownCounter,
+    #[serde(default)]
+    pub native_cache_usage: NativeCacheUsage,
     /// Tokens of estimated terminals (ACP text estimates); never mixed into `measured`.
     pub estimated: TokenCounters,
     /// Native API transport attempts by outcome; one domain request may span several.
@@ -253,6 +272,9 @@ pub struct CostCoverage {
     pub unknown_records: u64,
     pub native_attempts: CostRecordCoverage,
     pub acp_prompts: CostRecordCoverage,
+    /// At least one cumulative report has unresolved coverage.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_unresolved_reports: bool,
     /// Scopes settled by cumulative reports are not represented as prompt amounts.
     pub session_reports: Vec<AcpCostScopeCoverage>,
     /// At least one amount could not be represented exactly.

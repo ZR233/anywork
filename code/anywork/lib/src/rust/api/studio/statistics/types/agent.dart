@@ -13,7 +13,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'agent.freezed.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `hash`, `hash`, `hash`, `hash`, `hash`, `hash`, `hash`, `hash`, `hash`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `hash`, `hash`, `hash`, `hash`, `hash`, `hash`, `hash`, `hash`, `hash`
 
 class BridgeActiveStatistics {
   final String instanceId;
@@ -164,6 +164,7 @@ class BridgeAgentStatisticsSnapshot {
 
   /// Monotonic within `owner_epoch`; equal revisions carry equal material.
   final BigInt revision;
+  final BigInt committedRevision;
   final PlatformInt64 updatedAt;
   final BridgeActiveStatistics? active;
   final BridgeContextStatistics? context;
@@ -176,6 +177,7 @@ class BridgeAgentStatisticsSnapshot {
     required this.agent,
     required this.ownerEpoch,
     required this.revision,
+    required this.committedRevision,
     required this.updatedAt,
     this.active,
     this.context,
@@ -190,6 +192,7 @@ class BridgeAgentStatisticsSnapshot {
       agent.hashCode ^
       ownerEpoch.hashCode ^
       revision.hashCode ^
+      committedRevision.hashCode ^
       updatedAt.hashCode ^
       active.hashCode ^
       context.hashCode ^
@@ -206,6 +209,7 @@ class BridgeAgentStatisticsSnapshot {
           agent == other.agent &&
           ownerEpoch == other.ownerEpoch &&
           revision == other.revision &&
+          committedRevision == other.committedRevision &&
           updatedAt == other.updatedAt &&
           active == other.active &&
           context == other.context &&
@@ -220,6 +224,8 @@ class BridgeAgentUsageTotals {
   final BridgeTokenCounters measured;
   final BridgeTokenCounters estimated;
   final BridgeOutcomeCounts nativeApiAttempts;
+  final BridgeKnownCounter nativeInferenceCalls;
+  final BridgeNativeCacheUsage nativeCacheUsage;
   final BridgeOutcomeCounts acpPrompts;
   final BridgeKnownCounter knownInternalApiCalls;
 
@@ -227,6 +233,8 @@ class BridgeAgentUsageTotals {
     required this.measured,
     required this.estimated,
     required this.nativeApiAttempts,
+    required this.nativeInferenceCalls,
+    required this.nativeCacheUsage,
     required this.acpPrompts,
     required this.knownInternalApiCalls,
   });
@@ -236,6 +244,8 @@ class BridgeAgentUsageTotals {
       measured.hashCode ^
       estimated.hashCode ^
       nativeApiAttempts.hashCode ^
+      nativeInferenceCalls.hashCode ^
+      nativeCacheUsage.hashCode ^
       acpPrompts.hashCode ^
       knownInternalApiCalls.hashCode;
 
@@ -247,6 +257,8 @@ class BridgeAgentUsageTotals {
           measured == other.measured &&
           estimated == other.estimated &&
           nativeApiAttempts == other.nativeApiAttempts &&
+          nativeInferenceCalls == other.nativeInferenceCalls &&
+          nativeCacheUsage == other.nativeCacheUsage &&
           acpPrompts == other.acpPrompts &&
           knownInternalApiCalls == other.knownInternalApiCalls;
 }
@@ -422,6 +434,40 @@ class BridgeLiveRate {
           intervalTokens == other.intervalTokens &&
           intervalMillis == other.intervalMillis &&
           evidence == other.evidence;
+}
+
+class BridgeNativeCacheUsage {
+  final BigInt sampleCount;
+  final BigInt inputTokens;
+  final BigInt readTokens;
+  final bool incomplete;
+
+  const BridgeNativeCacheUsage({
+    required this.sampleCount,
+    required this.inputTokens,
+    required this.readTokens,
+    required this.incomplete,
+  });
+
+  static Future<BridgeNativeCacheUsage> default_() => RustLib.instance.api
+      .crateApiStudioStatisticsTypesAgentBridgeNativeCacheUsageDefault();
+
+  @override
+  int get hashCode =>
+      sampleCount.hashCode ^
+      inputTokens.hashCode ^
+      readTokens.hashCode ^
+      incomplete.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BridgeNativeCacheUsage &&
+          runtimeType == other.runtimeType &&
+          sampleCount == other.sampleCount &&
+          inputTokens == other.inputTokens &&
+          readTokens == other.readTokens &&
+          incomplete == other.incomplete;
 }
 
 class BridgeOutcomeCounts {

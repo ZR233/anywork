@@ -423,8 +423,12 @@ async fn schema_twelve_upgrade_preserves_original_bytes_and_classifies_legacy_sa
         )
         .await?,
         expected(&[
+            &["'acp_ledger_by_remote'"],
+            &["'acp_ledger_unbound_by_account'"],
             &["'api_call_ledger_by_agent'"],
             &["'api_call_ledger_by_agy_evidence'"],
+            &["'api_call_ledger_by_cost_account'"],
+            &["'api_call_ledger_by_cost_time'"],
             &["'api_call_ledger_by_root'"],
             &["'api_call_ledger_by_run'"],
             &["'api_call_ledger_by_thread'"],
@@ -447,7 +451,7 @@ async fn schema_twelve_upgrade_preserves_original_bytes_and_classifies_legacy_sa
         );
     }
     assert_eq!(
-        scalar(db, "SELECT quote(COUNT(*)) FROM acp_cost_state").await?,
+        scalar(db, "SELECT quote(COUNT(*)) FROM acp_cost_owners").await?,
         Some("0".to_owned())
     );
     // 只读预检同时校验版本与迁移簿记：没有待执行步骤。
@@ -514,7 +518,7 @@ async fn schema_twelve_upgrade_failure_rolls_back_and_retries() -> Result<()> {
     assert!(
         scalar(
             &db,
-            "SELECT quote(name) FROM sqlite_master WHERE name='acp_cost_state'"
+            "SELECT quote(name) FROM sqlite_master WHERE name='acp_cost_owners'"
         )
         .await?
         .is_none()
@@ -581,7 +585,7 @@ async fn identity_backfill_fills_only_unattributed_rows_and_refuses_reassignment
             response_millis: 2_000,
         }),
     })?;
-    flush(&store).await?;
+    settle(&store).await?;
     let db = &store.writer.db;
     assert!(!store.statistics_gap(), "{:?}", store.last_error());
     let owners = || async {
@@ -649,6 +653,11 @@ async fn identity_backfill_fills_only_unattributed_rows_and_refuses_reassignment
         0,
         "backfill is idempotent"
     );
+    for mapping in &mappings {
+        let current = store.read_agent_material(&mapping.agent).await?;
+        assert_eq!(current.totals.measured.output_tokens.known, 10);
+        assert_eq!(current.totals.native_api_attempts.succeeded, 1);
+    }
     let reassigned = [ThreadAgentMapping::new(
         "thread-a",
         agent("session-1", "agent-9")?,
@@ -686,6 +695,24 @@ async fn identity_backfill_fills_only_unattributed_rows_and_refuses_reassignment
         ]),
         "the refused reassignment left every attributed row unchanged"
     );
+    let before_delete = store.read_agent_material(&mappings[0].agent).await?;
+    store
+        .delete_threads(&["thread-a".into(), "thread-c".into()])
+        .await?;
+    for id in ["agent-1", "agent-3"] {
+        let material = store.read_agent_material(&agent("session-1", id)?).await?;
+        assert!(!material.exists);
+        assert_eq!(
+            material.totals,
+            pl_studio_statistics::AgentUsageTotals::default()
+        );
+    }
+    let after_delete = store.read_agent_material(&mappings[0].agent).await?;
+    assert!(after_delete.committed_revision > before_delete.committed_revision);
+    let remaining = store
+        .read_agent_material(&agent("session-1", "agent-2")?)
+        .await?;
+    assert_eq!(remaining.totals.measured.output_tokens.known, 10);
     store.close().await?;
     Ok(())
 }
@@ -710,11 +737,17 @@ async fn native_terminal_replay_settles_once_and_conflicting_facts_never_overwri
     assert!(!store.statistics_gap(), "{:?}", store.last_error());
     let db = &store.writer.db;
     let settled_amount = || async {
-        scalar(
-            db,
-            "SELECT known_decimal FROM call_usage_summary WHERE session_id='session-1' AND agent_id='agent-1' AND purpose_key='' AND cost_kind='standard' AND currency='USD'",
+        Ok::<_, anyhow::Error>(
+            store
+                .read_agent_material(&agent("session-1", "agent-1")?)
+                .await?
+                .cost
+                .standard
+                .amounts
+                .iter()
+                .find(|total| total.currency.as_str() == "USD")
+                .map(|total| total.known_amount.normalize().to_string()),
         )
-        .await
     };
     assert_eq!(
         cells(
@@ -851,6 +884,100 @@ async fn reject_measurement(fact: AcpMeasurementFact, store: &CallsStore) -> Res
 }
 
 #[tokio::test]
+async fn invalid_terminal_is_rejected_in_its_savepoint_and_kind_owns_record_identity() -> Result<()>
+{
+    use pl_studio_statistics::{CostGroupBy, CostQuery, TerminalObservation};
+    let temp = tempfile::tempdir()?;
+    let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
+    let owner = agent("session-1", "agent-1")?;
+    let native = store.native_call_sink_for_agent(
+        "root",
+        "native-thread",
+        None,
+        Some(CallIdentity::new(owner.clone(), "native")?),
+    );
+    native.publish(native_event("same-id", 10, 0.25)?);
+    let mut bad = acp_terminal("invalid", false)?;
+    let mut evidence: TerminalObservation = serde_json::from_str(&bad.observation_json)?;
+    evidence.record_id = "different".into();
+    bad.observation_json = serde_json::to_string(&evidence)?;
+    store.admit_acp_terminal(bad)?;
+    store.admit_acp_terminal(acp_terminal("same-id", false)?)?;
+    let batch = flush_material(&store).await?;
+    assert!(
+        matches!(batch.failures.as_slice(), [(_, message)] if message.contains("durable identity"))
+    );
+    assert_cold_cost_summary(&store.writer.db, &owner).await?;
+    let material = store.read_agent_material(&owner).await?;
+    assert_eq!(material.totals.native_api_attempts.succeeded, 1);
+    assert_eq!(material.totals.acp_prompts.succeeded, 1);
+    let analysis = store
+        .read_cost_query(&CostQuery {
+            group_by: Some(CostGroupBy::Model),
+            ..Default::default()
+        })
+        .await?;
+    assert_eq!(analysis.costs, material.cost);
+    Ok(())
+}
+
+#[tokio::test]
+async fn equal_cost_reported_model_advances_session_stamp_once_and_survives_reopen() -> Result<()> {
+    use pl_studio_statistics::{
+        CostGroupBy, CostGroupKey, CostQuery, CostScope, TerminalObservation,
+    };
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("calls.sqlite");
+    let store = CallsStore::prepare(&path).await?;
+    let session = pl_protocol::SessionId::new("session-1")?;
+    let query = CostQuery {
+        scope: CostScope::Session(&session),
+        group_by: Some(CostGroupBy::Model),
+        ..Default::default()
+    };
+    let mut fact = acp_terminal("same-price", false)?;
+    let mut original: TerminalObservation = serde_json::from_str(&fact.observation_json)?;
+    original.costs = crate::test_support::estimated_usd("0.5");
+    fact.observation_json = serde_json::to_string(&original)?;
+    store.admit_acp_terminal(fact)?;
+    assert!(flush_material(&store).await?.failures.is_empty());
+    let before = store.read_session_cost_rollup(Some(&session)).await?;
+    assert_eq!(
+        store.read_cost_query(&query).await?.groups[0].key,
+        CostGroupKey::Unattributed
+    );
+
+    let mut measurement = acp_measurement("same-price", 120)?;
+    let mut effective: TerminalObservation = serde_json::from_str(&measurement.observation_json)?;
+    effective.costs = original.costs;
+    effective.reported_model = Some("verified-model".into());
+    measurement.observation_json = serde_json::to_string(&effective)?;
+    store.admit_acp_measurement(measurement.clone())?;
+    assert!(flush_material(&store).await?.failures.is_empty());
+    let updated = store.read_session_cost_rollup(Some(&session)).await?;
+    assert!(updated.scope_revision > before.scope_revision);
+    assert_eq!(updated.rollup, before.rollup);
+    advance_processed(&store.writer, store.admitted_ticket());
+    store.close().await?;
+    let reopened = CallsStore::prepare(&path).await?;
+    let analysis = reopened.read_cost_query(&query).await?;
+    assert_eq!(
+        analysis.groups[0].key,
+        CostGroupKey::Model("verified-model".into())
+    );
+    reopened.admit_acp_measurement(measurement)?;
+    assert!(flush_material(&reopened).await?.failures.is_empty());
+    assert_eq!(
+        reopened
+            .read_session_cost_rollup(Some(&session))
+            .await?
+            .scope_revision,
+        updated.scope_revision
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn acp_estimate_is_replaced_in_place_by_agy_measurement() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
@@ -858,6 +985,10 @@ async fn acp_estimate_is_replaced_in_place_by_agy_measurement() -> Result<()> {
     let (_, failures, _) = flush(&store).await?;
     assert!(failures.is_empty(), "{failures:?}");
     let db = &store.writer.db;
+    let key = agent("session-1", "agent-1")?;
+    let initial = store.read_agent_material(&key).await?;
+    assert_eq!(initial.totals.estimated.output_tokens.known, 80);
+    assert_eq!(initial.totals.acp_prompts.succeeded, 1);
     let terminal_hash = || async {
         scalar(
             db,
@@ -881,6 +1012,11 @@ async fn acp_estimate_is_replaced_in_place_by_agy_measurement() -> Result<()> {
     let (completed, failures, _) = flush(&store).await?;
     assert_eq!(completed, 1);
     assert!(failures.is_empty(), "{failures:?}");
+    let updated = store.read_agent_material(&key).await?;
+    assert_eq!(updated.totals.estimated.output_tokens.known, 0);
+    assert_eq!(updated.totals.measured.output_tokens.known, 120);
+    assert_eq!(updated.totals.acp_prompts.succeeded, 1);
+    assert_eq!(updated.totals.known_internal_api_calls.known, 3);
     let history = store.recent_performance_samples(10).await?;
     assert_eq!(
         history.len(),
@@ -1015,11 +1151,17 @@ fn cost(
 async fn assert_cold_cost_summary(db: &impl ConnectionTrait, agent: &CallAgentKey) -> Result<()> {
     use pl_studio_statistics::{CostGroupBy, CostGroupKey, CostQuery, CostScope, CostSummary};
     let (key, reducer) = agent_read::agent_cost_reducer(db, agent).await?;
-    let projection = reducer.query(&CostQuery {
+    let mut projection = reducer.query(&CostQuery {
         scope: CostScope::Agent(&key),
         group_by: Some(CostGroupBy::Purpose),
         ..Default::default()
     });
+    for costs in std::iter::once(&mut projection.costs)
+        .chain(projection.groups.iter_mut().map(|group| &mut group.costs))
+    {
+        costs.standard.coverage.session_reports.clear();
+        costs.actual.coverage.session_reports.clear();
+    }
     let key_for = |purpose| (agent.session_id.clone(), agent.agent_id.clone(), purpose);
     let mut expected = BTreeMap::new();
     if projection.costs != CostSummary::default() || !projection.groups.is_empty() {
@@ -1037,13 +1179,13 @@ async fn assert_cold_cost_summary(db: &impl ConnectionTrait, agent: &CallAgentKe
     Ok(())
 }
 
-async fn flush_cached(store: &CallsStore, cache: &mut AgentCostCache) -> Result<AppliedBatch> {
+async fn flush_material(store: &CallsStore) -> Result<AppliedBatch> {
     let pending = drain_batch(&store.writer).into();
-    apply_material_batch(&store.writer, &pending, cache).await
+    apply_material_batch(&store.writer, &pending).await
 }
 
 #[tokio::test]
-async fn global_rollup_keeps_agent_addition_order_at_decimal_capacity() -> Result<()> {
+async fn global_rollup_narrows_after_merging_at_decimal_capacity() -> Result<()> {
     use pl_studio_statistics::{CostGroupBy, CostQuery, Decimal};
     let temp = tempfile::tempdir()?;
     let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
@@ -1064,18 +1206,13 @@ async fn global_rollup_keeps_agent_addition_order_at_decimal_capacity() -> Resul
             )
             .publish(receipt_event(receipt)?);
     }
-    assert!(
-        flush_cached(&store, &mut AgentCostCache::default())
-            .await?
-            .failures
-            .is_empty()
-    );
+    assert!(flush_material(&store).await?.failures.is_empty());
     let rollups = store.session_cost_rollups().await?;
     assert_eq!(
         rollups[1].costs.standard.amounts[0].known_amount,
         Decimal::ONE
     );
-    let expected = Decimal::from_str_exact(base)?;
+    let expected = Decimal::MAX;
     for group_by in [None, Some(CostGroupBy::Purpose)] {
         let projection = store
             .read_cost_query(&CostQuery {
@@ -1084,16 +1221,57 @@ async fn global_rollup_keeps_agent_addition_order_at_decimal_capacity() -> Resul
             })
             .await?;
         assert_eq!(projection.costs.standard.amounts[0].known_amount, expected);
-        assert!(projection.costs.standard.coverage.arithmetic_gap);
+        assert!(!projection.costs.standard.coverage.arithmetic_gap);
         if group_by.is_some() {
             assert_eq!(projection.groups[0].costs, projection.costs);
         }
     }
+
+    let mut receipt = native_receipt("excess", 10, 0.0)?;
+    receipt.billing.accounting.costs = crate::test_support::estimated_usd("1");
+    store
+        .native_call_sink_for_agent(
+            "a",
+            "excess",
+            None,
+            Some(CallIdentity::new(agent("a", "base")?, "instance")?),
+        )
+        .publish(receipt_event(receipt)?);
+    assert!(flush_material(&store).await?.failures.is_empty());
+    for group_by in [
+        None,
+        Some(CostGroupBy::Purpose),
+        Some(CostGroupBy::Account),
+        Some(CostGroupBy::Model),
+    ] {
+        let result = store
+            .read_cost_query(&CostQuery {
+                group_by,
+                ..Default::default()
+            })
+            .await?;
+        assert!(result.costs.standard.amounts.is_empty());
+        assert!(result.costs.standard.coverage.arithmetic_gap);
+        assert_eq!(result.costs.standard.coverage.known_nonzero_records, 4);
+    }
+
+    advance_processed(&store.writer, store.admitted_ticket());
+    store.delete_threads(&["excess".into()]).await?;
+    assert_eq!(
+        store
+            .read_cost_query(&CostQuery::default())
+            .await?
+            .costs
+            .standard
+            .amounts[0]
+            .known_amount,
+        Decimal::MAX
+    );
     Ok(())
 }
 
 #[tokio::test]
-async fn agent_summary_batches_more_rows_than_one_sqlite_chunk() -> Result<()> {
+async fn agent_summary_retains_many_purpose_groups() -> Result<()> {
     use pl_studio_statistics::Decimal;
     let temp = tempfile::tempdir()?;
     let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
@@ -1110,12 +1288,7 @@ async fn agent_summary_batches_more_rows_than_one_sqlite_chunk() -> Result<()> {
         receipt.billing.purpose = Some(format!("purpose-{idx}"));
         sink.publish(receipt_event(receipt)?);
     }
-    assert!(
-        flush_cached(&store, &mut AgentCostCache::default())
-            .await?
-            .failures
-            .is_empty()
-    );
+    assert!(flush_material(&store).await?.failures.is_empty());
     assert_cold_cost_summary(&store.writer.db, &agent).await?;
     let rows = store.session_cost_rollups().await?;
     assert_eq!(rows[0].purpose_costs.len(), 40);
@@ -1129,14 +1302,21 @@ async fn agent_summary_batches_more_rows_than_one_sqlite_chunk() -> Result<()> {
 async fn assert_cold_session_rollup(store: &CallsStore, session: &str) -> Result<()> {
     use pl_studio_statistics::{CostGroupBy, CostGroupKey, CostQuery, CostScope};
     let session = pl_protocol::SessionId::new(session)?;
-    // Session-scoped queries still cold-replay each agent or unbound root from the ledger.
-    let cold = store
+    // Force the independent historical path with a time range that includes all test facts.
+    let mut cold = store
         .read_cost_query(&CostQuery {
             scope: CostScope::Session(&session),
+            time_range: Some(i64::MIN..i64::MAX),
             group_by: Some(CostGroupBy::Purpose),
             ..Default::default()
         })
         .await?;
+    for costs in
+        std::iter::once(&mut cold.costs).chain(cold.groups.iter_mut().map(|group| &mut group.costs))
+    {
+        costs.standard.coverage.session_reports.clear();
+        costs.actual.coverage.session_reports.clear();
+    }
     let rollup = store
         .session_cost_rollups()
         .await?
@@ -1195,12 +1375,11 @@ async fn session_rollups_are_exact_through_multiple_agents_backfill_and_deletion
             Some(CallIdentity::new(agent, "instance")?),
         ))
     };
-    let mut cache = AgentCostCache::default();
     let precise = "0.1234567890123456789012345678";
     let mut receipt = native_receipt("precise", 10, 0.125)?;
     receipt.billing.accounting.costs = crate::test_support::estimated_usd(precise);
     sink("alpha-thread", alpha.clone())?.publish(receipt_event(receipt)?);
-    assert!(flush_cached(&store, &mut cache).await?.failures.is_empty());
+    assert!(flush_material(&store).await?.failures.is_empty());
     assert_cold_session_rollup(&store, "session").await?;
     let first = store.session_cost_rollups().await?;
     assert_eq!(first.len(), 1);
@@ -1215,7 +1394,7 @@ async fn session_rollups_are_exact_through_multiple_agents_backfill_and_deletion
     store
         .native_call_sink("unbound", "legacy", None)
         .publish(native_event("legacy", 10, 0.5)?);
-    assert!(flush_cached(&store, &mut cache).await?.failures.is_empty());
+    assert!(flush_material(&store).await?.failures.is_empty());
     assert_cold_session_rollup(&store, "session").await?;
     assert_cold_session_rollup(&store, "unbound").await?;
     let before = store
@@ -1321,15 +1500,14 @@ async fn account_material_change_advances_scope_with_identical_session_rollup() 
         measurement.observation_json = serde_json::to_string(&observation)?;
         measurements.push(measurement);
     }
-    let mut cache = AgentCostCache::default();
-    assert!(flush_cached(&store, &mut cache).await?.failures.is_empty());
+    assert!(flush_material(&store).await?.failures.is_empty());
     advance_processed(&store.writer, store.admitted_ticket());
     let before = store.read_session_cost_rollup(Some(&session_id)).await?;
     let initial_groups = store.read_cost_query(&query).await?;
     let read_json = || {
         scalar(
             &store.writer.db,
-            "SELECT rollup_json FROM session_cost_rollups",
+            "SELECT aggregate_json FROM session_cost_rollups",
         )
     };
     let initial_json = read_json().await?.context("original session rollup JSON")?;
@@ -1486,8 +1664,28 @@ async fn v13_and_original_v14_materialize_rollups_without_rewriting_agent_summar
     drop(store);
 
     let db = raw_database(&path).await?;
-    db.execute_unprepared("DROP TABLE session_cost_rollups; PRAGMA user_version=1")
-        .await?;
+    db.execute_unprepared(
+        "DROP TABLE session_cost_rollups; DROP TABLE agent_statistics;
+         DROP INDEX acp_cost_reports_current; DROP INDEX acp_cost_reports_by_lease;
+         DROP TABLE acp_cost_selections;
+         DROP INDEX acp_cost_owners_by_account;
+         DROP INDEX api_call_ledger_by_cost_account;
+         DROP INDEX api_call_ledger_by_cost_time;
+         DROP INDEX acp_cost_reports_by_account;
+         DROP INDEX acp_cost_reports_by_time;
+         DROP INDEX acp_cost_reports_rejected_scopes;
+         ALTER TABLE api_call_ledger DROP COLUMN effective_cost_account;
+         ALTER TABLE api_call_ledger DROP COLUMN effective_cost_at;
+         CREATE TABLE acp_cost_state (session_id TEXT, agent_id TEXT);
+         ALTER TABLE acp_cost_owners DROP COLUMN report_head_json;
+         DROP INDEX acp_ledger_by_remote; DROP INDEX acp_ledger_unbound_by_account;
+         ALTER TABLE api_call_ledger DROP COLUMN acp_remote_account;
+         ALTER TABLE api_call_ledger DROP COLUMN acp_remote_id;
+         ALTER TABLE api_call_ledger DROP COLUMN acp_prompt_account;
+         ALTER TABLE api_call_ledger DROP COLUMN acp_prompt_start;
+         ALTER TABLE acp_cost_reports DROP COLUMN lease_current; PRAGMA user_version=1",
+    )
+    .await?;
     db.close().await?;
     let reopened = CallsStore::prepare(&path).await?;
     assert_eq!(reopened.session_cost_rollups().await?, migrated);
@@ -1499,7 +1697,28 @@ async fn v13_and_original_v14_materialize_rollups_without_rewriting_agent_summar
     drop(reopened);
     let db = raw_database(&path).await?;
     db.execute_unprepared(
-        "ALTER TABLE session_cost_rollups DROP COLUMN committed_revision; PRAGMA user_version=2",
+        "ALTER TABLE session_cost_rollups DROP COLUMN committed_revision;
+         ALTER TABLE session_cost_rollups DROP COLUMN aggregate_json;
+         ALTER TABLE session_cost_rollups ADD COLUMN rollup_json TEXT NOT NULL DEFAULT 'null';
+         DROP TABLE agent_statistics;
+         DROP INDEX acp_cost_reports_current; DROP INDEX acp_cost_reports_by_lease;
+         DROP TABLE acp_cost_selections;
+         DROP INDEX acp_cost_owners_by_account;
+         DROP INDEX api_call_ledger_by_cost_account;
+         DROP INDEX api_call_ledger_by_cost_time;
+         DROP INDEX acp_cost_reports_by_account;
+         DROP INDEX acp_cost_reports_by_time;
+         DROP INDEX acp_cost_reports_rejected_scopes;
+         ALTER TABLE api_call_ledger DROP COLUMN effective_cost_account;
+         ALTER TABLE api_call_ledger DROP COLUMN effective_cost_at;
+         CREATE TABLE acp_cost_state (session_id TEXT, agent_id TEXT);
+         ALTER TABLE acp_cost_owners DROP COLUMN report_head_json;
+         DROP INDEX acp_ledger_by_remote; DROP INDEX acp_ledger_unbound_by_account;
+         ALTER TABLE api_call_ledger DROP COLUMN acp_remote_account;
+         ALTER TABLE api_call_ledger DROP COLUMN acp_remote_id;
+         ALTER TABLE api_call_ledger DROP COLUMN acp_prompt_account;
+         ALTER TABLE api_call_ledger DROP COLUMN acp_prompt_start;
+         ALTER TABLE acp_cost_reports DROP COLUMN lease_current; PRAGMA user_version=2",
     )
     .await?;
     db.close().await?;
@@ -1518,7 +1737,7 @@ async fn v13_and_original_v14_materialize_rollups_without_rewriting_agent_summar
 }
 
 #[tokio::test]
-async fn unbound_billing_reuses_only_committed_and_current_cost_seeds() -> Result<()> {
+async fn unbound_billing_retracts_only_committed_facts() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
     let db = &store.writer.db;
@@ -1532,13 +1751,10 @@ async fn unbound_billing_reuses_only_committed_and_current_cost_seeds() -> Resul
             CallRetention::Turn,
         )
     };
-    let mut cache = AgentCostCache::default();
     admit("first", "remove")?;
-    assert!(flush_cached(&store, &mut cache).await?.failures.is_empty());
-    assert!(cache.contains(&key));
+    assert!(flush_material(&store).await?.failures.is_empty());
     admit("second", "keep")?;
-    assert!(flush_cached(&store, &mut cache).await?.failures.is_empty());
-    assert_eq!(cache.hits, 1);
+    assert!(flush_material(&store).await?.failures.is_empty());
     assert_cold_cost_summary(db, &key).await?;
     assert_cold_session_rollup(&store, "root").await?;
     let committed = store.session_cost_rollups().await?;
@@ -1553,13 +1769,11 @@ async fn unbound_billing_reuses_only_committed_and_current_cost_seeds() -> Resul
     )
     .await?;
     admit("third", "keep")?;
-    let error = flush_cached(&store, &mut cache)
+    let error = flush_material(&store)
         .await
         .err()
         .context("expected commit failure")?;
     assert!(format!("{error:#}").contains("FOREIGN KEY constraint failed"));
-    assert_eq!(cache.hits, 2);
-    assert!(!cache.contains(&key));
     assert_eq!(summary::projection_revision(db).await?, revision);
     assert_eq!(store.session_cost_rollups().await?, committed);
     assert_cold_cost_summary(db, &key).await?;
@@ -1567,8 +1781,7 @@ async fn unbound_billing_reuses_only_committed_and_current_cost_seeds() -> Resul
     db.execute_unprepared("DROP TRIGGER reject_rollup_commit")
         .await?;
     admit("third", "keep")?;
-    assert!(flush_cached(&store, &mut cache).await?.failures.is_empty());
-    assert_eq!(cache.hits, 2, "rolled back seed must not be reused");
+    assert!(flush_material(&store).await?.failures.is_empty());
     assert_cold_cost_summary(db, &key).await?;
     advance_processed(&store.writer, store.admitted_ticket());
     let before_delete = summary::projection_revision(db).await?;
@@ -1576,12 +1789,7 @@ async fn unbound_billing_reuses_only_committed_and_current_cost_seeds() -> Resul
     assert!(summary::projection_revision(db).await? > before_delete);
     assert_cold_session_rollup(&store, "root").await?;
     admit("fourth", "keep")?;
-    assert!(flush_cached(&store, &mut cache).await?.failures.is_empty());
-    assert_eq!(
-        cache.hits, 2,
-        "unbound-only deletion must invalidate the old seed"
-    );
-    assert!(cache.contains(&key));
+    assert!(flush_material(&store).await?.failures.is_empty());
     assert_cold_cost_summary(db, &key).await?;
     assert_cold_session_rollup(&store, "root").await?;
     Ok(())
@@ -1601,11 +1809,9 @@ async fn incremental_agent_costs_match_cold_replay_across_batches_and_rollback()
         None,
         Some(CallIdentity::new(agent.clone(), "instance-1")?),
     );
-    let mut cache = AgentCostCache::default();
     let known = native_event("known", 12, 0.25)?;
     sink.publish(known.clone());
-    assert!(flush_cached(&store, &mut cache).await?.failures.is_empty());
-    assert!(cache.contains(&agent));
+    assert!(flush_material(&store).await?.failures.is_empty());
     assert_cold_cost_summary(db, &agent).await?;
 
     let mut zero = native_receipt("zero", 12, 0.0)?;
@@ -1619,7 +1825,7 @@ async fn incremental_agent_costs_match_cold_replay_across_batches_and_rollback()
     sink.publish(receipt_event(zero)?);
     sink.publish(receipt_event(unknown)?);
     sink.publish(known);
-    assert!(flush_cached(&store, &mut cache).await?.failures.is_empty());
+    assert!(flush_material(&store).await?.failures.is_empty());
     assert_cold_cost_summary(db, &agent).await?;
     assert_eq!(
         scalar(db, "SELECT quote(COUNT(*)) FROM api_call_ledger")
@@ -1641,16 +1847,16 @@ async fn incremental_agent_costs_match_cold_replay_across_batches_and_rollback()
         Ok(fact)
     };
     store.admit_acp_cost(report(0.2, 1, 1)?)?;
-    assert!(flush_cached(&store, &mut cache).await?.failures.is_empty());
+    assert!(flush_material(&store).await?.failures.is_empty());
     assert_cold_cost_summary(db, &agent).await?;
 
     // Duplicate reports must not add another delta. Same-value reports still
     // advance ordering; seq 2 must be rejected after successful seq 3.
     store.admit_acp_cost(report(0.2, 1, 1)?)?;
     store.admit_acp_cost(report(0.2, 3, 1)?)?;
-    assert!(flush_cached(&store, &mut cache).await?.failures.is_empty());
+    assert!(flush_material(&store).await?.failures.is_empty());
     store.admit_acp_cost(report(0.3, 2, 2)?)?;
-    let batch = flush_cached(&store, &mut cache).await?;
+    let batch = flush_material(&store).await?;
     assert!(
         matches!(batch.failures.as_slice(), [(_, message)] if message.contains("out of order"))
     );
@@ -1668,12 +1874,11 @@ async fn incremental_agent_costs_match_cold_replay_across_batches_and_rollback()
     )
     .await?;
     store.admit_acp_cost(report(0.8, 4, 2)?)?;
-    let error = flush_cached(&store, &mut cache)
+    let error = flush_material(&store)
         .await
         .err()
         .context("expected commit failure")?;
     assert!(format!("{error:#}").contains("FOREIGN KEY constraint failed"));
-    assert!(!cache.contains(&agent));
     assert_cold_cost_summary(db, &agent).await?;
     assert_eq!(
         cost_state(db, "USD", "remote")
@@ -1686,7 +1891,7 @@ async fn incremental_agent_costs_match_cold_replay_across_batches_and_rollback()
     db.execute_unprepared("DROP TRIGGER reject_cost_commit")
         .await?;
     store.admit_acp_cost(report(0.35, 4, 2)?)?;
-    assert!(flush_cached(&store, &mut cache).await?.failures.is_empty());
+    assert!(flush_material(&store).await?.failures.is_empty());
     assert_cold_cost_summary(db, &agent).await?;
     assert_eq!(
         cost_state(db, "USD", "remote")
@@ -1702,16 +1907,16 @@ async fn incremental_agent_costs_match_cold_replay_across_batches_and_rollback()
     observation.costs = crate::test_support::estimated_usd("0.1");
     terminal.observation_json = serde_json::to_string(&observation)?;
     store.admit_acp_terminal(terminal)?;
-    assert!(flush_cached(&store, &mut cache).await?.failures.is_empty());
+    assert!(flush_material(&store).await?.failures.is_empty());
     assert_cold_cost_summary(db, &agent).await?;
     store.admit_acp_measurement(acp_measurement("replaceable", 100)?)?;
-    assert!(flush_cached(&store, &mut cache).await?.failures.is_empty());
+    assert!(flush_material(&store).await?.failures.is_empty());
     assert_cold_cost_summary(db, &agent).await?;
     Ok(())
 }
 
 #[tokio::test]
-async fn thread_deletion_and_identity_backfill_invalidate_warmed_costs() -> Result<()> {
+async fn thread_deletion_and_identity_backfill_move_committed_costs() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
     let db = &store.writer.db;
@@ -1722,13 +1927,11 @@ async fn thread_deletion_and_identity_backfill_invalidate_warmed_costs() -> Resu
         None,
         Some(CallIdentity::new(agent.clone(), "instance-1")?),
     );
-    let mut cache = AgentCostCache::default();
     sink.publish(native_event("initial", 12, 0.25)?);
     store
         .native_call_sink("root", "legacy", None)
         .publish(native_event("unbound", 12, 0.5)?);
-    assert!(flush_cached(&store, &mut cache).await?.failures.is_empty());
-    assert!(cache.contains(&agent));
+    assert!(flush_material(&store).await?.failures.is_empty());
 
     assert!(
         store
@@ -1737,7 +1940,7 @@ async fn thread_deletion_and_identity_backfill_invalidate_warmed_costs() -> Resu
             > 0
     );
     sink.publish(native_event("after-backfill", 12, 0.1)?);
-    assert!(flush_cached(&store, &mut cache).await?.failures.is_empty());
+    assert!(flush_material(&store).await?.failures.is_empty());
     assert_cold_cost_summary(db, &agent).await?;
 
     // The test drives the material batches itself, so advance the writer's
@@ -1745,7 +1948,7 @@ async fn thread_deletion_and_identity_backfill_invalidate_warmed_costs() -> Resu
     advance_processed(&store.writer, store.admitted_ticket());
     store.delete_threads(&["legacy".into()]).await?;
     sink.publish(native_event("after-delete", 12, 0.05)?);
-    assert!(flush_cached(&store, &mut cache).await?.failures.is_empty());
+    assert!(flush_material(&store).await?.failures.is_empty());
     assert_cold_cost_summary(db, &agent).await?;
     assert_eq!(
         scalar(
@@ -1759,30 +1962,97 @@ async fn thread_deletion_and_identity_backfill_invalidate_warmed_costs() -> Resu
     Ok(())
 }
 
+#[tokio::test]
+async fn appending_native_and_other_remote_costs_ignores_an_unrelated_head() -> Result<()> {
+    use pl_studio_statistics::AcpCostSessionOrigin::Fresh;
+
+    let temp = tempfile::tempdir()?;
+    let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
+    let untouched = cost(0.25, 1, Fresh, "USD", "unrelated")?;
+    store.admit_acp_cost(untouched.clone())?;
+    assert!(flush_material(&store).await?.failures.is_empty());
+    let db = &store.writer.db;
+    db.execute_unprepared(
+        "UPDATE acp_cost_owners SET report_head_json='malformed'
+         WHERE external_session_id='unrelated'",
+    )
+    .await?;
+    let owner = untouched.agent.clone();
+    let mut different = cost(0.5, 2, Fresh, "USD", "target")?;
+    different.observation.session.account_id = "other-account".into();
+    store.admit_acp_cost(different)?;
+    store
+        .native_call_sink_for_agent(
+            "root",
+            "native-thread",
+            None,
+            Some(CallIdentity::new(owner.clone(), "native")?),
+        )
+        .publish(native_event("independent-native", 10, 0.125)?);
+    assert!(flush_material(&store).await?.failures.is_empty());
+    let summary = store.read_agent_material(&owner).await?;
+    assert_eq!(summary.totals.measured.output_tokens.known, 10);
+    assert_eq!(
+        summary.cost.standard.amounts[0]
+            .known_amount
+            .normalize()
+            .to_string(),
+        "0.125"
+    );
+    let row = db
+        .query_one_raw(statement(
+            "SELECT report_head_json FROM acp_cost_owners WHERE external_session_id='unrelated'",
+            vec![],
+        ))
+        .await?
+        .context("unrelated owner still exists")?;
+    assert_eq!(row.try_get::<String>("", "report_head_json")?, "malformed");
+    Ok(())
+}
+
 /// Persisted baseline, effective reported total and latest accepted order.
 async fn cost_state(
     db: &impl ConnectionTrait,
     currency: &str,
     external: &str,
 ) -> Result<Option<(String, String, i64)>> {
-    db.query_one_raw(statement(
-        "SELECT baseline_decimal,reported_decimal,source_sequence FROM acp_cost_state
-         WHERE account_id='agy' AND external_session_id=? AND currency=? AND cost_kind='actual'",
-        vec![external.into(), currency.into()],
-    ))
-    .await?
-    .map(|row| {
-        Ok((
-            row.try_get("", "baseline_decimal")?,
-            row.try_get("", "reported_decimal")?,
-            row.try_get("", "source_sequence")?,
-        ))
-    })
-    .transpose()
+    let remote = pl_studio_statistics::AcpRemoteSession {
+        account_id: "agy".into(),
+        external_session_id: external.into(),
+    };
+    let Some(owner) = db.query_one_raw(statement(
+        "SELECT session_id,agent_id FROM acp_cost_owners WHERE account_id=? AND external_session_id=?",
+        vec![remote.account_id.clone().into(), remote.external_session_id.clone().into()],
+    )).await? else {
+        return Ok(None);
+    };
+    let owner = CallAgentKey::new(
+        owner.try_get::<String>("", "session_id")?,
+        owner.try_get::<String>("", "agent_id")?,
+    )?;
+    let state = agent_read::AgentCostState::load_remote_reports(db, &owner, &remote).await?;
+    state
+        .reducer
+        .acp_streams(&state.key)
+        .find(|stream| stream.report.currency.as_str() == currency)
+        .map(|stream| {
+            Ok((
+                stream.baseline.normalize().to_string(),
+                stream.report.reported_amount.normalize().to_string(),
+                i64::try_from(
+                    state
+                        .reducer
+                        .report_mutation(&stream.report)
+                        .context("accepted stream")?
+                        .last_accepted_sequence,
+                )?,
+            ))
+        })
+        .transpose()
 }
 
 #[tokio::test]
-async fn acp_cost_state_tracks_reported_accumulation_per_currency() -> Result<()> {
+async fn acp_report_head_keeps_the_primary_total_and_quarantined_currency() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let store = CallsStore::open(&temp.path().join("calls.sqlite")).await?;
     let db = &store.writer.db;
@@ -1817,10 +2087,13 @@ async fn acp_cost_state_tracks_reported_accumulation_per_currency() -> Result<()
     );
     assert_eq!(store.admitted_ticket(), 4);
 
-    // A second currency is retained as a rejected report, not counted as another stream.
+    // A second currency retains its diagnostic head and rejection without contributing an amount.
     store.admit_acp_cost(cost(1.0, 1, fresh, "EUR", "remote-new")?)?;
     settle(&store).await?;
-    assert!(cost_state(db, "EUR", "remote-new").await?.is_none());
+    assert_eq!(
+        cost_state(db, "EUR", "remote-new").await?,
+        expected("0", "1", 1)
+    );
     let rejected = db.query_one_raw(statement(
         "SELECT rejection FROM acp_cost_reports WHERE currency='EUR' AND external_session_id='remote-new'",
         vec![],
@@ -1852,21 +2125,34 @@ async fn acp_cost_state_tracks_reported_accumulation_per_currency() -> Result<()
         cost_state(db, "USD", "remote-adopted").await?,
         expected("0.2", "0.5", 1)
     );
-    // The reports in this fixture did not prove a coverage interval.
-    let material = store
-        .read_agent_material(&agent("session-1", "agent-1")?)
-        .await?;
+    // The compact material records an unresolved report without enumerating remote diagnostics.
+    let owner = agent("session-1", "agent-1")?;
+    let material = store.read_agent_material(&owner).await?;
     assert!(material.cost.standard.amounts.is_empty() && material.cost.actual.amounts.is_empty());
+    assert!(material.cost.actual.coverage.has_unresolved_reports);
+    let query_agent = pl_studio_statistics::AgentKey {
+        session_id: pl_protocol::SessionId::new(owner.session_id)?,
+        agent_id: pl_protocol::AgentId::new(owner.agent_id)?,
+    };
+    let detail = store
+        .read_cost_query(&pl_studio_statistics::CostQuery {
+            scope: pl_studio_statistics::CostScope::Agent(&query_agent),
+            include_report_details: true,
+            ..Default::default()
+        })
+        .await?;
     assert!(
-        material
-            .cost
+        detail
+            .costs
             .actual
             .coverage
             .session_reports
             .iter()
-            .any(|entry| entry
-                .unresolved_scope
-                .contains(&pl_studio_statistics::AcpCostGap::CurrencyChanged))
+            .any(|entry| {
+                entry
+                    .unresolved_scope
+                    .contains(&pl_studio_statistics::AcpCostGap::CurrencyChanged)
+            })
     );
 
     let mut stranger = cost(1.0, 9, fresh, "GBP", "remote-new")?;
@@ -1881,7 +2167,7 @@ async fn acp_cost_state_tracks_reported_accumulation_per_currency() -> Result<()
             .contains("already belongs to another agent")
     );
     assert_eq!(
-        scalar(db, "SELECT quote(COUNT(*)) FROM acp_cost_state").await?,
+        scalar(db, "SELECT quote(COUNT(*)) FROM acp_cost_owners").await?,
         Some("2".into())
     );
 
@@ -1894,7 +2180,7 @@ async fn acp_cost_state_tracks_reported_accumulation_per_currency() -> Result<()
         .delete_threads_and_agents(&[], &[agent("session-1", "agent-1")?])
         .await?;
     assert_eq!(
-        scalar(db, "SELECT quote(COUNT(*)) FROM acp_cost_state").await?,
+        scalar(db, "SELECT quote(COUNT(*)) FROM acp_cost_owners").await?,
         Some("1".into())
     );
     let before = store.admitted_ticket();
@@ -1980,5 +2266,864 @@ async fn trimming_samples_keeps_the_full_ledger_and_accumulated_costs() -> Resul
         3_005
     );
     store.close().await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "explicit storage timing probe with up to 100000 ledger facts"]
+async fn native_append_reads_and_writes_bounded_material_at_each_history_size() -> Result<()> {
+    const SAMPLES: usize = 20;
+    let durations = |mut values: Vec<u128>| {
+        values.sort_unstable();
+        (values[9], values[18])
+    };
+    // Seed physical legacy facts without timing their import. The fixture has a real compact
+    // aggregate for those facts. Ordinary appends and cold reads use their actual entry points.
+    let seed_terminal = agent_read::legacy_unknown_terminal("seed".into(), None, 0);
+    let mut fixture_unit = cost_material::GroupedCosts::default();
+    fixture_unit.apply_terminal(&seed_terminal, false)?;
+    let scaled = |mut count: usize| -> Result<cost_material::GroupedCosts> {
+        let mut total = cost_material::GroupedCosts::default();
+        let mut power = fixture_unit.clone();
+        while count != 0 {
+            if count & 1 != 0 {
+                total.replace_aggregate(None, Some(&power))?;
+            }
+            count >>= 1;
+            if count != 0 {
+                let previous = power.clone();
+                power.replace_aggregate(None, Some(&previous))?;
+            }
+        }
+        Ok(total)
+    };
+    for (history, members) in [
+        (10, 1),
+        (100, 1),
+        (1_000, 1),
+        (10_000, 1),
+        (100_000, 1),
+        (100_000, 10),
+        (100_000, 100),
+    ] {
+        let directory = tempfile::tempdir()?;
+        let store = CallsStore::prepare(&directory.path().join("calls.sqlite")).await?;
+        let db = &store.writer.db;
+        let tx = db.begin().await?;
+        tx.execute_raw(statement(
+            "WITH RECURSIVE calls(n) AS (
+                 SELECT 0 UNION ALL SELECT n+1 FROM calls WHERE n+1<?1
+             )
+             INSERT INTO api_call_ledger(
+                kind,inference_id,root_thread_id,thread_id,recorded_at,content_hash,billing_json,session_id,agent_id
+             )
+             SELECT 'native','legacy-'||n,'bench','thread-'||(n%?2),0,'legacy','{}','bench','agent-'||(n%?2)
+             FROM calls",
+            vec![i64::try_from(history)?.into(), i64::try_from(members)?.into()],
+        )).await?;
+        let per_agent = scaled(history / members)?;
+        let usage = serde_json::to_string(&pl_studio_statistics::AgentUsageAccumulator::default())?;
+        let costs = serde_json::to_string(&per_agent)?;
+        for id in 0..members {
+            tx.execute_raw(statement(
+                "INSERT INTO agent_statistics(session_id,agent_id,usage_json,cost_json,committed_revision)
+                 VALUES('bench',?,?,?,0)",
+                vec![format!("agent-{id}").into(), usage.clone().into(), costs.clone().into()],
+            )).await?;
+        }
+        cost_material::write_session_costs(&tx, "bench", &scaled(history)?, 0).await?;
+        tx.commit().await?;
+
+        db.execute_unprepared(
+            "CREATE TABLE aggregate_writes(scope TEXT NOT NULL);
+             CREATE TRIGGER count_agent_writes AFTER UPDATE ON agent_statistics BEGIN
+                INSERT INTO aggregate_writes VALUES('agent'); END;
+             CREATE TRIGGER count_session_writes AFTER UPDATE ON session_cost_rollups BEGIN
+                INSERT INTO aggregate_writes VALUES('session'); END",
+        )
+        .await?;
+        let key = agent("bench", "agent-0")?;
+        let sink = store.native_call_sink_for_agent(
+            "bench",
+            "thread-0",
+            None,
+            Some(CallIdentity::new(key.clone(), "bench")?),
+        );
+        let mut append = Vec::with_capacity(SAMPLES);
+        let mut cold = Vec::with_capacity(SAMPLES);
+        for id in 0..SAMPLES {
+            let record = native_event(&format!("append-{id}"), 10, 0.25)?;
+            let start = std::time::Instant::now();
+            sink.publish(record);
+            assert!(flush_material(&store).await?.failures.is_empty());
+            append.push(start.elapsed().as_micros());
+            let start = std::time::Instant::now();
+            let state = store.read_agent_material(&key).await?;
+            cold.push(start.elapsed().as_micros());
+            assert_eq!(
+                state.totals.native_api_attempts.succeeded,
+                u64::try_from(id + 1)?
+            );
+        }
+        assert_eq!(cells(db, "SELECT quote(scope),quote(COUNT(*)) FROM aggregate_writes GROUP BY scope ORDER BY scope", 2).await?, expected(&[&["'agent'", "20"], &["'session'", "20"]]));
+        let (append_p50, append_p95) = durations(append);
+        let (cold_p50, cold_p95) = durations(cold);
+        let start = std::time::Instant::now();
+        let (agent, reducer) = agent_read::agent_cost_reducer(db, &key).await?;
+        let oracle = reducer.agent_snapshot(&agent);
+        let full_fold_us = start.elapsed().as_micros();
+        assert_eq!(store.read_agent_material(&key).await?.cost, oracle.costs);
+        eprintln!(
+            "history={history} members={members} append_us_p50={append_p50} append_us_p95={append_p95} read_us_p50={cold_p50} read_us_p95={cold_p95} independent_fold_us={full_fold_us}"
+        );
+        store.close().await?;
+    }
+    Ok(())
+}
+
+fn scoped_cost_prompt(id: u64, thread: &str, start: u64, end: u64) -> Result<AcpTerminalFact> {
+    use pl_studio_statistics::{
+        AcpCostInterval, AcpPromptCostScope, AcpRemoteSession, TerminalObservation,
+    };
+    let mut fact = acp_terminal(&format!("scale:{id}"), false)?;
+    fact.thread_id = thread.into();
+    let mut terminal: TerminalObservation = serde_json::from_str(&fact.observation_json)?;
+    terminal.acp_cost_scope = Some(AcpPromptCostScope {
+        session: AcpRemoteSession {
+            account_id: "agy".into(),
+            external_session_id: "scale".into(),
+        },
+        interval: Some(AcpCostInterval { start, end }),
+    });
+    if id.is_multiple_of(4) {
+        terminal.costs = crate::test_support::estimated_usd("0.125");
+        terminal.costs.actual = terminal.costs.standard.clone();
+    }
+    fact.observation_json = serde_json::to_string(&terminal)?;
+    Ok(fact)
+}
+
+fn scoped_cost_report(amount: f64, sequence: i64, end: u64) -> Result<AcpCostFact> {
+    use pl_studio_statistics::{AcpCostCoverageScope, AcpCostInterval};
+    let mut report = cost(
+        amount,
+        sequence,
+        AcpCostSessionOrigin::Fresh,
+        "USD",
+        "scale",
+    )?;
+    report.observation.coverage_scope =
+        AcpCostCoverageScope::LocalInterval(AcpCostInterval { start: 0, end });
+    Ok(report)
+}
+
+#[derive(Clone, Default)]
+struct CostReadTrace(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for CostReadTrace {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl CostReadTrace {
+    fn dispatch(&self) -> tracing::Dispatch {
+        tracing::Dispatch::new(
+            tracing_subscriber::fmt()
+                .without_time()
+                .with_ansi(false)
+                .with_max_level(tracing::Level::DEBUG)
+                .with_writer({
+                    let writer = self.clone();
+                    move || writer.clone()
+                })
+                .finish(),
+        )
+    }
+
+    fn take(&self, operation: &str) -> Vec<String> {
+        let buffered = std::mem::take(&mut *self.0.lock().unwrap());
+        String::from_utf8(buffered)
+            .unwrap()
+            .lines()
+            .filter(|line| line.contains(operation))
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
+#[tokio::test]
+async fn acp_incremental_selection_respects_coverage_blockers_and_thread_deletion() -> Result<()> {
+    use pl_studio_statistics::{CostGroupBy, CostQuery, CostScope};
+    let trace = CostReadTrace::default();
+    let dispatch = trace.dispatch();
+    let _trace = tracing::dispatcher::set_default(&dispatch);
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("calls.sqlite");
+    let store = CallsStore::prepare(&path).await?;
+    let owner = agent("session-1", "agent-1")?;
+    let db = &store.writer.db;
+
+    store.admit_acp_terminal(scoped_cost_prompt(0, "keep", 0, 1)?)?;
+    store.admit_acp_terminal(scoped_cost_prompt(4, "keep", 2, 3)?)?;
+    assert!(flush_material(&store).await?.failures.is_empty());
+    assert!(trace.take("acp_cost_reselect").is_empty());
+    let estimated_report = |amount, sequence, end| -> Result<_> {
+        let mut report = scoped_cost_report(amount, sequence, end)?;
+        report.observation.classification.evidence =
+            pl_studio_statistics::CostEvidence::ProviderReported;
+        Ok(report)
+    };
+    store.admit_acp_cost(estimated_report(0.5, 1, 2)?)?;
+    assert!(flush_material(&store).await?.failures.is_empty());
+    let events = trace.take("acp_cost_reselect");
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert!(events[0].contains("returned_rows=2"), "{events:?}");
+
+    store.admit_acp_cost(estimated_report(0.75, 2, 3)?)?;
+    assert!(flush_material(&store).await?.failures.is_empty());
+    let events = trace.take("acp_cost_reselect");
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert!(
+        events[0].contains("extended coverage") && events[0].contains("returned_rows=1"),
+        "{events:?}"
+    );
+    assert_cold_cost_summary(db, &owner).await?;
+    store.admit_acp_terminal(scoped_cost_prompt(16, "keep", 0, 1)?)?;
+    assert!(flush_material(&store).await?.failures.is_empty());
+    assert!(trace.take("acp_cost_reselect").is_empty());
+    assert_cold_cost_summary(db, &owner).await?;
+
+    store.admit_acp_terminal(scoped_cost_prompt(8, "blocker-one", 2, 5)?)?;
+    assert!(flush_material(&store).await?.failures.is_empty());
+    assert_eq!(trace.take("acp_cost_reselect").len(), 1);
+    store.admit_acp_terminal(scoped_cost_prompt(12, "blocker-two", 1, 4)?)?;
+    store.admit_acp_cost(scoped_cost_report(1.0, 3, 3)?)?;
+    assert!(flush_material(&store).await?.failures.is_empty());
+    assert!(trace.take("acp_cost_reselect").is_empty());
+    let blocked = store.read_agent_material(&owner).await?;
+    assert!(blocked.cost.actual.coverage.has_unresolved_reports);
+    assert_eq!(
+        blocked
+            .cost
+            .actual
+            .coverage
+            .acp_prompts
+            .covered_by_session_report,
+        0
+    );
+    assert_cold_cost_summary(db, &owner).await?;
+    advance_processed(&store.writer, store.admitted_ticket());
+    store
+        .delete_threads(&["blocker-one".into(), "blocker-two".into()])
+        .await?;
+    assert_cold_cost_summary(db, &owner).await?;
+    let session = pl_protocol::SessionId::new("session-1")?;
+    let settled = store
+        .read_cost_query(&CostQuery {
+            scope: CostScope::Session(&session),
+            group_by: Some(CostGroupBy::Purpose),
+            include_report_details: true,
+            ..Default::default()
+        })
+        .await?;
+    assert!(!settled.costs.actual.coverage.has_unresolved_reports);
+    assert_eq!(
+        settled
+            .costs
+            .actual
+            .coverage
+            .acp_prompts
+            .covered_by_session_report,
+        3
+    );
+    assert_eq!(
+        settled.costs.actual.amounts[0].known_amount.to_string(),
+        "1"
+    );
+    assert_eq!(
+        settled.costs.actual.coverage.session_reports[0].confirmed_reports,
+        3
+    );
+    assert_eq!(
+        settled.costs.standard.amounts[0].known_amount.to_string(),
+        "0.375"
+    );
+    Ok(())
+}
+
+/// Measures real per-batch writes with authentic scoped ACP facts at each history size.
+#[tokio::test]
+#[ignore = "SQLite ACP scale probe, run manually and retain emitted measurements"]
+async fn acp_scope_io_scales_with_changed_coverage_not_prompt_history() -> Result<()> {
+    use pl_studio_statistics::{CostGroupBy, CostQuery, CostScope};
+    use std::time::Instant;
+    let trace = CostReadTrace::default();
+    let dispatch = trace.dispatch();
+    let _trace = tracing::dispatcher::set_default(&dispatch);
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("calls.sqlite");
+    let mut store = CallsStore::prepare(&path).await?;
+    let owner = agent("session-1", "agent-1")?;
+    let session = pl_protocol::SessionId::new("session-1")?;
+    let key = pl_studio_statistics::AgentKey {
+        session_id: session.clone(),
+        agent_id: pl_protocol::AgentId::new("agent-1")?,
+    };
+    let mut sequence = 0;
+    let mut amount = 0.0;
+    let mut id = 0;
+    let mut baseline = 0;
+    for size in [10u64, 100, 1_000, 10_000, 100_000] {
+        while baseline < size {
+            let start = baseline;
+            let end = size.min(start + u64::try_from(MAX_BATCH_MUTATIONS)?);
+            while baseline < end {
+                store.admit_acp_terminal(scoped_cost_prompt(
+                    id,
+                    "scale-prompts",
+                    baseline * 2,
+                    baseline * 2 + 1,
+                )?)?;
+                id += 1;
+                baseline += 1;
+            }
+            let applied = flush_material(&store).await?;
+            assert!(applied.failures.is_empty(), "{:?}", applied.failures);
+            assert_eq!(u64::try_from(applied.completed)?, end - start);
+        }
+        let mut end = size * 2;
+        sequence += 1;
+        amount += 1.0;
+        store.admit_acp_cost(scoped_cost_report(amount, sequence, end)?)?;
+        let applied = flush_material(&store).await?;
+        assert!(applied.failures.is_empty(), "{:?}", applied.failures);
+        let reselection = trace.take("acp_cost_reselect");
+        assert_eq!(reselection.len(), 1, "{reselection:?}");
+
+        let db = &store.writer.db;
+        db.execute_unprepared(
+            "CREATE TABLE IF NOT EXISTS acp_probe_writes(scope TEXT);
+             DELETE FROM acp_probe_writes;
+             CREATE TRIGGER IF NOT EXISTS acp_probe_agent AFTER UPDATE ON agent_statistics
+             BEGIN INSERT INTO acp_probe_writes VALUES('agent'); END;
+             CREATE TRIGGER IF NOT EXISTS acp_probe_session AFTER UPDATE ON session_cost_rollups
+             BEGIN INSERT INTO acp_probe_writes VALUES('session'); END;
+             CREATE TRIGGER IF NOT EXISTS acp_probe_remote AFTER UPDATE ON acp_cost_selections
+             BEGIN INSERT INTO acp_probe_writes VALUES('remote'); END;",
+        )
+        .await?;
+        let mut prompt_us = Vec::new();
+        let mut stable_report_us = Vec::new();
+        let mut advancing_report_us = Vec::new();
+        let mut query_us = Vec::new();
+        for _ in 0..20 {
+            let started = Instant::now();
+            store.admit_acp_terminal(scoped_cost_prompt(
+                id,
+                "outside",
+                200_010 + id * 2,
+                200_011 + id * 2,
+            )?)?;
+            let applied = flush_material(&store).await?;
+            assert!(applied.failures.is_empty(), "{:?}", applied.failures);
+            prompt_us.push(started.elapsed().as_micros());
+            id += 1;
+
+            sequence += 1;
+            let started = Instant::now();
+            store.admit_acp_cost(scoped_cost_report(amount, sequence, end)?)?;
+            let applied = flush_material(&store).await?;
+            assert!(applied.failures.is_empty(), "{:?}", applied.failures);
+            stable_report_us.push(started.elapsed().as_micros());
+
+            // A positive move at the same evidence requires larger covered authority.
+            // These 20 suffixes contain no stored prompt.
+            sequence += 1;
+            end += 1;
+            amount += 1.0;
+            let started = Instant::now();
+            store.admit_acp_cost(scoped_cost_report(amount, sequence, end)?)?;
+            let applied = flush_material(&store).await?;
+            assert!(applied.failures.is_empty(), "{:?}", applied.failures);
+            advancing_report_us.push(started.elapsed().as_micros());
+
+            let started = Instant::now();
+            for scope in [
+                CostScope::Agent(&key),
+                CostScope::Session(&session),
+                CostScope::Global,
+            ] {
+                let part = store
+                    .read_cost_query(&CostQuery {
+                        scope,
+                        group_by: Some(CostGroupBy::Purpose),
+                        ..Default::default()
+                    })
+                    .await?;
+                assert!(!part.costs.actual.coverage.arithmetic_gap);
+            }
+            query_us.push(started.elapsed().as_micros());
+        }
+        let observed_queries = trace.take("cost_");
+        let reselections: Vec<_> = observed_queries
+            .iter()
+            .filter(|line| line.contains("acp_cost_reselect"))
+            .collect();
+        assert_eq!(reselections.len(), 20);
+        assert!(
+            reselections
+                .iter()
+                .all(|line| line.contains("extended coverage") && line.contains("returned_rows=0"))
+        );
+        assert!(
+            !observed_queries
+                .iter()
+                .any(|line| line.contains("cost_query_ledger"))
+        );
+        assert_eq!(
+            observed_queries
+                .iter()
+                .filter(|line| line.contains("committed_cost_query")
+                    && line.contains("material_rows=1"))
+                .count(),
+            60
+        );
+
+        let writes = cells(db, "SELECT quote(scope),quote(COUNT(*)) FROM acp_probe_writes GROUP BY scope ORDER BY scope", 2).await?;
+        assert_eq!(
+            writes,
+            expected(&[
+                &["'agent'", "40"],
+                &["'remote'", "40"],
+                &["'session'", "40"]
+            ])
+        );
+        let bytes = scalar(
+            db,
+            "SELECT CAST(length(selection_json) AS TEXT) FROM acp_cost_selections",
+        )
+        .await?;
+        let oracle_started = Instant::now();
+        assert_cold_cost_summary(db, &owner).await?;
+        let oracle_us = oracle_started.elapsed().as_micros();
+
+        advance_processed(&store.writer, store.admitted_ticket());
+        store.close().await?;
+        store = CallsStore::prepare(&path).await?;
+        let started = Instant::now();
+        store.admit_acp_terminal(scoped_cost_prompt(
+            id,
+            "outside",
+            200_010 + id * 2,
+            200_011 + id * 2,
+        )?)?;
+        id += 1;
+        let applied = flush_material(&store).await?;
+        assert!(applied.failures.is_empty(), "{:?}", applied.failures);
+        let resumed_us = started.elapsed().as_micros();
+        assert!(trace.take("acp_cost_reselect").is_empty());
+        let p50_p95 = |mut values: Vec<u128>| {
+            values.sort_unstable();
+            (values[9], values[18])
+        };
+        eprintln!(
+            "ACP seeded={size} prompt_us={:?} stable_report_us={:?} advancing_report_us={:?} three_queries_us={:?} reopen_us={resumed_us} oracle_us={oracle_us} selection_bytes={bytes:?} reselection={reselection:?} stable_reselection_returned_rows=0 writes={writes:?}",
+            p50_p95(prompt_us),
+            p50_p95(stable_report_us),
+            p50_p95(advancing_report_us),
+            p50_p95(query_us)
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn schema_14_v3_migrates_remote_history_measurements_and_tombstones_atomically() -> Result<()>
+{
+    use pl_studio_statistics::{
+        AcpCostGap, CostGroupBy, CostQuery, StatisticsGapKind, TerminalObservation,
+    };
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("calls.sqlite");
+    let db = Database::connect(
+        crate::studio::paths::sqlite_file_options(
+            &path,
+            crate::studio::paths::SqliteFileMode::Create,
+            |opts| opts,
+        )
+        .await?,
+    )
+    .await?;
+    schema::prepare_schema_14_v3(&db, temp.path()).await?;
+    db.execute_unprepared(
+        "UPDATE calls_meta SET cost_projection_revision=17;
+         INSERT INTO session_cost_rollups VALUES('tombstone','null',17);
+         INSERT INTO acp_cost_owners VALUES
+             ('agy','scale','session-1','agent-1'),('agy','adopted','session-1','agent-1');
+         INSERT INTO legacy_acp_cost_state VALUES
+             ('legacy','legacy-agent','old-account','old-remote','USD',1.25,1.50,0.25,1,'old',3,14);",
+    ).await?;
+    let first = scoped_cost_report(0.5, 1, 3)?;
+    let same = scoped_cost_report(0.5, 3, 3)?;
+    let outdated = scoped_cost_report(0.75, 2, 3)?;
+    let mut adopted = cost(3.0, 1, AcpCostSessionOrigin::Adopted, "EUR", "adopted")?;
+    adopted.observation.instance_id = "new-instance".into();
+    adopted.observation.observed_at += 9;
+    let mut retired = scoped_cost_report(0.8, 4, 3)?;
+    retired.observation.observed_at += 10;
+    let facts = [
+        (first, None),
+        (same.clone(), None),
+        (outdated, Some("out of order")),
+        (adopted, None),
+        (retired, Some("retired")),
+    ];
+    for (fact, rejection) in facts {
+        let report = fact.observation;
+        db.execute_raw(statement(
+            "INSERT INTO acp_cost_reports(session_id,agent_id,thread_id,account_id,external_session_id,
+                 instance_id,cost_kind,currency,source_sequence,body,rejection)
+             VALUES('session-1','agent-1',?,?,?,?,'actual',?,?,?,?)",
+            vec![
+                fact.thread_id.into(), report.session.account_id.clone().into(),
+                report.session.external_session_id.clone().into(), report.instance_id.clone().into(),
+                report.currency.as_str().into(), i64::try_from(report.source_sequence)?.into(),
+                serde_json::to_string(&report)?.into(), rejection.into(),
+            ],
+        )).await?;
+    }
+    db.execute_unprepared("INSERT INTO acp_cost_deltas VALUES(1,0,1700000001,'0.5')")
+        .await?;
+
+    let scoped = scoped_cost_prompt(0, "persisted", 0, 1)?;
+    let mut effective: TerminalObservation = serde_json::from_str(&scoped.observation_json)?;
+    effective.reported_model = Some("verified-model".into());
+    effective.source = pl_studio_statistics::Source::AgYLog;
+    effective.evidence = pl_studio_statistics::Evidence::Measured;
+    effective.usage.output_tokens = Some(120);
+    let effective = serde_json::to_string(&effective)?;
+    let original = scoped.observation_json;
+    db.execute_raw(statement(
+        "INSERT INTO api_call_ledger(kind,inference_id,root_thread_id,thread_id,run_id,recorded_at,content_hash,
+              session_id,agent_id,instance_id,observation_json,effective_observation_json,
+              agy_account_id,agy_conversation_id,agy_prompt_index)
+         VALUES('acp','scale:0','root','persisted','run-1',1700000000,'frozen',
+              'session-1','agent-1','instance-1',?1,?2,'agy','old-generation',3)",
+        vec![original.clone().into(), effective.clone().into()],
+    )).await?;
+
+    // Fail after report and account schema changes, while the maintenance transaction is open.
+    db.execute_unprepared(
+        "CREATE TRIGGER reject_cost_migration BEFORE UPDATE OF cost_projection_revision ON calls_meta
+             BEGIN SELECT RAISE(ABORT,'fixture migration failure'); END;",
+    ).await?;
+    db.close().await?;
+    assert!(CallsStore::prepare(&path).await.is_err());
+    let db = raw_database(&path).await?;
+    let version = db
+        .query_one_raw(statement("PRAGMA user_version", vec![]))
+        .await?
+        .context("version")?;
+    assert_eq!(version.try_get::<i64>("", "user_version")?, 3);
+    assert_eq!(
+        scalar(
+            &db,
+            "SELECT name FROM sqlite_schema WHERE name='agent_statistics'"
+        )
+        .await?,
+        None
+    );
+    assert_eq!(
+        scalar(
+            &db,
+            "SELECT name FROM sqlite_schema WHERE name='acp_cost_state'"
+        )
+        .await?
+        .as_deref(),
+        Some("acp_cost_state")
+    );
+    db.execute_unprepared("DROP TRIGGER reject_cost_migration")
+        .await?;
+    db.close().await?;
+
+    let store = CallsStore::prepare(&path).await?;
+    let db = &store.writer.db;
+    let owner = agent("session-1", "agent-1")?;
+    let cut = store.read_agent_material(&owner).await?;
+    assert_eq!(cut.totals.measured.output_tokens.known, 120);
+    assert_eq!(cut.cost.actual.amounts[0].known_amount.to_string(), "0.5");
+    assert_eq!(
+        cut.cost
+            .actual
+            .coverage
+            .acp_prompts
+            .covered_by_session_report,
+        1
+    );
+    assert_eq!(
+        scalar(db, "SELECT observation_json FROM api_call_ledger").await?,
+        Some(original)
+    );
+    assert_eq!(
+        scalar(db, "SELECT effective_observation_json FROM api_call_ledger").await?,
+        Some(effective)
+    );
+    assert_eq!(
+        scalar(db, "SELECT amount_decimal FROM acp_cost_deltas")
+            .await?
+            .as_deref(),
+        Some("0.5")
+    );
+    assert_eq!(
+        scalar(
+            db,
+            "SELECT quote(attributed_amount) FROM legacy_acp_cost_state"
+        )
+        .await?
+        .as_deref(),
+        Some("0.25")
+    );
+    let tombstone = store
+        .read_session_cost_rollup(Some(&pl_protocol::SessionId::new("tombstone")?))
+        .await?;
+    assert!(tombstone.rollup.is_none());
+    assert_eq!(tombstone.scope_revision, 17);
+    assert_eq!(
+        cost_state(db, "USD", "scale")
+            .await?
+            .map(|(_, _, sequence)| sequence),
+        Some(3)
+    );
+    let committed = store
+        .read_cost_query(&CostQuery {
+            include_report_details: true,
+            ..Default::default()
+        })
+        .await?;
+    assert!(committed.health.is_marked(StatisticsGapKind::StatisticsGap));
+    assert!(
+        committed
+            .costs
+            .actual
+            .coverage
+            .session_reports
+            .iter()
+            .any(|scope| scope.unresolved_scope.contains(&AcpCostGap::StaleExecution))
+    );
+    let analysis = store
+        .read_cost_query(&CostQuery {
+            group_by: Some(CostGroupBy::Model),
+            ..Default::default()
+        })
+        .await?;
+    assert_eq!(analysis.costs, committed.costs);
+    assert_cold_cost_summary(db, &owner).await?;
+    store.close().await?;
+    let reopened = CallsStore::prepare(&path).await?;
+    assert_eq!(reopened.read_agent_material(&owner).await?.cost, cut.cost);
+    Ok(())
+}
+
+#[tokio::test]
+async fn report_expansion_reselects_when_a_prompt_crosses_the_new_right_boundary() -> Result<()> {
+    use pl_studio_statistics::{AcpCostGap, CostQuery};
+    let trace = CostReadTrace::default();
+    let dispatch = trace.dispatch();
+    let _trace = tracing::dispatcher::set_default(&dispatch);
+    let directory = tempfile::tempdir()?;
+    let store = CallsStore::prepare(&directory.path().join("calls.sqlite")).await?;
+    store.admit_acp_terminal(scoped_cost_prompt(0, "old-prefix", 0, 1)?)?;
+    store.admit_acp_terminal(scoped_cost_prompt(4, "crossing", 4, 6)?)?;
+    store.admit_acp_cost(scoped_cost_report(0.5, 1, 3)?)?;
+    let batch = flush_material(&store).await?;
+    assert!(batch.failures.is_empty(), "{:?}", batch.failures);
+    trace.take("acp_cost_reselect");
+
+    store.admit_acp_cost(scoped_cost_report(0.75, 2, 5)?)?;
+    let batch = flush_material(&store).await?;
+    assert!(batch.failures.is_empty(), "{:?}", batch.failures);
+    let events = trace.take("acp_cost_reselect");
+    assert_eq!(events.len(), 2, "{events:?}");
+    assert!(
+        events[0].contains("extended coverage") && events[0].contains("returned_rows=1"),
+        "{events:?}"
+    );
+    assert!(
+        events[1].contains("report coverage") && events[1].contains("returned_rows=2"),
+        "{events:?}"
+    );
+
+    let cost = store
+        .read_cost_query(&CostQuery {
+            include_report_details: true,
+            ..Default::default()
+        })
+        .await?
+        .costs
+        .actual;
+    assert_eq!(cost.amounts[0].known_amount.to_string(), "0.25");
+    assert_eq!(cost.coverage.acp_prompts.covered_by_session_report, 0);
+    assert_eq!(
+        cost.coverage.session_reports[0].unresolved_scope,
+        [AcpCostGap::AmbiguousOverlap]
+    );
+    assert_cold_cost_summary(&store.writer.db, &agent("session-1", "agent-1")?).await
+}
+
+/// Exercise the production statement against a fixed suffix and a much larger tail of
+/// disjoint prompts. The SQLite progress handler measures VM work, including rejected rows.
+#[tokio::test]
+#[ignore = "SQLite VM-work scale probe, run manually and retain emitted measurements"]
+async fn delayed_report_suffix_vm_work_is_bounded_by_both_index_limits() -> Result<()> {
+    use sea_orm::sqlx::{self, Row};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Instant;
+
+    let directory = tempfile::tempdir()?;
+    let store = CallsStore::prepare(&directory.path().join("calls.sqlite")).await?;
+    let db = &store.writer.db;
+    let crossing = scoped_cost_prompt(0, "scale-prompts", 150, 170)?;
+    let observation = crossing.observation_json;
+    db.execute_raw(statement(
+        "INSERT INTO api_call_ledger(kind,inference_id,root_thread_id,thread_id,run_id,recorded_at,
+          content_hash,session_id,agent_id,instance_id,observation_json,effective_cost_account,effective_cost_at)
+         VALUES('acp','scale:0','root','scale-prompts','run-1',1700000000,'fixture',
+          'session-1','agent-1','instance-1',?,'agy',1700000000)",
+        vec![observation.clone().into()],
+    )).await?;
+    let mut seeded = 0;
+    for count in [10, 100, 1_000, 10_000, 100_000] {
+        db.execute_raw(statement(
+            "WITH RECURSIVE prompts(n) AS (
+                 SELECT ?1+1 UNION ALL SELECT n+1 FROM prompts WHERE n<?2
+             )
+             INSERT INTO api_call_ledger(kind,inference_id,root_thread_id,thread_id,run_id,recorded_at,
+                 content_hash,session_id,agent_id,instance_id,observation_json,effective_cost_account,effective_cost_at)
+             SELECT 'acp','tail:'||n,'root','scale-prompts','run-1',1700000000,'fixture',
+                 'session-1','agent-1','instance-1',
+                 json_set(?3,'$.recordId','tail:'||n,'$.acpCostScope.interval.start',1000+n*2,
+                      '$.acpCostScope.interval.end',1001+n*2),'agy',1700000000
+             FROM prompts",
+            vec![seeded.into(), count.into(), observation.clone().into()],
+        )).await?;
+        seeded = count;
+
+        let plan_sql = format!("EXPLAIN QUERY PLAN {}", agent_read::COVERAGE_SUFFIX_SQL);
+        let plan: String = db
+            .query_one_raw(statement(
+                &plan_sql,
+                vec![
+                    "session-1".into(),
+                    "agent-1".into(),
+                    "agy".into(),
+                    "scale".into(),
+                    140_i64.into(),
+                    150_i64.into(),
+                ],
+            ))
+            .await?
+            .context("coverage suffix query plan")?
+            .try_get("", "detail")?;
+        assert!(plan.contains("USING INDEX acp_ledger_by_remote"), "{plan}");
+        assert!(
+            plan.contains("acp_prompt_start>? AND acp_prompt_start<?"),
+            "{plan}"
+        );
+
+        let mut sqlite = db.get_sqlite_connection_pool().acquire().await?;
+        let work = Arc::new(AtomicU64::new(0));
+        let observed = work.clone();
+        sqlite
+            .lock_handle()
+            .await?
+            .set_progress_handler(1, move || {
+                observed.fetch_add(1, Ordering::Relaxed);
+                true
+            });
+        for (start, end, expected) in [(140_i64, 150_i64, 0), (150, 155, 1)] {
+            let mut timings = Vec::new();
+            let mut vm_steps = 0;
+            for _ in 0..20 {
+                work.store(0, Ordering::Relaxed);
+                let started = Instant::now();
+                let rows = sqlx::query(agent_read::COVERAGE_SUFFIX_SQL)
+                    .bind("session-1")
+                    .bind("agent-1")
+                    .bind("agy")
+                    .bind("scale")
+                    .bind(start)
+                    .bind(end)
+                    .fetch_all(&mut *sqlite)
+                    .await?;
+                timings.push(started.elapsed().as_micros());
+                vm_steps = vm_steps.max(work.load(Ordering::Relaxed));
+                assert_eq!(rows.len(), expected);
+                if expected == 1 {
+                    assert_eq!(rows[0].try_get::<String, _>("inference_id")?, "scale:0");
+                }
+            }
+            timings.sort_unstable();
+            assert!(
+                (1..=150).contains(&vm_steps),
+                "unbounded SQLite work: {vm_steps}, {plan}"
+            );
+            eprintln!(
+                "delayed ACP suffix disjoint_after={count} returned_rows={expected} vm_steps_max={vm_steps} query_us_p50={} query_us_p95={} plan={plan}",
+                timings[9], timings[18]
+            );
+        }
+        sqlite.lock_handle().await?.set_progress_handler(0, || true);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn historical_cost_report_details_keep_agent_order_across_candidate_indexes() -> Result<()> {
+    use pl_studio_statistics::{CostGroupBy, CostQuery, CostScope};
+    for reverse_insertion in [false, true] {
+        let directory = tempfile::tempdir()?;
+        let store = CallsStore::prepare(&directory.path().join("calls.sqlite")).await?;
+        let mut fixtures = [("alpha", "remote-z"), ("beta", "remote-a")];
+        if reverse_insertion {
+            fixtures.reverse();
+        }
+        for (session, remote) in fixtures {
+            let mut report = cost(0.5, 1, AcpCostSessionOrigin::Fresh, "USD", remote)?;
+            report.agent = agent(session, "agent-1")?;
+            report.thread_id = format!("thread-{session}");
+            store.admit_acp_cost(report)?;
+        }
+        let batch = flush_material(&store).await?;
+        assert!(batch.failures.is_empty(), "{:?}", batch.failures);
+        for query in [
+            CostQuery {
+                group_by: Some(CostGroupBy::Model),
+                ..Default::default()
+            },
+            CostQuery {
+                scope: CostScope::Global,
+                time_range: Some(1_700_000_000..1_700_000_003),
+                ..Default::default()
+            },
+            CostQuery {
+                scope: CostScope::Account("agy"),
+                ..Default::default()
+            },
+        ] {
+            let projection = store.read_cost_query(&query).await?;
+            let reports = projection.costs.actual.coverage.session_reports;
+            let ids: Vec<_> = reports
+                .iter()
+                .map(|entry| entry.session.external_session_id.as_str())
+                .collect();
+            assert_eq!(ids, ["remote-z", "remote-a"]);
+        }
+    }
     Ok(())
 }

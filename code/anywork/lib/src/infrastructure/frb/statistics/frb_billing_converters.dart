@@ -30,6 +30,7 @@ CostTotals costTotalsFromFrb(frb.BridgeCostTotals v) => CostTotals(
     unknownRecords: v.coverage.unknownRecords.toInt(),
     nativeAttempts: _recordCoverage(v.coverage.nativeAttempts),
     acpPrompts: _recordCoverage(v.coverage.acpPrompts),
+    hasUnresolvedReports: v.coverage.hasUnresolvedReports,
     sessionReports: [
       for (final s in v.coverage.sessionReports)
         AcpCostScopeCoverage(

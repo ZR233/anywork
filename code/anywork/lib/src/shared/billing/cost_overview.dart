@@ -224,7 +224,8 @@ class CostCoverageView extends StatelessWidget {
         );
       }
     }
-    if (coverage.sessionReports.any((r) => r.unresolvedScope.isNotEmpty)) {
+    if (coverage.hasUnresolvedReports ||
+        coverage.sessionReports.any((r) => r.unresolvedScope.isNotEmpty)) {
       lines.add(l10n.costReportGap);
     }
     if (coverage.arithmeticGap) lines.add(l10n.costArithmeticGap);
