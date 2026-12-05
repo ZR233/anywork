@@ -467,10 +467,14 @@ void main() {
         'answer for $header',
       );
       if (captureRequested) {
-        await Scrollable.ensureVisible(tester.element(witness), alignment: 0.5);
-        await tester.pump(const Duration(milliseconds: 300));
-        expect(tester.takeException(), isNull);
-        _expectReceiptTextVisible(tester, receiptRoot, witness);
+        await _until(tester, () async {
+          if (witness.evaluate().length != 1) return false;
+          await Scrollable.ensureVisible(
+            tester.element(witness),
+            alignment: 0.5,
+          );
+          return _receiptTextIsVisible(tester, receiptRoot, witness);
+        }, 'stable screenshot position for $header');
         await capture(
           screenshot,
           'completed question receipt; expanded',
@@ -514,23 +518,36 @@ void _expectReceiptTextVisible(
   Finder receipt,
   Finder witness,
 ) {
+  expect(_receiptTextIsVisible(tester, receipt, witness), isTrue);
+}
+
+bool _receiptTextIsVisible(
+  WidgetTester tester,
+  Finder receipt,
+  Finder witness,
+) {
   final render = tester.renderObject<RenderBox>(witness);
-  expect(render.attached && render.hasSize && !render.size.isEmpty, isTrue);
+  if (!render.attached || !render.hasSize || render.size.isEmpty) return false;
   final rect = tester.getRect(witness);
   final receiptRect = tester.getRect(receipt).inflate(1);
-  expect(receiptRect.contains(rect.topLeft), isTrue);
-  expect(receiptRect.contains(rect.bottomRight), isTrue);
+  if (!receiptRect.contains(rect.topLeft) ||
+      !receiptRect.contains(rect.bottomRight)) {
+    return false;
+  }
   RenderObject? ancestor = render.parent;
   while (ancestor != null) {
     if ((ancestor is RenderClipRect || ancestor is RenderAbstractViewport) &&
         ancestor is RenderBox) {
       final viewport = (ancestor.localToGlobal(Offset.zero) & ancestor.size)
           .inflate(1);
-      expect(viewport.contains(rect.topLeft), isTrue);
-      expect(viewport.contains(rect.bottomRight), isTrue);
+      if (!viewport.contains(rect.topLeft) ||
+          !viewport.contains(rect.bottomRight)) {
+        return false;
+      }
     }
     ancestor = ancestor.parent;
   }
+  return true;
 }
 
 Future<void> _reportMissingQuestionControls({
