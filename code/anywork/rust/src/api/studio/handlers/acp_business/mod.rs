@@ -73,6 +73,24 @@ impl BridgeAcpPreparedComposer {
     pub async fn cancel(&self) -> bool {
         self.prepared.cancel()
     }
+
+    pub async fn submit_with_expected_run(
+        &self,
+        text: String,
+        attachments: Vec<BridgeComposerAttachmentSource>,
+        expected_active_run: Option<BridgeAcpRunId>,
+    ) -> Result<BridgeAcpComposerReceipt, BridgeAcpBusinessError> {
+        let receipt = self
+            .prepared
+            .submit_with_expected_run(
+                text,
+                attachments.into_iter().map(Into::into).collect(),
+                expected_active_run.map(Into::into),
+            )
+            .await
+            .map_err(convert::business_error)?;
+        Ok(composer_receipt(receipt))
+    }
 }
 
 pub(crate) fn composer_receipt(

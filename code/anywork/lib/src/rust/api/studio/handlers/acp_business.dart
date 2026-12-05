@@ -107,4 +107,10 @@ abstract class BridgeAcpPreparedComposer implements RustOpaqueInterface {
     required String text,
     required List<BridgeComposerAttachmentSource> attachments,
   });
+
+  Future<BridgeAcpComposerReceipt> submitWithExpectedRun({
+    required String text,
+    required List<BridgeComposerAttachmentSource> attachments,
+    BridgeAcpRunId? expectedActiveRun,
+  });
 }

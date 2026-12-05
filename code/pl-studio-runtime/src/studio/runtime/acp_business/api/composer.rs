@@ -69,6 +69,16 @@ impl PreparedAcpComposer {
         text: String,
         attachments: Vec<ComposerAttachmentSource>,
     ) -> Result<AcpComposerReceipt, AcpBusinessFailure> {
+        self.submit_with_expected_run(text, attachments, None).await
+    }
+
+    /// Submits through the same Composer pipeline, optionally replacing the observed run.
+    pub async fn submit_with_expected_run(
+        &self,
+        text: String,
+        attachments: Vec<ComposerAttachmentSource>,
+        expected_active_run: Option<AcpRunId>,
+    ) -> Result<AcpComposerReceipt, AcpBusinessFailure> {
         let prepared = {
             let mut state = self.state.lock().unwrap();
             match &*state {
@@ -87,12 +97,13 @@ impl PreparedAcpComposer {
             operation.start(&attachments).map_err(composer_failure)?;
         }
         self.studio
-            .submit_acp_composer_request(
+            .dispatch_acp_composer(
                 AcpSubmitComposerRequest {
                     target: self.target.clone(),
                     operation_id: self.operation_id.clone(),
                     text,
                     attachments,
+                    expected_active_run,
                 },
                 Some(prepared),
                 false,
@@ -156,13 +167,23 @@ impl StudioRuntime {
         text: String,
         attachments: Vec<ComposerAttachmentSource>,
     ) -> Result<AcpComposerReceipt, AcpBusinessFailure> {
-        let request = AcpSubmitComposerRequest {
+        self.acp_submit_composer_request(AcpSubmitComposerRequest {
             target,
             operation_id,
             text,
             attachments,
-        };
-        self.submit_acp_composer_request(request, None, false)
+            expected_active_run: None,
+        })
+        .await
+    }
+
+    /// Product entry for idle submission or replacement of the run observed in the snapshot.
+    /// Replays an accepted operation by input identity without reapplying its run precondition.
+    pub async fn acp_submit_composer_request(
+        &self,
+        request: AcpSubmitComposerRequest,
+    ) -> Result<AcpComposerReceipt, AcpBusinessFailure> {
+        self.dispatch_acp_composer(request, None, false)
             .await
             .map_err(composer_failure)
     }
@@ -171,12 +192,12 @@ impl StudioRuntime {
         &self,
         request: AcpSubmitComposerRequest,
     ) -> Result<AcpComposerReceipt, AcpBusinessFailure> {
-        self.submit_acp_composer_request(request, None, true)
+        self.dispatch_acp_composer(request, None, true)
             .await
             .map_err(composer_failure)
     }
 
-    fn submit_acp_composer_request(
+    fn dispatch_acp_composer(
         &self,
         request: AcpSubmitComposerRequest,
         prepared: Option<ComposerAdmission>,
@@ -188,6 +209,7 @@ impl StudioRuntime {
                 operation_id,
                 text,
                 attachments,
+                expected_active_run,
             } = request;
             ensure!(
                 !text.trim().is_empty() || !attachments.is_empty(),
@@ -247,7 +269,7 @@ impl StudioRuntime {
                 let capabilities = tokio::select! {
                     biased;
                     () = operation.cancellation.cancelled() => return Err(projection::failure(sdk::Error::Cancelled).into()),
-                    capabilities = composer_capabilities(&resources, initial) => capabilities?,
+                    capabilities = composer_capabilities(&resources, initial, expected_active_run) => capabilities?,
                 };
                 let prepared_sources = sources(&operation, &attachments).await?;
                 let facts: Vec<_> = prepared_sources
@@ -260,6 +282,7 @@ impl StudioRuntime {
                     text,
                     fingerprint,
                     initial,
+                    expected_active_run,
                     capabilities,
                     destination,
                     sources: prepared_sources,
@@ -307,6 +330,7 @@ fn composer_failure(error: anyhow::Error) -> AcpBusinessFailure {
 async fn composer_capabilities(
     resources: &AcpResources,
     initial: bool,
+    expected_active_run: Option<AcpRunId>,
 ) -> Result<sdk::schema::PromptCapabilities, AcpBusinessFailure> {
     if initial {
         ensure_first_input_open(resources)?;
@@ -327,7 +351,7 @@ async fn composer_capabilities(
     if !snapshot.ready || snapshot.closing {
         return Err(projection::failure(sdk::Error::NotReady));
     }
-    if snapshot.active_run.is_some() {
+    if expected_active_run.is_none() && snapshot.active_run.is_some() {
         return Err(projection::failure(sdk::Error::Busy));
     }
     Ok(snapshot.capabilities.prompt_capabilities)
@@ -374,6 +398,7 @@ struct AcpIo {
     text: String,
     fingerprint: String,
     initial: bool,
+    expected_active_run: Option<AcpRunId>,
     capabilities: sdk::schema::PromptCapabilities,
     destination: ComposerDestination,
     sources: Vec<PreparedSource>,
@@ -416,6 +441,7 @@ impl ComposerChannel for AcpChannel<'_> {
         let admission = io.admission.clone();
         let capabilities = io.capabilities.clone();
         let initial = io.initial;
+        let expected_active_run = io.expected_active_run;
         self.studio
             .composer_staging
             .spawn_publication(async move {
@@ -425,17 +451,25 @@ impl ComposerChannel for AcpChannel<'_> {
                     .sessions
                     .get(&session_id)
                     .context("ACP session closed")?;
-                let _operation = tokio::select! {
+                let resources = studio.business_resources(&target)?;
+                // Do not queue another publication behind a replacement waiting for
+                // a peer response. The SDK owner still decides which run can be replaced.
+                let _publication = resources
+                    .composer_publication
+                    .try_lock()
+                    .map_err(|_| projection::failure(sdk::Error::Busy))?;
+                let mut agent_operation = Some(tokio::select! {
                     biased;
                     () = cancellation.cancelled() => return Err(projection::failure(sdk::Error::Cancelled).into()),
+                    () = resources.cancellation.cancelled() => return Err(projection::failure(sdk::Error::Closed).into()),
                     permit = owner.agent_operation(&target.thread_id) => permit,
-                };
-                let resources = studio.business_resources(&target)?;
+                });
+                studio.business_resources(&target)?;
                 if let Some(receipt) = composer_receipt(&resources, &operation_id) {
                     return matching_receipt(receipt, &fingerprint);
                 }
                 ensure!(
-                    composer_capabilities(&resources, initial).await? == capabilities,
+                    composer_capabilities(&resources, initial, expected_active_run).await? == capabilities,
                     "ACP prompt capabilities changed before publication"
                 );
                 ensure!(!cancellation.is_cancelled(), projection::failure(sdk::Error::Cancelled));
@@ -479,7 +513,7 @@ impl ComposerChannel for AcpChannel<'_> {
                     let current_capabilities = tokio::select! {
                         biased;
                         () = cancellation.cancelled() => return Err(projection::failure(sdk::Error::Cancelled).into()),
-                        capabilities = composer_capabilities(&resources, initial) => capabilities?,
+                        capabilities = composer_capabilities(&resources, initial, expected_active_run) => capabilities?,
                     };
                     ensure!(
                         current_capabilities == capabilities,
@@ -491,6 +525,12 @@ impl ComposerChannel for AcpChannel<'_> {
                     }
                     #[cfg(test)]
                     resources.composer_submit_pause.reach(&target.thread_id).await;
+                    if expected_active_run.is_some() {
+                        // Close must be able to take the lifecycle gate while the old
+                        // response is pending. Keep the publication/catalog guards until
+                        // the SDK admits the new prompt or the publication rolls back.
+                        drop(agent_operation.take());
+                    }
                     let run = submit_acp_prompt(
                         &resources,
                         AcpPrompt::PreparedUser {
@@ -499,6 +539,7 @@ impl ComposerChannel for AcpChannel<'_> {
                             host_state,
                             operation_id: operation_id.clone(),
                             admission,
+                            expected_active_run,
                         },
                     )
                     .await?;

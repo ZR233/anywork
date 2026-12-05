@@ -314,7 +314,7 @@ void main() {
     expect(() => data[0] = 5, throwsUnsupportedError);
   });
 
-  test('a receipt arriving after completion and the next send still settles its own attachment row', () async {
+  test('a receipt arriving after completion settles its own attachment row before the next send', () async {
     final source = ControlledAcpObservation([_accepted, _ready(), _settled]);
     final oldReceipt = Completer<AcpComposerReceipt>();
     final port = _port(source)..composerResult = oldReceipt;
@@ -332,18 +332,7 @@ void main() {
     ]);
     _push(source, _event(AcpCompletedEventView(_completion(_run))));
     await owner.source.waitFor((state) => state.lastCompleted?.run == _run);
-    final nextReceipt = Completer<AcpComposerReceipt>();
-    port.composerResult = nextReceipt;
-    final second = owner.submitComposer('new-operation', 'new', const []);
-    nextReceipt.complete(
-      AcpComposerReceipt(
-        operationId: 'new-operation',
-        targetInstance: _target.instance,
-        run: _nextRun,
-        submittedPresentation: const [],
-      ),
-    );
-    await second;
+    expect(owner.state.sendPending, isTrue);
     oldReceipt.complete(
       AcpComposerReceipt(
         operationId: 'old-operation',
@@ -361,6 +350,10 @@ void main() {
       ),
     );
     await first;
+    expect(owner.state.activeRun, isNull);
+    port.composerResult = null;
+    port.run = _nextRun;
+    await owner.submitComposer('new-operation', 'new', const []);
     final rows = owner.state.content
         .whereType<AcpConversationMessageItem>()
         .toList();
@@ -1517,6 +1510,56 @@ void main() {
       expect(owner.state.activeRun, hostCompletesFirst ? null : _nextRun);
     });
   }
+
+  test(
+    'a composer replacement holds its slot through old run completion',
+    () async {
+      final source = ControlledAcpObservation([_accepted, _ready(), _settled]);
+      final receipt = Completer<AcpComposerReceipt>();
+      final port = _port(source)..composerResult = receipt;
+      final client = AcpSessionClient(port: port);
+      addTearDown(client.dispose);
+      final owner = await _open(client);
+      await owner.send(_input);
+
+      final replacing = owner.submitComposer('replacement', 'next', []);
+      await Future.any([port.enteredComposer.future, replacing]);
+      final request =
+          port.calls.singleWhere((call) => call.$1 == 'submitComposer').$2
+              as AcpComposerRequest;
+      expect(request.expectedActiveRun, _run);
+      expect(request.target.instance, _target.instance);
+      _push(source, _event(AcpCompletedEventView(_completion(_run))));
+      await owner.source.waitFor((s) => s.lastCompleted?.run == _run);
+      expect(owner.state.activeRun, isNull);
+      expect(owner.state.sendPending, isTrue);
+      await expectLater(
+        owner.submitComposer('duplicate', 'again', []),
+        throwsA(
+          isA<AcpBusinessFailureView>().having(
+            (error) => error.kind,
+            'kind',
+            AcpBusinessFailureKindView.busy,
+          ),
+        ),
+      );
+      expect(
+        port.calls.where((call) => call.$1 == 'prepareComposer'),
+        hasLength(1),
+      );
+      receipt.complete(
+        AcpComposerReceipt(
+          operationId: 'replacement',
+          targetInstance: _target.instance,
+          run: _nextRun,
+          submittedPresentation: [],
+        ),
+      );
+      expect((await replacing).run, _nextRun);
+      expect(owner.state.activeRun, _nextRun);
+      expect(owner.state.sendPending, isFalse);
+    },
+  );
 
   test('a host prompt completion leaves a competing send pending', () async {
     final source = ControlledAcpObservation([_accepted, _ready(), _settled]);

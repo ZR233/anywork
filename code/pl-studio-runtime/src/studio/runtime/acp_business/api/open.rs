@@ -45,12 +45,13 @@ pub(super) struct MemberOpen {
     pub(super) title: Option<String>,
     pub(super) usage: Option<crate::studio::WorkspaceUsageLease>,
     pub(super) cancellation: Option<tokio_util::sync::CancellationToken>,
+    pub(super) headless: bool,
 }
 
 pub(super) struct PendingOpen {
     target: AcpSessionTarget,
     resources: std::sync::Arc<AcpResources>,
-    opening: tokio::sync::oneshot::Receiver<Result<sdk::Observer, AcpBusinessFailure>>,
+    opening: tokio::sync::oneshot::Receiver<Result<Option<sdk::Observer>, AcpBusinessFailure>>,
 }
 
 struct MemberProtocol<'a> {
@@ -80,13 +81,15 @@ impl PendingOpen {
         let active_skills = self.resources.observe_active_skills();
         Ok(AcpSessionOpen {
             target: self.target,
-            observation: Some(AcpSessionObservation::new(
-                observer,
-                self.resources.completion.clone(),
-                workflow_updates,
-                self.resources.program_owner.clone(),
-                active_skills.clone(),
-            )),
+            observation: observer.map(|observer| {
+                AcpSessionObservation::new(
+                    observer,
+                    self.resources.completion.clone(),
+                    workflow_updates,
+                    self.resources.program_owner.clone(),
+                    active_skills.clone(),
+                )
+            }),
             completion: self.resources.completion.clone(),
             history_incomplete: false,
             active_run: None,
@@ -159,13 +162,13 @@ impl AcpBusinessOwner {
             title: member.agent.title,
             usage: Some(usage),
             cancellation: None,
+            headless: true,
         })?;
         let resources = pending.resources.clone();
-        let observer = pending
+        pending
             .opening
             .await
-            .context("ACP child observation stopped")??;
-        resources.retain_observer(observer).await?;
+            .context("ACP child preparation stopped")??;
         resources.completion.wait().await?;
         Ok(resources)
     }
@@ -203,13 +206,13 @@ impl AcpBusinessOwner {
             title: Some(request.task_summary.as_str().to_owned()),
             usage: Some(prepared.workspace_usage),
             cancellation: Some(request.cancellation.clone()),
+            headless: true,
         })?;
         let resources = pending.resources.clone();
-        let observer = pending
+        pending
             .opening
             .await
-            .context("ACP child observation stopped")??;
-        resources.retain_observer(observer).await?;
+            .context("ACP child preparation stopped")??;
         let completion = resources.completion.wait();
         tokio::pin!(completion);
         tokio::select! {
@@ -291,6 +294,7 @@ impl AcpBusinessOwner {
             title,
             usage,
             cancellation,
+            headless,
         } = request;
         let agent_id = identity.agent_id.to_string();
         let thread_id = identity.thread_id.to_string();
@@ -313,8 +317,12 @@ impl AcpBusinessOwner {
             }
         };
         let requested_mode = initial.as_ref().map(|root| root.mode.clone());
-        let resources =
-            AcpResources::new(project.id.clone(), (&definition).into(), completion.clone());
+        let resources = AcpResources::new(
+            project.id.clone(),
+            (&definition).into(),
+            completion.clone(),
+            headless,
+        );
         if initial.is_some() || (identity.parent_agent_id.is_some() && previous.is_none()) {
             resources.begin_initial_configuration();
         }
@@ -394,7 +402,7 @@ impl AcpBusinessOwner {
                                 .map(|root| (root.draft.clone(), session_record.clone())),
                         })
                         .await?;
-                    // The original SDK window is handed out before any protocol IO starts.
+                    // The original window is owned before protocol IO starts.
                     let _ = started
                         .take()
                         .expect("single observation")
@@ -615,7 +623,7 @@ impl AcpBusinessOwner {
     async fn observe_member(
         &self,
         member: MemberProtocol<'_>,
-    ) -> Result<sdk::Observer, AcpBusinessFailure> {
+    ) -> Result<Option<sdk::Observer>, AcpBusinessFailure> {
         let MemberProtocol {
             owner,
             identity,

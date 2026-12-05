@@ -468,7 +468,9 @@ void main() {
   test('same runtime reattachment replaces the visible history once and respects the actual active run', () async {
     final h = _Harness();
     final previous = await h.open();
-    await previous.send([const AcpTextContentView(text: 'already running')]);
+    final oldRun = await previous.send([
+      const AcpTextContentView(text: 'already running'),
+    ]);
     h.push(
       _page([_message(0, 'already running', kind: AcpEntryKindView.user)]),
     );
@@ -480,12 +482,13 @@ void main() {
     );
     await previous.source.waitFor((state) => state.observationEnded);
     final composer = await h.composer();
-    composer.updateDraft('wait for the old run');
+    composer.updateDraft('replace the old run');
+    await composer.addRemoteAttachment('https://example.test/context.bin');
     final replacement = ControlledAcpObservation([
       AcpAcceptedFrameView(
         target: _target,
         hasObservation: true,
-        activeRun: h.port.run,
+        activeRun: oldRun,
       ),
       const AcpEventFrameView(AcpInitializedEventView(_capabilities)),
       _page([
@@ -495,6 +498,8 @@ void main() {
       _page([_message(2, 'recovered after the gap')]),
     ]);
     h.port.sources.add(replacement);
+    final rejection = Completer<AcpComposerReceipt>();
+    h.port.composerResult = rejection;
     final changed = h.sessions.conversationOwners.waitFor(
       (owners) => owners['thread'] != previous,
     );
@@ -507,6 +512,18 @@ void main() {
     await owner.source.waitFor((state) => state.ready);
     expect(owner.state.content, same(previous.state.content));
     replacement.read!.complete(_accepted);
+    await h.port.enteredComposer.future;
+    expect(h.submissions.single.expectedActiveRun, oldRun);
+    expect(h.submissions.single.text, 'replace the old run');
+    expect(h.submissions.single.attachments.single.filename, 'context.bin');
+    expect(composer.submit(), same(restoring));
+    expect(h.submissions, hasLength(1));
+    rejection.completeError(
+      AcpBusinessFailureView(
+        kind: AcpBusinessFailureKindView.busy,
+        message: 'Replacement slot busy',
+      ),
+    );
     await restoring;
     expect(owner.state.history, AcpConversationHistory.loadReplay);
     expect(owner.state.observationGap, isNull);
@@ -518,17 +535,16 @@ void main() {
       ['already running', 'previous response', 'recovered after the gap'],
     );
     expect(owner.state.pendingPermissions, isEmpty);
-    expect(owner.state.activeRun, h.port.run);
-    expect(h.port.calls.map((call) => call.$1), ['open', 'prompt', 'open']);
-    expect(h.submissions, isEmpty, reason: 'old prompt is still active');
-    expect(composer.state.draft, 'wait for the old run');
+    expect(owner.state.activeRun, oldRun);
+    expect(composer.state.draft, 'replace the old run');
+    expect(composer.state.attachments.single.filename, 'context.bin');
     expect(composer.state.error, contains('busy'));
 
     replacement.read!.complete(
       AcpEventFrameView(
         AcpCompletedEventView(
           AcpCompletedRunView(
-            run: h.port.run,
+            run: oldRun,
             completionSequence: BigInt.one,
             result: const AcpSuccessView(
               AcpPromptResponseView(stopReason: AcpStopReasonView.endTurn),
@@ -540,11 +556,18 @@ void main() {
       ),
     );
     await owner.source.waitFor((state) => state.activeRun == null);
-    expect(h.submissions, isEmpty, reason: 'completion never resends');
-    composer.updateDraft('new explicit send');
+    expect(h.submissions, hasLength(1), reason: 'completion never resends');
+    h.port.composerResult = null;
+    h.port.run = AcpRunIdView(
+      instance: oldRun.instance,
+      sequence: oldRun.sequence + BigInt.one,
+    );
     await composer.submit();
     expect(h.calls('open'), hasLength(2), reason: 'healthy owner is reused');
-    expect(h.submissions.single.text, 'new explicit send');
+    expect(h.submissions, hasLength(2));
+    expect(h.submissions.last.text, 'replace the old run');
+    expect(h.submissions.last.attachments.single.filename, 'context.bin');
+    expect(h.submissions.last.expectedActiveRun, isNull);
   });
 
   test('recovery failure retains edited draft and only a new send retries the member', () async {
@@ -770,6 +793,42 @@ void main() {
       expect(composer.state.draft, 'edited');
     },
   );
+
+  test('old run completion cannot settle an unknown replacement', () async {
+    final h = _Harness();
+    final owner = await h.open();
+    final oldRun = await owner.send([const AcpTextContentView(text: 'old')]);
+    final composer = await h.composer();
+    composer.updateDraft('replacement');
+    h.port.commandError = const AcpCommandOutcomeUnknown(
+      command: 'submitComposer',
+      cause: 'lost',
+    );
+    await composer.submit();
+    expect(h.submissions.single.expectedActiveRun, oldRun);
+    h.push(
+      AcpEventFrameView(
+        AcpCompletedEventView(
+          AcpCompletedRunView(
+            run: oldRun,
+            completionSequence: BigInt.one,
+            result: const AcpSuccessView(
+              AcpPromptResponseView(stopReason: AcpStopReasonView.cancelled),
+            ),
+            summary: '',
+            truncated: false,
+          ),
+        ),
+      ),
+    );
+    await owner.source.waitFor((state) => state.lastCompleted?.run == oldRun);
+    h.port.commandError = null;
+    composer.updateDraft('different draft');
+    await composer.submit();
+    expect(h.submissions, hasLength(1));
+    expect(composer.state.draft, 'different draft');
+    expect(composer.state.error, contains('outcome is unknown'));
+  });
 
   for (final completedBeforeReceipt in [false, true]) {
     test(

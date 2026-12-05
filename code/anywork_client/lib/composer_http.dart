@@ -356,6 +356,11 @@ final class ComposerHttpClient {
             'operationId': request.operationId,
             'text': request.text,
             'attachments': refs,
+            if (request.expectedActiveRun case final run?)
+              'expectedActiveRun': {
+                'instance': run.instance.toInt(),
+                'sequence': run.sequence.toInt(),
+              },
           },
           operation: operation,
         ) as Map<String, dynamic>;

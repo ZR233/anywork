@@ -23,9 +23,13 @@ final class AcpComposerRequest {
     required this.operationId,
     required this.text,
     required Iterable<AttachmentRef> attachments,
+    this.expectedActiveRun,
   }) : attachments = List.unmodifiable(attachments.map((ref) => ref.freeze()));
   final AcpSessionTargetView target;
   final String operationId;
   final String text;
   final List<AttachmentRef> attachments;
+
+  /// The observed run to stop atomically before submitting this input.
+  final AcpRunIdView? expectedActiveRun;
 }

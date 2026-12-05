@@ -3,6 +3,70 @@ use super::*;
 use crate::{StudioError, StudioErrorCode, ThreadDirectoryFilter};
 
 #[tokio::test]
+async fn acp_root_activity_changes_filtered_membership_without_persisting_status() -> Result<()> {
+    use crate::AcpDirectoryActivity::{Cancelling, Running, WaitingInteraction};
+    let mut external = row("acp", "p1", 20);
+    external.mode = None;
+    external.backend = crate::AgentBackend::Acp {
+        reference: crate::AcpSessionReference {
+            account_id: "peer".into(),
+            acp_session_id: "remote".into(),
+            cwd: "/workspace/alpha".into(),
+        },
+    };
+    let mut native = row("native", "p1", 10);
+    set_status(&mut native, ThreadStatus::Running);
+    let (_temp, events) = fixture(
+        vec![native, external.clone()],
+        vec![project("p1", "Alpha", "/workspace/alpha")],
+    )
+    .await?;
+    let directory_query = |filter| ThreadDirectoryQuery {
+        filter,
+        ..Default::default()
+    };
+    let running = directory_query(ThreadDirectoryFilter::Running);
+    let attention = directory_query(ThreadDirectoryFilter::Attention);
+    assert_eq!(
+        query(&events, &running, None, 1)?.rows[0].thread_id,
+        "native"
+    );
+    let mut signal = events.subscribe_topic_signal(&crate::StudioProductTopic::ThreadDirectory);
+    let (_, agent) = events.directory_facts("acp").context("ACP member")?;
+    let activity = events
+        .attach_acp_activity(&agent, 1)
+        .context("ACP instance")?;
+    for state in [Running, Cancelling] {
+        activity.update(Some(state));
+        let first = query(&events, &running, None, 1)?;
+        assert_eq!(first.rows[0].thread_id, "acp");
+        assert_eq!(first.rows[0].acp_activity, Some(state));
+        assert!(query(&events, &attention, None, 1)?.rows.is_empty());
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(1), signal.changed()).await??;
+    activity.update(Some(WaitingInteraction));
+    assert_eq!(
+        query(&events, &running, None, 1)?.rows[0].thread_id,
+        "native"
+    );
+    let attention_row = query(&events, &attention, None, 1)?.rows.remove(0);
+    assert_eq!(attention_row.thread_id, "acp");
+    assert_eq!(attention_row.acp_activity, Some(WaitingInteraction));
+    drop(activity);
+    assert!(query(&events, &attention, None, 1)?.rows.is_empty());
+    assert_eq!(
+        events.read_thread_metadata("acp", "epoch")?.row,
+        Some(external)
+    );
+    assert_eq!(
+        events.directory_facts("acp").unwrap().1.backend,
+        agent.backend
+    );
+    events.writer.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn off_window_metadata_and_project_changes_recompute_membership_order_and_stamp() -> Result<()>
 {
     let p1 = project("p1", "Alpha", "/workspace/alpha");
