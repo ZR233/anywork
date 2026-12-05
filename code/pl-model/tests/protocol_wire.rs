@@ -1953,11 +1953,11 @@ async fn responses_function_call_has_stable_item_and_call_id() {
 }
 
 #[tokio::test]
-async fn zhipu_responses_decodes_stringified_discovery_selection_in_stream_and_terminal_replay() {
+async fn zhipu_responses_decodes_stringified_array_from_frozen_schema_on_stream_and_replay() {
     let model_id = "glm-5.3-flash";
-    let tool = "discover_tools";
-    let arguments = r#"{"ids":"[\"show_files\"]"}"#;
-    let repaired = r#"{"ids":["show_files"]}"#;
+    let tool = "choose_resources";
+    let arguments = r#"{"targets":"[\"show_files\"]"}"#;
+    let repaired = r#"{"targets":["show_files"]}"#;
     let item = json!({
         "id":"item-w", "call_id":"call-w", "type":"function_call",
         "name":tool, "arguments":arguments
@@ -1999,8 +1999,8 @@ async fn zhipu_responses_decodes_stringified_discovery_selection_in_stream_and_t
             "Select tools by ID",
             json!({
                 "type":"object",
-                "properties":{"ids":{"type":"array","items":{"type":"string"}}},
-                "required":["ids"]
+                "properties":{"targets":{"type":"array","items":{"type":"string"}}},
+                "required":["targets"]
             }),
         ),
         ("run_code", "Run a program", json!({"type":"object"})),

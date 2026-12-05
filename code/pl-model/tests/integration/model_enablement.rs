@@ -758,6 +758,23 @@ fn selection_guide_projection_keeps_measurement_conditions() {
 }
 
 #[test]
+fn luna_catalog_quotes_preserve_decimal_rate_precision() {
+    let account = openai_account();
+    for (model, output, cache) in [
+        ("gpt-6-luna", ["0.5", "0.75"], ["0.01", "0.02"]),
+        ("gpt-5.6-luna", ["1.2", "1.8"], ["0.02", "0.04"]),
+    ] {
+        let descriptor = model_descriptor(&member(&account, model));
+        let price = serde_json::to_value(descriptor.standard_pricing.unwrap()).unwrap();
+        assert_eq!(price["tiers"].as_array().unwrap().len(), 2);
+        for index in 0..2 {
+            assert_eq!(price["tiers"][index]["outputPerMtok"], output[index]);
+            assert_eq!(price["tiers"][index]["cacheReadPerMtok"], cache[index]);
+        }
+    }
+}
+
+#[test]
 fn discovered_account_prices_never_become_official_and_aliases_are_not_guessed() {
     use pl_model::model::*;
     let mut account = openai_account();

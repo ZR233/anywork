@@ -303,7 +303,7 @@ async fn responses_http_sse_current_saves_partial_and_final_handoff() -> Result<
                 },
                 RealtimeToolCall {
                     item_id: "catalog-item", call_id: "catalog-call", name: "discover_tools",
-                    arguments: r#"{"ids":["read_file"]}"#.into(),
+                    arguments: r#"{"op":"details","ids":["read_file"]}"#.into(),
                 },
             ],
         ))),

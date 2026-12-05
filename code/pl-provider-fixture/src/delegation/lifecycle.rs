@@ -15,7 +15,7 @@ pub(super) fn run(flow: &Flow<'_>, prompt: &str, environment: &Environment) -> P
             .map_err(|_| anyhow::anyhow!("foreign receipt lock poisoned"))?
             .clone()
             .context("complete lifecycle root before the independent foreign-root probe")?;
-        flow.rejected("foreign-parent", "evaluate_agent", json!({"target":evaluation.agent_id,"expectedTurnId":evaluation.turn_id,"expectedRevision":evaluation.revision,"taskCategory":"general","outcome":"passed","quality":4,"instructionFollowing":5,"comment":LATE_COMMENT}), "target must be the caller's direct child")?;
+        flow.rejected("foreign-parent", "evaluate_agent", json!({"target":evaluation.agent_id,"evaluation":{"expectedTurnId":evaluation.turn_id,"expectedRevision":evaluation.revision,"taskCategory":"general","outcome":"passed","quality":4,"instructionFollowing":5,"comment":LATE_COMMENT}}), "target must be the caller's direct child")?;
         return Ok(Decision::answer(
             "foreign_parent_rejected",
             "foreign parent rejected",

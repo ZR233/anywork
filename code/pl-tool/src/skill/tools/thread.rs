@@ -136,15 +136,13 @@ impl ThreadSkillTool {
                 any_agent::thread::ThreadError::ToolPermissionRevoked,
             ));
         }
-        if input.format() != "application/json" || input.version() != 1 {
-            return Err(error("unsupported skill argument encoding"));
-        }
+        let input = any_agent::binding::json_input_text(&input).map_err(ToolError::new)?;
         if cancellation.is_cancelled() {
             return Err(error("skill operation cancelled"));
         }
         match self.kind {
             ThreadSkillKind::List => {
-                let input = decode_json(input.content()).map_err(ToolError::new)?;
+                let input = decode_json(input).map_err(ToolError::new)?;
                 let catalog = self
                     .sources
                     .discover(cancellation)
@@ -169,7 +167,7 @@ impl ThreadSkillTool {
                 text_output(&result, encoded)
             }
             ThreadSkillKind::View => {
-                let input = decode_json(input.content()).map_err(ToolError::new)?;
+                let input = decode_json(input).map_err(ToolError::new)?;
                 let catalog = self
                     .sources
                     .discover(cancellation.clone())

@@ -97,7 +97,10 @@ async fn lua_exec_spawns_a_pid_and_wait_observes_real_stdin_and_exit() {
     assert!(exec.permits_nesting());
     let lua = LuaTool::new().with_processes(processes.clone(), domains, resources.clone());
     let calls = [
-        ("discover_tools".into(), json!({"ids":["exec"]}).to_string()),
+        (
+            "discover_tools".into(),
+            json!({"op":"details","ids":["exec"]}).to_string(),
+        ),
         (
             "run_code".into(),
             format!(

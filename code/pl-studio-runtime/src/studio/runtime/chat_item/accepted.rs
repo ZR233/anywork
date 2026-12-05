@@ -504,7 +504,22 @@ mod tests {
             else {
                 anyhow::bail!("resolved user message missing");
             };
-            assert_eq!(shown.as_slice(), *expected_attachments);
+            let public_attachments = expected_attachments
+                .iter()
+                .map(|attachment| {
+                    serde_json::json!({
+                        "id": attachment["id"],
+                        "modality": attachment["modality"],
+                        "mediaType": attachment["mediaType"],
+                        "filename": attachment["filename"],
+                        "width": attachment["width"],
+                        "height": attachment["height"],
+                        "byteSize": attachment["byteSize"],
+                        "storage": {"kind": "snapshot"},
+                    })
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(shown, &public_attachments);
             if *id == "long-message" {
                 let reference = body_ref.as_ref().expect("long visible text is external");
                 assert_eq!(reference.body_key, "body");

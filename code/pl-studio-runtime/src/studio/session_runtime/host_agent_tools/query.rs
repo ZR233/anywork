@@ -30,11 +30,6 @@ impl Tool for QueryTool {
         input: any_agent::context::OpaquePayload,
         context: CallContext,
     ) -> Result<ToolOutput, ToolError> {
-        if input.format() != "application/json" || input.version() != 1 {
-            return Err(ToolError::new(ServiceError(anyhow::anyhow!(
-                "unsupported agent query encoding"
-            ))));
-        }
         if context.cancellation.is_cancelled() {
             return Err(ToolError::new(any_agent::thread::ThreadError::Cancelled));
         }
@@ -81,8 +76,7 @@ impl QueryTool {
         }
         match &self.kind {
             Kind::Session => {
-                let mut input: SessionInput =
-                    pl_agent_tool::typed::decode_json(input.content()).map_err(ToolError::new)?;
+                let mut input: SessionInput = any_agent::binding::decode_tool_input(&input)?;
                 let caller = services.identity(&context.thread_id)?;
                 let target = crate::AgentId::new(&input.target)?;
                 input.target = services
@@ -113,8 +107,7 @@ impl QueryTool {
                 &owner
                     .evaluate_agent(
                         context.thread_id,
-                        pl_agent_tool::typed::decode_json(input.content())
-                            .map_err(ToolError::new)?,
+                        any_agent::binding::decode_tool_input(&input)?,
                     )
                     .await?,
             ),
@@ -137,17 +130,33 @@ impl SessionRuntime {
         }
         let mut definitions = vec![(
             "read_agent_session",
-            "Read this agent or a descendant's saved timeline; unsaved records may be absent. throughSequence describes the saved read range. Reading does not flush or activate the target; an empty page does not imply execution has ended. Continuation cursors freeze the original history watermark and filters.",
+            const {
+                pl_agent_tool::checked_tool_description(
+                    "Read an agent's saved timeline without activating it.\nCall tools.read_agent_session{target=agentId}. Filter returned items by turnId when checking a known turn. Continuation cursors keep the original history watermark and filters.",
+                )
+            },
             Kind::Session,
             pl_agent_tool::typed::input_schema_for::<SessionInput>(),
         )];
         if has_native_child && host.identity.parent_agent_id.is_none() {
-            definitions.push(("evaluate_agent", "Record the final evaluation after accepting your direct Native child's delivery and rework. Call this alone before close_agent. Use the latest committed report's childId as target and turnId as expectedTurnId. A first review can use {target=report.childId, expectedTurnId=report.turnId, expectedRevision=0, taskCategory='tooling', outcome='passed', quality=5, instructionFollowing=5, comment='Verified ...'} with category, scores and comment backed by evidence. Rated outcomes are passed and failed; use notRated without scores when evidence is insufficient. The child must have no pending work.", Kind::Evaluate, pl_agent_tool::typed::input_schema_for::<crate::EvaluateAgentRequest>()));
+            definitions.push((
+                "evaluate_agent",
+                const { pl_agent_tool::checked_tool_description("Record a final evaluation for a direct child after accepting its completed work.\nUse close_agent to record the final evaluation and close in one call. Use this tool if you need to record an evaluation while retaining the child. Pass target with the evaluation object from the latest committed report after all follow-up work has finished.") },
+                Kind::Evaluate,
+                pl_agent_tool::typed::input_schema_for::<crate::EvaluateAgentRequest>(),
+            ));
         }
         definitions
             .into_iter()
             .map(|(name, description, kind, schema)| {
-                let definition = ToolDefinition::json(name, description, schema)?;
+                let mut definition = ToolDefinition::json(name, description, schema)?;
+                if matches!(kind, Kind::Evaluate) {
+                    definition =
+                        definition
+                            .with_output_schema(pl_agent_tool::typed::output_schema_for::<
+                                crate::EvaluateAgentReceipt,
+                            >())?;
+                }
                 let prepared = prepare_registration(name, &definition, ToolCallPolicy::DirectOnly)?;
                 let contract = match &kind {
                     Kind::Session => "builtin.read_agent_session@1",

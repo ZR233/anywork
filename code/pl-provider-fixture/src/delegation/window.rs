@@ -63,7 +63,7 @@ pub(super) fn run(flow: &Flow<'_>, prompt: &str) -> Progress<Decision> {
             )?;
             let mut not_rated =
                 evaluation_arguments(&child, &report, 0, "environment cannot be judged");
-            not_rated["outcome"] = "notRated".into();
+            not_rated["evaluation"]["outcome"] = "notRated".into();
             flow.rejected(
                 "not-rated-with-score",
                 "evaluate_agent",
@@ -72,8 +72,8 @@ pub(super) fn run(flow: &Flow<'_>, prompt: &str) -> Progress<Decision> {
             )?;
             let mut missing =
                 evaluation_arguments(&child, &report, 0, "failed result without the second score");
-            missing["outcome"] = "failed".into();
-            missing
+            missing["evaluation"]["outcome"] = "failed".into();
+            missing["evaluation"]
                 .as_object_mut()
                 .context("evaluation must be an object")?
                 .remove("instructionFollowing");

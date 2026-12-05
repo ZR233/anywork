@@ -141,10 +141,10 @@ async fn frozen_peer_descriptor_and_results_survive_the_new_handle() -> anyhow::
                 "assert(ok and type(r)=='string'); local d=json.decode(r); assert(d.count==3 and #d.empty==0 and d.optional==json.null and d.content==nil and d.isError==nil)"
             }
             "error" => {
-                "assert(not ok and r.output==nil and r.message:find('tool execution error', 1, true))"
+                "assert(not ok and r.output==nil and r.code=='mcp_tool_error' and r.message=='old:error')"
             }
             "structured_error" => {
-                "assert(not ok and type(r.output)=='string'); local d=json.decode(r.output); assert(d.reason=='invalid remote input' and d.count==nil and r.message:find('tool execution error', 1, true))"
+                "assert(not ok and type(r.output)=='string'); local d=json.decode(r.output); assert(d.reason=='invalid remote input' and d.count==nil and r.code=='invalid_argument' and r.path=='mode' and r.message=='invalid remote input' and r.suggestion=='Use a supported mode.')"
             }
             "missing_structure" => {
                 "assert(not ok and r.output==nil and r.message:find('structuredContent', 1, true))"

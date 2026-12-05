@@ -1,6 +1,6 @@
 use super::{
     Binding, CallFailure, ExecContext, ExecError, ExecOutput, ExecTool, ProcessCall, ProcessError,
-    ProcessOutput, ReadEncoding, ResultProjection, ToolHost, ValidatedRunCodeInput,
+    ProcessOutput, ReadEncoding, ToolHost, ValidatedRunCodeInput,
 };
 use mlua::{Lua, LuaSerdeExt};
 use pl_agent_tool::{InputFormat, Tool};
@@ -223,12 +223,7 @@ async fn tool_description_examples_execute_verbatim() {
         .skip(1)
         .map(|tail| tail.split_once("\n```").expect("closed Lua example").0)
         .collect();
-    let expected: [&[&str]; 4] = [
-        &["ls -la"],
-        &[r"grep -nE 'fn\s+update\(' src/main.rs"],
-        &["python3 - <<'PY'\nt = [('suite', 1, 0)]\nprint([z for z in t if z[2]])\nPY"],
-        &["cargo build --release", "cargo test --workspace"],
-    ];
+    let expected = [["ls -la"], [r"grep -nE 'fn\s+update\(' src/main.rs"]];
     assert_eq!(blocks.len(), expected.len());
     for (index, (source, expected)) in blocks.into_iter().zip(expected).enumerate() {
         let host = CommandMock::default();
@@ -239,14 +234,10 @@ async fn tool_description_examples_execute_verbatim() {
             result.forwarded_nested_count, 0,
             "proc.wait has no independent nested receipt"
         );
-        if index == 3 {
-            assert_eq!(result.output, "build and tests completed");
-        } else {
-            assert_eq!(
-                serde_json::from_str::<Value>(&result.output).expect("process result"),
-                json!({"status":"exited","code":0})
-            );
-        }
+        assert_eq!(
+            serde_json::from_str::<Value>(&result.output).expect("process result"),
+            json!({"status":"exited","code":0,"signal":null})
+        );
     }
 }
 
@@ -334,8 +325,7 @@ async fn diagnostics_keep_raw_arguments_out_and_distinguish_execution_phases() {
         .expect("run error");
     for expected in [
         "runtime error at line 3; earlier child operations may have completed",
-        "Guard optional fields",
-        "check status",
+        "guard optional fields",
         "3 |",
     ] {
         assert!(error.contains(expected), "{error}");
@@ -377,19 +367,33 @@ async fn raw_mode_runtime_and_callback_errors_do_not_echo_raw_arguments() {
             _name: String,
             arguments: String,
         ) -> Result<Option<Value>, CallFailure> {
-            Err(CallFailure::from(format!(
-                "downstream rejected input: {arguments}"
-            )))
+            let mut diagnostic = pl_agent_tool::ToolDiagnostic::new(
+                "invalid_argument",
+                format!("downstream rejected input: {arguments}"),
+            );
+            diagnostic.path = Some(format!("field.{arguments}"));
+            diagnostic.suggestion = Some("Use the input schema to correct the field.".into());
+            Err(CallFailure {
+                diagnostic,
+                output: None,
+            })
         }
     }
 
     let callback_script = format!(
         "--! args=raw\nlocal r = tools.echo_fail{{token=args.secret}}\nreturn r\n--! arg secret\n{secret}"
     );
-    let error = run_raw(&callback_script, EchoFailMock)
-        .await
-        .error
-        .expect("callback error");
+    let output = run_raw(&callback_script, EchoFailMock).await;
+    let diagnostic = output.diagnostic.unwrap();
+    assert_eq!(diagnostic.tool.as_deref(), Some("echo_fail"));
+    assert_eq!(diagnostic.failure.code, "invalid_argument");
+    assert_eq!(diagnostic.line, Some(2));
+    assert!(diagnostic.failure.path.is_none());
+    assert_eq!(
+        diagnostic.failure.suggestion.as_deref(),
+        Some("Use the input schema to correct the field.")
+    );
+    let error = output.error.expect("callback error");
     assert!(
         error.contains("runtime error at line 2; earlier child operations may have completed"),
         "{error}"
@@ -454,18 +458,15 @@ async fn raw_mode_runtime_and_callback_errors_do_not_echo_raw_arguments() {
         "{error}"
     );
 
-    // Genuine Lua VM nil error in raw mode still reports the static category and nil-guard hint.
+    // A VM error keeps its real location and repair guidance even with dynamic text withheld.
     let nil_index =
         "--! args=raw\nlocal empty = nil\nreturn empty.field\n--! arg keep\nRAW_STAY_HIDDEN";
     let error = run_raw(nil_index, CommandMock::default())
         .await
         .error
         .expect("nil index error");
-    assert!(error.contains("attempt to index a nil value"), "{error}");
-    assert!(
-        error.contains("Guard optional fields against nil"),
-        "{error}"
-    );
+    assert!(error.contains("runtime error at line 3"), "{error}");
+    assert!(error.contains("guard optional fields"), "{error}");
     assert!(!error.contains("RAW_STAY_HIDDEN"), "{error}");
 
     let printed = format!("--! args=raw\nprint(args.public)\n--! arg public\n{secret}");
@@ -474,10 +475,32 @@ async fn raw_mode_runtime_and_callback_errors_do_not_echo_raw_arguments() {
     assert_eq!(result.output, format!("{secret}\n"));
 }
 
+#[tokio::test]
+async fn rethrown_tool_failure_keeps_its_identity_and_does_not_trust_table_edits() {
+    let source = r#"local ok, err = pcall(tools.fixture, {})
+assert(not ok and err.tool == "fixture" and err.code == "failed")
+err.message = "forged message"
+err.code = "forged code"
+parallel({function() error(err, 0) end})"#;
+    let host = ResultMock {
+        name: "fixture",
+        kind: super::BindingKind::JsonValue,
+
+        receipt: Arc::new(serde_json::json!({})),
+        fails: true,
+    };
+    let result = run_raw(source, host).await;
+    let diagnostic = result.diagnostic.unwrap();
+    assert_eq!(diagnostic.tool.as_deref(), Some("fixture"));
+    assert_eq!(diagnostic.failure.code, "failed");
+    assert_eq!(diagnostic.failure.message, "invocation failed");
+    assert_eq!(diagnostic.line, Some(5));
+}
+
 struct ResultMock {
     name: &'static str,
     kind: super::BindingKind,
-    projection: ResultProjection,
+
     receipt: Arc<Value>,
     fails: bool,
 }
@@ -491,17 +514,12 @@ impl ToolHost for ResultMock {
         }]
     }
 
-    fn result_projection(&self, _: &str) -> ResultProjection {
-        self.projection
-    }
-
     async fn call(&self, name: String, _: String) -> Result<Option<Value>, CallFailure> {
         assert_eq!(name, self.name);
         let output = Some(self.receipt.as_ref().clone());
         if self.fails {
             Err(CallFailure {
-                message: "invocation failed".into(),
-                code: Some("failed"),
+                diagnostic: pl_agent_tool::ToolDiagnostic::new("failed", "invocation failed"),
                 output,
             })
         } else {
@@ -511,138 +529,17 @@ impl ToolHost for ResultMock {
 }
 
 #[tokio::test]
-async fn native_projection_omits_only_contract_fields_and_forwards_the_exact_view() {
-    use ResultProjection::*;
-    for (name, projection, original, expected) in [
-        (
-            "list_agents",
-            ListAgents,
-            json!([
-                {"id":"new","parentId":null,"frozenModel":null,"delegationMode":null,
-                 "delegationPreference":null,"lastTurn":null,"custom":null},
-                {"id":"ran","parentId":"parent","frozenModel":{"effort":null,"accountId":"acct"},
-                 "lastTurn":{"elapsedMs":null,"inputId":null,"state":{"kind":"completed","result":null}}},
-                {"id":"acp","backend":"acp","parentId":null,"deliveryError":null,"activeRun":null,"lastCompleted":null},
-                null
-            ]),
-            json!([
-                {"id":"new","custom":null},
-                {"id":"ran","parentId":"parent","frozenModel":{"accountId":"acct"},
-                 "lastTurn":{"state":{"kind":"completed","result":null}}},
-                {"id":"acp","backend":"acp"},
-                null
-            ]),
-        ),
-        (
-            "wait_agent",
-            WaitAgent,
-            json!({"cursor":null,"current":{"backend":"acp","parentId":null,"deliveryError":null,
-                "activeRun":null,"lastCompleted":{"result":{"parentId":null,"elapsedMs":null,"items":[null]}}},
-                "reports":[null,{"result":{"cursor":null,"lastTurn":null}}]}),
-            json!({"current":{"backend":"acp","lastCompleted":{"result":{"parentId":null,"elapsedMs":null,"items":[null]}}},
-                "reports":[null,{"result":{"cursor":null,"lastTurn":null}}]}),
-        ),
-        (
-            "spawn_agent",
-            SpawnAgent,
-            json!({"model":{"effort":null,"id":"id"}}),
-            json!({"model":{"id":"id"}}),
-        ),
-        (
-            "close_agent",
-            CloseAgent,
-            json!({"error":null, "agents":[null]}),
-            json!({"agents":[null]}),
-        ),
-        (
-            "skill_view",
-            SkillView,
-            json!({"skill":{"category":null,"name":"demo"}}),
-            json!({"skill":{"name":"demo"}}),
-        ),
-        (
-            "lsp_status",
-            LspStatus,
-            json!({"servers":[{"configurationPath":null,"message":null,"activityTitle":null,
-                "activityMessage":null,"activityPercentage":null,"lastError":null,"id":"s"},null]}),
-            json!({"servers":[{"id":"s"},null]}),
-        ),
-        (
-            "lsp_query",
-            LspQuery,
-            json!({"serverId":null,"resultCount":null,"fileCount":null,"result":"ok"}),
-            json!({"result":"ok"}),
-        ),
-        (
-            "show_files",
-            ShowFiles,
-            json!({"caption":null,"files":[null]}),
-            json!({"files":[null]}),
-        ),
-        (
-            "web_search",
-            WebSearch,
-            json!({"output":"text","results":null}),
-            json!({"output":"text"}),
-        ),
-        (
-            "web_search",
-            WebSearch,
-            json!({"results":[null,{"results":null}]}),
-            json!({"results":[null,{"results":null}]}),
-        ),
-        (
-            "skill_manage",
-            Preserve,
-            json!({"absorbedInto":null}),
-            json!({"absorbedInto":null}),
-        ),
-        (
-            "list_agents",
-            Preserve,
-            json!([{"lastTurn":null}]),
-            json!([{"lastTurn":null}]),
-        ),
-    ] {
-        let receipt = Arc::new(original.clone());
-        let bindings = ResultMock {
-            name,
-            kind: super::BindingKind::JsonValue,
-            projection,
-            receipt: receipt.clone(),
-            fails: false,
-        };
-        let source = if projection == ListAgents {
-            format!(
-                "local rows = tools.{name}{{}}; assert(not rows[1].lastTurn and rows[2].lastTurn.state.kind=='completed'); return rows"
-            )
-        } else {
-            format!("return tools.{name}{{}}")
-        };
-        let result = run_raw(&source, bindings).await;
-        assert_eq!(result.error, None, "{name}");
-        assert_eq!(
-            serde_json::from_str::<Value>(&result.output).expect(name),
-            expected,
-            "{name}"
-        );
-        assert_eq!(result.forwarded_nested_count, 1, "{name}");
-        assert_eq!(receipt.as_ref(), &original, "{name}: original host receipt");
-    }
-}
-
-#[tokio::test]
-async fn altered_native_returns_are_not_forwarded_and_error_data_is_projected() {
+async fn altered_native_returns_are_not_forwarded_and_error_data_keeps_null() {
     for (source, fails, expected) in [
         (
-            "local r=tools.lsp_query{}; assert(r.resultCount==nil); r.resultCount=json.null; return r",
+            "local r=tools.lsp_query{}; assert(r.resultCount==json.null); r.other=true; return r",
             false,
-            json!({"resultCount":null,"result":"ok"}),
+            json!({"resultCount":null,"result":"ok","other":true}),
         ),
         (
-            "local ok, err=pcall(tools.lsp_query, {}); assert(not ok and err.output.resultCount==nil); return err.output",
+            "local ok, err=pcall(tools.lsp_query, {}); assert(not ok and err.output.resultCount==json.null); return err.output",
             true,
-            json!({"result":"ok"}),
+            json!({"result":"ok","resultCount":null}),
         ),
     ] {
         let result = run_raw(
@@ -650,7 +547,7 @@ async fn altered_native_returns_are_not_forwarded_and_error_data_is_projected() 
             ResultMock {
                 name: "lsp_query",
                 kind: super::BindingKind::JsonValue,
-                projection: ResultProjection::LspQuery,
+
                 receipt: Arc::new(json!({"resultCount":null,"result":"ok"})),
                 fails,
             },
@@ -671,8 +568,7 @@ async fn mcp_and_worker_json_keep_null_sentinels() {
     let host = ResultMock {
         name: "remote_search",
         kind: super::BindingKind::McpJson,
-        // Even a host that accidentally assigns a projection cannot alter MCP JSON.
-        projection: ResultProjection::WebSearch,
+
         receipt: receipt.clone(),
         fails: false,
     };
@@ -761,15 +657,9 @@ fn source_directive_errors_identify_the_field_and_line() {
 #[tokio::test]
 async fn unsupported_lua_globals_report_the_authorized_call_form() {
     for (source, expected) in [
-        (r#"return task{op="list"}"#, "Call task as a top-level tool"),
-        (
-            r#"return io.open("proof.txt")"#,
-            "Use an authorized file tool",
-        ),
-        (
-            r#"local tools = require("tools")"#,
-            "Remove require and use the preloaded tools, proc, json or mcp global directly.",
-        ),
+        (r#"return task{op="list"}"#, "global 'task'"),
+        (r#"return io.open("proof.txt")"#, "global 'io'"),
+        (r#"local tools = require("tools")"#, "global 'require'"),
     ] {
         let source = ValidatedRunCodeInput::parse_source(source).unwrap();
         let output =
@@ -778,6 +668,10 @@ async fn unsupported_lua_globals_report_the_authorized_call_form() {
                 .unwrap();
         let error = output.error.unwrap();
         assert!(error.contains(expected), "{error}");
+        assert!(
+            error.contains("Use the declared tools or mcp call"),
+            "{error}"
+        );
     }
 }
 
@@ -1002,7 +896,7 @@ async fn lua_process_calls_preserve_handles_binary_input_and_return_shapes() {
         local domain = {domain="host"}
         local listed = proc.ps()[1]
         local one = proc.ps({pid=p,domain="host"})
-        assert(listed.code == nil and listed.signal == nil and one.code == nil and one.signal == nil)
+        assert(listed.code == json.null and listed.signal == json.null and one.code == json.null and one.signal == json.null)
         return {
             listed = listed.pid,
             one = one.status,
@@ -1027,7 +921,7 @@ async fn lua_process_calls_preserve_handles_binary_input_and_return_shapes() {
             "raw": {"pid": "task:p", "fd": 1, "cursor": 3, "nextCursor": 4, "data": "/w==", "eof": true, "truncated": false},
             "written": 2, "closed": true, "kill": "alreadyRequested",
             "timeout": {"pid": "task:p", "domain": "host", "status": "running", "timedOut": true},
-            "finished": {"pid": "task:p", "status": "exited", "code": 7}
+            "finished": {"pid": "task:p", "status": "exited", "code": 7, "signal": null}
         })
     );
     assert_eq!(host.acknowledged.load(Ordering::SeqCst), 1);
@@ -1238,4 +1132,24 @@ async fn sealed_wait_keeps_its_frame_through_a_manual_coroutine_close() {
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn json_conversion_reports_the_field_and_utf8_safe_next_step() {
+    let result = run_raw(
+        "return json.encode({comments={string.char(255)}})",
+        CommandMock::default(),
+    )
+    .await;
+    let diagnostic = result.diagnostic.unwrap();
+    assert_eq!(diagnostic.failure.code, "invalid_json_value");
+    assert_eq!(diagnostic.failure.path.as_deref(), Some("comments[0]"));
+    assert_eq!(diagnostic.line, Some(1));
+    assert!(
+        diagnostic
+            .failure
+            .suggestion
+            .unwrap()
+            .contains("utf8.offset")
+    );
 }

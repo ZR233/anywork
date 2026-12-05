@@ -7,7 +7,7 @@ use pl_tool_media_support::{
 use std::{error::Error, future::Future, marker::PhantomData, sync::Arc};
 
 pub const NAME: &str = "view_image";
-pub const DESCRIPTION: &str = "Open a local or SSH workspace image so you can inspect screenshots and other image files. Pass its path in the current workspace; SSH paths must be workspace-relative POSIX paths. The image is retained for model context and history replay. Requires image input support from the current model.";
+pub const DESCRIPTION: &str = "Inspect a workspace image in model context.\n\nPass its path in the current workspace; SSH paths must be workspace-relative POSIX paths. The image is retained for model context and history replay. Requires image input support from the current model.";
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

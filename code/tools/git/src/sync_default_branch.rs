@@ -27,7 +27,7 @@ pub struct GitSyncDefaultBranchInput {
 pub fn definition() -> ToolDefinition {
     ToolDefinition::json(
         NAME,
-        "Synchronize this workspace branch with the configured default branch.",
+        const { pl_agent_tool::checked_tool_description("Synchronize this workspace branch with the configured default branch.") },
         input_schema_for::<GitSyncDefaultBranchInput>(),
     )
     .expect("valid Git tool definition")

@@ -51,17 +51,16 @@ pub enum ReadEncoding {
 
 /// Structured invocation error exposed as the second return value of Lua pcall.
 #[derive(Debug, serde::Serialize, thiserror::Error)]
-#[error("{message}")]
+#[error("{diagnostic}")]
 pub struct ProcessError {
-    pub code: String,
-    pub message: String,
+    #[serde(flatten)]
+    pub diagnostic: pl_agent_tool::ToolDiagnostic,
 }
 
 impl ProcessError {
     pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
-            code: code.into(),
-            message: message.into(),
+            diagnostic: pl_agent_tool::ToolDiagnostic::new(code, message),
         }
     }
 }
@@ -201,6 +200,7 @@ pub(crate) fn install<H: ToolHost>(
     handoffs: Arc<RwLock<()>>,
     running: Arc<RwLock<bool>>,
     cancellation: tokio_util::sync::CancellationToken,
+    raw: bool,
 ) -> mlua::Result<()> {
     let proc = lua.create_table()?;
     let wrap: Function = lua
@@ -241,9 +241,24 @@ pub(crate) fn install<H: ToolHost>(
                 let cancellation = cancellation.clone();
                 let running = running.clone();
                 async move {
+                    let raised = |mut error: ProcessError| {
+                        error.diagnostic.suggestion.get_or_insert_with(|| {
+                            "Check the process handle and the operation's arguments before retrying.".into()
+                        });
+                        let diagnostic = super::diagnostic::host_failure(
+                            &format!("proc.{}", method.name()),
+                            error.diagnostic.clone(),
+                            raw,
+                        );
+                        let value = super::lua_error_value(&lua, &error)?;
+                        if let Value::Table(table) = &value {
+                            super::diagnostic::remember(&lua, table, diagnostic)?;
+                        }
+                        Ok((false, value))
+                    };
                     let call = match method.parse(&lua, args) {
                         Ok(call) => call,
-                        Err(error) => return Ok((false, super::lua_error_value(&lua, &error)?)),
+                        Err(error) => return raised(error),
                     };
                     let lifetime =
                         matches!(call, ProcessCall::Wait { .. }).then(CancellationToken::new);
@@ -257,25 +272,13 @@ pub(crate) fn install<H: ToolHost>(
                     };
                     let result = match result {
                         Ok(result) => result,
-                        Err(error) => return Ok((false, super::lua_error_value(&lua, &error)?)),
+                        Err(error) => return raised(error),
                     };
                     let ProcessOutput {
-                        mut value,
+                        value,
                         wait_lifetime,
                         observation,
                     } = result;
-                    match method {
-                        Method::Ps => super::projection::process_status(&mut value),
-                        Method::Wait => {
-                            // An observation timeout is not a terminal process result.
-                            if value.get("timedOut").and_then(serde_json::Value::as_bool)
-                                != Some(true)
-                            {
-                                super::projection::process_row(&mut value);
-                            }
-                        }
-                        _ => {}
-                    }
                     // proc observes an existing task, not a new nested invocation. There is
                     // no forwarding candidate here unless the owner can prove another receipt
                     // covers the program's return value.
@@ -293,7 +296,7 @@ pub(crate) fn install<H: ToolHost>(
                             return std::future::pending().await;
                         }
                         if let Err(error) = confirmed {
-                            return Ok((false, super::lua_error_value(&lua, &error)?));
+                            return raised(error);
                         }
                     }
                     Ok((true, Value::Nil))

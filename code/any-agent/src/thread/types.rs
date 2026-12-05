@@ -1401,6 +1401,19 @@ pub enum ToolOutcome {
     Failed(Arc<crate::tool::opaque::ToolError>),
 }
 
+impl ToolOutcome {
+    pub fn diagnostic(&self) -> Option<pl_agent_tool::ToolDiagnostic> {
+        let error = match self {
+            Self::Succeeded => return None,
+            Self::Failed(error) => return Some(error.diagnostic()),
+            Self::Cancelled => ThreadError::Cancelled,
+            Self::TimedOut => ThreadError::TaskTimedOut,
+            Self::Interrupted => ThreadError::TaskInterrupted,
+        };
+        Some(error.tool_diagnostic())
+    }
+}
+
 /// One execution's terminal fact after the Thread owner committed its delivery.
 #[derive(Debug)]
 pub struct ToolCompletion {
@@ -1496,10 +1509,10 @@ pub enum TurnState {
 #[serde(rename_all = "camelCase")]
 pub struct TurnRecord {
     /// Measured execution time; interrupted recovery may have no final duration.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub elapsed_ms: Option<u64>,
     /// Input whose execution opened this Turn, including attempts that fail before model admission.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_id: Option<String>,
     pub turn_id: String,
     pub state: TurnState,
@@ -1714,7 +1727,7 @@ pub enum ThreadError {
 
 impl ThreadError {
     /// Stable model-facing error code for Native controls and process capabilities.
-    pub fn control_error_code(&self) -> &'static str {
+    pub fn control_error_code(&self) -> &str {
         match self {
             Self::TaskNotFound { .. } => "not_found",
             Self::TaskAccessDenied | Self::TaskAccessExpired | Self::ToolPermissionRevoked => {
@@ -1743,6 +1756,13 @@ impl ThreadError {
             Self::StoragePressure => "capacity_unavailable",
             Self::Tool(error) => error.control_error_code(),
             _ => "execution_failed",
+        }
+    }
+
+    pub fn tool_diagnostic(&self) -> pl_agent_tool::ToolDiagnostic {
+        match self {
+            Self::Tool(error) => error.diagnostic(),
+            _ => pl_agent_tool::ToolDiagnostic::new(self.control_error_code(), self.to_string()),
         }
     }
 

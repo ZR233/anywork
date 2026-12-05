@@ -92,6 +92,7 @@ async fn arguments_fail_before_effects_and_output_encoding_does_not_retry() {
             .await;
         if fail {
             let error = output.unwrap_err();
+            assert_eq!(error.control_error_code(), "execution_failed");
             let error = error.source.downcast_ref::<JsonOutputError>().unwrap();
             assert_eq!(error.tool, "encode");
             assert_eq!(error.source.to_string(), "observed encoding failure");
@@ -102,6 +103,30 @@ async fn arguments_fail_before_effects_and_output_encoding_does_not_retry() {
         assert_eq!(encodes.load(Ordering::SeqCst), 1);
         tool.close().await.unwrap();
     }
+}
+
+#[test]
+fn wrapped_argument_diagnostic_survives_receipt_serialization() {
+    #[derive(Debug, thiserror::Error)]
+    #[error("adapter rejected the input: {0}")]
+    struct Wrapped(#[source] ArgumentError);
+
+    let wrapped = Wrapped(
+        typed::decode_json::<Args>(r#"{"value":false}"#)
+            .err()
+            .unwrap(),
+    );
+    let error = ToolError::new(wrapped);
+    assert!(error.source.is::<Wrapped>());
+    let diagnostic = error.diagnostic();
+    assert_eq!(diagnostic.code, "invalid_argument");
+    assert_eq!(diagnostic.path.as_deref(), Some("value"));
+    assert!(diagnostic.message.contains("invalid type"));
+    assert!(diagnostic.suggestion.is_some());
+
+    let saved = serde_json::to_value(error).unwrap();
+    let recovered: ToolError = serde_json::from_value(saved).unwrap();
+    assert_eq!(recovered.diagnostic(), diagnostic);
 }
 
 #[derive(Debug, thiserror::Error)]

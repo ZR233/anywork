@@ -3,12 +3,12 @@ use pl_patch::{PatchBackend, PatchFailure, PatchOutput, PatchReport};
 use std::marker::PhantomData;
 
 pub const NAME: &str = "apply_patch";
-pub const DESCRIPTION: &str = "Edit files with a complete Codex-style patch from *** Begin Patch through *** End Patch. An optional *** Domain: <domain> line goes immediately after *** Begin Patch. Omit it for workspace. In an SSH session, use host for the Studio machine or choose another available domain from Platform. Each file operation uses *** Add File: <path>, *** Delete File: <path>, or *** Update File: <path> (optionally followed by *** Move to: <path>). In update hunks, prefix context with a space, deleted lines with `-`, and added lines with `+`. Preserve any leading `-` or `+` that belongs to the file content. Use this format instead of unified diff, *** File: metadata, or natural-language edit instructions. If a patch fails, read the target file again and build a smaller patch from the current content.";
+pub const DESCRIPTION: &str = "Apply one patch to create, update, move or delete files.\n\nSubmit a complete patch from *** Begin Patch through *** End Patch. An optional *** Domain: <domain> line goes immediately after *** Begin Patch. Omit it for workspace. In an SSH session, use host for the Studio machine or choose another available domain from Platform. Each file operation uses *** Add File: <path>, *** Delete File: <path>, or *** Update File: <path> (optionally followed by *** Move to: <path>). In update hunks, prefix context with a space, deleted lines with `-`, and added lines with `+`. Preserve any leading `-` or `+` that belongs to the file content. Use this format instead of unified diff, *** File: metadata, or natural-language edit instructions. If a patch fails, read the target file again and build a smaller patch from the current content.";
 
 pub fn definition() -> pl_agent_tool::ToolDefinition {
     pl_agent_tool::ToolDefinition::grammar(
         NAME,
-        DESCRIPTION,
+        const { pl_agent_tool::checked_tool_description(DESCRIPTION) },
         "lark",
         pl_patch::APPLY_PATCH_LARK_GRAMMAR,
     )
@@ -54,11 +54,14 @@ impl<B> Default for ApplyPatchTool<B> {
         Self {
             definition: pl_agent_tool::ToolDefinition::grammar(
                 NAME,
-                "Edit files at the bound workspace with a complete Codex-style patch from \
-                 *** Begin Patch through *** End Patch. The domain is workspace. You may \
-                 put *** Domain: workspace immediately after *** Begin Patch. Use \
-                 *** Add File: <path>, *** Delete File: <path>, or *** Update File: <path> \
-                 (optionally followed by *** Move to: <path>).",
+                const {
+                    pl_agent_tool::checked_tool_description(
+                        "Apply a patch to create, update, move or delete files in the bound workspace.\n\n\
+                         Submit a complete patch from *** Begin Patch through *** End Patch. You may put \
+                         *** Domain: workspace immediately after *** Begin Patch. Use *** Add File: <path>, \
+                         *** Delete File: <path>, or *** Update File: <path> (optionally followed by *** Move to: <path>).",
+                    )
+                },
                 "lark",
                 pl_patch::APPLY_PATCH_LARK_GRAMMAR,
             )

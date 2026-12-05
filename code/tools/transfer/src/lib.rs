@@ -218,7 +218,7 @@ impl<P> TransferFileTool<P> {
 }
 impl<P: TransferPort> TypedTool for TransferFileTool<P> {
     const NAME: &'static str = TRANSFER_FILE_TOOL;
-    const DESCRIPTION: &'static str = "Transfer an authorized file between host and workspace, or explicitly resume a transfer by ID. Payload bytes stay outside tool JSON. The default destination is the target session uploads directory; existing files are preserved unless replace_atomic is requested.";
+    const DESCRIPTION: &'static str = "Transfer files between the host and workspace, or resume an interrupted transfer.\n\nPayload bytes stay outside tool JSON. The default destination is the target session uploads directory; existing files are preserved unless replace_atomic is requested.";
     type Args = TransferArgs;
     /// The host owns and joins the execution, and cancels this token on explicit cancellation.
     type Context = CancellationToken;

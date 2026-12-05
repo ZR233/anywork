@@ -169,6 +169,29 @@ mod projection {
         assert!(wire["models"][0].get("pricing").is_none());
         assert!(wire["models"][0].get("evaluations").is_none());
 
+        for candidates in inventory.models.chunks(crate::DELEGATION_MODEL_DETAILS_MAX) {
+            let details = models
+                .get_delegation_models(GetDelegationModelsRequest {
+                    models: candidates
+                        .iter()
+                        .map(|candidate| identity(&candidate.account_id, &candidate.model_id))
+                        .collect(),
+                })
+                .await
+                .unwrap();
+            assert_eq!(details.catalog_revision, inventory.catalog_revision);
+            assert_eq!(details.results.len(), candidates.len());
+            for (result, candidate) in details.results.into_iter().zip(candidates) {
+                let DelegationModelResult::Found { detail, .. } = result else {
+                    panic!("listed candidate had no details: {result:?}");
+                };
+                assert_eq!(detail.account_id, candidate.account_id);
+                assert_eq!(detail.descriptor.model_id, candidate.model_id);
+                assert_eq!(detail.billing_kind, candidate.billing_kind);
+                assert!(detail.available);
+            }
+        }
+
         let batch = models
             .get_delegation_models(GetDelegationModelsRequest {
                 models: vec![

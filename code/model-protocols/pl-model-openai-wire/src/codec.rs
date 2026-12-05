@@ -22,7 +22,7 @@ pub static OPENAI_WIRE_CODEC: OpenAiWireCodec = OpenAiWireCodec {
     chat_only_body: None,
 };
 
-type ArgumentNormalizer = fn(&str, &str) -> Option<String>;
+type ArgumentNormalizer = fn(&Value, &str) -> Option<String>;
 type ChatBodyPolicy =
     fn(&EncodeHttpRequestInput<'_>, &mut serde_json::Map<String, Value>) -> Result<()>;
 
@@ -242,14 +242,37 @@ impl WireCodec for OpenAiWireCodec {
         })
     }
 
-    fn new_stream_decoder(&self, api: WireApi) -> Box<dyn WireStreamDecoder> {
+    fn new_stream_decoder(
+        &self,
+        api: WireApi,
+        request_body: &serde_json::Map<String, Value>,
+    ) -> Box<dyn WireStreamDecoder> {
+        let responses_argument_normalizer = self
+            .responses_argument_normalizer
+            .filter(|_| api == WireApi::Responses);
+        let tool_schemas = if responses_argument_normalizer.is_some() {
+            request_body
+                .get("tools")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter(|tool| tool["type"] == "function")
+                .filter_map(|tool| {
+                    Some((
+                        tool["name"].as_str()?.to_owned(),
+                        tool.get("parameters")?.clone(),
+                    ))
+                })
+                .collect()
+        } else {
+            Default::default()
+        };
         Box::new(OpenAiWireStreamDecoder {
             decoder: OpenAiStreamDecoder::new(VisibleOutputProtocol::of(api)),
             terminal_failure: false,
             chat_failure: None,
-            responses_argument_normalizer: self
-                .responses_argument_normalizer
-                .filter(|_| api == WireApi::Responses),
+            responses_argument_normalizer,
+            tool_schemas,
         })
     }
 }
@@ -259,6 +282,7 @@ struct OpenAiWireStreamDecoder {
     terminal_failure: bool,
     chat_failure: Option<ProviderFailure>,
     responses_argument_normalizer: Option<ArgumentNormalizer>,
+    tool_schemas: std::collections::BTreeMap<String, Value>,
 }
 
 impl WireStreamDecoder for OpenAiWireStreamDecoder {
@@ -290,18 +314,23 @@ impl WireStreamDecoder for OpenAiWireStreamDecoder {
     }
 }
 
-fn normalize_response_arguments(frame: &mut Value, normalize: ArgumentNormalizer) {
-    fn normalize_item(item: &mut Value, normalize: ArgumentNormalizer) {
+fn normalize_response_arguments(
+    frame: &mut Value,
+    tool_schemas: &std::collections::BTreeMap<String, Value>,
+    normalize: ArgumentNormalizer,
+) {
+    let normalize_item = |item: &mut Value| {
         if let (Some(name), Some(arguments)) = (item["name"].as_str(), item["arguments"].as_str())
-            && let Some(arguments) = normalize(name, arguments)
+            && let Some(schema) = tool_schemas.get(name)
+            && let Some(arguments) = normalize(schema, arguments)
         {
             item["arguments"] = Value::String(arguments);
         }
-    }
+    };
     match frame["type"].as_str() {
-        Some("response.function_call_arguments.done") => normalize_item(frame, normalize),
+        Some("response.function_call_arguments.done") => normalize_item(frame),
         Some("response.output_item.done") if frame["item"]["type"] == "function_call" => {
-            normalize_item(&mut frame["item"], normalize);
+            normalize_item(&mut frame["item"]);
         }
         Some("response.completed") => {
             if let Some(items) = frame
@@ -313,7 +342,7 @@ fn normalize_response_arguments(frame: &mut Value, normalize: ArgumentNormalizer
                     .iter_mut()
                     .filter(|item| item["type"] == "function_call")
                 {
-                    normalize_item(item, normalize);
+                    normalize_item(item);
                 }
             }
         }
@@ -353,7 +382,7 @@ impl OpenAiWireStreamDecoder {
                 .into());
         }
         if let Some(normalize) = self.responses_argument_normalizer {
-            normalize_response_arguments(&mut value, normalize);
+            normalize_response_arguments(&mut value, &self.tool_schemas, normalize);
         }
         let mut failure = context.decode_failure(&value).or_else(|| {
             matches!(

@@ -1198,7 +1198,7 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
             native_tool(
                 "discover_tools",
                 "child-discover",
-                json!({"ids": ["skills_list", "skill_view"]}),
+                json!({"op":"details","ids": ["skills_list", "skill_view"]}),
             ),
         ),
         Step::tool_output(
@@ -1232,7 +1232,7 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
             native_tool(
                 "discover_tools",
                 "root-discover",
-                json!({"ids": ["skills_list", "skill_view", "spawn_agent"]}),
+                json!({"op":"details","ids": ["skills_list", "skill_view", "spawn_agent"]}),
             ),
         ),
         Step::tool_output(

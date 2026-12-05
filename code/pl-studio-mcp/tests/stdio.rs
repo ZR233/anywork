@@ -106,10 +106,7 @@ async fn production_stdio_official_client_catalog_results_concurrency_cancel_and
         calls_before_rejection
     );
     let success = service.call_tool(call(json!({"answer":42}))).await.unwrap();
-    assert_eq!(
-        success.structured_content,
-        Some(json!({"result":{"answer":42}}))
-    );
+    assert_eq!(success.structured_content, Some(json!({"answer":42})));
     assert_eq!(
         serde_json::to_value(&success.content).unwrap(),
         json!([{"type":"text", "text":"{\"answer\":42}"}]),
@@ -119,10 +116,7 @@ async fn production_stdio_official_client_catalog_results_concurrency_cancel_and
         .call_tool(call(json!({"error":true})))
         .await
         .unwrap();
-    assert_eq!(
-        error.structured_content,
-        Some(json!({"result":{"error":true}}))
-    );
+    assert_eq!(error.structured_content, Some(json!({"error":true})));
     assert_eq!(error.is_error, Some(true));
     let mut calls = tokio::task::JoinSet::new();
     for id in 0..16u64 {
@@ -132,10 +126,7 @@ async fn production_stdio_official_client_catalog_results_concurrency_cancel_and
             let CallToolResponse::Complete(response) = response else {
                 panic!("unexpected non-final response");
             };
-            assert_eq!(
-                response.structured_content,
-                Some(json!({"result":{"id":id}}))
-            );
+            assert_eq!(response.structured_content, Some(json!({"id":id})));
         });
     }
     tokio::time::timeout(TIMEOUT, async {
@@ -214,7 +205,7 @@ async fn production_stdio_returns_single_native_content_block_over_ipc() {
         assert_eq!(result.is_error, Some(is_error), "{content}");
         assert_eq!(
             result.structured_content,
-            Some(json!({"result":{"content":content,"error":is_error}})),
+            Some(json!({"content":content,"error":is_error})),
             "{content}"
         );
         assert_eq!(
@@ -236,7 +227,12 @@ async fn production_stdio_returns_single_native_content_block_over_ipc() {
             .call_tool(call(json!({"content":"text", "returnValue":value})))
             .await
             .unwrap();
-        assert_eq!(result.structured_content, Some(json!({"result":value})));
+        let expected = if value.is_object() {
+            value
+        } else {
+            json!({"result":value})
+        };
+        assert_eq!(result.structured_content, Some(expected));
         assert_eq!(
             serde_json::to_value(result.content).unwrap(),
             json!([{"type":"text","text":"first line\n第二行"}])
@@ -335,7 +331,7 @@ async fn production_stdio_interaction_state_uses_the_current_request_version() {
             assert_eq!(result.is_error, Some(false));
             assert_eq!(
                 result.structured_content,
-                Some(json!({"result":{"phase":phase,"interactionId":INTERACTION_ID}}))
+                Some(json!({"phase":phase,"interactionId":INTERACTION_ID}))
             );
             assert_eq!(
                 result.meta.unwrap().0["io.anywork/taskId"],
@@ -393,22 +389,22 @@ async fn production_stdio_hands_off_only_when_modern_requests_declare_tasks() {
                 panic!("client without current tasks capability must receive an ordinary receipt");
             };
             let structured = result.structured_content.unwrap();
-            let id = structured["result"]["taskId"]
+            let id = structured["taskId"]
                 .as_str()
                 .expect("ordinary receipt supplies the owner task ID for stdin and task tools");
             assert_eq!(
                 structured,
-                json!({"result": {
+                json!({
                     "taskId": id,
                     "status": "running",
                     "message": "Execution is owned by this instance. Query its original task through this MCP session."
-                }})
+                })
             );
             let meta = result.meta.unwrap();
             assert_eq!(meta.0["io.anywork/taskId"], id);
             assert_eq!(meta.0["io.anywork/callId"], id);
             let text = &result.content[0].as_text().unwrap().text;
-            assert_eq!(serde_json::from_str::<Value>(text).unwrap(), structured["result"]);
+            assert_eq!(serde_json::from_str::<Value>(text).unwrap(), structured);
             ordinary_ids.push(id.to_owned());
         }
         assert_ne!(ordinary_ids[0], ordinary_ids[1], "distinct accepted calls");
@@ -466,7 +462,7 @@ async fn production_stdio_hands_off_only_when_modern_requests_declare_tasks() {
             json!({
                 "resultType":"complete",
                 "content":[{"type":"text","text":"{\"output\":\"partial\"}"}],
-                "structuredContent":{"result":{"output":"partial"}},
+                "structuredContent":{"output":"partial"},
                 "isError":true,
                 "_meta":{
                     "io.anywork/callId":task.task_id,
@@ -517,7 +513,11 @@ async fn production_stdio_quick_error_and_task_query_share_original_result_proje
     tokio::time::timeout(TIMEOUT, async {
         let mut quick = call(json!({
             "track":"quick", "content":"image", "error":true,
-            "returnValue":{"output":"partial"}, "publicDetails":{"reason":"fixture"}
+            "returnValue":{"output":"partial"}, "publicDetails":{"reason":"fixture"},
+            "diagnostic":{
+                "code":"invalid_argument","message":"expected a string","path":"value",
+                "suggestion":"Pass the value as a JSON string."
+            }
         }));
         quick.meta = Some(with_tasks_meta());
         let CallToolResponse::Complete(result) = service.call_tool_once(quick).await.unwrap()
@@ -525,15 +525,19 @@ async fn production_stdio_quick_error_and_task_query_share_original_result_proje
             panic!("fast calls must return the original tool result");
         };
         let original = serde_json::to_value(result).unwrap();
-        assert_eq!(
-            original["structuredContent"],
-            json!({"result":{"output":"partial"}})
-        );
+        assert_eq!(original["structuredContent"], json!({"output":"partial"}));
         assert_eq!(original["isError"], true);
         assert_eq!(original["content"][0]["mimeType"], "image/gif");
         assert_eq!(
             original["_meta"]["io.anywork/details"],
             json!({"reason":"fixture"})
+        );
+        assert_eq!(
+            original["_meta"]["io.anywork/error"],
+            json!({
+                "code":"invalid_argument","message":"expected a string","path":"value",
+                "suggestion":"Pass the value as a JSON string."
+            })
         );
         let task_id = original["_meta"]["io.anywork/taskId"].as_str().unwrap();
         assert_eq!(original["_meta"]["io.anywork/callId"], task_id);

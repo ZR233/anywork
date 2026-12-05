@@ -16,9 +16,7 @@ pub(super) const MODEL: Definition = Definition {
         TokenPriceTier::flat(
             pl_model_wire::model::Decimal::from_parts(1, 0, 0, false, 1),
             pl_model_wire::model::Decimal::from_parts(5, 0, 0, false, 1),
-            Some(pl_model_wire::model::Decimal::from_parts(
-                1874919426, 2328306, 0, false, 18,
-            )),
+            Some(pl_model_wire::model::Decimal::from_parts(1, 0, 0, false, 2)),
             Some(pl_model_wire::model::Decimal::from_parts(
                 125, 0, 0, false, 3,
             )),
@@ -26,9 +24,7 @@ pub(super) const MODEL: Definition = Definition {
         TokenPriceTier::flat(
             pl_model_wire::model::Decimal::from_parts(2, 0, 0, false, 1),
             pl_model_wire::model::Decimal::from_parts(75, 0, 0, false, 2),
-            Some(pl_model_wire::model::Decimal::from_parts(
-                3749838852, 4656612, 0, false, 18,
-            )),
+            Some(pl_model_wire::model::Decimal::from_parts(2, 0, 0, false, 2)),
             Some(pl_model_wire::model::Decimal::from_parts(
                 25, 0, 0, false, 2,
             )),

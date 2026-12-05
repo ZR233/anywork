@@ -41,14 +41,32 @@ pub fn prepare_registration(
     )?)
 }
 
-fn core_json_text(input: &OpaquePayload) -> Result<&str, ArgumentError> {
-    if input.format() != "application/json" || input.version() != 1 {
+/// Validates the opaque format once at the tool boundary and borrows the original text.
+pub fn tool_input_text<'a>(
+    input: &'a OpaquePayload,
+    format: &str,
+) -> Result<&'a str, ArgumentError> {
+    if input.format() != format || input.version() != 1 {
         return Err(ArgumentError::UnsupportedPayload {
             format: input.format().to_owned(),
             version: input.version(),
+            expected_format: format.to_owned(),
+            expected_version: 1,
         });
     }
     Ok(input.content())
+}
+
+/// Extracts the original JSON document used by static and dynamic tool authors.
+pub fn json_input_text(input: &OpaquePayload) -> Result<&str, ArgumentError> {
+    tool_input_text(input, "application/json")
+}
+
+/// Decodes dynamic JSON tool arguments using the same contract as the static adapter.
+pub fn decode_tool_input<T: serde::de::DeserializeOwned>(
+    input: &OpaquePayload,
+) -> Result<T, ToolError> {
+    typed::decode_json(json_input_text(input).map_err(ToolError::new)?).map_err(ToolError::new)
 }
 
 fn native_error(error: InvocationError<ToolError>) -> ToolError {
@@ -101,7 +119,7 @@ where
 
     pub fn attach(self, tool: T) -> NativeTool<T> {
         NativeTool {
-            inner: self.inner.attach_input(tool, core_json_text),
+            inner: self.inner.attach_input(tool, json_input_text),
             output_definition: self.output_definition,
         }
     }
@@ -176,7 +194,7 @@ where
 
     pub fn attach(self, tool: T) -> JsonTool<T> {
         JsonTool {
-            inner: self.inner.attach_input(tool, core_json_text),
+            inner: self.inner.attach_input(tool, json_input_text),
             map_context: self.map_context,
             map_tool_error: self.map_tool_error,
         }
@@ -232,6 +250,9 @@ where
         input: OpaquePayload,
         context: CallContext,
     ) -> Result<ToolOutput, ToolError> {
+        if context.cancellation.is_cancelled() {
+            return Err(ToolError::new(crate::thread::ThreadError::Cancelled));
+        }
         let output = self
             .inner
             .execute(input, (self.map_context)(context))

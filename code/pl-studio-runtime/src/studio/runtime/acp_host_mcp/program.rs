@@ -46,7 +46,12 @@ impl Operation {
             Self::Discover => discover_tools::discover_tools_definition(),
             Self::Run => {
                 let description = format!(
-                    "Submit a Lua Program in `input` and return its task ID immediately. Reuse clientRequestId with identical source when recovering a lost receipt.\n\n{}",
+                    "{}\n\nReuse the same request ID and source when recovering a lost receipt.\n\n{}",
+                    const {
+                        pl_agent_tool::checked_tool_description(
+                            "Submit a Lua program and return its task ID immediately.",
+                        )
+                    },
                     pl_tool::lua::LuaTool::description_for_entry(
                         "anywork_discover_tools",
                         "anywork_task",
@@ -274,7 +279,7 @@ async fn project_result(
 ) -> HostResult {
     use any_agent::context::ContextContent;
     use base64::Engine as _;
-    let Err(error) = &result else {
+    if result.is_ok() {
         let Ok(output) = result else { unreachable!() };
         let mut reply = host_result(Ok(output.clone()));
         let Some(resources) = resources else {
@@ -303,12 +308,8 @@ async fn project_result(
         }
         reply.result = ToolResult::new(reply.result.tool_data().clone(), content);
         return reply;
-    };
-    let code = error.control_error_code();
-    HostResult::json(
-        json!({ "error": { "code": code, "message": error.to_string() } }),
-        true,
-    )
+    }
+    host_result(result)
 }
 
 pub(super) async fn get_call(
@@ -343,8 +344,7 @@ pub(super) async fn get_call(
                             .ok()
                             .and_then(|value| value.as_str().map(str::to_owned))
                             .ok_or(HostError::ResultUnavailable)?,
-                        code: failure.code.to_owned(),
-                        message: failure.message,
+                        diagnostic: Box::new(failure),
                         original,
                     }
                 }
@@ -460,7 +460,7 @@ mod tests {
         let call = get_call(&owner, receipt.id, CancellationToken::new()).await?;
         let HostCallState::ExecutionFailed {
             status,
-            code,
+            diagnostic,
             original,
             ..
         } = call.state
@@ -468,7 +468,7 @@ mod tests {
             anyhow::bail!("expected a failed Program query");
         };
         assert_eq!(status, "interrupted");
-        assert_eq!(code, "interrupted");
+        assert_eq!(diagnostic.code, "interrupted");
         assert!(original.is_error);
         assert_eq!(original.result.data(), Some(&json!({"partial":"retained"})));
         owner.close().await?;

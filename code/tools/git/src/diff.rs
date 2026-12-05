@@ -23,7 +23,7 @@ pub struct GitDiffInput {
 pub fn definition() -> ToolDefinition {
     ToolDefinition::json(
         NAME,
-        "Show git diff for this workspace.",
+        const { pl_agent_tool::checked_tool_description("Show git diff for this workspace.") },
         input_schema_for::<GitDiffInput>(),
     )
     .expect("valid Git tool definition")

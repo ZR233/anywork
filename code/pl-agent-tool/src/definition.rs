@@ -265,6 +265,11 @@ impl ToolDefinition {
         &self.description
     }
 
+    /// The first description line states when to choose this tool and what it does.
+    pub fn summary(&self) -> &str {
+        summary_line(&self.description)
+    }
+
     /// Returns the declared input contract.
     pub fn input(&self) -> &InputFormat {
         &self.input
@@ -284,4 +289,57 @@ impl fmt::Debug for ToolDefinition {
             .field("has_output_schema", &self.output_schema.is_some())
             .finish()
     }
+}
+
+/// Maximum length of the authored discovery summary, in Unicode scalar values.
+pub const MAX_TOOL_SUMMARY_CHARS: usize = 120;
+
+/// Checks a static description's summary at compile time when used from a const context.
+/// Detail lines are unrestricted. Dynamic third-party descriptions use the discovery preview.
+///
+/// ```
+/// use pl_agent_tool::checked_tool_description;
+/// const DESCRIPTION: &str = checked_tool_description(concat!(
+///     "一二三四五六七八九十", "一二三四五六七八九十", "一二三四五六七八九十",
+///     "一二三四五六七八九十", "一二三四五六七八九十", "一二三四五六七八九十",
+///     "一二三四五六七八九十", "一二三四五六七八九十", "一二三四五六七八九十",
+///     "一二三四五六七八九十", "一二三四五六七八九十", "一二三四五六七八九十",
+///     "\n\nDetailed usage and examples can continue in subsequent paragraphs.",
+/// ));
+/// assert_eq!(DESCRIPTION.lines().next().unwrap().chars().count(), 120);
+/// ```
+///
+/// ```compile_fail,E0080
+/// use pl_agent_tool::checked_tool_description;
+/// const _: &str = checked_tool_description(concat!(
+///     "1234567890123456789012345678901234567890",
+///     "1234567890123456789012345678901234567890",
+///     "1234567890123456789012345678901234567890。",
+/// ));
+/// ```
+pub const fn checked_tool_description(description: &'static str) -> &'static str {
+    let summary = summary_line(description);
+    let mut summary_chars = 0;
+    let mut index = 0;
+    while index < summary.len() {
+        if summary.is_char_boundary(index) {
+            summary_chars += 1;
+        }
+        index += 1;
+    }
+    assert!(
+        summary_chars <= MAX_TOOL_SUMMARY_CHARS,
+        "tool summary exceeds 120 Unicode characters; move usage details to the next paragraph"
+    );
+    description
+}
+
+const fn summary_line(description: &str) -> &str {
+    let description = description.trim_ascii_start();
+    let bytes = description.as_bytes();
+    let mut end = 0;
+    while end < bytes.len() && bytes[end] != b'\n' {
+        end += 1;
+    }
+    description.split_at(end).0.trim_ascii_end()
 }
