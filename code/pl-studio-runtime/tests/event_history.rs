@@ -218,24 +218,31 @@ async fn ordinary_question_answer_resumes_the_original_program_and_turn() -> Res
             if let ConversationEvent::Timeline(TimelinePatch::Append { items }) = event {
                 for item in items {
                     match item {
-                        TimelineItem::StandaloneTool { tool_name, payload_json, .. }
+                        TimelineItem::StandaloneTool { tool_name, deferred, .. }
                             if tool_name == "request_user_input" =>
                         {
-                            let payload: serde_json::Value = serde_json::from_str(&payload_json)?;
-                            let bodies = payload["bodies"].as_array().context("question bodies")?;
-                            for (position, expected) in [
+                            let event = deferred.context("deferred question contents")?;
+                            let item = feed.read_boundary_detail(event.event_id).await?;
+                            let TimelineItem::StandaloneTool { deferred: Some(detail), .. } = item
+                            else {
+                                anyhow::bail!("question detail lost its logical directory");
+                            };
+                            let catalog = detail.catalog.context("question directory reference")?;
+                            let answers = [
                                 GUI_QUESTION_HISTORY_STYLE_ANSWER,
                                 GUI_QUESTION_HISTORY_NOTES_ANSWER,
                                 GUI_QUESTION_HISTORY_LABEL_ANSWER,
-                            ]
-                            .into_iter()
-                            .enumerate()
-                            {
-                                let field = format!("tool.user-input.answer.{position}.0");
+                            ];
+                            let keys = (0..answers.len())
+                                .map(|position| format!("tool.user-input.answer.{position}.0"))
+                                .collect();
+                            let page = feed.read_event_contents(catalog, None, keys).await?;
+                            ensure!(page.contents.len() == answers.len() && page.next.is_none());
+                            for (body, expected) in page.contents.iter().zip(answers) {
+                                let window = feed.read_body_window(body, 0, 4096).await?;
                                 ensure!(
-                                    bodies.iter().any(|body| body["key"] == field
-                                        && body["inlineText"] == expected),
-                                    "the public question receipt lost answer {position}"
+                                    window.eof && window.text.as_deref() == Some(expected),
+                                    "the public question receipt lost an original answer"
                                 );
                             }
                             saw_question = true;
