@@ -3,7 +3,7 @@ use crate::{model::ModelDefinition, protocol::ProtocolEndpoint};
 /// 完成引用校验后可直接创建模型 account 的角色路由。
 #[derive(Debug, Clone)]
 pub struct ResolvedModelRoute {
-    pub pricing_mode: crate::model::PricingMode,
+    pub billing_context: crate::model::BillingContext,
     pub role: AgentRoleId,
     pub account_id: AccountId,
     pub endpoint: ProtocolEndpoint,
@@ -21,6 +21,7 @@ impl ResolvedModelRoute {
     pub fn with_service_tier(mut self, requested: Option<&str>) -> pl_protocol::Result<Self> {
         crate::service_tiers::validate(&self.model, requested)?;
         self.service_tier = requested.map(str::to_owned);
+        self.billing_context.service_tier = self.service_tier.clone();
         Ok(self)
     }
 

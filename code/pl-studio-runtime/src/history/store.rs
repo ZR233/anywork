@@ -156,6 +156,10 @@ impl HistoryStore {
             let _ = writer.close().await;
             return Err(error);
         }
+        if let Err(error) = db::ensure_work_legacy_index(&writer).await {
+            let _ = writer.close().await;
+            return Err(error);
+        }
         let reader = match schema::connect(path, true, false).await {
             Ok(reader) => reader,
             Err(error) => {

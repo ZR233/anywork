@@ -24,7 +24,6 @@ ThreadWorkspace emptyConversationWorkspace(String threadId) => ThreadWorkspace(
     contextTokens: 0,
     contextWindow: 1,
     totalTokens: 0,
-    costLabel: '',
     activeSkills: [],
     activeMcpServers: [],
     activeLspServers: [],
@@ -69,11 +68,7 @@ SessionUsageSummary emptySessionUsage() => SessionUsageSummary(
     legacyIncomplete: false,
     countsOverflowed: false,
   ),
-  pricing: SessionUsagePricing(
-    incomplete: false,
-    estimatedCosts: [],
-    estimatedCacheSavings: [],
-  ),
+  pricing: UsagePricingSummary.empty,
 );
 
 SessionMetaSnapshot sessionMetaForWorkspace(ThreadWorkspace workspace) =>
@@ -147,10 +142,12 @@ class TestConversationFeed implements ConversationFeedHandle {
     int limit = 50,
   }) async => TimelinePrependOlder(items: [], hasMoreOlder: false);
   @override
-  Future<List<WorkGroupMember>> loadWorkGroupMembers({
+  Future<WorkGroupMemberPage> loadWorkGroupMembers({
     int? afterSeq,
     int? beforeSeq,
-  }) async => const [];
+    String? cursor,
+    int limit = 32,
+  }) async => WorkGroupMemberPage(members: const []);
   @override
   Future<BodyWindow> readBodyWindow({
     required BodyRef reference,
@@ -326,9 +323,7 @@ ConversationRuntimeUsage usageForRuntime(ThreadRuntimeView usage) =>
       inferenceCount: usage.inferenceCount,
       totalTokens: usage.totalTokens,
       cacheUsage: usage.cacheUsage,
-      estimatedCosts: usage.estimatedCosts,
-      estimatedCacheSavings: usage.estimatedCacheSavings,
-      hasUnpricedUsage: usage.hasUnpricedUsage,
+      costs: usage.costs,
       promptGeneration: usage.promptGeneration,
       promptCachePolicy: usage.promptCachePolicy,
       prefixChangedReason: null,

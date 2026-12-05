@@ -984,41 +984,11 @@ impl StudioThreadFactory {
                         "MCP server '{target_id}' is missing credentials"
                     );
                 }
-                self.ensure_mcp_authorization(owner, &resolved.authorization)?;
-                let configuration_changed = !owner.matches_servers(&resolved.servers);
-                owner.pause_projection();
-                owner.finish_preparation().await
-                    .map_err(|error| resource_error("finish MCP preparation before reconnect", error))?;
-                self.ensure_mcp_authorization(owner, &resolved.authorization)?;
-                owner.set_servers(resolved.servers.clone());
-                owner.publish_connecting(server_id, &self.services.product_events);
-                let effective_servers = resolved.servers
-                    .iter()
-                    .map(|(id, entry)| (id.clone(), entry.server.clone()))
-                    .collect();
-                let reset_scope = match server_id {
+                let reset = match server_id {
                     Some(id) => McpResetScope::Server { server_id: id.to_owned() },
                     None => McpResetScope::All,
                 };
-                let reset = owner.runtime.reset_authorized(
-                    reset_scope, effective_servers, resolved.authorization.clone()
-                ).await;
-                self.ensure_mcp_authorization(owner, &resolved.authorization)?;
-                if let Err(source) = reset {
-                    // A failed candidate must never be presented as a successful new session,
-                    // even if the old generation is retained by the runtime for cleanup.
-                    owner.publish_reconnect_failure(server_id, &self.services.product_events);
-                    if !configuration_changed {
-                        // The worker already stopped target admission in the retained
-                        // generation. This terminal projection lets later model steps keep
-                        // its remaining tools without preparing optional servers again.
-                        owner.resume_projection();
-                    }
-                    return Err(anyhow::Error::new(source)
-                        .context("MCP reconnect failed; the target remains unavailable"));
-                }
-                owner.resume_projection();
-                owner.update_snapshot(&self.services.product_events, true).await;
+                self.apply_mcp_snapshot(owner, &resolved, Some(reset)).await?;
                 let lease = self.acquire_mcp_owner_lease(owner).await?;
                 self.ensure_mcp_authorization(owner, &resolved.authorization)?;
                 Ok((resolved.catalog_revision, lease.generation().0, owner.read_snapshot()))
@@ -1103,35 +1073,63 @@ impl StudioThreadFactory {
             .map_err(|_| anyhow::anyhow!("failed to resolve Thread MCP configuration"))
     }
 
-    /// The caller holds command_lock and owns cancellation/closing selection.
+    /// The command lock serializes snapshot publication with discovery and reconnect.
     async fn apply_mcp_snapshot(
         &self,
         owner: &Arc<ThreadMcpOwner>,
         resolved: &ResolvedThreadMcpSnapshot,
+        reset: Option<McpResetScope>,
     ) -> Result<()> {
         self.ensure_mcp_authorization(owner, &resolved.authorization)?;
+        let configuration_changed = !owner.matches_servers(&resolved.servers);
         owner.pause_projection();
         tokio::select! {
             biased;
             () = owner.lifetime.cancellation.cancelled() => anyhow::bail!("member MCP is closing"),
             result = owner.finish_preparation() => result.map_err(|error| resource_error("finish previous Thread MCP preparation", error))?,
         }
+        self.ensure_mcp_authorization(owner, &resolved.authorization)?;
         owner.set_servers(resolved.servers.clone());
         let effective = resolved
             .servers
             .iter()
             .map(|(id, entry)| (id.clone(), entry.server.clone()))
             .collect();
-        let result = owner
-            .runtime
-            .reconcile_authorized(effective, resolved.authorization.clone())
-            .await;
-        // Check even when the lower layer rejected publication: supersession schedules the
-        // existing owner, but never silently retries or turns an old result into success.
-        self.ensure_mcp_authorization(owner, &resolved.authorization)?;
-        result?;
-        owner.resume_projection();
-        owner.refresh_snapshot(&self.services.product_events).await;
+        let authorization = resolved.authorization.clone();
+        let events = &self.services.product_events;
+        if let Some(reset) = reset {
+            let target = match &reset {
+                McpResetScope::Server { server_id } => Some(server_id.clone()),
+                McpResetScope::All => None,
+            };
+            owner.publish_connecting(target.as_deref(), events);
+            let result = owner
+                .runtime
+                .reset_authorized(reset, effective, authorization)
+                .await;
+            self.ensure_mcp_authorization(owner, &resolved.authorization)?;
+            if let Err(source) = result {
+                owner.publish_reconnect_failure(target.as_deref(), events);
+                if !configuration_changed {
+                    // Unchanged peer definitions still describe the retained generation.
+                    owner.resume_projection();
+                }
+                return Err(anyhow::Error::new(source)
+                    .context("MCP reconnect failed; the target remains unavailable"));
+            }
+            owner.resume_projection();
+            owner.update_snapshot(events, true).await;
+        } else {
+            let result = owner
+                .runtime
+                .reconcile_authorized(effective, authorization)
+                .await;
+            // A superseded update schedules reconciliation through the same owner.
+            self.ensure_mcp_authorization(owner, &resolved.authorization)?;
+            result?;
+            owner.resume_projection();
+            owner.refresh_snapshot(events).await;
+        }
         self.ensure_mcp_authorization(owner, &resolved.authorization)
     }
 
@@ -1147,7 +1145,7 @@ impl StudioThreadFactory {
             .map_err(|_| anyhow::anyhow!("failed to read MCP settings revision"))?
             .revision;
         let resolved = self.resolve_mcp_owner_snapshot(owner)?;
-        self.apply_mcp_snapshot(owner, &resolved).await?;
+        self.apply_mcp_snapshot(owner, &resolved, None).await?;
         owner.mark_settings_revision(settings_revision);
         Ok(resolved)
     }

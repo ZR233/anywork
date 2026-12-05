@@ -2077,6 +2077,8 @@ Future<void> _ensureModelExpanded(WidgetTester tester, String id) async {
   );
   if (!controller.isExpanded) {
     await tester.ensureVisible(title);
+    await tester.pump();
+    expect(title.hitTestable(), findsOneWidget);
     await tester.tap(title);
   }
   await pumpClientUntil(

@@ -945,6 +945,7 @@ impl StreamCompletionAccumulator {
         }
         let (usage, usage_is_terminal) = self.latest_usage.take().unwrap_or_default();
         let mut response = CompletionResponse {
+            legacy_accounting: None,
             settlements: Vec::new(),
             response_id: self.response_id.take(),
             content,

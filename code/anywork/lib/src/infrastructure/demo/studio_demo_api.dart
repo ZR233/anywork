@@ -1,3 +1,15 @@
+import 'package:anywork_client/statistics.dart'
+    show
+        BillingPolicy,
+        StatisticsHealth,
+        CostTotals,
+        CostCoverage,
+        CostCompleteness,
+        CurrencyTotal,
+        UsageCostSummary;
+
+import '../../domain/models/cost_ledger.dart';
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
@@ -44,7 +56,6 @@ ThreadRuntimeView _emptyRuntimeView() {
     contextTokens: 0,
     contextWindow: 0,
     totalTokens: 0,
-    costLabel: '',
     activeSkills: [],
     activeMcpServers: [],
     activeLspServers: [],
@@ -423,7 +434,8 @@ class DemoStudioTransport extends StudioTransport
         AccountConfigurationPort,
         AccountModelsPort,
         AccountUsagePort,
-        AcpPort {
+        AcpPort,
+        CostLedgerPort {
   @override
   Future<RecoveryStateSnapshot> retryRecovery() async => _demoRecoveryState();
 
@@ -436,6 +448,38 @@ class DemoStudioTransport extends StudioTransport
   }) : _accountCatalog = accountCatalog;
 
   final ClientScope contentScope;
+
+  @override
+  Future<CostLedgerProjection> readCostLedger(CostLedgerQuery query) async {
+    final current = _demoSessionCosts(query.sessionId ?? 'thread-main');
+    final recordedAt = _fixtureTime.millisecondsSinceEpoch ~/ 1000;
+    final inRange =
+        query.startUtc == null ||
+        recordedAt >= query.startUtc! && recordedAt < query.endUtc!;
+    final cost = inRange ? current.cost?.costs : null;
+    return (
+      revision: BigInt.from(current.revision),
+      costs: cost ?? CostSummary.empty,
+      health: const StatisticsHealth(),
+      groups: [
+        if (cost != null)
+          (
+            costs: cost,
+            id: switch (query.groupBy) {
+              UsageCostGroupBy.model => 'gpt-5.5',
+              UsageCostGroupBy.account =>
+                (_accounts ?? [_demoDefaultAccount()]).first.id,
+              UsageCostGroupBy.agent => current.rootThreadId,
+              UsageCostGroupBy.purpose => 'main',
+              UsageCostGroupBy.utcDay => null,
+            },
+            utcDay: query.groupBy == UsageCostGroupBy.utcDay
+                ? recordedAt ~/ 86400
+                : null,
+          ),
+      ],
+    );
+  }
 
   /// 目录分页窗口的页大小；Driver 模式填充大量历史会话以验收触底加载。
   static const int directoryPageSize = 20;
@@ -668,7 +712,8 @@ class DemoStudioTransport extends StudioTransport
                     account.id ==
                     (_defaultAccountId ?? accounts.firstOrNull?.id),
                 billingKind: account.billingKind,
-                billingKindOverride: account.billingKindOverride,
+                billingPolicy: account.billingPolicy,
+                billingPolicyOverride: account.billingPolicyOverride,
                 credentialReady:
                     account.hasBearerToken || !account.credentialRequired,
                 usageQueryRevision: account.usageQueryRevision,
@@ -693,6 +738,8 @@ class DemoStudioTransport extends StudioTransport
                 brandKey: account.template?.wire ?? '',
                 displayEndpoint: null,
                 isDefault: false,
+                billingPolicy: account.billingPolicy,
+                billingPolicyOverride: account.billingPolicy,
                 acpEnabled: account.enabled,
                 acpConnectionRevision: account.connectionRevision,
                 acpTemplate: account.template,
@@ -1614,18 +1661,11 @@ class DemoStudioTransport extends StudioTransport
         cost: switch (rootThreadId) {
           'thread-main' => const SessionCostView(
             rootThreadId: 'thread-main',
-            estimatedCosts: [
-              RuntimeCostView(currency: 'CNY', amount: 0.14),
-              RuntimeCostView(currency: 'USD', amount: 0.02),
-            ],
-            hasUnpricedUsage: false,
-            hasIncompleteUsage: false,
+            costs: _demoMainCosts,
           ),
           'thread-alt' => const SessionCostView(
             rootThreadId: 'thread-alt',
-            estimatedCosts: [],
-            hasUnpricedUsage: true,
-            hasIncompleteUsage: false,
+            costs: _demoAltCosts,
           ),
           _ => null,
         },
@@ -2303,12 +2343,7 @@ class DemoStudioTransport extends StudioTransport
           cacheReadTokens: 8860,
           hitRate: 0.4,
         ),
-        estimatedCosts: [
-          RuntimeCostView(currency: 'CNY', amount: 0.13),
-          RuntimeCostView(currency: 'USD', amount: 0.02),
-        ],
-        estimatedCacheSavings: [RuntimeCostView(currency: 'CNY', amount: 0.05)],
-        costLabel: '￥0.13 + \$0.02',
+        costs: _demoMainCosts,
         activeSkills: ['flutter-apply-architecture-best-practices'],
         activeMcpServers: ['dart'],
         activeLspServers: ['rust-analyzer'],
@@ -2356,8 +2391,7 @@ class DemoStudioTransport extends StudioTransport
         contextWindow: 128000,
         maxContextWindow: 128000,
         totalTokens: 512,
-        estimatedCosts: const [RuntimeCostView(currency: 'CNY', amount: 0.01)],
-        costLabel: '￥0.01',
+        costs: _demoAltCosts,
         activeSkills: const [],
         activeMcpServers: const ['dart'],
         activeLspServers: const [],
@@ -2479,6 +2513,9 @@ class DemoStudioTransport extends StudioTransport
       args: account.args ?? const [],
       env: account.env,
       enabled: account.enabled,
+      billingPolicy: account.billingPolicy == null
+          ? previous?.billingPolicy
+          : account.billingPolicy!.value,
       documentRevision:
           (previous?.documentRevision ?? BigInt.zero) + BigInt.one,
       connectionRevision: identityChanged
@@ -3443,8 +3480,8 @@ class DemoStudioTransport extends StudioTransport
           p.bearerToken,
           p.hasBearerToken,
           p.defaultModelId,
-          p.billingKind,
-          p.billingKindOverride,
+          p.billingPolicy,
+          p.billingPolicyOverride,
           p.modelEnabledOverrides,
           [
             for (final m in p.customModels)
@@ -5908,7 +5945,7 @@ class DemoStudioTransport extends StudioTransport
     final fields = <String, String>{};
     for (var i = 0; i < payload.questions.length; i++) {
       final question = payload.questions[i];
-      if (question.isSecret) continue;
+
       final prefix = 'tool.user-input.question.$i';
       fields['$prefix.header'] = question.header;
       fields['$prefix.body'] = question.question;
@@ -5955,21 +5992,17 @@ class DemoStudioTransport extends StudioTransport
                 'interactionId': interaction.id,
                 'questions': [
                   for (final question in payload.questions)
-                    {
-                      'id': question.id,
-                      'isSecret': question.isSecret,
-                      'optionCount': question.options.length,
-                    },
+                    {'id': question.id, 'optionCount': question.options.length},
                 ],
                 'state': {
                   'kind': 'resolved',
                   'answers': [
                     for (final question in payload.questions)
-                      {
-                        'questionId': question.id,
-                        'answerCount': answers[question.id]?.length ?? 0,
-                        'redacted': question.isSecret,
-                      },
+                      if (answers[question.id]?.isNotEmpty ?? false)
+                        {
+                          'questionId': question.id,
+                          'answerCount': answers[question.id]!.length,
+                        },
                   ],
                 },
               },
@@ -6104,9 +6137,9 @@ class DemoStudioTransport extends StudioTransport
   }
 
   @override
-  Future<SettingsCommandReply> setAccountBillingKind(
+  Future<SettingsCommandReply> setAccountBillingPolicy(
     String accountId,
-    BillingKind? billingKind, {
+    BillingPolicy? billingPolicy, {
     required OperationId operationId,
   }) async {
     final before = _demoSettingsState();
@@ -6117,8 +6150,8 @@ class DemoStudioTransport extends StudioTransport
           a
         else
           a.copyWith(
-            billingKindOverride: billingKind,
-            billingKind: billingKind ?? BillingKind.unknown,
+            billingPolicyOverride: billingPolicy,
+            billingPolicy: billingPolicy ?? account.inferredBillingPolicy,
           ),
     ];
     _settingsRevision += 1;
@@ -7580,7 +7613,7 @@ final theme = pureStudioTheme();
               id: agentSessionPlanConfirmationQuestionId,
               header: 'Plan',
               question: document.markdown,
-              isSecret: false,
+
               options: [
                 UserQuestionOptionView(
                   label: agentSessionPlanApproveAnswer,
@@ -7664,7 +7697,7 @@ final theme = pureStudioTheme();
                       id: 'driver-question',
                       header: 'Driver',
                       question: 'Continue?',
-                      isSecret: false,
+
                       options: [],
                     ),
                   ],
@@ -7758,3 +7791,45 @@ SkillsStateSnapshot _demoSkillsState(
     ),
   );
 }
+
+const _demoMainCosts = CostSummary(
+  standard: CostTotals(
+    completeness: CostCompleteness.complete,
+    coverage: CostCoverage.empty,
+    amounts: [
+      CurrencyTotal(
+        currency: 'CNY',
+        knownAmount: '0.14',
+        estimatedAmount: '0.14',
+      ),
+      CurrencyTotal(
+        currency: 'USD',
+        knownAmount: '0.02',
+        estimatedAmount: '0.02',
+      ),
+    ],
+  ),
+  actual: CostTotals(
+    completeness: CostCompleteness.completeZero,
+    coverage: CostCoverage.empty,
+    amounts: [],
+  ),
+);
+const _demoAltCosts = CostSummary(
+  standard: CostTotals(
+    completeness: CostCompleteness.complete,
+    coverage: CostCoverage.empty,
+    amounts: [
+      CurrencyTotal(
+        currency: 'CNY',
+        knownAmount: '0.01',
+        estimatedAmount: '0.01',
+      ),
+    ],
+  ),
+  actual: CostTotals(
+    completeness: CostCompleteness.unknown,
+    coverage: CostCoverage.empty,
+    amounts: [],
+  ),
+);

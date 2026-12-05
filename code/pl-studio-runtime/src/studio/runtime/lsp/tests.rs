@@ -206,6 +206,98 @@ async fn cold_reads_and_reset_preserve_binding_then_hot_reset_applies_configurat
     env.shutdown().await
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn native_and_acp_assemblies_share_the_canonical_directory_and_release_independently()
+-> Result<()> {
+    use crate::studio::thread_factory::AcpWorkspaceRequest;
+    use pl_lsp::query::{LspQuery, LspQueryOperation};
+
+    let env = ProjectFixture::new().await?;
+    env.install_lsp_fixture("shared workspace").await?;
+    let native = env.create_active().await?;
+    wait_thread_lsp(&env.runtime, &native.id, |state| {
+        state.servers.iter().any(|server| server.phase == "ready")
+    })
+    .await?;
+    let logical_root = env.root.with_file_name("workspace-alias");
+    std::os::unix::fs::symlink(&env.root, &logical_root)?;
+    let canonical = dunce::canonicalize(&env.root)?;
+    let source = canonical.join("source.fixture");
+    tokio::fs::write(&source, "source\n").await?;
+
+    let factory = &env.runtime.thread_factory;
+    let project = env.runtime.project_record(&env.project_id).await?;
+    let config = env.runtime.config_runtime.read()?.config;
+    let member = "acp-lsp-equivalent-path";
+    let usage = factory.reserve_workspace_use(member, &project).await?;
+    let cancellation = tokio_util::sync::CancellationToken::new();
+    let acp = factory
+        .prepare_acp_workspace(AcpWorkspaceRequest {
+            id: member,
+            project: &project,
+            business_root: logical_root
+                .to_str()
+                .context("workspace alias is not UTF-8")?,
+            usage: &usage,
+            session_mode: crate::ThreadWorkspaceMode::Local,
+            config: &config,
+            cancellation: &cancellation,
+        })
+        .await?;
+    let acp = acp.lsp.context("ACP did not acquire an LSP lease")?;
+    let native_binding = factory
+        .binding_snapshot(&native.id)
+        .context("Native LSP binding")?;
+    let lease = native_binding.lsp_lease.context("Native LSP lease")?;
+    assert!(lease.is_bound_to(&acp.registry, acp.paths.workspace_root()));
+    assert_eq!(acp.paths.workspace_root(), canonical);
+
+    env.runtime.probe_lsp_server(&env.project_id).await?;
+    assert!(
+        acp.registry
+            .has_ready_servers(acp.paths.workspace_root())
+            .await
+    );
+    env.runtime
+        .session_of(&native.id)
+        .context("Native owner")?
+        .close(&native.id)
+        .await?;
+    let result = acp
+        .registry
+        .query_in_workspace(
+            acp.paths.workspace_root(),
+            LspQuery {
+                language_id: Some("fixture".into()),
+                operation: LspQueryOperation::Hover,
+                file_path: Some(source),
+                line: Some(1),
+                character: Some(1),
+                query: None,
+                max_results: None,
+                server_id: Some("fixture".into()),
+            },
+        )
+        .await?;
+    assert!(result.result.contains("fixture hover"));
+    acp.lease.close().await?;
+    let probe = acp
+        .registry
+        .snapshots_for_workspace(acp.paths.workspace_root())
+        .await;
+    assert!(probe.iter().any(|server| server.id == "fixture"
+        && server.phase == pl_lsp::runtime::LspLifecyclePhase::Stopped));
+    env.runtime.archive_project(&env.project_id).await?;
+    assert!(
+        acp.registry
+            .snapshots_for_workspace(acp.paths.workspace_root())
+            .await
+            .is_empty()
+    );
+    env.shutdown().await
+}
+
 #[tokio::test]
 async fn thread_lsp_rejects_invalid_bindings_and_publishes_retirement() -> Result<()> {
     let env = ProjectFixture::new().await?;
@@ -387,7 +479,6 @@ async fn thread_lsp_cancellation_after_snapshot_commits_only_empty_projection() 
     let (entered, captured) = oneshot::channel();
     let (resume, released) = oneshot::channel();
     let source = PausedWorkspaceSnapshots {
-        registry: env.runtime.external_runtimes.lsp.clone(),
         server: "fixture",
         gate: Arc::new(Mutex::new(Some(HeldWorkspaceSnapshot {
             entered,

@@ -1,3 +1,5 @@
+import '../domain/models/cost_ledger.dart';
+
 import 'dart:async';
 
 import 'package:anywork_client/studio_client.dart';
@@ -28,6 +30,7 @@ class AppGraph {
     required StudioTransport transport,
     required StatisticsFeedPort statisticsFeed,
     required AgentStatisticsPort agentStatistics,
+    CostLedgerPort? costLedger,
     String? clientId,
     StudioUpdateApi? updateApi,
     bool updatesEnabled = false,
@@ -40,6 +43,9 @@ class AppGraph {
     this.fileDownloads,
     StudioStartupHost? startupHost,
   }) : startupHost = startupHost ?? ImmediateStudioStartupHost() {
+    this.costLedger =
+        costLedger ??
+        (transport is CostLedgerPort ? transport as CostLedgerPort : null);
     uiResources = scope.child('ui');
     final instanceId = clientId ?? 'app-${identityHashCode(this)}';
     final mutations = MutationBoard(clientId: instanceId);
@@ -97,6 +103,7 @@ class AppGraph {
   final Future<CloseReport> Function(ClientCloseBudget budget)
   closeLifecycleRoot;
   late final ClientScope uiResources;
+  late final CostLedgerPort? costLedger;
   final StudioStartupHost startupHost;
   final TimelineFileDownloadStart Function(String threadId)? fileDownloads;
   ValueListenable<StudioStartupPhase> get startupProgress =>

@@ -29,15 +29,22 @@ pub use pl_model_types::model::{
     ModelContextUnavailable, ModelInputCapability, ModelInputLimits, ModelInputSource,
     ModelMessages, ModelModality, ModelParameter, ModelParameterCandidateError,
     ModelParameterCandidateRequest, ModelPriceTierDto, ModelPricing, ModelPricingDto,
-    ModelPricingSnapshot, ModelSelectionGuide, ModelSelectionGuideError, ModelSelectionMeasurement,
-    ModelSelectionSource, ModelSelectionSourceKind, ModelType, ModelTypeExclusion,
-    ModelTypeSupport, ParameterWire, PricingError, PricingMode, PricingOutcome,
-    PromptCacheModelCapabilities, ReasoningInterleaved, ReasoningInterleavedField, ReasoningLevel,
-    RuntimeCostAmount, SELECTION_SOURCE_MAX, SELECTION_SUMMARY_MAX_CHARS, TokenPriceTier,
-    ToolCapabilities, UnpricedReason, UsageReport, WeeklyPriceAdjustment, WireAssignment,
+    ModelSelectionGuide, ModelSelectionGuideError, ModelSelectionMeasurement, ModelSelectionSource,
+    ModelSelectionSourceKind, ModelType, ModelTypeExclusion, ModelTypeSupport, ParameterWire,
+    PricingError, PromptCacheModelCapabilities, ReasoningInterleaved, ReasoningInterleavedField,
+    ReasoningLevel, SELECTION_SOURCE_MAX, SELECTION_SUMMARY_MAX_CHARS, TokenPriceTier,
+    ToolCapabilities, UsageReport, WeeklyPriceAdjustment, WireAssignment,
     wire_assignments_from_value,
 };
 
 pub use pl_model_types::model::{capabilities, parameter, pricing, usage};
 
 pub mod reasoning_fields;
+
+pub use pl_model_types::model::{
+    AccountTariff, AccountTariffDefinition, BillingContext, BillingPolicy, CanonicalModelId,
+    ChargeEvidence, CostAssessment, CostBreakdown, CostEvidence, CostKind, CostUnknownReason,
+    CostValue, Currency, Decimal, Money, OveragePolicy, StandardTariff, TariffSnapshot,
+    TariffSource, TariffSourceKind, UsageCosts, ZeroCostReason, account_usage, checked_add_decimal,
+    decimal_string, parse_decimal,
+};

@@ -39,7 +39,7 @@ async fn users_share_one_service_and_final_close_serializes_reacquisition() -> a
     let root = tempfile::tempdir()?;
     fixture(root.path(), 0).await?;
     let registry = LspRuntimeRegistry::new();
-    let view = registry.execution_scope("local");
+    let view = registry.execution_scope_for(&executor)?;
     let observed: anyhow::Result<()> = async {
         let primary_host = host(&executor, root.path())?;
         let primary_owner = Arc::downgrade(&primary_host);
@@ -48,7 +48,7 @@ async fn users_share_one_service_and_final_close_serializes_reacquisition() -> a
             .await?;
         let clone = first.clone();
         let second = registry
-            .execution_scope("local")
+            .execution_scope_for(&executor)?
             .acquire_workspace(root.path(), Some(host(&executor, root.path())?), None)
             .await?;
         tokio::time::timeout(Duration::from_secs(20), first.wait_initialized()).await??;
@@ -123,7 +123,7 @@ async fn interrupted_initialization_drop_is_tracked_until_global_shutdown() -> a
     let root = tempfile::tempdir()?;
     fixture(root.path(), 60).await?;
     let registry = LspRuntimeRegistry::new();
-    let view = registry.execution_scope("local");
+    let view = registry.execution_scope_for(&executor)?;
     let primary_host = host(&executor, root.path())?;
     let owner = Arc::downgrade(&primary_host);
     let lease = view

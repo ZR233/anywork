@@ -24,7 +24,6 @@ const statusEmptyRuntime = ThreadRuntimeView(
   contextTokens: 0,
   contextWindow: 0,
   totalTokens: 0,
-  costLabel: '',
   activeSkills: [],
   activeMcpServers: [],
   activeLspServers: [],
@@ -357,6 +356,7 @@ StudioContextProjection? statusContextProjection(Ref ref, String threadId) {
     (session) => StudioContextProjection.fromRuntime(
       threadId,
       session.runtime ?? statusEmptyRuntime,
+      pricing: session.meta?.usage.pricing,
       modelRoute: session.modelRoute,
       accounts: accounts,
       isBusy: session.activeTurn?.state.isBusy ?? false,

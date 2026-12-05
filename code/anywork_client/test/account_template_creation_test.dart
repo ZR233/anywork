@@ -21,7 +21,7 @@ const _catalog = AccountCatalogView(
       modelCatalogId: 'open-ai',
       protocol: 'open_ai',
       suggestedModelId: 'gpt-5.6',
-      defaultBillingKind: BillingKind.metered,
+      defaultBillingPolicy: BillingPolicy.metered(AccountTariff.standard()),
       supportsModelDiscovery: true,
       supportsUsageQuery: null,
     ),
@@ -35,7 +35,7 @@ const _catalog = AccountCatalogView(
       modelCatalogId: 'openai-compatible',
       protocol: 'open_ai_compatible',
       suggestedModelId: '',
-      defaultBillingKind: BillingKind.unknown,
+      defaultBillingPolicy: BillingPolicy.unknown(),
       supportsModelDiscovery: false,
       supportsUsageQuery: null,
     ),
@@ -151,7 +151,7 @@ AccountsTestRuntime _runtime(_Transport transport) {
 CreateAccountCommand _create(
   AccountTemplateView template, {
   AccountSecretCommand secret = const AccountSecretCommand.clear(),
-  BillingKind? billing,
+  BillingPolicy? billing,
 }) => CreateAccountCommand(
   identity: _identity,
   name: template.displayName,
@@ -159,7 +159,7 @@ CreateAccountCommand _create(
   templateId: template.id,
   baseUrl: template.baseUrl,
   secret: secret,
-  initialBillingKind: billing,
+  initialBillingPolicy: billing,
 );
 NativeAccountDetails _detail(AccountsTestRuntime runtime) =>
     runtime.domains.accounts.details(_identity).value.value!
@@ -225,7 +225,7 @@ void main() {
     expect(sent.protocol, 'open_ai_compatible');
     expect(sent.templateId, 'openai-compatible');
     expect(sent.customModels, isEmpty);
-    expect(sent.initialBillingKind, isNull);
+    expect(sent.initialBillingPolicy, isNull);
     expect(descriptor.suggestedModelId, isEmpty);
     expect(
       runtime.domains.accounts.state.value.templates.modelsFor(
@@ -251,12 +251,15 @@ void main() {
     final runtime = _runtime(transport);
     var entered = transport.calls.stream.first;
     var pending = runtime.domains.accounts.create(
-      _create(_catalog.template('open-ai')!, billing: BillingKind.noCharge),
+      _create(
+        _catalog.template('open-ai')!,
+        billing: const BillingPolicy.noCharge(),
+      ),
     );
     var call = await entered;
     expect(
-      (call.command as CreateAccountCommand).initialBillingKind,
-      BillingKind.noCharge,
+      (call.command as CreateAccountCommand).initialBillingPolicy,
+      const BillingPolicy.noCharge(),
     );
     call.complete(_snapshot(2, [_account(token: true)]));
     await pending;

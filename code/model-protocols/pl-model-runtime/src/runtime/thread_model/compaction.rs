@@ -14,11 +14,15 @@ use pl_model_types::{
 };
 
 const FORMAT: &str = "pl.model.compaction";
-pub(super) const NATIVE_CHECKPOINT_VERSION: u32 = 4;
+pub(super) const NATIVE_CHECKPOINT_VERSION: u32 = 5;
 
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct NativeCheckpoint {
+    /// Preserved v1 single-dimensional facts, never assigned to either current dimension.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legacy_accounting: Option<crate::completion::legacy_billing::LegacyInferenceAccountingV1>,
+
     timing: Option<crate::completion::InferenceTiming>,
     binding: super::receipt::ModelCallBinding,
     #[serde(default)]
@@ -304,6 +308,7 @@ impl ThreadModel {
         };
         let content = if let Some(item) = item {
             let content = serde_json::to_string(&NativeCheckpoint {
+                legacy_accounting: None,
                 timing,
                 binding: binding.clone(),
                 compatibility_family: self

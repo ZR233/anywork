@@ -14,8 +14,8 @@ use super::queue::{
 };
 use super::reader::export_history_originals_window;
 use super::types::{
-    CompletionCursorV3, EVENTS_SCHEMA_VERSION, EventBodyV3, EventSourceV3, EventV3,
-    ExecutionErrorV3, SealedMemberCutV3, TraceSummaryV3, format_utc_rfc3339,
+    CompletionCursorV4, EVENTS_SCHEMA_VERSION, EventBodyV4, EventSourceV4, EventV4,
+    ExecutionErrorV4, SealedMemberCutV4, TraceSummaryV4, format_utc_rfc3339,
 };
 use super::usage::{ThreadUsageInput, UsageAccumulator};
 use crate::history::{HistoryCut, HistoryReader};
@@ -82,7 +82,7 @@ struct WriterExitGuard {
 impl Drop for WriterExitGuard {
     fn drop(&mut self) {
         if !self.completed && self.queue.fatal_error().is_none() {
-            self.queue.fail_permanently(ExecutionErrorV3::export(
+            self.queue.fail_permanently(ExecutionErrorV4::export(
                 "exportWriterStopped",
                 "export writer stopped before finalization",
             ));
@@ -169,7 +169,7 @@ impl WriterWorker {
                         continue;
                     }
                     if let Err(err) = self.process_command(other).await {
-                        let diag = ExecutionErrorV3::export("exportWriteFailed", err.to_string());
+                        let diag = ExecutionErrorV4::export("exportWriteFailed", err.to_string());
                         self.queue.fail_permanently(diag);
                     }
                 }
@@ -185,8 +185,8 @@ impl WriterWorker {
             } => {
                 self.write_event(
                     None,
-                    EventSourceV3::default(),
-                    EventBodyV3::RunStarted {
+                    EventSourceV4::default(),
+                    EventBodyV4::RunStarted {
                         run_id: self.run_id.clone(),
                         build,
                         manifest_sha256,
@@ -238,13 +238,13 @@ impl WriterWorker {
                 );
                 self.write_event(
                     Some(thread_id.clone()),
-                    EventSourceV3 {
+                    EventSourceV4 {
                         effect_seq: Some(initial_effect_seq),
                         tool_call_id: spawn_tool_call_id.clone(),
                         history_event_seq: Some(initial_history_seq),
                         ..Default::default()
                     },
-                    EventBodyV3::AgentRegistered {
+                    EventBodyV4::AgentRegistered {
                         agent_id,
                         thread_id,
                         parent_agent_id,
@@ -253,7 +253,7 @@ impl WriterWorker {
                         workspace_id,
                         spawn_tool_call_id,
                         initial_effect_seq,
-                        initial_history_cursor: CompletionCursorV3 {
+                        initial_history_cursor: CompletionCursorV4 {
                             cut: initial_history_cut,
                             history_seq: initial_history_seq,
                         },
@@ -264,8 +264,8 @@ impl WriterWorker {
             ExportCommand::SkillsDiscovered { thread_id, report } => {
                 self.write_event(
                     Some(thread_id.clone()),
-                    EventSourceV3::default(),
-                    EventBodyV3::SkillsDiscovered {
+                    EventSourceV4::default(),
+                    EventBodyV4::SkillsDiscovered {
                         thread_id,
                         source_fingerprint: report.source_fingerprint,
                         sources: report.sources,
@@ -322,13 +322,13 @@ impl WriterWorker {
         if !lifecycle.is_empty() {
             self.write_event(
                 Some(thread_id.clone()),
-                EventSourceV3 {
+                EventSourceV4 {
                     effect_seq: Some(effect_seq),
                     current_owner_id: Some(current_owner_id),
                     current_revision: Some(current_revision),
                     ..Default::default()
                 },
-                EventBodyV3::ExecutionLifecycle {
+                EventBodyV4::ExecutionLifecycle {
                     facts: lifecycle.to_vec(),
                 },
             )
@@ -422,7 +422,7 @@ impl WriterWorker {
                 self.write_event(
                     Some(thread_id.to_string()),
                     record.source,
-                    EventBodyV3::Completion {
+                    EventBodyV4::Completion {
                         header: Box::new(record.header),
                         atom: Box::new(record.atom),
                         payload: record.payload,
@@ -456,7 +456,7 @@ impl WriterWorker {
         calls: &CallsStore,
         thread_id: &str,
         summary: &mut any_agent::thread::UsageSummary,
-        trace_failure: &mut Option<ExecutionErrorV3>,
+        trace_failure: &mut Option<ExecutionErrorV4>,
     ) -> Result<()> {
         let mut after = None;
         loop {
@@ -475,11 +475,11 @@ impl WriterWorker {
                     && let Err(error) = self
                         .write_event(
                             Some(thread_id.to_owned()),
-                            EventSourceV3 {
+                            EventSourceV4 {
                                 turn_id: entry.receipt.turn_id,
                                 ..Default::default()
                             },
-                            EventBodyV3::InferenceFinished {
+                            EventBodyV4::InferenceFinished {
                                 status: status.as_str().to_owned(),
                                 auxiliary: matches!(
                                     record.purpose.as_deref(),
@@ -490,7 +490,7 @@ impl WriterWorker {
                         )
                         .await
                 {
-                    *trace_failure = Some(ExecutionErrorV3::export(
+                    *trace_failure = Some(ExecutionErrorV4::export(
                         "exportWriteFailed",
                         error.to_string(),
                     ));
@@ -529,7 +529,7 @@ impl WriterWorker {
                     missing_final_cut.push(thread_id.clone());
                 }
                 if !self.members.contains_key(thread_id) {
-                    fatal = Some(ExecutionErrorV3::export(
+                    fatal = Some(ExecutionErrorV4::export(
                         "missingMemberRegistration",
                         format!(
                             "member {thread_id} was registered without writer AgentRegistered state"
@@ -544,7 +544,7 @@ impl WriterWorker {
                         .last_key_value()
                         .map_or(member.initial_effect_seq, |(sequence, _)| *sequence);
                     if last != cut.through_effect_seq {
-                        fatal = Some(ExecutionErrorV3::export(
+                        fatal = Some(ExecutionErrorV4::export(
                             "lifecycleEffectGap",
                             format!(
                                 "thread {thread_id} ended at effect {}, exported through {last}",
@@ -563,7 +563,7 @@ impl WriterWorker {
                 let actual_head = match snap.history.head().await {
                     Ok(head) => head,
                     Err(error) => {
-                        fatal = Some(ExecutionErrorV3::export(
+                        fatal = Some(ExecutionErrorV4::export(
                             "historyHeadFailed",
                             error.to_string(),
                         ));
@@ -571,7 +571,7 @@ impl WriterWorker {
                     }
                 };
                 if actual_head < expected_seq {
-                    fatal = Some(ExecutionErrorV3::export(
+                    fatal = Some(ExecutionErrorV4::export(
                         "historyHeadRegressed",
                         format!(
                             "history {thread_id} head {actual_head} is behind final cut {expected_seq}"
@@ -583,7 +583,7 @@ impl WriterWorker {
                     .export_history_for_member(thread_id, cut, expected_seq)
                     .await
                 {
-                    fatal = Some(ExecutionErrorV3::export(
+                    fatal = Some(ExecutionErrorV4::export(
                         "historyBackfillFailed",
                         error.to_string(),
                     ));
@@ -654,19 +654,19 @@ impl WriterWorker {
             let completion_cursor = snap
                 .final_cut
                 .as_ref()
-                .map(|cut| CompletionCursorV3 {
+                .map(|cut| CompletionCursorV4 {
                     cut: cut.history_cut.clone(),
                     history_seq: cut.history_seq,
                 })
                 .or_else(|| {
                     self.members
                         .get(thread_id)
-                        .map(|member| CompletionCursorV3 {
+                        .map(|member| CompletionCursorV4 {
                             cut: member.last_history_cut.clone(),
                             history_seq: member.exported_history_seq,
                         })
                 })
-                .unwrap_or_else(|| CompletionCursorV3 {
+                .unwrap_or_else(|| CompletionCursorV4 {
                     cut: snap.latest_history_cut.clone(),
                     history_seq: snap.latest_history_seq,
                 });
@@ -694,12 +694,12 @@ impl WriterWorker {
                 && let Err(err) = self
                     .write_event(
                         Some(thread_id.clone()),
-                        EventSourceV3 {
+                        EventSourceV4 {
                             effect_seq: Some(through_effect_seq),
                             history_event_seq: Some(completion_cursor.history_seq),
                             ..Default::default()
                         },
-                        EventBodyV3::ThreadSealed {
+                        EventBodyV4::ThreadSealed {
                             thread_id: thread_id.clone(),
                             through_effect_seq,
                             history_cut: completion_cursor.clone(),
@@ -713,14 +713,14 @@ impl WriterWorker {
             {
                 sealed_write_ok = false;
                 if fatal.is_none() {
-                    fatal = Some(ExecutionErrorV3::export(
+                    fatal = Some(ExecutionErrorV4::export(
                         "exportWriteFailed",
                         err.to_string(),
                     ));
                 }
             }
 
-            sealed_member_cuts.push(SealedMemberCutV3 {
+            sealed_member_cuts.push(SealedMemberCutV4 {
                 thread_id: thread_id.clone(),
                 agent_id: snap.agent_id.clone(),
                 parent_agent_id: snap.parent_agent_id.clone(),
@@ -736,8 +736,8 @@ impl WriterWorker {
             if let Err(err) = self
                 .write_event(
                     None,
-                    EventSourceV3::default(),
-                    EventBodyV3::RunSealed {
+                    EventSourceV4::default(),
+                    EventBodyV4::RunSealed {
                         members: sealed_member_cuts,
                         reconciled: built_usage.reconciled,
                         reconcile_error: built_usage.reconcile_error.clone(),
@@ -749,7 +749,7 @@ impl WriterWorker {
                 .await
             {
                 if fatal.is_none() {
-                    fatal = Some(ExecutionErrorV3::export(
+                    fatal = Some(ExecutionErrorV4::export(
                         "exportWriteFailed",
                         err.to_string(),
                     ));
@@ -762,7 +762,7 @@ impl WriterWorker {
         if let Err(err) = self.flush_and_close_events_file().await {
             self.sealed = false;
             if fatal.is_none() {
-                fatal = Some(ExecutionErrorV3::export(
+                fatal = Some(ExecutionErrorV4::export(
                     "exportFlushFailed",
                     err.to_string(),
                 ));
@@ -776,7 +776,7 @@ impl WriterWorker {
             Err(error) => {
                 self.sealed = false;
                 if fatal.is_none() {
-                    fatal = Some(ExecutionErrorV3::export(
+                    fatal = Some(ExecutionErrorV4::export(
                         "exportMeasureFailed",
                         error.to_string(),
                     ));
@@ -806,7 +806,7 @@ impl WriterWorker {
             trace_complete,
             usage_complete: final_usage.usage_complete,
             cost_complete: final_usage.cost_complete,
-            trace: TraceSummaryV3 {
+            trace: TraceSummaryV4 {
                 events_path: EVENTS_REL_PATH.to_string(),
                 events_sha256,
                 event_count,
@@ -822,8 +822,8 @@ impl WriterWorker {
     async fn write_event(
         &mut self,
         thread_id: Option<String>,
-        source: EventSourceV3,
-        body: EventBodyV3,
+        source: EventSourceV4,
+        body: EventBodyV4,
     ) -> Result<()> {
         if self.events_file.is_none() {
             let file = OpenOptions::new()
@@ -835,7 +835,7 @@ impl WriterWorker {
             self.events_file = Some(BufWriter::new(file));
         }
         let event_seq = self.next_event_seq;
-        let event = EventV3 {
+        let event = EventV4 {
             schema_version: EVENTS_SCHEMA_VERSION,
             run_id: self.run_id.clone(),
             event_seq,
@@ -844,7 +844,7 @@ impl WriterWorker {
             thread_id,
             source,
         };
-        let mut line = serde_json::to_vec(&event).context("serialize EventV3 line")?;
+        let mut line = serde_json::to_vec(&event).context("serialize EventV4 line")?;
         line.push(b'\n');
         let writer = self
             .events_file
@@ -886,7 +886,7 @@ pub async fn await_finalize_with_budget(
         },
         Some(limit) => {
             if Instant::now() >= limit {
-                queue.close_admission(ExecutionErrorV3::export(
+                queue.close_admission(ExecutionErrorV4::export(
                     "exportDeadlineExceeded",
                     "shutdown cleanup deadline expired before export finalization",
                 ));
@@ -895,7 +895,7 @@ pub async fn await_finalize_with_budget(
                 Ok(Ok(outcome)) => outcome,
                 Ok(Err(_)) => crashed_outcome(queue),
                 Err(_) => {
-                    let err = ExecutionErrorV3::export(
+                    let err = ExecutionErrorV4::export(
                         "exportDeadlineExceeded",
                         "exporter finalization exceeded shared shutdown deadline",
                     );
@@ -908,7 +908,7 @@ pub async fn await_finalize_with_budget(
 }
 
 fn crashed_outcome(queue: &BoundedExportQueue) -> FinalizeWriterOutcome {
-    let err = queue.fatal_error().unwrap_or(ExecutionErrorV3::export(
+    let err = queue.fatal_error().unwrap_or(ExecutionErrorV4::export(
         "exportWriterStopped",
         "exporter writer dropped finalize response channel",
     ));

@@ -173,16 +173,6 @@ pub struct ContentReadRequest {
     pub max_bytes: usize,
     pub generation: Option<u64>,
 }
-impl ContentReadRequest {
-    pub(crate) fn validate(&self) -> Result<(), ChatError> {
-        if !(1..=super::MAX_READ_BYTES).contains(&self.max_bytes) {
-            return Err(ChatError::InvalidDemand(
-                "invalid content range size".into(),
-            ));
-        }
-        Ok(())
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContentWindow {

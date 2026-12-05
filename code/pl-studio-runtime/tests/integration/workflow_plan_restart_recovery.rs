@@ -8,13 +8,15 @@ use pl_model::{
 };
 use pl_provider_fixture::{RealtimeToolCall, responses_text, responses_tool_calls};
 use pl_studio_runtime::{
-    CreateThreadRequest, DelegationMode, NewThreadModelRoute, StudioHostKind, StudioPromptInput,
-    StudioRuntime, StudioRuntimeOptions, StudioSubmitPromptOptions, StudioSubmitPromptRequest,
-    ThreadWorkspaceMode,
+    AGENT_SESSION_PLAN_CONFIRMATION_QUESTION_ID, CreateThreadRequest, DelegationMode,
+    InteractionPurpose, InteractionResolution, NewThreadModelRoute, StudioHostKind,
+    StudioPromptInput, StudioRuntime, StudioRuntimeOptions, StudioSubmitPromptOptions,
+    StudioSubmitPromptRequest, ThreadWorkspaceMode, UserInputAnswer, UserInputResolution,
     config::{ConfigPaths, ConfigStore, StudioConfig},
     mode::ThreadModeId,
 };
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use tokio::net::TcpListener;
 
@@ -130,7 +132,7 @@ async fn responses_handler(
                 .program("workflow_transition")],
             )
         }
-        // Turn 1, request 1: update plan via forced jump to approved so turn 1 finishes cleanly
+        // Turn 1, request 1: submit the Plan for a user decision.
         1 => {
             assert_program_completed(&body_json, "call-wf-1");
             responses_tool_calls(
@@ -141,8 +143,7 @@ async fn responses_handler(
                     call_id: "call-plan-1",
                     name: "plan_transition",
                     arguments: json!({
-                        "targetState": "approved",
-                        "force": true,
+                        "targetState": "awaitingConfirmation",
                         "expectedRevision": 0,
                         "content": "# Native Restart Blueprint\n\n- Step A: persist\n- Step B: verify after restart",
                         "reason": "commit plan for restart recovery test"
@@ -298,6 +299,34 @@ async fn native_workflow_and_plan_state_recover_after_shutdown_and_restart() -> 
     ))
     .await?;
     let thread_id = created.thread.id.clone();
+    let feed = runtime.open_conversation_feed(&thread_id, 64).await?;
+    let pending = tokio::time::timeout(
+        support::integration_test_deadline()?,
+        support::pending_interaction(&feed, "turn-1"),
+    )
+    .await;
+    feed.close().await;
+    let (_, pending) = pending.context("Plan confirmation was not observed")??;
+    assert!(matches!(
+        pending.scope.purpose,
+        InteractionPurpose::AgentSessionPlanConfirmation(_)
+    ));
+    runtime
+        .resolve_interaction(
+            "approve-restart-plan".into(),
+            thread_id.clone(),
+            pending.revision,
+            pending.interaction_id,
+            InteractionResolution::UserInput(UserInputResolution {
+                answers: HashMap::from([(
+                    AGENT_SESSION_PLAN_CONFIRMATION_QUESTION_ID.into(),
+                    UserInputAnswer {
+                        answers: vec!["Approve".into()],
+                    },
+                )]),
+            }),
+        )
+        .await?;
     support::terminal(&runtime, &thread_id, Some("turn-1")).await?;
     let before_shutdown = runtime
         .thread_session_meta(&thread_id)
@@ -344,7 +373,7 @@ async fn native_workflow_and_plan_state_recover_after_shutdown_and_restart() -> 
         plan.state,
         pl_studio_runtime::plan_tool::AgentSessionPlanPhase::Approved
     );
-    assert_eq!(plan.revision, 1);
+    assert_eq!(plan.revision, 2);
     let doc = plan.document.context("restored plan document")?;
     assert!(doc.markdown.contains("Native Restart Blueprint"));
 
@@ -352,8 +381,14 @@ async fn native_workflow_and_plan_state_recover_after_shutdown_and_restart() -> 
     let persisted_plan = pl_studio_runtime::plan_tool::decode_plan_state(
         &saved.current.state.extensions[pl_studio_runtime::plan_tool::PLAN_EXTENSION].payload,
     )?;
-    assert_eq!(persisted_plan.plan.history.len(), 1);
-    assert!(persisted_plan.plan.history[0].forced);
+    assert_eq!(persisted_plan.plan.history.len(), 2);
+    let (submission, approval) = (
+        &persisted_plan.plan.history[0],
+        &persisted_plan.plan.history[1],
+    );
+    assert_eq!(approval.actor, pl_tool_plan::PlanActor::User);
+    assert!(!approval.forced);
+    assert_eq!(approval.document_hash, submission.document_hash);
 
     // Send turn 2 after restart and verify the active `planning` run was preserved (NOT reset to `triage`).
     restarted

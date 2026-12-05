@@ -28,7 +28,9 @@ impl LegacyCheckpointSource<'_> {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(error) => return Err(error.into()),
             };
-            if let Ok(value) = toml::from_str::<toml::Value>(&content)
+            let parsed = toml::from_str::<toml::Value>(&content)
+                .with_context(|| format!("invalid Thread checkpoint {}", path.display()));
+            if let Ok(value) = &parsed
                 && let Some(version) = value.get("schemaVersion").and_then(toml::Value::as_integer)
             {
                 ensure!(
@@ -36,7 +38,11 @@ impl LegacyCheckpointSource<'_> {
                     "unsupported checkpoint schema {version}; source files preserved"
                 );
             }
-            let checkpoint = match self.read_checkpoint(&content, &path).await {
+            let loaded = match parsed {
+                Ok(value) => self.read_checkpoint(value).await,
+                Err(error) => Err(error),
+            };
+            let checkpoint = match loaded {
                 Ok(checkpoint) => checkpoint,
                 Err(error) if path == self.path() => {
                     primary_error = Some(error);
@@ -82,9 +88,7 @@ impl LegacyCheckpointSource<'_> {
     /// activation, the owner and the next model request always see the exact original bytes. A
     /// missing, corrupt or mismatchingly-targeted blob fails closed; it is never read as an empty
     /// body, and it never silently becomes a truncated model context.
-    async fn read_checkpoint(&self, content: &str, path: &Path) -> Result<ThreadCheckpoint> {
-        let value: toml::Value = toml::from_str(content)
-            .with_context(|| format!("invalid Thread checkpoint {}", path.display()))?;
+    async fn read_checkpoint(&self, value: toml::Value) -> Result<ThreadCheckpoint> {
         let version = value
             .get("schemaVersion")
             .and_then(toml::Value::as_integer)

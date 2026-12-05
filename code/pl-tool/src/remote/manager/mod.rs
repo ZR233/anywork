@@ -772,6 +772,17 @@ impl SshManager {
         let connection = self.active_connection(alias).await?;
         self.workspace_binding(connection, path).await
     }
+    /// Resolves a path on the current connection without starting a new transport.
+    pub async fn active_workspace_binding(
+        &self,
+        alias: &str,
+        path: String,
+    ) -> Result<SshWorkspaceBinding, SshError> {
+        let _admitted = self.admit_connection().await?;
+        let connection = self.active_connection(alias).await?;
+        self.workspace_binding(connection, path).await
+    }
+
     pub async fn open_workspace_binding_on_connection(
         &self,
         alias: &str,

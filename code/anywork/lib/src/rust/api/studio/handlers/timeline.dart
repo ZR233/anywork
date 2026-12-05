@@ -4,6 +4,7 @@
 // ignore_for_file: invalid_use_of_internal_member, unused_import, unnecessary_import
 
 import '../../../frb_generated.dart';
+import '../types/cost.dart';
 import '../types/error.dart';
 import '../types/presentation.dart';
 import '../types/runtime.dart';
@@ -36,9 +37,11 @@ abstract class BridgeConversationFeed implements RustOpaqueInterface {
     required int limit,
   });
 
-  Future<List<BridgeWorkGroupMember>> loadWorkGroupMembers({
+  Future<BridgeWorkGroupMemberPage> loadWorkGroupMembers({
     BigInt? afterSeq,
     BigInt? beforeSeq,
+    String? cursor,
+    required int limit,
   });
 
   /// The first event is the backend's initial Timeline Reset. A single consumer pulls in order.

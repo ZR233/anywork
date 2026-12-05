@@ -13,6 +13,14 @@ pub(crate) struct CallAgentKey {
 }
 
 impl CallAgentKey {
+    /// Internal projection key for native ledger rows whose identity is still NULL.
+    pub(super) fn unbound(root: &str) -> Self {
+        Self {
+            session_id: root.to_owned(),
+            agent_id: String::new(),
+        }
+    }
+
     /// 空身份不是"未知"的合法表达：未知用 `None` 表示。
     pub(crate) fn new(session_id: impl Into<String>, agent_id: impl Into<String>) -> Result<Self> {
         let key = Self {
@@ -81,7 +89,7 @@ pub(super) async fn ensure_thread_owner(
                 SELECT session_id,agent_id FROM api_call_ledger
                  WHERE thread_id=? AND session_id IS NOT NULL AND agent_id IS NOT NULL LIMIT 1)
              UNION ALL SELECT session_id,agent_id FROM (
-                SELECT session_id,agent_id FROM call_usage_summary
+                SELECT session_id,agent_id FROM legacy_call_usage_summary
                  WHERE thread_id=? AND session_id IS NOT NULL AND agent_id IS NOT NULL LIMIT 1)
              UNION ALL SELECT session_id,agent_id FROM (
                 SELECT session_id,agent_id FROM call_usage_totals
@@ -139,11 +147,24 @@ pub(super) async fn backfill(
         })
         .await?;
     let mut updated = 0usize;
+    let mut changed_agents = BTreeSet::new();
+    let mut changed_roots = BTreeSet::new();
     for mapping in mappings {
+        let before = updated;
         ensure_thread_owner(&tx, &mapping.thread_id, &mapping.agent).await?;
+        for row in tx
+            .query_all_raw(statement(
+                "SELECT DISTINCT root_thread_id FROM api_call_ledger
+             WHERE thread_id=? AND session_id IS NULL AND agent_id IS NULL",
+                vec![mapping.thread_id.clone().into()],
+            ))
+            .await?
+        {
+            changed_roots.insert(row.try_get::<String>("", "root_thread_id")?);
+        }
         for table in [
             "api_call_ledger",
-            "call_usage_summary",
+            "legacy_call_usage_summary",
             "call_usage_totals",
             "performance_samples",
         ] {
@@ -164,6 +185,15 @@ pub(super) async fn backfill(
             )
             .unwrap_or(usize::MAX);
         }
+        if before != updated {
+            changed_agents.insert(&mapping.agent);
+        }
+    }
+    for agent in changed_agents {
+        summary::refresh_agent_costs(&tx, agent).await?;
+    }
+    for root in changed_roots {
+        summary::refresh_unbound_costs(&tx, &root).await?;
     }
     tx.commit().await?;
     Ok(updated)

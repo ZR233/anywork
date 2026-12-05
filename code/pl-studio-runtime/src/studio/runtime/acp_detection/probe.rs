@@ -19,6 +19,7 @@ const OUTPUT_LIMIT: usize = 64 * 1024;
 
 pub(super) fn local_definition() -> AcpServiceDefinition {
     AcpServiceDefinition {
+        billing_policy: None,
         id: "local-agy-detection".into(),
         display_name: "Local agy detection".into(),
         enabled: true,

@@ -1,4 +1,4 @@
-"""原生版本 3 归档的只读验证边界。"""
+"""原生版本 4 归档的只读验证边界。"""
 
 import hashlib
 import json
@@ -84,7 +84,7 @@ def iter_manifest(root: Path, reference: dict):
 
 def _validators() -> dict:
     # 构建时直接打包 canonical schema，不维护另一份协议。
-    directory = files("_anywork_run_export_schema").joinpath("v3")
+    directory = files("_anywork_run_export_schema").joinpath("v4")
     schemas = {
         name: json.loads(directory.joinpath(f"{name}.schema.json").read_text())
         for name in ("run", "result", "events", "native")
@@ -96,6 +96,14 @@ def _validators() -> dict:
         name: Draft202012Validator(schema, registry=registry, format_checker=FormatChecker())
         for name, schema in schemas.items()
     }
+
+
+def validate_billing_policy(policy: dict) -> None:
+    # 配置与冻结上下文共用 Rust BillingPolicy；直接复用正式 Schema，避免第二套结构。
+    validator = _validators()["native"]
+    schema = {"$ref": str(validator.schema["$id"]) + "#/$defs/BillingPolicy"}
+    if not validator.evolve(schema=schema).is_valid(policy):
+        raise ValueError("billing_policy 不符合当前原生 BillingPolicy 结构")
 
 
 @dataclass(frozen=True)
@@ -170,21 +178,17 @@ def _validate_manifest(root: Path, reference: dict, event_id: str) -> None:
             elif native["databaseId"] != database_id:
                 raise ValueError("内容 manifest 跨 History 数据库")
         history_role = entry["historyRole"]
-        if (
-            not isinstance(history_role, dict)
-            or history_role.get("kind")
-            not in {
-                "canonicalPayload",
-                "canonicalMetadata",
-                "body",
-                "reasoningSummary",
-                "toolArguments",
-                "toolOutput",
-                "attachment",
-                "waitPresentation",
-                "other",
-            }
-        ):
+        if not isinstance(history_role, dict) or history_role.get("kind") not in {
+            "canonicalPayload",
+            "canonicalMetadata",
+            "body",
+            "reasoningSummary",
+            "toolArguments",
+            "toolOutput",
+            "attachment",
+            "waitPresentation",
+            "other",
+        }:
             raise ValueError("内容 manifest History role 无效")
         if history_role["kind"] == "other":
             if set(history_role) != {"kind", "name"} or not history_role["name"]:
@@ -206,13 +210,17 @@ def _validate_manifest(root: Path, reference: dict, event_id: str) -> None:
         }.get(history_role["kind"])
         if expected_role is not None and role != expected_role:
             raise ValueError("内容 manifest Native/History role 不一致")
-        if history_role["kind"] in {
-            "canonicalPayload",
-            "canonicalMetadata",
-            "attachment",
-            "waitPresentation",
-            "other",
-        } and role is not None:
+        if (
+            history_role["kind"]
+            in {
+                "canonicalPayload",
+                "canonicalMetadata",
+                "attachment",
+                "waitPresentation",
+                "other",
+            }
+            and role is not None
+        ):
             raise ValueError("非正文 History body 不应声明 Native content role")
         if not isinstance(entry["mediaType"], (str, type(None))) or not isinstance(
             entry["encoding"], str
@@ -389,8 +397,7 @@ def _validate(root: Path, success: bool, expected_exit: int | None) -> RunArtifa
                 raise ValueError("最终成员水位不一致")
             end = seal["historyCut"]["historySeq"]
             if any(
-                event["source"]["historyEventSeq"] > end
-                for event in completions[thread].values()
+                event["source"]["historyEventSeq"] > end for event in completions[thread].values()
             ):
                 raise ValueError("完成原件超出成员 History 封口")
             if (

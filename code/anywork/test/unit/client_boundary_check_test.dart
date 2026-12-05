@@ -144,6 +144,12 @@ void main() {
       rule: 'UI-02',
     ),
     (
+      name: 'Account Widget cannot import the statistics repository surface',
+      path: '${_accountsFeature}widgets/fixture.dart',
+      source: "import 'package:anywork_client/statistics.dart';",
+      rule: 'UI-02',
+    ),
+    (
       name: 'Account state cannot depend on Flutter controllers',
       path: '${_accountsFeature}state/fixture.dart',
       source: "import 'package:flutter/widgets.dart';",
@@ -485,6 +491,7 @@ const example = "import 'package:flutter_riverpod/flutter_riverpod.dart';";
           path: '${_accountsFeature}state/fixture.dart',
           source: '''
 import 'package:freezed_annotation/freezed_annotation.dart';
+import 'package:anywork_client/models.dart' show BillingPolicy;
 part 'fixture.freezed.dart';
 class ViewState {
   final String raw;

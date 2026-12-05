@@ -19,14 +19,6 @@ use crate::{
     StudioLspStateSnapshot,
 };
 
-/// Stable execution endpoint, independent of transport reconnects and worker fd leases.
-pub(crate) fn execution_endpoint(ssh_alias: Option<&str>) -> String {
-    match ssh_alias {
-        Some(alias) => format!("ssh:{alias}"),
-        None => "local".to_owned(),
-    }
-}
-
 /// LSP published state 的唯一 owner。
 #[derive(Clone)]
 pub(in crate::studio::runtime) struct LspStateRuntime {

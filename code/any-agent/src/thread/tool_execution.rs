@@ -773,6 +773,17 @@ impl Owner {
                 }
             }
         }
+        if call.executor.execution_mode() == ExecutionMode::Spawned
+            && !matches!(outcome, ToolOutcome::Succeeded)
+            && let Some(mut summary) = self.nested_failure_summary(&id)
+        {
+            if !output.content().is_empty() {
+                summary.push_str("\n\n");
+            }
+            output = output.with_prepended_content(ContextContent::Text {
+                text: summary.into(),
+            });
+        }
         let inline = call.executor.execution_mode() == ExecutionMode::Inline;
         let delivered_context = if inline {
             if let ToolOutcome::Failed(error) = &outcome {
@@ -868,5 +879,388 @@ impl Owner {
             output: has_author_output.then_some(output),
             cancellation_cause,
         })
+    }
+
+    fn nested_failure_summary(&self, call_id: &str) -> Option<String> {
+        let operation = tool_output_operation(call_id);
+        let invocations = self
+            .nested_plans
+            .get(&operation)?
+            .invocations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if invocations.is_empty() {
+            return None;
+        }
+
+        let completed = self
+            .completed_tasks
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut retained_window = None;
+        let mut resolved = Vec::new();
+        let mut unresolved_ids = Vec::new();
+        for child_call_id in &invocations {
+            let id = tool_output_operation(child_call_id);
+            let current = self.state.tasks.get(&id).map(|task| {
+                let delivery = self
+                    .state
+                    .deliveries
+                    .iter()
+                    .find(|delivery| delivery.call_id == task.call_id)
+                    .cloned();
+                NestedSummaryEntry::from_task(task, delivery)
+            });
+            let from_completed = || {
+                completed
+                    .get(&id)
+                    .map(|fact| NestedSummaryEntry::from_task(&fact.task, fact.delivery))
+            };
+            let fact = current.or_else(from_completed).or_else(|| {
+                let retained = retained_window.get_or_insert_with(|| self.effect_window.retained());
+                retained.iter().rev().find_map(|effect| {
+                    let task = effect
+                        .tasks
+                        .iter()
+                        .find(|task| task.status.is_terminal() && task.id == id)?;
+                    let delivery = effect
+                        .deliveries
+                        .iter()
+                        .find(|delivery| delivery.call_id == task.call_id)
+                        .cloned();
+                    Some(NestedSummaryEntry::from_task(task, delivery))
+                })
+            });
+            if let Some(fact) = fact {
+                resolved.push(fact);
+            } else {
+                unresolved_ids.push(id);
+            }
+        }
+        drop(completed);
+        let external = self.driver_mode.is_external() || operation.starts_with("task:external:");
+        let raw_args = program_uses_raw_args(
+            self.state
+                .tasks
+                .get(&operation)
+                .and_then(|task| task.invocation.as_ref()),
+        );
+        format_nested_failure_summary(
+            &resolved,
+            &unresolved_ids,
+            NestedSummaryOptions {
+                external,
+                raw_args,
+                cold_recovery: false,
+            },
+        )
+    }
+}
+
+pub(super) const MAX_NESTED_FAILURE_SUMMARY_CHILDREN: usize = 16;
+
+#[derive(Clone, Copy)]
+pub(super) struct NestedSummaryOptions {
+    pub external: bool,
+    pub raw_args: bool,
+    pub cold_recovery: bool,
+}
+
+pub(super) fn program_uses_raw_args(invocation: Option<&crate::model::ModelToolCall>) -> bool {
+    let Some(call) = invocation else {
+        return false;
+    };
+    let owned_input;
+    let source = if call.arguments.format() == "text/plain" {
+        call.arguments.content()
+    } else if call.arguments.format() == "application/json" {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(call.arguments.content()) else {
+            return false;
+        };
+        let Some(input) = value.get("input").and_then(serde_json::Value::as_str) else {
+            return false;
+        };
+        owned_input = input.to_owned();
+        owned_input.as_str()
+    } else {
+        return false;
+    };
+    for line in source.split('\n') {
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        let Some(rest) = line.strip_prefix("--!") else {
+            break;
+        };
+        let trimmed = rest.trim();
+        if let Some((key, value)) = trimmed.split_once('=')
+            && key.trim() == "args"
+            && value.trim() == "raw"
+        {
+            return true;
+        }
+    }
+    false
+}
+
+pub(super) struct NestedSummaryEntry {
+    pub id: String,
+    pub tool_id: String,
+    pub kind: Option<task::TaskKind>,
+    pub status: task::TaskStatus,
+    pub delivery: Option<ToolDelivery>,
+    pub inferred_interrupted: bool,
+}
+
+impl NestedSummaryEntry {
+    pub(super) fn from_task(task: &task::TaskRecord, delivery: Option<ToolDelivery>) -> Self {
+        Self {
+            id: task.id.clone(),
+            tool_id: task.tool_id.clone(),
+            kind: Some(task.kind),
+            status: task.status,
+            delivery,
+            inferred_interrupted: false,
+        }
+    }
+
+    pub(super) fn from_nested_delivery(delivery: &ToolDelivery) -> Self {
+        Self {
+            id: format!("task:{}", delivery.call_id),
+            tool_id: delivery.tool_id.clone(),
+            kind: None,
+            status: task::TaskStatus::from_outcome(&delivery.outcome),
+            delivery: Some(delivery.clone()),
+            inferred_interrupted: false,
+        }
+    }
+}
+
+pub(super) fn format_nested_failure_summary(
+    resolved: &[NestedSummaryEntry],
+    unresolved_ids: &[String],
+    options: NestedSummaryOptions,
+) -> Option<String> {
+    const MAX_CHILDREN: usize = MAX_NESTED_FAILURE_SUMMARY_CHILDREN;
+    const MAX_PREVIEW_BYTES: usize = 48;
+
+    if resolved.is_empty() && unresolved_ids.is_empty() {
+        return None;
+    }
+
+    let resolved_start = resolved.len().saturating_sub(MAX_CHILDREN);
+    let shown_resolved = &resolved[resolved_start..];
+    let remaining_slots = MAX_CHILDREN.saturating_sub(shown_resolved.len());
+    let unresolved_start = unresolved_ids.len().saturating_sub(remaining_slots);
+    let shown_unresolved = &unresolved_ids[unresolved_start..];
+
+    let mut text = String::from(if options.cold_recovery {
+        "WARNING: This Program was interrupted during recovery after admitting child operations. \
+        Saved local state may lag behind committed history; verify child status before replaying.\
+        \nAdmitted child operations:"
+    } else {
+        "WARNING: This Program ended unsuccessfully after admitting child operations. \
+        Some may already have completed; do not blindly replay them before checking their status.\
+        \nAdmitted child operations:"
+    });
+    for entry in shown_resolved {
+        let status = if entry.inferred_interrupted {
+            "unconfirmed_interrupted".to_owned()
+        } else {
+            serde_json::to_value(entry.status)
+                .ok()
+                .and_then(|value| value.as_str().map(str::to_owned))
+                .unwrap_or_else(|| format!("{:?}", entry.status))
+        };
+        let tool_id = super::background::utf8_prefix(&entry.tool_id, 64);
+        let kind = match entry.kind {
+            Some(kind) => serde_json::to_value(kind)
+                .ok()
+                .and_then(|value| value.as_str().map(str::to_owned))
+                .unwrap_or_else(|| format!("{kind:?}")),
+            None => "unknown".to_owned(),
+        };
+        let mut line = format!(
+            "\n- id={} tool_id={} kind={} status={}",
+            entry.id, tool_id, kind, status
+        );
+        if !options.raw_args
+            && let Some(delivery) = &entry.delivery
+        {
+            match &delivery.outcome {
+                ToolOutcome::Failed(error) => {
+                    let error = error.to_string();
+                    let preview = super::background::utf8_prefix(&error, MAX_PREVIEW_BYTES);
+                    line.push_str(" error=");
+                    line.push_str(&preview.replace(['\n', '\r'], " "));
+                }
+                _ => {
+                    if let Some(preview) = delivery.output.content().iter().find_map(|part| {
+                        if let ContextContent::Text { text } = part {
+                            Some(text.as_ref())
+                        } else {
+                            None
+                        }
+                    }) {
+                        let preview = super::background::utf8_prefix(preview, MAX_PREVIEW_BYTES);
+                        line.push_str(" preview=");
+                        line.push_str(&preview.replace(['\n', '\r'], " "));
+                    }
+                }
+            }
+        }
+        text.push_str(&line);
+    }
+    for id in shown_unresolved {
+        text.push_str(&format!(
+            "\n- id={id} (hot metadata evicted; query durable receipt with op=\"get\"/\"read\")"
+        ));
+    }
+    let omitted_resolved = resolved.len() - shown_resolved.len();
+    let omitted_unresolved = unresolved_ids.len() - shown_unresolved.len();
+    match (omitted_resolved, omitted_unresolved) {
+        (0, 0) => {}
+        (more, 0) => {
+            text.push_str(&format!("\n... and {more} more child operations omitted"));
+        }
+        (0, aged) => {
+            text.push_str(&format!(
+                "\n... and {aged} earlier child operations aged out of hot memory"
+            ));
+        }
+        (more, aged) => {
+            let total = more + aged;
+            text.push_str(&format!(
+                "\n... and {total} earlier child operations omitted ({aged} aged out of hot memory)"
+            ));
+        }
+    }
+    let tool = if options.external {
+        "anywork_task"
+    } else {
+        "task"
+    };
+    if options.cold_recovery {
+        text.push_str(&format!(
+            "\nVerify authoritative status and read originals with {tool}({{op=\"get\", id=\"task:nested:...\"}}) / \
+            {tool}({{op=\"read\", id=\"task:nested:...\"}}) when history is attached; without a history store, \
+            already-completed child originals may be unavailable and committed history may hold a newer terminal state."
+        ));
+    } else {
+        text.push_str(&format!(
+            "\nQuery a full receipt with {tool}({{op=\"get\", id=\"task:nested:...\"}}) and read its result with \
+            {tool}({{op=\"read\", id=\"task:nested:...\"}}). For managed processes, proc.ps/proc.read may also help."
+        ));
+    }
+    Some(text)
+}
+
+#[cfg(test)]
+mod nested_summary_tests {
+    use super::*;
+
+    fn resolved_entry(index: usize) -> NestedSummaryEntry {
+        NestedSummaryEntry {
+            id: format!("task:nested:r-{index}"),
+            tool_id: "child_effect".to_owned(),
+            kind: Some(task::TaskKind::Tool),
+            status: task::TaskStatus::Succeeded,
+            delivery: None,
+            inferred_interrupted: false,
+        }
+    }
+
+    #[test]
+    fn format_nested_failure_summary_counts_mixed_and_pure_omissions_accurately() {
+        let resolved: Vec<_> = (0..256).map(resolved_entry).collect();
+        let unresolved: Vec<_> = (0..9).map(|i| format!("task:nested:u-{i}")).collect();
+        let mixed = format_nested_failure_summary(
+            &resolved,
+            &unresolved,
+            NestedSummaryOptions {
+                external: false,
+                raw_args: false,
+                cold_recovery: false,
+            },
+        )
+        .expect("mixed summary");
+        assert!(
+            mixed.contains("249 earlier child operations omitted (9 aged out of hot memory)"),
+            "{mixed}"
+        );
+
+        let resolved_only = format_nested_failure_summary(
+            &resolved[..20],
+            &[],
+            NestedSummaryOptions {
+                external: false,
+                raw_args: false,
+                cold_recovery: false,
+            },
+        )
+        .expect("resolved-only summary");
+        assert!(
+            resolved_only.contains("4 more child operations omitted"),
+            "{resolved_only}"
+        );
+
+        let unresolved_only = format_nested_failure_summary(
+            &[],
+            &unresolved[..3],
+            NestedSummaryOptions {
+                external: false,
+                raw_args: false,
+                cold_recovery: false,
+            },
+        )
+        .expect("unresolved-only summary");
+        assert!(
+            unresolved_only.contains("task:nested:u-0")
+                && unresolved_only.contains("hot metadata evicted"),
+            "{unresolved_only}"
+        );
+
+        let overflow_unresolved: Vec<_> = (0..20).map(|i| format!("task:nested:u-{i}")).collect();
+        let aged_only = format_nested_failure_summary(
+            &[],
+            &overflow_unresolved,
+            NestedSummaryOptions {
+                external: false,
+                raw_args: false,
+                cold_recovery: false,
+            },
+        )
+        .expect("aged-only summary");
+        assert!(
+            aged_only.contains("4 earlier child operations aged out of hot memory"),
+            "{aged_only}"
+        );
+    }
+
+    #[test]
+    fn cold_recovery_distinguishes_inferred_interrupted_from_confirmed_terminal() {
+        let mut inferred = resolved_entry(1);
+        inferred.status = task::TaskStatus::Interrupted;
+        inferred.inferred_interrupted = true;
+        let confirmed = resolved_entry(2);
+        let summary = format_nested_failure_summary(
+            &[confirmed, inferred],
+            &[],
+            NestedSummaryOptions {
+                external: false,
+                raw_args: false,
+                cold_recovery: true,
+            },
+        )
+        .expect("cold summary");
+        assert!(
+            summary.contains("id=task:nested:r-2 tool_id=child_effect kind=tool status=succeeded"),
+            "{summary}"
+        );
+        assert!(
+            summary.contains(
+                "id=task:nested:r-1 tool_id=child_effect kind=tool status=unconfirmed_interrupted"
+            ),
+            "{summary}"
+        );
     }
 }

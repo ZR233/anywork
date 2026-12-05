@@ -111,7 +111,7 @@ pub(super) fn update(v: s::SessionUpdate) -> R<BridgeAcpSessionUpdate> {
                 .cost
                 .map(|v| -> R<BridgeAcpCost> {
                     Ok(BridgeAcpCost {
-                        amount: v.amount,
+                        amount: super::super::cost::acp_diagnostic_amount(v.amount),
                         currency: v.currency,
                         meta: opt_meta(v.meta)?,
                     })

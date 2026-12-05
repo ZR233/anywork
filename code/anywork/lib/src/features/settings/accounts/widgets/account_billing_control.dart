@@ -1,191 +1,232 @@
+import 'package:anywork_client/models.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../../../l10n/app_localizations.dart';
+import '../../../../l10n/studio_l10n.dart';
 import '../state/account_presentations.dart';
 import 'account_menu_button.dart';
-import 'account_sections.dart'
-    show AccountInlineError, accountBillingLabel, accountActionButtonStyle;
+import 'account_sections.dart' show AccountInlineError, accountBillingLabel;
 
-enum AccountBillingControlLayout { settingsRow, field }
-
-class AccountBillingControl extends StatefulWidget {
+class AccountBillingControl extends StatelessWidget {
   const AccountBillingControl({
     required this.value,
     required this.onChanged,
     required this.onReset,
-    this.layout = AccountBillingControlLayout.settingsRow,
     super.key,
   });
   final AccountBillingPresentation value;
-  final ValueChanged<AccountBilling> onChanged;
+  final ValueChanged<BillingPolicy> onChanged;
   final VoidCallback onReset;
-  final AccountBillingControlLayout layout;
-
-  @override
-  State<AccountBillingControl> createState() => _AccountBillingControlState();
-}
-
-class _AccountBillingControlState extends State<AccountBillingControl> {
-  final TextEditingController _selection = TextEditingController();
-
-  void _restoreSelection() {
-    final l10n = AppLocalizations.of(context);
-    final value = widget.value;
-    _selection.text = value.billingKindOverride == null
-        ? l10n.accountsAutomatic
-        : accountBillingLabel(l10n, value.billingKindOverride!);
-  }
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _restoreSelection();
-  }
-
-  @override
-  void didUpdateWidget(covariant AccountBillingControl oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.value.billingKindOverride !=
-            widget.value.billingKindOverride ||
-        oldWidget.value.effective != widget.value.effective) {
-      _restoreSelection();
-    }
-  }
-
-  @override
-  void dispose() {
-    _selection.dispose();
-    super.dispose();
-  }
 
   @override
   Widget build(BuildContext context) {
-    final value = widget.value;
-    final onReset = widget.onReset;
-    final onChanged = widget.onChanged;
-    final layout = widget.layout;
-    final l10n = AppLocalizations.of(context);
-    if (layout == AccountBillingControlLayout.field) {
-      return LayoutBuilder(
-        builder: (context, constraints) => Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
+    final l10n = context.l10n;
+    final policy = value.effective;
+    final tariff = policy.tariff ?? policy.overage?.value;
+    final canEdit = !value.saving && value.allowedOverrides.isNotEmpty;
+    final override = value.billingPolicyOverride;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: 8,
+      children: [
+        Text(
+          l10n.costCurrentPolicy,
+          style: Theme.of(context).textTheme.titleSmall,
+        ),
+        Wrap(
+          spacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          runSpacing: 8,
           children: [
-            DropdownMenu<AccountBilling?>(
-              controller: _selection,
-              width: constraints.maxWidth,
-              enabled: !value.saving,
-              requestFocusOnTap: false,
-              initialSelection: value.billingKindOverride,
-              label: Text(l10n.settingsBillingKind),
-              menuHeight: 320,
-              dropdownMenuEntries: [
-                DropdownMenuEntry(value: null, label: l10n.accountsAutomatic),
-                for (final billing in value.allowedOverrides)
-                  DropdownMenuEntry(
-                    value: billing,
-                    label: accountBillingLabel(l10n, billing),
+            if (value.allowedOverrides.isNotEmpty)
+              AccountMenuButton(
+                buttonKey: const ValueKey('account-billing-menu'),
+                tooltip: l10n.costCurrentPolicy,
+                label: _kindLabel(context, policy.kind),
+                menuChildren: [
+                  MenuItemButton(
+                    key: const ValueKey('account-billing-automatic'),
+                    onPressed: canEdit && override != null ? onReset : null,
+                    leadingIcon: override == null
+                        ? const Icon(Icons.check)
+                        : null,
+                    child: Text(
+                      value.inferred == null
+                          ? l10n.accountsAutomatic
+                          : '${l10n.accountsAutomatic} · ${_kindLabel(context, value.inferred!.kind)}',
+                    ),
                   ),
-              ],
-              onSelected: (billing) {
-                _restoreSelection();
-                billing == null ? onReset() : onChanged(billing);
-              },
-            ),
-            const SizedBox(height: 8),
+                  const Divider(),
+                  for (final option in value.allowedOverrides)
+                    MenuItemButton(
+                      key: ValueKey('account-billing-${option.name}'),
+                      onPressed: canEdit
+                          ? () => onChanged(switch (option) {
+                              AccountBilling.metered => BillingPolicy.metered(
+                                policy.tariff ??
+                                    policy.overage?.value ??
+                                    const AccountTariff.unknown(),
+                              ),
+                              AccountBilling.subscription =>
+                                BillingPolicy.subscription(
+                                  policy.overage ??
+                                      const OveragePolicy.unknown(),
+                                ),
+                              AccountBilling.noCharge =>
+                                const BillingPolicy.noCharge(),
+                              AccountBilling.unknown =>
+                                const BillingPolicy.unknown(),
+                            })
+                          : null,
+                      leadingIcon: override?.kind.name == option.name
+                          ? const Icon(Icons.check)
+                          : null,
+                      child: Text(accountBillingLabel(l10n, option)),
+                    ),
+                ],
+              )
+            else
+              Text(_kindLabel(context, policy.kind)),
             Text(
-              l10n.accountsBillingDisclaimer,
-              style: Theme.of(context).textTheme.bodySmall,
+              override == null
+                  ? l10n.settingsBillingAutomatic
+                  : l10n.settingsBillingOverride,
+              style: Theme.of(context).textTheme.labelMedium,
             ),
-            if (value.saving) const LinearProgressIndicator(minHeight: 2),
-            if (value.error != null) AccountInlineError(message: value.error!),
           ],
         ),
-      );
-    }
-    final selection = Wrap(
-      spacing: 8,
-      runSpacing: 4,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      children: [
-        Text(
-          '${accountBillingLabel(l10n, value.effective)} · '
-          '${value.billingKindOverride == null ? l10n.settingsBillingAutomatic : l10n.settingsBillingOverride}',
-          style: Theme.of(context).textTheme.bodyMedium,
-        ),
-        if (value.allowedOverrides.isNotEmpty)
-          AccountMenuButton(
-            buttonKey: const ValueKey<String>('account-billing-menu'),
-            tooltip: l10n.settingsBillingKind,
-            label: l10n.settingsBillingKind,
-            menuChildren: [
-              if (value.billingKindOverride != null) ...[
-                MenuItemButton(
-                  key: const ValueKey<String>('account-billing-automatic'),
-                  onPressed: value.saving ? null : onReset,
-                  leadingIcon: const Icon(Icons.restart_alt, size: 18),
-                  child: Text(l10n.settingsModelAutoCompactRestore),
+        if (policy.kind == BillingKind.subscription)
+          _PolicyMenu<OveragePolicyKind>(
+            label: l10n.costOverage,
+            selected: policy.overage!.kind,
+            values: OveragePolicyKind.values,
+            choiceLabel: (kind) => _overageLabel(context, kind),
+            enabled: canEdit,
+            onChanged: (kind) => onChanged(
+              BillingPolicy.subscription(switch (kind) {
+                OveragePolicyKind.included => const OveragePolicy.included(),
+                OveragePolicyKind.unknown => const OveragePolicy.unknown(),
+                OveragePolicyKind.metered => OveragePolicy.metered(
+                  tariff ?? const AccountTariff.unknown(),
                 ),
-                const Divider(),
-              ],
-              for (final billing in value.allowedOverrides)
-                MenuItemButton(
-                  key: ValueKey<String>('account-billing-${billing.name}'),
-                  onPressed: value.saving ? null : () => onChanged(billing),
-                  leadingIcon: Icon(
-                    value.billingKindOverride == billing
-                        ? Icons.check
-                        : Icons.circle_outlined,
-                    size: 18,
-                  ),
-                  child: Text(accountBillingLabel(l10n, billing)),
-                ),
+              }),
+            ),
+          ),
+        if (tariff != null)
+          _PolicyMenu<AccountTariffKind>(
+            label: l10n.costAccountRates,
+            selected: tariff.kind,
+            values: [
+              AccountTariffKind.unknown,
+              AccountTariffKind.standard,
+              if (tariff.kind == AccountTariffKind.custom)
+                AccountTariffKind.custom,
             ],
+            choiceLabel: (kind) => _tariffLabel(context, kind),
+            enabled: canEdit,
+            onChanged: (kind) {
+              final changed = switch (kind) {
+                AccountTariffKind.standard => const AccountTariff.standard(),
+                AccountTariffKind.unknown => const AccountTariff.unknown(),
+                AccountTariffKind.custom => tariff,
+              };
+              onChanged(
+                policy.kind == BillingKind.metered
+                    ? BillingPolicy.metered(changed)
+                    : BillingPolicy.subscription(
+                        OveragePolicy.metered(changed),
+                      ),
+              );
+            },
           ),
-        if (value.billingKindOverride != null)
-          TextButton.icon(
-            style: accountActionButtonStyle(context),
-            onPressed: value.saving ? null : onReset,
-            icon: const Icon(Icons.restart_alt, size: 18),
-            label: Text(l10n.settingsModelAutoCompactRestore),
-          ),
+        if (tariff?.value case final definition?)
+          Text(definition.source.reference),
+        if (value.saving) const LinearProgressIndicator(minHeight: 2),
+        if (value.error case final error?) AccountInlineError(message: error),
       ],
     );
+  }
+}
+
+class _PolicyMenu<T extends Enum> extends StatelessWidget {
+  const _PolicyMenu({
+    required this.label,
+    required this.selected,
+    required this.values,
+    required this.choiceLabel,
+    required this.enabled,
+    required this.onChanged,
+  });
+  final String label;
+  final T selected;
+  final List<T> values;
+  final String Function(T) choiceLabel;
+  final bool enabled;
+  final ValueChanged<T> onChanged;
+
+  @override
+  Widget build(BuildContext context) => AccountMenuButton(
+    buttonKey: ValueKey('account-billing-options-${selected.runtimeType}'),
+    tooltip: label,
+    label: '$label: ${choiceLabel(selected)}',
+    menuChildren: [
+      for (final value in values)
+        MenuItemButton(
+          key: ValueKey(
+            'account-billing-option-${value.runtimeType}-${value.name}',
+          ),
+          leadingIcon: value == selected ? const Icon(Icons.check) : null,
+          onPressed: enabled ? () => onChanged(value) : null,
+          child: Text(choiceLabel(value)),
+        ),
+    ],
+  );
+}
+
+String _kindLabel(BuildContext context, BillingKind kind) =>
+    accountBillingLabel(context.l10n, AccountBilling.values.byName(kind.name));
+
+String _overageLabel(BuildContext context, OveragePolicyKind kind) =>
+    switch (kind) {
+      OveragePolicyKind.unknown => context.l10n.costOverageUnknown,
+      OveragePolicyKind.included => context.l10n.costOverageIncluded,
+      OveragePolicyKind.metered => context.l10n.costOverageMetered,
+    };
+
+String _tariffLabel(BuildContext context, AccountTariffKind kind) =>
+    switch (kind) {
+      AccountTariffKind.unknown => context.l10n.costTariffUnknown,
+      AccountTariffKind.standard => context.l10n.costTariffStandard,
+      AccountTariffKind.custom => context.l10n.costTariffCustom,
+    };
+
+String billingPolicyLabel(
+  BuildContext context,
+  BillingPolicy policy, {
+  required bool explicit,
+}) =>
+    '${_kindLabel(context, policy.kind)} · ${explicit ? context.l10n.settingsBillingOverride : context.l10n.settingsBillingAutomatic}';
+
+class BillingPolicySummary extends StatelessWidget {
+  const BillingPolicySummary({
+    super.key,
+    required this.policy,
+    required this.explicit,
+  });
+  final BillingPolicy policy;
+  final bool explicit;
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final tariff = policy.tariff ?? policy.overage?.value;
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        LayoutBuilder(
-          builder: (context, constraints) => constraints.maxWidth < 460
-              ? Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      l10n.settingsBillingEffective,
-                      style: Theme.of(context).textTheme.bodyMedium,
-                    ),
-                    selection,
-                  ],
-                )
-              : Row(
-                  crossAxisAlignment: CrossAxisAlignment.center,
-                  children: [
-                    SizedBox(
-                      width: 180,
-                      child: Text(
-                        l10n.settingsBillingEffective,
-                        style: Theme.of(context).textTheme.bodyMedium,
-                      ),
-                    ),
-                    Expanded(child: selection),
-                  ],
-                ),
-        ),
-        if (value.saving) const LinearProgressIndicator(minHeight: 2),
-        if (value.error != null) AccountInlineError(message: value.error!),
-        const SizedBox(height: 8),
-        Text(
-          l10n.accountsBillingDisclaimer,
-          style: Theme.of(context).textTheme.bodySmall,
-        ),
+        Text(billingPolicyLabel(context, policy, explicit: explicit)),
+        if (policy.overage case final overage?)
+          Text('${l10n.costOverage}: ${_overageLabel(context, overage.kind)}'),
+        if (tariff != null) Text(_tariffLabel(context, tariff.kind)),
+        if (tariff?.value case final definition?)
+          Text(definition.source.reference),
       ],
     );
   }

@@ -12,8 +12,9 @@ pub use pl_model::{
         ResolvedModelRoute,
     },
     model::{
-        MissingCandidatePolicy, ModelCapabilities, ModelContextResolution, ModelDefinition,
-        ModelParameterCandidateError, ModelParameterCandidateRequest, ModelPricing, PricingMode,
+        BillingContext, BillingPolicy, CostKind, CostValue, MissingCandidatePolicy,
+        ModelCapabilities, ModelContextResolution, ModelDefinition, ModelParameterCandidateError,
+        ModelParameterCandidateRequest, ModelPricing, UsageCosts,
     },
     protocol::{ConnectionMode, HostedWebSearchDialect, ProtocolEndpoint, ProtocolId, WireApi},
     runtime::{

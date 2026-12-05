@@ -36,7 +36,7 @@ const _question = PendingInteraction(
         id: 'q1',
         header: 'Scope',
         question: 'Which module should change first?',
-        isSecret: false,
+
         options: [
           UserQuestionOptionView(
             label: 'Runtime',
@@ -120,7 +120,7 @@ const _childPlan = PendingInteraction(
         id: agentSessionPlanConfirmationQuestionId,
         header: 'Plan',
         question: 'Child plan document',
-        isSecret: false,
+
         options: [
           UserQuestionOptionView(
             label: agentSessionPlanApproveAnswer,

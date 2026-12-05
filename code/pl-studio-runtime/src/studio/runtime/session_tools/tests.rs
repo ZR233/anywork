@@ -344,7 +344,6 @@ async fn host_questions_and_plans_use_shared_detail_and_terminal_receipts() -> R
                 id: "city".into(),
                 header: "City".into(),
                 question: "请选择城市".into(),
-                is_secret: false,
                 options: None,
             }],
             "ask".into(),

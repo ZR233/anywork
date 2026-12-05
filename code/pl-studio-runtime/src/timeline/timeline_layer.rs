@@ -10,9 +10,9 @@ use crate::history::{
     HistoryTimelineEntry, HistoryTimelinePage, HistoryTimelineRole,
 };
 
-use super::decoder::{WorkGroupSummary, decode_boundary_item, fold_work_group_members};
+use super::decoder::{WorkGroupSummary, decode_boundary_item};
 use super::models::{
-    BodyRef, BodyWindow, ConversationEvent, TimelineItem, TimelinePatch, WorkGroupMember,
+    BodyRef, BodyWindow, ConversationEvent, TimelineItem, TimelinePatch, WorkGroupMemberPage,
 };
 
 pub const DEFAULT_TIMELINE_PAGE_ROWS: u32 = 64;
@@ -73,7 +73,6 @@ impl TimelineDataLayer {
         &mut self,
         reader: &HistoryReader,
         limit: u32,
-        _is_working_live: bool,
     ) -> Result<TimelinePatch> {
         let (cut, through) = reader.capture_position().await?;
         let page = reader.timeline_page(Some(cut), None, demand(limit)).await?;
@@ -113,51 +112,17 @@ impl TimelineDataLayer {
         })
     }
 
-    /// On-demand 1-shot fetch & folding of all `timeline_role = 1` work events in `(after_seq, before_seq)`,
-    /// merging `history.sqlite ∪ Pending` at the latest live head and backfilling cross-range
-    /// `tool_called` metadata if missing.
+    /// Reads one bounded detail page in discovery order at a frozen history cut.
     pub async fn load_work_group_members(
         reader: &HistoryReader,
         after_seq: Option<u64>,
         before_seq: Option<u64>,
-    ) -> Result<Vec<WorkGroupMember>> {
-        let mut records = Vec::new();
-        fold_work_range(reader, None, after_seq, before_seq, |events| {
-            records.extend(events)
-        })
-        .await?;
-        // Backfill arguments/contract for tools whose `ToolCalled` started before `after_seq`.
-        if let Some(after) = after_seq {
-            let mut missing_call_ids = Vec::new();
-            let mut seen_called = std::collections::HashSet::new();
-            for r in &records {
-                if let Some(cid) = &r.call_id {
-                    if r.kind == HistoryEventKind::ToolCalled {
-                        seen_called.insert(cid.clone());
-                    } else if !seen_called.contains(cid) && !missing_call_ids.contains(cid) {
-                        missing_call_ids.push(cid.clone());
-                    }
-                }
-            }
-            for call_id in missing_call_ids {
-                let page = reader
-                    .events_page(
-                        crate::history::HistoryEventsQuery::Call {
-                            call_id: call_id.clone(),
-                        },
-                        None,
-                        None,
-                        demand(32),
-                    )
-                    .await?;
-                for prior in page.entries {
-                    if prior.seq <= after && prior.kind == HistoryEventKind::ToolCalled {
-                        records.insert(0, prior);
-                    }
-                }
-            }
-        }
-        Ok(fold_work_group_members(records))
+        cursor: Option<String>,
+        limit: u32,
+    ) -> Result<WorkGroupMemberPage> {
+        Ok(reader
+            .work_member_page(after_seq, before_seq, cursor, demand(limit))
+            .await?)
     }
 
     /// Reads one bounded 64 KiB body chunk window (seamlessly merging `Pending` + `history.sqlite`).
@@ -205,6 +170,7 @@ impl TimelineDataLayer {
         &mut self,
         record: &HistoryEventRecord,
         input_id: Option<&str>,
+        member_id: Option<String>,
     ) -> Vec<ConversationEvent> {
         if record.seq <= self.cut_seq {
             return Vec::new();
@@ -214,7 +180,11 @@ impl TimelineDataLayer {
 
         match record.timeline_role {
             HistoryTimelineRole::Work => {
-                self.pending_work.push(record);
+                if let Some(member_id) = member_id {
+                    self.pending_work.push_history(record, member_id);
+                } else {
+                    self.pending_work.push(record);
+                }
             }
             HistoryTimelineRole::Boundary => {
                 let mut appended = Vec::new();
@@ -248,42 +218,6 @@ impl TimelineDataLayer {
     }
 }
 
-async fn fold_work_range(
-    reader: &HistoryReader,
-    cut: Option<&HistoryCut>,
-    after_seq: Option<u64>,
-    before_seq: Option<u64>,
-    mut consume: impl FnMut(Vec<HistoryEventRecord>),
-) -> Result<()> {
-    let mut cursor = None;
-    loop {
-        let page = reader
-            .work_range_page(after_seq, before_seq, cut.cloned(), cursor, demand(256))
-            .await?;
-        consume(page.events);
-        match page.next {
-            Some(next) => cursor = Some(next),
-            None => return Ok(()),
-        }
-    }
-}
-
-async fn read_work_summary(
-    reader: &HistoryReader,
-    cut: &HistoryCut,
-    after_seq: Option<u64>,
-    before_seq: Option<u64>,
-) -> Result<WorkGroupSummary> {
-    let mut summary = WorkGroupSummary::default();
-    fold_work_range(reader, Some(cut), after_seq, before_seq, |events| {
-        for event in events {
-            summary.push(&event);
-        }
-    })
-    .await?;
-    Ok(summary)
-}
-
 async fn materialize_page_items(
     reader: &HistoryReader,
     page: &HistoryTimelinePage,
@@ -300,7 +234,7 @@ async fn materialize_page_items(
             .first()
             .map(|entry| entry.event.seq)
             .or(next_page_boundary_seq);
-        let work = read_work_summary(reader, &page.cut, None, before).await?;
+        let work = reader.work_summary(page.cut.clone(), None, before).await?;
         if before.is_none() && is_latest_page {
             trailing_work = work;
         } else if let Some(before) = before
@@ -318,7 +252,7 @@ async fn materialize_page_items(
                 .get(idx + 1)
                 .map(|next| next.event.seq)
                 .or(next_page_boundary_seq);
-            let work = read_work_summary(reader, &page.cut, after, before).await?;
+            let work = reader.work_summary(page.cut.clone(), after, before).await?;
             if let Some(before) = before {
                 if let Some(group) = work.seal(after, Some(before), false) {
                     items.push(group);

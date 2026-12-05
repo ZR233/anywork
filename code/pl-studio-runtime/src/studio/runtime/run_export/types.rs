@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::{ChatContentRole, InferenceBillingRecord, TurnFailure};
-use any_agent::thread::UsageSummary;
+use any_agent::thread::{UsagePricingSummary, UsageSummary};
 use anyhow::{Result, ensure};
 use pl_tool::skill::{SkillDiscoverySourceSummary, SkillWinnerSummary};
 use serde::{Deserialize, Serialize};
@@ -17,11 +17,11 @@ use crate::history::{
 };
 
 /// Schema version for `run.json`.
-pub const RUN_MANIFEST_SCHEMA_VERSION: u32 = 3;
+pub const RUN_MANIFEST_SCHEMA_VERSION: u32 = 4;
 /// Schema version for `events.jsonl`.
-pub const EVENTS_SCHEMA_VERSION: u32 = 3;
+pub const EVENTS_SCHEMA_VERSION: u32 = 4;
 /// Schema version for `result.json`.
-pub const RESULT_SCHEMA_VERSION: u32 = 3;
+pub const RESULT_SCHEMA_VERSION: u32 = 4;
 
 /// Bound constants for the exporter bounded admission queue and content streaming.
 pub const MAX_QUEUED_BATCHES: usize = 256;
@@ -59,13 +59,13 @@ impl std::fmt::Debug for RunExportOptions {
 /// Exporter build metadata recorded in `run.json`, `runStarted`, and `result.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct BuildInfoV3 {
+pub struct BuildInfoV4 {
     pub version: String,
     pub git_commit: Option<String>,
     pub target: String,
 }
 
-impl BuildInfoV3 {
+impl BuildInfoV4 {
     /// Captures the compile-time build identity without running `git` at runtime.
     pub fn current() -> Self {
         let version = pl_studio_update::STUDIO_VERSION.trim().to_string();
@@ -137,7 +137,7 @@ pub fn validate_export_relative_path(path: &str) -> Result<()> {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ExportSchemaV3 {
+pub struct ExportSchemaV4 {
     pub manifest: u32,
     pub events: u32,
     pub result: u32,
@@ -146,7 +146,7 @@ pub struct ExportSchemaV3 {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct RunInvocationV3 {
+pub struct RunInvocationV4 {
     pub cwd: String,
     pub studio_home: String,
     pub account_id: Option<String>,
@@ -159,7 +159,7 @@ pub struct RunInvocationV3 {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct SkillSearchManifestV3 {
+pub struct SkillSearchManifestV4 {
     pub include_default_user_dir: bool,
     pub additional_dirs: Vec<String>,
     pub external_dirs: Vec<String>,
@@ -169,7 +169,7 @@ pub struct SkillSearchManifestV3 {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ConfigInputEntryV3 {
+pub struct ConfigInputEntryV4 {
     pub logical_name: String,
     pub present: bool,
     pub sha256: Option<String>,
@@ -179,15 +179,15 @@ pub struct ConfigInputEntryV3 {
 /// Immutable startup manifest written atomically to `<output-dir>/run.json` before runtime init.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct RunManifestV3 {
+pub struct RunManifestV4 {
     pub schema_version: u32,
     pub run_id: String,
     pub started_at: String,
-    pub build: BuildInfoV3,
-    pub invocation: RunInvocationV3,
-    pub skill_search: SkillSearchManifestV3,
-    pub config_inputs: Vec<ConfigInputEntryV3>,
-    pub export_schema: ExportSchemaV3,
+    pub build: BuildInfoV4,
+    pub invocation: RunInvocationV4,
+    pub skill_search: SkillSearchManifestV4,
+    pub config_inputs: Vec<ConfigInputEntryV4>,
+    pub export_schema: ExportSchemaV4,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -226,14 +226,14 @@ pub enum ExecutionErrorStage {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ExecutionErrorV3 {
+pub struct ExecutionErrorV4 {
     pub stage: ExecutionErrorStage,
     pub code: String,
     pub message: String,
     pub turn_failure: Option<TurnFailure>,
 }
 
-impl ExecutionErrorV3 {
+impl ExecutionErrorV4 {
     pub(super) fn export(code: &str, message: impl Into<String>) -> Self {
         Self {
             stage: ExecutionErrorStage::Export,
@@ -246,7 +246,7 @@ impl ExecutionErrorV3 {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct TimingReportV3 {
+pub struct TimingReportV4 {
     pub total_wall_ms: u64,
     pub initialize_wall_ms: Option<u64>,
     pub agent_wall_ms: Option<u64>,
@@ -256,7 +256,7 @@ pub struct TimingReportV3 {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct TraceSummaryV3 {
+pub struct TraceSummaryV4 {
     pub events_path: String,
     pub events_sha256: Option<String>,
     pub event_count: u64,
@@ -282,12 +282,11 @@ pub enum UsageMetricKey {
     CacheWriteTokens,
     ReasoningTokens,
     TotalTokens,
-    EstimatedCostUsd,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct UsageTotalsV3 {
+pub struct UsageTotalsV4 {
     pub inference_count: Option<u64>,
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
@@ -295,12 +294,11 @@ pub struct UsageTotalsV3 {
     pub cache_write_tokens: Option<u64>,
     pub reasoning_tokens: Option<u64>,
     pub total_tokens: Option<u64>,
-    pub estimated_cost_usd: Option<f64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct UsageKnownTotalsV3 {
+pub struct UsageKnownTotalsV4 {
     pub inference_count: u64,
     pub input_tokens: u64,
     pub output_tokens: u64,
@@ -308,24 +306,25 @@ pub struct UsageKnownTotalsV3 {
     pub cache_write_tokens: u64,
     pub reasoning_tokens: u64,
     pub total_tokens: u64,
-    pub estimated_cost_usd: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ModelUsageExportV3 {
+pub struct ModelUsageExportV4 {
+    /// Known amounts remain available even if the receipt set is partial.
+    pub costs: UsagePricingSummary,
     pub account_id: Option<String>,
     pub model_id: Option<String>,
     pub coverage: UsageCoverage,
     pub has_unknown_values: bool,
-    pub totals: UsageTotalsV3,
-    pub known_totals: UsageKnownTotalsV3,
+    pub totals: UsageTotalsV4,
+    pub known_totals: UsageKnownTotalsV4,
     pub unknown_fields: Vec<UsageMetricKey>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ThreadUsageExportV3 {
+pub struct ThreadUsageExportV4 {
     pub thread_id: String,
     pub through_effect_seq: u64,
     pub summary: UsageSummary,
@@ -333,19 +332,21 @@ pub struct ThreadUsageExportV3 {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct UsageExportV3 {
+pub struct UsageExportV4 {
+    /// Known amounts remain available even if the receipt set is partial.
+    pub costs: UsagePricingSummary,
     pub coverage: UsageCoverage,
     pub has_unknown_values: bool,
-    pub totals: UsageTotalsV3,
-    pub known_totals: UsageKnownTotalsV3,
-    pub by_model: Vec<ModelUsageExportV3>,
-    pub by_thread: Vec<ThreadUsageExportV3>,
+    pub totals: UsageTotalsV4,
+    pub known_totals: UsageKnownTotalsV4,
+    pub by_model: Vec<ModelUsageExportV4>,
+    pub by_thread: Vec<ThreadUsageExportV4>,
 }
 
 /// Terminal result file written atomically to `<output-dir>/result.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ResultV3 {
+pub struct ResultV4 {
     pub schema_version: u32,
     pub run_id: String,
     pub root_thread_id: Option<String>,
@@ -354,22 +355,22 @@ pub struct ResultV3 {
     pub exit_code: i32,
     pub started_at: String,
     pub finished_at: String,
-    pub build: BuildInfoV3,
-    pub timing: TimingReportV3,
+    pub build: BuildInfoV4,
+    pub timing: TimingReportV4,
     pub final_text: Option<String>,
     pub trace_complete: bool,
     pub usage_complete: bool,
     pub cost_complete: bool,
-    pub trace: TraceSummaryV3,
-    pub usage: Option<UsageExportV3>,
+    pub trace: TraceSummaryV4,
+    pub usage: Option<UsageExportV4>,
     pub shutdown: StudioShutdownReport,
-    pub error: Option<ExecutionErrorV3>,
-    pub execution_error: Option<ExecutionErrorV3>,
+    pub error: Option<ExecutionErrorV4>,
+    pub execution_error: Option<ExecutionErrorV4>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct EventSourceV3 {
+pub struct EventSourceV4 {
     pub history_event_id: Option<String>,
     pub history_event_seq: Option<u64>,
     pub effect_seq: Option<u64>,
@@ -382,14 +383,14 @@ pub struct EventSourceV3 {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct CompletionCursorV3 {
+pub struct CompletionCursorV4 {
     pub cut: HistoryCut,
     pub history_seq: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ExportedHistoryEventHeaderV3 {
+pub struct ExportedHistoryEventHeaderV4 {
     pub seq: u64,
     pub event_id: String,
     pub kind: HistoryEventKind,
@@ -410,7 +411,7 @@ pub struct ExportedHistoryEventHeaderV3 {
     pub payload_schema: String,
 }
 
-impl ExportedHistoryEventHeaderV3 {
+impl ExportedHistoryEventHeaderV4 {
     pub fn from_record(record: &HistoryEventRecord) -> Self {
         Self {
             seq: record.seq,
@@ -437,21 +438,21 @@ impl ExportedHistoryEventHeaderV3 {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ChatItemHeaderExportV3 {
-    pub event: ExportedHistoryEventHeaderV3,
+pub struct ChatItemHeaderExportV4 {
+    pub event: ExportedHistoryEventHeaderV4,
 }
 
-impl ChatItemHeaderExportV3 {
+impl ChatItemHeaderExportV4 {
     pub fn from_history(record: &HistoryEventRecord) -> Self {
         Self {
-            event: ExportedHistoryEventHeaderV3::from_record(record),
+            event: ExportedHistoryEventHeaderV4::from_record(record),
         }
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ExportedBlobV3 {
+pub struct ExportedBlobV4 {
     pub path: String,
     pub byte_length: u64,
     pub sha256: String,
@@ -461,7 +462,7 @@ pub struct ExportedBlobV3 {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ExportedContentV3 {
+pub struct ExportedContentV4 {
     pub body_key: String,
     pub native_ref: Option<HistoryEventBodyRef>,
     pub role: Option<ChatContentRole>,
@@ -475,13 +476,13 @@ pub struct ExportedContentV3 {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct SealedMemberCutV3 {
+pub struct SealedMemberCutV4 {
     pub thread_id: String,
     pub agent_id: String,
     pub parent_agent_id: Option<String>,
     pub role: Option<String>,
     pub through_effect_seq: u64,
-    pub history_cut: CompletionCursorV3,
+    pub history_cut: CompletionCursorV4,
     pub aborted: bool,
     pub sealed: bool,
 }
@@ -492,7 +493,7 @@ pub struct SealedMemberCutV3 {
 /// only this accepted identity, time, kind, and decoded metadata.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ExecutionLifecycleExportV3 {
+pub struct ExecutionLifecycleExportV4 {
     pub event_id: String,
     pub event_kind: HistoryEventKind,
     pub occurred_at: Option<i64>,
@@ -500,7 +501,7 @@ pub struct ExecutionLifecycleExportV3 {
     pub head: HistoryEventMeta,
 }
 
-impl ExecutionLifecycleExportV3 {
+impl ExecutionLifecycleExportV4 {
     pub fn from_history_event(event: &HistoryEvent) -> anyhow::Result<Option<Self>> {
         if event.payload_schema != "anywork.event/1" {
             return Ok(None);
@@ -517,7 +518,7 @@ impl ExecutionLifecycleExportV3 {
 }
 
 pub(super) fn handoff_fingerprint(
-    lifecycle: &[ExecutionLifecycleExportV3],
+    lifecycle: &[ExecutionLifecycleExportV4],
     current_owner_id: &str,
     current_revision: u64,
 ) -> String {
@@ -528,7 +529,7 @@ pub(super) fn handoff_fingerprint(
     ]))
 }
 
-/// Typed `EventV3` payload variants (`type` + `data`).
+/// Typed `EventV4` payload variants (`type` + `data`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(
     tag = "type",
@@ -536,10 +537,10 @@ pub(super) fn handoff_fingerprint(
     rename_all = "camelCase",
     rename_all_fields = "camelCase"
 )]
-pub enum EventBodyV3 {
+pub enum EventBodyV4 {
     RunStarted {
         run_id: String,
-        build: BuildInfoV3,
+        build: BuildInfoV4,
         manifest_sha256: String,
     },
     AgentRegistered {
@@ -551,7 +552,7 @@ pub enum EventBodyV3 {
         workspace_id: String,
         spawn_tool_call_id: Option<String>,
         initial_effect_seq: u64,
-        initial_history_cursor: CompletionCursorV3,
+        initial_history_cursor: CompletionCursorV4,
     },
     SkillsDiscovered {
         thread_id: String,
@@ -567,25 +568,25 @@ pub enum EventBodyV3 {
         billing: Box<InferenceBillingRecord>,
     },
     ExecutionLifecycle {
-        facts: Vec<ExecutionLifecycleExportV3>,
+        facts: Vec<ExecutionLifecycleExportV4>,
     },
     Completion {
-        header: Box<ChatItemHeaderExportV3>,
+        header: Box<ChatItemHeaderExportV4>,
         atom: Box<HistoryEventMeta>,
-        payload: ExportedBlobV3,
-        contents_manifest: ExportedBlobV3,
+        payload: ExportedBlobV4,
+        contents_manifest: ExportedBlobV4,
     },
     ThreadSealed {
         thread_id: String,
         through_effect_seq: u64,
-        history_cut: CompletionCursorV3,
+        history_cut: CompletionCursorV4,
         summary: Box<UsageSummary>,
         status: Option<String>,
         aborted: bool,
         error: Option<String>,
     },
     RunSealed {
-        members: Vec<SealedMemberCutV3>,
+        members: Vec<SealedMemberCutV4>,
         reconciled: bool,
         reconcile_error: Option<String>,
         trace_complete: bool,
@@ -595,17 +596,52 @@ pub enum EventBodyV3 {
 }
 
 /// One JSONL record written to `<output-dir>/events.jsonl`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct EventV3 {
+pub struct EventV4 {
     pub schema_version: u32,
     pub run_id: String,
     pub event_seq: u64,
     #[serde(flatten)]
-    pub body: EventBodyV3,
+    pub body: EventBodyV4,
     pub emitted_at: String,
     pub thread_id: Option<String>,
-    pub source: EventSourceV3,
+    pub source: EventSourceV4,
+}
+
+// Flattening a tagged body into Serde's buffered Content loses access to
+// raw historical accounting and to the usage summary's RawValue decoder.
+// Read the JSONL envelope fields directly and only then decode the typed body.
+impl<'de> Deserialize<'de> for EventV4 {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Wire {
+            schema_version: u32,
+            run_id: String,
+            event_seq: u64,
+            #[serde(rename = "type")]
+            kind: String,
+            data: Box<serde_json::value::RawValue>,
+            emitted_at: String,
+            thread_id: Option<String>,
+            source: EventSourceV4,
+        }
+        let wire = Wire::deserialize(deserializer)?;
+        let kind = serde_json::to_string(&wire.kind).map_err(serde::de::Error::custom)?;
+        let body =
+            serde_json::from_str(&format!(r#"{{"type":{kind},"data":{}}}"#, wire.data.get()))
+                .map_err(serde::de::Error::custom)?;
+        Ok(Self {
+            schema_version: wire.schema_version,
+            run_id: wire.run_id,
+            event_seq: wire.event_seq,
+            body,
+            emitted_at: wire.emitted_at,
+            thread_id: wire.thread_id,
+            source: wire.source,
+        })
+    }
 }
 
 /// Final exporter report isolated from native `StudioShutdownReport`.
@@ -618,8 +654,8 @@ pub struct RunExportReport {
     pub trace_complete: bool,
     pub usage_complete: bool,
     pub cost_complete: bool,
-    pub trace: TraceSummaryV3,
-    pub usage: Option<UsageExportV3>,
+    pub trace: TraceSummaryV4,
+    pub usage: Option<UsageExportV4>,
     pub export_finalize_ms: Option<u64>,
-    pub failure: Option<ExecutionErrorV3>,
+    pub failure: Option<ExecutionErrorV4>,
 }

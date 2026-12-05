@@ -4272,6 +4272,7 @@ dependencies = [
  "pl-agent-tool",
  "pl-protocol",
  "reqwest",
+ "rust_decimal",
  "schemars 1.2.3",
  "serde",
  "serde_json",
@@ -4583,6 +4584,7 @@ dependencies = [
 name = "pl-studio-statistics"
 version = "0.1.0"
 dependencies = [
+ "pl-model-types",
  "pl-protocol",
  "serde",
  "serde_json",

@@ -308,7 +308,7 @@ impl AgentModelConfig {
                 route.account_id, route.model_id, support.exclusions
             )));
         }
-        let mut model = model.model;
+        let model = model.model;
         if let Some(connection_mode) = account.connection_overrides().get(&route.model_id)
             && !model
                 .extra
@@ -351,18 +351,8 @@ impl AgentModelConfig {
             .clone()
             .or_else(|| model.default_effort().map(ReasoningEffort::new));
         let mut endpoint = account.to_endpoint()?;
-        let billing_kind = account.billing_kind()?;
-        if let Some((region, kind)) = account.minimax_template() {
+        if account.minimax_template().is_some() {
             endpoint.validate_bound_headers(&model.extra.binding.request.headers)?;
-            let official_m_plan = kind == crate::protocol::providers::minimax::AccountKind::MPlan
-                && region.matches_base_url(&endpoint.base_url);
-            if billing_kind == super::BillingKind::Subscription
-                || (official_m_plan && account.billing_kind != Some(super::BillingKind::Metered))
-            {
-                // Only an explicit Metered override opts an official M Plan account
-                // into local estimates. Keep its reference rates in the catalog.
-                model.extra.pricing = crate::model::ModelPricing::Unknown;
-            }
         }
         // A compatible endpoint can advertise hosted search for a particular Responses model.
         // Keep an explicit account policy authoritative, including when it disables search.
@@ -379,7 +369,23 @@ impl AgentModelConfig {
             endpoint.service_capabilities.web_search.hosted_responses = true;
         }
         Ok(ResolvedModelRoute {
-            pricing_mode: billing_kind.into(),
+            billing_context: crate::model::BillingContext {
+                account_id: route.account_id.clone(),
+                account_model_id: None,
+                model_identity: model
+                    .extra
+                    .standard_tariff
+                    .as_ref()
+                    .map(|tariff| tariff.model_identity.clone())
+                    .unwrap_or(
+                        crate::model::CanonicalModelId::new("unresolved", model.base.slug.clone())
+                            .map_err(|error| PureError::ConfigError(error.to_string()))?,
+                    ),
+                started_at: 0,
+                service_tier: None,
+                standard_tariff: model.extra.standard_tariff.clone(),
+                billing_policy: account.model_billing_policy(&model)?,
+            },
             role,
             account_id: route.account_id.clone(),
             endpoint,

@@ -3,12 +3,14 @@
 use futures::FutureExt;
 
 use super::diagnostics::panic_text;
-use super::stages::ShutdownBudget;
+use super::stages::{ServiceStopJob, ShutdownBudget};
 use crate::studio::{StudioRuntime, StudioRuntimeSnapshot};
 use crate::{StudioShutdownIssue, StudioShutdownReport};
+use std::collections::BTreeMap;
+use std::future::Future;
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
@@ -87,6 +89,7 @@ pub(crate) struct ShutdownRun {
     report: Arc<watch::Sender<Option<StudioShutdownReport>>>,
     started: Arc<AtomicBool>,
     deadline: Arc<OnceLock<Instant>>,
+    stages: Option<Arc<Mutex<BTreeMap<usize, ServiceStopJob>>>>,
 }
 
 impl Default for ShutdownRun {
@@ -96,11 +99,48 @@ impl Default for ShutdownRun {
             report: Arc::new(report),
             started: Arc::new(AtomicBool::new(false)),
             deadline: Arc::new(OnceLock::new()),
+            stages: Some(Arc::default()),
         }
     }
 }
 
 impl ShutdownRun {
+    pub(super) fn start_stage<Fut>(
+        mut runtime: StudioRuntime,
+        order: usize,
+        make: impl FnOnce(StudioRuntime) -> Fut,
+    ) -> ServiceStopJob
+    where
+        Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
+    {
+        // A stage receives the domain owners it needs without retaining its own completion table.
+        let stages = runtime
+            .shutdown_run
+            .stages
+            .take()
+            .expect("shutdown stage owner");
+        let mut stages = stages.lock().expect("shutdown stages are not poisoned");
+        stages
+            .entry(order)
+            .or_insert_with(|| ServiceStopJob::spawn(make(runtime)))
+            .clone()
+    }
+
+    pub(super) fn forget_retryable_stage(&self, order: usize, job: &ServiceStopJob) {
+        let mut stages = self
+            .stages
+            .as_ref()
+            .expect("shutdown stage owner")
+            .lock()
+            .expect("shutdown stages are not poisoned");
+        if stages
+            .get(&order)
+            .is_some_and(|current| current.is_same_job(job))
+        {
+            stages.remove(&order);
+        }
+    }
+
     /// 首次退出固定绝对期限；重复退出只复用，不延长。
     pub(super) fn fixed_deadline(&self, requested: Duration) -> Instant {
         *self

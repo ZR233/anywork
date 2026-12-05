@@ -54,11 +54,14 @@ pub(in crate::studio) async fn prepare_history(
         }
     }
 
-    if crate::history::requires_history_upgrade(path, thread_id, session_dir).await? {
-        coordinator.retire_history_for_upgrade(thread_id).await?;
+    use crate::history::HistoryMaintenance;
+    match crate::history::history_maintenance(path, thread_id, session_dir).await? {
+        HistoryMaintenance::Current => return Ok(()),
+        HistoryMaintenance::Upgrade => {
+            coordinator.retire_history_for_upgrade(thread_id).await?;
+        }
+        HistoryMaintenance::PendingReport => {}
     }
-    // A current schema can still have an unfinished report to publish. The probe is a writer
-    // retirement decision, not permission to skip maintenance.
     crate::history::upgrade_history(path, thread_id, session_dir).await?;
     Ok(())
 }

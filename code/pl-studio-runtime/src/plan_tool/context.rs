@@ -52,7 +52,7 @@ pub fn plan_model_context_section(
         last_revision_feedback: snapshot.last_revision_feedback.as_deref(),
         allowed_transitions: &snapshot.allowed_transitions,
         all_states: &snapshot.all_states,
-        constraint: "This agent owns its Plan. The latest approved plan survives compaction and restart.",
+        constraint: "This agent owns its Plan. A draft is optional and does not block authorized work. Approval applies only to the actual user-approved document and task; it survives compaction and restart but is not authorization for a new task. Never repeat a resolved decision.",
     })?;
     Ok(ModelContextSectionSnapshot {
         id: ContextSectionId::new(PLAN_CONTEXT_SECTION_ID)

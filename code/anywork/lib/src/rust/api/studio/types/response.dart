@@ -6,7 +6,9 @@
 import '../../../frb_generated.dart';
 import 'acp.dart';
 import 'agent_profile.dart';
+import 'billing.dart';
 import 'chatgpt_auth.dart';
+import 'cost.dart';
 import 'delegation.dart';
 import 'mcp.dart';
 
@@ -544,18 +546,12 @@ sealed class BridgeProjectDirectoryState with _$BridgeProjectDirectoryState {
 
 class BridgePurposeCostSnapshot {
   final String? purpose;
-  final List<BridgeRuntimeCostAmount> estimatedCosts;
-  final bool hasUnpricedUsage;
+  final BridgeCostSummary costs;
 
-  const BridgePurposeCostSnapshot({
-    this.purpose,
-    required this.estimatedCosts,
-    required this.hasUnpricedUsage,
-  });
+  const BridgePurposeCostSnapshot({this.purpose, required this.costs});
 
   @override
-  int get hashCode =>
-      purpose.hashCode ^ estimatedCosts.hashCode ^ hasUnpricedUsage.hashCode;
+  int get hashCode => purpose.hashCode ^ costs.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -563,8 +559,7 @@ class BridgePurposeCostSnapshot {
       other is BridgePurposeCostSnapshot &&
           runtimeType == other.runtimeType &&
           purpose == other.purpose &&
-          estimatedCosts == other.estimatedCosts &&
-          hasUnpricedUsage == other.hasUnpricedUsage;
+          costs == other.costs;
 }
 
 class BridgeRecoveryStateData {
@@ -620,28 +615,17 @@ sealed class BridgeRecoveryStateSnapshot with _$BridgeRecoveryStateSnapshot {
 class BridgeSessionCostSnapshot {
   final String rootThreadId;
   final List<BridgePurposeCostSnapshot> purposeCosts;
-  final List<BridgeRuntimeCostAmount> estimatedCosts;
-  final List<BridgeRuntimeCostAmount> knownAttributedCosts;
-  final bool hasUnpricedUsage;
-  final bool hasIncompleteUsage;
+  final BridgeCostSummary costs;
 
   const BridgeSessionCostSnapshot({
     required this.rootThreadId,
     required this.purposeCosts,
-    required this.estimatedCosts,
-    required this.knownAttributedCosts,
-    required this.hasUnpricedUsage,
-    required this.hasIncompleteUsage,
+    required this.costs,
   });
 
   @override
   int get hashCode =>
-      rootThreadId.hashCode ^
-      purposeCosts.hashCode ^
-      estimatedCosts.hashCode ^
-      knownAttributedCosts.hashCode ^
-      hasUnpricedUsage.hashCode ^
-      hasIncompleteUsage.hashCode;
+      rootThreadId.hashCode ^ purposeCosts.hashCode ^ costs.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -650,10 +634,7 @@ class BridgeSessionCostSnapshot {
           runtimeType == other.runtimeType &&
           rootThreadId == other.rootThreadId &&
           purposeCosts == other.purposeCosts &&
-          estimatedCosts == other.estimatedCosts &&
-          knownAttributedCosts == other.knownAttributedCosts &&
-          hasUnpricedUsage == other.hasUnpricedUsage &&
-          hasIncompleteUsage == other.hasIncompleteUsage;
+          costs == other.costs;
 }
 
 /// 一个根会话的作用域费用事实；`cost == null` 是显式清除，不是零费用。

@@ -22,6 +22,9 @@ def test_tree_usage_is_counted_once_with_real_spawn_reference(archive):
     context = AgentContext()
     populate_context(context, artifacts, trajectory, {})
     assert context.cost_usd == 0.007
+    assert context.metadata["costs"]["standard"]["costUsd"] == "0.007"
+    assert context.metadata["costs"]["actual"]["costUsd"] == "0"
+    assert trajectory.final_metrics.extra["costs"]["actual"]["costUsd"] == "0"
     assert context.n_input_tokens == 140
     assert context.model_usage["vendor/golden-model"].n_input_tokens == 140
     assert sum(step.llm_call_count or 0 for step in trajectory.steps + child.steps) == 2

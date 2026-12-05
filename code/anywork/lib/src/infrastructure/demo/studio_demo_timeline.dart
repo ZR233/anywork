@@ -112,10 +112,12 @@ final class DemoConversationFeedHandle
   }) async => _resource.loadOlder(cursor, limit);
 
   @override
-  Future<List<WorkGroupMember>> loadWorkGroupMembers({
+  Future<WorkGroupMemberPage> loadWorkGroupMembers({
     int? afterSeq,
     int? beforeSeq,
-  }) async => _resource.loadMembers(afterSeq, beforeSeq);
+    String? cursor,
+    int limit = 32,
+  }) async => _resource.loadMembers(afterSeq, beforeSeq, cursor, limit);
 
   @override
   Future<BodyWindow> readBodyWindow({
@@ -247,16 +249,32 @@ final class _DemoConversationFeedResource implements ClientResource {
     );
   }
 
-  List<WorkGroupMember> loadMembers(int? afterSeq, int? beforeSeq) {
+  WorkGroupMemberPage loadMembers(
+    int? afterSeq,
+    int? beforeSeq,
+    String? cursor,
+    int limit,
+  ) {
     _checkOpen();
-    return List.unmodifiable([
+    final after = cursor == null ? afterSeq : int.tryParse(cursor);
+    if (cursor != null && (after == null || after < (afterSeq ?? 0))) {
+      throw _demoQueryFailure('Invalid Demo work group cursor');
+    }
+    final count = limit.clamp(1, 512);
+    final candidates = [
       for (final block in _history.displayBlocks)
         if (block.work)
           for (final member in block.members)
-            if ((afterSeq == null || member.seq > afterSeq) &&
+            if ((after == null || member.seq > after) &&
                 (beforeSeq == null || member.seq < beforeSeq))
-              _history.workMember(member.item, member.seq),
-    ]);
+              member,
+    ].take(count + 1).toList();
+    return WorkGroupMemberPage(
+      members: candidates
+          .take(count)
+          .map((member) => _history.workMember(member.item, member.seq)),
+      next: candidates.length > count ? '${candidates[count - 1].seq}' : null,
+    );
   }
 
   BodyWindow readBody(BodyRef reference, int offset, int maxBytes) {
@@ -438,9 +456,7 @@ SessionMetaSnapshot _demoSessionMeta(
     inferenceCount: runtime.inferenceCount,
     totalTokens: runtime.totalTokens,
     cacheUsage: cache,
-    estimatedCosts: runtime.estimatedCosts,
-    estimatedCacheSavings: runtime.estimatedCacheSavings,
-    hasUnpricedUsage: runtime.hasUnpricedUsage,
+    costs: runtime.costs,
     promptGeneration: runtime.promptGeneration,
     promptCachePolicy: runtime.promptCachePolicy,
     prefixChangedReason: ConversationPromptPrefixChangedReason.values
@@ -518,11 +534,31 @@ SessionMetaSnapshot _demoSessionMeta(
         legacyIncomplete: runtime.hasIncompleteUsage,
         countsOverflowed: diagnostics.countsOverflowed,
       ),
-      pricing: SessionUsagePricing(
-        incomplete: runtime.hasUnpricedUsage,
-        estimatedCosts: runtime.estimatedCosts,
-        estimatedCacheSavings: runtime.estimatedCacheSavings,
-      ),
+      pricing: thread.id == 'thread-main'
+          ? const UsagePricingSummary(
+              standard: UsageCostSummary(
+                incomplete: false,
+                knownCalls: 2,
+                unknownCalls: 0,
+                zeroCalls: 0,
+                estimates: [
+                  Money(currency: 'CNY', amount: '0.14'),
+                  Money(currency: 'USD', amount: '0.02'),
+                ],
+                confirmations: [],
+                cacheSavings: [Money(currency: 'CNY', amount: '0.05')],
+              ),
+              actual: UsageCostSummary(
+                incomplete: false,
+                knownCalls: 0,
+                unknownCalls: 0,
+                zeroCalls: 2,
+                estimates: [],
+                confirmations: [],
+                cacheSavings: [],
+              ),
+            )
+          : UsagePricingSummary.empty,
     ),
     contextMetrics: runtimeUsage,
     modelRoute: workspace.modelRoute,

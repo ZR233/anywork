@@ -491,7 +491,9 @@
                 answers: ['取消信号回滚', '高并发写锁争用']
               },
               {
-                secret: true
+                header: '发布标签',
+                body: '本轮发布使用什么标签？',
+                answers: ['稳定版']
               }
             ]
           },
@@ -1970,7 +1972,6 @@
         questions: pending.questions.map((question, index) => ({
           header: question.title,
           body: question.description,
-          secret: Boolean(question.secret),
           options: question.options || [],
           answers: decision === 'answer'
             ? [...pending.answers[index], pending.others[index]].filter(Boolean)

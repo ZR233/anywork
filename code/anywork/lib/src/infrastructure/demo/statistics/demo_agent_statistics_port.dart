@@ -47,7 +47,7 @@ final class DemoAgentStatisticsPort implements AgentStatisticsPort {
         evidence: StatisticsEvidence.measured,
       ),
       totals: const AgentUsageTotals(),
-      cost: AgentCostSummary.empty,
+      costs: CostSummary.empty,
       health: const StatisticsHealth(),
     );
   }
@@ -71,11 +71,11 @@ final class DemoAgentStatisticsPort implements AgentStatisticsPort {
   }
 
   @override
-  Future<AgentStatisticsQueryResult<AgentCostSummary>> readCost(
+  Future<AgentStatisticsQueryResult<CostSummary>> readCost(
     AgentKey agent,
   ) async {
     if (_snapshotOf(agent) == null) return AgentStatisticsNotFound(agent);
-    return AgentStatisticsFound(AgentCostSummary.empty);
+    return AgentStatisticsFound(CostSummary.empty);
   }
 
   @override

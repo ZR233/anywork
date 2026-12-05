@@ -995,7 +995,7 @@ AgentStatisticsSnapshot _agentSnapshot(
           evidence: StatisticsEvidence.measured,
         ),
   totals: const AgentUsageTotals(),
-  cost: AgentCostSummary.empty,
+  costs: CostSummary.empty,
   health: const StatisticsHealth(),
 );
 

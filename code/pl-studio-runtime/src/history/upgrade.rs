@@ -183,13 +183,18 @@ struct PendingReport<'a> {
     backup_name: &'static str,
 }
 
-/// The caller holds its maintenance admission gate while deciding whether
-/// existing writers must retire. Reading an already current store never does.
-pub(crate) async fn requires_history_upgrade(
+pub(crate) enum HistoryMaintenance {
+    Current,
+    PendingReport,
+    Upgrade,
+}
+
+/// Checks format, identity and the original recovery markers while admission is held.
+pub(crate) async fn history_maintenance(
     path: &Path,
     thread_id: &str,
     session_dir: &Path,
-) -> Result<bool> {
+) -> Result<HistoryMaintenance> {
     let read = schema::connect(path, true, false).await?;
     let required = match classify_source(&read).await? {
         SourceFormat::Legacy(24) => {
@@ -214,7 +219,70 @@ pub(crate) async fn requires_history_upgrade(
         }
     };
     read.close().await?;
-    Ok(required)
+    if required {
+        return Ok(HistoryMaintenance::Upgrade);
+    }
+    for directory in [
+        BACKUP_ROOT,
+        BACKUP_ROOT_V25_TO_V26,
+        BACKUP_ROOT_V26_TO_V27,
+        BACKUP_ROOT_SCHEMA27,
+        tool_results::BACKUP_ROOT,
+    ] {
+        if session_dir
+            .join(directory)
+            .join(PENDING_REPORT_FILE)
+            .try_exists()?
+        {
+            return Ok(HistoryMaintenance::PendingReport);
+        }
+    }
+    Ok(HistoryMaintenance::Current)
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn healthy_history_skips_upgrade_but_all_recovery_markers_require_maintenance() -> Result<()>
+{
+    let session = tempfile::tempdir()?;
+    let path = session.path().join("history.sqlite");
+    let history =
+        super::HistoryStore::open(&path, "thread", super::HistoryLimits::default()).await?;
+    history.close().await?;
+    assert!(matches!(
+        history_maintenance(&path, "thread", session.path()).await?,
+        HistoryMaintenance::Current
+    ));
+    for directory in [
+        BACKUP_ROOT,
+        BACKUP_ROOT_V25_TO_V26,
+        BACKUP_ROOT_V26_TO_V27,
+        BACKUP_ROOT_SCHEMA27,
+        tool_results::BACKUP_ROOT,
+    ] {
+        let backup = session.path().join(directory);
+        std::fs::create_dir_all(&backup)?;
+        let marker = backup.join(PENDING_REPORT_FILE);
+        std::fs::write(&marker, b"pending")?;
+        assert!(matches!(
+            history_maintenance(&path, "thread", session.path()).await?,
+            HistoryMaintenance::PendingReport
+        ));
+        std::fs::remove_file(marker)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) async fn requires_history_upgrade(
+    path: &Path,
+    thread_id: &str,
+    session_dir: &Path,
+) -> Result<bool> {
+    Ok(matches!(
+        history_maintenance(path, thread_id, session_dir).await?,
+        HistoryMaintenance::Upgrade
+    ))
 }
 
 pub async fn upgrade_history(
@@ -3154,7 +3222,8 @@ async fn import_accounting<C: ConnectionTrait>(
             has_incomplete_usage: summary.cache.incomplete,
         },
         has_incomplete_usage: summary.has_incomplete_usage(),
-        has_unpriced_usage: summary.pricing.incomplete,
+        has_unpriced_usage: summary.pricing.standard.incomplete
+            || summary.pricing.actual.incomplete,
         updated_at: 0,
         detail_event_id: None,
     };
@@ -5461,14 +5530,15 @@ mod migration_tests {
         let mut checkpoint: ThreadCheckpoint = serde_json::from_str(&old)?;
         let summary = &mut checkpoint.state.usage_summary;
         summary.totals.inference_count = 4;
-        summary
-            .pricing
-            .estimated_costs
-            .push(any_agent::thread::UsageCost {
-                currency: "USD".into(),
-                amount: 1.25,
-            });
-        let payload = serde_json::to_string(&checkpoint)?;
+        // Write the historical pricing shape directly. The v3 reader must
+        // keep the payload diagnostic, not reinterpret the mixed money.
+        let mut payload = serde_json::to_value(&checkpoint)?;
+        payload["state"]["usageSummary"]["pricing"] = serde_json::json!({
+            "incomplete": false,
+            "estimatedCosts": [{"currency":"USD","amount":1.25}],
+            "estimatedCacheSavings": [],
+        });
+        let payload = serde_json::to_string(&payload)?;
         let hash = content_hash(payload.as_bytes());
         db.execute_raw(statement(
             "UPDATE session_checkpoint SET context_count=3,payload=?,payload_hash=? WHERE id=1",
@@ -5747,7 +5817,7 @@ mod migration_tests {
         };
         assert_eq!(
             (payload.format(), payload.version()),
-            ("pl.model.assistant", 7)
+            ("pl.model.assistant", 8)
         );
         let frame: serde_json::Value = serde_json::from_str(payload.content())?;
         assert_eq!(frame["sourceAttemptId"], "source");
@@ -5782,22 +5852,26 @@ mod migration_tests {
             .map_err(|error| HistoryError::Storage(error.into()))?
             .expect("current model receipt");
         assert_eq!(receipt.binding.account_id, "fixture-account");
-        let frozen_receipt_costs = receipt.response.accounting.estimated_costs();
-        let [receipt_cost] = frozen_receipt_costs.as_slice() else {
-            panic!("expected one frozen receipt cost");
-        };
-        assert_eq!(
-            (receipt_cost.currency.as_str(), receipt_cost.amount),
-            ("USD", 0.25)
-        );
+        assert!(receipt.response.legacy_accounting.is_some());
+        assert!(matches!(
+            receipt.response.accounting.costs.standard.value,
+            pl_model::model::CostValue::Unknown { .. }
+        ));
+        assert!(matches!(
+            receipt.response.accounting.costs.actual.value,
+            pl_model::model::CostValue::Unknown { .. }
+        ));
         assert_eq!(current.state.usage_summary.totals.inference_count, 4);
-        assert_eq!(
-            current.state.usage_summary.pricing.estimated_costs,
-            [any_agent::thread::UsageCost {
-                currency: "USD".into(),
-                amount: 1.25
-            }]
-        );
+        let pricing = &current.state.usage_summary.pricing;
+        assert!(pricing.standard.estimated_costs.is_empty());
+        assert!(pricing.actual.estimated_costs.is_empty());
+        let legacy: serde_json::Value = serde_json::from_str(
+            pricing
+                .legacy_unclassified
+                .as_deref()
+                .expect("legacy diagnostic"),
+        )?;
+        assert_eq!(legacy["estimatedCosts"][0]["amount"], 1.25);
 
         let store =
             CurrentHistoryStore::open(&history_path, thread_id, HistoryLimits::default()).await?;

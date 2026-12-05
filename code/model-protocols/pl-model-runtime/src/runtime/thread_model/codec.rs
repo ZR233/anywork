@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) const FRAME_FORMAT: &str = "pl.model.assistant";
 /// Current frozen assistant-frame version.
-pub const FRAME_VERSION: u32 = 7;
+pub const FRAME_VERSION: u32 = 8;
 
 #[derive(Clone, Copy)]
 enum ArgumentKind {
@@ -93,7 +93,7 @@ pub(super) struct FrameSource {
     pub(super) call_bindings: Vec<crate::completion::ModelCallIdentity>,
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct CurrentAssistantFrame {
     #[serde(flatten)]
@@ -106,10 +106,14 @@ pub(super) fn decode_frame(payload: &OpaquePayload) -> Result<AssistantFrame, Mo
     if payload.version() != FRAME_VERSION {
         return Err(invalid("unsupported model response receipt"));
     }
-    let current: CurrentAssistantFrame = serde_json::from_str(payload.content())
+    // Deserialize both views directly from the original JSON: serde flatten buffers values and
+    // cannot preserve the raw historical amount tokens carried by legacyAccounting.
+    let mut frame: AssistantFrame = serde_json::from_str(payload.content())
         .map_err(|source| failure(ModelFailureKind::UnsupportedContent, source))?;
-    let mut frame = current.frame;
-    frame.source = Some(current.source);
+    frame.source = Some(
+        serde_json::from_str(payload.content())
+            .map_err(|source| failure(ModelFailureKind::UnsupportedContent, source))?,
+    );
     validate_call_bindings(&frame)?;
     Ok(frame)
 }

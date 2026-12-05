@@ -173,7 +173,6 @@ impl<'a> HostInteraction<'a> {
                     id: PLAN_QUESTION.into(),
                     header: "Plan confirmation".into(),
                     question: "Approve the plan or request revision.".into(),
-                    is_secret: false,
                     options: Some(vec![
                         UserQuestionOption {
                             label: "Approve".into(),

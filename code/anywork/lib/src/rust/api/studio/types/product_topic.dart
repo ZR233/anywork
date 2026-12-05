@@ -6,8 +6,10 @@
 import '../../../frb_generated.dart';
 import 'acp.dart';
 import 'agent_profile.dart';
+import 'billing.dart';
 import 'bots.dart';
 import 'chatgpt_auth.dart';
+import 'cost.dart';
 import 'delegation.dart';
 import 'error.dart';
 import 'event.dart';

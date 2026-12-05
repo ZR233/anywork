@@ -46,7 +46,9 @@ pub(crate) fn fold_effect(summary: &mut UsageSummary, effect: &ThreadEffectBatch
                 None, // Keep the last valid paired sample when timing is unavailable.
                 terminal,
             );
-            summary.pricing.incomplete = true;
+            if terminal.is_none() {
+                summary.pricing.mark_unknown();
+            }
         }
     }
     super::accounting::fold_auxiliary_model_usage(summary, effect);
@@ -65,9 +67,7 @@ mod tests {
     fn cancelled_final_generation_preserves_a_complete_looking_nonterminal_sample() {
         use crate::context::OpaquePayload;
         use crate::usage::UsageIssueReason;
-        use pl_model::model::{
-            InferenceAccounting, PricingOutcome, UsageReport, usage::model_usage,
-        };
+        use pl_model::model::{InferenceAccounting, UsageReport, usage::model_usage};
 
         let accounting = InferenceAccounting {
             usage: UsageReport {
@@ -78,7 +78,18 @@ mod tests {
                 cache_write_tokens: Some(0),
                 ..Default::default()
             },
-            pricing: PricingOutcome::NoCharge,
+            costs: pl_model::model::UsageCosts {
+                standard: Default::default(),
+                actual: pl_model::model::CostAssessment {
+                    value: pl_model::model::CostValue::Zero {
+                        currency: None,
+                        reason: pl_model::model::ZeroCostReason::NoCharge,
+                        evidence: pl_model::model::CostEvidence::BillingPolicy,
+                    },
+                    tariff_snapshot: None,
+                    breakdown: None,
+                },
+            },
             ..Default::default()
         };
         let settlement = serde_json::json!({
@@ -103,7 +114,7 @@ mod tests {
             }
         });
         let settlement =
-            OpaquePayload::new("pl.model.sub-attempt-settlement", 2, settlement.to_string())
+            OpaquePayload::new("pl.model.sub-attempt-settlement", 3, settlement.to_string())
                 .unwrap();
         let failure = serde_json::json!({
             "binding": {
@@ -136,7 +147,7 @@ mod tests {
                         kind: ModelFailureKind::Cancelled,
                         usage: Box::new(model_usage(&accounting.usage)),
                         details: Some(Box::new(
-                            OpaquePayload::new("pl.model.failure", 7, failure.to_string()).unwrap(),
+                            OpaquePayload::new("pl.model.failure", 8, failure.to_string()).unwrap(),
                         )),
                         source: None,
                     })),
@@ -247,7 +258,7 @@ mod tests {
             assert_eq!(summary.binding, Some(binding));
             assert_eq!(summary.totals.inference_count, 0);
             assert!(summary.context.latest_call.is_none());
-            assert!(!summary.pricing.incomplete);
+            assert!(!summary.pricing.standard.incomplete);
             assert_eq!(summary.throughput, previous_throughput);
             // An unbound terminal attempt clears the whole earlier binding group.
             let attempt = effect.attempt.as_mut().unwrap();
@@ -257,7 +268,7 @@ mod tests {
             fold_effect(&mut summary, &effect);
             assert_eq!(summary.binding, None);
             assert_eq!(summary.totals.inference_count, 1);
-            assert!(summary.pricing.incomplete);
+            assert!(summary.pricing.standard.incomplete);
             assert_eq!(summary.throughput, previous_throughput);
             let observation = summary.context.latest_call.as_ref().unwrap();
             assert_eq!(

@@ -259,7 +259,7 @@ fn info_snapshot(v: p::AcpSessionInfoSnapshot) -> BridgeAcpSessionInfoSnapshot {
             updated_at: u.updated_at,
         }),
         cost: v.cost.map(|c| BridgeAcpCostSnapshot {
-            amount: c.amount,
+            amount: super::cost::acp_diagnostic_amount(c.amount),
             currency: c.currency,
             updated_at: c.updated_at,
         }),

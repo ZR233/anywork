@@ -277,3 +277,67 @@ async fn oversized_page_refusal_releases_the_scope_for_a_smaller_page() {
     assert_eq!(scope.read_summaries(0, 1).unwrap().items.len(), 1);
     feed.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn cost_only_revision_keeps_both_dimensions_on_the_same_frozen_scope() {
+    use pl_studio_statistics::{
+        CostCompleteness, CostSummary, CostTotals, Currency, CurrencyTotal, Decimal,
+    };
+
+    let mut source = snapshot();
+    let publisher = StatisticsPublisher::new("owner".into(), &source);
+    let feed = publisher.subscribe();
+    let first = feed.next().await.unwrap().unwrap();
+    let old = feed
+        .open_scope(&first.owner_epoch, &first.feed_id, first.delivery_sequence)
+        .unwrap();
+    feed.acknowledge(first.delivery_sequence).unwrap();
+
+    source.revision += 1;
+    source.costs = Arc::new(CostSummary {
+        standard: CostTotals {
+            amounts: vec![CurrencyTotal {
+                currency: Currency::new("USD").unwrap(),
+                known_amount: Decimal::new(12, 1),
+                estimated_amount: Some(Decimal::new(12, 1)),
+                confirmed_amount: None,
+            }],
+            completeness: CostCompleteness::Complete,
+            ..Default::default()
+        },
+        actual: CostTotals {
+            completeness: CostCompleteness::CompleteZero,
+            ..Default::default()
+        },
+    });
+    publisher.publish(&source);
+    let second = feed.next().await.unwrap().unwrap();
+    assert_eq!(second.costs_revision, first.costs_revision + 1);
+    assert_eq!(second.history_revision, first.history_revision);
+    assert_eq!(second.summaries_revision, first.summaries_revision);
+    let current = feed
+        .open_scope(
+            &second.owner_epoch,
+            &second.feed_id,
+            second.delivery_sequence,
+        )
+        .unwrap();
+    assert_eq!(current.publication_revision(), source.revision);
+    assert_eq!(
+        old.read_costs().unwrap().standard.completeness,
+        CostCompleteness::Empty
+    );
+    assert_eq!(
+        old.read_costs().unwrap().actual.completeness,
+        CostCompleteness::Empty
+    );
+    let updated = current.read_costs().unwrap();
+    assert!(Arc::ptr_eq(&updated, &source.costs));
+    assert_eq!(
+        updated.standard.amounts[0].known_amount,
+        Decimal::new(12, 1)
+    );
+    assert_eq!(updated.actual.completeness, CostCompleteness::CompleteZero);
+    current.close().await.unwrap();
+    assert_eq!(current.read_costs(), Err(StatisticsError::Closed));
+}

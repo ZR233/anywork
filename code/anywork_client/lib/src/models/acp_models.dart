@@ -5,6 +5,8 @@
 /// 本层不推断“已登录”，也不从本地布尔值合成成功。
 library;
 
+import '../statistics/agent/domain/agent_statistics_models.dart';
+
 import '../commands/mutation_board.dart';
 
 import 'command_receipts.dart';
@@ -129,6 +131,7 @@ class AcpAccountSettingsView {
     required this.name,
     this.template,
     this.enabled = true,
+    this.billingPolicy,
     this.command,
     this.args = const [],
     this.env = const {},
@@ -140,6 +143,7 @@ class AcpAccountSettingsView {
   final String name;
   final AcpProviderView? template;
   final bool enabled;
+  final BillingPolicy? billingPolicy;
   final String? command;
   final List<String> args;
   final Map<String, String> env;
@@ -156,6 +160,7 @@ class AcpAccountSettingsView {
       name: name ?? this.name,
       template: template,
       enabled: enabled,
+      billingPolicy: billingPolicy,
       command: command,
       args: args,
       env: env,
@@ -172,6 +177,7 @@ class AcpAccountSettingsView {
           name == other.name &&
           template == other.template &&
           enabled == other.enabled &&
+          billingPolicy == other.billingPolicy &&
           command == other.command &&
           listEquals(args, other.args) &&
           _envEquals(env, other.env) &&
@@ -184,6 +190,7 @@ class AcpAccountSettingsView {
     name,
     template,
     enabled,
+    billingPolicy,
     command,
     Object.hashAll(args),
     _envHash(env),
@@ -202,6 +209,7 @@ class AcpAccountUpdateView {
     this.args,
     this.env = const {},
     this.enabled = true,
+    this.billingPolicy,
   });
 
   final String accountId;
@@ -211,6 +219,21 @@ class AcpAccountUpdateView {
   final List<String>? args;
   final Map<String, String> env;
   final bool enabled;
+
+  /// Null preserves the setting; a non-null record carries clear or set intent.
+  final ({BillingPolicy? value})? billingPolicy;
+
+  Map<String, Object?> toJson() => {
+    'accountId': accountId,
+    'name': name,
+    'template': template?.name,
+    'command': command,
+    'args': args,
+    'env': env,
+    'enabled': enabled,
+    if (billingPolicy case final intent?)
+      'billingPolicy': intent.value?.toJson(),
+  };
 
   @override
   bool operator ==(Object other) =>
@@ -222,7 +245,8 @@ class AcpAccountUpdateView {
           command == other.command &&
           listEquals(args, other.args) &&
           _envEquals(env, other.env) &&
-          enabled == other.enabled;
+          enabled == other.enabled &&
+          billingPolicy == other.billingPolicy;
 
   @override
   int get hashCode => Object.hash(
@@ -233,6 +257,7 @@ class AcpAccountUpdateView {
     args == null ? null : Object.hashAll(args!),
     _envHash(env),
     enabled,
+    billingPolicy,
   );
 }
 

@@ -1,5 +1,5 @@
+import '../statistics/agent/domain/agent_statistics_models.dart';
 import 'model_catalog.dart';
-import 'delegation_models.dart';
 
 enum ModelModalityView { text, image, audio, video, file }
 
@@ -44,21 +44,6 @@ class ModelInputCapabilityView {
   final List<String> mediaTypes;
 
   bool supportsSource(ModelInputSourceView source) => sources.contains(source);
-}
-
-class ModelPriceTierView {
-  const ModelPriceTierView({
-    required this.label,
-    required this.input,
-    required this.output,
-    this.cacheRead,
-    this.cacheWrite,
-  });
-  final String label;
-  final double input;
-  final double output;
-  final double? cacheRead;
-  final double? cacheWrite;
 }
 
 enum ModelContextUnavailable { invalidParameters }
@@ -126,10 +111,10 @@ class AccountModelView {
     this.capabilities = const [],
     this.reasoningLabel = '',
     this.defaultReasoningEffort = '',
-    this.currency = '',
-    this.priceSource = '',
-    this.priceVerifiedAt,
-    this.priceTiers = const [],
+    this.standardPricing,
+    this.accountPricing,
+    this.billingPolicy = const BillingPolicy.unknown(),
+    this.billingPolicyExplicit = false,
     this.baseInstructions = '',
     this.wireApi = 'chat_completions',
     this.supportedConnectionModes = const ['http'],
@@ -162,10 +147,10 @@ class AccountModelView {
   final List<String> capabilities;
   final String reasoningLabel;
   final String defaultReasoningEffort;
-  final String currency;
-  final String priceSource;
-  final int? priceVerifiedAt;
-  final List<ModelPriceTierView> priceTiers;
+  final ModelPricingView? standardPricing;
+  final ModelPricingView? accountPricing;
+  final BillingPolicy billingPolicy;
+  final bool billingPolicyExplicit;
   final String baseInstructions;
   final String wireApi;
   final List<String> supportedConnectionModes;
@@ -190,10 +175,10 @@ class AccountModelView {
     List<String>? capabilities,
     String? reasoningLabel,
     String? defaultReasoningEffort,
-    String? currency,
-    String? priceSource,
-    int? priceVerifiedAt,
-    List<ModelPriceTierView>? priceTiers,
+    Object? standardPricing = _accountSettingsUnset,
+    Object? accountPricing = _accountSettingsUnset,
+    BillingPolicy? billingPolicy,
+    bool? billingPolicyExplicit,
     String? baseInstructions,
     String? wireApi,
     List<String>? supportedConnectionModes,
@@ -219,10 +204,15 @@ class AccountModelView {
       reasoningLabel: reasoningLabel ?? this.reasoningLabel,
       defaultReasoningEffort:
           defaultReasoningEffort ?? this.defaultReasoningEffort,
-      currency: currency ?? this.currency,
-      priceSource: priceSource ?? this.priceSource,
-      priceVerifiedAt: priceVerifiedAt ?? this.priceVerifiedAt,
-      priceTiers: priceTiers ?? this.priceTiers,
+      standardPricing: identical(standardPricing, _accountSettingsUnset)
+          ? this.standardPricing
+          : standardPricing as ModelPricingView?,
+      accountPricing: identical(accountPricing, _accountSettingsUnset)
+          ? this.accountPricing
+          : accountPricing as ModelPricingView?,
+      billingPolicy: billingPolicy ?? this.billingPolicy,
+      billingPolicyExplicit:
+          billingPolicyExplicit ?? this.billingPolicyExplicit,
       baseInstructions: baseInstructions ?? this.baseInstructions,
       wireApi: wireApi ?? this.wireApi,
       supportedConnectionModes:
@@ -250,8 +240,9 @@ class AccountModelAutoCompactView {
 
 class AccountSettingsView {
   const AccountSettingsView({
-    this.billingKind = BillingKind.unknown,
-    this.billingKindOverride,
+    this.billingPolicy = const BillingPolicy.unknown(),
+    this.inferredBillingPolicy = const BillingPolicy.unknown(),
+    this.billingPolicyOverride,
     this.modelEnabledOverrides = const {},
     this.modelCatalog = const ModelCatalogStatusView(),
     required this.id,
@@ -284,8 +275,10 @@ class AccountSettingsView {
     this.iconKey,
   });
 
-  final BillingKind billingKind;
-  final BillingKind? billingKindOverride;
+  final BillingPolicy billingPolicy;
+  final BillingPolicy inferredBillingPolicy;
+  BillingKind get billingKind => billingPolicy.kind;
+  final BillingPolicy? billingPolicyOverride;
   final Map<String, bool> modelEnabledOverrides;
   final ModelCatalogStatusView modelCatalog;
   final String id;
@@ -369,8 +362,9 @@ class AccountSettingsView {
 
   AccountSettingsView copyWith({
     ModelCatalogStatusView? modelCatalog,
-    BillingKind? billingKind,
-    Object? billingKindOverride = _accountSettingsUnset,
+    BillingPolicy? billingPolicy,
+    BillingPolicy? inferredBillingPolicy,
+    Object? billingPolicyOverride = _accountSettingsUnset,
     Map<String, bool>? modelEnabledOverrides,
     String? id,
     Object? templateId = _accountTemplateUnset,
@@ -403,10 +397,13 @@ class AccountSettingsView {
   }) {
     return AccountSettingsView(
       modelCatalog: modelCatalog ?? this.modelCatalog,
-      billingKind: billingKind ?? this.billingKind,
-      billingKindOverride: identical(billingKindOverride, _accountSettingsUnset)
-          ? this.billingKindOverride
-          : billingKindOverride as BillingKind?,
+      billingPolicy: billingPolicy ?? this.billingPolicy,
+      inferredBillingPolicy:
+          inferredBillingPolicy ?? this.inferredBillingPolicy,
+      billingPolicyOverride:
+          identical(billingPolicyOverride, _accountSettingsUnset)
+          ? this.billingPolicyOverride
+          : billingPolicyOverride as BillingPolicy?,
       modelEnabledOverrides:
           modelEnabledOverrides ?? this.modelEnabledOverrides,
       id: id ?? this.id,
@@ -496,7 +493,7 @@ class AccountTemplateView {
     required this.modelCatalogId,
     required this.protocol,
     required this.suggestedModelId,
-    required this.defaultBillingKind,
+    required this.defaultBillingPolicy,
     required this.supportsModelDiscovery,
     required this.supportsUsageQuery,
     this.hostedWebSearch = false,
@@ -520,7 +517,8 @@ class AccountTemplateView {
 
   /// 模板推荐的默认模型；不是账号 runtime 的第二份模型选择。
   final String suggestedModelId;
-  final BillingKind defaultBillingKind;
+  final BillingPolicy defaultBillingPolicy;
+  BillingKind get defaultBillingKind => defaultBillingPolicy.kind;
   final bool supportsModelDiscovery;
 
   /// Null means this catalog publisher has not supplied runtime query capability.

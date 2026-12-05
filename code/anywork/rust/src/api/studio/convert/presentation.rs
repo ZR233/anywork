@@ -586,6 +586,16 @@ pub(crate) fn session_meta_snapshot(
     value: protocol::SessionMetaSnapshot,
 ) -> Result<BridgeSessionMetaSnapshot> {
     let usage = value.usage;
+    let [standard, actual] =
+        [usage.pricing.standard, usage.pricing.actual].map(|cost| BridgeUsageCostSummary {
+            incomplete: cost.incomplete,
+            known_calls: cost.known_calls,
+            unknown_calls: cost.unknown_calls,
+            zero_calls: cost.zero_calls,
+            estimates: cost.estimated_costs.iter().map(Into::into).collect(),
+            confirmations: cost.confirmed_costs.iter().map(Into::into).collect(),
+            cache_savings: cost.cache_savings.iter().map(Into::into).collect(),
+        });
     // The backend exposes these core diagnostic types through fields, without re-exporting
     // their enum types to this crate. Their existing Serde representations preserve the
     // accounting observations across that boundary; Dart receives typed fields.
@@ -636,27 +646,7 @@ pub(crate) fn session_meta_snapshot(
                 response_millis: usage.throughput.response_millis,
             },
             diagnostics,
-            pricing: BridgeUsagePricingSummary {
-                incomplete: usage.pricing.incomplete,
-                estimated_costs: usage
-                    .pricing
-                    .estimated_costs
-                    .into_iter()
-                    .map(|cost| BridgeRuntimeCostAmount {
-                        currency: cost.currency,
-                        amount: cost.amount,
-                    })
-                    .collect(),
-                estimated_cache_savings: usage
-                    .pricing
-                    .estimated_cache_savings
-                    .into_iter()
-                    .map(|cost| BridgeRuntimeCostAmount {
-                        currency: cost.currency,
-                        amount: cost.amount,
-                    })
-                    .collect(),
-            },
+            pricing: BridgeUsagePricingSummary { standard, actual },
         },
         context_metrics: value.context_metrics.map(thread_stream::runtime_usage),
         model_route: value.model_route.map(thread_stream::model_route_snapshot),

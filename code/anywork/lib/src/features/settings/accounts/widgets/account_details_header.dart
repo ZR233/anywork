@@ -5,7 +5,7 @@ import '../../../../l10n/app_localizations.dart';
 import 'account_identity.dart';
 import '../state/account_presentations.dart';
 import 'account_sections.dart';
-import 'account_usage_view.dart';
+import 'account_usage_view.dart' show AccountStatusBadge;
 
 class AccountDetailsHeader extends StatelessWidget {
   const AccountDetailsHeader({
@@ -29,9 +29,7 @@ class AccountDetailsHeader extends StatelessWidget {
       subtitle: value.endpoint,
       layout: AccountIdentityLayout.header,
       badge: switch (value.content) {
-        NativeAccountDetailsContent(:final value) => AccountBillingBadge(
-          billing: value.billing.effective,
-        ),
+        NativeAccountDetailsContent() => null,
         AcpAccountDetailsContent() => AccountStatusBadge(
           label: l10n.acpAccountProviderChip,
           indicator: Theme.of(context)

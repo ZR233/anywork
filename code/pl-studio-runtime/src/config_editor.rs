@@ -32,7 +32,7 @@ pub struct AccountEdit {
     pub base_url: Option<String>,
     pub bearer_token: Option<String>,
     /// 只用于新账号；已有账号的计费类别由独立窄命令修改。
-    pub initial_billing_kind: Option<crate::BillingKind>,
+    pub initial_billing_policy: Option<crate::BillingPolicy>,
     pub custom_models: Vec<AccountModelEdit>,
     pub model_connection_modes: BTreeMap<String, ConnectionMode>,
     /// 该 account 实例完整的上下文压缩阈值用户覆盖集合；未列出模型使用默认值。
@@ -230,10 +230,12 @@ impl AccountEdit {
         }
         config.replace_model_auto_compact_overrides(self.model_auto_compact_limits.clone())?;
         if current.is_none() {
-            config.billing_kind = self.initial_billing_kind;
-        } else if self.initial_billing_kind.is_some() {
+            config
+                .billing_policy
+                .clone_from(&self.initial_billing_policy);
+        } else if self.initial_billing_policy.is_some() {
             return Err(PureError::ConfigError(
-                "existing account billing kind requires its dedicated command".into(),
+                "existing account billing policy requires its dedicated command".into(),
             ));
         }
         if let Some(protocol) = template_protocol {

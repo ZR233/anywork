@@ -89,7 +89,7 @@ Dart 侧接线遵循 [25](./25-frontend-state.md)：主题与作用域租约（l
 
 ### 18.2.2 统计观察与不可变读取
 
-统计值对象、发布与分页读取由独立的 `pl-studio-statistics` 提供；调用库读取、计费聚合及投影提交继续归 Runtime 原所有者，crate 职责见 [02](./02-crates.md)。分离后的读取层只接收已冻结材料，不直接访问持久化，也不建立第二份统计事实。
+统计值对象、双维费用纯归约器（`CostReducer` / `CostQuery` / `CostProjection` / `CostSummary`）、发布与分页读取由独立的 `pl-studio-statistics` 提供；调用库持久化、统一查询入口 `query_usage_costs` 及投影提交继续归 Runtime 原所有者，crate 职责见 [02](./02-crates.md)。三类费用读模型严格分离：`CostSummary` 承载账本汇总（支持按 Agent/会话/全局/账号/模型/用途/UTC 天查询与无归属会话桶），`UsageCosts` 承载单次终态双维评估，`UsagePricingSummary` 承载原生线程实时累计与缓存节省，三者不互相回填或替代。分离后的读取层只接收已冻结材料，不直接访问持久化，也不建立第二份统计事实。
 
 统计所有者与各合法读取出口复用同一次冻结的不可变材料，不因状态头部或费用作用域变化复制未变的全部性能历史。Rust 快照、产品事件和独立 feed 共享汇总与历史材料的所有权；发布者只在采用新读取结果时按值判定变化，保留未变材料的身份，feed 不再重复深比较或复制。公开 JSON 仍编码完整数组，不携带进程内指针身份；反序列化不承诺重建共享关系。消费者不能原地修改其他已发布快照，独立候选的写入必须与已发布材料隔离。
 
@@ -318,7 +318,7 @@ ChatGPT 账号授权与 ACP 接入认证分别使用 `chatgptAuth` 和 `acpAuth`
 
 可变执行事实保留自己的 revision，用于恢复、消费绑定、资源 repair 和审查；它不充当 History 游标。可靠结束事实生成 typed History 事件，由唯一 History writer 分配 event `seq`；`event_id` 沿用原业务身份，canonical 迁移使用旧 `draft.item_id`。新写入不为展示组等待其他调用。
 
-普通问答和 Plan 确认结束后，从权威交互、原问题、允许公开的答案与当时计划文档一次生成冻结回执，按 question ID 保留多题/多选/自由回答及明确决定。pending 只在实时 dock，取消与未知回答不猜为批准；isSecret/redacted 原值不进入公开历史、复制、详情或无障碍语义。内部交互索引继续服务可靠恢复，不另建回答账本。
+普通问答和 Plan 确认结束后，从权威交互、原问题、实际答案与当时计划文档一次生成冻结回执，按 question ID 保留多题/多选/自由回答及明确决定。pending 只在实时 dock，取消与未知回答不猜为批准。内部交互索引继续服务可靠恢复，不另建回答账本。
 
 Rust owner 冻结原始业务 payload、typed metadata 与不可变 body 目录；FRB/SDK 不整批强解码工具，Flutter 的单项 renderer 隔离未知/坏格式，不从当前计划、待决队列或私有回执修补历史。来源身份依据真实记录与权限，不凭相邻项或时间猜关联；正文按 `HistoryEventBodyRef` 预算读取，后续 Current 修订不回写历史 bytes。工具展示契约在请求冻结时确定，见 [26](./26-timeline-content.md)。
 

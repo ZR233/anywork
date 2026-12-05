@@ -30,7 +30,11 @@ pub fn models() -> Vec<ModelDefinition> {
             context_window: 1_000_000,
             max_context_window: 1_000_000,
             max_output_tokens: Some(131_072),
-            pricing: ModelPricing::published("CNY", vec![TokenPriceTier::flat(3.0, 6.0, Some(0.025), None)], "https://mimo.mi.com/docs/en-US/price/pay-as-you-go"),
+            pricing: Some(pl_model_wire::model::StandardTariff {
+    model_identity: pl_model_wire::model::CanonicalModelId::new("xiaomi", "mimo-v2.5-pro").expect("catalog identity"),
+    pricing: ModelPricing::rates(pl_model_wire::model::Currency::new("CNY").expect("catalog currency"), vec![TokenPriceTier::flat(pl_model_wire::model::Decimal::from_parts(30, 0, 0, false, 1), pl_model_wire::model::Decimal::from_parts(60, 0, 0, false, 1), Some(pl_model_wire::model::Decimal::from_parts(25, 0, 0, false, 3)), None)]),
+    source: pl_model_wire::model::TariffSource { kind: pl_model_wire::model::TariffSourceKind::Official, reference: "https://mimo.mi.com/docs/en-US/price/pay-as-you-go".into(), verified_at: 1_788_566_400, service_tier: None, version: None },
+}),
         }),
         mimo_vision.instantiate(ModelInstanceSpec {
             model_id: "mimo-v2.5",
@@ -40,7 +44,11 @@ pub fn models() -> Vec<ModelDefinition> {
             context_window: 1_000_000,
             max_context_window: 1_000_000,
             max_output_tokens: Some(32_768),
-            pricing: ModelPricing::published("CNY", vec![TokenPriceTier::flat(1.0, 2.0, Some(0.02), None)], "https://mimo.mi.com/docs/en-US/price/pay-as-you-go"),
+            pricing: Some(pl_model_wire::model::StandardTariff {
+    model_identity: pl_model_wire::model::CanonicalModelId::new("xiaomi", "mimo-v2.5").expect("catalog identity"),
+    pricing: ModelPricing::rates(pl_model_wire::model::Currency::new("CNY").expect("catalog currency"), vec![TokenPriceTier::flat(pl_model_wire::model::Decimal::from_parts(10, 0, 0, false, 1), pl_model_wire::model::Decimal::from_parts(20, 0, 0, false, 1), Some(pl_model_wire::model::Decimal::from_parts(2, 0, 0, false, 2)), None)]),
+    source: pl_model_wire::model::TariffSource { kind: pl_model_wire::model::TariffSourceKind::Official, reference: "https://mimo.mi.com/docs/en-US/price/pay-as-you-go".into(), verified_at: 1_788_566_400, service_tier: None, version: None },
+}),
         }),
     ]
 }

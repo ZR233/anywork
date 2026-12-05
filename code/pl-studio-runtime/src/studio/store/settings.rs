@@ -225,6 +225,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn loads_v2_account_usage_with_float_quotas_without_rewriting() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("settings.toml");
+        let content = r#"schemaVersion = 2
+revision = 7
+
+[[entries]]
+key = "observed:accountUsage:v2"
+updatedAt = 76
+value = '''
+{"revision":5,"updatedAt":76,"accounts":[{"queryIdentity":"identity-a","observation":{"accountId":"acct-1","queryRevision":2,"revision":3,"phase":"succeeded","checkedAt":76,"lastGood":{"checkedAt":76,"value":{"kind":"subscription","level":"Plus","quotas":[{"window":{"kind":"fiveHour"},"percentage":12.5,"used":0.5,"total":4.0,"remaining":3.5,"details":[{"name":"requests","percentage":12.5}]}]}}}}]}
+'''
+"#;
+        std::fs::write(&path, content)?;
+
+        let store = SettingsStore::load(path.clone()).await?;
+        let saved = store.get(payload::KEY).context("account usage survives")?;
+        let parsed = payload::parse_current(&saved)?;
+        let last_good = parsed.accounts[0].observation.last_good.as_ref().unwrap();
+        let crate::AccountUsageValue::Subscription { quotas, .. } = &last_good.value else {
+            panic!("expected a subscription quota");
+        };
+        assert_eq!(quotas[0].percentage, 12.5);
+        assert_eq!(quotas[0].remaining, Some(3.5));
+        assert_eq!(quotas[0].details[0].percentage, Some(12.5));
+        assert_eq!(std::fs::read_to_string(path)?, content);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn historical_payload_failure_keeps_its_typed_source() {
         let error = load_current(Path::new("settings.toml"), &v1_content("invalid json"))
             .await

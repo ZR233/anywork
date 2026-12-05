@@ -71,6 +71,7 @@ impl AcpAccountRuntime {
                 name: account.definition.display_name.clone(),
                 template: account.definition.template_kind().map(provider_dto),
                 enabled: account.definition.enabled,
+                billing_policy: account.definition.billing_policy.clone(),
                 command: match &account.definition.launch {
                     AcpLaunch::Command { command, .. } => Some(command.clone()),
                     _ => None,

@@ -300,7 +300,7 @@ impl AgentControlKind {
                 .expect("static send message schema"),
             Self::List => pl_agent_tool::ToolDefinition::json(
                 "list_agents",
-                "List agents visible within the caller's thread tree.",
+                "List agents visible within the caller's thread tree. In Lua, guard optional fields before indexing, for example: if agent.lastTurn then print(agent.lastTurn.state.kind) end.",
                 pl_agent_tool::typed::input_schema_for::<Empty>(),
             ).expect("valid tool definition"),
             Self::Interrupt => pl_agent_tool::ToolDefinition::json(
@@ -371,7 +371,9 @@ impl<H: AgentControlHost> ThreadAgentControl<H> {
         let contract = match kind {
             AgentControlKind::Spawn => Some("builtin.spawn_agent@1"),
             AgentControlKind::Send => Some("builtin.send_message@1"),
-            AgentControlKind::List | AgentControlKind::Interrupt | AgentControlKind::Close => None,
+            AgentControlKind::List => Some("builtin.list_agents@1"),
+            AgentControlKind::Close => Some("builtin.close_agent@1"),
+            AgentControlKind::Interrupt => None,
         };
         let mut registration = prepared.attach(pl_agent_tool::ToolHandle::new(self));
         if let Some(contract) = contract {

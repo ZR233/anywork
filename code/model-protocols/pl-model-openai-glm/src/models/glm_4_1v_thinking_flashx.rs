@@ -6,5 +6,12 @@ pub(super) const MODEL: Definition = Definition {
     description: "Zhipu lightweight visual reasoning model for complex scene understanding.",
     context: 64_000,
     max_output_tokens: Some(16_000),
-    tiers: &[TokenPriceTier::flat(2.0, 2.0, Some(2.0), None)],
+    tiers: &[TokenPriceTier::flat(
+        pl_model_wire::model::Decimal::from_parts(20, 0, 0, false, 1),
+        pl_model_wire::model::Decimal::from_parts(20, 0, 0, false, 1),
+        Some(pl_model_wire::model::Decimal::from_parts(
+            20, 0, 0, false, 1,
+        )),
+        None,
+    )],
 };

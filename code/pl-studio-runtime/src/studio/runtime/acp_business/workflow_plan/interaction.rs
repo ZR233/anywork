@@ -90,8 +90,6 @@ pub(super) struct InteractionRecord {
     terminal_in_residence: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     wake_pending: bool,
-    #[serde(skip)]
-    secret_answers: BTreeMap<String, UserInputAnswer>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -110,8 +108,6 @@ pub(super) struct PlanVersion {
 enum Resolution {
     Answered {
         answers: BTreeMap<String, UserInputAnswer>,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        redacted_question_ids: Vec<String>,
     },
     Approved {
         plan_revision: u64,
@@ -223,9 +219,8 @@ impl InteractionRecord {
             origin_run: None,
             plan_version: None,
             resolution: None,
-            wake_pending: false,
-            secret_answers: BTreeMap::new(),
             terminal_in_residence: false,
+            wake_pending: false,
         }
     }
 
@@ -277,19 +272,6 @@ impl InteractionRecord {
     }
 
     fn reply(&self, first_acceptance: bool) -> InteractionReply {
-        let mut reply = self.public_reply(first_acceptance);
-        if let Some(Resolution::Answered {
-            answers,
-            redacted_question_ids,
-        }) = &mut reply.resolution
-        {
-            answers.extend(self.secret_answers.clone());
-            redacted_question_ids.retain(|id| !self.secret_answers.contains_key(id));
-        }
-        reply
-    }
-
-    fn public_reply(&self, first_acceptance: bool) -> InteractionReply {
         let resolution = self.resolution.clone();
         let kind = match self.view {
             AcpPendingInteraction::Question { .. } => "question",
@@ -333,17 +315,12 @@ impl InteractionRecord {
                 AcpHostInteractionAnswer::RevisePlan { feedback: retried },
             ) => feedback == retried.trim(),
             (
-                Some(Resolution::Answered {
-                    answers,
-                    redacted_question_ids,
-                }),
+                Some(Resolution::Answered { answers }),
                 AcpHostInteractionAnswer::Question { answers: retried },
             ) => {
-                redacted_question_ids.len() == self.secret_answers.len()
-                    && retried.len() == answers.len() + self.secret_answers.len()
+                retried.len() == answers.len()
                     && answers
                         .iter()
-                        .chain(&self.secret_answers)
                         .all(|(id, answer)| retried.get(id) == Some(answer))
             }
             _ => false,
@@ -384,20 +361,8 @@ impl InteractionRecord {
             resolved_at: now,
             answers: answers.clone(),
         }))?;
-        let mut public = BTreeMap::new();
-        for (id, answer) in answers {
-            if questions
-                .iter()
-                .any(|question| question.id == id && question.is_secret)
-            {
-                self.secret_answers.insert(id, answer);
-            } else {
-                public.insert(id, answer);
-            }
-        }
         Ok(Resolution::Answered {
-            answers: public,
-            redacted_question_ids: self.secret_answers.keys().cloned().collect(),
+            answers: answers.into_iter().collect(),
         })
     }
 }
@@ -646,9 +611,8 @@ impl AcpWorkflowPlanOwner {
             .collect())
     }
 
-    /// Projects the same decision as the author tool at read time. Only this live owner
-    /// can supply secret answers. A missing ID can be reported using the registry's own
-    /// record of whether a call once existed.
+    /// Reads the same accepted decision as the author tool from the session's registry.
+    /// The registry also records whether a missing ID previously existed.
     pub(in crate::studio::runtime) async fn query_interaction_receipt(
         &self,
         id: &str,
@@ -706,7 +670,7 @@ impl AcpWorkflowPlanOwner {
         if !matches!(record.view, AcpPendingInteraction::Question { .. }) {
             return None;
         }
-        serde_json::to_value(record.public_reply(false)).ok()
+        serde_json::to_value(record.reply(false)).ok()
     }
 
     #[cfg(all(test, target_os = "linux"))]

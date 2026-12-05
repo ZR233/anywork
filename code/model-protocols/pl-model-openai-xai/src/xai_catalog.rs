@@ -16,12 +16,18 @@ struct WireCapabilities {
 #[derive(Deserialize)]
 struct WireRecord {
     context_length: Option<u64>,
-    prompt_text_token_price: Option<f64>,
-    completion_text_token_price: Option<f64>,
-    cached_prompt_text_token_price: Option<f64>,
-    prompt_text_token_price_long_context: Option<f64>,
-    completion_text_token_price_long_context: Option<f64>,
-    cached_prompt_text_token_price_long_context: Option<f64>,
+    #[serde(default, deserialize_with = "decimal_number")]
+    prompt_text_token_price: Option<Decimal>,
+    #[serde(default, deserialize_with = "decimal_number")]
+    completion_text_token_price: Option<Decimal>,
+    #[serde(default, deserialize_with = "decimal_number")]
+    cached_prompt_text_token_price: Option<Decimal>,
+    #[serde(default, deserialize_with = "decimal_number")]
+    prompt_text_token_price_long_context: Option<Decimal>,
+    #[serde(default, deserialize_with = "decimal_number")]
+    completion_text_token_price_long_context: Option<Decimal>,
+    #[serde(default, deserialize_with = "decimal_number")]
+    cached_prompt_text_token_price_long_context: Option<Decimal>,
     long_context_threshold: Option<u64>,
     capabilities: Option<WireCapabilities>,
 }
@@ -39,7 +45,7 @@ impl WireRecord {
         ]
         .into_iter()
         .flatten()
-        .any(|price| !price.is_finite() || price < 0.0)
+        .any(|price| price.is_sign_negative())
         {
             return Err(ModelCatalogQueryError::Protocol);
         }
@@ -49,36 +55,35 @@ impl WireRecord {
         ) {
             (Some(input), Some(output)) => {
                 let mut tiers = vec![TokenPriceTier::flat(
-                    input / 10_000.0,
-                    output / 10_000.0,
-                    self.cached_prompt_text_token_price.map(|p| p / 10_000.0),
+                    input / Decimal::from(10_000),
+                    output / Decimal::from(10_000),
+                    self.cached_prompt_text_token_price
+                        .map(|p| p / Decimal::from(10_000)),
                     None,
                 )];
                 if let Some(threshold) = self.long_context_threshold.filter(|v| *v > 0) {
                     tiers[0].input_until = Some(threshold);
                     let mut long = TokenPriceTier::flat(
                         self.prompt_text_token_price_long_context
-                            .filter(|v| *v != 0.0)
+                            .filter(|v| !v.is_zero())
                             .unwrap_or(input)
-                            / 10_000.0,
+                            / Decimal::from(10_000),
                         self.completion_text_token_price_long_context
-                            .filter(|v| *v != 0.0)
+                            .filter(|v| !v.is_zero())
                             .unwrap_or(output)
-                            / 10_000.0,
+                            / Decimal::from(10_000),
                         self.cached_prompt_text_token_price_long_context
-                            .filter(|v| *v != 0.0)
+                            .filter(|v| !v.is_zero())
                             .or(self.cached_prompt_text_token_price)
-                            .map(|v| v / 10_000.0),
+                            .map(|v| v / Decimal::from(10_000)),
                         None,
                     );
                     long.input_from = threshold;
                     tiers.push(long);
                 }
-                Some(ModelPricing::published_at(
-                    "USD",
+                Some(ModelPricing::rates(
+                    Currency::new("USD").expect("currency"),
                     tiers,
-                    "provider model catalog",
-                    0,
                 ))
             }
             (None, None) => None,
@@ -129,4 +134,12 @@ pub fn page(
         records: records(bytes)?,
         next_page_token: None,
     })
+}
+
+fn decimal_number<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Decimal>, D::Error> {
+    let raw = Option::<Box<serde_json::value::RawValue>>::deserialize(deserializer)?;
+    raw.map(|value| parse_decimal(value.get()).map_err(serde::de::Error::custom))
+        .transpose()
 }

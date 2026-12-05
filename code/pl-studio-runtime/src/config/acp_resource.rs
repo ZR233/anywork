@@ -372,6 +372,7 @@ mod tests {
 
     fn command(id: &str) -> AcpServiceDefinition {
         AcpServiceDefinition {
+            billing_policy: None,
             id: id.into(),
             display_name: id.into(),
             enabled: true,

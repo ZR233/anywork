@@ -126,7 +126,7 @@ pub(super) async fn apply_batch(
     shared: &CallsWriter,
     pending: &VecDeque<QueuedCallMutation>,
 ) -> Result<(usize, Vec<String>, Option<BatchFailure>)> {
-    let applied = apply_material_batch(shared, pending).await?;
+    let applied = apply_material_batch(shared, pending, &mut AgentCostCache::default()).await?;
     persist_diagnostics(shared, &applied.diagnostics, log::FileSync).await?;
     Ok((
         applied.completed,
@@ -896,10 +896,8 @@ async fn billing_ledger_deduplicates_replays_and_rejects_conflicting_identity() 
     let store = CallsStore::prepare(&path).await?;
     let record: InferenceBillingRecord = serde_json::from_value(serde_json::json!({
         "inferenceId": "call",
-        "accounting": {
-            "usage": {},
-            "pricing": {"kind": "estimated", "cost": {"currency": "USD", "amount": 0.25}},
-        },
+        "accountId": "fixture",
+        "accounting": crate::InferenceAccounting::default(),
         "recordedAt": crate::studio::unix_seconds(),
     }))?;
     for root in ["root", "root", "different-root"] {
@@ -927,8 +925,17 @@ async fn billing_ledger_deduplicates_replays_and_rejects_conflicting_identity() 
     assert_eq!(row.try_get::<String>("", "root")?, "root");
     let costs = store.session_cost_rollups().await?;
     assert_eq!(costs.len(), 1);
-    assert_eq!(costs[0].estimated_costs[0].amount, 1.50);
-    assert!(costs[0].has_incomplete_usage);
+    assert!(costs[0].costs.standard.amounts.is_empty());
+    assert!(costs[0].costs.actual.amounts.is_empty());
+    assert_eq!(
+        costs[0]
+            .costs
+            .standard
+            .coverage
+            .native_attempts
+            .unknown_records,
+        1
+    );
     assert!(
         store
             .recent_performance_samples(10)
@@ -1012,7 +1019,8 @@ async fn diagnostic_sync_failure_keeps_committed_billing_and_sample() -> Result<
         }
     }
     let pending = batch(vec![billing("thread")?]);
-    let applied = apply_material_batch(&store.writer, &pending).await?;
+    let mut cache = AgentCostCache::default();
+    let applied = apply_material_batch(&store.writer, &pending, &mut cache).await?;
     assert_eq!(applied.completed, 1);
     assert!(applied.failures.is_empty());
     let error = persist_diagnostics(&store.writer, &applied.diagnostics, FailingSync)
@@ -1024,7 +1032,7 @@ async fn diagnostic_sync_failure_keeps_committed_billing_and_sample() -> Result<
     assert_eq!(store.subscribe_materials().borrow().versions.performance, 1);
     assert!(!store.statistics_gap());
     assert!(
-        apply_material_batch(&store.writer, &pending)
+        apply_material_batch(&store.writer, &pending, &mut cache)
             .await?
             .diagnostics
             .is_empty()
@@ -1122,7 +1130,12 @@ async fn acp_text_performance_is_durable_and_stays_out_of_native_summary() -> Re
         run_id: None,
         record_id: "acp:generation:1".into(),
         completed_at: 1_700_000_000,
-        observation_json: r#"{"recordId":"acp:generation:1","outcome":"succeeded"}"#.into(),
+        observation_json: crate::test_support::acp_observation_json(
+            "acp:generation:1",
+            None,
+            50,
+            2_000,
+        ),
         estimate: Some(AcpEstimateSample {
             account_id: "agy".into(),
             account_display_name: "Agy".into(),
@@ -1186,7 +1199,31 @@ async fn acp_text_performance_is_durable_and_stays_out_of_native_summary() -> Re
     );
     assert!(history[0].has_throughput_sample);
     assert!(statistics.summary.unwrap().is_empty());
-    assert!(statistics.costs.unwrap().is_empty());
+    let rollups = statistics.costs.context("committed cost projection")?;
+    assert_eq!(rollups.len(), 1);
+    let rollup = &rollups[0];
+    assert_eq!(rollup.root_thread_id, "session-1");
+    for dimension in [&rollup.costs.standard, &rollup.costs.actual] {
+        assert_eq!(
+            dimension.completeness,
+            pl_studio_statistics::CostCompleteness::Unknown
+        );
+        assert!(
+            dimension.amounts.is_empty(),
+            "text tokens are not charge evidence"
+        );
+        assert_eq!(
+            dimension.coverage,
+            pl_studio_statistics::CostCoverage {
+                unknown_records: 1,
+                acp_prompts: pl_studio_statistics::CostRecordCoverage {
+                    unknown_records: 1,
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+        );
+    }
     reopened.close().await?;
     Ok(())
 }

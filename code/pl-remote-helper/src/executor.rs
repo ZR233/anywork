@@ -10,7 +10,7 @@ use crate::{Command, PartialOutput};
 static NEXT_EXECUTOR: AtomicU64 = AtomicU64::new(1);
 
 /// Process-local identity. A replacement connection always has a different identity.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ExecutorId(u64);
 
 impl std::fmt::Display for ExecutorId {
@@ -244,6 +244,11 @@ impl Executor {
     }
     pub async fn closed(&self) {
         self.inner.closing.cancelled().await;
+    }
+
+    /// Observes this executor's closing signal without retaining the connection.
+    pub fn closing_signal(&self) -> CancellationToken {
+        self.inner.closing.child_token()
     }
 
     pub fn is_closed(&self) -> bool {

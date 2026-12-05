@@ -67,63 +67,10 @@ class ChatItemView extends StatefulWidget {
 class _ChatItemViewState extends State<ChatItemView> {
   ChatItemPresentation get item => widget.item;
 
-  Set<int> get _sensitiveQuestions {
-    final input = item.data['userInput'];
-    if (item.type != 'tool' || input is! Map<String, Object?>) return const {};
-    final questions = input['questions'];
-    if (questions is! List) return const {};
-    final state = input['state'];
-    final answers = state is Map<String, Object?> ? state['answers'] : null;
-    return {
-      for (var i = 0; i < questions.length; i++)
-        if (questions[i] case final Map<String, Object?> question)
-          if (question['isSecret'] == true ||
-              (answers is List &&
-                  answers.any(
-                    (answer) =>
-                        answer is Map<String, Object?> &&
-                        answer['questionId'] == question['id'] &&
-                        answer['redacted'] == true,
-                  )))
-            i,
-    };
-  }
-
-  Iterable<ChatBodyPresentation> get _publicBodies {
-    final sensitive = _sensitiveQuestions;
-    return item.bodies.where((body) {
-      final index = RegExp(r'^tool\.user-input\.(?:question|answer)\.(\d+)\.')
-          .firstMatch(body.key)
-          ?.group(1);
-      return index == null || !sensitive.contains(int.parse(index));
-    });
-  }
-
   Iterable<ChatBodyPresentation> get _textBodies => widget.promptBubble
       ? item.bodies.where((body) => body.key == 'body')
       : item.bodies;
 
-  Widget _publicEnvelope() => _sensitiveQuestions.isEmpty
-      ? SelectableText(item.raw ?? '')
-      : Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            const Text('敏感字段已隐藏，仅展示公开 metadata'),
-            _metadata({
-              'type': item.type,
-              if (item.data['userInput']
-                  case final Map<String, Object?> userInput)
-                'userInput': {
-                  'interactionId': userInput['interactionId'],
-                  'questionCount': userInput['questions'] is List
-                      ? (userInput['questions'] as List).length
-                      : 0,
-                  if (userInput['state'] case final Map<String, Object?> state)
-                    'state': {'kind': state['kind']},
-                },
-            }),
-          ],
-        );
   @override
   Widget build(BuildContext context) {
     final content = _buildContent(context);
@@ -617,41 +564,14 @@ class _ChatItemViewState extends State<ChatItemView> {
         : 'resolved';
 
     final validated =
-        <
-          ({
-            int index,
-            bool redacted,
-            int optionCount,
-            int answerCount,
-            bool hasAnswer,
-          })
-        >[];
+        <({int index, int optionCount, int answerCount, bool hasAnswer})>[];
     for (var index = 0; index < questions.length; index++) {
       final question = chatObject(questions[index], 'question');
-      final secret = question['isSecret'] == true;
-      final id = secret ? null : chatString(question['id'], 'question.id');
-      final answer = secret
-          ? null
-          : answers
-                .where(
-                  (value) =>
-                      value is Map<String, Object?> &&
-                      value['questionId'] == id,
-                )
-                .firstOrNull;
-      final redacted =
-          secret ||
-          (answer is Map<String, Object?> && answer['redacted'] == true);
-      if (redacted) {
-        validated.add((
-          index: index,
-          redacted: true,
-          optionCount: 0,
-          answerCount: 0,
-          hasAnswer: false,
-        ));
-        continue;
-      }
+      final id = chatString(question['id'], 'question.id');
+      final answer = answers
+          .whereType<Map<String, Object?>>()
+          .where((value) => value['questionId'] == id)
+          .firstOrNull;
       // The producer uses null for an absent option list, distinct from an
       // explicitly empty list. Neither has option bodies to display.
       final optionCount = question['optionCount'] == null
@@ -671,7 +591,6 @@ class _ChatItemViewState extends State<ChatItemView> {
       }
       validated.add((
         index: index,
-        redacted: false,
         optionCount: optionCount,
         answerCount: answerCount,
         hasAnswer: answer != null,
@@ -702,7 +621,7 @@ class _ChatItemViewState extends State<ChatItemView> {
         Widget render(ChatBodyPresentation body) =>
             _body(body, disclosed: true);
 
-        TimelineQuestionReceiptEntry publicEntry(
+        TimelineQuestionReceiptEntry questionEntry(
           int index,
           int optionCount,
           int answerCount,
@@ -744,7 +663,6 @@ class _ChatItemViewState extends State<ChatItemView> {
           }
 
           return TimelineQuestionReceiptEntry(
-            redacted: false,
             headers: headers.map(render).toList(),
             bodies: bodies.map(render).toList(),
             options: [
@@ -804,15 +722,12 @@ class _ChatItemViewState extends State<ChatItemView> {
 
         return [
           for (final entry in validated)
-            if (entry.redacted)
-              const TimelineQuestionReceiptEntry(redacted: true)
-            else
-              publicEntry(
-                entry.index,
-                entry.optionCount,
-                entry.answerCount,
-                entry.hasAnswer,
-              ),
+            questionEntry(
+              entry.index,
+              entry.optionCount,
+              entry.answerCount,
+              entry.hasAnswer,
+            ),
         ];
       },
     );
@@ -897,22 +812,19 @@ class _ChatItemViewState extends State<ChatItemView> {
           expanded: expanded,
         ),
         children: [
-          for (final body in _publicBodies) _body(body, code: true),
-          _publicEnvelope(),
+          for (final body in item.bodies) _body(body, code: true),
+          SelectableText(item.raw ?? ''),
         ],
       ),
     ),
   );
-  Widget _unavailable(String title, String? diagnostic) => _disclosure(
-    Icons.info_outline,
-    title,
-    [
-      if (diagnostic != null) Text(diagnostic),
-      for (final body in _publicBodies) _body(body, code: item.type == 'tool'),
-      _publicEnvelope(),
-      if (item.type == 'tool') Builder(builder: (_) => _media()),
-    ],
-  );
+  Widget _unavailable(String title, String? diagnostic) =>
+      _disclosure(Icons.info_outline, title, [
+        if (diagnostic != null) Text(diagnostic),
+        for (final body in item.bodies) _body(body, code: item.type == 'tool'),
+        SelectableText(item.raw ?? ''),
+        if (item.type == 'tool') Builder(builder: (_) => _media()),
+      ]);
   Widget _disclosure(
     IconData icon,
     String title,

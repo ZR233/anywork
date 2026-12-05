@@ -311,7 +311,7 @@ void main() {
       final lease = client.channels.acquireSessionCosts(rootThreadId);
       final costs = client.existingSessionCosts(rootThreadId)!;
       final source = await transport.opened(0);
-      const amount = RuntimeCostView(currency: 'USD', amount: 0.25);
+      const amount = CurrencyTotal(currency: 'USD', knownAmount: '0.25');
 
       await source.emit(
         const ProductTopicBaselineFrame(
@@ -323,17 +323,22 @@ void main() {
               revision: 1,
               cost: SessionCostView(
                 rootThreadId: rootThreadId,
-                estimatedCosts: [amount],
-                hasUnpricedUsage: false,
-                hasIncompleteUsage: false,
+                costs: CostSummary(
+                  standard: CostTotals(
+                    amounts: [amount],
+                    coverage: CostCoverage.empty,
+                    completeness: CostCompleteness.complete,
+                  ),
+                  actual: CostTotals.empty,
+                ),
               ),
             ),
           ),
         ),
       );
       final before = costs.state.value!.cost!;
-      expect(before.hasIncompleteUsage, isFalse);
-      expect(before.label, r'$0.25');
+      expect(before.costs.standard.completeness, CostCompleteness.complete);
+      expect(before.costs.standard.amounts.single.knownAmount, '0.25');
 
       await source.emit(
         ProductTopicDataFrame(
@@ -348,9 +353,14 @@ void main() {
                 revision: 2,
                 cost: SessionCostView(
                   rootThreadId: rootThreadId,
-                  estimatedCosts: [amount],
-                  hasUnpricedUsage: false,
-                  hasIncompleteUsage: true,
+                  costs: CostSummary(
+                    standard: CostTotals(
+                      amounts: [amount],
+                      coverage: CostCoverage.empty,
+                      completeness: CostCompleteness.partial,
+                    ),
+                    actual: CostTotals.empty,
+                  ),
                 ),
               ),
             ),
@@ -359,9 +369,9 @@ void main() {
       );
       final after = costs.state.value!;
       expect(costs.state.revision, 2);
-      expect(after.cost!.hasIncompleteUsage, isTrue);
-      expect(after.cost!.hasUnpricedUsage, isFalse);
-      expect(after.cost!.label, r'$0.25');
+      expect(after.cost!.costs.standard.completeness, CostCompleteness.partial);
+      expect(after.cost!.costs.actual.completeness, CostCompleteness.empty);
+      expect(after.cost!.costs.standard.amounts.single.knownAmount, '0.25');
       expect(after.cost, isNot(before));
       expect(after.statisticsPending, isFalse);
       expect(after.statisticsGap, isFalse);

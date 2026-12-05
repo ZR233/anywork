@@ -270,8 +270,7 @@ impl AcpResources {
         let adapter = AcpStatistics::bind(
             service,
             identity,
-            &definition.id,
-            &definition.display_name,
+            definition,
             &self.generation,
             session_origin,
             self.cancellation.clone(),

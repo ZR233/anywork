@@ -226,7 +226,6 @@ mod tests {
                 id: "question-1".into(),
                 header: "Credential".into(),
                 question: "Provide the test credential".into(),
-                is_secret: true,
                 options: None,
             }],
             41,
@@ -275,7 +274,6 @@ mod tests {
         else {
             anyhow::bail!("pending user input changed kind");
         };
-        assert!(questions[0].is_secret);
         assert_eq!(questions[0].question, "Provide the test credential");
         assert_eq!(
             state,

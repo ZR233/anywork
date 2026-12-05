@@ -41,6 +41,10 @@ impl PartialEq for WorkspaceIdentity {
     }
 }
 impl WorkspaceIdentity {
+    pub(in crate::studio) fn execution_key(&self) -> String {
+        crate::hash::canonical_json_hash(&serde_json::json!(self.endpoint))
+    }
+
     pub(crate) fn canonical(endpoint: WorkspaceEndpoint, root: String) -> Result<Self> {
         match &endpoint {
             WorkspaceEndpoint::Local => {

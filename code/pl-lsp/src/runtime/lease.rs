@@ -126,8 +126,26 @@ impl LspWorkspaceLease {
         &self.0.root
     }
 
+    /// Tests whether both handles belong to the same registered directory user.
+    pub fn is_same_lease(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    /// The immutable registry partition this directory user acquired.
+    pub fn registry(&self) -> &LspRuntimeRegistry {
+        &self.0.registry
+    }
+
+    /// Qualifies a retained user against the exact partition and canonical root.
+    pub fn is_bound_to(&self, registry: &LspRuntimeRegistry, root: &Path) -> bool {
+        !self.is_closed()
+            && Arc::ptr_eq(&self.0.registry.state, &registry.state)
+            && self.workspace_root() == root
+    }
+
     pub fn is_closed(&self) -> bool {
-        self.0.closed.load(Ordering::Acquire)
+        self.0.registry.execution_closed()
+            || self.0.closed.load(Ordering::Acquire)
             || self
                 .0
                 .directory
@@ -174,6 +192,43 @@ impl LspWorkspaceLease {
             .registry
             .refresh_workspace_configuration(&self.0.root)
             .await;
+        Ok(())
+    }
+
+    /// Keep the latest explicit probe result for this active executor and root.
+    pub async fn retain_probe_result(&self) -> LspResult<()> {
+        let _lifecycle = self.0.registry.lifecycle.read().await;
+        let _gate = self.0.directory.gate.lock().await;
+        if self.is_closed() {
+            return Err(LspRuntimeError::Unavailable(
+                "LSP workspace lease is closed".into(),
+            ));
+        }
+        let mut snapshots = self.0.registry.snapshots_for_workspace(&self.0.root).await;
+        for snapshot in &mut snapshots {
+            if snapshot.phase == LspLifecyclePhase::Ready {
+                snapshot.phase = LspLifecyclePhase::Stopped;
+                snapshot.availability_kind = LspAvailabilityKind::Unavailable;
+                snapshot.availability_message =
+                    Some("LSP workspace released after successful initialization".into());
+            }
+            snapshot.diagnostic_count = 0;
+            snapshot.activity_kind = super::LspActivityKind::Idle;
+            snapshot.activity_title = None;
+            snapshot.activity_message = None;
+            snapshot.activity_percentage = None;
+        }
+        if let Some(workspace) = self
+            .0
+            .registry
+            .state
+            .lock()
+            .await
+            .workspaces
+            .get_mut(&self.0.root)
+        {
+            workspace.probe = Some(snapshots);
+        }
         Ok(())
     }
 
@@ -232,11 +287,22 @@ fn start_release(
         let _gate = directory.gate.lock().await;
         let result = owner.reclaim_workspace(&root).await;
         if result.is_ok() {
-            directory
+            let mut directories = owner
+                .directories
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut members = directory
                 .members
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .closing = false;
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            members.closing = false;
+            if (members.users == 0 || members.closed)
+                && directories
+                    .get(&root)
+                    .is_some_and(|entry| Arc::ptr_eq(entry, &directory))
+            {
+                directories.remove(&root);
+            }
         }
         *outcome
             .lock()
@@ -269,16 +335,30 @@ impl LspRuntimeRegistry {
                 "LSP runtime is stopped".into(),
             ));
         }
-        let directory = self
-            .directories
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .entry(root.clone())
-            .or_default()
-            .clone();
         let runtime = tokio::runtime::Handle::current();
         loop {
+            if self.execution_closed() {
+                return Err(LspRuntimeError::Unavailable(
+                    "LSP executor is closed".into(),
+                ));
+            }
+            let directory = self
+                .directories
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .entry(root.clone())
+                .or_default()
+                .clone();
             let gate = directory.gate.lock().await;
+            if !self
+                .directories
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(&root)
+                .is_some_and(|entry| Arc::ptr_eq(entry, &directory))
+            {
+                continue;
+            }
             let pending = {
                 let mut members = directory
                     .members
@@ -350,7 +430,6 @@ impl LspRuntimeRegistry {
     }
 
     pub(super) async fn reclaim_workspace(&self, root: &Path) -> LspResult<()> {
-        let summaries = self.snapshots_for_workspace(root).await;
         let tasks = {
             let mut state = self.state.lock().await;
             let Some(workspace) = state.workspaces.get_mut(root) else {
@@ -406,45 +485,18 @@ impl LspRuntimeRegistry {
             )));
         }
         let mut state = self.state.lock().await;
-        let workspace = state.workspaces.get_mut(root).expect("owned workspace");
-        workspace.errors = summaries
-            .into_iter()
-            .map(|mut snapshot| {
-                if snapshot.phase == LspLifecyclePhase::Ready {
-                    snapshot.phase = LspLifecyclePhase::Stopped;
-                    snapshot.availability_kind = LspAvailabilityKind::Unavailable;
-                    snapshot.availability_message =
-                        Some("LSP workspace released after successful initialization".into());
-                } else if matches!(
-                    snapshot.phase,
-                    LspLifecyclePhase::Loading
-                        | LspLifecyclePhase::Probing
-                        | LspLifecyclePhase::Starting
-                        | LspLifecyclePhase::Initializing
-                ) {
-                    snapshot.phase = LspLifecyclePhase::Stopped;
-                    snapshot.availability_kind = LspAvailabilityKind::Unavailable;
-                    snapshot.availability_message =
-                        Some("LSP workspace released during preparation".into());
-                }
-                snapshot.diagnostic_count = 0;
-                snapshot.activity_kind = super::LspActivityKind::Idle;
-                snapshot.activity_title = None;
-                snapshot.activity_message = None;
-                snapshot.activity_percentage = None;
-                snapshot
-            })
-            .collect();
-        workspace.servers.clear();
-        workspace.tasks.clear();
-        workspace.retiring.clear();
-        workspace.retired_clients.clear();
-        workspace.host = None;
-        workspace.binding_identity = None;
-        workspace.defaults.clear();
-        workspace.defaults_directory = None;
-        workspace.has_scanned = false;
-        self.emit_update();
+        if let Some(workspace) = state.workspaces.remove(root)
+            && !state.closed
+            && workspace.probe.is_some()
+        {
+            state.workspaces.insert(
+                root.to_owned(),
+                super::registry::LspWorkspaceState {
+                    probe: workspace.probe,
+                    ..Default::default()
+                },
+            );
+        }
         Ok(())
     }
 }

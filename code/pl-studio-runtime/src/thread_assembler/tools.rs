@@ -1,5 +1,5 @@
 //! Creation-time standard catalog; the resulting registrations belong exclusively to core Thread.
-use super::host_workspace_tools::{self, HostToolMetadata, HostWorkspaceSink};
+use super::host_workspace_tools::{self, HostToolMetadata};
 use super::{StudioThreadSpec, ThreadAssemblyError};
 use crate::resource_store::FileResourceStore;
 use any_agent::{
@@ -16,16 +16,6 @@ use std::sync::Arc;
 pub struct StudioCommandBinding {
     pub execution: pl_tool::command::WorkspaceExecutionBinding,
     pub domains: Arc<pl_tool::execution_domain::ThreadExecutionDomains>,
-}
-
-/// Explicit Git resources and allowed operation kinds selected by the product host.
-#[derive(Debug)]
-pub struct StudioGitBinding<B, P> {
-    pub config: pl_tool::git::GitWorkspaceConfig,
-    pub backend: Arc<B>,
-    pub credentials: Arc<P>,
-    pub kinds: Vec<pl_tool::git::GitToolKind>,
-    pub authorization: any_agent::tool::opaque::ToolAuthorization,
 }
 
 /// Physical resources and capability policy resolved from one Studio configuration snapshot.
@@ -109,19 +99,12 @@ impl StudioThreadTools {
         let mut registrations = Vec::new();
         let workspace = binding.domains.workspace().clone();
         let execution_facts = crate::agent_host::tools::execution_facts(&binding.domains);
-        let mut lua = pl_tool::lua::LuaTool::new();
-        if capabilities.exec {
-            lua = lua.with_processes(
-                commands.clone(),
-                binding.domains.clone(),
-                ResourceAccess::new(store.clone()),
-            );
-        }
         let resources = host_workspace_tools::workspace(
-            &mut NativeWorkspaceSink::new(&mut registrations),
+            &mut WorkspaceRegistrationSink::new(&mut registrations),
             binding,
             &capabilities,
             commands,
+            &store,
         )?;
         if capabilities.workspace_files {
             let media = Arc::new(super::media::MediaHost(store.clone()));
@@ -152,7 +135,7 @@ impl StudioThreadTools {
             prepare_registration(definition.name(), &definition, ToolCallPolicy::DirectOnly)?;
         registrations.push(pl_tool::finish_turn::registration(prepared, definition));
         registrations.push(crate::agent_host::tools::todo()?);
-        registrations.push(lua.registration()?);
+        registrations.push(resources.program);
         registrations.push(crate::agent_host::tools::discovery()?);
         registrations.push(pl_tool::task_control::register()?);
         crate::agent_host::tools::session_notes(&mut registrations)?;
@@ -163,28 +146,6 @@ impl StudioThreadTools {
             store,
             capabilities,
         })
-    }
-
-    /// Installs fresh Git tool instances over shared execution and credential services.
-    ///
-    /// # Errors
-    /// Returns model declaration or registry errors.
-    pub fn with_git<
-        B: pl_tool::execution::ExecutionBackend + 'static,
-        P: pl_tool::git::GitCredentialProvider + 'static,
-    >(
-        mut self,
-        binding: StudioGitBinding<B, P>,
-    ) -> Result<Self, ThreadAssemblyError>
-    where
-        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
-    {
-        host_workspace_tools::git(
-            &mut NativeWorkspaceSink::new(&mut self.registrations),
-            self.capabilities.git,
-            binding,
-        )?;
-        Ok(self)
     }
 
     /// Installs independent image generation over the selected account backend and media host.
@@ -240,7 +201,7 @@ impl StudioThreadTools {
         sources: pl_tool::skill::SkillDiscoverySources,
     ) -> Result<Self, ThreadAssemblyError> {
         host_workspace_tools::skills(
-            &mut NativeWorkspaceSink::new(&mut self.registrations),
+            &mut WorkspaceRegistrationSink::new(&mut self.registrations),
             self.capabilities.skills,
             sources,
         )?;
@@ -257,7 +218,7 @@ impl StudioThreadTools {
         workspace: pl_tool::workspace::ToolWorkspace,
     ) -> Result<Self, ThreadAssemblyError> {
         host_workspace_tools::local_skill_management(
-            &mut NativeWorkspaceSink::new(&mut self.registrations),
+            &mut WorkspaceRegistrationSink::new(&mut self.registrations),
             self.capabilities.skills,
             true,
             catalog,
@@ -303,7 +264,7 @@ impl StudioThreadTools {
         paths: pl_tool::lsp::LspPathBinding,
     ) -> Result<Self, ThreadAssemblyError> {
         host_workspace_tools::lsp(
-            &mut NativeWorkspaceSink::new(&mut self.registrations),
+            &mut WorkspaceRegistrationSink::new(&mut self.registrations),
             self.capabilities.lsp,
             registry,
             paths,
@@ -386,8 +347,8 @@ pub(crate) fn show_files_tool<B: pl_tool::workspace_file::WorkspaceFileBackend +
         .with_authorization(workspace.authorization()))
 }
 
-/// Native-only policy projection, after the shared family has selected its author.
-pub(crate) struct NativeWorkspaceSink<'a> {
+/// Projects a shared workspace author into Core with the caller’s execution policy.
+pub(crate) struct WorkspaceRegistrationSink<'a> {
     registrations: &'a mut Vec<Registration>,
     policy: Option<&'a WorkspacePolicyFactory<'a>>,
 }
@@ -401,7 +362,7 @@ type WorkspacePolicyFactory<'a> =
         + Send
         + Sync;
 
-impl<'a> NativeWorkspaceSink<'a> {
+impl<'a> WorkspaceRegistrationSink<'a> {
     pub(crate) fn new(registrations: &'a mut Vec<Registration>) -> Self {
         Self {
             registrations,
@@ -414,26 +375,24 @@ impl<'a> NativeWorkspaceSink<'a> {
         self
     }
 }
-pub(crate) struct PreparedNativeWorkspace {
+pub(crate) struct PreparedWorkspaceRegistration {
     registration: any_agent::tool::opaque::PreparedRegistration,
     metadata: HostToolMetadata,
 }
-impl HostWorkspaceSink for NativeWorkspaceSink<'_> {
-    type Prepared = PreparedNativeWorkspace;
-    type Error = ThreadAssemblyError;
-    fn prepare(
+impl WorkspaceRegistrationSink<'_> {
+    pub(crate) fn prepare(
         &mut self,
         definition: &pl_agent_tool::ToolDefinition,
         metadata: HostToolMetadata,
-    ) -> Result<Self::Prepared, Self::Error> {
+    ) -> Result<PreparedWorkspaceRegistration, ThreadAssemblyError> {
         let registration =
             prepare_registration(definition.name(), definition, ToolCallPolicy::DirectOnly)?;
-        Ok(PreparedNativeWorkspace {
+        Ok(PreparedWorkspaceRegistration {
             registration,
             metadata,
         })
     }
-    fn attach<T>(&mut self, prepared: Self::Prepared, author: T)
+    pub(crate) fn attach<T>(&mut self, prepared: PreparedWorkspaceRegistration, author: T)
     where
         T: pl_agent_tool::Tool<
                 Input = any_agent::context::OpaquePayload,
@@ -442,7 +401,7 @@ impl HostWorkspaceSink for NativeWorkspaceSink<'_> {
                 Error = any_agent::tool::opaque::ToolError,
             >,
     {
-        let PreparedNativeWorkspace {
+        let PreparedWorkspaceRegistration {
             registration,
             metadata,
         } = prepared;
@@ -589,8 +548,10 @@ mod tests {
                     local processes = proc.ps({domain="host"})
                     assert(#processes == 1)
                     local pid = processes[1].pid
-                    assert(proc.write(pid, 0, "host-input\n").writtenBytes == 11)
-                    assert(proc.close(pid, 0).closed)
+                    local receipt = proc.write(pid, 0, "host-input\n")
+                    assert(receipt.writtenBytes == 11, "stdin receipt: " .. json.encode(receipt))
+                    local closed = proc.close(pid, 0)
+                    assert(closed.closed, "EOF receipt: " .. json.encode(closed))
                     return proc.wait(pid).stdout
                     "#,
                 ),

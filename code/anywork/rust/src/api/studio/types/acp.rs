@@ -5,6 +5,7 @@
 //!
 //! 通用接入保留独立的 command、args 与 env；受管接入通过可选 template 标识。
 
+use super::billing::{BridgeAcpBillingPolicyUpdate, BridgeBillingPolicy};
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
@@ -21,6 +22,7 @@ pub enum BridgeAcpProvider {
 /// canonical 设置中的一条 ACP 接入编辑投影。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct BridgeAcpAccountSettings {
+    pub billing_policy: Option<BridgeBillingPolicy>,
     pub account_id: String,
     pub name: String,
     pub template: Option<BridgeAcpProvider>,
@@ -57,6 +59,7 @@ pub struct BridgeAcpAccountCatalog {
 /// 保存一条接入的唯一意图。
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 pub struct BridgeAcpAccountUpdate {
+    pub billing_policy: Option<BridgeAcpBillingPolicyUpdate>,
     pub account_id: String,
     pub name: String,
     pub template: Option<BridgeAcpProvider>,

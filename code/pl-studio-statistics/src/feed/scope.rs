@@ -3,6 +3,8 @@ use std::sync::{Arc, Mutex, Weak};
 use serde::Serialize;
 use tokio::sync::Notify;
 
+use crate::CostSummary;
+
 use super::{
     FeedInner, MAX_PAGE_ITEMS, MAX_SOURCE_PAGE_BYTES, StatisticsEffortPage, StatisticsError,
     StatisticsHistoryPage, StatisticsPublication, StatisticsSummary, StatisticsSummaryPage,
@@ -42,6 +44,18 @@ impl StatisticsReadScope {
 
     pub fn publication_revision(&self) -> u64 {
         self.inner.publication.publication_revision
+    }
+
+    /// Both cost dimensions of this exact publication. Shares immutable material in-process.
+    ///
+    /// # Errors
+    ///
+    /// Uses the same scope/admission checks as the other material reads.
+    pub fn read_costs(&self) -> Result<Arc<CostSummary>, StatisticsError> {
+        let _page = self.inner.begin_page()?;
+        let costs = Arc::clone(&self.inner.publication.costs);
+        self.inner.ensure_open()?;
+        Ok(costs)
     }
 
     pub fn read_summaries(

@@ -6,8 +6,10 @@
 import '../../../frb_generated.dart';
 import '../types/acp.dart';
 import '../types/attachment.dart';
+import '../types/billing.dart';
 import '../types/chatgpt_auth.dart';
 import '../types/command.dart';
+import '../types/cost.dart';
 import '../types/delegation.dart';
 import '../types/error.dart';
 import '../types/mode_editor.dart';

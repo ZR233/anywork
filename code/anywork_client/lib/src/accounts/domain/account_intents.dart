@@ -1,5 +1,6 @@
+import '../../statistics/agent/domain/agent_statistics_models.dart'
+    show BillingPolicy;
 import '../../models/studio_commands.dart';
-import '../../models/delegation_models.dart';
 import 'account_identity.dart';
 import 'account_authentication.dart';
 
@@ -54,7 +55,7 @@ final class CreateAccountCommand {
     this.templateId,
     required this.baseUrl,
     required this.secret,
-    this.initialBillingKind,
+    this.initialBillingPolicy,
     Iterable<AccountModelCommand> customModels = const [],
     Iterable<AccountModelConnectionCommand> modelConnectionModes = const [],
     Iterable<AccountModelAutoCompactCommand> modelAutoCompactLimits = const [],
@@ -68,7 +69,7 @@ final class CreateAccountCommand {
   final String? templateId;
   final String baseUrl;
   final AccountSecretCommand secret;
-  final BillingKind? initialBillingKind;
+  final BillingPolicy? initialBillingPolicy;
   final List<AccountModelCommand> customModels;
   final List<AccountModelConnectionCommand> modelConnectionModes;
   final List<AccountModelAutoCompactCommand> modelAutoCompactLimits;

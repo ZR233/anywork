@@ -6,6 +6,7 @@ import '../../../models/usage_diagnostics.dart'
 
 part 'agent_statistics_json.dart';
 part 'agent_statistics_snapshot.dart';
+part 'billing_models.dart';
 
 /// Stable identity of one session member, resolved by the directory owner.
 ///
@@ -156,22 +157,6 @@ enum StatisticsRecordKind {
     legacyEstimate => 'legacy',
     native => 'native',
   };
-}
-
-/// Where a Native cost amount comes from, carried from the pricing outcome.
-enum CostSource {
-  /// Estimated from a frozen price list and the reported usage.
-  priceEstimate,
-
-  /// The account is declared free of charge; the amount is a real zero.
-  noCharge,
-
-  /// Pricing was attempted but no price applied; the amount is unknown, not zero.
-  unpriced,
-
-  /// Monetary estimation was disabled for this request; unknown, not zero.
-  disabled,
-  legacyUnknown,
 }
 
 /// How much of a value is actually known; [partial] always means "a known part".
@@ -564,73 +549,6 @@ final class RunCorrelation {
   int get hashCode => Object.hash(turnId, runId);
 }
 
-/// One terminal's monetary contribution; [amount] is `null` when only the
-/// currency is known.
-final class CostObservation {
-  const CostObservation({
-    required this.currency,
-    required this.source,
-    this.amount,
-  });
-
-  factory CostObservation.fromJson(Object? json) {
-    final reader = _JsonReader(json);
-    final cost = _read(reader);
-    reader.finish();
-    return cost;
-  }
-
-  static CostObservation _read(_JsonReader reader) {
-    final cost = CostObservation(
-      amount: reader.optionalNonNegativeReal('amount'),
-      currency: reader.nonBlankString('currency'),
-      source: reader.enumeration('source', CostSource.values),
-    );
-    // Mirrors the admission rule of the Rust contract: only a source that can
-    // price carries an amount, and a pricing source must carry one.
-    final priced = switch (cost.source) {
-      CostSource.priceEstimate || CostSource.noCharge => true,
-      CostSource.unpriced ||
-      CostSource.disabled ||
-      CostSource.legacyUnknown => false,
-    };
-    if (priced && cost.amount == null) {
-      throw StatisticsFormatException(
-        'requires an amount',
-        path: reader.at('amount'),
-      );
-    }
-    if (!priced && cost.amount != null) {
-      throw StatisticsFormatException(
-        'cannot carry an amount',
-        path: reader.at('amount'),
-      );
-    }
-    return cost;
-  }
-
-  final double? amount;
-  final String currency;
-  final CostSource source;
-
-  Map<String, Object?> toJson() => {
-    'amount': amount,
-    'currency': currency,
-    'source': source.name,
-  };
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is CostObservation &&
-          amount == other.amount &&
-          currency == other.currency &&
-          source == other.source;
-
-  @override
-  int get hashCode => Object.hash(amount, currency, source);
-}
-
 /// Final state of one API attempt or ACP prompt, normalized from any source.
 ///
 /// [recordId] is the physical record identity (Native `inference_id`, ACP
@@ -658,7 +576,8 @@ final class TerminalObservation {
     this.requestedServiceTier,
     this.correlation = const RunCorrelation(),
     this.callCount,
-    this.cost,
+    required this.costs,
+    this.acpCostScope,
   });
 
   factory TerminalObservation.fromJson(Object? json) {
@@ -688,7 +607,11 @@ final class TerminalObservation {
     timing: reader.object('timing', TimingObservation._read),
     usageStatus: reader.enumeration('usageStatus', UsageReportStatus.values),
     evidence: reader.enumeration('evidence', StatisticsEvidence.values),
-    cost: reader.optionalObject('cost', CostObservation._read),
+    costs: reader.object('costs', UsageCosts._read),
+    acpCostScope: reader.optionalObject(
+      'acpCostScope',
+      AcpPromptCostScope._read,
+    ),
   );
 
   final String recordId;
@@ -716,9 +639,8 @@ final class TerminalObservation {
   final UsageReportStatus usageStatus;
   final StatisticsEvidence evidence;
 
-  /// Native pricing result; ACP prompt cost is reported per remote session
-  /// instead.
-  final CostObservation? cost;
+  final UsageCosts costs;
+  final AcpPromptCostScope? acpCostScope;
 
   Map<String, Object?> toJson() => {
     'recordId': recordId,
@@ -740,7 +662,8 @@ final class TerminalObservation {
     'timing': timing.toJson(),
     'usageStatus': usageStatus.name,
     'evidence': evidence.name,
-    'cost': cost?.toJson(),
+    'costs': costs.toJson(),
+    'acpCostScope': acpCostScope?.toJson(),
   };
 
   @override
@@ -766,7 +689,8 @@ final class TerminalObservation {
           timing == other.timing &&
           usageStatus == other.usageStatus &&
           evidence == other.evidence &&
-          cost == other.cost;
+          costs == other.costs &&
+          acpCostScope == other.acpCostScope;
 
   @override
   int get hashCode => Object.hashAll([
@@ -789,7 +713,8 @@ final class TerminalObservation {
     timing,
     usageStatus,
     evidence,
-    cost,
+    costs,
+    acpCostScope,
   ]);
 }
 

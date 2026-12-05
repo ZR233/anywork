@@ -31,7 +31,7 @@ use pl_studio_runtime::{
     },
     timeline::{
         BodyRef, BodyWindow, ConversationFeed, LiveStatusSnapshot, SessionDetailKind,
-        SessionDetailWindow, SessionMetaSnapshot, TimelinePatch, WorkGroupMember,
+        SessionDetailWindow, SessionMetaSnapshot, TimelinePatch, WorkGroupMemberPage,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -925,43 +925,64 @@ pub(crate) async fn body(
     ))
 }
 
-#[utoipa::path(post, path = "/api/v1/threads/{thread_id}/history/costs",
-    operation_id = "thread.readHistoryCosts",
-    params(("thread_id" = String, Path), ("X-Anywork-Conversation" = String, Header)),
-    request_body = HistoryPageRequest,
-    responses(StudioApiErrors, (status = 200, body = Object)))]
-pub(crate) async fn costs(
-    State(state): State<AppState>,
-    Path(thread_id): Path<String>,
-    headers: HeaderMap,
-    ApiJson(request): ApiJson<HistoryPageRequest>,
-) -> Result<Json<HistoryBusinessPage>, ApiError> {
-    let lease = state
-        .timelines
-        .borrow(&thread_id, &headers, &state.shutdown)?;
-    Ok(Json(
-        lease
-            .history()?
-            .costs_page(request.cut, request.cursor, request.demand)
-            .await?,
-    ))
+// The old conversation-history cost rows contain unclassified f64 totals. The
+// committed ledger endpoints provide the current, typed monetary read instead.
+#[derive(serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ThreadHistoryAccounting {
+    prompt_tokens: u64,
+    completion_tokens: u64,
+    cached_prompt_tokens: u64,
+    cache_write_tokens: u64,
+    reasoning_tokens: u64,
+    inference_count: u64,
+    total_tokens: u64,
+    #[schema(value_type = Object)]
+    cache_usage: pl_studio_runtime::CacheUsageSummary,
+    has_incomplete_usage: bool,
+    updated_at: i64,
+    detail_event_id: Option<String>,
+}
+
+impl From<HistoryAccountingHead> for ThreadHistoryAccounting {
+    fn from(head: HistoryAccountingHead) -> Self {
+        Self {
+            prompt_tokens: head.prompt_tokens,
+            completion_tokens: head.completion_tokens,
+            cached_prompt_tokens: head.cached_prompt_tokens,
+            cache_write_tokens: head.cache_write_tokens,
+            reasoning_tokens: head.reasoning_tokens,
+            inference_count: head.inference_count,
+            total_tokens: head.total_tokens,
+            cache_usage: head.cache_usage,
+            has_incomplete_usage: head.has_incomplete_usage,
+            updated_at: head.updated_at,
+            detail_event_id: head.detail_event_id,
+        }
+    }
 }
 
 #[utoipa::path(post, path = "/api/v1/threads/{thread_id}/history/accounting",
     operation_id = "thread.readHistoryAccounting",
     params(("thread_id" = String, Path), ("X-Anywork-Conversation" = String, Header)),
     request_body = HistoryAccountingRequest,
-    responses(StudioApiErrors, (status = 200, body = Object)))]
+    responses(StudioApiErrors, (status = 200, body = Option<ThreadHistoryAccounting>)))]
 pub(crate) async fn accounting(
     State(state): State<AppState>,
     Path(thread_id): Path<String>,
     headers: HeaderMap,
     ApiJson(request): ApiJson<HistoryAccountingRequest>,
-) -> Result<Json<Option<HistoryAccountingHead>>, ApiError> {
+) -> Result<Json<Option<ThreadHistoryAccounting>>, ApiError> {
     let lease = state
         .timelines
         .borrow(&thread_id, &headers, &state.shutdown)?;
-    Ok(Json(lease.history()?.accounting(request.cut).await?))
+    Ok(Json(
+        lease
+            .history()?
+            .accounting(request.cut)
+            .await?
+            .map(ThreadHistoryAccounting::from),
+    ))
 }
 
 #[utoipa::path(post, path = "/api/v1/threads/{thread_id}/history/changed",
@@ -1035,6 +1056,8 @@ pub(crate) struct FeedOlderRequest {
 pub(crate) struct FeedWorkGroupRequest {
     after_seq: Option<u64>,
     before_seq: Option<u64>,
+    cursor: Option<String>,
+    limit: Option<u32>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -1139,19 +1162,24 @@ pub(crate) async fn feed_older(
     operation_id = "thread.loadFeedWorkGroup",
     params(("thread_id" = String, Path), ("feed_id" = String, Path)),
     request_body = FeedWorkGroupRequest,
-    responses(StudioApiErrors, (status = 200, body = Vec<Object>)))]
+    responses(StudioApiErrors, (status = 200, body = Object)))]
 pub(crate) async fn feed_work_group(
     State(state): State<AppState>,
     Path((thread_id, feed_id)): Path<(String, String)>,
     ApiJson(request): ApiJson<FeedWorkGroupRequest>,
-) -> Result<Json<Vec<WorkGroupMember>>, ApiError> {
+) -> Result<Json<WorkGroupMemberPage>, ApiError> {
     let lease = state
         .timelines
         .borrow_by_id(&thread_id, &feed_id, &state.shutdown)?;
     Ok(Json(
         lease
             .feed()?
-            .load_work_group_members(request.after_seq, request.before_seq)
+            .load_work_group_members(
+                request.after_seq,
+                request.before_seq,
+                request.cursor,
+                request.limit.unwrap_or(32),
+            )
             .await?,
     ))
 }
@@ -1363,6 +1391,89 @@ mod tests {
         assert_eq!(page.entries[0].event_id, "first");
         assert_eq!(close.map_err(|error| error.0)?, StatusCode::NO_CONTENT);
         tokio::fs::write(directory.join("read-complete"), b"").await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn http_work_group_pages_preserve_the_cut_and_close_with_the_feed() -> anyhow::Result<()>
+    {
+        let home = tempfile::tempdir()?;
+        let store = HistoryStore::open(
+            home.path().join("history.sqlite"),
+            "http-page",
+            HistoryLimits::default(),
+        )
+        .await?;
+        let work = |id: &str| {
+            HistoryEvent::new(
+                id,
+                HistoryEventKind::LegacyObserved,
+                HistoryTimelineRole::Work,
+                1,
+            )
+        };
+        store.accept_batch(&[work("one"), work("two")]).await?;
+        store.flush().await?;
+        let runtime = StudioRuntime::initialize(StudioRuntimeOptions {
+            host: StudioHostKind::Test,
+            ..StudioRuntimeOptions::http_server(Some(home.path().join("studio")))
+        })
+        .await?;
+        let state = AppState::new(runtime.clone(), CancellationToken::new());
+        let (_bus, updates) = tokio::sync::watch::channel(None);
+        let feed = ConversationFeed::open(
+            "http-page",
+            store.reader(),
+            updates,
+            pl_studio_runtime::timeline::SessionMetaLayer::empty("http-page").snapshot(),
+            1,
+        )
+        .await?;
+        let owner = TimelineOwner::feed(
+            "http-page".into(),
+            feed,
+            state.streams.clone().try_acquire_owned()?,
+        );
+        let feed_id = next_owner("feed", "http-page");
+        state
+            .timelines
+            .register(&state, feed_id.clone(), Arc::new(owner))
+            .map_err(|error| error.0)?;
+        let query = |cursor| {
+            feed_work_group(
+                State(state.clone()),
+                Path(("http-page".into(), feed_id.clone())),
+                ApiJson(FeedWorkGroupRequest {
+                    limit: Some(1),
+                    cursor,
+                    ..Default::default()
+                }),
+            )
+        };
+
+        let Json(first) = query(None).await.map_err(|error| error.0)?;
+        assert_eq!(first.members[0].id(), "one");
+        assert!(first.next.is_some());
+        store.accept_batch(&[work("three")]).await?;
+        store.flush().await?;
+        let Json(second) = query(first.next.clone()).await.map_err(|error| error.0)?;
+        assert_eq!(second.members[0].id(), "two");
+        assert!(second.next.is_none());
+        assert_eq!(
+            query(first.next.clone()).await.map_err(|error| error.0)?.0,
+            second
+        );
+
+        close_feed(
+            State(state.clone()),
+            Path(("http-page".into(), feed_id.clone())),
+        )
+        .await
+        .map_err(|error| error.0)?;
+        assert!(query(first.next).await.is_err());
+        state.timelines.shutdown().await?;
+        runtime.shutdown_runtime().await?;
+        store.close().await?;
         Ok(())
     }
 

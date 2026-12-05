@@ -2,14 +2,17 @@
 mod forwarding;
 mod input;
 mod process;
+mod projection;
 #[cfg(test)]
 mod tests;
 
 pub use input::{DEFAULT_WAKE_INTERVAL_MS, ExecInput, ValidatedRunCodeInput};
 pub use process::{ProcessCall, ProcessError, ProcessOutput, ReadEncoding};
+pub use projection::ResultProjection;
 
 use forwarding::Forwarding;
 use futures::{StreamExt, stream::FuturesUnordered};
+use input::{InputSource, RAW_ARGUMENT_EXAMPLE};
 use mlua::{Function, HookTriggers, Lua, LuaSerdeExt, StdLib, Value, VmState};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -33,6 +36,16 @@ const COMMAND_EXAMPLE: &str =
     r#"{"code":"return proc.wait(tools.exec(args))","args":{"command":"pwd"}}"#;
 const HOOK_INSTRUCTIONS: u32 = 10_000;
 const MAX_INSTRUCTION_HOOKS: usize = 10_000;
+
+#[derive(Debug, thiserror::Error)]
+enum ExecutionStop {
+    #[error("Lua execution cancelled")]
+    Cancelled,
+    #[error("Lua execution timed out")]
+    Deadline,
+    #[error("Lua instruction budget exhausted")]
+    InstructionBudget,
+}
 
 struct AdmissionPause(Arc<AtomicUsize>);
 impl AdmissionPause {
@@ -96,6 +109,13 @@ impl From<&str> for CallFailure {
 /// A capability scoped to a single program. The host authorizes and retains every call.
 pub trait ToolHost: Send + Sync + 'static {
     fn bindings(&self) -> Vec<Binding>;
+
+    /// Native result contract for this frozen binding. External and SDK tools preserve JSON
+    /// unless the host explicitly attaches a native contract.
+    fn result_projection(&self, _name: &str) -> ResultProjection {
+        ResultProjection::Preserve
+    }
+
     fn call(
         &self,
         name: String,
@@ -129,6 +149,44 @@ fn lua_error_value(lua: &Lua, error: &impl Serialize) -> mlua::Result<Value> {
         set_error_metatable(lua, table)?;
     }
     Ok(value)
+}
+
+/// Convert JSON values without routing numbers through serde_json's arbitrary-precision
+/// private map representation.
+pub(crate) fn json_to_lua(lua: &Lua, value: &serde_json::Value) -> mlua::Result<Value> {
+    match value {
+        serde_json::Value::Null => Ok(lua.null()),
+        serde_json::Value::Bool(value) => Ok(Value::Boolean(*value)),
+        serde_json::Value::String(value) => Ok(Value::String(lua.create_string(value)?)),
+        serde_json::Value::Number(value) => {
+            if let Some(value) = value.as_i64() {
+                Ok(Value::Integer(value))
+            } else if let Some(value) = value.as_u64().filter(|value| *value <= i64::MAX as u64) {
+                Ok(Value::Integer(value as i64))
+            } else if let Some(value) = value.as_f64() {
+                Ok(Value::Number(value))
+            } else {
+                Err(mlua::Error::external(
+                    "JSON number is outside Lua's numeric range",
+                ))
+            }
+        }
+        serde_json::Value::Array(values) => {
+            let table = lua.create_table_with_capacity(values.len(), 0)?;
+            table.set_metatable(Some(lua.array_metatable()))?;
+            for (index, value) in values.iter().enumerate() {
+                table.raw_set(index + 1, json_to_lua(lua, value)?)?;
+            }
+            Ok(Value::Table(table))
+        }
+        serde_json::Value::Object(values) => {
+            let table = lua.create_table_with_capacity(0, values.len())?;
+            for (key, value) in values {
+                table.raw_set(key.as_str(), json_to_lua(lua, value)?)?;
+            }
+            Ok(Value::Table(table))
+        }
+    }
 }
 
 fn set_error_metatable(lua: &Lua, table: &mlua::Table) -> mlua::Result<()> {
@@ -173,20 +231,75 @@ fn input_schema() -> serde_json::Value {
     schema
 }
 
+/// Renders the canonical `run_code` description for a specific top-level tool surface
+/// (e.g., Native `discover_tools`/`task` or ACP `anywork_discover_tools`/`anywork_task`).
+pub fn run_code_description_for_entry(discover_tool: &str, task_tool: &str) -> String {
+    format!(
+        r#"Submit one Lua 5.4 program without Markdown fences. Use Lua for control flow, data processing, and tool orchestration. Use normal Lua strings for short, simple text. Prefer named raw arguments for shell commands, scripts, patches, file contents, or text with quotes, backslashes, or multiple lines. Raw arguments avoid Lua escaping; normal shell quoting still applies.
+
+Example 1 — simple command
+```lua
+return proc.wait(tools.exec{{command="ls -la"}})
+```
+
+Example 2 — regex and backslashes
+```lua
+--! args=raw
+return proc.wait(tools.exec{{command=args.cmd}})
+--! arg cmd
+grep -nE 'fn\s+update\(' src/main.rs
+```
+
+Example 3 — multiline script
+```lua
+--! args=raw
+return proc.wait(tools.exec{{command=args.script}})
+--! arg script
+python3 - <<'PY'
+t = [('suite', 1, 0)]
+print([z for z in t if z[2]])
+PY
+```
+
+Example 4 — multiple arguments and orchestration
+```lua
+--! args=raw
+for _, cmd in ipairs({{args.build, args.test}}) do
+    local r = proc.wait(tools.exec{{command=cmd}})
+    if r.status ~= "exited" or r.code ~= 0 then
+        return r
+    end
+end
+return "build and tests completed"
+--! arg build
+cargo build --release
+--! arg test
+cargo test --workspace
+```
+
+Named raw arguments: enable with --! args=raw in the leading directives. After the Lua code, place --! arg NAME on its own line at column 1, followed by raw text. Access the text as args.NAME without Lua quoting or escaping. Names must be distinct ASCII Lua identifiers, not keywords; do not add trailing spaces. A separator consumes the preceding line break; add a blank line if that argument must end with a newline. The last argument extends to EOF. In argument text, add one backslash before a literal --! arg separator line (or before its existing leading backslashes). Arguments are strings; use json.encode/decode for dynamic JSON.
+
+Use the exact Lua call returned by {discover_tool}. The host already provides the tools, proc, json and mcp globals. Use them directly without require. Native bindings use tools. External MCP bindings use mcp.call(name, json_text), with json.encode for dynamic inputs and json.decode to read a non-nil result. Call {discover_tool} and {task_tool} at the top level, outside Lua.
+Use authorized tools for file and shell operations; the Lua VM has no io or os library. tools.exec returns a PID. With proc.wait and proc.ps, check status first: code is available on normal exit and signal when a terminating signal was observed. Absent optional fields are Lua nil. A proc.wait observation timeout returns timedOut=true and does not stop the process.
+For parallel commands: local results = parallel({{function() return proc.wait(tools.exec{{command="cat a.txt"}}) end, function() return proc.wait(tools.exec{{command="cat b.txt"}}) end}}). Use results[1].stdout and results[2].stdout in the original order. Use print or return for selected output; pcall can catch errors and expose observed output.
+For stdin, start the process with tools.exec{{command=..., interactive=true}}, then use proc.write(pid,0,data) and check writtenBytes. Call proc.close(pid,0) to send EOF before proc.wait(pid).
+proc.ps({{pid?,domain?}}?), proc.wait(pid,{{domain?,timeoutMs?}}?), proc.kill(pid,{{domain?}}?), proc.read(pid,fd,{{domain?,cursor?,limit?,encoding?}}?), proc.write(pid,0,data,{{domain?}}?), proc.close(pid,0,{{domain?}}?). Read fd 1 for stdout or 2 for stderr. Process PIDs retain their original domain. sleep(ms) takes a positive integer.
+Submit each interactive plan confirmation or user question in its own run_code call. While it awaits the answer, the host pauses this Program’s deadline and periodic wakeups. The answer resumes the same Lua script.
+The receipt identifies an asynchronous Program. The terminal result is delivered automatically; use top-level {task_tool} to read a retained Program result by its receipt ID. To change defaults, add leading directives: --! wake_ms=300000 (-1 disables intermediate wakeups), --! timeout_ms=600000 (optional deadline), --! max_output_bytes=32768."#
+    )
+}
+
 /// Native submission declaration. The Thread Owner returns its receipt before running the worker.
 pub fn run_code_definition() -> pl_agent_tool::ToolDefinition {
-    pl_agent_tool::ToolDefinition::text(TOOL_RUN_CODE, r#"Submit one Lua 5.4 script without Markdown fences. Use self-contained local values and Lua tables with key=value. Use authorized tools for file and shell operations; the Lua VM has no io or os library. A long string's closing delimiter must be absent from its contents (for text containing ]=], use [==[...]==]). Decode a long JSON string with json.decode for deeply nested inputs. Lua string.format('%q', value) quotes Lua literals. For shell data with special characters, follow the shell quoting rules in exec or send bytes over stdin.
-Use the exact Lua call returned by discover_tools. The host already provides the tools, proc, json and mcp globals. Use them directly without require. Native bindings use tools. External MCP bindings use mcp.call(name, json_text), with json.encode for dynamic inputs and json.decode to read a non-nil result. Call discover_tools and task at the top level, outside Lua.
-For a command: local r = proc.wait(tools.exec{command="pwd"}); assert(r.code == 0, r.stderr); return r.stdout. tools.exec returns a PID. proc.wait returns the process result table, including code, stdout and stderr. Other business tools such as apply_patch return their own results directly.
-For parallel commands: local results = parallel({function() return proc.wait(tools.exec{command="cat a.txt"}) end, function() return proc.wait(tools.exec{command="cat b.txt"}) end}). Use results[1].stdout and results[2].stdout in the original order. Use print or return for selected output; pcall can catch errors and expose observed output.
-For stdin, start the process with tools.exec{command=..., interactive=true}, then use proc.write(pid,0,data) and check writtenBytes. Call proc.close(pid,0) to send EOF before proc.wait(pid).
-proc.ps({pid?,domain?}?), proc.wait(pid,{domain?,timeoutMs?}?), proc.kill(pid,{domain?}?), proc.read(pid,fd,{domain?,cursor?,limit?,encoding?}?), proc.write(pid,0,data,{domain?}?), proc.close(pid,0,{domain?}?). Read fd 1 for stdout or 2 for stderr. Process PIDs retain their original domain. sleep(ms) takes a positive integer.
-Submit each interactive plan confirmation or user question in its own run_code call. While it awaits the answer, the host pauses this Program’s deadline and periodic wakeups. The answer resumes the same Lua script.
-The receipt identifies an asynchronous Program. The terminal result is delivered automatically; use top-level task to read a retained Program result by its receipt ID. To change defaults, add leading directives: --! wake_ms=300000 (-1 disables intermediate wakeups), --! timeout_ms=600000 (optional deadline), --! max_output_bytes=32768."#).expect("static Lua declaration")
-        .with_output_schema(serde_json::json!({"type":"object","properties":{
+    pl_agent_tool::ToolDefinition::text(
+        TOOL_RUN_CODE,
+        run_code_description_for_entry("discover_tools", "task"),
+    )
+    .expect("static Lua declaration")
+    .with_output_schema(serde_json::json!({"type":"object","properties":{
             "id":{"type":"string"},"status":{"enum":["queued","running"]}
         },"required":["id","status"],"additionalProperties":false}))
-        .expect("static Lua receipt schema")
+    .expect("static Lua receipt schema")
 }
 
 /// Declaration for the standalone worker's terminal result.
@@ -270,11 +383,10 @@ async fn run<H: ToolHost>(
 ) -> Result<ExecOutput, ExecError> {
     let ValidatedRunCodeInput {
         code,
-        worker_args,
+        source,
         max_output_bytes,
         ..
     } = input;
-    let structured_worker_input = worker_args.is_some();
     let logs = Arc::new(Mutex::new(Capture::default()));
     let forwarding = Arc::new(Mutex::new(Forwarding::default()));
     let lua = Lua::new_with(
@@ -300,14 +412,28 @@ async fn run<H: ToolHost>(
     .map_err(|e| ExecError::Worker(e.to_string()))?;
     let result: mlua::Result<usize> = async {
         let globals = lua.globals();
-        if let Some(args) = worker_args {
-            globals.set("args", lua.to_value(&args.value)?)?;
-            globals.set("args_json", lua.create_string(&args.raw.whole)?)?;
-            let raw_table = lua.create_table()?;
-            for (key, raw_value) in args.raw.fields {
-                raw_table.set(key, lua.create_string(&raw_value)?)?;
+        match &source {
+            InputSource::RawText(Some(args)) => {
+                let table = lua.create_table_with_capacity(0, args.len())?;
+                for (name, text) in args {
+                    table.raw_set(name.as_str(), lua.create_string(text)?)?;
+                }
+                globals.set("args", table)?;
             }
-            globals.set("raw_args", raw_table)?;
+            InputSource::RawText(None) => {}
+            InputSource::StructuredWorker { value, raw } => {
+                let args = lua.create_table_with_capacity(0, value.len())?;
+                for (name, value) in value {
+                    args.raw_set(name.as_str(), json_to_lua(&lua, value)?)?;
+                }
+                globals.set("args", args)?;
+                globals.set("args_json", lua.create_string(&raw.whole)?)?;
+                let raw_table = lua.create_table()?;
+                for (key, raw_value) in &raw.fields {
+                    raw_table.set(key.as_str(), lua.create_string(raw_value)?)?;
+                }
+                globals.set("raw_args", raw_table)?;
+            }
         }
         for name in ["dofile", "loadfile", "load"] { globals.set(name, Value::Nil)?; }
         let tools = lua.create_table()?;
@@ -325,6 +451,11 @@ async fn run<H: ToolHost>(
             let name = binding.name.clone();
             let kind = binding.kind;
             let is_mcp = kind == BindingKind::McpJson;
+            let projection = if is_mcp {
+                ResultProjection::Preserve
+            } else {
+                host.result_projection(&name)
+            };
             if is_mcp {
                 mcp_names.insert(binding.name.clone());
             }
@@ -378,20 +509,23 @@ async fn run<H: ToolHost>(
                     };
                     match result {
                         Ok(value) => {
-                            let (lua_value, original) = match value {
+                            let (lua_value, lua_view) = match value {
                                 Some(value) if kind == BindingKind::McpJson => {
                                     let raw = serde_json::to_string(&value).map_err(mlua::Error::external)?;
                                     (Value::String(lua.create_string(&raw)?), Some(serde_json::Value::String(raw)))
                                 }
-                                Some(value) => (lua.to_value(&value)?, Some(value)),
+                                Some(mut value) => {
+                                    projection.apply(&mut value);
+                                    (json_to_lua(&lua, &value)?, Some(value))
+                                }
                                 None => (Value::Nil, None),
                             };
                             if let Some(index) = index {
-                                forwarding.lock().unwrap_or_else(std::sync::PoisonError::into_inner).complete(index, original);
+                                forwarding.lock().unwrap_or_else(std::sync::PoisonError::into_inner).complete(index, lua_view);
                             }
                             Ok((true, lua_value))
                         }
-                        Err(error) => {
+                        Err(mut error) => {
                             let value = if kind == BindingKind::McpJson {
                                 let table = lua.create_table()?;
                                 table.set("message", error.message.clone())?;
@@ -403,6 +537,9 @@ async fn run<H: ToolHost>(
                                 set_error_metatable(&lua, &table)?;
                                 Value::Table(table)
                             } else {
+                                if let Some(output) = &mut error.output {
+                                    projection.apply(output);
+                                }
                                 lua_error_value(&lua, &error)?
                             };
                             Ok((false, value))
@@ -475,7 +612,7 @@ async fn run<H: ToolHost>(
         let json = lua.create_table()?;
         json.set("decode", lua.create_function(|lua, text: String| {
             let value: serde_json::Value = serde_json::from_str(&text).map_err(mlua::Error::external)?;
-            lua.to_value(&value)
+            json_to_lua(lua, &value)
         })?)?;
         json.set("encode", lua.create_function(|lua, value: Value| {
             let value: serde_json::Value = lua.from_value(value)?;
@@ -543,9 +680,9 @@ async fn run<H: ToolHost>(
         let stopped = async {
             let reason = tokio::select! {
                 biased;
-                _ = cancellation.cancelled() => "Lua execution cancelled",
-                _ = timeout => "Lua execution timed out",
-                _ = instruction_budget_exhausted.cancelled() => "Lua instruction budget exhausted",
+                _ = cancellation.cancelled() => ExecutionStop::Cancelled,
+                _ = timeout => ExecutionStop::Deadline,
+                _ = instruction_budget_exhausted.cancelled() => ExecutionStop::InstructionBudget,
             };
             mlua::Error::external(reason)
         };
@@ -581,7 +718,7 @@ async fn run<H: ToolHost>(
             }
         };
         if instruction_budget_exhausted.is_cancelled() {
-            return Err(mlua::Error::external("Lua instruction budget exhausted"));
+            return Err(mlua::Error::external(ExecutionStop::InstructionBudget));
         }
         let value: Option<serde_json::Value> = if value.is_nil() {
             None
@@ -607,90 +744,350 @@ async fn run<H: ToolHost>(
             .clone(),
         model_output_bytes: DEFAULT_MODEL_OUTPUT_BYTES,
         forwarded_nested_count: result.as_ref().copied().unwrap_or_default(),
-        error: result
-            .err()
-            .map(|error| diagnostic(&code, error, structured_worker_input)),
+        error: result.err().map(|error| diagnostic(&code, error, &source)),
     })
 }
 
-fn diagnostic(code: &str, error: mlua::Error, structured_worker_input: bool) -> String {
-    let mlua::Error::SyntaxError { message, .. } = &error else {
-        if let mlua::Error::RuntimeError(message) = &error
-            && let Some((_, detail)) = message
-                .lines()
-                .next()
-                .and_then(|line| line.strip_prefix("[string \"run_code\"]:"))
-                .and_then(|line| line.split_once(": "))
-        {
-            let guidance = match detail {
-                "attempt to call a nil value (global 'task')" => "Call task as a top-level tool.",
-                "attempt to call a nil value (global 'discover_tools')" => {
-                    "Call discover_tools as a top-level tool."
-                }
-                "attempt to index a nil value (global 'io')"
-                | "attempt to index a nil value (global 'os')" => {
-                    "The Lua VM provides no io or os library. Use an authorized file tool or proc.wait(tools.exec{command=...}) to access your workspace."
-                }
-                "attempt to call a nil value (global 'require')" => {
-                    "Remove require and use the preloaded tools, proc, json or mcp global directly. Call discover_tools at the top level if you need the exact call signature."
-                }
-                _ => return error.to_string(),
-            };
-            return format!(
-                "{error}\n{guidance} Inspect earlier results before resubmitting the Program."
-            );
-        }
-        return error.to_string();
-    };
-    let mut text = format!(
-        "{error}\nLua parsing failed before any tool started. No child calls or side effects ran.\nRepair the Lua syntax locally, preserving the intended tool calls and data, then resubmit explicitly."
-    );
-    // Read only the location emitted by our named Lua chunk, not Lua source tokens.
-    // MLua exposes the native parser message, without a separate line/column field.
-    let chunk_prefix = format!("[string \"{TOOL_RUN_CODE}\"]:");
-    if let Some((line, detail)) = message
-        .strip_prefix(&chunk_prefix)
-        .and_then(|message| message.split_once(':'))
-        .and_then(|(line, detail)| line.parse::<usize>().ok().map(|line| (line, detail)))
-        .filter(|(line, _)| *line > 0)
-    {
-        let detail = detail.trim();
-        if detail == "function arguments expected near '.'"
-            || detail == "'}' expected near ':'"
-            || detail.starts_with("<name> expected near")
-        {
-            // This is conditional guidance, not a claim that every colon is a bad field.
-            text.push_str(
-                "\nIf this is a result table, Lua fields use key=value: write stderr=r.stderr, not stderr:r.stderr. Keep valid obj:method(...) calls and colons inside strings unchanged."
-            );
-        }
-        if detail.starts_with("'}' expected near") {
-            text.push_str("\nCheck the innermost Lua table before the reported token for a missing }. For example: tools.example({options = {enabled = true}}).");
-        }
-        if detail.starts_with("unfinished long string") {
-            text.push_str("\nCheck that the Lua long string ends with the same number of = signs as it opens.");
-        }
-        text.push_str("\nSource excerpt (quoted data, numbered; long lines keep head/tail):");
-        let start = line.saturating_sub(1).max(1);
-        for (index, source) in code.split('\n').enumerate().skip(start - 1).take(3) {
-            let excerpt =
-                pl_output::OutputExcerpt::from_parts(source.as_bytes().to_vec(), Vec::new(), 0)
-                    .project(256);
-            let quoted =
-                serde_json::to_string(&excerpt.content).expect("source text encodes as JSON");
-            text.push_str(&format!("\n{} | {quoted}", index + 1));
-        }
+fn diagnostic(code: &str, error: mlua::Error, source: &InputSource) -> String {
+    if let Some(stop) = error.downcast_ref::<ExecutionStop>() {
+        return stop.to_string();
     }
-    if structured_worker_input {
-        text.push_str(&format!(
-            "\nTo avoid Lua table syntax errors, pass structured tool arguments in the JSON args object instead of hand-building nested Lua tables in code:\n- Any single tool: {{\"code\":\"return tools.<name>(args)\",\"args\":{{...}}}}\n- Shell command: {COMMAND_EXAMPLE}"
-        ));
+    let native = error.to_string();
+    let mut text = String::new();
+    if let mlua::Error::SyntaxError { message, .. } = &error {
+        let location = message.lines().next().and_then(chunk_location);
+        if let Some((line, _)) = location {
+            text.push_str(&format!("Lua compilation error at line {line}; "));
+        } else {
+            text.push_str("Lua compilation error; ");
+        }
+        text.push_str("0 child operations started. Lua parsing failed before any tool started.\n");
+        append_native_error(&mut text, &native, source);
+        if let Some((line, detail)) = location {
+            if detail == "function arguments expected near '.'"
+                || detail == "'}' expected near ':'"
+                || detail.starts_with("<name> expected near")
+            {
+                text.push_str("\nIf this is a result table, Lua fields use key=value: write stderr=r.stderr, not stderr:r.stderr. Keep valid obj:method(...) calls and colons inside strings unchanged.");
+            }
+            if detail.starts_with("'}' expected near") {
+                text.push_str("\nCheck the innermost Lua table before the reported token for a missing }. For example: tools.example({options = {enabled = true}}).");
+            }
+            append_source_excerpt(&mut text, code, line);
+        }
+
+        if message.contains("invalid escape sequence") {
+            match source {
+                InputSource::RawText(_) => {
+                    text.push_str("\nLua does not recognize this string escape. Move the text to a named raw argument, for example:\n");
+                    text.push_str(RAW_ARGUMENT_EXAMPLE);
+                }
+                InputSource::StructuredWorker { .. } => {
+                    text.push_str("\nLua does not recognize this string escape. To avoid Lua escaping, supply the command in the JSON args object.");
+                }
+            }
+        }
+        if message.contains("unfinished long string")
+            || message.contains("')' expected")
+            || message.contains("near ')'")
+            || message.contains("unexpected symbol near")
+            || message.contains("syntax error near")
+            || message.contains("<eof> expected near")
+        {
+            text.push_str("\nIf the code embeds a long string, check [[...]] / [=[...]=] delimiters and choose one whose closing delimiter does not occur in the text.");
+            if matches!(source, InputSource::RawText(_)) {
+                text.push_str(" Prefer --! args=raw and --! arg NAME for complex text.");
+            }
+        }
+        if matches!(source, InputSource::StructuredWorker { .. }) {
+            text.push_str(&format!(
+                "\nTo avoid Lua table syntax errors, pass structured tool arguments in the JSON args object instead of hand-building nested Lua tables in code:\n- Any single tool: {{\"code\":\"return tools.<name>(args)\",\"args\":{{...}}}}\n- Shell command: {COMMAND_EXAMPLE}"
+            ));
+        }
+        text.push_str("\nRepair the Lua syntax locally, preserving the intended tool calls and data, then resubmit explicitly.");
     } else {
-        text.push_str(
-            "\nResubmit the corrected Lua source. For deeply nested data, use json.decode with a Lua long string, for example: local values = json.decode([=[{\"n\":1}]=]). Use a closing delimiter absent from the embedded text.",
+        let raw_mode = matches!(source, InputSource::RawText(Some(_)));
+        let (location_line, raw_static_detail, normal_detail) = match &error {
+            mlua::Error::RuntimeError(message) => {
+                if raw_mode {
+                    let (line, static_detail) = raw_mode_trusted_runtime_error(message);
+                    (line, static_detail, None)
+                } else {
+                    let loc = message.lines().next().and_then(chunk_location).or_else(|| {
+                        trailing_traceback_section(message).and_then(|traceback| {
+                            traceback
+                                .lines()
+                                .find_map(|line| chunk_location(line.trim_start()))
+                        })
+                    });
+                    (
+                        loc.map(|(line, _)| line),
+                        None,
+                        loc.map(|(_, detail)| detail),
+                    )
+                }
+            }
+            mlua::Error::CallbackError { traceback, .. } => {
+                let loc = traceback
+                    .lines()
+                    .find_map(|line| chunk_location(line.trim_start()));
+                (
+                    loc.map(|(line, _)| line),
+                    None,
+                    if raw_mode {
+                        None
+                    } else {
+                        loc.map(|(_, detail)| detail)
+                    },
+                )
+            }
+            _ => (None, None, None),
+        };
+        if let Some(line) = location_line {
+            text.push_str(&format!("Lua runtime error at line {line}; "));
+        } else {
+            text.push_str("Lua runtime error; ");
+        }
+        text.push_str("earlier child operations may have completed.\n");
+        append_runtime_error(
+            &mut text,
+            &error,
+            &native,
+            source,
+            location_line,
+            raw_static_detail,
         );
+        if let Some(line) = location_line {
+            let guidance = if raw_mode {
+                raw_static_detail.and_then(guidance_for_runtime_detail)
+            } else {
+                normal_detail.and_then(guidance_for_runtime_detail)
+            };
+            if let Some(guidance) = guidance {
+                text.push('\n');
+                text.push_str(guidance);
+            }
+            append_source_excerpt(&mut text, code, line);
+        }
+        text.push_str("\nInspect earlier results before resubmitting the Program; do not repeat completed side effects.");
     }
     text
+}
+
+fn guidance_for_runtime_detail(detail: &str) -> Option<&'static str> {
+    match detail {
+        "attempt to call a nil value (global 'task')" => Some("Call task as a top-level tool."),
+        "attempt to call a nil value (global 'discover_tools')" => {
+            Some("Call discover_tools as a top-level tool.")
+        }
+        "attempt to index a nil value (global 'io')"
+        | "attempt to index a nil value (global 'os')" => Some(
+            "The Lua VM provides no io or os library. Use an authorized file tool or proc.wait(tools.exec{command=...}) to access your workspace.",
+        ),
+        "attempt to call a nil value (global 'require')" => Some(
+            "Remove require and use the preloaded tools, proc, json or mcp global directly. Call discover_tools at the top level if you need the exact call signature.",
+        ),
+        _ if detail.contains("a nil value") || detail.contains("light userdata") => Some(
+            "Guard optional fields against nil before indexing or combining them. For process results, check status before reading code or signal.",
+        ),
+        _ => None,
+    }
+}
+
+fn trailing_traceback_section(message: &str) -> Option<&str> {
+    message
+        .rsplit_once("\nstack traceback:\n")
+        .map(|(_, trace)| trace)
+        .or_else(|| message.strip_prefix("stack traceback:\n"))
+}
+
+fn append_native_error(text: &mut String, native: &str, source: &InputSource) {
+    if matches!(source, InputSource::RawText(Some(_))) {
+        let bounded = pl_output::bounded_text(native, 2048, 0);
+        text.push_str(&bounded.text);
+        if bounded.truncated {
+            text.push_str("… [Lua error text truncated]");
+        }
+    } else {
+        text.push_str(native);
+    }
+}
+
+fn raw_mode_trusted_runtime_error(message: &str) -> (Option<usize>, Option<&'static str>) {
+    let Some(traceback) = trailing_traceback_section(message) else {
+        return (None, None);
+    };
+    let trusted_line = traceback
+        .lines()
+        .find_map(|line| chunk_location(line.trim_start()).map(|(line, _)| line));
+    // Only treat the error header as a direct Lua VM fault when the topmost frame in the
+    // trusted trailing traceback is our Lua chunk (not `[C]: in function 'error'`) and its
+    // line matches the header line. This blocks `error(args.msg, 0)` from spoofing line
+    // numbers or VM fault categories.
+    let top_chunk_line = traceback
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .and_then(chunk_location)
+        .map(|(line, _)| line);
+    let static_detail = if let (Some(tb_line), Some((msg_line, detail))) = (
+        top_chunk_line,
+        message.lines().next().and_then(chunk_location),
+    ) && tb_line == msg_line
+    {
+        classify_raw_mode_vm_detail(detail)
+    } else {
+        None
+    };
+    (trusted_line, static_detail)
+}
+
+fn append_runtime_error(
+    text: &mut String,
+    error: &mlua::Error,
+    native: &str,
+    source: &InputSource,
+    trusted_line: Option<usize>,
+    raw_static_detail: Option<&'static str>,
+) {
+    let InputSource::RawText(Some(_)) = source else {
+        text.push_str(native);
+        return;
+    };
+    // In `--! args=raw` mode, never copy dynamic bytes from `mlua::Error` or tracebacks
+    // into the diagnostic text; emit only static constant categories plus trusted line numbers.
+    match error {
+        mlua::Error::RuntimeError(_) => {
+            if let (Some(line), Some(static_detail)) = (trusted_line, raw_static_detail) {
+                text.push_str(&format!(
+                    "[string \"{TOOL_RUN_CODE}\"]:{line}: {static_detail}"
+                ));
+            } else {
+                text.push_str(
+                    "Runtime error raised in args=raw mode (dynamic error text omitted to avoid echoing raw arguments).",
+                );
+            }
+        }
+        mlua::Error::CallbackError { cause, .. } => {
+            let cause_text = cause.to_string();
+            if is_absent_binding_callback_error(&cause_text) {
+                text.push_str(
+                    "Requested tool is absent from this program's frozen bindings. Use discover_tools to inspect available calls.",
+                );
+            } else {
+                text.push_str(
+                    "Tool or host callback failed in args=raw mode (dynamic error text omitted to avoid echoing raw arguments; inspect the child task receipt for authoritative failure details).",
+                );
+            }
+        }
+        _ => {
+            text.push_str(
+                "Lua runtime error in args=raw mode (dynamic error text omitted to avoid echoing raw arguments).",
+            );
+        }
+    }
+}
+
+fn classify_raw_mode_vm_detail(detail: &str) -> Option<&'static str> {
+    match detail {
+        "attempt to call a nil value (global 'task')" => {
+            Some("attempt to call a nil value (global 'task')")
+        }
+        "attempt to call a nil value (global 'discover_tools')" => {
+            Some("attempt to call a nil value (global 'discover_tools')")
+        }
+        "attempt to index a nil value (global 'io')" => {
+            Some("attempt to index a nil value (global 'io')")
+        }
+        "attempt to index a nil value (global 'os')" => {
+            Some("attempt to index a nil value (global 'os')")
+        }
+        "attempt to call a nil value (global 'require')" => {
+            Some("attempt to call a nil value (global 'require')")
+        }
+        "stack overflow" => Some("stack overflow"),
+        "C stack overflow" => Some("C stack overflow"),
+        "not enough memory" => Some("not enough memory"),
+        "table index is nil" => Some("table index is nil"),
+        "table index is NaN" => Some("table index is NaN"),
+        _ => {
+            const NIL_PATTERNS: &[&str] = &[
+                "attempt to index a nil value",
+                "attempt to call a nil value",
+                "attempt to concatenate a nil value",
+                "attempt to perform arithmetic on a nil value",
+                "attempt to get length of a nil value",
+            ];
+            for pattern in NIL_PATTERNS {
+                if let Some(tail) = detail.strip_prefix(pattern)
+                    && is_strict_lua_vm_subject_tail(tail)
+                {
+                    return Some(pattern);
+                }
+            }
+            None
+        }
+    }
+}
+
+fn is_strict_lua_vm_subject_tail(tail: &str) -> bool {
+    if tail.is_empty() {
+        return true;
+    }
+    let Some(inner) = tail.strip_prefix(" (").and_then(|s| s.strip_suffix(')')) else {
+        return false;
+    };
+    const KINDS: &[&str] = &["global '", "local '", "upvalue '", "field '", "method '"];
+    KINDS.iter().any(|prefix| {
+        inner
+            .strip_prefix(prefix)
+            .and_then(|rest| rest.strip_suffix('\''))
+            .is_some_and(|ident| {
+                !ident.is_empty()
+                    && ident
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            })
+    })
+}
+
+fn is_absent_binding_callback_error(cause: &str) -> bool {
+    cause.starts_with("tools[\"")
+        && cause.ends_with(
+            "] is absent from this program's frozen bindings. Use discover_tools to inspect available calls.",
+        )
+}
+
+// MLua exposes a native parser/traceback message rather than a separate line field.
+fn chunk_location(text: &str) -> Option<(usize, &str)> {
+    let (line, detail) = text
+        .strip_prefix("[string \"")?
+        .strip_prefix(TOOL_RUN_CODE)?
+        .strip_prefix("\"]:")?
+        .split_once(':')?;
+    let line = line.parse::<usize>().ok().filter(|line| *line > 0)?;
+    Some((line, detail.trim()))
+}
+
+fn append_source_excerpt(text: &mut String, code: &str, line: usize) {
+    let start = line.saturating_sub(1).max(1);
+    let mut lines = code
+        .split('\n')
+        .enumerate()
+        .skip(start - 1)
+        .take(3)
+        .peekable();
+    if lines.peek().is_none() {
+        return;
+    }
+    text.push_str("\nSource excerpt (quoted data, numbered; long lines keep head/tail):");
+    for (index, source) in lines {
+        let excerpt =
+            pl_output::OutputExcerpt::from_parts(source.as_bytes().to_vec(), Vec::new(), 0)
+                .project(256);
+        let quoted = serde_json::to_string(&excerpt.content).expect("source text encodes as JSON");
+        text.push_str(&format!("\n{} | {quoted}", index + 1));
+    }
 }
 
 #[derive(Default)]

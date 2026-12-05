@@ -11,7 +11,7 @@ use any_agent::{
     },
 };
 use anyhow::Result;
-use pl_agent_tool::{Tool, ToolDefinition, ToolHandle, typed::decode_json};
+use pl_agent_tool::{InputFormat, Tool, ToolDefinition, ToolHandle, typed::decode_json};
 use pl_tool::{
     binding::{ToolCallPolicy, prepare_registration},
     collaboration::thread::{AgentControlKind, AgentToolContext, ThreadAgentControl},
@@ -107,9 +107,15 @@ pub(crate) fn register<S: AgentToolSink>(
         if !available {
             continue;
         }
-        let Some(definition) = kind.declaration(&profiles, selection.mode)? else {
+        let Some(mut definition) = kind.declaration(&profiles, selection.mode)? else {
             continue;
         };
+        if matches!(
+            kind,
+            AgentControlKind::List | AgentControlKind::Spawn | AgentControlKind::Close
+        ) {
+            definition = add_lua_optional_field_guidance(definition)?;
+        }
         let options = AgentToolOptions {
             presentation: match kind {
                 AgentControlKind::Spawn => Some("builtin.spawn_agent@1"),
@@ -176,6 +182,25 @@ pub(crate) fn register<S: AgentToolSink>(
     Ok(())
 }
 
+fn add_lua_optional_field_guidance(definition: ToolDefinition) -> Result<ToolDefinition> {
+    let name = definition.name().to_owned();
+    let description = format!(
+        "{} In Lua, check optional result fields before use; absent optional fields are nil.",
+        definition.description()
+    );
+    let mut updated = match definition.input() {
+        InputFormat::JsonSchema(schema) => ToolDefinition::json(name, description, schema.clone())?,
+        InputFormat::Text => ToolDefinition::text(name, description)?,
+        InputFormat::Grammar { syntax, definition } => {
+            ToolDefinition::grammar(name, description, syntax.clone(), definition.clone())?
+        }
+    };
+    if let Some(schema) = definition.output_schema() {
+        updated = updated.with_output_schema(schema.clone())?;
+    }
+    Ok(updated)
+}
+
 #[derive(Clone, Copy)]
 enum QueryKind {
     Profiles,
@@ -208,7 +233,7 @@ impl QueryKind {
             ),
             Self::Report => (
                 "wait_agent",
-                "Wait for a direct child's terminal report. Set target to the spawn result's agentId and timeoutMs to 60000 (allowed range 1–300000). Reuse the returned cursor as after for newer reports. Decode the first Native report's payload.content as JSON for childId, turnId, turn and message. Timeout or cancellation only ends observation.",
+                "Wait for a direct child's terminal report. Set target to the spawn result's agentId and timeoutMs to 60000 (allowed range 1–300000). Reuse the returned cursor as after for newer reports. Decode the first Native report's payload.content as JSON for childId, turnId, turn and message. In Lua, test optional result fields before use; absent optional fields are nil. Timeout or cancellation only ends observation.",
                 pl_agent_tool::typed::input_schema_for::<WaitAgentRequest>(),
             ),
         };

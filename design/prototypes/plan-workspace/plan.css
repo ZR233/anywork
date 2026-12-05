@@ -111,8 +111,6 @@
 .pw-icard-qa-option small { color: rgb(var(--mdui-color-on-surface-variant)); font-size: calc(11px * var(--pw-font-scale)); }
 .pw-icard-qa-answer { display: flex; align-items: flex-start; gap: 7px; padding: 7px 10px; border-radius: 8px; background: rgba(229, 235, 226, 0.65); font-size: calc(13px * var(--pw-font-scale)); line-height: 1.45; overflow-wrap: anywhere; }
 .pw-icard-qa-answer .pw-icon { width: 14px; height: 14px; margin-top: 2px; color: #42604c; }
-.pw-icard-qa-secret { display: inline-flex; align-items: center; gap: 6px; align-self: flex-start; padding: 6px 10px; border-radius: 8px; background: #e7ded2; color: rgb(var(--mdui-color-on-surface-variant)); font-size: calc(12px * var(--pw-font-scale)); }
-.pw-icard-qa-secret .pw-icon { width: 14px; height: 14px; }
 .pw-stage button:focus-visible, .pw-feedback:focus-visible, .pw-icard summary:focus-visible, .pw-scenes a:focus-visible { outline: 2px solid #55798c; outline-offset: 3px; }
 .pw-stage[data-narrow] .pw-document { padding: 20px; }
 .pw-stage[data-short] .pw-sheet { flex-basis: 0; }

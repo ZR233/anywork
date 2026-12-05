@@ -44,3 +44,6 @@ export '../../rust/api/studio/types/thread_preparation.dart';
 export '../../rust/api/studio/types/settings.dart';
 export '../../rust/api/studio/types/delegation.dart';
 export '../../rust/api/studio/types/updater.dart';
+export '../../rust/api/studio/types/billing.dart';
+export '../../rust/api/studio/types/cost.dart';
+export '../../rust/api/studio/statistics/costs.dart';

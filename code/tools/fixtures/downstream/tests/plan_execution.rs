@@ -29,15 +29,15 @@ async fn independent_downstream_executes_plan_tool_family() {
         .unwrap()
         .attach(family.transition);
     let raw = serde_json::json!({
-        "targetState": "approved",
+        "targetState": "drafting",
         "content": "# Independent Plan",
-        "force": true,
+        "force": false,
         "reason": "Downstream verified"
     })
     .to_string();
     let accepted = prepared.execute(raw, ()).await.unwrap();
     assert!(accepted.accepted);
-    assert!(accepted.forced);
-    assert_eq!(accepted.snapshot.state, PlanState::Approved);
+    assert!(!accepted.forced);
+    assert_eq!(accepted.snapshot.state, PlanState::Drafting);
     assert_eq!(host.snapshot().unwrap().revision, 1);
 }

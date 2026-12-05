@@ -280,6 +280,7 @@ wait
         .unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
         let mut definition = AcpServiceDefinition {
+            billing_policy: None,
             id: "fixture".into(),
             display_name: "Fixture".into(),
             enabled: true,
@@ -463,6 +464,7 @@ wait
             ))
         ));
         let generic = AcpServiceDefinition {
+            billing_policy: None,
             id: "generic".into(),
             display_name: "Generic".into(),
             enabled: true,

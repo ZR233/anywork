@@ -29,8 +29,8 @@ use std::sync::{Arc, Mutex, Weak};
 use anyhow::{Context, Result};
 use pl_protocol::{AgentId, SessionId, ThreadId};
 use pl_studio_statistics::{
-    AgentCostSummary, AgentExecutionKey, AgentKey, AgentStatisticsPage, AgentStatisticsRecord,
-    AgentStatisticsSnapshot, HistoryQuery, StatisticsAdmissionError, StatisticsError,
+    AgentExecutionKey, AgentKey, AgentStatisticsPage, AgentStatisticsRecord,
+    AgentStatisticsSnapshot, CostSummary, HistoryQuery, StatisticsAdmissionError, StatisticsError,
     StatisticsFeed, StatisticsInput,
 };
 use tokio::sync::Notify;
@@ -83,11 +83,30 @@ impl super::StudioRuntime {
     }
 
     /// 只读已保存的费用事实；不访问供应商、不按当前价目表重算。
-    pub async fn query_agent_cost(&self, agent: AgentKey) -> StudioResult<AgentCostSummary> {
+    pub async fn query_agent_cost(&self, agent: AgentKey) -> StudioResult<CostSummary> {
         self.statistics
             .query_cost(agent)
             .await
             .map_err(StudioError::from)
+    }
+
+    /// Query committed dual costs without starting any Agent or fetching live prices.
+    /// Time ranges are half-open UTC seconds; account/model/day grouping may replay
+    /// the indexed facts because selection must precede filtering.
+    pub async fn query_usage_costs(
+        &self,
+        query: &pl_studio_statistics::CostQuery<'_>,
+    ) -> StudioResult<pl_studio_statistics::CostProjection> {
+        self.statistics.ensure_open().map_err(StudioError::from)?;
+        self.statistics
+            .inner
+            .calls
+            .read_cost_query(query)
+            .await
+            .map_err(|error| {
+                tracing::warn!(%error, "unable to read committed dual costs");
+                StudioError::internal()
+            })
     }
 
     /// 按 Agent 的 keyset 历史页：`recorded_at DESC, kind ASC, record_id DESC` 稳定排序，
@@ -841,7 +860,7 @@ impl StatisticsService {
     pub(crate) async fn query_cost(
         &self,
         agent: AgentKey,
-    ) -> Result<AgentCostSummary, StatisticsQueryError> {
+    ) -> Result<CostSummary, StatisticsQueryError> {
         self.ensure_open()?;
         let material = self.inner.projection.read_material(&agent).await?;
         if !self.known(&agent, material.exists) {

@@ -294,6 +294,899 @@ fn assert_no_step(steps: &mut mpsc::UnboundedReceiver<ModelStep>) {
     );
 }
 
+#[derive(Debug)]
+struct ChildEffect {
+    calls: Arc<std::sync::atomic::AtomicUsize>,
+    task_ids: Arc<std::sync::Mutex<Vec<String>>>,
+    fail: bool,
+}
+
+impl Tool for ChildEffect {
+    type Input = OpaquePayload;
+    type Context = CallContext;
+    type Output = ToolOutput;
+    type Error = ToolError;
+
+    fn definition(&self) -> &ToolDefinition {
+        static DEFINITION: LazyLock<ToolDefinition> = LazyLock::new(|| {
+            ToolDefinition::text("child_effect", "Committed child effect").unwrap()
+        });
+        &DEFINITION
+    }
+
+    async fn execute(
+        &self,
+        _: OpaquePayload,
+        context: CallContext,
+    ) -> Result<ToolOutput, ToolError> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let task_id = context
+            .tasks
+            .as_ref()
+            .expect("child task access")
+            .current_task_id()
+            .to_owned();
+        self.task_ids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(task_id);
+        if self.fail {
+            return Err(ToolError::new(std::io::Error::other(
+                "child operation failed",
+            )));
+        }
+        Ok(ToolOutput::text("child result payload".into()))
+    }
+}
+
+struct FailingChild {
+    task_ids: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl Tool for FailingChild {
+    type Input = OpaquePayload;
+    type Context = CallContext;
+    type Output = ToolOutput;
+    type Error = ToolError;
+
+    fn definition(&self) -> &ToolDefinition {
+        static DEFINITION: LazyLock<ToolDefinition> = LazyLock::new(|| {
+            ToolDefinition::text("failing_child", "Controlled failing nested tool").unwrap()
+        });
+        &DEFINITION
+    }
+
+    async fn execute(
+        &self,
+        _: OpaquePayload,
+        context: CallContext,
+    ) -> Result<ToolOutput, ToolError> {
+        self.task_ids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(
+                context
+                    .tasks
+                    .as_ref()
+                    .expect("child task access")
+                    .current_task_id()
+                    .to_owned(),
+            );
+        Err(ToolError::new(std::io::Error::other("failure fixture")))
+    }
+}
+
+#[tokio::test]
+async fn successful_nested_effect_survives_program_failure_and_is_queryable_without_replay() {
+    use crate::control::task_control::{TaskControl, TaskInput};
+    use pl_agent_tool::typed::TypedTool;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let (thread, mut steps) = model_thread();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let task_ids = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (queried, mut query_results) = mpsc::unbounded_channel();
+    let child = Registration::prepare(
+        "child_effect".into(),
+        ChildEffect {
+            calls: calls.clone(),
+            task_ids: task_ids.clone(),
+            fail: false,
+        }
+        .definition()
+        .clone(),
+        false,
+    )
+    .unwrap()
+    .attach(ToolHandle::new(ChildEffect {
+        calls: calls.clone(),
+        task_ids: task_ids.clone(),
+        fail: false,
+    }));
+    let observed_task_ids = task_ids.clone();
+    install(
+        &thread,
+        move |_, context| {
+            let queried = queried.clone();
+            let task_ids = observed_task_ids.clone();
+            async move {
+                let access = context.tasks.as_ref().expect("Program task access");
+                let completion = access
+                    .call_nested(
+                        "child_effect".into(),
+                        OpaquePayload::text("perform once"),
+                        context.cancellation.clone(),
+                    )
+                    .await
+                    .map_err(ToolError::new)?;
+                assert!(matches!(completion.outcome(), ToolOutcome::Succeeded));
+                let child_id = task_ids
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .last()
+                    .cloned()
+                    .expect("child fixture observed its Owner task ID");
+                let get = TaskControl
+                    .execute(
+                        TaskInput::Get {
+                            id: child_id.clone(),
+                        },
+                        context.clone(),
+                    )
+                    .await
+                    .map_err(ToolError::new)?
+                    .data()
+                    .cloned()
+                    .expect("task get JSON result");
+                let read = TaskControl
+                    .execute(
+                        TaskInput::Read {
+                            id: child_id.clone(),
+                            cursor: None,
+                            limit: None,
+                        },
+                        context,
+                    )
+                    .await
+                    .map_err(ToolError::new)?
+                    .data()
+                    .cloned()
+                    .expect("task read JSON result");
+                queried
+                    .send((child_id, get, read))
+                    .expect("test receiver remains open");
+                Err(ToolError::new(std::io::Error::other(
+                    "program failed after child effect",
+                )))
+            }
+        },
+        vec![child],
+    )
+    .await;
+
+    let running = run(&thread);
+    next_step(&mut steps)
+        .await
+        .respond
+        .send(vec![call(
+            "effect-then-fail",
+            "run_code",
+            json!({"code":"perform effect, then fail", "wakeIntervalMs":-1}),
+        )])
+        .unwrap();
+    let program_id = "task:effect-then-fail";
+    let terminal = next_step(&mut steps).await;
+    let child_task_id = task_ids
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .last()
+        .cloned()
+        .unwrap_or_else(|| {
+            panic!(
+                "child wasn't executed: receipts={:?}",
+                receipts(&terminal.request.context)
+            )
+        });
+    let events = reports(&terminal.request.context);
+    let completed = events
+        .iter()
+        .find(|event| event["event"] == "task_completed" && event["id"] == program_id)
+        .expect("Program completion is delivered through the Inbox");
+    let preview = completed["preview"].as_str().expect("preview text");
+    for fragment in [
+        "WARNING:",
+        "do not blindly replay",
+        child_task_id.as_str(),
+        "tool_id=child_effect",
+        "status=succeeded",
+    ] {
+        assert!(
+            preview.contains(fragment),
+            "missing {fragment:?}: {preview}"
+        );
+    }
+    let call_result = receipts(&terminal.request.context)
+        .into_iter()
+        .find(|(call_id, _)| *call_id == "effect-then-fail")
+        .map(|(_, result)| result)
+        .expect("synchronous run_code result is retained");
+    assert!(
+        call_result.is_object(),
+        "CallResult is available to the model"
+    );
+    assert_eq!(completed["status"], "failed");
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "side effect is never replayed"
+    );
+
+    let (queried_id, get, read) = query_results
+        .try_recv()
+        .expect("get/read queries completed");
+    assert_eq!(queried_id, child_task_id);
+    assert_eq!(get["id"], queried_id);
+    assert_eq!(get["status"], "succeeded");
+    assert!(
+        read["content"]
+            .as_str()
+            .unwrap()
+            .contains("child result payload")
+    );
+    terminal.respond.send(vec![]).unwrap();
+    assert_eq!(complete(running).await.model_steps, 2);
+    assert_no_step(&mut steps);
+    thread.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn program_failure_without_admitted_children_has_no_replay_warning() {
+    let (thread, mut steps) = model_thread();
+    install(
+        &thread,
+        |_, _| async {
+            Err(ToolError::new(std::io::Error::other(
+                "compile-like failure",
+            )))
+        },
+        vec![],
+    )
+    .await;
+
+    let running = run(&thread);
+    next_step(&mut steps)
+        .await
+        .respond
+        .send(vec![call(
+            "empty-program",
+            "run_code",
+            json!({"code":"fail before child admission", "wakeIntervalMs":-1}),
+        )])
+        .unwrap();
+    let terminal = next_step(&mut steps).await;
+    let completed = reports(&terminal.request.context)
+        .into_iter()
+        .find(|event| event["event"] == "task_completed" && event["id"] == "task:empty-program")
+        .expect("Program completion is delivered");
+    let preview = completed["preview"].as_str().expect("preview text");
+    assert!(!preview.contains("Admitted child operations:"));
+    assert!(!preview.contains("do not blindly replay"));
+    terminal.respond.send(vec![]).unwrap();
+    complete(running).await;
+    thread.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn failed_nested_child_is_reported_and_queryable_after_program_failure() {
+    use crate::control::task_control::{TaskControl, TaskInput};
+    use pl_agent_tool::typed::TypedTool;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let (thread, mut steps) = model_thread();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let task_ids = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let child_tool = ChildEffect {
+        calls: calls.clone(),
+        task_ids: task_ids.clone(),
+        fail: true,
+    };
+    let child = Registration::prepare(
+        "child_effect".into(),
+        child_tool.definition().clone(),
+        false,
+    )
+    .unwrap()
+    .attach(ToolHandle::new(child_tool));
+    let observed_task_ids = task_ids.clone();
+    let (query_sender, mut query_receiver) = mpsc::unbounded_channel();
+    install(
+        &thread,
+        move |_, context| {
+            let task_ids = observed_task_ids.clone();
+            let query_sender = query_sender.clone();
+            async move {
+                let access = context.tasks.as_ref().expect("Program task access");
+                let completion = access
+                    .call_nested(
+                        "child_effect".into(),
+                        OpaquePayload::text("fail child"),
+                        context.cancellation.clone(),
+                    )
+                    .await
+                    .map_err(ToolError::new)?;
+                assert!(matches!(completion.outcome(), ToolOutcome::Failed(_)));
+                let child_id = task_ids
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .last()
+                    .cloned()
+                    .expect("Owner assigned the child ID");
+                let get = TaskControl
+                    .execute(
+                        TaskInput::Get {
+                            id: child_id.clone(),
+                        },
+                        context.clone(),
+                    )
+                    .await
+                    .map_err(ToolError::new)?
+                    .data()
+                    .cloned()
+                    .expect("task get result");
+                let read = TaskControl
+                    .execute(
+                        TaskInput::Read {
+                            id: child_id.clone(),
+                            cursor: None,
+                            limit: None,
+                        },
+                        context,
+                    )
+                    .await
+                    .map_err(ToolError::new)?
+                    .data()
+                    .cloned()
+                    .expect("task read result");
+                query_sender.send((child_id, get, read)).unwrap();
+                Err(ToolError::new(std::io::Error::other("parent failed")))
+            }
+        },
+        vec![child],
+    )
+    .await;
+
+    let running = run(&thread);
+    next_step(&mut steps)
+        .await
+        .respond
+        .send(vec![call(
+            "child-failed-program",
+            "run_code",
+            json!({"code":"call failing child", "wakeIntervalMs":-1}),
+        )])
+        .unwrap();
+    let terminal = next_step(&mut steps).await;
+    let child_id = task_ids
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .last()
+        .cloned()
+        .expect("child executed");
+    let preview = reports(&terminal.request.context)
+        .into_iter()
+        .find(|event| {
+            event["event"] == "task_completed" && event["id"] == "task:child-failed-program"
+        })
+        .and_then(|event| event["preview"].as_str().map(str::to_owned))
+        .expect("Program completion preview");
+    for fragment in [child_id.as_str(), "status=failed", "child operation failed"] {
+        assert!(
+            preview.contains(fragment),
+            "missing {fragment:?}: {preview}"
+        );
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let (queried_id, get, read) = query_receiver.try_recv().expect("child get/read");
+    assert_eq!(queried_id, child_id);
+    assert_eq!(get["status"], "failed");
+    assert!(get["error"].to_string().contains("child operation failed"));
+    assert!(read.to_string().contains("child operation failed"));
+    terminal.respond.send(vec![]).unwrap();
+    complete(running).await;
+    thread.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn long_program_output_cannot_evict_nested_failure_summary_from_preview() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let (thread, mut steps) = model_thread();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let task_ids = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let child_tool = ChildEffect {
+        calls: calls.clone(),
+        task_ids: task_ids.clone(),
+        fail: false,
+    };
+    let child = Registration::prepare(
+        "child_effect".into(),
+        child_tool.definition().clone(),
+        false,
+    )
+    .unwrap()
+    .attach(ToolHandle::new(child_tool));
+    let observed_task_ids = task_ids.clone();
+    install(
+        &thread,
+        move |_, context| {
+            let task_ids = observed_task_ids.clone();
+            async move {
+                context
+                    .tasks
+                    .as_ref()
+                    .expect("Program task access")
+                    .call_nested(
+                        "child_effect".into(),
+                        OpaquePayload::text("commit child"),
+                        context.cancellation.clone(),
+                    )
+                    .await
+                    .map_err(ToolError::new)?;
+                let child_id = task_ids
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .last()
+                    .cloned()
+                    .expect("child task ID recorded");
+                let _ = child_id;
+                Err(
+                    ToolError::new(std::io::Error::other("failure after huge output"))
+                        .with_output(ToolOutput::text("x".repeat(12_000))),
+                )
+            }
+        },
+        vec![child],
+    )
+    .await;
+
+    let running = run(&thread);
+    next_step(&mut steps)
+        .await
+        .respond
+        .send(vec![call(
+            "long-output-program",
+            "run_code",
+            json!({"code":"child, long output, then fail", "wakeIntervalMs":-1}),
+        )])
+        .unwrap();
+    let terminal = next_step(&mut steps).await;
+    let child_id = task_ids
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .last()
+        .cloned()
+        .expect("child ID is real");
+    let preview = reports(&terminal.request.context)
+        .into_iter()
+        .find(|event| {
+            event["event"] == "task_completed" && event["id"] == "task:long-output-program"
+        })
+        .and_then(|event| event["preview"].as_str().map(str::to_owned))
+        .expect("task completion preview");
+    for fragment in [
+        "do not blindly replay",
+        child_id.as_str(),
+        "status=succeeded",
+    ] {
+        assert!(preview.contains(fragment), "missing {fragment:?}");
+    }
+    assert!(preview.len() <= 4096, "preview exceeds the model budget");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    terminal.respond.send(vec![]).unwrap();
+    complete(running).await;
+    thread.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn cancelled_and_timed_out_programs_keep_admitted_child_summaries() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    for cancel_parent in [true, false] {
+        let (thread, mut steps) = model_thread();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let task_ids = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let child_tool = ChildEffect {
+            calls: calls.clone(),
+            task_ids: task_ids.clone(),
+            fail: false,
+        };
+        let child = Registration::prepare(
+            "child_effect".into(),
+            child_tool.definition().clone(),
+            false,
+        )
+        .unwrap()
+        .attach(ToolHandle::new(child_tool));
+        let observed_task_ids = task_ids.clone();
+        install(
+            &thread,
+            move |_, context| {
+                let task_ids = observed_task_ids.clone();
+                async move {
+                    let completion = context
+                        .tasks
+                        .as_ref()
+                        .expect("Program task access")
+                        .call_nested(
+                            "child_effect".into(),
+                            OpaquePayload::text("commit child"),
+                            context.cancellation.clone(),
+                        )
+                        .await
+                        .map_err(ToolError::new)?;
+                    assert!(matches!(completion.outcome(), ToolOutcome::Succeeded));
+                    let child_id = task_ids
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .last()
+                        .cloned()
+                        .expect("child task ID recorded");
+                    let _ = child_id;
+                    if cancel_parent {
+                        context.cancellation.cancel();
+                        Err(ToolError::new(ThreadError::Cancelled))
+                    } else {
+                        Err(ToolError::new(ThreadError::TaskTimedOut))
+                    }
+                }
+            },
+            vec![child],
+        )
+        .await;
+
+        let running = run(&thread);
+        let call_id = if cancel_parent {
+            "cancel-child-parent"
+        } else {
+            "timeout-child-parent"
+        };
+        next_step(&mut steps)
+            .await
+            .respond
+            .send(vec![call(
+                call_id,
+                "run_code",
+                if cancel_parent {
+                    json!({"code":"child then wait for cancel", "wakeIntervalMs":-1})
+                } else {
+                    json!({"code":"child then deadline", "wakeIntervalMs":-1, "timeoutMs":300})
+                },
+            )])
+            .unwrap();
+        let terminal = next_step(&mut steps).await;
+        let child_id = task_ids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .last()
+            .cloned()
+            .expect("child was admitted before terminal error");
+        let completion = reports(&terminal.request.context)
+            .into_iter()
+            .find(|event| {
+                event["event"] == "task_completed" && event["id"] == format!("task:{call_id}")
+            })
+            .expect("terminal Inbox event");
+        let preview = completion["preview"].as_str().expect("preview text");
+        assert!(preview.contains(&child_id), "{preview}");
+        assert!(preview.contains("do not blindly replay"), "{preview}");
+        assert_eq!(
+            completion["status"],
+            if cancel_parent {
+                "cancelled"
+            } else {
+                "timedOut"
+            }
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        terminal.respond.send(vec![]).unwrap();
+        complete(running).await;
+        thread.close().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn program_failure_summarizes_success_failure_and_running_process_children() {
+    use std::sync::atomic::AtomicUsize;
+
+    let (thread, mut steps) = model_thread();
+    let success_calls = Arc::new(AtomicUsize::new(0));
+    let success_ids = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let success_tool = ChildEffect {
+        calls: success_calls.clone(),
+        task_ids: success_ids.clone(),
+        fail: false,
+    };
+    let success = Registration::prepare(
+        "child_effect".into(),
+        success_tool.definition().clone(),
+        false,
+    )
+    .unwrap()
+    .attach(ToolHandle::new(success_tool));
+    let failed_ids = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let failing_tool = FailingChild {
+        task_ids: failed_ids.clone(),
+    };
+    let failing = Registration::prepare(
+        "failing_child".into(),
+        failing_tool.definition().clone(),
+        false,
+    )
+    .unwrap()
+    .attach(ToolHandle::new(failing_tool));
+    let process_started = CancellationToken::new();
+    let process_finish = CancellationToken::new();
+    let (process_id_tx, mut process_id_rx) = mpsc::unbounded_channel();
+    install(
+        &thread,
+        move |_, context| {
+            let process_id_tx = process_id_tx.clone();
+            async move {
+                let tasks = context.tasks.as_ref().expect("Program task access");
+                let success = tasks
+                    .call_nested(
+                        "child_effect".into(),
+                        OpaquePayload::text("succeed"),
+                        context.cancellation.clone(),
+                    )
+                    .await
+                    .map_err(ToolError::new)?;
+                assert!(matches!(success.outcome(), ToolOutcome::Succeeded));
+                let failure = tasks
+                    .call_nested(
+                        "failing_child".into(),
+                        OpaquePayload::text("fail"),
+                        context.cancellation.clone(),
+                    )
+                    .await
+                    .map_err(ToolError::new)?;
+                assert!(matches!(failure.outcome(), ToolOutcome::Failed(_)));
+                let process = tasks
+                    .spawn_nested("probe_process".into(), OpaquePayload::text("hold"))
+                    .await
+                    .map_err(ToolError::new)?;
+                process_id_tx.send(process.id).unwrap();
+                Err(ToolError::new(std::io::Error::other("parent failed")))
+            }
+        },
+        vec![
+            success,
+            failing,
+            ProbeProcess {
+                started: process_started.clone(),
+                finish: process_finish.clone(),
+            }
+            .registration(),
+        ],
+    )
+    .await;
+
+    let running = run(&thread);
+    next_step(&mut steps)
+        .await
+        .respond
+        .send(vec![call(
+            "mixed-children",
+            "run_code",
+            json!({"code":"admit three distinct children", "wakeIntervalMs":-1}),
+        )])
+        .unwrap();
+    let process_id = tokio::time::timeout(Duration::from_secs(1), process_id_rx.recv())
+        .await
+        .expect("Process was admitted")
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(1), process_started.cancelled())
+        .await
+        .expect("Process author is running");
+    let terminal = next_step(&mut steps).await;
+    let success_id = success_ids
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .last()
+        .cloned()
+        .unwrap();
+    let failure_id = failed_ids
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .last()
+        .cloned()
+        .unwrap();
+    let preview = reports(&terminal.request.context)
+        .into_iter()
+        .find(|event| event["event"] == "task_completed" && event["id"] == "task:mixed-children")
+        .and_then(|event| event["preview"].as_str().map(str::to_owned))
+        .expect("Program completion preview");
+    for fragment in [
+        success_id.as_str(),
+        "kind=tool status=succeeded",
+        failure_id.as_str(),
+        "kind=tool status=failed",
+        process_id.as_str(),
+        "kind=process status=running",
+    ] {
+        assert!(
+            preview.contains(fragment),
+            "missing {fragment:?}: {preview}"
+        );
+    }
+    terminal.respond.send(vec![]).unwrap();
+    complete(running).await;
+    process_finish.cancel();
+    thread.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn external_host_reads_owned_nested_tasks_and_keeps_management_program_only() {
+    use crate::{
+        control::task_control::{TaskInput, execute_external},
+        thread::external::ExternalProgram,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let host = AgentHost::start_external("external-nested-query".into()).unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let child_ids = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let child_tool = ChildEffect {
+        calls: calls.clone(),
+        task_ids: child_ids.clone(),
+        fail: false,
+    };
+    let child = Registration::prepare(
+        "child_effect".into(),
+        child_tool.definition().clone(),
+        false,
+    )
+    .unwrap()
+    .attach(ToolHandle::new(child_tool));
+    let observed_child_ids = child_ids.clone();
+    install(
+        &host,
+        move |_, context| {
+            let observed_child_ids = observed_child_ids.clone();
+            async move {
+                context
+                    .tasks
+                    .as_ref()
+                    .expect("External Program task access")
+                    .call_nested(
+                        "child_effect".into(),
+                        OpaquePayload::text("external child"),
+                        context.cancellation.clone(),
+                    )
+                    .await
+                    .map_err(ToolError::new)?;
+                let child_id = observed_child_ids
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .last()
+                    .cloned()
+                    .expect("nested child ID");
+                Ok(ToolOutput::json(json!({"childId": child_id})))
+            }
+        },
+        vec![child],
+    )
+    .await;
+
+    let receipt = host
+        .submit_external(
+            ExternalProgram {
+                input: OpaquePayload::new(
+                    "application/json",
+                    1,
+                    json!({"code":"external program", "wakeIntervalMs":-1}).to_string(),
+                )
+                .unwrap(),
+                client_request_id: None,
+                prompt_id: Some("external-scope".into()),
+            },
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let child_id = tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            if let Some(id) = child_ids
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .last()
+                .cloned()
+            {
+                break id;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("External nested operation was admitted");
+    host.wait_task(&receipt.id, CancellationToken::new())
+        .await
+        .unwrap();
+
+    let get = execute_external(
+        &host,
+        TaskInput::Get {
+            id: child_id.clone(),
+        },
+        None,
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(get.data().unwrap()["status"], "succeeded");
+    let read = execute_external(
+        &host,
+        TaskInput::Read {
+            id: child_id.clone(),
+            cursor: None,
+            limit: None,
+        },
+        None,
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    assert!(
+        read.data()
+            .unwrap()
+            .to_string()
+            .contains("child result payload")
+    );
+
+    let list = execute_external(
+        &host,
+        TaskInput::List {
+            status: None,
+            cursor: None,
+            limit: None,
+        },
+        None,
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    assert!(!list.data().unwrap().to_string().contains(&child_id));
+    let cancel = execute_external(
+        &host,
+        TaskInput::Cancel {
+            id: child_id.clone(),
+        },
+        None,
+        CancellationToken::new(),
+    )
+    .await;
+    assert!(
+        cancel.is_err(),
+        "nested child IDs are not cancellable via task"
+    );
+
+    let other_host = AgentHost::start_external("external-other-owner".into()).unwrap();
+    let denied = execute_external(
+        &other_host,
+        TaskInput::Get { id: child_id },
+        None,
+        CancellationToken::new(),
+    )
+    .await;
+    assert!(
+        denied.is_err(),
+        "another External host cannot read this child"
+    );
+    host.close().await.unwrap();
+    other_host.close().await.unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
 #[tokio::test(start_paused = true)]
 async fn receipts_pair_once_and_second_program_completion_wakes_before_first() {
     let (thread, mut steps) = model_thread();
@@ -2094,6 +2987,1116 @@ async fn cold_current_preserves_a_delivered_program_and_settles_an_unrestorable_
         1
     );
     assert_no_step(&mut steps);
+    restored.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn late_cancelled_program_returning_ok_keeps_nested_failure_summary() {
+    use std::sync::atomic::AtomicUsize;
+
+    let (thread, mut steps) = model_thread();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let child_ids = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let child_done = Arc::new(tokio::sync::Notify::new());
+    let child_tool = ChildEffect {
+        calls: calls.clone(),
+        task_ids: child_ids.clone(),
+        fail: false,
+    };
+    let child = Registration::prepare(
+        "child_effect".into(),
+        child_tool.definition().clone(),
+        false,
+    )
+    .unwrap()
+    .attach(ToolHandle::new(child_tool));
+    let child_done_in_program = child_done.clone();
+    install(
+        &thread,
+        move |_, context| {
+            let child_done = child_done_in_program.clone();
+            async move {
+                context
+                    .tasks
+                    .as_ref()
+                    .expect("Program task access")
+                    .call_nested(
+                        "child_effect".into(),
+                        OpaquePayload::text("committed before late cancel"),
+                        context.cancellation.clone(),
+                    )
+                    .await
+                    .map_err(ToolError::new)?;
+                child_done.notify_one();
+                context.cancellation.cancelled().await;
+                // Return Ok after cancellation is already set to exercise late outcome override.
+                Ok(ToolOutput::text("late worker ok".to_string()))
+            }
+        },
+        vec![child],
+    )
+    .await;
+
+    let running = run(&thread);
+    next_step(&mut steps)
+        .await
+        .respond
+        .send(vec![call(
+            "late-cancel-program",
+            "run_code",
+            json!({"code":"run child then return ok on cancel", "wakeIntervalMs":-1}),
+        )])
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(2), child_done.notified())
+        .await
+        .expect("child finished before cancel");
+    thread
+        .cancel_task("task:late-cancel-program".to_string())
+        .await
+        .unwrap();
+
+    let terminal = next_step(&mut steps).await;
+    let child_id = child_ids
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .last()
+        .cloned()
+        .expect("child task ID recorded");
+    let event = reports(&terminal.request.context)
+        .into_iter()
+        .find(|event| {
+            event["event"] == "task_completed" && event["id"] == "task:late-cancel-program"
+        })
+        .expect("late-cancelled Program completion event");
+    assert_eq!(event["status"], "cancelled");
+    let preview = event["preview"].as_str().expect("completion preview");
+    for fragment in [
+        "do not blindly replay",
+        child_id.as_str(),
+        "status=succeeded",
+    ] {
+        assert!(
+            preview.contains(fragment),
+            "missing {fragment:?} in {preview}"
+        );
+    }
+    terminal.respond.send(vec![]).unwrap();
+    complete(running).await;
+    thread.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn recovered_interrupted_program_surfaces_admitted_child_summary() {
+    use crate::thread::{
+        cold::{ColdStoreError, DurableToolTask, StorageIdleStatus, StoragePressure},
+        history_sink::{HistorySink, HistorySinkHandle},
+    };
+    use std::sync::atomic::AtomicUsize;
+
+    #[derive(Debug, Default)]
+    struct RecoveryHistory {
+        exports: std::sync::Mutex<Vec<Arc<HistoryExport>>>,
+    }
+
+    impl RecoveryHistory {
+        fn original(&self, id: &str) -> Option<DurableToolTask> {
+            self.exports
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .find_map(|export| {
+                    let effect = &export.effect;
+                    let task = effect
+                        .tasks
+                        .iter()
+                        .find(|task| task.id == id && task.status.is_terminal())?;
+                    let delivery = effect
+                        .deliveries
+                        .iter()
+                        .find(|delivery| delivery.call_id == task.call_id)?;
+                    Some(DurableToolTask {
+                        task: task.clone(),
+                        delivery: Some(delivery.clone()),
+                    })
+                })
+        }
+    }
+
+    impl HistorySink for Arc<RecoveryHistory> {
+        fn fold_usage(&self, _: &mut UsageSummary, _: &ThreadEffectBatch) {}
+        fn reserve_observed_item(&self, _: &str, _: &str, _: &str) -> Result<(), ColdStoreError> {
+            Ok(())
+        }
+        fn reserve_operation_output(
+            &self,
+            _: &str,
+            _: &str,
+            max_bytes: u64,
+        ) -> Result<u64, ColdStoreError> {
+            Ok(max_bytes)
+        }
+        fn charge_operation_output(&self, _: &str, _: &str, _: u64) -> Result<(), ColdStoreError> {
+            Ok(())
+        }
+        fn release_operation_output(&self, _: &str, _: &str) {}
+        fn pressure(&self, _: &str) -> StoragePressure {
+            StoragePressure {
+                durable_sequence: self
+                    .exports
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .last()
+                    .map_or(0, |export| export.effect.sequence),
+                ..StoragePressure::default()
+            }
+        }
+        fn idle_status(&self, thread: &str) -> StorageIdleStatus {
+            StorageIdleStatus {
+                pressure: self.pressure(thread),
+                reclaimable_thread_bytes: Some(0),
+            }
+        }
+        fn subscribe_pressure(&self, _: &str) -> Option<tokio::sync::watch::Receiver<()>> {
+            None
+        }
+        fn admit(&self, _: &str, export: Arc<HistoryExport>) -> Result<(), ColdStoreError> {
+            self.exports
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(export);
+            Ok(())
+        }
+        async fn read_saved_tool_task(
+            &self,
+            _: &str,
+            id: &str,
+        ) -> Result<Option<DurableToolTask>, ColdStoreError> {
+            Ok(self.original(id))
+        }
+    }
+
+    let (thread, mut steps) = model_thread();
+    let history = Arc::new(RecoveryHistory::default());
+    thread
+        .attach_history(HistorySinkHandle::new(history.clone()))
+        .await
+        .unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let child_ids = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let child_done = Arc::new(tokio::sync::Notify::new());
+    let child_tool = ChildEffect {
+        calls: calls.clone(),
+        task_ids: child_ids.clone(),
+        fail: false,
+    };
+    let child = Registration::prepare(
+        "child_effect".into(),
+        child_tool.definition().clone(),
+        false,
+    )
+    .unwrap()
+    .attach(ToolHandle::new(child_tool));
+    struct PidJsonTool {
+        calls: Arc<AtomicUsize>,
+        task_ids: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+    impl Tool for PidJsonTool {
+        type Input = OpaquePayload;
+        type Context = CallContext;
+        type Output = ToolOutput;
+        type Error = ToolError;
+
+        fn definition(&self) -> &ToolDefinition {
+            static DEF: std::sync::OnceLock<ToolDefinition> = std::sync::OnceLock::new();
+            DEF.get_or_init(|| {
+                ToolDefinition::text("pid_json_tool", "returns json containing pid").unwrap()
+            })
+        }
+
+        async fn execute(
+            &self,
+            _: OpaquePayload,
+            context: CallContext,
+        ) -> Result<ToolOutput, ToolError> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let task_id = context
+                .tasks
+                .as_ref()
+                .expect("child task access")
+                .current_task_id()
+                .to_owned();
+            self.task_ids
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(task_id);
+            Ok(ToolOutput::json(json!({
+                "pid": "ordinary-json-pid",
+                "blob": "X".repeat(2048),
+            })))
+        }
+    }
+    struct LongErrorTool {
+        calls: Arc<AtomicUsize>,
+        task_ids: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+    impl Tool for LongErrorTool {
+        type Input = OpaquePayload;
+        type Context = CallContext;
+        type Output = ToolOutput;
+        type Error = ToolError;
+
+        fn definition(&self) -> &ToolDefinition {
+            static DEF: std::sync::OnceLock<ToolDefinition> = std::sync::OnceLock::new();
+            DEF.get_or_init(|| {
+                ToolDefinition::text("long_error_tool", "fails with a 4 KiB error").unwrap()
+            })
+        }
+
+        async fn execute(
+            &self,
+            _: OpaquePayload,
+            context: CallContext,
+        ) -> Result<ToolOutput, ToolError> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let task_id = context
+                .tasks
+                .as_ref()
+                .expect("child task access")
+                .current_task_id()
+                .to_owned();
+            self.task_ids
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(task_id);
+            Err(ToolError::new(std::io::Error::other(format!(
+                "FAIL_CHAIN_4096_{}",
+                "E".repeat(4096)
+            ))))
+        }
+    }
+    struct HangingChildTool {
+        started: Arc<tokio::sync::Notify>,
+        task_ids: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+    impl Tool for HangingChildTool {
+        type Input = OpaquePayload;
+        type Context = CallContext;
+        type Output = ToolOutput;
+        type Error = ToolError;
+
+        fn definition(&self) -> &ToolDefinition {
+            static DEF: std::sync::OnceLock<ToolDefinition> = std::sync::OnceLock::new();
+            DEF.get_or_init(|| {
+                ToolDefinition::text("hanging_child", "stays running until cancelled").unwrap()
+            })
+        }
+
+        async fn execute(
+            &self,
+            _: OpaquePayload,
+            context: CallContext,
+        ) -> Result<ToolOutput, ToolError> {
+            let task_id = context
+                .tasks
+                .as_ref()
+                .expect("child task access")
+                .current_task_id()
+                .to_owned();
+            self.task_ids
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(task_id);
+            self.started.notify_one();
+            context.cancellation.cancelled().await;
+            Err(ToolError::new(ThreadError::Cancelled))
+        }
+    }
+    let pid_calls = Arc::new(AtomicUsize::new(0));
+    let pid_child_ids = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let pid_tool = PidJsonTool {
+        calls: pid_calls.clone(),
+        task_ids: pid_child_ids.clone(),
+    };
+    let pid_reg =
+        Registration::prepare("pid_json_tool".into(), pid_tool.definition().clone(), false)
+            .unwrap()
+            .attach(ToolHandle::new(pid_tool));
+    let fail_calls = Arc::new(AtomicUsize::new(0));
+    let fail_child_ids = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let fail_tool = LongErrorTool {
+        calls: fail_calls.clone(),
+        task_ids: fail_child_ids.clone(),
+    };
+    let fail_reg = Registration::prepare(
+        "long_error_tool".into(),
+        fail_tool.definition().clone(),
+        false,
+    )
+    .unwrap()
+    .attach(ToolHandle::new(fail_tool));
+    let hanging_started = Arc::new(tokio::sync::Notify::new());
+    let hanging_ids = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let hanging_tool = HangingChildTool {
+        started: hanging_started.clone(),
+        task_ids: hanging_ids.clone(),
+    };
+    let hanging_reg = Registration::prepare(
+        "hanging_child".into(),
+        hanging_tool.definition().clone(),
+        false,
+    )
+    .unwrap()
+    .attach(ToolHandle::new(hanging_tool));
+    let child_done_in_program = child_done.clone();
+    install(
+        &thread,
+        move |_, context| {
+            let child_done = child_done_in_program.clone();
+            async move {
+                let tasks = context.tasks.as_ref().expect("Program task access");
+                tasks
+                    .call_nested(
+                        "child_effect".into(),
+                        OpaquePayload::text("committed before crash"),
+                        context.cancellation.clone(),
+                    )
+                    .await
+                    .map_err(ToolError::new)?;
+                tasks
+                    .call_nested(
+                        "pid_json_tool".into(),
+                        OpaquePayload::text("ordinary tool returning pid json"),
+                        context.cancellation.clone(),
+                    )
+                    .await
+                    .map_err(ToolError::new)?;
+                let _ = tasks
+                    .call_nested(
+                        "long_error_tool".into(),
+                        OpaquePayload::text("fail with 4 KiB error"),
+                        context.cancellation.clone(),
+                    )
+                    .await;
+                child_done.notify_one();
+                let _ = tasks
+                    .call_nested(
+                        "hanging_child".into(),
+                        OpaquePayload::text("in-flight during crash"),
+                        context.cancellation.clone(),
+                    )
+                    .await;
+                Err(ToolError::new(ThreadError::Cancelled))
+            }
+        },
+        vec![child, pid_reg, fail_reg, hanging_reg],
+    )
+    .await;
+
+    let running = run(&thread);
+    next_step(&mut steps)
+        .await
+        .respond
+        .send(vec![call(
+            "interrupted-parent",
+            "run_code",
+            json!({"code":"commit child then hang", "wakeIntervalMs":-1}),
+        )])
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(2), child_done.notified())
+        .await
+        .expect("child completed before snapshot");
+    tokio::time::timeout(Duration::from_secs(2), hanging_started.notified())
+        .await
+        .expect("in-flight child started before snapshot");
+    let child_id = child_ids
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .last()
+        .cloned()
+        .expect("child task ID recorded");
+    let fail_child_id = fail_child_ids
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .first()
+        .cloned()
+        .expect("fail child ID");
+    let hanging_child_id = hanging_ids
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .first()
+        .cloned()
+        .expect("hanging child ID");
+
+    let current = thread
+        .capture_current(CancellationToken::new())
+        .await
+        .unwrap();
+    let encoded = serde_json::to_string(&current).unwrap();
+    assert!(
+        !encoded.contains(&"X".repeat(256)),
+        "Current snapshot must not duplicate large child outputs"
+    );
+    assert!(
+        !encoded.contains(&"E".repeat(256)),
+        "Current snapshot must not duplicate unbounded child error chains"
+    );
+    let current = serde_json::from_str(&encoded).unwrap();
+    thread.close().await.unwrap();
+    assert!(matches!(
+        running.await.unwrap(),
+        Err(ThreadError::Cancelled)
+    ));
+
+    let (observed, mut restored_steps) = mpsc::unbounded_channel();
+    let restored =
+        AgentHost::restore_current(current, Some(DynModelSession::new(ScriptedModel(observed))))
+            .unwrap();
+    restored
+        .attach_history(HistorySinkHandle::new(history.clone()))
+        .await
+        .unwrap();
+    install_idle_controls(&restored).await;
+    assert_eq!(
+        restored.snapshot().tasks["task:interrupted-parent"].status,
+        task::TaskStatus::Interrupted
+    );
+    let resuming = tokio::spawn({
+        let restored = restored.clone();
+        async move {
+            restored
+                .resume_current(
+                    "restored-interrupted-parent".into(),
+                    ModelStepLimit::Unlimited,
+                    CancellationToken::new(),
+                )
+                .await
+        }
+    });
+    let request = next_step(&mut restored_steps).await;
+    let event = reports(&request.request.context)
+        .into_iter()
+        .find(|event| {
+            event["event"] == "task_completed" && event["id"] == "task:interrupted-parent"
+        })
+        .expect("recovered interrupted Program report");
+    assert_eq!(event["status"], "interrupted");
+    let preview = event["preview"].as_str().expect("interrupted preview");
+    let pid_child_id = pid_child_ids
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .first()
+        .cloned()
+        .expect("pid child ID");
+    for fragment in [
+        "Saved local state may lag behind committed history",
+        "when history is attached; without a history store",
+        child_id.as_str(),
+        pid_child_id.as_str(),
+        fail_child_id.as_str(),
+        hanging_child_id.as_str(),
+        "kind=unknown",
+        "status=succeeded",
+        "status=failed",
+        "status=unconfirmed_interrupted",
+    ] {
+        assert!(
+            preview.contains(fragment),
+            "missing {fragment:?} in {preview}"
+        );
+    }
+    assert!(
+        !preview.contains("kind=process"),
+        "ordinary tool returning a json `pid` field must not be guessed as process: {preview}"
+    );
+    // With History attached, authoritative originals for completed children remain readable via
+    // top-level `task` get/read after cold recovery without replaying any child tool.
+    request
+        .respond
+        .send(vec![
+            call("get-pid", "task", json!({"op":"get", "id": pid_child_id})),
+            call("read-pid", "task", json!({"op":"read", "id": pid_child_id})),
+            call("get-fail", "task", json!({"op":"get", "id": fail_child_id})),
+            call(
+                "read-fail",
+                "task",
+                json!({"op":"read", "id": fail_child_id}),
+            ),
+        ])
+        .unwrap();
+    let after_lookup = next_step(&mut restored_steps).await;
+    let find_result = |cid: &str| {
+        after_lookup
+            .request
+            .context
+            .records
+            .iter()
+            .find_map(|record| match &record.source {
+                ContextSource::ToolResult { call_id, .. } if call_id == cid => {
+                    match &record.content[0] {
+                        ContextContent::Text { text } => Some(text.to_string()),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            })
+            .expect("tool result")
+    };
+    assert!(find_result("get-pid").contains("succeeded"));
+    assert!(find_result("read-pid").contains(&"X".repeat(256)));
+    assert!(find_result("get-fail").contains("failed"));
+    assert!(find_result("read-fail").contains("FAIL_CHAIN_4096_"));
+    assert_eq!(pid_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(fail_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    after_lookup.respond.send(vec![]).unwrap();
+    tokio::time::timeout(Duration::from_secs(2), resuming)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    restored.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn nested_failure_summary_survives_completed_ledger_eviction() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const TOTAL_CHILDREN: usize = 265;
+    let (thread, mut steps) = model_thread();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let child_ids = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let child_tool = ChildEffect {
+        calls: calls.clone(),
+        task_ids: child_ids.clone(),
+        fail: false,
+    };
+    let child = Registration::prepare(
+        "child_effect".into(),
+        child_tool.definition().clone(),
+        false,
+    )
+    .unwrap()
+    .attach(ToolHandle::new(child_tool));
+    install(
+        &thread,
+        move |_, context| async move {
+            let tasks = context.tasks.as_ref().expect("Program task access");
+            for index in 0..TOTAL_CHILDREN {
+                tasks
+                    .call_nested(
+                        "child_effect".into(),
+                        OpaquePayload::text(format!("child-{index}")),
+                        context.cancellation.clone(),
+                    )
+                    .await
+                    .map_err(ToolError::new)?;
+            }
+            Err(ToolError::new(std::io::Error::other(
+                "failed after 265 children",
+            )))
+        },
+        vec![child],
+    )
+    .await;
+
+    let running = run(&thread);
+    next_step(&mut steps)
+        .await
+        .respond
+        .send(vec![call(
+            "many-children-program",
+            "run_code",
+            json!({"code":"run 265 children then fail", "wakeIntervalMs":-1}),
+        )])
+        .unwrap();
+    let terminal = next_step(&mut steps).await;
+    let recorded = child_ids
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    assert_eq!(recorded.len(), TOTAL_CHILDREN);
+    assert_eq!(calls.load(Ordering::SeqCst), TOTAL_CHILDREN);
+
+    let preview = reports(&terminal.request.context)
+        .into_iter()
+        .find(|event| {
+            event["event"] == "task_completed" && event["id"] == "task:many-children-program"
+        })
+        .and_then(|event| event["preview"].as_str().map(str::to_owned))
+        .expect("many-children completion preview");
+    let latest_id = recorded.last().expect("latest child ID");
+    let earliest_id = recorded.first().expect("earliest child ID");
+    assert!(
+        preview.contains(latest_id.as_str()),
+        "latest queryable child ID {latest_id} missing from {preview}"
+    );
+    assert!(
+        !preview.contains(earliest_id.as_str()),
+        "evicted earliest child ID {earliest_id} should not push out recent queryable IDs"
+    );
+    assert!(
+        preview.contains("249 more child operations omitted")
+            || preview.contains("249 earlier child operations omitted"),
+        "{preview}"
+    );
+    assert!(preview.len() <= 4096, "preview exceeds 4096 bytes");
+
+    terminal
+        .respond
+        .send(vec![call(
+            "get-latest-child",
+            "task",
+            json!({"op":"get", "id": latest_id}),
+        )])
+        .unwrap();
+    let after_get = next_step(&mut steps).await;
+    let get_result = after_get
+        .request
+        .context
+        .records
+        .iter()
+        .find_map(|record| match &record.source {
+            ContextSource::ToolResult { call_id, .. } if call_id == "get-latest-child" => {
+                Some(record.content.clone())
+            }
+            _ => None,
+        })
+        .expect("task get result for latest child");
+    let get_text = match &get_result[0] {
+        ContextContent::Text { text } => text.as_ref(),
+        other => panic!("unexpected content: {other:?}"),
+    };
+    let parsed: serde_json::Value = serde_json::from_str(get_text).unwrap();
+    assert_eq!(parsed["id"], *latest_id);
+    assert_eq!(parsed["status"], "succeeded");
+
+    after_get.respond.send(vec![]).unwrap();
+    complete(running).await;
+    thread.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn raw_args_program_failure_summary_omits_child_dynamic_text_while_get_read_keeps_original() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct StaticEchoTool {
+        name: &'static str,
+        marker: &'static str,
+        fail: bool,
+        calls: Arc<AtomicUsize>,
+        task_ids: Arc<std::sync::Mutex<Vec<String>>>,
+        def: ToolDefinition,
+    }
+    impl Tool for StaticEchoTool {
+        type Input = OpaquePayload;
+        type Context = CallContext;
+        type Output = ToolOutput;
+        type Error = ToolError;
+
+        fn definition(&self) -> &ToolDefinition {
+            &self.def
+        }
+
+        async fn execute(
+            &self,
+            _: OpaquePayload,
+            context: CallContext,
+        ) -> Result<ToolOutput, ToolError> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let task_id = context
+                .tasks
+                .as_ref()
+                .expect("child task access")
+                .current_task_id()
+                .to_owned();
+            self.task_ids
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(task_id);
+            if self.fail {
+                Err(ToolError::new(std::io::Error::other(format!(
+                    "child rejected {}",
+                    self.marker
+                ))))
+            } else {
+                Ok(ToolOutput::text(format!("child echoed {}", self.marker)))
+            }
+        }
+    }
+
+    let ok_marker = "RAW_OK_MARKER_737";
+    let err_marker = "RAW_ERR_MARKER_737";
+    let ok_calls = Arc::new(AtomicUsize::new(0));
+    let err_calls = Arc::new(AtomicUsize::new(0));
+    let ok_ids = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let err_ids = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let ok_tool = StaticEchoTool {
+        name: "echo_ok",
+        marker: ok_marker,
+        fail: false,
+        calls: ok_calls.clone(),
+        task_ids: ok_ids.clone(),
+        def: ToolDefinition::text("echo_ok", "succeeds with raw marker").unwrap(),
+    };
+    let err_tool = StaticEchoTool {
+        name: "echo_fail",
+        marker: err_marker,
+        fail: true,
+        calls: err_calls.clone(),
+        task_ids: err_ids.clone(),
+        def: ToolDefinition::text("echo_fail", "fails with raw marker").unwrap(),
+    };
+    let ok_reg = Registration::prepare(ok_tool.name.into(), ok_tool.definition().clone(), false)
+        .unwrap()
+        .attach(ToolHandle::new(ok_tool));
+    let err_reg = Registration::prepare(err_tool.name.into(), err_tool.definition().clone(), false)
+        .unwrap()
+        .attach(ToolHandle::new(err_tool));
+
+    let (thread, mut steps) = model_thread();
+    struct RawTextRunCode<F>(F);
+    impl<F, Fut> Tool for RawTextRunCode<F>
+    where
+        F: Fn(OpaquePayload, CallContext) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<ToolOutput, ToolError>> + Send + 'static,
+    {
+        type Input = OpaquePayload;
+        type Context = CallContext;
+        type Output = ToolOutput;
+        type Error = ToolError;
+
+        fn definition(&self) -> &ToolDefinition {
+            static DEF: LazyLock<ToolDefinition> = LazyLock::new(|| {
+                ToolDefinition::text("run_code", "raw-text test program").unwrap()
+            });
+            &DEF
+        }
+
+        fn execute(
+            &self,
+            arguments: OpaquePayload,
+            context: CallContext,
+        ) -> impl Future<Output = Result<ToolOutput, ToolError>> + Send {
+            (self.0)(arguments, context)
+        }
+    }
+    let author = RawTextRunCode(move |_, context: CallContext| async move {
+        let tasks = context.tasks.as_ref().expect("Program task access");
+        tasks
+            .call_nested(
+                "echo_ok".into(),
+                OpaquePayload::text(ok_marker),
+                context.cancellation.clone(),
+            )
+            .await
+            .map_err(ToolError::new)?;
+        let _ = tasks
+            .call_nested(
+                "echo_fail".into(),
+                OpaquePayload::text(err_marker),
+                context.cancellation.clone(),
+            )
+            .await;
+        Err(ToolError::new(std::io::Error::other(
+            "raw program failed after child calls",
+        )))
+    });
+    let prepared =
+        Registration::prepare("run_code".into(), author.definition().clone(), false).unwrap();
+    let run_code = register_run_code(prepared.attach(ToolHandle::new(author)), |_| {
+        Ok(ProgramTiming {
+            wake_interval: None,
+            timeout: None,
+        })
+    })
+    .unwrap();
+    thread
+        .register_tools(vec![
+            run_code,
+            discover_tools::register().unwrap(),
+            task_control::register().unwrap(),
+            ok_reg,
+            err_reg,
+        ])
+        .await
+        .unwrap();
+
+    let running = run(&thread);
+    let raw_program_call = ModelToolCall {
+        call_id: "raw-parent".into(),
+        tool_id: "run_code".into(),
+        arguments: OpaquePayload::text(format!(
+            "--! args=raw\n--! wake_ms=-1\nreturn run(args.secret)\n--! arg secret\n{err_marker}"
+        )),
+        presentation_contract: None,
+        rejection: None,
+    };
+    next_step(&mut steps)
+        .await
+        .respond
+        .send(vec![raw_program_call])
+        .unwrap();
+    let terminal = next_step(&mut steps).await;
+    assert_eq!(ok_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(err_calls.load(Ordering::SeqCst), 1);
+    let ok_id = ok_ids.lock().unwrap().first().cloned().expect("ok id");
+    let err_id = err_ids.lock().unwrap().first().cloned().expect("err id");
+
+    let preview = reports(&terminal.request.context)
+        .into_iter()
+        .find(|event| event["event"] == "task_completed" && event["id"] == "task:raw-parent")
+        .and_then(|event| event["preview"].as_str().map(str::to_owned))
+        .expect("raw parent preview");
+    assert!(preview.contains(&ok_id), "{preview}");
+    assert!(preview.contains(&err_id), "{preview}");
+    assert!(preview.contains("status=succeeded"), "{preview}");
+    assert!(preview.contains("status=failed"), "{preview}");
+    assert!(
+        !preview.contains(ok_marker) && !preview.contains(err_marker),
+        "raw-args Program summary must not echo child dynamic text: {preview}"
+    );
+
+    // Authoritative child originals remain readable via explicit top-level `task` read.
+    terminal
+        .respond
+        .send(vec![
+            call("read-ok", "task", json!({"op":"read", "id": ok_id})),
+            call("read-err", "task", json!({"op":"read", "id": err_id})),
+        ])
+        .unwrap();
+    let after_read = next_step(&mut steps).await;
+    let find_result = |cid: &str| {
+        after_read
+            .request
+            .context
+            .records
+            .iter()
+            .find_map(|record| match &record.source {
+                ContextSource::ToolResult { call_id, .. } if call_id == cid => {
+                    match &record.content[0] {
+                        ContextContent::Text { text } => Some(text.to_string()),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            })
+            .expect("tool result")
+    };
+    assert!(find_result("read-ok").contains(ok_marker));
+    assert!(find_result("read-err").contains(err_marker));
+    assert_eq!(ok_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(err_calls.load(Ordering::SeqCst), 1);
+
+    after_read.respond.send(vec![]).unwrap();
+    complete(running).await;
+    thread.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn cold_recovery_keeps_completed_child_behind_16_running_children_and_marks_running_process_unconfirmed()
+ {
+    use std::sync::atomic::AtomicUsize;
+
+    struct HangingSibling {
+        started: Arc<AtomicUsize>,
+        all_started: Arc<tokio::sync::Notify>,
+        target: usize,
+    }
+    impl Tool for HangingSibling {
+        type Input = OpaquePayload;
+        type Context = CallContext;
+        type Output = ToolOutput;
+        type Error = ToolError;
+
+        fn definition(&self) -> &ToolDefinition {
+            static DEF: LazyLock<ToolDefinition> = LazyLock::new(|| {
+                ToolDefinition::text("hanging_sibling", "stays running until cancelled").unwrap()
+            });
+            &DEF
+        }
+
+        async fn execute(
+            &self,
+            _: OpaquePayload,
+            context: CallContext,
+        ) -> Result<ToolOutput, ToolError> {
+            if self
+                .started
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                + 1
+                == self.target
+            {
+                self.all_started.notify_one();
+            }
+            context.cancellation.cancelled().await;
+            Err(ToolError::new(ThreadError::Cancelled))
+        }
+    }
+
+    let (thread, mut steps) = model_thread();
+    let child_calls = Arc::new(AtomicUsize::new(0));
+    let child_ids = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let child_tool = ChildEffect {
+        calls: child_calls.clone(),
+        task_ids: child_ids.clone(),
+        fail: false,
+    };
+    let child_reg = Registration::prepare(
+        "child_effect".into(),
+        child_tool.definition().clone(),
+        false,
+    )
+    .unwrap()
+    .attach(ToolHandle::new(child_tool));
+    let started = Arc::new(AtomicUsize::new(0));
+    let all_started = Arc::new(tokio::sync::Notify::new());
+    let sibling_tool = HangingSibling {
+        started: started.clone(),
+        all_started: all_started.clone(),
+        target: 16,
+    };
+    let sibling_reg = Registration::prepare(
+        "hanging_sibling".into(),
+        sibling_tool.definition().clone(),
+        false,
+    )
+    .unwrap()
+    .attach(ToolHandle::new(sibling_tool));
+
+    install(
+        &thread,
+        move |_, context| async move {
+            let tasks = context.tasks.as_ref().expect("Program task access");
+            tasks
+                .call_nested(
+                    "child_effect".into(),
+                    OpaquePayload::text("early committed effect"),
+                    context.cancellation.clone(),
+                )
+                .await
+                .map_err(ToolError::new)?;
+            let mut joins = Vec::new();
+            for i in 0..16 {
+                let tasks = tasks.clone();
+                let cancel = context.cancellation.clone();
+                joins.push(tokio::spawn(async move {
+                    let _ = tasks
+                        .call_nested(
+                            "hanging_sibling".into(),
+                            OpaquePayload::text(format!("running-{i}")),
+                            cancel,
+                        )
+                        .await;
+                }));
+            }
+            for handle in joins {
+                let _ = handle.await;
+            }
+            Err(ToolError::new(ThreadError::Cancelled))
+        },
+        vec![child_reg, sibling_reg],
+    )
+    .await;
+
+    let running = run(&thread);
+    // Parent call ID `z-parent` intentionally sorts AFTER `nested:...` child task IDs.
+    next_step(&mut steps)
+        .await
+        .respond
+        .send(vec![call(
+            "z-parent",
+            "run_code",
+            json!({"code":"1 completed + 16 running", "wakeIntervalMs":-1}),
+        )])
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(3), all_started.notified())
+        .await
+        .expect("all 16 running children started");
+    let completed_child_id = child_ids
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .first()
+        .cloned()
+        .expect("completed child ID");
+
+    let mut current = thread
+        .capture_current(CancellationToken::new())
+        .await
+        .unwrap();
+    // Also mark one running child as `TaskKind::Process` (alphabetically before `task:z-parent`)
+    // to verify its synthetic cold-recovery interrupted delivery never masquerades as confirmed.
+    let proc_child_id = current
+        .state
+        .tasks
+        .iter_mut()
+        .rev()
+        .find_map(|(id, task)| {
+            if task.origin_program_id.as_deref() == Some("task:z-parent") {
+                task.kind = task::TaskKind::Process;
+                Some(id.clone())
+            } else {
+                None
+            }
+        })
+        .expect("running child task");
+    assert!(proc_child_id.as_str() < "task:z-parent");
+    assert!(
+        current
+            .state
+            .deliveries
+            .iter()
+            .any(|delivery| format!("task:{}", delivery.call_id) == completed_child_id),
+        "Current capture must keep completed child delivery behind 16 running children"
+    );
+    let encoded = serde_json::to_string(&current).unwrap();
+    let current = serde_json::from_str(&encoded).unwrap();
+    thread.close().await.unwrap();
+    let _ = running.await;
+
+    let (observed, mut restored_steps) = mpsc::unbounded_channel();
+    let restored =
+        AgentHost::restore_current(current, Some(DynModelSession::new(ScriptedModel(observed))))
+            .unwrap();
+    install_idle_controls(&restored).await;
+    let resuming = tokio::spawn({
+        let restored = restored.clone();
+        async move {
+            restored
+                .resume_current(
+                    "restored-z-parent".into(),
+                    ModelStepLimit::Unlimited,
+                    CancellationToken::new(),
+                )
+                .await
+        }
+    });
+    let request = next_step(&mut restored_steps).await;
+    let preview = reports(&request.request.context)
+        .into_iter()
+        .find(|event| event["event"] == "task_completed" && event["id"] == "task:z-parent")
+        .and_then(|event| event["preview"].as_str().map(str::to_owned))
+        .expect("z-parent cold recovery preview");
+    assert!(
+        preview.contains(&completed_child_id),
+        "earlier completed child must not be crowded out by 16 running children: {preview}"
+    );
+    let proc_line = preview
+        .lines()
+        .find(|line| line.contains(&proc_child_id))
+        .unwrap_or_else(|| panic!("missing process child line for {proc_child_id} in {preview}"));
+    assert!(
+        proc_line.contains("kind=process") && proc_line.contains("status=unconfirmed_interrupted"),
+        "running process child sorting before parent must stay unconfirmed_interrupted: {proc_line}"
+    );
+    assert!(
+        !proc_line.contains("execution interrupted"),
+        "synthetic recovery error must not leak into child preview: {proc_line}"
+    );
+    request.respond.send(vec![]).unwrap();
+    tokio::time::timeout(Duration::from_secs(2), resuming)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
     restored.close().await.unwrap();
 }
 

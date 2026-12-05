@@ -561,7 +561,6 @@ const _emptyRuntime = ThreadRuntimeView(
   contextTokens: 0,
   contextWindow: 0,
   totalTokens: 0,
-  costLabel: '',
   activeSkills: [],
   activeMcpServers: [],
   activeLspServers: [],

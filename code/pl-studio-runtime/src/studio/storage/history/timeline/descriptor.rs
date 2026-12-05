@@ -240,7 +240,6 @@ pub(in crate::studio::storage::history) struct TimelineUserInputDescriptor {
 pub(in crate::studio::storage::history) struct TimelineQuestionDescriptor {
     pub id: String,
     pub is_other: bool,
-    pub is_secret: bool,
     /// `None` 与 `Some(0)` 分别保留无选项与空选项列表的原始区别。
     pub option_count: Option<u32>,
 }
@@ -264,5 +263,4 @@ pub(in crate::studio::storage::history) enum TimelineUserInputState {
 pub(in crate::studio::storage::history) struct TimelineAnswerDescriptor {
     pub question_id: String,
     pub answer_count: u32,
-    pub redacted: bool,
 }

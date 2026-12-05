@@ -197,10 +197,13 @@ impl StudioRuntime {
                 .iter()
                 .map(|member| member.identity.clone())
                 .collect::<Vec<_>>();
-            session
-                .close_tree_for_deletion(&root_id, &identities)
-                .await
-                .context(DeleteStage("停止会话与释放存储"))?;
+            let close_result = session.close_tree_for_deletion(&root_id, &identities).await;
+            for id in &ids {
+                self.store
+                    .thread_persistence()
+                    .acknowledge_deleted_history_stop(id);
+            }
+            close_result.context(DeleteStage("停止会话与释放存储"))?;
             deletion_step(
                 &root_id,
                 "退役私有准备责任",

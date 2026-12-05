@@ -5,10 +5,10 @@
 //! （model_id、display_name、context_window 等）从 family 派生，避免在
 //! `default_models` 中为每个模型重复构造完整 `ModelDefinition`。
 
+use crate::model::StandardTariff;
 use crate::model::capabilities::ModelCapabilities;
 use crate::model::info::{ModelDefinition, ModelRequestProfile, ModelTransportProfile};
 use crate::model::parameter::ModelParameter;
-use crate::model::pricing::ModelPricing;
 /// 同一 provider 内共享元数据的模型家族预设。
 ///
 /// 封装同 provider 模型共享的 capabilities、truncation_policy、parameters、
@@ -34,7 +34,7 @@ pub struct ModelInstanceSpec {
     pub context_window: u64,
     pub max_context_window: u64,
     pub max_output_tokens: Option<u64>,
-    pub pricing: ModelPricing,
+    pub pricing: Option<StandardTariff>,
 }
 
 impl ModelFamily {
@@ -86,7 +86,9 @@ impl ModelFamily {
             extra: crate::model::ModelExtras {
                 default_temperature: None,
                 max_output_tokens,
-                pricing,
+                pricing: Default::default(),
+                standard_tariff: pricing,
+                account_pricing_source: None,
                 parameters: Vec::new(),
                 effort_label: None,
                 effort_wire: Default::default(),

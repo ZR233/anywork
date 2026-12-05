@@ -69,7 +69,8 @@ fn terminal(
             first_output_source: FirstOutputSource::Incremental,
         },
         usage_status: UsageReportStatus::Reported,
-        cost: None,
+        costs: Default::default(),
+        acp_cost_scope: None,
         evidence,
     }
 }

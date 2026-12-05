@@ -24,18 +24,11 @@ class ReadOnlyInteractionDetails extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           for (final question in questions)
-            if (question.isSecret)
-              SelectionContainer.disabled(
-                child: Text(
-                  context.l10n.interactionDetailsSecretQuestionHidden,
-                ),
-              )
-            else
-              QuestionStep(
-                question: question,
-                questionKey: 'details:$id:${question.id}',
-                enabled: false,
-              ),
+            QuestionStep(
+              question: question,
+              questionKey: 'details:$id:${question.id}',
+              enabled: false,
+            ),
         ],
       ),
     ),

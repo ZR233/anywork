@@ -119,7 +119,7 @@ async fn direct_connection_ignores_missing_and_broken_user_configuration_and_exp
             let config =
                 ConfigStore::new(ConfigPaths::from_config_dir(&replacement.home)).load()?;
             ConfigStore::new(ConfigPaths::from_config_dir(&home)).save(&config)?;
-            let result: pl_studio_runtime::ResultV3 =
+            let result: pl_studio_runtime::ResultV4 =
                 serde_json::from_slice(&std::fs::read(export.join("result.json"))?)?;
             let id = result.root_thread_id.context("exported root Thread")?;
             let runtime = pl_studio_runtime::StudioRuntime::initialize(
@@ -416,6 +416,7 @@ impl Environment {
             id: "business-peer".into(),
             display_name: "Fixture peer".into(),
             enabled: true,
+            billing_policy: None,
             launch: AcpLaunch::Command {
                 command: "/usr/bin/python3".into(),
                 args: vec![peer.to_str().context("peer path")?.into()],
@@ -697,7 +698,7 @@ async fn production_cli_preserves_blocked_budget_and_model_failure_exits() -> Re
         );
         assert!(result.stdout.is_empty());
         if expected == 3 {
-            let result: pl_studio_runtime::ResultV3 =
+            let result: pl_studio_runtime::ResultV4 =
                 serde_json::from_slice(&std::fs::read(blocked_export.join("result.json"))?)?;
             assert_eq!(
                 result.outcome,
@@ -1152,8 +1153,8 @@ async fn native_signals_cancel_the_same_runtime_and_release_its_lock() -> Result
 #[tokio::test]
 async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Result<()> {
     use pl_studio_runtime::{
-        ChatTerminalOutcome, EventBodyV3, EventV3, ExecutionOutcome, ExportedBlobV3,
-        ExportedContentV3, HistoryEntityState, ResultOutcome, ResultV3, RunManifestV3,
+        ChatTerminalOutcome, EventBodyV4, EventV4, ExecutionOutcome, ExportedBlobV4,
+        ExportedContentV4, HistoryEntityState, ResultOutcome, ResultV4, RunManifestV4,
     };
 
     const CHILD_INPUT: &str = "child-export-input";
@@ -1169,8 +1170,8 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
     "#;
     fn read_contents_manifest(
         root: &std::path::Path,
-        manifest: &ExportedBlobV3,
-    ) -> Result<Vec<ExportedContentV3>> {
+        manifest: &ExportedBlobV4,
+    ) -> Result<Vec<ExportedContentV4>> {
         let bytes = std::fs::read(root.join(&manifest.path))?;
         ensure!(
             bytes.len() as u64 == manifest.byte_length,
@@ -1457,7 +1458,7 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
     }
 
     let run_bytes = std::fs::read(export_dir.join("run.json"))?;
-    let manifest: RunManifestV3 = serde_json::from_slice(&run_bytes)?;
+    let manifest: RunManifestV4 = serde_json::from_slice(&run_bytes)?;
     let manifest_sha = pl_studio_runtime::export_sha256_hex(&run_bytes);
     let manifest_text = String::from_utf8(run_bytes)?;
     assert!(!manifest_text.contains("synthetic-secret-should-not-leak"));
@@ -1468,12 +1469,12 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
             .all(|entry| entry.redacted_summary.is_none())
     );
     uuid::Uuid::parse_str(&manifest.run_id)?;
-    assert_eq!(manifest.schema_version, 3);
+    assert_eq!(manifest.schema_version, 4);
 
     let events_bytes = std::fs::read(export_dir.join("events.jsonl"))?;
     let events_sha = pl_studio_runtime::export_sha256_hex(&events_bytes);
     let events_text = String::from_utf8(events_bytes)?;
-    let events: Vec<EventV3> = events_text
+    let events: Vec<EventV4> = events_text
         .lines()
         .map(serde_json::from_str)
         .collect::<Result<Vec<_>, _>>()?;
@@ -1492,7 +1493,7 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
     let spawn_call = events
         .iter()
         .find_map(|event| match &event.body {
-            EventBodyV3::Completion { atom, .. } => atom
+            EventBodyV4::Completion { atom, .. } => atom
                 .tool
                 .as_ref()
                 .filter(|tool| tool.name == "spawn_agent")
@@ -1504,7 +1505,7 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
     let (child_thread, parent_thread, child_agent) = events
         .iter()
         .find_map(|event| match &event.body {
-            EventBodyV3::AgentRegistered {
+            EventBodyV4::AgentRegistered {
                 agent_id,
                 thread_id,
                 parent_thread_id: Some(parent_thread),
@@ -1527,12 +1528,12 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
         assert_eq!(ev.event_seq, idx as u64 + 1);
         assert_eq!(ev.run_id, manifest.run_id);
         match &ev.body {
-            EventBodyV3::RunStarted {
+            EventBodyV4::RunStarted {
                 manifest_sha256, ..
             } => {
                 assert_eq!(manifest_sha256, &manifest_sha);
             }
-            EventBodyV3::AgentRegistered {
+            EventBodyV4::AgentRegistered {
                 parent_agent_id,
                 spawn_tool_call_id,
                 ..
@@ -1543,7 +1544,7 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
                     seen_child_spawn = true;
                 }
             }
-            EventBodyV3::SkillsDiscovered {
+            EventBodyV4::SkillsDiscovered {
                 winners, complete, ..
             } => {
                 assert!(*complete);
@@ -1551,8 +1552,8 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
                     seen_skills = true;
                 }
             }
-            EventBodyV3::InferenceFinished { .. } => seen_inference += 1,
-            EventBodyV3::Completion {
+            EventBodyV4::InferenceFinished { .. } => seen_inference += 1,
+            EventBodyV4::Completion {
                 header,
                 atom,
                 payload,
@@ -1613,7 +1614,7 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
                     }
                 }
             }
-            EventBodyV3::ExecutionLifecycle { facts } => {
+            EventBodyV4::ExecutionLifecycle { facts } => {
                 assert!(!facts.is_empty());
                 for fact in facts {
                     assert!(!fact.event_id.is_empty());
@@ -1621,8 +1622,8 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
                     assert!(fact.occurred_at.is_none_or(|at| at > 0));
                 }
             }
-            EventBodyV3::ThreadSealed { .. } => sealed_threads += 1,
-            EventBodyV3::RunSealed {
+            EventBodyV4::ThreadSealed { .. } => sealed_threads += 1,
+            EventBodyV4::RunSealed {
                 reconciled,
                 trace_complete,
                 members,
@@ -1643,7 +1644,7 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
         events
             .iter()
             .filter_map(|event| match &event.body {
-                EventBodyV3::Completion { header, atom, .. } =>
+                EventBodyV4::Completion { header, atom, .. } =>
                     Some((&event.thread_id, &header.event.source, &atom.text_channel)),
                 _ => None,
             })
@@ -1662,7 +1663,7 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
     assert!(sealed_threads >= 2);
     assert!(seen_run_sealed);
 
-    let result_doc: ResultV3 =
+    let result_doc: ResultV4 =
         serde_json::from_slice(&std::fs::read(export_dir.join("result.json"))?)?;
     assert_eq!(result_doc.outcome, ResultOutcome::Completed);
     assert_eq!(
@@ -1690,7 +1691,7 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
 
 #[tokio::test]
 async fn export_keeps_exit_zero_when_provider_omits_usage_or_pricing() -> Result<()> {
-    use pl_studio_runtime::{ExecutionOutcome, ResultOutcome, ResultV3};
+    use pl_studio_runtime::{ExecutionOutcome, ResultOutcome, ResultV4};
 
     let no_usage_sse = Reply::Sse(vec![
         serde_json::json!({"type":"response.created","response":{"id":"no-usage","model":MODEL}}),
@@ -1722,7 +1723,7 @@ async fn export_keeps_exit_zero_when_provider_omits_usage_or_pricing() -> Result
     );
     assert_eq!(String::from_utf8(res.stdout)?, "unreported ok\n");
 
-    let result_doc: ResultV3 =
+    let result_doc: ResultV4 =
         serde_json::from_slice(&std::fs::read(export_dir.join("result.json"))?)?;
     assert_eq!(result_doc.outcome, ResultOutcome::Completed);
     assert_eq!(
@@ -1737,7 +1738,12 @@ async fn export_keeps_exit_zero_when_provider_omits_usage_or_pricing() -> Result
     let usage = result_doc.usage.as_ref().context("usage present")?;
     assert!(usage.has_unknown_values);
     assert_eq!(usage.totals.input_tokens, None);
-    assert_eq!(usage.totals.estimated_cost_usd, None);
+    for dimension in [&usage.costs.standard, &usage.costs.actual] {
+        assert!(dimension.incomplete);
+        assert!(dimension.estimated_costs.is_empty());
+        assert!(dimension.confirmed_costs.is_empty());
+        assert_eq!(dimension.zero_calls, 0);
+    }
 
     server.finish().await?;
     Ok(())
@@ -1799,7 +1805,7 @@ async fn export_preflight_rejects_bad_output_dir_without_modifying_files() -> Re
 #[cfg(unix)]
 #[tokio::test]
 async fn export_records_startup_failure_and_sigterm_partial_run() -> Result<()> {
-    use pl_studio_runtime::{ResultOutcome, ResultV3};
+    use pl_studio_runtime::{ResultOutcome, ResultV4};
 
     // 1. Corrupt config.toml triggers StartupFailed(2) while still writing run.json + result.json.
     let server = FixtureServer::start(Vec::new()).await?;
@@ -1817,7 +1823,7 @@ async fn export_records_startup_failure_and_sigterm_partial_run() -> Result<()> 
     .await?;
     assert_eq!(r_bad.status.code(), Some(2));
     assert!(out_bad.join("run.json").exists());
-    let res_bad: ResultV3 = serde_json::from_slice(&std::fs::read(out_bad.join("result.json"))?)?;
+    let res_bad: ResultV4 = serde_json::from_slice(&std::fs::read(out_bad.join("result.json"))?)?;
     assert_eq!(res_bad.outcome, ResultOutcome::StartupFailed);
     assert_eq!(res_bad.exit_code, 2);
     assert!(!res_bad.trace_complete);
@@ -1854,7 +1860,7 @@ async fn export_records_startup_failure_and_sigterm_partial_run() -> Result<()> 
     );
     assert!(out_sig.join("run.json").exists());
     assert!(out_sig.join("events.jsonl").exists());
-    let res_sig: ResultV3 = serde_json::from_slice(&std::fs::read(out_sig.join("result.json"))?)?;
+    let res_sig: ResultV4 = serde_json::from_slice(&std::fs::read(out_sig.join("result.json"))?)?;
     assert_eq!(res_sig.outcome, ResultOutcome::Cancelled);
     assert_eq!(res_sig.exit_code, 143);
     assert_eq!(

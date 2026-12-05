@@ -16,22 +16,30 @@ use pl_model_wire::model::{
 const RECOMMENDED_MODEL: &str = "grok-4.7";
 const COMMON_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh"];
 const COMMON_RATES: [TokenPriceTier; 2] = context_tiers(
-    TokenPriceTier::flat(2.0, 6.0, Some(0.5), None),
-    TokenPriceTier::flat(4.0, 12.0, Some(1.0), None),
+    TokenPriceTier::flat(
+        pl_model_wire::model::Decimal::from_parts(20, 0, 0, false, 1),
+        pl_model_wire::model::Decimal::from_parts(60, 0, 0, false, 1),
+        Some(pl_model_wire::model::Decimal::from_parts(5, 0, 0, false, 1)),
+        None,
+    ),
+    TokenPriceTier::flat(
+        pl_model_wire::model::Decimal::from_parts(40, 0, 0, false, 1),
+        pl_model_wire::model::Decimal::from_parts(120, 0, 0, false, 1),
+        Some(pl_model_wire::model::Decimal::from_parts(
+            10, 0, 0, false, 1,
+        )),
+        None,
+    ),
 );
 
-const fn context_tiers(standard: TokenPriceTier, extended: TokenPriceTier) -> [TokenPriceTier; 2] {
-    const THRESHOLD: u64 = 200_000;
-    [
-        TokenPriceTier {
-            input_until: Some(THRESHOLD),
-            ..standard
-        },
-        TokenPriceTier {
-            input_from: THRESHOLD,
-            ..extended
-        },
-    ]
+const fn context_tiers(
+    mut standard: TokenPriceTier,
+    mut extended: TokenPriceTier,
+) -> [TokenPriceTier; 2] {
+    let threshold = 200_000;
+    standard.input_until = Some(threshold);
+    extended.input_from = threshold;
+    [standard, extended]
 }
 
 struct Definition {
@@ -67,8 +75,18 @@ const MODELS: &[Definition] = &[
         context: 500_000,
         efforts: &["low", "medium", "high"],
         rates: context_tiers(
-            TokenPriceTier::flat(2.0, 6.0, Some(0.3), None),
-            TokenPriceTier::flat(4.0, 12.0, Some(0.6), None),
+            TokenPriceTier::flat(
+                pl_model_wire::model::Decimal::from_parts(20, 0, 0, false, 1),
+                pl_model_wire::model::Decimal::from_parts(60, 0, 0, false, 1),
+                Some(pl_model_wire::model::Decimal::from_parts(3, 0, 0, false, 1)),
+                None,
+            ),
+            TokenPriceTier::flat(
+                pl_model_wire::model::Decimal::from_parts(40, 0, 0, false, 1),
+                pl_model_wire::model::Decimal::from_parts(120, 0, 0, false, 1),
+                Some(pl_model_wire::model::Decimal::from_parts(6, 0, 0, false, 1)),
+                None,
+            ),
         ),
     },
     Definition {
@@ -78,8 +96,18 @@ const MODELS: &[Definition] = &[
         context: 1_000_000,
         efforts: &["none", "low", "medium", "high", "xhigh"],
         rates: context_tiers(
-            TokenPriceTier::flat(1.25, 2.5, Some(0.2), None),
-            TokenPriceTier::flat(2.5, 5.0, Some(0.4), None),
+            TokenPriceTier::flat(
+                pl_model_wire::model::Decimal::from_parts(125, 0, 0, false, 2),
+                pl_model_wire::model::Decimal::from_parts(25, 0, 0, false, 1),
+                Some(pl_model_wire::model::Decimal::from_parts(2, 0, 0, false, 1)),
+                None,
+            ),
+            TokenPriceTier::flat(
+                pl_model_wire::model::Decimal::from_parts(25, 0, 0, false, 1),
+                pl_model_wire::model::Decimal::from_parts(50, 0, 0, false, 1),
+                Some(pl_model_wire::model::Decimal::from_parts(4, 0, 0, false, 1)),
+                None,
+            ),
         ),
     },
     Definition {
@@ -89,8 +117,18 @@ const MODELS: &[Definition] = &[
         context: 256_000,
         efforts: &[],
         rates: context_tiers(
-            TokenPriceTier::flat(1.0, 2.0, Some(0.2), None),
-            TokenPriceTier::flat(2.0, 4.0, Some(0.4), None),
+            TokenPriceTier::flat(
+                pl_model_wire::model::Decimal::from_parts(10, 0, 0, false, 1),
+                pl_model_wire::model::Decimal::from_parts(20, 0, 0, false, 1),
+                Some(pl_model_wire::model::Decimal::from_parts(2, 0, 0, false, 1)),
+                None,
+            ),
+            TokenPriceTier::flat(
+                pl_model_wire::model::Decimal::from_parts(20, 0, 0, false, 1),
+                pl_model_wire::model::Decimal::from_parts(40, 0, 0, false, 1),
+                Some(pl_model_wire::model::Decimal::from_parts(4, 0, 0, false, 1)),
+                None,
+            ),
         ),
     },
 ];
@@ -104,13 +142,22 @@ impl Definition {
             context_window: self.context,
             max_context_window: self.context,
             max_output_tokens: None,
-            pricing: ModelPricing::Rates {
-                currency: "USD".into(),
-                tiers: self.rates.to_vec(),
-                weekly_adjustment: None,
-                source: "https://docs.x.ai/developers/pricing".into(),
-                verified_at: 1_760_227_200,
-            },
+            pricing: Some(pl_model_wire::model::StandardTariff {
+                model_identity: pl_model_wire::model::CanonicalModelId::new("xai", self.id)
+                    .expect("catalog identity"),
+                pricing: ModelPricing::Rates {
+                    currency: pl_model_wire::model::Currency::new("USD").expect("catalog currency"),
+                    tiers: self.rates.to_vec(),
+                    weekly_adjustment: None,
+                },
+                source: pl_model_wire::model::TariffSource {
+                    kind: pl_model_wire::model::TariffSourceKind::Official,
+                    reference: "https://docs.x.ai/developers/pricing".into(),
+                    verified_at: 1_760_227_200,
+                    service_tier: None,
+                    version: None,
+                },
+            }),
         });
         if !self.efforts.is_empty() {
             model.extra.capabilities.reasoning = true;

@@ -1,5 +1,5 @@
 //! Stream canonical originals into content-addressed files and verify existing blobs.
-use super::types::{ExportedBlobV3, validate_export_relative_path};
+use super::types::{ExportedBlobV4, validate_export_relative_path};
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -22,7 +22,7 @@ pub trait BlobChunkWriter {
         self,
         media_type: Option<String>,
         encoding: String,
-    ) -> impl Future<Output = Result<ExportedBlobV3>> + Send;
+    ) -> impl Future<Output = Result<ExportedBlobV4>> + Send;
 }
 
 pub struct FsContentBlobSink {
@@ -103,7 +103,7 @@ impl BlobChunkWriter for FsBlobWriter {
         mut self,
         media_type: Option<String>,
         encoding: String,
-    ) -> Result<ExportedBlobV3> {
+    ) -> Result<ExportedBlobV4> {
         let mut writer = self.file.take().context("blob writer already finished")?;
         writer.flush().await?;
         let file = writer.into_inner();
@@ -155,7 +155,7 @@ impl BlobChunkWriter for FsBlobWriter {
             }
         }
 
-        Ok(ExportedBlobV3 {
+        Ok(ExportedBlobV4 {
             path: rel_path,
             byte_length: self.byte_length,
             sha256,

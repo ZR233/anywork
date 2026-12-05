@@ -1,10 +1,10 @@
 use std::{path::Path, sync::Arc};
 
 use anyhow::Result;
-use pl_tool::workspace::resolve_workspace_root;
+use pl_tool::command::WorkspaceExecutionBinding;
 
 use super::super::StudioRuntime;
-use super::state::{LspOperation, execution_endpoint, health};
+use super::state::{LspOperation, health};
 
 impl StudioRuntime {
     pub async fn read_lsp_state(&self) -> crate::StudioLspStateSnapshot {
@@ -62,6 +62,7 @@ impl StudioRuntime {
         if !Arc::ptr_eq(&gate, &binding.lifetime.gate)
             || binding.lifetime.target_invalidated()
             || !binding.authorization.is_active()
+            || !binding.lsp_transport_active()
             || binding.lifetime.cancellation.is_cancelled()
             || binding.lsp_binding_id.as_deref() != Some(&request.binding_id)
             || lease.is_none()
@@ -69,26 +70,26 @@ impl StudioRuntime {
             return Err(stale());
         }
         let lease = lease.expect("checked active lease");
-        let endpoint = execution_endpoint(binding.project.ssh_alias.as_deref());
-        let registry = self.external_runtimes.lsp.execution_scope(&endpoint);
-        let root = lease.workspace_root().to_path_buf();
+        let registry = lease.registry();
+        let root = lease.workspace_root().to_owned();
+        let is_current = || {
+            !cancellation.is_cancelled()
+                && self
+                    .thread_factory
+                    .binding_snapshot(&request.thread_id)
+                    .is_some_and(|current| {
+                        Arc::ptr_eq(&current.incarnation, &binding.incarnation)
+                            && current.lsp_binding_id.as_deref() == Some(&request.binding_id)
+                            && !current.lifetime.target_invalidated()
+                            && current.authorization.is_active()
+                            && current.lsp_transport_active()
+                            && current.lsp_lease.as_ref().is_some_and(|current| {
+                                !current.is_closed() && current.is_same_lease(lease)
+                            })
+                    })
+        };
         let members = registry.snapshots_for_workspace(&root).await;
-        if cancellation.is_cancelled()
-            || self
-                .thread_factory
-                .binding_snapshot(&request.thread_id)
-                .is_none_or(|current| {
-                    !Arc::ptr_eq(&current.incarnation, &binding.incarnation)
-                        || current.lsp_binding_id.as_deref() != Some(&request.binding_id)
-                        || current.lifetime.target_invalidated()
-                        || !current.authorization.is_active()
-                        || current.lifetime.cancellation.is_cancelled()
-                        || current
-                            .lsp_lease
-                            .as_ref()
-                            .is_none_or(pl_lsp::runtime::LspWorkspaceLease::is_closed)
-                })
-        {
+        if !is_current() {
             return Err(stale());
         }
         if !members.iter().any(|server| server.id == request.server_id) {
@@ -103,47 +104,37 @@ impl StudioRuntime {
             })
             .await?;
         self.refresh_thread_lsp_states().await;
-        Ok(self
+        let state = self
             .external_runtimes
             .lsp_state
-            .read_thread(&request.thread_id))
+            .read_thread(&request.thread_id);
+        if !is_current() || state.binding_id.as_deref() != Some(&request.binding_id) {
+            return Err(stale());
+        }
+        Ok(state)
     }
 
     pub async fn probe_lsp_server(&self, workspace_id: &str) -> Result<()> {
-        let project = self.project_record(workspace_id).await?;
-        let lsp = self
-            .external_runtimes
-            .lsp
-            .execution_scope(&execution_endpoint(project.ssh_alias.as_deref()));
-        let (workspace_root, host, defaults) = if let Some(alias) = &project.ssh_alias {
-            let host = self
-                .ssh_manager
-                .open_workspace_binding(alias, project.path.clone())
-                .await?;
-            (
-                std::path::PathBuf::from(host.files().canonical_path()),
-                Some(Arc::new(pl_lsp::host::ExecutorLspHost::new(
-                    host.files().executor().clone(),
-                    host.files().canonical_path(),
-                )?) as Arc<dyn pl_lsp::host::LspHostBackend>),
-                None,
-            )
-        } else {
-            let root = resolve_workspace_root(Path::new(&project.path))?;
-            let host = self.local_lsp_host(&root);
-            (root, host, Some(self.store.paths().home().join("lsp/host")))
-        };
         let _command = self.external_runtimes.lsp_state.command().await;
+        let project = self.project_record(workspace_id).await?;
+        let binding = self
+            .project_lsp_binding(&project, LspOperation::Probe)
+            .await?;
         self.external_runtimes
             .lsp_state
             .begin(LspOperation::Probe)
             .await?;
         let result = async {
-            let lease = lsp
-                .acquire_workspace(&workspace_root, host, defaults)
-                .await?;
-            lsp.retry_workspace_configuration(&workspace_root).await;
-            let initialized = lease.wait_initialized().await;
+            let lease = binding.acquire().await?;
+            binding
+                .registry
+                .retry_workspace_configuration(&binding.root)
+                .await;
+            let initialized = async {
+                lease.wait_initialized().await?;
+                lease.retain_probe_result().await
+            }
+            .await;
             let closed = lease.close().await;
             initialized?;
             closed
@@ -210,12 +201,10 @@ impl StudioRuntime {
             return Ok(());
         };
         let project = self.project_record(workspace_id).await?;
-        let endpoint = execution_endpoint(project.ssh_alias.as_deref());
-        let workspace_root = if project.ssh_alias.is_some() {
-            std::path::PathBuf::from(project.path)
-        } else {
-            resolve_workspace_root(Path::new(&project.path))?
-        };
+        let binding = self
+            .project_lsp_binding(&project, LspOperation::Reset)
+            .await?;
+        let workspace_root = binding.root;
         let scope = match request {
             LspResetRequest::Server { server_id, .. } => LspScope::Server {
                 workspace_root,
@@ -224,17 +213,64 @@ impl StudioRuntime {
             LspResetRequest::Workspace { .. } => LspScope::Workspace { workspace_root },
             LspResetRequest::All => unreachable!("All is resolved without a workspace"),
         };
-        self.reset_lsp(self.external_runtimes.lsp.execution_scope(&endpoint), scope)
-            .await?;
+        self.reset_lsp(binding.registry, scope).await?;
         self.refresh_thread_lsp_states().await;
         Ok(())
     }
 
-    fn local_lsp_host(&self, root: &Path) -> Option<Arc<dyn pl_lsp::host::LspHostBackend>> {
-        let root = root.to_str()?;
-        pl_lsp::host::ExecutorLspHost::new(self.thread_factory.local_executor(), root)
-            .map(|host| Arc::new(host) as Arc<dyn pl_lsp::host::LspHostBackend>)
-            .map_err(|error| tracing::warn!(%error, "LSP host preparation failed"))
-            .ok()
+    async fn project_lsp_binding(
+        &self,
+        project: &crate::studio::WorkspaceRecord,
+        operation: LspOperation,
+    ) -> Result<crate::studio::thread_factory::LspHostBinding> {
+        let execution = self.project_lsp_execution(project, operation).await?;
+        self.thread_factory.lsp_host_binding(&execution)
+    }
+
+    pub(in crate::studio::runtime) async fn forget_project_lsp_probe(
+        &self,
+        project: &crate::studio::WorkspaceRecord,
+    ) {
+        let _command = self.external_runtimes.lsp_state.command().await;
+        if let Ok(execution) = self
+            .project_lsp_execution(project, LspOperation::Reset)
+            .await
+        {
+            self.external_runtimes
+                .lsp
+                .forget_workspace_probe(execution.executor(), Path::new(execution.root()))
+                .await;
+        }
+    }
+
+    async fn project_lsp_execution(
+        &self,
+        project: &crate::studio::WorkspaceRecord,
+        operation: LspOperation,
+    ) -> Result<WorkspaceExecutionBinding> {
+        Ok(match &project.ssh_alias {
+            Some(alias) if matches!(operation, LspOperation::Reset) => {
+                self.ssh_manager
+                    .active_workspace_binding(alias, project.path.clone())
+                    .await?
+                    .execution
+            }
+            Some(alias) => {
+                self.ssh_manager
+                    .open_workspace_binding(alias, project.path.clone())
+                    .await?
+                    .execution
+            }
+            None => {
+                let identity = self
+                    .thread_factory
+                    .resolve_workspace_identity(project, Path::new(&project.path))
+                    .await?;
+                WorkspaceExecutionBinding::new(
+                    self.thread_factory.local_executor(),
+                    &identity.root,
+                )?
+            }
+        })
     }
 }

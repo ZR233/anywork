@@ -1,3 +1,10 @@
+import 'package:anywork_client/models.dart'
+    show
+        BillingPolicy,
+        AccountTariff,
+        OveragePolicy,
+        ModelPricingView,
+        ModelPriceTierView;
 import 'package:anywork/src/features/settings/accounts/accounts_views.dart';
 
 import 'account_list_preview_data.dart';
@@ -20,9 +27,10 @@ abstract final class AccountPreviewFixtures {
     AccountBilling.metered,
     AccountBilling.subscription,
     AccountBilling.noCharge,
+    AccountBilling.unknown,
   ];
   static const billing = AccountBillingPresentation(
-    effective: AccountBilling.metered,
+    effective: BillingPolicy.metered(AccountTariff.standard()),
     allowedOverrides: billingOverrides,
   );
   static const balance = AccountUsagePresentation(
@@ -103,22 +111,39 @@ abstract final class AccountPreviewFixtures {
       ],
       context: [AccountDisplayFact(label: '上下文窗口', value: '1,050,000 tokens')],
     ),
-    currency: 'CNY',
-    priceSource: 'https://example.invalid/pricing',
-    priceTiers: [
-      AccountModelPriceTier(
-        label: '≤ 128K',
-        input: 2,
-        output: 3,
-        cacheRead: .2,
-      ),
-      AccountModelPriceTier(
-        label: '> 128K',
-        input: 4,
-        output: 6,
-        cacheRead: .4,
-      ),
-    ],
+    standardPricing: ModelPricingView(
+      currency: 'CNY',
+      source: 'https://example.invalid/official',
+      verifiedAt: 1785248000,
+      tiers: [
+        ModelPriceTierView(
+          label: '≤ 128K',
+          inputPerMtok: '2',
+          outputPerMtok: '3',
+          cacheReadPerMtok: '0.2',
+        ),
+        ModelPriceTierView(
+          label: '> 128K',
+          inputPerMtok: '4',
+          outputPerMtok: '6',
+          cacheReadPerMtok: '0.4',
+        ),
+      ],
+    ),
+    accountPricing: ModelPricingView(
+      currency: 'USD',
+      source: 'https://example.invalid/account',
+      verifiedAt: 1785248000,
+      tiers: [
+        ModelPriceTierView(
+          label: '≤ 128K',
+          inputPerMtok: '0.27',
+          outputPerMtok: '1.72',
+        ),
+      ],
+    ),
+    billingPolicy: BillingPolicy.subscription(OveragePolicy.unknown()),
+    billingPolicyExplicit: true,
     compact: AccountCompactPresentation(
       raw: '475000',
       overridden: true,
@@ -797,3 +822,14 @@ abstract final class AccountPreviewFixtures {
     ),
   );
 }
+
+BillingPolicy previewPolicy(AccountBilling billing) => switch (billing) {
+  AccountBilling.metered => const BillingPolicy.metered(
+    AccountTariff.standard(),
+  ),
+  AccountBilling.subscription => const BillingPolicy.subscription(
+    OveragePolicy.unknown(),
+  ),
+  AccountBilling.noCharge => const BillingPolicy.noCharge(),
+  AccountBilling.unknown => const BillingPolicy.unknown(),
+};

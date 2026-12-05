@@ -6,6 +6,7 @@
 import '../../../frb_generated.dart';
 import '../types/acp.dart';
 import '../types/agent_profile.dart';
+import '../types/billing.dart';
 import '../types/chatgpt_auth.dart';
 import '../types/command.dart';
 import '../types/delegation.dart';

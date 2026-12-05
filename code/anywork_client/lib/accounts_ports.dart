@@ -46,9 +46,9 @@ abstract interface class AccountConfigurationPort {
     String accountId, {
     required OperationId operationId,
   });
-  Future<SettingsCommandReply> setAccountBillingKind(
+  Future<SettingsCommandReply> setAccountBillingPolicy(
     String accountId,
-    BillingKind? billingKind, {
+    BillingPolicy? billingPolicy, {
     required OperationId operationId,
   });
   Future<ChatGptLoginCommandReply> startChatGptLogin({

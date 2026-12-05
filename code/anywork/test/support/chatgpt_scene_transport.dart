@@ -47,7 +47,9 @@ class ChatGptSceneTransport extends TestDemoStudioTransport {
           modelCatalogId: 'openai',
           protocol: 'open_ai',
           suggestedModelId: 'gpt-5',
-          defaultBillingKind: BillingKind.subscription,
+          defaultBillingPolicy: BillingPolicy.subscription(
+            OveragePolicy.unknown(),
+          ),
           supportsModelDiscovery: true,
           supportsUsageQuery: false,
         ),
@@ -87,7 +89,7 @@ class ChatGptSceneTransport extends TestDemoStudioTransport {
           displayEndpoint: account.displayEndpoint,
           chatgptAccount: info,
           isDefault: account.isDefault,
-          billingKind: BillingKind.subscription,
+          billingPolicy: BillingPolicy.subscription(OveragePolicy.unknown()),
           credentialReady: true,
           usageQueryRevision: account.usageQueryRevision,
           capabilities: const AccountCapabilities(

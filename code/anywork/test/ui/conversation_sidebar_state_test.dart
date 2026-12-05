@@ -25,7 +25,7 @@ void main() {
       expect(state.isPanelOpen(info), isTrue);
     });
 
-    test('new pending plan opens in expanded mode by default', () {
+    test('new pending plan opens in split mode by default', () {
       final state = ConversationSidebarState<String>();
 
       state.observePlan(identity: 'interaction:1', pending: true);
@@ -35,59 +35,83 @@ void main() {
       expect(
         state.layoutModeFor(
           ConversationSidebarPanelKind.plan,
-          defaultMode: ConversationSidebarLayoutMode.expanded,
+          defaultMode: ConversationSidebarLayoutMode.split,
         ),
-        ConversationSidebarLayoutMode.expanded,
+        ConversationSidebarLayoutMode.split,
       );
     });
 
-    test('repeated observation preserves user split, switch, and collapse', () {
-      final state = ConversationSidebarState<String>()
-        ..observePlan(identity: 'interaction:1', pending: true)
-        ..toggleLayoutMode(
-          ConversationSidebarPanelKind.plan,
-          defaultMode: ConversationSidebarLayoutMode.expanded,
-        );
-      expect(
-        state.layoutModeFor(
-          ConversationSidebarPanelKind.plan,
-          defaultMode: ConversationSidebarLayoutMode.expanded,
-        ),
-        ConversationSidebarLayoutMode.split,
+    test('narrow pending plan waits for an explicit open', () {
+      final state = ConversationSidebarState<String>();
+      state.observePlan(
+        identity: 'interaction:narrow',
+        pending: true,
+        openPending: false,
       );
-
-      state.observePlan(identity: 'interaction:1', pending: true);
-      expect(state.isOpen, isTrue);
-      expect(
-        state.layoutModeFor(
-          ConversationSidebarPanelKind.plan,
-          defaultMode: ConversationSidebarLayoutMode.expanded,
-        ),
-        ConversationSidebarLayoutMode.split,
-      );
-
-      state
-        ..openPanel(ConversationSidebarPanelKind.workflow)
-        ..observePlan(identity: 'interaction:1', pending: true);
-      expect(state.activeKind, ConversationSidebarPanelKind.workflow);
-
-      state
-        ..collapse()
-        ..observePlan(identity: 'interaction:1', pending: true);
       expect(state.isOpen, isFalse);
-
-      // New pending interaction restores expanded default.
-      state.observePlan(identity: 'interaction:2', pending: true);
-      expect(state.isOpen, isTrue);
-      expect(state.activeKind, ConversationSidebarPanelKind.plan);
-      expect(
-        state.layoutModeFor(
-          ConversationSidebarPanelKind.plan,
-          defaultMode: ConversationSidebarLayoutMode.expanded,
-        ),
-        ConversationSidebarLayoutMode.expanded,
-      );
+      state.observePlan(identity: 'interaction:narrow', pending: true);
+      expect(state.isOpen, isFalse);
+      state.togglePanel(ConversationSidebarPanelKind.plan);
+      expect(state.isPanelOpen(ConversationSidebarPanelKind.plan), isTrue);
     });
+
+    test('new pending plan preserves an open reading panel', () {
+      final state = ConversationSidebarState<String>()
+        ..openPanel(ConversationSidebarPanelKind.workflow);
+      state.observePlan(identity: 'interaction:1', pending: true);
+      expect(state.isPanelOpen(ConversationSidebarPanelKind.workflow), isTrue);
+    });
+
+    test(
+      'repeated observation preserves user expansion, switch, and collapse',
+      () {
+        final state = ConversationSidebarState<String>()
+          ..observePlan(identity: 'interaction:1', pending: true)
+          ..toggleLayoutMode(
+            ConversationSidebarPanelKind.plan,
+            defaultMode: ConversationSidebarLayoutMode.split,
+          );
+        expect(
+          state.layoutModeFor(
+            ConversationSidebarPanelKind.plan,
+            defaultMode: ConversationSidebarLayoutMode.split,
+          ),
+          ConversationSidebarLayoutMode.expanded,
+        );
+
+        state.observePlan(identity: 'interaction:1', pending: true);
+        expect(state.isOpen, isTrue);
+        expect(
+          state.layoutModeFor(
+            ConversationSidebarPanelKind.plan,
+            defaultMode: ConversationSidebarLayoutMode.split,
+          ),
+          ConversationSidebarLayoutMode.expanded,
+        );
+
+        state
+          ..openPanel(ConversationSidebarPanelKind.workflow)
+          ..observePlan(identity: 'interaction:1', pending: true);
+        expect(state.activeKind, ConversationSidebarPanelKind.workflow);
+
+        state
+          ..collapse()
+          ..observePlan(identity: 'interaction:1', pending: true);
+        expect(state.isOpen, isFalse);
+
+        // New pending interaction restores split default.
+        state.observePlan(identity: 'interaction:2', pending: true);
+        expect(state.isOpen, isTrue);
+        expect(state.activeKind, ConversationSidebarPanelKind.plan);
+        expect(
+          state.layoutModeFor(
+            ConversationSidebarPanelKind.plan,
+            defaultMode: ConversationSidebarLayoutMode.split,
+          ),
+          ConversationSidebarLayoutMode.split,
+        );
+      },
+    );
 
     test(
       'read-only plan transition closes pending view and uses split default',
@@ -172,10 +196,7 @@ void main() {
       state.closeTemporaryPanel(history, remainingAvailable: [current]);
       expect(state.activeKind, current);
       expect(state.isOpen, isTrue);
-      expect(
-        state.layoutModeFor(current),
-        ConversationSidebarLayoutMode.expanded,
-      );
+      expect(state.layoutModeFor(current), ConversationSidebarLayoutMode.split);
 
       state
         ..openTemporaryPanel(history)

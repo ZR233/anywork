@@ -194,13 +194,20 @@ pub(crate) fn unavailable_placeholder(
             "",
         ),
     };
-    let billing = account
-        .map(|account| account.billing_kind())
-        .transpose()?
-        .unwrap_or_default();
     let effort = model.default_effort().map(ReasoningEffort::new);
     Ok(pl_model::config::ResolvedModelRoute {
-        pricing_mode: billing.into(),
+        billing_context: pl_model::model::BillingContext {
+            account_id: selector.account_id.clone(),
+            account_model_id: None,
+            model_identity: pl_model::model::CanonicalModelId::new(
+                "unresolved",
+                selector.model_id.clone(),
+            )?,
+            started_at: 0,
+            service_tier: None,
+            standard_tariff: None,
+            billing_policy: pl_model::model::BillingPolicy::Unknown,
+        },
         role,
         account_id: selector.account_id.clone(),
         endpoint,

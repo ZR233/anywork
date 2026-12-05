@@ -373,6 +373,7 @@ async fn public_launch_failures_distinguish_install_required_from_missing_execut
             operation_id: format!("save-{account_id}"),
             expected_document_revision: None,
             account: AcpAccountUpdate {
+                billing_policy: None,
                 account_id: account_id.into(),
                 name: account_id.into(),
                 enabled: true,
@@ -1790,7 +1791,7 @@ async fn draft_worktree_is_prepared_at_first_input_and_recovered_after_restart()
     assert_eq!(
         fixture
             .runtime
-            .read_session_draft_attachment(id.clone(), attachment_id)
+            .read_session_draft_attachment(id.clone(), attachment_id.clone())
             .await?,
         b"attached on first input"
     );
@@ -1801,9 +1802,25 @@ async fn draft_worktree_is_prepared_at_first_input_and_recovered_after_restart()
             .await?,
         state
     );
+    let journal_path = formal.root().join("first-input.json");
+    let lose_journal_receipt = || -> Result<()> {
+        let mut journal: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&journal_path)?)?;
+        journal["state"] = serde_json::to_value(crate::DraftStartState::InputDispatching)?;
+        std::fs::write(&journal_path, serde_json::to_vec(&journal)?)?;
+        Ok(())
+    };
+    lose_journal_receipt()?;
+    assert_eq!(
+        fixture
+            .runtime
+            .submit_session_draft(request.clone(), None)
+            .await?,
+        state
+    );
     let conflicting_revision = crate::DraftStartRequest {
         expected_revision: request.expected_revision + 1,
-        ..request
+        ..request.clone()
     };
     assert_eq!(
         fixture
@@ -1867,6 +1884,7 @@ async fn draft_worktree_is_prepared_at_first_input_and_recovered_after_restart()
     );
     assert!(std::path::Path::new(&committed_lease.path).is_dir());
 
+    lose_journal_receipt()?;
     std::fs::write(fixture.home.path().join("mode"), "resume-only")?;
     let restarted = crate::StudioRuntime::initialize(crate::StudioRuntimeOptions {
         studio_home: Some(fixture.home.path().join("studio")),
@@ -1875,6 +1893,17 @@ async fn draft_worktree_is_prepared_at_first_input_and_recovered_after_restart()
         ..crate::StudioRuntimeOptions::desktop()
     })
     .await?;
+    assert!(matches!(
+        restarted.submit_session_draft(request, None).await?,
+        crate::DraftStartState::InputDispatching
+    ));
+    assert_eq!(std::fs::read_to_string(&calls_path)?, after_exit);
+    assert_eq!(
+        restarted
+            .read_session_draft_attachment(id.clone(), attachment_id)
+            .await?,
+        b"attached on first input",
+    );
     let mut recovered = restarted
         .open_acp_session(OpenAcpSessionRequest {
             account_id: reference.account_id.clone(),
@@ -3816,7 +3845,6 @@ async fn acp_resolved_interactions_wake_once_after_the_original_prompt_ends() ->
             id: "choice".into(),
             header: "Choice".into(),
             question: "Which option?".into(),
-            is_secret: false,
             options: None,
         }];
         let (receipt, accepted) = plan
@@ -4063,7 +4091,6 @@ async fn acp_cold_reopen_delivers_the_saved_decision_through_the_new_instance() 
                         id: "choice".into(),
                         header: "Choice".into(),
                         question: format!("Continue with {id}?"),
-                        is_secret: false,
                         options: None,
                     }],
                     "ask".into(),
@@ -4244,7 +4271,7 @@ async fn acp_workflow_and_plan_state_recover_after_shutdown_and_restart() -> Res
     })
     .await??;
 
-    // Mutate ACP workflow (triage -> simple -> planning) and Plan (drafting -> approved via force).
+    // Mutate ACP workflow (triage -> simple -> planning) and Plan (save a non-blocking draft).
     let owner1 = fixture
         .runtime
         .sessions
@@ -4294,11 +4321,11 @@ async fn acp_workflow_and_plan_state_recover_after_shutdown_and_restart() -> Res
     let plan_outcome = wp1
         .transition_plan_fixture(
             PlanTransitionArgs {
-                target_state: PlanState::Approved,
+                target_state: PlanState::Drafting,
                 content: Some("# ACP Restart Plan\n\n- step 1".into()),
                 feedback: None,
                 reason: Some("commit plan before restart".into()),
-                force: true,
+                force: false,
                 expected_revision: Some(0),
                 idempotency_key: None,
             },
@@ -4309,7 +4336,7 @@ async fn acp_workflow_and_plan_state_recover_after_shutdown_and_restart() -> Res
             },
         )
         .await?;
-    assert!(plan_outcome.accepted && plan_outcome.forced);
+    assert!(plan_outcome.accepted && !plan_outcome.forced);
 
     // Drop observation before shutting down runtime.
     drop(open1);
@@ -4367,7 +4394,7 @@ async fn acp_workflow_and_plan_state_recover_after_shutdown_and_restart() -> Res
     let plan2 = wf2.plan.context("restored ACP plan")?;
     assert_eq!(
         plan2.state,
-        crate::plan_tool::AgentSessionPlanPhase::Approved
+        crate::plan_tool::AgentSessionPlanPhase::Drafting
     );
     assert_eq!(plan2.revision, 1);
     assert!(

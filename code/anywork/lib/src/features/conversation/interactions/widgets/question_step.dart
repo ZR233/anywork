@@ -18,7 +18,6 @@ class QuestionStep extends StatelessWidget {
     this.selected = const {},
     this.onOptionChanged,
     this.onTextChanged,
-    this.onSubmitted,
     required this.enabled,
   });
 
@@ -30,7 +29,6 @@ class QuestionStep extends StatelessWidget {
   final Set<String> selected;
   final void Function(String label, bool selected)? onOptionChanged;
   final ValueChanged<String>? onTextChanged;
-  final VoidCallback? onSubmitted;
   final bool enabled;
 
   @override
@@ -122,27 +120,16 @@ class QuestionStep extends StatelessWidget {
                 : StudioDriverKeys.userInputText(questionKey),
             controller: draft,
             enabled: enabled,
-            obscureText: question.isSecret,
             minLines: 1,
-            maxLines: question.isSecret ? 1 : 4,
+            maxLines: 4,
             decoration: InputDecoration(
               labelText: question.options.isEmpty
                   ? context.l10n.interactionAnswerLabel
                   : context.l10n.interactionCustomAnswerLabel,
-              hintText: question.isSecret
-                  ? context.l10n.interactionSecretHint
-                  : context.l10n.interactionTextHint,
-              prefixIcon: Icon(
-                question.isSecret
-                    ? Icons.password_outlined
-                    : Icons.short_text_outlined,
-              ),
+              hintText: context.l10n.interactionTextHint,
+              prefixIcon: const Icon(Icons.short_text_outlined),
             ),
             onChanged: onTextChanged,
-            textInputAction: question.isSecret ? TextInputAction.done : null,
-            onSubmitted: enabled && question.isSecret
-                ? (_) => onSubmitted?.call()
-                : null,
           ),
         ],
       ],

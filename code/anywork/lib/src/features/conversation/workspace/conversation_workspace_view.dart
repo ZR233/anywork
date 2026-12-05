@@ -200,7 +200,12 @@ class _ConversationWorkspaceState extends State<ConversationWorkspace> {
       (width * 0.48).clamp(360.0, 620.0);
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) =>
+        _buildWorkspace(context, constraints.maxWidth),
+  );
+
+  Widget _buildWorkspace(BuildContext context, double workspaceWidth) {
     final l10n = context.l10n;
     final sidebar = _sidebar!;
     final hasCurrent = widget.hasCurrentSidebarProjection;
@@ -211,7 +216,11 @@ class _ConversationWorkspaceState extends State<ConversationWorkspace> {
     final workflow = hasCurrent ? widget.workflowPanel : null;
     final task = hasCurrent ? widget.taskPanel : null;
     if (hasCurrent) {
-      sidebar.observePlan(identity: plan?.identity, pending: pending);
+      sidebar.observePlan(
+        identity: plan?.identity,
+        pending: pending,
+        openPending: workspaceWidth >= 701,
+      );
     }
     final currentHistory = history != null && history.isCurrent()
         ? history
@@ -245,9 +254,7 @@ class _ConversationWorkspaceState extends State<ConversationWorkspace> {
           icon: Icons.description_outlined,
           label: l10n.interactionPlanDetailsTitle,
           badge: plan.badge,
-          defaultLayoutMode: pending
-              ? ConversationSidebarLayoutMode.expanded
-              : ConversationSidebarLayoutMode.split,
+          defaultLayoutMode: ConversationSidebarLayoutMode.split,
           expandedDockBehavior: pending
               ? ConversationExpandedDockBehavior.keepFooterBelow
               : ConversationExpandedDockBehavior.coverAll,

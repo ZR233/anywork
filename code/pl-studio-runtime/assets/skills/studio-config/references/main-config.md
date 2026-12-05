@@ -1,6 +1,6 @@
 # Main configuration
 
-`<studio-home>/config.toml` is UTF-8 TOML with `schema_version = 35`. A missing
+`<studio-home>/config.toml` is UTF-8 TOML with `schema_version = 36`. A missing
 file uses in-memory defaults in interactive hosts; `anywk exec` requires an existing
 file and fails strictly. An invalid existing file is an error. Use Settings
 to create accounts from templates and preserve their provider-specific metadata.
@@ -90,9 +90,10 @@ Use explicit model catalogs and existing capability settings for an isolated
 evaluation profile. Keep unrelated MCP/model-discovery activity disabled and do
 not put enabled bots in the evaluation home. CLI diagnostics use stderr; stdout
 contains only the final assistant text after shutdown. Optional `--output-dir`
-writes a version-3 native run archive (`run.json`, `events.jsonl`, `result.json`
+writes a version-4 native run archive (`run.json`, `events.jsonl`, `result.json`
 and content-addressed originals). Use a fresh or empty non-symlink directory;
-failed export is an explicit failure. Unknown usage/cost stay null.
+failed export is an explicit failure. Unknown usage and costs are not treated as
+zero; the export preserves separate standard and actual pricing completeness.
 
 Native desktop bundles include `bin/anywk` (`bin/anywk.exe` on Windows;
 `Contents/Resources/bin/anywk` inside the macOS app). Linux package installation
@@ -167,7 +168,7 @@ This minimal API-account example requires a real credential supplied through the
 environment. Do not replace an existing file wholesale with this example:
 
 ```toml
-schema_version = 35
+schema_version = 36
 
 [models.accounts.deepseek]
 template = "deepseek"
@@ -194,6 +195,38 @@ from the URL. Optional
 `bearer_token_env` names an environment variable; `http_headers` is a string map.
 Use the account editor for protocol-specific capabilities, manual model definitions
 and connection settings so their typed validation remains visible.
+
+### Account billing policy
+
+The optional `billing_policy` is an actual-charge policy, not the model's official
+standard price. On a Native account, omitting it selects the current inferred
+template/endpoint policy; an explicit policy overrides inference. For example,
+merge this into an existing account only when the subscription really includes
+the calls without additional charges:
+
+```toml
+[models.accounts.deepseek.billing_policy]
+kind = "subscription"
+
+[models.accounts.deepseek.billing_policy.overage]
+kind = "included"
+```
+
+The supported `kind` values are `metered`, `subscription`, `noCharge`, and
+`unknown`. A `metered` policy requires a `tariff` object with `kind` of
+`standard`, `custom`, or `unknown`; custom tariffs also require their typed
+pricing and source. A `subscription` requires an `overage` object: its `kind`
+is `unknown`, `included`, or `metered` (the latter carries a tariff in `value`).
+Use the account editor for custom tariff declarations. `noCharge` explicitly
+declares no incremental charge; `unknown` explicitly says the policy is unknown.
+Neither changes official standard pricing. Subscription, authentication and a
+model listing alone do not establish included coverage or a zero charge.
+
+To restore automatic Native inference, clear the override in Settings or remove
+the entire `billing_policy` table and its child tables from TOML. Setting
+`kind = "unknown"` instead is an explicit override and does not restore inference.
+Save through the existing settings flow and inspect the effective and inferred
+policies; a saved policy is not proof of a provider's actual settlement.
 
 The built-in OpenAI template recommends `gpt-6.2-sol` with `medium` effort for new
 selections. `gpt-6.2-astra` and `gpt-6.2-sol` both default to `medium` and support
@@ -428,6 +461,12 @@ For the ordinary `agy acp` command, use the service's session `model` option to
 select Hydrogen. The command arguments remain `["acp"]`.
 
 ACP definitions are separate from `config.toml` and Native `[models.accounts]`.
+An ACP definition can include the same optional `billing_policy` structure under
+`[billing_policy]` and, for a subscription, `[billing_policy.overage]`. Its
+absence means unknown actual-charge policy, not Native template inference.
+Clearing it removes the override; an explicit `kind = "unknown"` remains an
+override. Settings updates that omit the policy preserve it; explicitly clearing
+it removes it. Existing sessions retain their execution-bound policy.
 Only first-level files in this user directory are read. The required `id` equals
 the filename stem and uses ASCII letters, digits, `-`, `_` or `.`, excluding empty,
 `.` and `..`. `display_name` defaults to the ID, `enabled` to true, and args/env

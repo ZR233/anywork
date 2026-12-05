@@ -12,14 +12,13 @@ use std::time::{Duration, Instant};
 #[cfg(test)]
 use pl_studio_statistics::ActiveStatistics;
 use pl_studio_statistics::{
-    AgentCostSummary, AgentKey, AgentStatisticsSnapshot, AgentUsageTotals, CompletedStatistics,
-    ContextObservation, ContextStatistics, CostObservation, CostSource, LiveIgnoredReason,
-    LiveObservation, LiveRateReducer, LiveSampleOutcome, StatisticsGapKind, StatisticsHealth,
-    StatisticsRecordKind,
+    AgentKey, AgentStatisticsSnapshot, AgentUsageTotals, CompletedStatistics, ContextObservation,
+    ContextStatistics, CostSummary, LiveIgnoredReason, LiveObservation, LiveRateReducer,
+    LiveSampleOutcome, StatisticsGapKind, StatisticsHealth, StatisticsRecordKind,
 };
 use tokio::sync::watch;
 
-use crate::studio::storage::calls::{AgentCostMaterial, AgentMaterial, CallAgentKey, CallsStore};
+use crate::studio::storage::calls::{AgentMaterial, CallAgentKey, CallsStore};
 use crate::studio::unix_seconds;
 
 /// 同一 Agent 的 Live 快照最少发布间隔；终态/错误/删除不受节流。
@@ -36,7 +35,7 @@ pub(super) enum Publication {
 #[derive(Debug, Default, Clone, PartialEq)]
 struct Committed {
     totals: AgentUsageTotals,
-    cost: AgentCostSummary,
+    cost: CostSummary,
     last_completed: Option<CompletedStatistics>,
     completed_run: Option<CompletedRun>,
 }
@@ -159,7 +158,7 @@ impl AgentSlot {
             context: self.context.map(ContextState::snapshot),
             last_completed: self.committed.last_completed.clone(),
             totals: self.committed.totals,
-            cost: self.committed.cost.clone(),
+            costs: self.committed.cost.clone(),
             health: self.health,
         }
     }
@@ -590,7 +589,7 @@ impl AgentProjection {
                 && published.context == snapshot.context
                 && published.last_completed == snapshot.last_completed
                 && published.totals == snapshot.totals
-                && published.cost == snapshot.cost
+                && published.costs == snapshot.costs
                 && published.health == snapshot.health
         });
         if unchanged {
@@ -646,9 +645,9 @@ impl AgentProjection {
 /// 把一次读事务的材料折叠为快照字段；溢出只标记，不饱和、不猜测。
 pub(super) fn fold_material(
     totals: &crate::studio::storage::calls::AgentTotalsRow,
-    cost: &AgentCostMaterial,
+    cost: &CostSummary,
     overflow: &mut bool,
-) -> (AgentUsageTotals, AgentCostSummary) {
+) -> (AgentUsageTotals, CostSummary) {
     let mut usage = AgentUsageTotals::default();
     for terminal in &totals.acp_terminals {
         if usage.record(terminal).is_err() {
@@ -658,50 +657,8 @@ pub(super) fn fold_material(
     for thread in &totals.native_threads {
         record_native_thread(&mut usage, thread, overflow);
     }
-    let mut summary = AgentCostSummary::default();
-    for row in &cost.rows {
-        if let Some(native) = row.native_estimated
-            && summary
-                .record_terminal(Some(&CostObservation {
-                    amount: Some(native),
-                    currency: row.currency.clone(),
-                    source: CostSource::PriceEstimate,
-                }))
-                .is_err()
-        {
-            *overflow = true;
-        }
-        if let (Some(attributed), Some(lifetime)) = (row.acp_attributed, row.acp_lifetime)
-            && summary
-                .record_acp_attributed(&row.currency, attributed, lifetime)
-                .is_err()
-        {
-            *overflow = true;
-        }
-        if row.acp_incomplete {
-            summary.mark_partial(&row.currency);
-        }
-    }
-    if cost.native_unpriced {
-        // 累计摘要只保留"存在未定价调用"的标记；它至少是一条没有费用的终态。
-        for row in &cost.rows {
-            if row.native_estimated.is_some() {
-                summary.mark_partial(&row.currency);
-            }
-        }
-        match summary.observations_without_cost.checked_add(1) {
-            Some(count) => summary.observations_without_cost = count,
-            None => *overflow = true,
-        }
-    }
-    match summary
-        .observations_without_cost
-        .checked_add(cost.acp_terminals_without_cost)
-    {
-        Some(count) => summary.observations_without_cost = count,
-        None => *overflow = true,
-    }
-    (usage, summary)
+    *overflow |= cost.standard.coverage.arithmetic_gap || cost.actual.coverage.arithmetic_gap;
+    (usage, cost.clone())
 }
 
 /// Native 线程累计用量：全部是实测 API 报告；用量不完整的调用让计数成为已知部分。
@@ -798,7 +755,7 @@ pub(super) fn cold_snapshot(
             .as_ref()
             .map(|latest| CompletedStatistics::from_terminal(&latest.observation)),
         totals,
-        cost,
+        costs: cost,
         health,
     }
 }
