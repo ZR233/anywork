@@ -2574,7 +2574,8 @@ async fn acp_scope_io_scales_with_changed_coverage_not_prompt_history() -> Resul
     let mut baseline = 0;
     for size in [10u64, 100, 1_000, 10_000, 100_000] {
         while baseline < size {
-            let end = size.min(baseline + 128);
+            let start = baseline;
+            let end = size.min(start + u64::try_from(MAX_BATCH_MUTATIONS)?);
             while baseline < end {
                 store.admit_acp_terminal(scoped_cost_prompt(
                     id,
@@ -2587,6 +2588,7 @@ async fn acp_scope_io_scales_with_changed_coverage_not_prompt_history() -> Resul
             }
             let applied = flush_material(&store).await?;
             assert!(applied.failures.is_empty(), "{:?}", applied.failures);
+            assert_eq!(u64::try_from(applied.completed)?, end - start);
         }
         let mut end = size * 2;
         sequence += 1;
