@@ -51,7 +51,11 @@ async fn discovery_cursor_follows_the_frozen_authorized_catalog_across_steps() {
 
     let running = run(&thread);
     let page = |id: &str, cursor: Option<&str>| {
-        call(id, "discover_tools", json!({"limit": 1, "cursor": cursor}))
+        call(
+            id,
+            "discover_tools",
+            json!({"op":"list","limit":1,"cursor":cursor}),
+        )
     };
     next_step(&mut steps)
         .await
