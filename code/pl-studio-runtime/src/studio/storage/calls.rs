@@ -1116,19 +1116,6 @@ impl CallsStore {
         Ok(projection)
     }
 
-    pub(crate) async fn read_session_cost_rollup(
-        &self,
-        session_id: &str,
-    ) -> Result<Option<SessionCostRollup>> {
-        summary::read_session_rollup(
-            &self.writer.db,
-            session_id,
-            #[cfg(feature = "benchmarks")]
-            &self.writer.observation,
-        )
-        .await
-    }
-
     pub(crate) async fn read_statistics(
         &self,
         request: StatisticsReadRequest,

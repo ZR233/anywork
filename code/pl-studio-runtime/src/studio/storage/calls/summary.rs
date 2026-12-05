@@ -433,22 +433,6 @@ pub(super) async fn read_rollups(
     read_session_rollups(db).await
 }
 
-pub(super) async fn read_session_rollup(
-    db: &impl ConnectionTrait,
-    session_id: &str,
-    #[cfg(feature = "benchmarks")] observation: &observation::Observation,
-) -> Result<Option<SessionCostRollup>> {
-    #[cfg(feature = "benchmarks")]
-    observation.increment(observation::Metric::SummaryReadSql);
-    db.query_one_raw(statement(
-        "SELECT rollup_json FROM session_cost_rollups WHERE session_id = ?",
-        vec![session_id.into()],
-    ))
-    .await?
-    .map(decode_rollup)
-    .transpose()
-}
-
 async fn read_session_rollups(db: &impl ConnectionTrait) -> Result<Vec<SessionCostRollup>> {
     db.query_all_raw(statement(
         "SELECT rollup_json FROM session_cost_rollups ORDER BY session_id",
@@ -456,14 +440,12 @@ async fn read_session_rollups(db: &impl ConnectionTrait) -> Result<Vec<SessionCo
     ))
     .await?
     .into_iter()
-    .map(decode_rollup)
+    .map(|row| {
+        Ok(serde_json::from_str(
+            &row.try_get::<String>("", "rollup_json")?,
+        )?)
+    })
     .collect()
-}
-
-fn decode_rollup(row: sea_orm::QueryResult) -> Result<SessionCostRollup> {
-    Ok(serde_json::from_str(
-        &row.try_get::<String>("", "rollup_json")?,
-    )?)
 }
 
 /// Committed cost query, using the same contribution selection as the writer.

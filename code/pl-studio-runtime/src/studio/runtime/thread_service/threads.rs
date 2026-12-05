@@ -714,7 +714,7 @@ impl StudioRuntime {
             .await?;
         self.statistics
             .global()
-            .restore_directory_costs(&root.session.session_id)
+            .refresh_directory_visibility()
             .await;
         let restored = self
             .agent_facility

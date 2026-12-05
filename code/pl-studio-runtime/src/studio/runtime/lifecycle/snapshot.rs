@@ -6,17 +6,34 @@ use super::super::StudioRuntime;
 
 impl StudioRuntime {
     pub(crate) fn publish_settings_state(&self) -> Result<()> {
-        let publication = &self.observations.model_catalog_publication;
-        let results = publication.publish_committed(
-            &self.config_runtime,
-            &self.agent_facility.product_events,
-            &self.acp_accounts,
-            &self.settings_updates,
-        )?;
-        if results.needs_retry() {
-            publication.retry.notify_one();
-        }
-        results.result()
+        self.publish_settings(false)
+    }
+
+    pub(super) fn publish_settings(&self, initial: bool) -> Result<()> {
+        self.config_runtime
+            .with_consistent_snapshot(|settings, _| {
+                let events = &self.agent_facility.product_events;
+                let changed = settings.revision > self.settings_updates.borrow().revision;
+                if initial || changed {
+                    let accounts = self
+                        .acp_accounts
+                        .settings_view(settings.revision, &settings.acp)?;
+                    let config =
+                        super::super::settings_api::settings_config_snapshot(settings, accounts)?;
+                    if changed {
+                        self.settings_updates.send_replace(settings.clone());
+                    }
+                    events.emit_settings_config_state(crate::StudioSettingsConfigStateSnapshot {
+                        state: crate::ObservedResource::ready(
+                            config.revision,
+                            config.updated_at,
+                            config,
+                        ),
+                    });
+                }
+                Ok::<_, anyhow::Error>(())
+            })??;
+        Ok(())
     }
 
     /// 返回当前所有恢复问题的快照。

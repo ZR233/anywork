@@ -12,8 +12,12 @@ use pl_lifecycle::{
 use tokio::task::{JoinError, JoinHandle};
 
 #[derive(Clone, Debug, thiserror::Error)]
-#[error("observer task did not exit normally: {0}")]
-pub(super) struct ObservationCleanupError(#[source] Arc<JoinError>);
+pub(super) enum ObservationCleanupError {
+    #[error("observer could not publish its initial snapshot: {0}")]
+    InitialSnapshot(#[source] Arc<anyhow::Error>),
+    #[error("observer task did not exit normally: {0}")]
+    Join(#[source] Arc<JoinError>),
+}
 
 /// 只取消等待通知的任务；已经开始的投影必须自然完成，绝不 abort。
 pub(super) struct ObserverTask {
@@ -43,7 +47,7 @@ impl ManagedResource for ObserverTask {
             .join()
             .await
             .map(|_| ())
-            .map_err(ObservationCleanupError)
+            .map_err(ObservationCleanupError::Join)
     }
 }
 
@@ -108,7 +112,6 @@ pub(super) struct RuntimeObservationOwner {
     persistence_projection: ScopeOwner<ObservationCleanupError>,
     lsp_projection: ScopeOwner<ObservationCleanupError>,
     model_refresh: ScopeOwner<ObservationCleanupError>,
-    pub(super) model_catalog_publication: super::model_refresh::ModelCatalogPublication,
     profiles_start: ObserverStart,
     persistence_start: ObserverStart,
     lsp_start: ObserverStart,
@@ -126,7 +129,6 @@ impl RuntimeObservationOwner {
                 .expect("new observer root"),
             lsp_projection: scope.child("lspState").expect("new observer root"),
             model_refresh: scope.child("modelRefresh").expect("new observer root"),
-            model_catalog_publication: Default::default(),
             root,
             profiles_start: ObserverStart::default(),
             persistence_start: ObserverStart::default(),
