@@ -685,12 +685,8 @@ pub(super) async fn migrate_report_leases(db: &impl ConnectionTrait) -> Result<(
              GENERATED ALWAYS AS (CASE WHEN kind='acp' THEN json_extract(
                  COALESCE(effective_observation_json,observation_json),'$.acpCostScope.interval.start'
              ) END) VIRTUAL;
-         ALTER TABLE api_call_ledger ADD COLUMN acp_prompt_end INTEGER
-             GENERATED ALWAYS AS (CASE WHEN kind='acp' THEN json_extract(
-                 COALESCE(effective_observation_json,observation_json),'$.acpCostScope.interval.end'
-             ) END) VIRTUAL;
          CREATE INDEX acp_ledger_by_remote
-             ON api_call_ledger(session_id,agent_id,acp_remote_account,acp_remote_id,acp_prompt_end)
+             ON api_call_ledger(session_id,agent_id,acp_remote_account,acp_remote_id,acp_prompt_start)
              WHERE kind='acp' AND acp_remote_id IS NOT NULL;
          CREATE INDEX acp_ledger_unbound_by_account
              ON api_call_ledger(session_id,agent_id,acp_prompt_account)

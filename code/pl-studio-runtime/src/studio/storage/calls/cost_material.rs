@@ -216,6 +216,9 @@ impl RemoteCosts {
         if i64::try_from(suffix.end).is_err() {
             return Ok(false);
         }
+        // With zero blockers, a matching prompt that starts before the old end cannot
+        // cross it: that overlap would already have blocked the old rule. Prompts that start
+        // in the suffix can cross the new end and must still reach the ambiguity check.
         let prompts =
             agent_read::AgentCostState::read_coverage_suffix(db, agent, remote, suffix).await?;
         // A newly ambiguous prompt can invalidate the entire prior covered prefix.

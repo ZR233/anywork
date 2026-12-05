@@ -148,6 +148,13 @@ pub(super) async fn agent_cost_reducer(
     Ok((state.key, state.reducer))
 }
 
+pub(super) const COVERAGE_SUFFIX_SQL: &str =
+    "SELECT recorded_at,kind,inference_id,run_id,instance_id,billing_json,
+            COALESCE(effective_observation_json,observation_json) AS observation_json
+     FROM api_call_ledger WHERE kind='acp' AND session_id=? AND agent_id=?
+       AND acp_remote_account=? AND acp_remote_id=?
+       AND acp_prompt_start>=? AND acp_prompt_start<?";
+
 const LEDGER_LEASE: &str = "calls-ledger-projection";
 
 /// The execution is the current report lease, if there is one. Ledger facts are
@@ -274,7 +281,7 @@ impl AgentCostState {
         tracing::debug!(
             operation = "acp_cost_reselect",
             reason,
-            ledger_rows = rows.len()
+            returned_rows = rows.len()
         );
         cost_material::RemoteCosts::rebuild(state, remote, &rows)
     }
@@ -293,19 +300,12 @@ impl AgentCostState {
             i64::try_from(suffix.end)?.into(),
         ]);
         let rows = db
-            .query_all_raw(statement(
-                "SELECT recorded_at,kind,inference_id,run_id,instance_id,billing_json,
-                    COALESCE(effective_observation_json,observation_json) AS observation_json
-             FROM api_call_ledger WHERE kind='acp' AND session_id=? AND agent_id=?
-               AND acp_remote_account=? AND acp_remote_id=?
-               AND acp_prompt_end>? AND acp_prompt_start<?",
-                values,
-            ))
+            .query_all_raw(statement(COVERAGE_SUFFIX_SQL, values))
             .await?;
         tracing::debug!(
             operation = "acp_cost_reselect",
             reason = "extended coverage",
-            ledger_rows = rows.len()
+            returned_rows = rows.len()
         );
         rows.iter()
             .map(|row| Ok(ledger_row(row)?.observation))

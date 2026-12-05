@@ -1683,7 +1683,6 @@ async fn v13_and_original_v14_materialize_rollups_without_rewriting_agent_summar
          ALTER TABLE api_call_ledger DROP COLUMN acp_remote_id;
          ALTER TABLE api_call_ledger DROP COLUMN acp_prompt_account;
          ALTER TABLE api_call_ledger DROP COLUMN acp_prompt_start;
-         ALTER TABLE api_call_ledger DROP COLUMN acp_prompt_end;
          ALTER TABLE acp_cost_reports DROP COLUMN lease_current; PRAGMA user_version=1",
     )
     .await?;
@@ -1719,7 +1718,6 @@ async fn v13_and_original_v14_materialize_rollups_without_rewriting_agent_summar
          ALTER TABLE api_call_ledger DROP COLUMN acp_remote_id;
          ALTER TABLE api_call_ledger DROP COLUMN acp_prompt_account;
          ALTER TABLE api_call_ledger DROP COLUMN acp_prompt_start;
-         ALTER TABLE api_call_ledger DROP COLUMN acp_prompt_end;
          ALTER TABLE acp_cost_reports DROP COLUMN lease_current; PRAGMA user_version=2",
     )
     .await?;
@@ -2485,14 +2483,14 @@ async fn acp_incremental_selection_respects_coverage_blockers_and_thread_deletio
     assert!(flush_material(&store).await?.failures.is_empty());
     let events = trace.take("acp_cost_reselect");
     assert_eq!(events.len(), 1, "{events:?}");
-    assert!(events[0].contains("ledger_rows=2"), "{events:?}");
+    assert!(events[0].contains("returned_rows=2"), "{events:?}");
 
     store.admit_acp_cost(estimated_report(0.75, 2, 3)?)?;
     assert!(flush_material(&store).await?.failures.is_empty());
     let events = trace.take("acp_cost_reselect");
     assert_eq!(events.len(), 1, "{events:?}");
     assert!(
-        events[0].contains("extended coverage") && events[0].contains("ledger_rows=1"),
+        events[0].contains("extended coverage") && events[0].contains("returned_rows=1"),
         "{events:?}"
     );
     assert_cold_cost_summary(db, &owner).await?;
@@ -2681,7 +2679,7 @@ async fn acp_scope_io_scales_with_changed_coverage_not_prompt_history() -> Resul
         assert!(
             reselections
                 .iter()
-                .all(|line| line.contains("extended coverage") && line.contains("ledger_rows=0"))
+                .all(|line| line.contains("extended coverage") && line.contains("returned_rows=0"))
         );
         assert!(
             !observed_queries
@@ -2735,7 +2733,7 @@ async fn acp_scope_io_scales_with_changed_coverage_not_prompt_history() -> Resul
             (values[9], values[18])
         };
         eprintln!(
-            "ACP seeded={size} prompt_us={:?} stable_report_us={:?} advancing_report_us={:?} three_queries_us={:?} reopen_us={resumed_us} oracle_us={oracle_us} selection_bytes={bytes:?} reselection={reselection:?} stable_reselection_rows=0 writes={writes:?}",
+            "ACP seeded={size} prompt_us={:?} stable_report_us={:?} advancing_report_us={:?} three_queries_us={:?} reopen_us={resumed_us} oracle_us={oracle_us} selection_bytes={bytes:?} reselection={reselection:?} stable_reselection_returned_rows=0 writes={writes:?}",
             p50_p95(prompt_us),
             p50_p95(stable_report_us),
             p50_p95(advancing_report_us),
@@ -2929,5 +2927,203 @@ async fn schema_14_v3_migrates_remote_history_measurements_and_tombstones_atomic
     store.close().await?;
     let reopened = CallsStore::prepare(&path).await?;
     assert_eq!(reopened.read_agent_material(&owner).await?.cost, cut.cost);
+    Ok(())
+}
+
+#[tokio::test]
+async fn report_expansion_reselects_when_a_prompt_crosses_the_new_right_boundary() -> Result<()> {
+    use pl_studio_statistics::{AcpCostGap, CostQuery};
+    let trace = CostReadTrace::default();
+    let dispatch = trace.dispatch();
+    let _trace = tracing::dispatcher::set_default(&dispatch);
+    let directory = tempfile::tempdir()?;
+    let store = CallsStore::prepare(&directory.path().join("calls.sqlite")).await?;
+    store.admit_acp_terminal(scoped_cost_prompt(0, "old-prefix", 0, 1)?)?;
+    store.admit_acp_terminal(scoped_cost_prompt(4, "crossing", 4, 6)?)?;
+    store.admit_acp_cost(scoped_cost_report(0.5, 1, 3)?)?;
+    let batch = flush_material(&store).await?;
+    assert!(batch.failures.is_empty(), "{:?}", batch.failures);
+    trace.take("acp_cost_reselect");
+
+    store.admit_acp_cost(scoped_cost_report(0.75, 2, 5)?)?;
+    let batch = flush_material(&store).await?;
+    assert!(batch.failures.is_empty(), "{:?}", batch.failures);
+    let events = trace.take("acp_cost_reselect");
+    assert_eq!(events.len(), 2, "{events:?}");
+    assert!(
+        events[0].contains("extended coverage") && events[0].contains("returned_rows=1"),
+        "{events:?}"
+    );
+    assert!(
+        events[1].contains("report coverage") && events[1].contains("returned_rows=2"),
+        "{events:?}"
+    );
+
+    let cost = store
+        .read_cost_query(&CostQuery {
+            include_report_details: true,
+            ..Default::default()
+        })
+        .await?
+        .costs
+        .actual;
+    assert_eq!(cost.amounts[0].known_amount.to_string(), "0.25");
+    assert_eq!(cost.coverage.acp_prompts.covered_by_session_report, 0);
+    assert_eq!(
+        cost.coverage.session_reports[0].unresolved_scope,
+        [AcpCostGap::AmbiguousOverlap]
+    );
+    assert_cold_cost_summary(&store.writer.db, &agent("session-1", "agent-1")?).await
+}
+
+/// Exercise the production statement against a fixed suffix and a much larger tail of
+/// disjoint prompts. The SQLite progress handler measures VM work, including rejected rows.
+#[tokio::test]
+#[ignore = "SQLite VM-work scale probe, run manually and retain emitted measurements"]
+async fn delayed_report_suffix_vm_work_is_bounded_by_both_index_limits() -> Result<()> {
+    use sea_orm::sqlx::{self, Row};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Instant;
+
+    let directory = tempfile::tempdir()?;
+    let store = CallsStore::prepare(&directory.path().join("calls.sqlite")).await?;
+    let db = &store.writer.db;
+    let crossing = scoped_cost_prompt(0, "scale-prompts", 150, 170)?;
+    let observation = crossing.observation_json;
+    db.execute_raw(statement(
+        "INSERT INTO api_call_ledger(kind,inference_id,root_thread_id,thread_id,run_id,recorded_at,
+          content_hash,session_id,agent_id,instance_id,observation_json,effective_cost_account,effective_cost_at)
+         VALUES('acp','scale:0','root','scale-prompts','run-1',1700000000,'fixture',
+          'session-1','agent-1','instance-1',?,'agy',1700000000)",
+        vec![observation.clone().into()],
+    )).await?;
+    let mut seeded = 0;
+    for count in [10, 100, 1_000, 10_000, 100_000] {
+        db.execute_raw(statement(
+            "WITH RECURSIVE prompts(n) AS (
+                 SELECT ?1+1 UNION ALL SELECT n+1 FROM prompts WHERE n<?2
+             )
+             INSERT INTO api_call_ledger(kind,inference_id,root_thread_id,thread_id,run_id,recorded_at,
+                 content_hash,session_id,agent_id,instance_id,observation_json,effective_cost_account,effective_cost_at)
+             SELECT 'acp','tail:'||n,'root','scale-prompts','run-1',1700000000,'fixture',
+                 'session-1','agent-1','instance-1',
+                 json_set(?3,'$.recordId','tail:'||n,'$.acpCostScope.interval.start',1000+n*2,
+                      '$.acpCostScope.interval.end',1001+n*2),'agy',1700000000
+             FROM prompts",
+            vec![seeded.into(), count.into(), observation.clone().into()],
+        )).await?;
+        seeded = count;
+
+        let plan_sql = format!("EXPLAIN QUERY PLAN {}", agent_read::COVERAGE_SUFFIX_SQL);
+        let plan: String = db
+            .query_one_raw(statement(
+                &plan_sql,
+                vec![
+                    "session-1".into(),
+                    "agent-1".into(),
+                    "agy".into(),
+                    "scale".into(),
+                    140_i64.into(),
+                    150_i64.into(),
+                ],
+            ))
+            .await?
+            .context("coverage suffix query plan")?
+            .try_get("", "detail")?;
+        assert!(plan.contains("USING INDEX acp_ledger_by_remote"), "{plan}");
+        assert!(
+            plan.contains("acp_prompt_start>? AND acp_prompt_start<?"),
+            "{plan}"
+        );
+
+        let mut sqlite = db.get_sqlite_connection_pool().acquire().await?;
+        let work = Arc::new(AtomicU64::new(0));
+        let observed = work.clone();
+        sqlite
+            .lock_handle()
+            .await?
+            .set_progress_handler(1, move || {
+                observed.fetch_add(1, Ordering::Relaxed);
+                true
+            });
+        for (start, end, expected) in [(140_i64, 150_i64, 0), (150, 155, 1)] {
+            let mut timings = Vec::new();
+            let mut vm_steps = 0;
+            for _ in 0..20 {
+                work.store(0, Ordering::Relaxed);
+                let started = Instant::now();
+                let rows = sqlx::query(agent_read::COVERAGE_SUFFIX_SQL)
+                    .bind("session-1")
+                    .bind("agent-1")
+                    .bind("agy")
+                    .bind("scale")
+                    .bind(start)
+                    .bind(end)
+                    .fetch_all(&mut *sqlite)
+                    .await?;
+                timings.push(started.elapsed().as_micros());
+                vm_steps = vm_steps.max(work.load(Ordering::Relaxed));
+                assert_eq!(rows.len(), expected);
+                if expected == 1 {
+                    assert_eq!(rows[0].try_get::<String, _>("inference_id")?, "scale:0");
+                }
+            }
+            timings.sort_unstable();
+            assert!(
+                (1..=150).contains(&vm_steps),
+                "unbounded SQLite work: {vm_steps}, {plan}"
+            );
+            eprintln!(
+                "delayed ACP suffix disjoint_after={count} returned_rows={expected} vm_steps_max={vm_steps} query_us_p50={} query_us_p95={} plan={plan}",
+                timings[9], timings[18]
+            );
+        }
+        sqlite.lock_handle().await?.set_progress_handler(0, || true);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn historical_cost_report_details_keep_agent_order_across_candidate_indexes() -> Result<()> {
+    use pl_studio_statistics::{CostGroupBy, CostQuery, CostScope};
+    for reverse_insertion in [false, true] {
+        let directory = tempfile::tempdir()?;
+        let store = CallsStore::prepare(&directory.path().join("calls.sqlite")).await?;
+        let mut fixtures = [("alpha", "remote-z"), ("beta", "remote-a")];
+        if reverse_insertion {
+            fixtures.reverse();
+        }
+        for (session, remote) in fixtures {
+            let mut report = cost(0.5, 1, AcpCostSessionOrigin::Fresh, "USD", remote)?;
+            report.agent = agent(session, "agent-1")?;
+            report.thread_id = format!("thread-{session}");
+            store.admit_acp_cost(report)?;
+        }
+        let batch = flush_material(&store).await?;
+        assert!(batch.failures.is_empty(), "{:?}", batch.failures);
+        for query in [
+            CostQuery {
+                group_by: Some(CostGroupBy::Model),
+                ..Default::default()
+            },
+            CostQuery {
+                scope: CostScope::Global,
+                time_range: Some(1_700_000_000..1_700_000_003),
+                ..Default::default()
+            },
+            CostQuery {
+                scope: CostScope::Account("agy"),
+                ..Default::default()
+            },
+        ] {
+            let projection = store.read_cost_query(&query).await?;
+            let reports = projection.costs.actual.coverage.session_reports;
+            let ids: Vec<_> = reports
+                .iter()
+                .map(|entry| entry.session.external_session_id.as_str())
+                .collect();
+            assert_eq!(ids, ["remote-z", "remote-a"]);
+        }
+    }
     Ok(())
 }

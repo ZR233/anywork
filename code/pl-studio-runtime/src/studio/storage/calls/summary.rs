@@ -331,16 +331,19 @@ async fn analysis_agents(
             vec![account.into()],
         ),
     };
-    db.query_all_raw(statement(sql, params))
-        .await?
-        .iter()
-        .map(|row| {
-            Ok(CallAgentKey {
-                session_id: row.try_get("", "session_id")?,
-                agent_id: row.try_get("", "agent_id")?,
-            })
+    db.query_all_raw(statement(
+        &format!("{sql} ORDER BY session_id,agent_id"),
+        params,
+    ))
+    .await?
+    .iter()
+    .map(|row| {
+        Ok(CallAgentKey {
+            session_id: row.try_get("", "session_id")?,
+            agent_id: row.try_get("", "agent_id")?,
         })
-        .collect()
+    })
+    .collect()
 }
 
 async fn query_committed_costs(
