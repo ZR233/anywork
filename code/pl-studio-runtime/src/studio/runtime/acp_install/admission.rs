@@ -122,7 +122,6 @@ impl AcpInstallRuntime {
             generation,
             cancel: CancellationToken::new(),
             join: AcpTaskSlot::default(),
-            supervisor_joined: std::sync::atomic::AtomicBool::new(false),
             resources: std::sync::Mutex::new(super::registry::OperationResources::default()),
         });
         let slot = registry
@@ -447,7 +446,7 @@ impl AcpInstallRuntime {
                 continue;
             };
 
-            if !operation.claim_supervisor_join() {
+            if !operation.join.claim_observation() {
                 // A previous closer owns the first report. A retained residue
                 // still needs real cleanup; join alone is not that proof.
                 if self.inner.has_residue(provider) {
@@ -505,7 +504,7 @@ impl AcpInstallRuntime {
                 ));
                 continue;
             };
-            if operation.claim_supervisor_join() && joined.is_err() {
+            if operation.join.claim_observation() && joined.is_err() {
                 issues.push(format!(
                     "ACP install retired supervisor {operation_id} terminated without a clean join"
                 ));
@@ -524,7 +523,7 @@ impl AcpInstallRuntime {
                 continue;
             };
             // 只有已确认 supervisor 终止、且子阶段已 join 的记录才允许进入收束。
-            if !operation.supervisor_joined() {
+            if !operation.join.was_observed() {
                 skip_residue.insert(provider);
                 issues.push(format!(
                     "ACP install residue for {} is retained: supervisor termination is not confirmed",

@@ -69,6 +69,8 @@
 
 凭据可用性与凭据操作状态分开表达。管理快照提供强类型的 `credentialOperation`（包括 `idle`，以及携带 `operationId` 的 `preparing`、`commitUncertain`、`cleanupPending`，其中 `cleanupPending` 另带 `configCommitted` 以区分配置已生效后的旧材料回收与未提交候选回收）。操作状态仅含非敏感身份标识，不暴露密钥明文、候选材料或内部版本引用；读取失败、提交待确认与清理未完成分别保留诊断。保存命令仅在本次配置确定生效时返回已应用的持久回执；尚无可发布的确定配置时，未决操作通过管理快照的 `pendingCredentialOperations` 列表暴露（仅含 `botId`、`credentialOperation` 及安全诊断），不将未决候选混入已配置机器人列表。未确定配置前不启动长连接，也不向项目工具暴露该机器人。
 
+首次保存的成功写入与从日志恢复出的确定写入共用结算步骤，读取同一受保护凭据选择并清理旧材料。若配置已写入而日志更新失败，保留凭据与待清理状态供恢复。变更应用身份在准备前和提交前使用同一规则，提交前在机器人准入锁内复核，覆盖准备期间新增的平台会话或持久记录。保存、显式重试和注册保存都由结算入口发布最终快照，注册连接仍在持久保存回执之后启动。
+
 飞书租户访问令牌（`tenant_access_token`）调用[飞书官方 OAuth 令牌接口](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/authentication-management/access-token/tenant_access_token)（2026-10-14 更新）：向 `POST https://accounts.feishu.cn/oauth/v3/token` 提交 `application/x-www-form-urlencoded` 表单（含 `grant_type=client_credentials`、`client_id` 与 `client_secret`），仅使用 `client_secret_post` 认证方式。企业自建应用不传 `tenant_key`，也不额外申请权限范围（Scope），直接沿用应用已开通的应用身份权限。实现层复用现有 `reqwest`、URL 编码与 `TokenLease`，不引入第二套 OAuth 客户端或缓存依赖。响应仅消费 `access_token`、正整数 `expires_in` 与 `Bearer` 类型，令牌字符串按原样完整保存与传输，不假定固定长度。HTTP 400 / 500 响应中的 OAuth 业务错误保留平台错误码，按认证失败、未启用／未安装、参数错误与可重试服务端错误分别归类，不回显原始响应体或凭据；不再调用旧版令牌接口，失败时也不自动回退。令牌仅在 Rust 内存中按实际过期时间管理，同一机器人的并发刷新请求自动合并。
 
 每个机器人的配置与状态文件均携带版本号，单机器人读取失败仅生成该机器人的隔离诊断，不触发全局重置、删除目录或影响其他机器人。安全目录名称须与普通配置及事务日志中的身份一致，不一致或非法的目录名均予以安全隔离并记录固定诊断，不构造可操作的机器人身份，也不回显非法目录名原文。

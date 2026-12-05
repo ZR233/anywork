@@ -183,7 +183,7 @@ impl BotOperationOwner {
         } = request;
         let bot_id = bot_id.unwrap_or_else(|| self.bot_id.clone());
         let published = self.published().await;
-        let previous = if let Some(managed) = published.clone() {
+        let previous = if let Some(managed) = &published {
             Some(managed.config.lock().await.clone())
         } else {
             None
@@ -202,19 +202,8 @@ impl BotOperationOwner {
         }
         // 未收束的清理/停连义务先拒绝，不进入占用查询、候选准备或任何外部 IO。
         self.runtime.reject_unsettled_obligation(&bot_id).await?;
-        if let Some(previous) = &previous
-            && let Some(managed) = &published
-            && previous.feishu().app_id != app_id
-            && (managed.store.has_app_identity().await?
-                || !previous.feishu().trusted_open_ids.is_empty()
-                || !previous.feishu().trusted_chat_ids.is_empty())
-        {
-            return Err(FeishuError::new(
-                FeishuErrorKind::Rejected,
-                "appId cannot change after platform conversations or durable records exist",
-                false,
-                None,
-            ));
+        if let Some((previous, managed)) = previous.as_ref().zip(published.as_deref()) {
+            ensure_app_change_allowed(managed, previous, &app_id).await?;
         }
         let mut candidate = match &previous {
             Some(previous) => previous.clone(),
@@ -345,7 +334,6 @@ impl BotOperationOwner {
                 },
             )
             .await?;
-        self.runtime.publish().await;
         match settlement.connection_error {
             Some(error) => Err(error),
             None => Ok(self
@@ -443,7 +431,6 @@ impl BotOperationOwner {
             },
         )
         .await?;
-        self.clear_submitting().await;
         Ok(transaction.settled.commit)
     }
 
@@ -608,28 +595,17 @@ impl BotOperationOwner {
             {
                 return Err(stale_revision_error());
             }
-            if current.feishu().app_id != target.feishu().app_id
-                && (managed.store.has_app_identity().await?
-                    || !current.feishu().trusted_open_ids.is_empty()
-                    || !current.feishu().trusted_chat_ids.is_empty())
-            {
-                return Err(FeishuError::new(
-                    FeishuErrorKind::Rejected,
-                    "appId cannot change after platform conversations or durable records exist",
-                    false,
-                    None,
-                ));
-            }
+            ensure_app_change_allowed(&managed, &current, &target.feishu().app_id).await?;
             self.runtime
                 .claim_app_target_or_error(&self.bot_id, &target.feishu().app_id)
                 .await?;
             managed.admission_closed.store(true, Ordering::Release);
             managed.submitting.store(true, Ordering::Release);
-            return Ok(());
+        } else {
+            self.runtime
+                .claim_app_target_or_error(&self.bot_id, &target.feishu().app_id)
+                .await?;
         }
-        self.runtime
-            .claim_app_target_or_error(&self.bot_id, &target.feishu().app_id)
-            .await?;
         Ok(())
     }
 
@@ -1352,6 +1328,29 @@ impl BotOperationOwner {
     }
 }
 
+// Recheck under the live admission gate after preparation, since a platform
+// conversation may have arrived after the initial save validation.
+async fn ensure_app_change_allowed(
+    managed: &ManagedBot,
+    current: &BotConfigFile,
+    app_id: &str,
+) -> Result<(), FeishuError> {
+    let current = current.feishu();
+    if current.app_id != app_id
+        && (managed.store.has_app_identity().await?
+            || !current.trusted_open_ids.is_empty()
+            || !current.trusted_chat_ids.is_empty())
+    {
+        return Err(FeishuError::new(
+            FeishuErrorKind::Rejected,
+            "appId cannot change after platform conversations or durable records exist",
+            false,
+            None,
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn load_config_for_recovery(dir: &Path) -> Result<Option<BotConfigFile>, FeishuError> {
     match try_load_config(&dir.join("config.toml")) {
         Ok(loaded) => Ok(loaded),
@@ -1446,4 +1445,27 @@ fn pending_diagnostics(diagnostic: Option<BotDiagnostic>) -> BotDiagnosticSet {
     let mut diagnostics = BotDiagnosticSet::default();
     diagnostics.set(DiagnosticSlot::Credential, diagnostic);
     diagnostics
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::RetryBotConnectionRequest;
+    use crate::connectors::manager::test_support::Fixture;
+
+    #[tokio::test]
+    async fn retry_publishes_the_settled_snapshot_once() -> anyhow::Result<()> {
+        let fixture = Fixture::new().await?;
+        let host = &fixture.host.runtime;
+        let before = host.read_bots().await?;
+        let reply = host
+            .retry_bot_connection(RetryBotConnectionRequest {
+                operation_id: "retry-settled".into(),
+                bot_id: before.bots[0].id.clone(),
+            })
+            .await?;
+        assert!(reply.receipt.effective && reply.receipt.durable);
+        assert_eq!(reply.snapshot.revision, before.revision + 1);
+        assert_eq!(host.read_bots().await?, reply.snapshot);
+        fixture.shutdown().await
+    }
 }

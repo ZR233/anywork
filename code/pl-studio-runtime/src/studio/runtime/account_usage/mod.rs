@@ -45,22 +45,7 @@ struct UsageState {
     legacy_unbound: Option<String>,
 }
 
-#[derive(Default)]
-struct UsageTasks(RetainedTaskRegistry<AccountId, u64, Result<()>>);
-
-impl std::ops::Deref for UsageTasks {
-    type Target = RetainedTaskRegistry<AccountId, u64, Result<()>>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-impl std::ops::DerefMut for UsageTasks {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.0
-    }
-}
+type UsageTasks = RetainedTaskRegistry<AccountId, u64, Result<()>>;
 
 async fn wait_usage(task: &TaskCompletion<Result<()>>) -> Result<()> {
     business_task_result(task.join().await).context("account usage task failed")
