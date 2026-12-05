@@ -296,3 +296,38 @@ impl ThreadDirectoryCursor {
         })
     }
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::studio) struct WorkspaceDirectoryCursor {
+    pub(in crate::studio) pinned: bool,
+    pub(in crate::studio) updated_at: i64,
+    pub(in crate::studio) id: String,
+}
+
+impl WorkspaceDirectoryCursor {
+    pub(in crate::studio) fn encode(&self) -> String {
+        format!(
+            "workspaces-v1:{}:{}:{}",
+            u8::from(self.pinned),
+            self.updated_at,
+            self.id
+        )
+    }
+
+    pub(in crate::studio) fn decode(value: &str) -> Option<Self> {
+        let (pinned, rest) = value.strip_prefix("workspaces-v1:")?.split_once(':')?;
+        let (updated_at, id) = rest.split_once(':')?;
+        if id.trim().is_empty() {
+            return None;
+        }
+        Some(Self {
+            pinned: match pinned {
+                "0" => false,
+                "1" => true,
+                _ => return None,
+            },
+            updated_at: updated_at.parse().ok()?,
+            id: id.to_owned(),
+        })
+    }
+}

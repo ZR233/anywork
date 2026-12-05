@@ -10,6 +10,7 @@ mixin DirectoryFeedFixture on StudioTransport {
   String directoryOwnerEpoch = 'test-runtime';
   int directoryRevision = 1;
   final Map<String, SessionDirectoryRow?> directoryThreads = {};
+  List<StudioProject> directoryProjects = const [];
   final List<String> openedMetadataThreadIds = [];
   final Map<String, Completer<void>> metadataOpenGates = {};
   final Map<String, Completer<void>> _metadataOpenSignals = {};
@@ -93,6 +94,13 @@ mixin DirectoryFeedFixture on StudioTransport {
         );
         _threadsHandles.add(handle);
         final search = query.search?.trim().toLowerCase() ?? '';
+        final labelMatches = {
+          for (final project in directoryProjects)
+            if ('${project.name} ${project.path}'.toLowerCase().contains(
+              search,
+            ))
+              project.id,
+        };
         final rows = directoryThreads.values
             .whereType<SessionDirectoryRow>()
             .where(
@@ -104,10 +112,24 @@ mixin DirectoryFeedFixture on StudioTransport {
                   (query.threadIds == null ||
                       query.threadIds!.contains(row.threadId)) &&
                   !query.excludedThreadIds.contains(row.threadId) &&
-                  row.title.toLowerCase().contains(search),
+                  (labelMatches.contains(row.workspaceId) ||
+                      row.title.toLowerCase().contains(search)),
             );
-        final groupIds = rows.map((row) => row.workspaceId).toSet().toList()
-          ..sort((left, right) => right.compareTo(left));
+        final matchingIds = rows.map((row) => row.workspaceId).toSet();
+        final groups = directoryProjects
+            .where((project) => !project.isStandalone)
+            .map((project) => project.id)
+            .where(
+              (id) =>
+                  matchingIds.contains(id) ||
+                  (!query.archived &&
+                      search.isNotEmpty &&
+                      labelMatches.contains(id)),
+            );
+        final groupIds = [
+          ...groups.where(query.pinnedWorkspaceIds.contains),
+          ...groups.where((id) => !query.pinnedWorkspaceIds.contains(id)),
+        ];
         final offset = query.groupByWorkspace
             ? int.tryParse(window.before ?? '') ?? 0
             : 0;

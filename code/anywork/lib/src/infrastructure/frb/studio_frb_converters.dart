@@ -1059,6 +1059,7 @@ ThreadDirectoryFrame _threadDirectoryFrameFromFrb(
     threadIds: value.query.threadIds,
     excludedThreadIds: value.query.excludedThreadIds,
     groupByWorkspace: value.query.groupByWorkspace,
+    pinnedWorkspaceIds: value.query.pinnedWorkspaceIds,
   ),
   window: DirectoryWindow(
     before: value.window.before,

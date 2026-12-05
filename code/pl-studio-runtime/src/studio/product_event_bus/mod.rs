@@ -142,14 +142,23 @@ impl ProductEventBus {
             .iter()
             .map(|entry| entry.project())
             .collect::<Vec<_>>();
-        let projects = query_projects
+        let projects: Vec<_> = query_projects
             .iter()
             .zip(project_entries.iter())
             .filter(|(_, entry)| !entry.closed)
             .map(|(project, _)| project.clone())
             .collect::<Vec<_>>();
-        let thread_index =
-            thread_directory::ThreadDirectoryIndex::new(sessions, agents, &query_projects);
+        let navigable = projects
+            .iter()
+            .filter(|record| project::is_public_project(store.paths(), record))
+            .map(|record| record.id.as_str())
+            .collect();
+        let thread_index = thread_directory::ThreadDirectoryIndex::new(
+            sessions,
+            agents,
+            &query_projects,
+            &navigable,
+        );
         let events = Self {
             store,
             writer,

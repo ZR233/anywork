@@ -62,6 +62,7 @@ class BridgeThreadDirectoryQuery {
   final List<String>? threadIds;
   final List<String> excludedThreadIds;
   final bool groupByWorkspace;
+  final List<String> pinnedWorkspaceIds;
 
   const BridgeThreadDirectoryQuery({
     this.workspaceId,
@@ -71,6 +72,7 @@ class BridgeThreadDirectoryQuery {
     this.threadIds,
     required this.excludedThreadIds,
     required this.groupByWorkspace,
+    required this.pinnedWorkspaceIds,
   });
 
   @override
@@ -81,7 +83,8 @@ class BridgeThreadDirectoryQuery {
       filter.hashCode ^
       threadIds.hashCode ^
       excludedThreadIds.hashCode ^
-      groupByWorkspace.hashCode;
+      groupByWorkspace.hashCode ^
+      pinnedWorkspaceIds.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -94,7 +97,8 @@ class BridgeThreadDirectoryQuery {
           filter == other.filter &&
           threadIds == other.threadIds &&
           excludedThreadIds == other.excludedThreadIds &&
-          groupByWorkspace == other.groupByWorkspace;
+          groupByWorkspace == other.groupByWorkspace &&
+          pinnedWorkspaceIds == other.pinnedWorkspaceIds;
 }
 
 class BridgeThreadDirectoryWindow {

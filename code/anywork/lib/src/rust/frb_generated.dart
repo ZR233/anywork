@@ -22260,8 +22260,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 7)
-      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
+    if (arr.length != 8)
+      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
     return BridgeThreadDirectoryQuery(
       workspaceId: dco_decode_opt_String(arr[0]),
       search: dco_decode_opt_String(arr[1]),
@@ -22270,6 +22270,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       threadIds: dco_decode_opt_list_String(arr[4]),
       excludedThreadIds: dco_decode_list_String(arr[5]),
       groupByWorkspace: dco_decode_bool(arr[6]),
+      pinnedWorkspaceIds: dco_decode_list_String(arr[7]),
     );
   }
 
@@ -42881,6 +42882,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_threadIds = sse_decode_opt_list_String(deserializer);
     var var_excludedThreadIds = sse_decode_list_String(deserializer);
     var var_groupByWorkspace = sse_decode_bool(deserializer);
+    var var_pinnedWorkspaceIds = sse_decode_list_String(deserializer);
     return BridgeThreadDirectoryQuery(
       workspaceId: var_workspaceId,
       search: var_search,
@@ -42889,6 +42891,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       threadIds: var_threadIds,
       excludedThreadIds: var_excludedThreadIds,
       groupByWorkspace: var_groupByWorkspace,
+      pinnedWorkspaceIds: var_pinnedWorkspaceIds,
     );
   }
 
@@ -63445,6 +63448,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_opt_list_String(self.threadIds, serializer);
     sse_encode_list_String(self.excludedThreadIds, serializer);
     sse_encode_bool(self.groupByWorkspace, serializer);
+    sse_encode_list_String(self.pinnedWorkspaceIds, serializer);
   }
 
   @protected

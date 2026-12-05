@@ -53,6 +53,10 @@ Future<void> main(List<String> args) async {
   final primary =
       rows.firstWhere((row) => row['workspace'] == 'primary')['workspaceId']
           as String;
+  final standalone =
+      rows.firstWhere((row) => row['workspace'] == 'standalone')['workspaceId']
+          as String;
+  final hasThreadPins = (inventory['pinned'] as List).isNotEmpty;
   final driver = await FlutterDriver.connect(
     dartVmServiceUrl: endpoint.toString(),
     printCommunication: false,
@@ -87,15 +91,6 @@ Future<void> main(List<String> args) async {
       }
       await Future<void>.delayed(const Duration(milliseconds: 100));
     }
-  }
-
-  Future<void> search([String text = searchText]) async {
-    await driver.tap(
-      find.byValueKey('sidebar-search'),
-      timeout: commandTimeout,
-    );
-    await driver.enterText(text, timeout: commandTimeout);
-    await waitForState('search results', (state) => _hasSearch(state, text));
   }
 
   Future<void> returnToStartPage() async {
@@ -145,13 +140,121 @@ Future<void> main(List<String> args) async {
     final byOwner = <String, int>{};
     for (final event in openResources.values) {
       final owner = event['owner'] as String;
-      if (owner.startsWith('thread-directory:') ||
-          owner.contains('sessionCosts:')) {
+      if (_directoryResource(owner)) {
         final key = '${event['ownership']}/${event['phase']}/$owner';
         byOwner.update(key, (count) => count + 1, ifAbsent: () => 1);
       }
     }
     return byOwner;
+  }
+
+  Future<Map<String, dynamic>> waitForGroupPage({
+    String? text,
+    bool archived = false,
+    int page = 0,
+  }) async {
+    final deadline = DateTime.now().add(commandTimeout);
+    while (true) {
+      final state = await observe();
+      final windows = _windows(state);
+      if (state['projectOrder'] case final List<Object?> order) {
+        final eligible = {
+          for (final row in rows)
+            if (row['archived'] == archived && (row['threads'] as int) > 0)
+              row['workspaceId'] as String,
+        };
+        final expected = text == emptySearch
+            ? const <String>[]
+            : text == sparseSearch
+            ? [primary]
+            : [
+                if (eligible.contains(primary)) primary,
+                for (final id in order.cast<String>())
+                  if (id != primary && eligible.contains(id)) id,
+              ];
+        final pageIds = expected.skip(page * 12).take(12).toList();
+        final group = windows.where((window) => window['grouped'] == true);
+        final rowWindows = windows.where((window) => window['grouped'] != true);
+        final mounted = (state['projectConnectors'] as List).cast<String>();
+        final mountedProjects = mounted
+            .where((id) => id != standalone)
+            .toList();
+        final rowProjects = <String>{...mounted};
+        final ready =
+            group.length == 1 &&
+            (group.single['before'] == null) == (page == 0) &&
+            _sameIds(group.single['workspacePins'] as List, [primary]) &&
+            _sameIds(group.single['workspaceIds'] as List, pageIds) &&
+            group.single['hasNext'] == (expected.length > (page + 1) * 12) &&
+            (pageIds.isEmpty
+                ? mountedProjects.isEmpty
+                : mountedProjects.isNotEmpty &&
+                      mountedProjects.every(pageIds.contains)) &&
+            windows.every(
+              (window) =>
+                  window['search'] == text && window['archived'] == archived,
+            ) &&
+            rowWindows.length == rowProjects.length * (hasThreadPins ? 2 : 1) &&
+            rowProjects.every((id) {
+              final observed = rowWindows.where(
+                (window) => window['project'] == id,
+              );
+              return observed
+                          .where((window) => window['pinnedOnly'] == false)
+                          .length ==
+                      1 &&
+                  observed
+                          .where((window) => window['pinnedOnly'] == true)
+                          .length ==
+                      (hasThreadPins ? 1 : 0);
+            });
+        if (ready) {
+          final expectedRows = switch (text) {
+            emptySearch => 0,
+            sparseSearch => 1,
+            _ => null,
+          };
+          if (expectedRows == null || state['loadedRows'] == expectedRows) {
+            final owners = await collectLifecycle();
+            if (!_pending(owners)) return state;
+          }
+        }
+      } else if (windows.isNotEmpty &&
+          windows.every(
+            (window) =>
+                window['search'] == text && window['archived'] == archived,
+          )) {
+        // Older applications have no group observation or project-order field.
+        return state;
+      }
+      if (DateTime.now().isAfter(deadline)) {
+        throw StateError(
+          'Directory query did not settle for ${text ?? "archive"}, page ${page + 1}: ${jsonEncode(state)}',
+        );
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+  }
+
+  Future<Map<String, Object?>> memory() async {
+    final vm = await driver.serviceClient.getMemoryUsage(driver.appIsolate.id!);
+    final status = File('/proc/$pid/status').readAsStringSync();
+    final rss = RegExp(r'^VmRSS:\s+(\d+)', multiLine: true).firstMatch(status);
+    return {
+      'rssKiB': rss == null ? null : int.parse(rss[1]!),
+      'dartHeapBytes': vm.heapUsage,
+      'dartHeapCapacityBytes': vm.heapCapacity,
+      'dartExternalBytes': vm.externalUsage,
+    };
+  }
+
+  Future<String> search([String text = searchText]) async {
+    await driver.tap(
+      find.byValueKey('sidebar-search'),
+      timeout: commandTimeout,
+    );
+    await driver.enterText(text, timeout: commandTimeout);
+    return text;
   }
 
   Future<Map<String, int>> waitForOwners(Map<String, int> expected) async {
@@ -164,6 +267,18 @@ Future<void> main(List<String> args) async {
               )) ||
           DateTime.now().isAfter(deadline)) {
         return owners;
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+  }
+
+  Future<Map<String, int>> waitForSettledOwners() async {
+    final deadline = DateTime.now().add(commandTimeout);
+    while (true) {
+      final owners = await collectLifecycle();
+      if (!_pending(owners)) return owners;
+      if (DateTime.now().isAfter(deadline)) {
+        throw StateError('Resources still awaiting release: $owners');
       }
       await Future<void>.delayed(const Duration(milliseconds: 100));
     }
@@ -182,12 +297,14 @@ Future<void> main(List<String> args) async {
       );
       report['initial'] = await observe();
       final firstResult = Stopwatch()..start();
+      String? queryText;
+      final activeIds = <String>[];
       switch (mode) {
         case 'expanded':
           await driver.waitFor(project, timeout: commandTimeout);
           await driver.tap(project, timeout: commandTimeout);
         case 'search' || 'search-sparse' || 'search-empty':
-          await search(switch (mode) {
+          queryText = await search(switch (mode) {
             'search-sparse' => sparseSearch,
             'search-empty' => emptySearch,
             _ => searchText,
@@ -198,21 +315,24 @@ Future<void> main(List<String> args) async {
             timeout: commandTimeout,
           );
       }
-      report['opened'] = await waitForState(mode, (state) {
-        final windows = (state['windows'] as List).cast<Map<String, dynamic>>();
-        final ready = switch (mode) {
-          'expanded' => windows.any(
-            (window) =>
-                window['project'] == primary && (window['rows'] as int) > 0,
-          ),
-          'search' => _hasSearch(state),
-          'search-sparse' => _hasSearch(state, sparseSearch),
-          'search-empty' => _hasSearch(state, emptySearch),
-          'archived' => windows.any((window) => window['archived'] == true),
-          _ => (state['projectConnectors'] as List).isNotEmpty,
-        };
-        return ready && (state['viewportHeight'] as num? ?? 0) > 0;
-      });
+      report['opened'] = mode == 'archived' || queryText != null
+          ? await waitForGroupPage(
+              text: queryText,
+              archived: mode == 'archived',
+            )
+          : await waitForState(mode, (state) {
+              final windows = (state['windows'] as List)
+                  .cast<Map<String, dynamic>>();
+              final ready = switch (mode) {
+                'expanded' => windows.any(
+                  (window) =>
+                      window['project'] == primary &&
+                      (window['rows'] as int) > 0,
+                ),
+                _ => (state['projectConnectors'] as List).isNotEmpty,
+              };
+              return ready && (state['viewportHeight'] as num? ?? 0) > 0;
+            });
       report['firstResultUs'] = firstResult.elapsedMicroseconds;
       if (mode == 'expanded' && activeAgents == 0 && cycles == 0) {
         Map<String, dynamic>? ordinaryWindow(Map<String, dynamic> state) =>
@@ -256,6 +376,8 @@ Future<void> main(List<String> args) async {
         final ids = (visible['visibleRows'] as List).cast<String>().take(
           activeAgents,
         );
+        activeIds.addAll(ids);
+        report['activeThreads'] = activeIds;
         for (final (index, id) in ids.indexed) {
           final row = find.byValueKey('thread-row-$id');
           final input = find.byValueKey('composer-input');
@@ -276,10 +398,11 @@ Future<void> main(List<String> args) async {
         }
         await returnToStartPage();
         report['streaming'] = await waitForState('all streams active', (state) {
-          return (state['runningRows'] as List).toSet().containsAll(ids);
+          return _sameSet(state['runningRows'] as List, activeIds);
         });
       }
       await observe('idle');
+      report['samplingStartsAt'] = DateTime.now().toUtc().toIso8601String();
       save();
       for (var round = 1; round <= rounds; round++) {
         await Future<void>.delayed(const Duration(seconds: 3));
@@ -306,8 +429,41 @@ Future<void> main(List<String> args) async {
             [
               (before['runningRows'] as List),
               (after['runningRows'] as List),
-            ].any((running) => running.length != activeAgents)) {
-          throw StateError('Active stream count changed in round $round');
+            ].any((running) => !_sameSet(running, activeIds))) {
+          throw StateError('Active stream identities changed in round $round');
+        }
+      }
+      if (mode == 'archived' || mode == 'search') {
+        File('${output.path}.first-page.png')
+            .writeAsBytesSync(await driver.screenshot());
+        final pages = <Map<String, dynamic>>[];
+        report['workspacePages'] = pages;
+        final next = find.byValueKey('sidebar-workspaces-next');
+        final previous = find.byValueKey('sidebar-workspaces-previous');
+        var state = report['opened'] as Map<String, dynamic>;
+        var page = 0;
+        while (true) {
+          final group = _windows(state)
+              .where((window) => window['grouped'] == true);
+          if (group.isEmpty) break;
+          pages.add(group.single);
+          if (group.single['hasNext'] != true) break;
+          await driver.tap(next, timeout: commandTimeout);
+          state = await waitForGroupPage(
+            text: queryText,
+            archived: mode == 'archived',
+            page: ++page,
+          );
+        }
+        if (page > 0) {
+          await driver.tap(previous, timeout: commandTimeout);
+          final restored = await waitForGroupPage(
+            text: queryText,
+            archived: mode == 'archived',
+            page: page - 1,
+          );
+          report['previousWorkspacePage'] = _windows(restored)
+              .singleWhere((window) => window['grouped'] == true);
         }
       }
 
@@ -328,25 +484,33 @@ Future<void> main(List<String> args) async {
         await returnToStartPage();
         final baseline = await waitForState(
           'two visible conversation rows',
-          (state) => (state['visibleRows'] as List).length >= 2,
+          (state) =>
+              (state['visibleRows'] as List).length >= 2 &&
+              (state['visibleRows'] as List)
+                  .take(2)
+                  .every((id) => (state['rowSessions'] as Map).containsKey(id)),
         );
         report['interactionBaseline'] = baseline;
-        final baselineOwners = await collectLifecycle();
+        final baselineOwners = await waitForSettledOwners();
         report['interactionBaselineOwners'] = baselineOwners;
+        report['interactionBaselineMemory'] = await memory();
         final ids = (baseline['visibleRows'] as List).cast<String>().take(2);
+        final sessionId = (baseline['rowSessions'] as Map)[ids.first] as String;
         final samples = <Map<String, dynamic>>[];
         report['interactions'] = samples;
         for (var cycle = 1; cycle <= cycles; cycle++) {
           await observe('animate', {'fraction': '1'});
           await observe('animate', {'fraction': '0'});
-          await search();
+          await waitForGroupPage(text: await search());
           await driver.tap(
             find.byValueKey('sidebar-search-clear'),
             timeout: commandTimeout,
           );
           await waitForState(
             'unfiltered project',
-            (state) => !_hasSearch(state),
+            (state) => _windows(state).every(
+              (window) => window['search'] == null && window['grouped'] != true,
+            ),
           );
           await driver.tap(project, timeout: commandTimeout);
           await waitForState('folded primary project', (state) {
@@ -355,6 +519,58 @@ Future<void> main(List<String> args) async {
             );
           });
           await driver.tap(project, timeout: commandTimeout);
+          final id = ids.first;
+          final row = find.byValueKey('thread-row-$id');
+          await driver.waitFor(row, timeout: commandTimeout);
+          final wasPinned = (baseline['threadPins'] as List).contains(id);
+          await observe('hover', {'threadId': id});
+          final pin = find.byValueKey('thread-pin-$id');
+          await driver.tap(pin, timeout: commandTimeout);
+          await waitForState('session pin changed', (state) {
+            return (state['threadPins'] as List).contains(id) != wasPinned;
+          });
+          await observe('hover', {'threadId': id});
+          await driver.tap(pin, timeout: commandTimeout);
+          await waitForState('original session pin', (state) {
+            return (state['threadPins'] as List).contains(id) == wasPinned;
+          });
+          await observe('leave');
+          await observe('hover', {'threadId': id});
+          await driver.tap(
+            find.byValueKey('thread-menu-$id'),
+            timeout: commandTimeout,
+          );
+          await driver.tap(
+            find.byValueKey('thread-archive-$id'),
+            timeout: commandTimeout,
+          );
+          await driver.tap(
+            find.byValueKey('thread-archive-confirm'),
+            timeout: commandTimeout,
+          );
+          await waitForState('session left active directory', (state) {
+            return !(_windows(state)
+                .any((window) => (window['threadIds'] as List).contains(id)));
+          });
+          final archive = find.byValueKey('sidebar-archived');
+          await driver.tap(archive, timeout: commandTimeout);
+          final restore = find.byValueKey('thread-restore-$id');
+          await driver.scrollUntilVisible(
+            find.byValueKey('sidebar-project-tree'),
+            restore,
+            dyScroll: -230,
+            timeout: commandTimeout,
+          );
+          await driver.tap(restore, timeout: commandTimeout);
+          await waitForState('restored session left archive', (state) {
+            return _windows(state)
+                    .any((window) => window['archived'] == true) &&
+                !(_windows(
+                  state,
+                ).any((window) => (window['threadIds'] as List).contains(id)));
+          });
+          await driver.tap(archive, timeout: commandTimeout);
+          await observe('animate', {'fraction': '0'});
           for (final id in ids) {
             final row = find.byValueKey('thread-row-$id');
             await driver.waitFor(row, timeout: commandTimeout);
@@ -363,10 +579,24 @@ Future<void> main(List<String> args) async {
               return state['selectedThread'] == id;
             });
           }
+          await driver.waitFor(
+            find.byValueKey('context-usage'),
+            timeout: commandTimeout,
+          );
+          await observe('hover', {'target': 'context'});
+          await waitForState(
+            'context detail open',
+            (state) => state['contextOpen'] == true,
+          );
+          await observe('leave');
+          await waitForState(
+            'context detail closed',
+            (state) => state['contextOpen'] == false,
+          );
           await returnToStartPage();
           await observe('hover', {'threadId': ids.first});
           final hovered = await waitForState('hover cost demand', (state) {
-            return (state['topics'] as Map)['sessionCosts:${ids.first}'] == 1;
+            return (state['topics'] as Map)['sessionCosts:$sessionId'] == 1;
           });
           await observe('leave');
           final settled = await waitForState('original sidebar resources', (
@@ -380,6 +610,7 @@ Future<void> main(List<String> args) async {
             'hovered': hovered,
             'settled': settled,
             'owners': owners,
+            if (cycle % 10 == 0 || cycle == cycles) 'memory': await memory(),
           });
           save();
           if (baselineOwners.length != owners.length ||
@@ -413,10 +644,31 @@ Future<void> main(List<String> args) async {
   }
 }
 
-bool _hasSearch(Map<String, dynamic> state, [String text = searchText]) =>
-    (state['windows'] as List).cast<Map<String, dynamic>>().any(
-      (window) => window['search'] == text,
-    );
+Iterable<Map<String, dynamic>> _windows(Map<String, dynamic> state) =>
+    (state['windows'] as List).cast<Map<String, dynamic>>();
+
+bool _directoryResource(String owner) =>
+    owner == 'thread-directory' ||
+    owner == 'thread-metadata' ||
+    owner == 'thread-metadata-demand' ||
+    owner == 'sidebar-workspace-groups' ||
+    owner.startsWith('thread-directory:') ||
+    owner.startsWith('costs:') ||
+    owner.contains('sessionCosts:');
+
+bool _pending(Map<String, int> owners) => owners.keys.any(
+  (name) =>
+      name.contains('/releaseRequested/') ||
+      name.contains('/releaseFailed/') ||
+      name.contains('/releaseRetried/'),
+);
+
+bool _sameIds(List left, List right) =>
+    left.length == right.length &&
+    left.indexed.every((entry) => entry.$2 == right[entry.$1]);
+
+bool _sameSet(List left, List right) =>
+    left.length == right.length && left.toSet().containsAll(right);
 
 String _resourceSignature(Map<String, dynamic> state) {
   final topics =
@@ -428,6 +680,9 @@ String _resourceSignature(Map<String, dynamic> state) {
   return jsonEncode([
     state['commandObservers'],
     state['selectedThread'],
+    state['transientFrameCallbacks'],
+    state['mountedRows'],
+    state['visibleRows'],
     topics,
     windows,
   ]);

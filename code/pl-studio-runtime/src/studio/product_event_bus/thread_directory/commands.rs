@@ -399,8 +399,10 @@ impl ProductEventBus {
             for id in &delta.thread_deletions {
                 index.delete_thread(id);
             }
-            let project_search_changed =
-                project_changed && index.update_projects(&project_upserts, &delta.project_removals);
+            let project_search_changed = project_changed
+                && index.update_projects(&project_upserts, &delta.project_removals, |record| {
+                    super::super::project::is_public_project(self.store.paths(), record)
+                });
             let mut writer_delta = delta.clone();
             writer_delta.session_upserts = frozen_sessions.into_values().collect();
             writer_delta.agent_upserts = frozen_agents.values().cloned().collect();

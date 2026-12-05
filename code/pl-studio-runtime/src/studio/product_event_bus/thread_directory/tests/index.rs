@@ -8,6 +8,7 @@ pub(super) fn memory_index(rows: &[SessionDirectoryRow]) -> ThreadDirectoryIndex
             .collect(),
         rows.iter().map(agent_from_row).collect(),
         &[],
+        &std::collections::HashSet::new(),
     )
 }
 
@@ -110,50 +111,94 @@ fn cold_archived_and_distinct_child_metadata_are_memory_facts() {
 }
 
 #[test]
-fn workspace_search_pages_matching_groups_and_only_scans_the_requested_partition() {
-    let mut rows: Vec<_> = (0..200)
-        .map(|n| row(&format!("unrelated-{n}"), "unrelated", n))
+fn workspace_search_pages_global_pins_and_current_projects_without_projecting_rows() {
+    let projects: Vec<_> = (0..36)
+        .map(|n| {
+            let mut record = project(&format!("p-{n:02}"), "Project", "/workspace");
+            record.updated_at = n;
+            workspace(&record)
+        })
         .collect();
-    let mut target = row("target", "target-project", 300);
-    target.title = "Needle in a session title".into();
-    rows.push(target.clone());
+    let mut standalone = project("standalone", "Needle", "/standalone");
+    standalone.kind = crate::WorkspaceKind::Standalone;
+    let empty = workspace(&project("empty", "Needle project", "/empty"));
+    let mut rows: Vec<_> = (0..36)
+        .map(|n| row(&format!("conversation-{n:02}"), &format!("p-{n:02}"), n))
+        .collect();
+    rows[35].title = "Sparse needle".into();
+    rows.push(row("solo", "standalone", 100));
     let mut index = memory_index(&rows);
-    index
-        .projects
-        .insert("unrelated".into(), "unrelated".into());
-    index
-        .projects
-        .insert("target-project".into(), "unrelated label".into());
-    index
-        .projects
-        .insert("empty-project".into(), "needle in project label".into());
+    index.update_projects(&projects, &[], |_| true);
+    index.update_projects(&[workspace(&standalone), empty.clone()], &[], |_| true);
+
     let mut query = ThreadDirectoryQuery {
-        search: Some("Needle".into()),
         group_by_workspace: true,
+        pinned_workspace_ids: vec!["p-00".into(), "standalone".into()],
         ..Default::default()
     };
-    let (first, cursor) = index.matching_workspaces(&query, None, 1);
-    assert_eq!(first, ["target-project"]);
-    let cursor = ThreadDirectoryCursor::decode(&cursor.unwrap()).unwrap();
-    let (last, cursor) = index.matching_workspaces(&query, Some(&cursor.id), 1);
-    assert_eq!(last, ["empty-project"]);
-    assert!(cursor.is_none());
-    query.archived = true;
-    assert!(index.matching_workspaces(&query, None, 12).0.is_empty());
+    let mut pages = Vec::new();
+    let mut before = None;
+    loop {
+        let (ids, next, metrics) = index.matching_workspaces(&query, before.as_ref(), 12);
+        assert!(metrics.visited <= 13);
+        assert!(metrics.scanned <= 13);
+        pages.extend(ids);
+        let Some(next) = next else { break };
+        assert!(ThreadDirectoryCursor::decode(&next).is_none());
+        before = Some(WorkspaceDirectoryCursor::decode(&next).unwrap());
+    }
+    assert_eq!(
+        pages,
+        std::iter::once("p-00".to_string())
+            .chain((1..36).rev().map(|n| format!("p-{n:02}")))
+            .collect::<Vec<_>>()
+    );
 
-    target.archived = true;
-    index.insert_session(session_from_row(&target));
+    query.search = Some("NEEDLE".into());
     assert_eq!(
         index.matching_workspaces(&query, None, 12).0,
-        ["target-project"]
+        ["p-35", "empty"]
     );
-    query.group_by_workspace = false;
-    query.workspace_id = Some("target-project".into());
-    let (archived, _, metrics) = index.query(&query, None, 20);
-    assert_eq!(archived, vec![target]);
-    assert_eq!(metrics.scanned, 1);
-    index.delete_thread("target");
-    assert_eq!(index.query(&query, None, 20).2.scanned, 0);
+    query.search = Some("no result".into());
+    assert!(index.matching_workspaces(&query, None, 12).0.is_empty());
+
+    query.search = Some("needle".into());
+    query.archived = true;
+    assert!(index.matching_workspaces(&query, None, 12).0.is_empty());
+    let mut archived = session_from_row(&rows[35]);
+    archived.archived = true;
+    index.insert_session(archived);
+    assert_eq!(index.matching_workspaces(&query, None, 12).0, ["p-35"]);
+    index.insert_session(session_from_row(&rows[35]));
+    assert!(index.matching_workspaces(&query, None, 12).0.is_empty());
+
+    let removed = crate::studio::store::directory::ProjectRemoval {
+        workspace_id: empty.id.clone(),
+        session_ids: vec![],
+        closed_at: 100,
+    };
+    index.update_projects(&[], &[removed], |_| true);
+    query.archived = false;
+    assert_eq!(index.matching_workspaces(&query, None, 12).0, ["p-35"]);
+    let mut historical = session_from_row(&rows[34]);
+    historical.workspace_id = empty.id.clone();
+    historical.archived = true;
+    index.insert_session(historical);
+    let historical_query = ThreadDirectoryQuery {
+        workspace_id: Some(empty.id.clone()),
+        search: query.search.clone(),
+        archived: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        index.query(&historical_query, None, 12).0[0].thread_id,
+        rows[34].thread_id
+    );
+    index.update_projects(&[empty], &[], |_| true);
+    assert_eq!(
+        index.matching_workspaces(&query, None, 12).0,
+        ["p-35", "empty"]
+    );
 }
 
 #[test]
@@ -273,6 +318,7 @@ fn repeated_cold_session_and_archive_keep_one_order_key_and_reverse_lookup() {
         vec![session_from_row(&root), newer.clone()],
         vec![agent_from_row(&root)],
         &[],
+        &std::collections::HashSet::new(),
     );
     assert_eq!(index.order.len(), 1);
     newer.archived = true;
@@ -289,7 +335,8 @@ fn repeated_cold_session_and_archive_keep_one_order_key_and_reverse_lookup() {
 fn cold_orphan_members_never_enter_reverse_indexes_or_close_projection() {
     let mut orphan = agent_from_row(&row("orphan", "p1", 1));
     orphan.explicitly_closed = true;
-    let index = ThreadDirectoryIndex::new(vec![], vec![orphan], &[]);
+    let index =
+        ThreadDirectoryIndex::new(vec![], vec![orphan], &[], &std::collections::HashSet::new());
     assert!(index.agent_to_session.is_empty());
     assert!(index.thread_to_session.is_empty());
     assert!(index.explicitly_closed.is_empty());

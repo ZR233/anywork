@@ -52,7 +52,7 @@ final _sessionCostsDemandProvider = Provider.autoDispose
         owner: 'costs:$sessionId',
       );
       // Acquiring the topic installs its mirror before the first read.
-      return client.sessionCosts(sessionId);
+      return client.existingSessionCosts(sessionId)!;
     });
 
 /// Mounted details share the demand while their read-only state is refreshed.

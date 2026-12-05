@@ -21,7 +21,9 @@ use crate::studio::records::{
     AcpDirectoryTitle, AcpPeerTitle, AcpTitleLabel, AgentDirectoryRecord, SessionDirectoryRecord,
     row_projection, thread_projection,
 };
-use crate::studio::store::directory::{DirectoryDelta, ThreadDirectoryCursor};
+use crate::studio::store::directory::{
+    DirectoryDelta, ThreadDirectoryCursor, WorkspaceDirectoryCursor,
+};
 use crate::{
     StudioAgentActivity, StudioAgentDirectoryData, StudioAgentDirectoryEntry,
     StudioAgentDirectoryState, StudioProductEventEnvelope, StudioProductEventKind,
@@ -81,6 +83,12 @@ impl Drop for ThreadMetadataSignal {
 struct DirectoryReadMetrics {
     scanned: usize,
     materialized: usize,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct WorkspaceReadMetrics {
+    visited: usize,
+    scanned: usize,
 }
 
 #[derive(Debug)]
@@ -163,22 +171,19 @@ impl ProductEventBus {
                 .before
                 .as_deref()
                 .map(|value| {
-                    ThreadDirectoryCursor::decode(value)
-                        .filter(|cursor| cursor.sort_time == 0)
-                        .ok_or_else(|| {
-                            StudioError::invalid_argument("Invalid workspace page boundary")
-                        })
+                    WorkspaceDirectoryCursor::decode(value).ok_or_else(|| {
+                        StudioError::invalid_argument("Invalid workspace page boundary")
+                    })
                 })
                 .transpose()?;
+            let lock_wait_started = std::time::Instant::now();
             let index = self
                 .thread_index
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let (workspace_ids, next_cursor) = index.matching_workspaces(
-                &query,
-                cursor.as_ref().map(|cursor| cursor.id.as_str()),
-                window.limit as usize,
-            );
+            let lock_acquired = std::time::Instant::now();
+            let (workspace_ids, next_cursor, metrics) =
+                index.matching_workspaces(&query, cursor.as_ref(), window.limit as usize);
             let frame = ThreadDirectoryFrame {
                 query,
                 window: window.clone(),
@@ -188,6 +193,14 @@ impl ProductEventBus {
                 next_cursor,
             };
             drop(index);
+            tracing::trace!(target: "studio_directory_profile",
+                visited_workspaces = metrics.visited,
+                scanned = metrics.scanned,
+                materialized = 0,
+                matched_workspaces = frame.workspace_ids.len(),
+                lock_wait_micros = lock_acquired.duration_since(lock_wait_started).as_micros() as u64,
+                lock_held_micros = lock_acquired.elapsed().as_micros() as u64,
+                "read workspace directory window");
             Self::check_frame_size(&frame)?;
             return Ok(frame);
         }
@@ -247,10 +260,12 @@ impl ProductEventBus {
         cursor: Option<&str>,
         limit: usize,
     ) -> Result<StudioThreadDirectoryPage> {
-        anyhow::ensure!(
-            !query.group_by_workspace,
-            "Workspace groups require a directory window"
-        );
+        if query.group_by_workspace {
+            return Err(StudioError::invalid_argument(
+                "Workspace groups require a directory window",
+            )
+            .into());
+        }
         let limit = limit.clamp(1, ThreadDirectoryWindow::MAX_LIMIT as usize) as u32;
         let read = self.read_threads_window_inner(
             query,

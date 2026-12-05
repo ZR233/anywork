@@ -544,7 +544,8 @@ class DirectoryQuery {
     this.filter = DirectoryFilter.all,
     this.groupByWorkspace = false,
   }) : threadIds = null,
-       excludedThreadIds = const [];
+       excludedThreadIds = const [],
+       pinnedWorkspaceIds = const [];
 
   factory DirectoryQuery.withThreadIds({
     String? workspaceId,
@@ -554,6 +555,7 @@ class DirectoryQuery {
     bool groupByWorkspace = false,
     Iterable<String>? threadIds,
     Iterable<String> excludedThreadIds = const [],
+    Iterable<String> pinnedWorkspaceIds = const [],
   }) {
     return DirectoryQuery._(
       workspaceId: workspaceId,
@@ -561,6 +563,10 @@ class DirectoryQuery {
       archived: archived,
       filter: filter,
       groupByWorkspace: groupByWorkspace,
+      pinnedWorkspaceIds: _normalizeDirectoryIds(
+        pinnedWorkspaceIds,
+        'pinnedWorkspaceIds',
+      ),
       threadIds: threadIds == null
           ? null
           : _normalizeDirectoryIds(threadIds, 'threadIds'),
@@ -577,6 +583,7 @@ class DirectoryQuery {
     required this.archived,
     required this.filter,
     required this.groupByWorkspace,
+    required this.pinnedWorkspaceIds,
     required this.threadIds,
     required this.excludedThreadIds,
   });
@@ -588,6 +595,7 @@ class DirectoryQuery {
   final bool archived;
   final DirectoryFilter filter;
   final bool groupByWorkspace;
+  final List<String> pinnedWorkspaceIds;
   final List<String>? threadIds;
   final List<String> excludedThreadIds;
 
@@ -599,6 +607,7 @@ class DirectoryQuery {
       archived == other.archived &&
       filter == other.filter &&
       groupByWorkspace == other.groupByWorkspace &&
+      _stringListsEqual(pinnedWorkspaceIds, other.pinnedWorkspaceIds) &&
       _stringListsEqual(threadIds, other.threadIds) &&
       _stringListsEqual(excludedThreadIds, other.excludedThreadIds);
 
@@ -609,6 +618,7 @@ class DirectoryQuery {
     archived,
     filter,
     groupByWorkspace,
+    Object.hashAll(pinnedWorkspaceIds),
     threadIds == null,
     Object.hashAll(threadIds ?? const <String>[]),
     Object.hashAll(excludedThreadIds),

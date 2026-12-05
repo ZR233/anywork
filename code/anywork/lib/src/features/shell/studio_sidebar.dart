@@ -160,6 +160,8 @@ class _SidebarState extends ConsumerState<_Sidebar> {
       workspaceGroupsBuilder: (selection, builder, onPageChanged) =>
           SidebarWorkspaceGroups(
             selection: selection,
+            pinnedWorkspaceIds: pinnedProjects,
+            projectOrder: state.projectIds,
             builder: builder,
             onPageChanged: onPageChanged,
           ),

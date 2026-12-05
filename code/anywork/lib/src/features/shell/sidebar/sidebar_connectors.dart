@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import 'package:anywork_client/studio_client.dart';
-import 'package:flutter/foundation.dart' show setEquals;
+import 'package:flutter/foundation.dart' show listEquals, setEquals;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -61,19 +61,24 @@ class SidebarWorkspaceGroups extends ConsumerStatefulWidget {
   const SidebarWorkspaceGroups({
     super.key,
     required this.selection,
+    required this.pinnedWorkspaceIds,
+    required this.projectOrder,
     required this.builder,
     required this.onPageChanged,
   });
 
   final SidebarQuerySelection selection;
+  final Iterable<String> pinnedWorkspaceIds;
+  final List<String> projectOrder;
   final Widget Function(List<String>) builder;
   final VoidCallback onPageChanged;
 
-  DirectoryQuery get query => DirectoryQuery(
+  DirectoryQuery get query => DirectoryQuery.withThreadIds(
     search: selection.search,
     archived: selection.archived,
     filter: selection.filter,
     groupByWorkspace: true,
+    pinnedWorkspaceIds: pinnedWorkspaceIds,
   );
 
   @override
@@ -88,7 +93,10 @@ class _SidebarWorkspaceGroupsState
   @override
   void didUpdateWidget(SidebarWorkspaceGroups oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.query != widget.query) _boundaries.clear();
+    if (oldWidget.query != widget.query ||
+        !listEquals(oldWidget.projectOrder, widget.projectOrder)) {
+      _boundaries.clear();
+    }
   }
 
   void _changePage(VoidCallback change) {

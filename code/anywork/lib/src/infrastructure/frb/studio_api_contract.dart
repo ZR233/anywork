@@ -1028,6 +1028,7 @@ class FrbStudioTransport
           threadIds: query.threadIds,
           excludedThreadIds: query.excludedThreadIds,
           groupByWorkspace: query.groupByWorkspace,
+          pinnedWorkspaceIds: query.pinnedWorkspaceIds,
         ),
         window: frb_directory_types.BridgeThreadDirectoryWindow(
           before: window.before,

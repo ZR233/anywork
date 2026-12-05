@@ -13,7 +13,7 @@ use super::StudioRuntime;
 use super::pull_observation::{PullObservation, PullStep};
 use crate::StudioProductTopic;
 use crate::studio::product_event_bus::{ProductEventBus, ProductTopicSignal, ThreadMetadataSignal};
-use crate::studio::store::directory::ThreadDirectoryCursor;
+use crate::studio::store::directory::{ThreadDirectoryCursor, WorkspaceDirectoryCursor};
 
 #[derive(Clone)]
 pub struct ThreadsObservation {
@@ -75,11 +75,13 @@ impl ThreadsObservation {
     ) -> Result<Self> {
         let query = query.normalized()?;
         window.validate()?;
-        if window
-            .before
-            .as_ref()
-            .is_some_and(|before| ThreadDirectoryCursor::decode(before).is_none())
-        {
+        if window.before.as_ref().is_some_and(|before| {
+            if query.group_by_workspace {
+                WorkspaceDirectoryCursor::decode(before).is_none()
+            } else {
+                ThreadDirectoryCursor::decode(before).is_none()
+            }
+        }) {
             return Err(StudioError::invalid_argument("Invalid directory boundary").into());
         }
         // Registration precedes every initial read, including an empty result.

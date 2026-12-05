@@ -16,6 +16,7 @@ pub struct BridgeThreadDirectoryQuery {
     pub thread_ids: Option<Vec<String>>,
     pub excluded_thread_ids: Vec<String>,
     pub group_by_workspace: bool,
+    pub pinned_workspace_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone)]

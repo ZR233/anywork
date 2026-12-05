@@ -1944,31 +1944,48 @@ class DemoStudioTransport extends StudioTransport
             .where((row) => _matchesDirectoryQuery(query, row, projects))
             .toList()
           ..sort(SessionDirectoryRow.compareDirectoryOrder);
-    final offset = window.before == null
-        ? 0
-        : int.tryParse(window.before!) ??
-              (throw ArgumentError.value(window.before, 'before'));
-    if (offset < 0) throw ArgumentError.value(window.before, 'before');
     final search = query.search?.trim().toLowerCase() ?? '';
+    final matchingWorkspaces = matching.map((row) => row.workspaceId).toSet();
+    final matchingProjects = projects.where(
+      (project) =>
+          !project.isStandalone &&
+          (matchingWorkspaces.contains(project.id) ||
+              (!query.archived &&
+                  query.filter == DirectoryFilter.all &&
+                  search.isNotEmpty &&
+                  '${project.name} ${project.path}'.toLowerCase().contains(
+                    search,
+                  ))),
+    );
+    final pinned = query.pinnedWorkspaceIds.toSet();
     final ids = query.groupByWorkspace
-        ? ({
-            for (final row in matching) row.workspaceId,
-            if (!query.archived &&
-                query.filter == DirectoryFilter.all &&
-                search.isNotEmpty)
-              for (final project in projects)
-                if ('${project.name} ${project.path}'.toLowerCase().contains(
-                  search,
-                ))
-                  project.id,
-          }.toList()..sort((a, b) => b.compareTo(a)))
+        ? [
+            for (final project in matchingProjects)
+              if (pinned.contains(project.id)) project.id,
+            for (final project in matchingProjects)
+              if (!pinned.contains(project.id)) project.id,
+          ]
         : matching.map((row) => row.threadId).toList();
+    final before = window.before;
+    final offset = switch (before) {
+      null => 0,
+      _ when query.groupByWorkspace && before.startsWith('demo-workspaces:') =>
+        ids.indexOf(before.substring('demo-workspaces:'.length)) + 1,
+      _ when !query.groupByWorkspace => int.tryParse(before) ?? -1,
+      _ => -1,
+    };
+    if (offset < 0) throw ArgumentError.value(before, 'before');
     final selectedIds = ids.skip(offset).take(window.limit).toList();
     final threadIds = query.groupByWorkspace ? const <String>[] : selectedIds;
     final workspaceIds = query.groupByWorkspace
         ? selectedIds
         : const <String>[];
     final nextOffset = offset + selectedIds.length;
+    final nextCursor = nextOffset >= ids.length
+        ? null
+        : query.groupByWorkspace
+        ? 'demo-workspaces:${selectedIds.last}'
+        : '$nextOffset';
     final stamp = _demoStamp('thread-directory', _threadDirectoryRevision);
     _checkDemoFrameSize({
       'query': {
@@ -1979,12 +1996,13 @@ class DemoStudioTransport extends StudioTransport
         'threadIds': query.threadIds,
         'excludedThreadIds': query.excludedThreadIds,
         'groupByWorkspace': query.groupByWorkspace,
+        'pinnedWorkspaceIds': query.pinnedWorkspaceIds,
       },
       'window': {'before': window.before, 'limit': window.limit},
       'stamp': _demoStampWireFields(stamp),
       'threadIds': threadIds,
       'workspaceIds': workspaceIds,
-      'nextCursor': nextOffset < ids.length ? '$nextOffset' : null,
+      'nextCursor': nextCursor,
     });
     return ThreadDirectoryFrame(
       query: query,
@@ -1992,7 +2010,7 @@ class DemoStudioTransport extends StudioTransport
       stamp: stamp,
       threadIds: threadIds,
       workspaceIds: workspaceIds,
-      nextCursor: nextOffset < ids.length ? '$nextOffset' : null,
+      nextCursor: nextCursor,
     );
   }
 

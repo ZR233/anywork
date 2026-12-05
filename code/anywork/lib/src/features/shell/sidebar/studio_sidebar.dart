@@ -270,15 +270,11 @@ class _StudioSidebarState extends State<StudioSidebar> {
                             ),
                           ),
                           if (_filtered)
-                            widget.workspaceGroupsBuilder(_selection, (
-                              matches,
-                            ) {
-                              final allowed = matches.toSet();
-                              return _projectGroup([
-                                for (final id in [...pinned, ...ordinary])
-                                  if (allowed.contains(id)) id,
-                              ]);
-                            }, _scrollToStart)
+                            widget.workspaceGroupsBuilder(
+                              _selection,
+                              _projectGroup,
+                              _scrollToStart,
+                            )
                           else
                             _projectGroup([...pinned, ...ordinary]),
                           const SliverToBoxAdapter(child: Divider(height: 20)),
@@ -363,9 +359,6 @@ class _StudioSidebarState extends State<StudioSidebar> {
         if (collapsed.isNotEmpty) yield _collapsedProjects(collapsed);
         collapsed = <String>[];
         yield _projectStructure(id, (project, structure) {
-          if (!_showProject(project, structure)) {
-            return const SliverToBoxAdapter();
-          }
           return SliverMainAxisGroup(
             slivers: [
               SliverToBoxAdapter(
@@ -431,28 +424,6 @@ class _StudioSidebarState extends State<StudioSidebar> {
     empty,
     builder,
   );
-
-  bool _showProject(StudioProject project, SidebarProjectStructure structure) {
-    final window = structure.window;
-    final pinned = structure.pinnedWindow;
-    if (!_filtered ||
-        !window.loaded ||
-        window.loading ||
-        window.error != null ||
-        window.threadIds.isNotEmpty ||
-        (pinned != null &&
-            (!pinned.loaded ||
-                pinned.loading ||
-                pinned.error != null ||
-                pinned.threadIds.isNotEmpty))) {
-      return true;
-    }
-    return !_archived &&
-        _filter == DirectoryFilter.all &&
-        '${project.name} ${project.path}'.toLowerCase().contains(
-          _querySearch.trim().toLowerCase(),
-        );
-  }
 
   Widget _threads(StudioProject project, SidebarProjectStructure structure) {
     final window = structure.window;

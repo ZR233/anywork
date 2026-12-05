@@ -60,16 +60,22 @@ Widget _host(Widget child, {double scale = 1, double width = 300}) =>
 Widget _sidebar({
   List<String> projectIds = const ['p'],
   String? selectedProjectId = 'p',
+  String? standaloneProjectId,
+  Set<String> pinnedProjectIds = const {},
 }) => StudioSidebar(
   workspaceGroupsBuilder: (selection, builder, onPageChanged) =>
       SidebarWorkspaceGroups(
         selection: selection,
+        pinnedWorkspaceIds: pinnedProjectIds,
+        projectOrder: projectIds,
         builder: builder,
         onPageChanged: onPageChanged,
       ),
   data: SidebarData(
     projectIds: projectIds,
     selectedProjectId: selectedProjectId,
+    standaloneProjectId: standaloneProjectId,
+    pinnedProjectIds: pinnedProjectIds,
   ),
   projectStructureBuilder: (context, projectId, selection, empty, builder) =>
       SidebarProjectConnector(
@@ -383,7 +389,25 @@ void main() {
             path: '/projects/$index',
           ),
       ];
-      final transport = _Transport();
+      const standalone = StudioProject(
+        id: 'standalone',
+        kind: WorkspaceKind.standalone,
+        name: 'Standalone',
+        path: '/standalone',
+      );
+      const empty = StudioProject(
+        id: 'empty',
+        name: 'Label only',
+        path: '/empty',
+      );
+      final transport = _Transport()
+        ..directoryProjects = [...projects.reversed, empty, standalone]
+        ..seedThread(
+          _row('independent').copyWith(
+            workspaceId: standalone.id,
+            title: 'Specific conversation',
+          ),
+        );
       for (var index = 0; index < projects.length; index++) {
         transport.seedThread(
           _row('project-session-$index').copyWith(
@@ -400,7 +424,10 @@ void main() {
         statisticsFeed: const TestStatisticsFeedPort(),
       );
       graph.client.project.applyProjectDirectory(
-        ProjectDirectoryState(revision: 1, values: projects),
+        ProjectDirectoryState(
+          revision: 1,
+          values: [...projects, empty, standalone],
+        ),
       );
       addTearDown(() async {
         await tester.pumpWidget(const SizedBox.shrink());
@@ -418,15 +445,26 @@ void main() {
             _sidebar(
               projectIds: projects.map((project) => project.id).toList(),
               selectedProjectId: null,
+              standaloneProjectId: standalone.id,
+              pinnedProjectIds: const {'p-0'},
             ),
           ),
         ),
       );
-      final mounted = find.byType(SidebarProjectConnector);
+      final mounted = find.byWidgetPredicate(
+        (widget) =>
+            widget is SidebarProjectConnector &&
+            widget.projectId != standalone.id,
+      );
       expect(mounted.evaluate().length, lessThan(25));
       expect(find.text('Project 0'), findsOneWidget);
       expect(find.text('Project 79'), findsNothing);
-      expect(transport.openedDirectoryQueries, isEmpty);
+      expect(
+        transport.openedDirectoryQueries.every(
+          (query) => query.workspaceId == standalone.id,
+        ),
+        isTrue,
+      );
 
       final search = find.byKey(const ValueKey('sidebar-search'));
       final client = graph.client.threadDirectory;
@@ -446,7 +484,12 @@ void main() {
       await searchFor('no matching conversation');
       expect(groups()!.workspaceIds, isEmpty);
       expect(mounted, findsNothing);
-      expect(client.observedWindows, hasLength(1));
+      expect(
+        client.observedWindows.where(
+          (frame) => frame.query.workspaceId != standalone.id,
+        ),
+        hasLength(1),
+      );
 
       await searchFor('Specific conversation');
       expect(groups()!.workspaceIds, ['p-79']);
@@ -459,7 +502,13 @@ void main() {
         'offscreen project search result',
       );
       expect(mounted, findsOneWidget);
-      expect(client.observedWindows, hasLength(2));
+      await searchFor('Label only');
+      expect(groups()!.workspaceIds, ['empty']);
+      await pumpClientUntil(
+        tester,
+        () => find.text('Label only').evaluate().isNotEmpty,
+        'matching project header without a session',
+      );
 
       await tester.tap(find.byKey(const ValueKey('sidebar-search-clear')));
       await tester.tap(find.byKey(const ValueKey('sidebar-archived')));
@@ -468,27 +517,52 @@ void main() {
         () => groups()?.query.archived == true,
         'archive workspace page',
       );
-      final firstPage = groups()!.workspaceIds;
-      expect(firstPage, hasLength(12));
-      expect(groups()!.nextCursor, isNotNull);
+      final expected = [
+        'p-0',
+        for (var index = 29; index > 0; index--) 'p-$index',
+      ];
       final next = find.byKey(const ValueKey('sidebar-workspaces-next'));
+      final previous = find.byKey(
+        const ValueKey('sidebar-workspaces-previous'),
+      );
+      for (var page = 0; page < 3; page++) {
+        final ids = expected.skip(page * 12).take(12).toList();
+        await pumpClientUntil(
+          tester,
+          () => groups()?.workspaceIds.firstOrNull == ids.first,
+          'archive workspace page ${page + 1}',
+        );
+        expect(groups()!.workspaceIds, ids);
+        final firstProject = projects.firstWhere(
+          (project) => project.id == ids.first,
+        );
+        await pumpClientUntil(
+          tester,
+          () => find.text(firstProject.name).evaluate().isNotEmpty,
+          'first visible project on archive page ${page + 1}',
+        );
+        expect(
+          mounted
+              .evaluate()
+              .map((element) {
+                return (element.widget as SidebarProjectConnector).projectId;
+              })
+              .every(ids.contains),
+          isTrue,
+        );
+        if (page < 2) {
+          await tester.ensureVisible(next);
+          await tester.tap(next);
+        }
+      }
+      expect(tester.widget<IconButton>(next).onPressed, isNull);
+      await tester.tap(previous);
       await pumpClientUntil(
         tester,
-        () => next.evaluate().isNotEmpty,
-        'archive page controls',
+        () => groups()?.workspaceIds.firstOrNull == expected[12],
+        'previous archive page',
       );
-      await tester.ensureVisible(next);
-      await tester.tap(next);
-      await pumpClientUntil(
-        tester,
-        () => groups()?.window.before != null && groups() != null,
-        'next archive workspace page',
-      );
-      expect(
-        groups()!.workspaceIds.toSet().intersection(firstPage.toSet()),
-        isEmpty,
-      );
-      expect(client.observedWindows.length, lessThanOrEqualTo(13));
+      expect(groups()!.workspaceIds, expected.skip(12).take(12));
     },
   );
 
@@ -1090,7 +1164,9 @@ void main() {
 
 final class _Transport extends RecordingDemoTransport
     with DirectoryFeedFixture {
-  _Transport({super.lifecycleRoot});
+  _Transport({super.lifecycleRoot}) {
+    directoryProjects = const [_project];
+  }
 
   @override
   ClientScope get lifecycleScope => contentScope;

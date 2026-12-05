@@ -118,9 +118,32 @@ async fn off_window_metadata_and_project_changes_recompute_membership_order_and_
     renamed_project.path = "/workspace/find-me".into();
     renamed_project.updated_at = 2;
     let before_project = query(&events, &ThreadDirectoryQuery::default(), None, 1)?.stamp;
+    let grouped = ThreadDirectoryQuery {
+        search: Some("find me".into()),
+        archived: true,
+        group_by_workspace: true,
+        ..Default::default()
+    };
+    let window = ThreadDirectoryWindow {
+        before: None,
+        limit: 12,
+    };
+    let mut directory_signal =
+        events.subscribe_topic_signal(&crate::StudioProductTopic::ThreadDirectory);
+    directory_signal.mark_current();
+    assert!(
+        events
+            .read_threads_window(&grouped, &window, "owner-test")?
+            .workspace_ids
+            .is_empty()
+    );
     events
         .apply_project_delta(&[workspace(&renamed_project)], &[])
         .await?;
+    assert!(futures::poll!(Box::pin(directory_signal.changed())).is_ready());
+    let group_result = events.read_threads_window(&grouped, &window, "owner-test")?;
+    assert_eq!(group_result.workspace_ids, ["p2"]);
+    assert!(group_result.thread_ids.is_empty());
     let project_query = ThreadDirectoryQuery {
         search: Some("find me".into()),
         archived: true,
@@ -129,6 +152,8 @@ async fn off_window_metadata_and_project_changes_recompute_membership_order_and_
     let project_result = query(&events, &project_query, None, 10)?;
     assert_eq!(project_result.rows[0].thread_id, "c");
     assert!(project_result.stamp.revision > before_project.revision);
+    assert_eq!(group_result.stamp.revision, project_result.stamp.revision);
+    assert!(events.query_threads(&grouped, None, 12).await.is_err());
     assert!(
         events
             .apply_project_delta(&[workspace(&renamed_project)], &[])

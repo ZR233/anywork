@@ -55,6 +55,8 @@ void main() {
       ScrollController? controller;
       final mountedRows = <String, Rect?>{};
       final projects = <String>[];
+      Rect? contextReadout;
+      var contextOpen = false;
       void visit(Element element) {
         final widget = element.widget;
         if (widget.key == const ValueKey('sidebar-project-tree')) {
@@ -68,6 +70,10 @@ void main() {
           mountedRows[widget.threadId] = globalRect(element.renderObject);
         } else if (widget is SidebarProjectConnector) {
           projects.add(widget.projectId);
+        } else if (widget.key == const ValueKey('context-usage')) {
+          contextReadout = globalRect(element.renderObject);
+        } else if (widget.key == const ValueKey('context-usage-detail')) {
+          contextOpen = true;
         }
         element.visitChildren(visit);
       }
@@ -95,9 +101,11 @@ void main() {
           );
           return ServiceExtensionResponse.result('{}');
         case 'hover':
-          final target = mountedRows[parameters['threadId']]?.center;
+          final target = parameters['target'] == 'context'
+              ? contextReadout?.center
+              : mountedRows[parameters['threadId']]?.center;
           if (target == null) {
-            throw StateError('The requested sidebar row is not mounted');
+            throw StateError('The requested hover target is not mounted');
           }
           WidgetsBinding.instance.handlePointerEvent(
             PointerHoverEvent(
@@ -122,6 +130,10 @@ void main() {
           ? controller!.position
           : null;
       final topics = graph.client.channels.activeTopicRefCountViews();
+      final metadata = {
+        for (final id in mountedRows.keys)
+          id: ?graph.client.threadDirectory.observedThread(id),
+      };
       final visible = <String>[
         if (bounds != null)
           for (final MapEntry(key: id, value: rect) in mountedRows.entries)
@@ -135,7 +147,19 @@ void main() {
           'maxExtent': geometry?.maxScrollExtent,
           'mountedRows': mountedRows.keys.toList()..sort(),
           'visibleRows': visible..sort(),
-          'projectConnectors': projects..sort(),
+          'projectConnectors': projects,
+          'contextOpen': contextOpen,
+          'threadPins':
+              graph.client.settings.state.canonical?.general.pinnedThreadIds,
+          'projectOrder': [
+            for (final project
+                in graph.client.project.state.projects?.values ??
+                    const <StudioProject>[])
+              if (!project.isStandalone) project.id,
+          ],
+          'rowSessions': {
+            for (final row in metadata.values) row.threadId: row.sessionId,
+          },
           'windows': [
             for (final window in windows)
               {
@@ -148,6 +172,9 @@ void main() {
                 'limit': window.window.limit,
                 'rows': window.threadIds.length,
                 'workspaces': window.workspaceIds.length,
+                'workspaceIds': window.workspaceIds,
+                'threadIds': window.threadIds,
+                'workspacePins': window.query.pinnedWorkspaceIds,
                 'hasNext': window.nextCursor != null,
               },
           ],
@@ -159,10 +186,11 @@ void main() {
           'commandObservers': graph.client.threadCommands.source.observerCount,
           'selectedThread': graph.client.selection.state.selectedThreadId,
           'runningRows': [
-            for (final id in mountedRows.keys)
-              if (graph.client.threadDirectory.observedThread(id)?.backend
-                  case NativeAgentBackendView(status: ThreadStatusView.running))
-                id,
+            for (final row in metadata.values)
+              if (row.backend case NativeAgentBackendView(
+                status: ThreadStatusView.running,
+              ))
+                row.threadId,
           ],
           'transientFrameCallbacks':
               WidgetsBinding.instance.transientCallbackCount,
