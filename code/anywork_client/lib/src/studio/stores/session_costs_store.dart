@@ -5,16 +5,20 @@ import 'canonical_clock.dart';
 
 class SessionCostsStore
     extends ReadModel<CanonicalClockState<SessionCostsStateView>> {
-  SessionCostsStore(this.rootThreadId)
+  SessionCostsStore(this.sessionId)
     : super(CanonicalClockState<SessionCostsStateView>());
-  final String rootThreadId;
+  final String sessionId;
+  bool _retired = false;
+
+  bool get isRetired => _retired;
 
   void apply(SessionCostsStateView next) {
-    if (next.rootThreadId != rootThreadId) return;
+    if (_retired || next.sessionId != sessionId) return;
     state = state.applyRevision(next, next.revision);
   }
 
   void retire() {
+    _retired = true;
     resetForOwner();
     source.close();
   }

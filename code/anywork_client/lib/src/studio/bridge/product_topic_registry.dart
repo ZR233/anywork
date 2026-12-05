@@ -591,7 +591,7 @@ String describeBridgeProductTopic(ProductTopic topic) {
     LspTopic() => 'lsp',
     SkillsTopic(:final workspaceId) => 'skills:$workspaceId',
     ThreadModeCatalogTopic() => 'threadModeCatalog',
-    SessionCostsTopic(:final rootThreadId) => 'sessionCosts:$rootThreadId',
+    SessionCostsTopic(:final sessionId) => 'sessionCosts:$sessionId',
     UpdaterTopic() => 'updater',
     PersistenceTopic() => 'persistence',
     PersistenceQueueTopic() => 'persistenceQueue',

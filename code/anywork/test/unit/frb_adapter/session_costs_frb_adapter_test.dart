@@ -32,7 +32,7 @@ void main() {
       response_dto.BridgeSessionCostSnapshot? snapshot,
     ) {
       final frame = productTopicFrameFromEnvelope(
-        const SessionCostsTopic(rootThreadId: root),
+        const SessionCostsTopic(sessionId: root),
         topic_dto.BridgeProductTopicStreamEnvelope.baseline(
           topic: const topic_dto.BridgeProductTopic.sessionCosts(
             rootThreadId: root,
@@ -66,7 +66,7 @@ void main() {
     expect(reading.statisticsPending, isTrue);
     expect(reading.readFailed, isTrue);
     final session = reading.cost!;
-    expect(session.rootThreadId, root);
+    expect(session.sessionId, root);
     expect(session.costs.standard.amounts.single.knownAmount, decimal);
     expect(session.costs.standard.coverage.nativeAttempts.unknownRecords, 2);
     expect(session.costs.standard.completeness, CostCompleteness.partial);

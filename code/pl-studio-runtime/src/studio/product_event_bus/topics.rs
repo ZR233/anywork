@@ -208,7 +208,7 @@ where
     }
 
     #[cfg(test)]
-    pub(in crate::studio::product_event_bus) fn len(&self) -> usize {
+    pub(in crate::studio) fn len(&self) -> usize {
         self.entries.len()
     }
 

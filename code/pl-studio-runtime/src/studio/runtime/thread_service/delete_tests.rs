@@ -3612,7 +3612,7 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
         standard: known("0.25", CostEvidence::OfficialTariff)?,
         actual: known("0.10", CostEvidence::ProviderConfirmed)?,
     };
-    let submit = |root_id: &str, id: &str| -> Result<u64> {
+    let submit = |session_id: &str, root_id: &str, agent_id: &str, id: &str| -> Result<u64> {
         let billing: InferenceBillingRecord = serde_json::from_value(serde_json::json!({
             "inferenceId": model_sub_attempt_id(id, 0),
             "purpose": "turn",
@@ -3651,7 +3651,7 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
                 root_id,
                 None,
                 Some(CallIdentity::new(
-                    CallAgentKey::new(root_id, root_id)?,
+                    CallAgentKey::new(session_id, agent_id)?,
                     "archive-fixture",
                 )?),
             )
@@ -3672,26 +3672,68 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
         );
         Ok(ticket)
     };
-    let mut roots = Vec::new();
-    for id in ["cost-root-a", "cost-root-b"] {
-        let root = runtime.create_thread_with_id(id, &project.id, id).await?;
-        if id == "cost-root-a" {
-            runtime.ensure_thread_owner(&root.id).await?.flush().await?;
-            let child = cold_child(&runtime, &root.clone().into(), "cost-child").await?;
-            cold_child(&runtime, &child, "cost-grandchild").await?;
-        }
-        let ticket = submit(id, id)?;
-        let mut processed = calls.subscribe_processed_ticket();
+    let root = runtime
+        .create_thread_with_id("cost-root-a", &project.id, "A")
+        .await?;
+    runtime.ensure_thread_owner(&root.id).await?.flush().await?;
+    let child = cold_child(&runtime, &root.clone().into(), "cost-child").await?;
+    cold_child(&runtime, &child, "cost-grandchild").await?;
+    let other = crate::AgentThreadIdentity {
+        session_id: pl_protocol::SessionId::new("cost-session-b")?,
+        agent_id: pl_protocol::AgentId::new("cost-agent-b")?,
+        parent_agent_id: None,
+        thread_id: pl_protocol::ThreadId::new("cost-root-b")?,
+    };
+    let (delta, _, _) = DirectoryDelta::register_session_with_identity(
+        crate::studio::store::directory::SessionDirectoryUpsert {
+            session_id: other.session_id.to_string(),
+            workspace_id: &project.id,
+            title: "B",
+            mode: crate::mode::ThreadModeId::auto(),
+            workspace_mode: crate::ThreadWorkspaceMode::Local,
+            workspace_path: workspace.to_string_lossy().into_owned(),
+            role: crate::config::ROOT_AGENT_ROUTE_KEY,
+        },
+        other.clone(),
+        crate::studio::unix_seconds(),
+    )?;
+    runtime
+        .agent_facility
+        .product_events
+        .commit_directory(delta)
+        .await?;
+    runtime
+        .ensure_thread_owner(other.thread_id.as_str())
+        .await?
+        .flush()
+        .await?;
+    let mut processed = calls.subscribe_processed_ticket();
+    for ticket in [
+        submit(&root.id, &root.id, &root.id, "first-cost")?,
+        submit(
+            other.session_id.as_str(),
+            other.thread_id.as_str(),
+            other.agent_id.as_str(),
+            "other-cost",
+        )?,
+    ] {
         tokio::time::timeout(
             std::time::Duration::from_secs(10),
             processed.wait_for(|done| *done >= ticket),
         )
         .await??;
-        roots.push(root.id);
     }
+    assert!(
+        runtime
+            .read_session_costs(other.thread_id.as_str())
+            .await
+            .unwrap_err()
+            .downcast_ref::<crate::StudioError>()
+            .is_some_and(|error| error.code == crate::StudioErrorCode::NotFound)
+    );
     runtime.statistics().global().initialize_projection().await;
     let first_topic = StudioProductTopic::SessionCosts {
-        root_thread_id: roots[0].clone(),
+        root_thread_id: root.id.clone(),
     };
     let mut first = runtime.subscribe_product_topic(first_topic).await?;
     let Some(crate::StudioProductFrame::Baseline(frame)) = first.recv().await? else {
@@ -3719,7 +3761,12 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
         let mut next = Box::pin(first.recv());
         assert!(futures::poll!(next.as_mut()).is_pending());
         for attempt in ["cost-root-b-later", "cost-root-b-latest"] {
-            let ticket = submit(&roots[1], attempt)?;
+            let ticket = submit(
+                other.session_id.as_str(),
+                other.thread_id.as_str(),
+                other.agent_id.as_str(),
+                attempt,
+            )?;
             let mut processed = calls.subscribe_processed_ticket();
             tokio::time::timeout(
                 std::time::Duration::from_secs(10),
@@ -3753,7 +3800,7 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
         .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Sqlite,
             "SELECT rollup_json FROM session_cost_rollups WHERE session_id = ?",
-            [roots[0].as_str().into()],
+            [root.id.as_str().into()],
         ))
         .await?
         .context("original root cost material")?
@@ -3762,7 +3809,7 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
         Statement::from_sql_and_values(
             DatabaseBackend::Sqlite,
             "UPDATE session_cost_rollups SET rollup_json = ? WHERE session_id = ?",
-            [value.into(), roots[0].as_str().into()],
+            [value.into(), root.id.as_str().into()],
         )
     };
     calls_db.execute_raw(replace_rollup("{".into())).await?;
@@ -3788,17 +3835,17 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
 
     #[cfg(feature = "benchmarks")]
     let before_other = calls.observation().snapshot();
-    let other = runtime
-        .read_session_costs(&roots[1])
+    let other_costs = runtime
+        .read_session_costs(other.session_id.as_str())
         .await?
         .cost
         .context("second root is readable")?;
     assert_eq!(
-        other.costs.standard.amounts[0].known_amount,
+        other_costs.costs.standard.amounts[0].known_amount,
         parse_decimal("0.75")?
     );
     assert_eq!(
-        other.costs.actual.amounts[0].known_amount,
+        other_costs.costs.actual.amounts[0].known_amount,
         parse_decimal("0.30")?
     );
     #[cfg(feature = "benchmarks")]
@@ -3822,7 +3869,7 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
         .context("published project archive")?;
     assert_eq!(archive.thread_ids().len(), 4);
     runtime.open_project(&workspace).await?;
-    runtime.restore_thread(roots[1].clone()).await?;
+    runtime.restore_thread(other.thread_id.to_string()).await?;
     #[cfg(feature = "benchmarks")]
     assert_eq!(
         calls
@@ -3870,6 +3917,25 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
     assert!(archived.directory_revision > prior_source.directory_revision);
     assert_eq!(calls.subscribe_materials().borrow().versions, versions);
     drop(first);
+    assert_eq!(calls.session_cost_registration_count(), 0);
+    for _ in 0..100 {
+        let lease = runtime
+            .subscribe_product_topic(StudioProductTopic::SessionCosts {
+                root_thread_id: other.session_id.to_string(),
+            })
+            .await?;
+        assert_eq!(calls.session_cost_registration_count(), 1);
+        drop(lease);
+        assert_eq!(calls.session_cost_registration_count(), 0);
+    }
     runtime.shutdown_runtime().await?;
+    let reopened = StudioRuntime::initialize(options(&home)).await?;
+    let state = reopened
+        .read_session_costs(other.session_id.as_str())
+        .await?;
+    assert_eq!(state.root_thread_id, other.session_id.as_str());
+    assert_eq!(state.cost, Some(other_costs));
+    assert!(reopened.session_of(other.thread_id.as_str()).is_none());
+    reopened.shutdown_runtime().await?;
     Ok(())
 }

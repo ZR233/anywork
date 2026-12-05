@@ -767,7 +767,7 @@ fn cost_identity(rows: &[SessionCostRollup]) -> Value {
         rows.iter()
             .map(|row| {
                 json!([
-                    row.root_thread_id,
+                    row.session_id,
                     amounts(&row.costs),
                     row.purpose_costs
                         .iter()

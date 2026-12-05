@@ -151,16 +151,16 @@ final class ThreadModeCatalogTopic extends ProductTopic {
 }
 
 final class SessionCostsTopic extends ProductTopic {
-  const SessionCostsTopic({required this.rootThreadId});
+  const SessionCostsTopic({required this.sessionId});
 
-  final String rootThreadId;
+  final String sessionId;
 
   @override
   bool operator ==(Object other) =>
-      other is SessionCostsTopic && rootThreadId == other.rootThreadId;
+      other is SessionCostsTopic && sessionId == other.sessionId;
 
   @override
-  int get hashCode => Object.hash(0x0112, rootThreadId);
+  int get hashCode => Object.hash(0x0112, sessionId);
 }
 
 final class UpdaterTopic extends ProductTopic {
@@ -476,7 +476,7 @@ sealed class ProductTopicEventPayload {
     ),
     ThreadModeCatalogChangedPayload() => const ThreadModeCatalogTopic(),
     SessionCostsChangedPayload(:final state) => SessionCostsTopic(
-      rootThreadId: state.rootThreadId,
+      sessionId: state.sessionId,
     ),
     UpdaterStateChangedPayload() => const UpdaterTopic(),
     PersistenceStateChangedPayload() => const PersistenceTopic(),
@@ -633,7 +633,7 @@ typedef SessionCostsSource = ({
 /// `cost == null` 表示没有费用材料。相关会话是否存在可由源身份判断。
 class SessionCostsStateView {
   const SessionCostsStateView({
-    required this.rootThreadId,
+    required this.sessionId,
     required this.revision,
     this.updatedAt,
     this.statisticsPending = false,
@@ -643,7 +643,7 @@ class SessionCostsStateView {
     this.source,
   });
 
-  final String rootThreadId;
+  final String sessionId;
   final int revision;
   final DateTime? updatedAt;
   final bool statisticsPending;
@@ -656,7 +656,7 @@ class SessionCostsStateView {
   bool operator ==(Object other) =>
       identical(this, other) ||
       other is SessionCostsStateView &&
-          rootThreadId == other.rootThreadId &&
+          sessionId == other.sessionId &&
           revision == other.revision &&
           updatedAt == other.updatedAt &&
           statisticsPending == other.statisticsPending &&
@@ -667,7 +667,7 @@ class SessionCostsStateView {
 
   @override
   int get hashCode => Object.hash(
-    rootThreadId,
+    sessionId,
     revision,
     updatedAt,
     statisticsPending,

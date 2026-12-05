@@ -17,7 +17,7 @@ impl StudioRuntime {
             .await?;
         if let Some(directory) = directory.state.value() {
             for root in &directory.rows {
-                let result = self.read_session_costs(&root.thread_id).await;
+                let result = self.read_session_costs(&root.session_id).await;
                 match result {
                     Ok(cost) if cost.cost.is_some() => snapshot.session_costs.push(cost),
                     Ok(_) => {}

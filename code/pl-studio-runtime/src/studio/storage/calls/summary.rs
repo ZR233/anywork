@@ -171,7 +171,7 @@ pub(super) async fn refresh_agent_material(
         return Ok(None);
     }
     let mut rollup = SessionCostRollup {
-        root_thread_id: agent.session_id.clone(),
+        session_id: agent.session_id.clone(),
         ..Default::default()
     };
     let mut rows = Vec::new();
@@ -372,7 +372,7 @@ pub(super) async fn refresh_session_rollup(
 ) -> Result<()> {
     let material = read_summary_rows(db, "WHERE session_id=?", vec![session_id.into()]).await?;
     let mut rollup = (!material.is_empty()).then(|| SessionCostRollup {
-        root_thread_id: session_id.to_owned(),
+        session_id: session_id.to_owned(),
         ..Default::default()
     });
     if let Some(rollup) = &mut rollup {
@@ -791,20 +791,20 @@ mod tests {
         let db = &calls.writer.db;
         let target = "root-target";
         let rollup = SessionCostRollup {
-            root_thread_id: target.into(),
+            session_id: target.into(),
             ..Default::default()
         };
         let target_stamp = u64::try_from(advance_projection_revision(db).await?)?;
         write_session_rollup(db, target, Some(&rollup)).await?;
         let mut seeded = 1;
-        for size in [10, 100, 1000] {
+        for size in [10, 100, 1000, 5000] {
             let tx = db.begin().await?;
             for index in seeded..size {
                 let row = SessionCostRollup {
-                    root_thread_id: format!("root-{index:04}"),
+                    session_id: format!("root-{index:04}"),
                     ..Default::default()
                 };
-                write_session_rollup(&tx, &row.root_thread_id, Some(&row)).await?;
+                write_session_rollup(&tx, &row.session_id, Some(&row)).await?;
             }
             let expected_revision = u64::try_from(advance_projection_revision(&tx).await?)?;
             tx.commit().await?;
@@ -822,6 +822,7 @@ mod tests {
             assert_eq!(read.scope_revision, target_stamp);
             let found = read.rollup;
             assert_eq!(found.as_ref(), Some(&rollup));
+            assert_eq!(calls.session_cost_registration_count(), 0);
             eprintln!(
                 "root cost sample rows={size} full_us={} keyed_us={} full_bytes={} keyed_bytes={}",
                 full_elapsed.as_micros(),

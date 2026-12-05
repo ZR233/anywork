@@ -69,13 +69,14 @@ HeaderView _header({
   required SessionDirectoryRow? row,
   required StudioProject? project,
   List<StudioAgentView> agents = const [],
+  String? selectedThreadId,
 }) => HeaderView(
   selectedRootRow: row,
   selectedProject: project,
   selectedProjectId: project?.id,
   workspaceRows: [?row],
   agents: agents,
-  selectedThreadId: row?.threadId,
+  selectedThreadId: selectedThreadId ?? row?.threadId,
   runtime: const ThreadRuntimeView(
     modelId: '',
     contextTokens: 0,
@@ -217,7 +218,7 @@ void main() {
         lifecycleRoot: ClientScope(
           owner: 'header-test',
           resourceTrace: (_, _, owner, _, phase) {
-            if (owner == 'costs:root-thread') detailsPhases.add(phase);
+            if (owner == 'costs:session') detailsPhases.add(phase);
           },
         ),
       );
@@ -241,10 +242,10 @@ void main() {
         int? ledgerRevision,
       }) {
         graph.client
-            .sessionCosts(root.threadId)
+            .sessionCosts(root.sessionId)
             .apply(
               SessionCostsStateView(
-                rootThreadId: root.threadId,
+                sessionId: root.sessionId,
                 revision: revision,
                 statisticsPending: pending,
                 source: (
@@ -258,7 +259,7 @@ void main() {
                   writerStatusRevision: BigInt.zero,
                 ),
                 cost: SessionCostView(
-                  rootThreadId: root.threadId,
+                  sessionId: root.sessionId,
                   costs: costs,
                   purposeCosts: [
                     PurposeCostView(purpose: 'turn', costs: costs),
@@ -275,15 +276,6 @@ void main() {
         groups: [(id: name, utcDay: null, costs: costs)],
       );
 
-      final selected = graph.client.channels.acquireSessionCosts(root.threadId);
-      addTearDown(
-        () => pumpClientFuture(
-          tester,
-          selected.release(),
-          'release selection lease',
-        ),
-      );
-      publish(10, partialUsdCosts);
       await tester.pumpWidget(
         _host(
           _header(row: root, project: _project, agents: [_nativeAgent]),
@@ -294,6 +286,13 @@ void main() {
       await tester.pump();
       final l10n = AppLocalizations.of(tester.element(chip));
       final originalAgents = tester.widget<AgentSwitcherMenu>(agents);
+      expect(
+        graph.client.channels
+            .activeTopicRefCountViews()['sessionCosts:session'],
+        1,
+      );
+      publish(10, partialUsdCosts);
+      await tester.pump();
       expect(
         find.descendant(of: chip, matching: find.text(r'$0.25')),
         findsOneWidget,
@@ -308,8 +307,8 @@ void main() {
       expect(transport.reads, isEmpty);
       expect(
         graph.client.channels
-            .activeTopicRefCountViews()['sessionCosts:root-thread'],
-        2,
+            .activeTopicRefCountViews()['sessionCosts:session'],
+        1,
       );
       expect(detailsPhases, [
         ClientResourcePhase.registered,
@@ -365,17 +364,27 @@ void main() {
         find.descendant(of: dialog, matching: find.text(r'$12.38')),
         findsNWidgets(3),
       );
-
-      await pumpClientFuture(
-        tester,
-        selected.release(),
-        'switch selection while dialog is open',
+      await tester.pumpWidget(
+        _host(
+          _header(
+            row: root,
+            project: _project,
+            agents: [_nativeAgent],
+            selectedThreadId: 'child-thread',
+          ),
+          graph: graph,
+        ),
       );
       expect(
         graph.client.channels
-            .activeTopicRefCountViews()['sessionCosts:root-thread'],
+            .activeTopicRefCountViews()['sessionCosts:session'],
         1,
       );
+      expect(detailsPhases, [
+        ClientResourcePhase.registered,
+        ClientResourcePhase.acquired,
+      ]);
+
       await tester.pumpWidget(
         _host(
           _header(
@@ -408,7 +417,7 @@ void main() {
         tester,
         () =>
             !graph.client.channels.activeTopicRefCountViews().containsKey(
-              'sessionCosts:root-thread',
+              'sessionCosts:session',
             ) &&
             detailsPhases.last == ClientResourcePhase.releaseCompleted,
         'dialog releases its session topic',
@@ -429,13 +438,14 @@ void main() {
     final graph = _testGraph(tester);
     final root = _root(acp: false);
     final chip = find.byKey(StudioDriverKeys.sessionCost);
-    final store = graph.client.sessionCosts(root.threadId);
     await tester.pumpWidget(
       _host(
         _header(row: root, project: _project, agents: [_nativeAgent]),
         graph: graph,
       ),
     );
+    await tester.pumpAndSettle();
+    final store = graph.client.existingSessionCosts(root.sessionId)!;
     final l10n = AppLocalizations.of(tester.element(chip));
     final agents = tester.widget<AgentSwitcherMenu>(
       find.byType(AgentSwitcherMenu),
@@ -447,6 +457,14 @@ void main() {
       expect(readout.semanticsLabel, label);
     }
 
+    store.apply(
+      SessionCostsStateView(
+        sessionId: root.sessionId,
+        revision: 5,
+        statisticsGap: true,
+      ),
+    );
+    await tester.pump();
     expectUnresolved(l10n.sessionCostUnavailable);
     store.applyTransport(
       const DomainSyncStatus(phase: DomainSyncPhase.connecting),
@@ -457,9 +475,7 @@ void main() {
     await tester.pump();
     expectUnresolved(l10n.sessionCostReadFailed);
     expect(insideChip(find.text(l10n.statusCost)), findsNothing);
-    store.apply(
-      SessionCostsStateView(rootThreadId: root.threadId, revision: 10),
-    );
+    store.apply(SessionCostsStateView(sessionId: root.sessionId, revision: 10));
     await tester.pump();
     expect(insideChip(find.text(l10n.statusCost)), findsOneWidget);
     expect(
@@ -476,26 +492,27 @@ void main() {
         graph: graph,
       ),
     );
-    store.apply(
-      SessionCostsStateView(rootThreadId: root.threadId, revision: 11),
+    await pumpClientUntil(
+      tester,
+      () => graph.client.existingSessionCosts(root.sessionId) == null,
+      'retire the previous top-bar session topic',
     );
-    await tester.pump();
-    expectUnresolved(l10n.sessionCostUnavailable);
-    expect(insideChip(find.text(l10n.statusCost)), findsNothing);
+    expect(insideChip(find.text(l10n.statusCost)), findsOneWidget);
 
-    // This chip had no mirror when first read. Opening the detail must attach
-    // to the initialized canonical mirror rather than waiting on its old idle read.
+    // The button and details share the one mounted demand for this session.
     await tester.tap(chip);
     await tester.pump();
-    graph.client
-        .sessionCosts('next')
-        .apply(
-          const SessionCostsStateView(
-            rootThreadId: 'next',
-            revision: 5,
-            cost: SessionCostView(rootThreadId: 'next', costs: partialUsdCosts),
-          ),
-        );
+    final next = graph.client.existingSessionCosts('next-session')!;
+    next.apply(
+      const SessionCostsStateView(
+        sessionId: 'next-session',
+        revision: 5,
+        cost: SessionCostView(
+          sessionId: 'next-session',
+          costs: partialUsdCosts,
+        ),
+      ),
+    );
     await tester.pumpAndSettle();
     expect(
       find.descendant(
@@ -507,8 +524,10 @@ void main() {
 
     final replacement = _testGraph(tester);
     replacement.client
-        .sessionCosts('next')
-        .apply(const SessionCostsStateView(rootThreadId: 'next', revision: 10));
+        .sessionCosts('next-session')
+        .apply(
+          const SessionCostsStateView(sessionId: 'next-session', revision: 10),
+        );
     await tester.pumpWidget(
       _host(
         _header(
@@ -521,24 +540,26 @@ void main() {
     await pumpClientUntil(
       tester,
       () => !graph.client.channels.activeTopicRefCountViews().containsKey(
-        'sessionCosts:next',
+        'sessionCosts:next-session',
       ),
       'retire old Client cost topic while the dialog remains mounted',
     );
     expect(
       replacement.client.channels
-          .activeTopicRefCountViews()['sessionCosts:next'],
+          .activeTopicRefCountViews()['sessionCosts:next-session'],
       1,
     );
-    graph.client
-        .sessionCosts('next')
-        .apply(
-          const SessionCostsStateView(
-            rootThreadId: 'next',
-            revision: 12,
-            cost: SessionCostView(rootThreadId: 'next', costs: partialUsdCosts),
-          ),
-        );
+    expect(graph.client.existingSessionCosts('next-session'), isNull);
+    graph.client.applySessionCosts(
+      const SessionCostsStateView(
+        sessionId: 'next-session',
+        revision: 12,
+        cost: SessionCostView(
+          sessionId: 'next-session',
+          costs: partialUsdCosts,
+        ),
+      ),
+    );
     await tester.pump();
     expect(find.byType(AlertDialog), findsOneWidget);
     expect(

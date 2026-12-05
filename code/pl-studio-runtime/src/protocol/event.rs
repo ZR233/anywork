@@ -143,6 +143,7 @@ pub struct StudioModelCatalogStateSnapshot {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct StudioSessionCostsState {
+    /// The historical wire field rootThreadId carries the SessionId.
     pub root_thread_id: String,
     pub revision: u64,
     pub updated_at: i64,
@@ -210,6 +211,7 @@ pub struct StudioAgentProfileDiagnostic {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct StudioSessionCostSnapshot {
+    /// The historical wire field rootThreadId carries the SessionId.
     pub root_thread_id: String,
     pub purpose_costs: Vec<StudioPurposeCostSnapshot>,
     pub costs: crate::CostSummary,

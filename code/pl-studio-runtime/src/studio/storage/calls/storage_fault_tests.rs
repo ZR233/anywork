@@ -1180,7 +1180,7 @@ async fn acp_text_performance_is_durable_and_stays_out_of_native_summary() -> Re
         .await?
         .rollup;
     let rollup = rollup.context("committed cost projection")?;
-    assert_eq!(rollup.root_thread_id, "session-1");
+    assert_eq!(rollup.session_id, "session-1");
     for dimension in [&rollup.costs.standard, &rollup.costs.actual] {
         assert_eq!(
             dimension.completeness,

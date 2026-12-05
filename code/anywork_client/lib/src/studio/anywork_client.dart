@@ -23,7 +23,6 @@ import 'commands/settings_commands.dart';
 import 'commands/thread_commands.dart';
 import 'commands/command_lane.dart';
 import '../modes/domain/mode_editor_owner.dart';
-import 'agent_directory_queries.dart';
 import 'stores/project_store.dart';
 import 'stores/settings_store.dart';
 import 'stores/selection_store.dart';
@@ -523,8 +522,8 @@ class AnyworkClient {
   ThreadMcpStore? existingThreadMcp(String threadId) => _threadMcp[threadId];
   ThreadLspStore? existingThreadLsp(String threadId) => _threadLsp[threadId];
   SkillsStore? existingSkills(String workspaceId) => _skills[workspaceId];
-  SessionCostsStore? existingSessionCosts(String rootThreadId) =>
-      _sessionCosts[rootThreadId];
+  SessionCostsStore? existingSessionCosts(String sessionId) =>
+      _sessionCosts[sessionId];
   ChildInteractionStore? existingChildInteractions(String hostThreadId) =>
       _childInteractions[hostThreadId];
   Iterable<McpStore> get ownedMcpCatalogs =>
@@ -555,11 +554,10 @@ class AnyworkClient {
     workspaceId,
     () => _mirror(() => SkillsStore(workspaceId)),
   );
-  SessionCostsStore sessionCosts(String rootThreadId) =>
-      _sessionCosts.putIfAbsent(
-        rootThreadId,
-        () => _mirror(() => SessionCostsStore(rootThreadId)),
-      );
+  SessionCostsStore sessionCosts(String sessionId) => _sessionCosts.putIfAbsent(
+    sessionId,
+    () => _mirror(() => SessionCostsStore(sessionId)),
+  );
 
   void applySessionCosts(SessionCostsStateView state) {
     final epoch = state.source?.ownerEpoch;
@@ -568,11 +566,11 @@ class AnyworkClient {
         epoch != _runtimeOwnerEpoch) {
       return;
     }
-    _sessionCosts[state.rootThreadId]?.apply(state);
+    _sessionCosts[state.sessionId]?.apply(state);
   }
 
-  void retireSessionCosts(String rootThreadId) {
-    final owner = _sessionCosts.remove(rootThreadId);
+  void retireSessionCosts(String sessionId) {
+    final owner = _sessionCosts.remove(sessionId);
     if (owner == null) return;
     owner.retire();
   }
@@ -770,10 +768,8 @@ class AnyworkClient {
   void retryResource(ProductTopic topic) {
     _ensureOpen();
     final selected = selection.state;
-    final selectedRoot = _rootForSelection(selected.selectedThreadId);
     if (topic is SkillsTopic &&
-            topic.workspaceId == selected.selectedProjectId ||
-        topic is SessionCostsTopic && topic.rootThreadId == selectedRoot) {
+        topic.workspaceId == selected.selectedProjectId) {
       // Admission may have failed before a topic owner existed. Retry logical
       // demand here rather than asking an observer to create that owner.
       _selectionChanged(selected);
@@ -893,7 +889,7 @@ class AnyworkClient {
         settings.resetForOwner();
         for (final entry in List.of(_sessionCosts.entries)) {
           entry.value.resetForOwner();
-          channels.retryTopic(SessionCostsTopic(rootThreadId: entry.key));
+          channels.retryTopic(SessionCostsTopic(sessionId: entry.key));
         }
         settingsWrites.requireOwner(owner);
       }
@@ -936,21 +932,10 @@ class AnyworkClient {
   StudioThread? findThread(String id) =>
       conversations.sessionState(id)?.workspace?.thread;
 
-  String? _rootForSelection(String? threadId) {
-    return AgentDirectoryQueries.rootThreadId(
-      threadId: threadId,
-      agents: project.state.agents?.values ?? const [],
-      rows: [
-        if (threadDirectory.observedThread(threadId ?? '') case final row?) row,
-      ],
-    );
-  }
-
   void _selectionChanged(SelectionStoreState next) {
     if (_closed) return;
     final workspaceId = next.selectedProjectId;
-    final rootThreadId = _rootForSelection(next.selectedThreadId);
-    final topicKey = '$workspaceId/$rootThreadId';
+    final topicKey = '$workspaceId';
     if (_selectionTopicKey != topicKey) {
       final previous = _selectionTopics;
       _selectionTopics = null;
@@ -970,8 +955,6 @@ class AnyworkClient {
           'selection-topics',
           () => channels.acquireTopics([
             if (workspaceId != null) SkillsTopic(workspaceId: workspaceId),
-            if (rootThreadId != null)
-              SessionCostsTopic(rootThreadId: rootThreadId),
           ]),
         );
         if (!identical(_selectionTopicResources, resources)) return;

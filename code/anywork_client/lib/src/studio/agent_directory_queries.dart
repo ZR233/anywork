@@ -21,26 +21,6 @@ abstract final class AgentDirectoryQueries {
     return null;
   }
 
-  static String? rootThreadId({
-    required String? threadId,
-    required List<StudioAgentView> agents,
-    Iterable<SessionDirectoryRow> rows = const [],
-  }) {
-    final session = sessionId(threadId: threadId, agents: agents, rows: rows);
-    if (session == null) return null;
-    for (final agent in agents) {
-      if (agent.sessionId == session && agent.parentAgentId == null) {
-        return agent.threadId;
-      }
-    }
-    for (final row in rows) {
-      if (row.sessionId == session && row.parentAgentId == null) {
-        return row.threadId;
-      }
-    }
-    return null;
-  }
-
   /// Stable parent-first members of one session; duplicate identities never add
   /// rows and membership only reads `sessionId`/`parentAgentId`.
   static List<StudioAgentView> forSession({

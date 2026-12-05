@@ -470,7 +470,7 @@ class DemoStudioTransport extends StudioTransport
               UsageCostGroupBy.model => 'gpt-5.5',
               UsageCostGroupBy.account =>
                 (_accounts ?? [_demoDefaultAccount()]).first.id,
-              UsageCostGroupBy.agent => current.rootThreadId,
+              UsageCostGroupBy.agent => current.sessionId,
               UsageCostGroupBy.purpose => 'main',
               UsageCostGroupBy.utcDay => null,
             },
@@ -1648,20 +1648,20 @@ class DemoStudioTransport extends StudioTransport
     );
   }
 
-  SessionCostsStateView _demoSessionCosts(String rootThreadId) =>
+  SessionCostsStateView _demoSessionCosts(String sessionId) =>
       SessionCostsStateView(
-        rootThreadId: rootThreadId,
-        revision: rootThreadId == 'thread-main' || rootThreadId == 'thread-alt'
+        sessionId: sessionId,
+        revision: sessionId == 'thread-main' || sessionId == 'thread-alt'
             ? 1
             : 0,
         updatedAt: _fixtureTime,
-        cost: switch (rootThreadId) {
+        cost: switch (sessionId) {
           'thread-main' => const SessionCostView(
-            rootThreadId: 'thread-main',
+            sessionId: 'thread-main',
             costs: _demoMainCosts,
           ),
           'thread-alt' => const SessionCostView(
-            rootThreadId: 'thread-alt',
+            sessionId: 'thread-alt',
             costs: _demoAltCosts,
           ),
           _ => null,
@@ -4801,8 +4801,8 @@ class DemoStudioTransport extends StudioTransport
       ThreadModeCatalogTopic() => ThreadModeCatalogBaseline(
         _demoThreadModeCatalog(),
       ),
-      SessionCostsTopic(:final rootThreadId) => SessionCostsBaseline(
-        _demoSessionCosts(rootThreadId),
+      SessionCostsTopic(:final sessionId) => SessionCostsBaseline(
+        _demoSessionCosts(sessionId),
       ),
       UpdaterTopic() => UpdaterBaseline(_demoUpdaterState()),
       PersistenceTopic() => PersistenceBaseline(_demoPersistenceState()),

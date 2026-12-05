@@ -309,16 +309,16 @@ void main() {
       final transport = _BootstrapTopicTransport();
       final client = _client(transport, 'cost-owner-epoch');
       client.applyBootstrap(await transport.readBootstrap());
-      const topic = SessionCostsTopic(rootThreadId: 'root');
-      final lease = client.channels.acquireSessionCosts(topic.rootThreadId);
+      const topic = SessionCostsTopic(sessionId: 'root');
+      final lease = client.channels.acquireSessionCosts(topic.sessionId);
       final first = await transport.opened(0);
       SessionCostsStateView costs(String epoch, int revision) =>
           SessionCostsStateView(
-            rootThreadId: topic.rootThreadId,
+            sessionId: topic.sessionId,
             revision: revision,
             source: (
               ownerEpoch: epoch,
-              sessionId: 'session',
+              sessionId: topic.sessionId,
               archived: false,
               ledgerRevision: BigInt.from(revision),
               directoryRevision: BigInt.zero,
@@ -336,7 +336,7 @@ void main() {
 
       final previous = costs(transport.epoch, 30);
       await first.emit(baseline(previous));
-      final mirror = client.existingSessionCosts(topic.rootThreadId)!;
+      final mirror = client.existingSessionCosts(topic.sessionId)!;
       expect(mirror.state.value, previous);
 
       transport.epoch = 'epoch-reopened';
@@ -370,10 +370,10 @@ void main() {
     () async {
       final transport = _TopicTransport();
       final client = _client(transport, 'session-cost');
-      const rootThreadId = 'root';
-      const topic = SessionCostsTopic(rootThreadId: rootThreadId);
-      final lease = client.channels.acquireSessionCosts(rootThreadId);
-      final costs = client.existingSessionCosts(rootThreadId)!;
+      const sessionId = 'root';
+      const topic = SessionCostsTopic(sessionId: sessionId);
+      final lease = client.channels.acquireSessionCosts(sessionId);
+      final costs = client.existingSessionCosts(sessionId)!;
       final source = await transport.opened(0);
       const amount = CurrencyTotal(currency: 'USD', knownAmount: '0.25');
 
@@ -383,10 +383,10 @@ void main() {
           revision: 1,
           state: SessionCostsBaseline(
             SessionCostsStateView(
-              rootThreadId: rootThreadId,
+              sessionId: sessionId,
               revision: 1,
               cost: SessionCostView(
-                rootThreadId: rootThreadId,
+                sessionId: sessionId,
                 costs: CostSummary(
                   standard: CostTotals(
                     amounts: [amount],
@@ -413,10 +413,10 @@ void main() {
             createdAt: DateTime.utc(2026),
             payload: const SessionCostsChangedPayload(
               SessionCostsStateView(
-                rootThreadId: rootThreadId,
+                sessionId: sessionId,
                 revision: 2,
                 cost: SessionCostView(
-                  rootThreadId: rootThreadId,
+                  sessionId: sessionId,
                   costs: CostSummary(
                     standard: CostTotals(
                       amounts: [amount],
@@ -454,7 +454,7 @@ void main() {
       expect(client.existingSessionCosts('root'), isNull);
       final leases = client.channels.acquireTopics([
         const SkillsTopic(workspaceId: 'project'),
-        const SessionCostsTopic(rootThreadId: 'root'),
+        const SessionCostsTopic(sessionId: 'root'),
       ]);
       final details = client.channels.acquireSessionCosts('root');
       final skills = client.existingSkills('project')!;
@@ -481,10 +481,10 @@ void main() {
       );
       await costSource.emit(
         const ProductTopicBaselineFrame(
-          topic: SessionCostsTopic(rootThreadId: 'root'),
+          topic: SessionCostsTopic(sessionId: 'root'),
           revision: 3,
           state: SessionCostsBaseline(
-            SessionCostsStateView(rootThreadId: 'root', revision: 3),
+            SessionCostsStateView(sessionId: 'root', revision: 3),
           ),
         ),
       );
@@ -500,10 +500,10 @@ void main() {
       final newSource = await transport.opened(2);
       await newSource.emit(
         const ProductTopicBaselineFrame(
-          topic: SessionCostsTopic(rootThreadId: 'root'),
+          topic: SessionCostsTopic(sessionId: 'root'),
           revision: 1,
           state: SessionCostsBaseline(
-            SessionCostsStateView(rootThreadId: 'root', revision: 1),
+            SessionCostsStateView(sessionId: 'root', revision: 1),
           ),
         ),
       );

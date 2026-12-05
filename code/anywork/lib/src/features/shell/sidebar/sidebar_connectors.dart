@@ -321,8 +321,8 @@ class SidebarThreadConnector extends ConsumerWidget {
         costDetailsBuilder: row.parentAgentId != null
             ? null
             : (_, compact) => _SidebarSessionCostDetails(
-                key: ValueKey(row.threadId),
-                rootThreadId: row.threadId,
+                key: ValueKey(row.sessionId),
+                sessionId: row.sessionId,
                 compact: compact,
               ),
         onSelect: () => onSelect(row),
@@ -335,16 +335,16 @@ class SidebarThreadConnector extends ConsumerWidget {
 class _SidebarSessionCostDetails extends ConsumerWidget {
   const _SidebarSessionCostDetails({
     super.key,
-    required this.rootThreadId,
+    required this.sessionId,
     required this.compact,
   });
 
-  final String rootThreadId;
+  final String sessionId;
   final bool compact;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final clock = ref.watch(visibleSessionCostsProvider(rootThreadId));
+    final clock = ref.watch(visibleSessionCostsProvider(sessionId));
     final state = clock.value;
     final failed = clock.sync.phase == DomainSyncPhase.failed;
     return _costSection(

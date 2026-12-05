@@ -152,7 +152,8 @@ impl CallRetention {
 /// 单个 root 会话的费用聚合投影（由调用库摘要聚合得到）。
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct SessionCostRollup {
-    pub(crate) root_thread_id: String,
+    #[serde(rename = "root_thread_id")]
+    pub(crate) session_id: String,
     pub(crate) costs: pl_studio_statistics::CostSummary,
     pub(crate) purpose_costs: Vec<PurposeCostRollup>,
     /// Finest normalized scale of any constituent Agent amount before folding.
@@ -874,6 +875,11 @@ impl CallsStore {
             writer: Arc::downgrade(&self.writer),
             registration,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn session_cost_registration_count(&self) -> usize {
+        self.writer.session_cost_signals().len()
     }
 
     pub(crate) fn session_costs_pending(&self, session_id: &str, processed: u64) -> bool {

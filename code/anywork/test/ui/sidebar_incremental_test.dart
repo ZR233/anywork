@@ -195,7 +195,7 @@ void main() {
         'initial rows',
       );
       final channels = graph.client.channels;
-      const costTopic = 'sessionCosts:A';
+      const costTopic = 'sessionCosts:session-A';
       expect(
         channels.activeTopicRefCountViews().keys.where(
           (key) => key.startsWith('sessionCosts:'),
@@ -212,7 +212,7 @@ void main() {
         () => channels.activeTopicRefCountViews()[costTopic] == 1,
         'hover mounts exactly one cost demand',
       );
-      final sharedCosts = channels.acquireSessionCosts('A');
+      final sharedCosts = channels.acquireSessionCosts('session-A');
       addTearDown(
         () => pumpClientFuture(
           tester,
@@ -585,7 +585,7 @@ void main() {
           owner: 'hover-test',
           resourceTrace: (id, _, owner, ownership, phase) {
             phases.putIfAbsent(owner, () => []).add(phase);
-            if (owner == 'topic:sessionCosts:${row.threadId}') {
+            if (owner == 'topic:sessionCosts:${row.sessionId}') {
               topicResourceIds.add(id);
             }
             if (ownership == ClientOwnership.owned &&
@@ -601,13 +601,13 @@ void main() {
       );
       void publish(int revision, String dollars) {
         graph.client
-            .sessionCosts(row.threadId)
+            .sessionCosts(row.sessionId)
             .apply(
               SessionCostsStateView(
-                rootThreadId: row.threadId,
+                sessionId: row.sessionId,
                 revision: revision,
                 cost: SessionCostView(
-                  rootThreadId: row.threadId,
+                  sessionId: row.sessionId,
                   costs: CostSummary(
                     standard: CostTotals(
                       amounts: [
@@ -675,15 +675,16 @@ void main() {
       await mouse.addPointer(location: rowPosition);
       await tester.pump(const Duration(milliseconds: 200));
       await tester.pumpAndSettle();
-      final rootThreadId = row.threadId;
+      final sessionId = row.sessionId;
       final costOwners = [
-        'costs:$rootThreadId',
-        'topic:sessionCosts:$rootThreadId',
+        'costs:$sessionId',
+        'topic:sessionCosts:$sessionId',
         'owned cost source',
       ];
       expect(graph.client.selection.state.selectedThreadId, isNull);
       expect(
-        graph.client.channels.activeTopicRefCountViews()['sessionCosts:A'],
+        graph.client.channels
+            .activeTopicRefCountViews()['sessionCosts:session-A'],
         1,
       );
       publish(20, '1.235');
@@ -728,7 +729,7 @@ void main() {
         tester,
         () =>
             !graph.client.channels.activeTopicRefCountViews().containsKey(
-              'sessionCosts:A',
+              'sessionCosts:session-A',
             ) &&
             costOwners.every(
               (owner) =>

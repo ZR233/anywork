@@ -823,7 +823,7 @@ async fn known_configuration_migration_and_cold_sessions_survive_initialization(
         let calls = CallsStore::open(&paths.calls_database()).await?;
         let rollups = calls.session_cost_rollups().await?;
         assert_eq!(rollups.len(), 1);
-        assert_eq!(rollups[0].root_thread_id, "cold");
+        assert_eq!(rollups[0].session_id, "cold");
         assert!(rollups[0].costs.actual.amounts.is_empty());
         assert_eq!(
             rollups[0].costs.standard.amounts[0].currency.as_str(),

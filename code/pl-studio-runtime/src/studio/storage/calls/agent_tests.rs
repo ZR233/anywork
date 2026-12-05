@@ -1141,7 +1141,7 @@ async fn assert_cold_session_rollup(store: &CallsStore, session: &str) -> Result
         .session_cost_rollups()
         .await?
         .into_iter()
-        .find(|row| row.root_thread_id == session.as_str());
+        .find(|row| row.session_id == session.as_str());
     if cold.groups.is_empty() && cold.costs == Default::default() {
         assert!(
             rollup.is_none(),
