@@ -80,14 +80,14 @@ async fn production_patch_declaration_reaches_responses_as_freeform_and_glm_as_f
         assert_eq!(requests[0].path, "/v1/responses");
         let tool = &requests[0].body["tools"][0];
         assert_eq!(tool["name"], "apply_patch");
-        assert!(
-            tool["description"]
-                .as_str()
-                .unwrap()
-                .contains("*** Domain: <domain>")
-        );
         if native {
             assert_eq!(tool["type"], "custom");
+            assert!(
+                tool["description"]
+                    .as_str()
+                    .unwrap()
+                    .contains("*** Domain: <domain>")
+            );
             assert_eq!(tool["format"]["type"], "grammar");
             assert_eq!(tool["format"]["syntax"], "lark");
             let grammar = tool["format"]["definition"].as_str().unwrap();
@@ -102,6 +102,7 @@ async fn production_patch_declaration_reaches_responses_as_freeform_and_glm_as_f
             let description = params["properties"]["input"]["description"]
                 .as_str()
                 .unwrap();
+            assert!(description.contains("*** Domain: <domain>"));
             let examples: Vec<Value> = description
                 .lines()
                 .filter_map(|line| serde_json::from_str(line).ok())

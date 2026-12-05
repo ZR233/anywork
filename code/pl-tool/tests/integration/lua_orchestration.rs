@@ -1272,7 +1272,7 @@ async fn discovery_delivers_only_selected_guides_and_keeps_the_wire_declaration_
         assert_eq!(candidates.len(), 20);
         assert_eq!(
             candidates[0],
-            json!({"id":"fixture.read","name":"mcp__fixture__read","summary":format!("{}…", "读".repeat(120))})
+            json!({"id":"fixture.read","name":"mcp__fixture__read","summary":format!("{}…", "读".repeat(119))})
         );
         assert_eq!(
             selection["unavailableIds"],

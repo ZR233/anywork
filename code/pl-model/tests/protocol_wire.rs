@@ -2240,10 +2240,10 @@ async fn apply_patch_falls_back_to_function_without_freeform_tool_type() {
         .find(|tool| tool["name"] == "apply_patch")
         .unwrap();
     assert_eq!(patch["type"], "function");
-    let description = patch["description"].as_str().unwrap().to_ascii_lowercase();
-    assert!(description.contains("required `input` string"));
-    assert!(!description.contains("freeform"));
-    assert!(!description.contains("do not wrap the patch in json"));
+    assert_eq!(
+        patch["description"],
+        "Apply one patch to create, update, move or delete files."
+    );
     assert_eq!(patch["parameters"]["required"], json!(["input"]));
     assert_eq!(patch["parameters"]["properties"]["input"]["type"], "string");
     assert!(
@@ -2297,12 +2297,18 @@ async fn apply_patch_falls_back_to_function_on_non_native_endpoint() {
     let patch = &records[0].body["tools"][0];
     assert_eq!(patch["name"], "apply_patch");
     assert_eq!(patch["type"], "function");
-    let description = patch["description"].as_str().unwrap().to_ascii_lowercase();
-    assert!(description.contains("required `input` string"));
-    assert!(!description.contains("freeform"));
-    assert!(!description.contains("do not wrap the patch in json"));
+    assert_eq!(
+        patch["description"],
+        "Apply one patch to create, update, move or delete files."
+    );
     assert_eq!(patch["parameters"]["required"], json!(["input"]));
     assert_eq!(patch["parameters"]["properties"]["input"]["type"], "string");
+    assert!(
+        patch["parameters"]["properties"]["input"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("*** Domain: <domain>")
+    );
 }
 
 #[tokio::test]
