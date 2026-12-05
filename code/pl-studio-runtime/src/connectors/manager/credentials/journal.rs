@@ -135,11 +135,10 @@ pub(super) fn write_journal(dir: &Path, journal: &CredentialJournal) -> Result<(
 
 pub(super) fn read_journal(dir: &Path) -> Result<Option<CredentialJournal>, FeishuError> {
     let path = dir.join(JOURNAL_FILE);
-    match std::fs::read(&path) {
-        Ok(bytes) => decode_journal_bytes(&path, &bytes).map(Some),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(io_error(error)),
-    }
+    crate::config::read_optional_file(&path)
+        .map_err(io_error)?
+        .map(|bytes| decode_journal_bytes(&path, &bytes))
+        .transpose()
 }
 
 #[derive(Debug, thiserror::Error)]

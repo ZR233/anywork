@@ -9,7 +9,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::{PureError, Result};
 
-use super::{AccountId, AgentRoleId, ConfigPaths, ModelRouteConfig, ReasoningEffort, StudioConfig};
+use super::fs_util::{DocumentReadError, read_regular_file};
+use super::{
+    AccountId, AgentRoleId, ConfigPaths, ConfigRuntimeError, ModelRouteConfig, ReasoningEffort,
+    StudioConfig,
+};
 
 /// 单个用户 Agent TOML 的 canonical 格式。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,67 +54,46 @@ pub(super) enum NativeProfileCheck {
 }
 
 impl AgentProfileCatalog {
-    /// Startup validates every owned profile before publishing a mixed configuration.
-    pub(crate) fn validate_for_startup(
+    /// Startup and explicit settings reload prepare checked profiles from one scan.
+    pub(crate) fn load_validated(
         paths: &ConfigPaths,
-    ) -> std::result::Result<(), super::ConfigRuntimeError> {
+    ) -> std::result::Result<Vec<AgentProfile>, super::ConfigRuntimeError> {
+        let mut profiles = Vec::new();
         if !paths.reads_user_configuration() {
-            return Ok(());
+            return Ok(profiles);
         }
         let entries = match fs::read_dir(paths.agents_dir()) {
             Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(profiles),
             Err(error) => return Err(PureError::from(error).into()),
         };
         for entry in entries {
             let path = entry.map_err(PureError::from)?.path();
             if path.extension().and_then(|value| value.to_str()) == Some("toml") {
-                let bytes = fs::read(&path).map_err(PureError::from)?;
-                let content = std::str::from_utf8(&bytes).map_err(|error| {
-                    super::ConfigRuntimeError::Migration(crate::toml_schema::migration_error(
-                        &path,
-                        "agent-profile",
-                        None,
-                        3,
-                        "UTF-8",
-                        error,
+                let document = read_user_profile(&path)?.ok_or_else(|| {
+                    PureError::from(std::io::Error::new(
+                        std::io::ErrorKind::NotFound,
+                        format!("Agent Profile disappeared: {}", path.display()),
                     ))
                 })?;
-                let document = super::current_document::decode_profile(&path, content)
-                    .map_err(super::ConfigRuntimeError::Migration)?;
-                let profile = document.into_profile().map_err(|error| {
-                    super::ConfigRuntimeError::Migration(crate::toml_schema::migration_error(
-                        &path,
-                        "agent-profile",
-                        Some(3),
-                        3,
-                        "validate",
-                        error,
-                    ))
-                })?;
-                let fields = (|| {
-                    let profile_id =
-                        path.file_stem()
-                            .and_then(|name| name.to_str())
-                            .ok_or_else(|| {
-                                PureError::ConfigError("Agent Profile filename is not UTF-8".into())
-                            })?;
-                    validate_user_agent_profile_id(profile_id)?;
-                    validate_user_profile_fields(profile_id, &profile)
-                })();
-                fields.map_err(|error| {
-                    super::ConfigRuntimeError::Migration(crate::toml_schema::migration_error(
-                        &path,
-                        "agent-profile",
-                        Some(3),
-                        3,
-                        "validate",
-                        error,
-                    ))
-                })?;
+                profiles.push(materialize_user_profile(&path, document)?);
             }
         }
-        Ok(())
+        profiles.sort_by(|a, b| a.definition.source.cmp(&b.definition.source));
+        Ok(profiles)
+    }
+
+    pub(super) fn from_validated(
+        profiles: Vec<AgentProfile>,
+        config: &StudioConfig,
+        acp: &super::AcpDefinitionsSnapshot,
+        native_check: NativeProfileCheck,
+    ) -> Self {
+        let mut catalog = system_profiles(config, true, native_check);
+        for profile in profiles {
+            catalog.push_profile(profile, config, acp, native_check);
+        }
+        catalog
     }
 
     /// 只保留启用 Profile 的执行视图；诊断保持原样。
@@ -212,7 +195,7 @@ impl AgentProfileCatalog {
         config: &StudioConfig,
         acp: &super::AcpDefinitionsSnapshot,
     ) -> Self {
-        Self::discover_with_disabled(paths, config, acp, false, NativeProfileCheck::OnScan)
+        Self::discover_with_disabled(paths, config, acp, false, NativeProfileCheck::OnScan, None)
     }
 
     /// 设置页保留被禁用的系统与用户 Profile；执行目录仍只返回启用项。
@@ -221,7 +204,7 @@ impl AgentProfileCatalog {
         config: &StudioConfig,
         acp: &super::AcpDefinitionsSnapshot,
     ) -> Self {
-        Self::discover_for_settings_with_check(paths, config, acp, NativeProfileCheck::OnScan)
+        Self::discover_for_settings_with_check(paths, config, acp, NativeProfileCheck::OnScan, None)
     }
 
     pub(super) fn discover_for_settings_with_check(
@@ -229,8 +212,9 @@ impl AgentProfileCatalog {
         config: &StudioConfig,
         acp: &super::AcpDefinitionsSnapshot,
         native_check: NativeProfileCheck,
+        committed: Option<AgentProfile>,
     ) -> Self {
-        Self::discover_with_disabled(paths, config, acp, true, native_check)
+        Self::discover_with_disabled(paths, config, acp, true, native_check, committed)
     }
 
     fn discover_with_disabled(
@@ -239,6 +223,7 @@ impl AgentProfileCatalog {
         acp: &super::AcpDefinitionsSnapshot,
         include_disabled: bool,
         native_check: NativeProfileCheck,
+        committed: Option<AgentProfile>,
     ) -> Self {
         let mut catalog = system_profiles(config, include_disabled, native_check);
         if !paths.reads_user_configuration() {
@@ -278,8 +263,23 @@ impl AgentProfileCatalog {
             }
         }
         paths.sort();
+        let mut committed = committed;
         for path in paths {
-            match load_user_profile(&path, include_disabled) {
+            let loaded = if committed
+                .as_ref()
+                .is_some_and(|profile| path == Path::new(&profile.definition.source))
+            {
+                Ok(committed.take())
+            } else {
+                read_user_profile(&path).and_then(|document| {
+                    document
+                        .filter(|document| include_disabled || document.profile.enabled)
+                        .map(|document| materialize_user_profile(&path, document))
+                        .transpose()
+                        .map_err(Into::into)
+                })
+            };
+            match loaded {
                 Ok(Some(profile)) => catalog.push_profile(profile, config, acp, native_check),
                 Ok(None) => {}
                 Err(error) => catalog.diagnostics.push(AgentProfileDiagnostic {
@@ -341,29 +341,64 @@ pub fn save_user_agent_profile(
     config: &StudioConfig,
     acp: &super::AcpDefinitionsSnapshot,
 ) -> Result<bool> {
+    Ok(save_profile(
+        paths,
+        profile_id,
+        profile,
+        config,
+        acp,
+        ProfileSave::OfflineRepair,
+    )
+    .map_err(PureError::from)?
+    .is_some())
+}
+
+pub(super) enum ProfileSave<'a> {
+    Checked(Option<&'a str>),
+    /// Offline setup can replace malformed TOML without a prior published revision.
+    OfflineRepair,
+}
+
+pub(super) fn save_profile(
+    paths: &ConfigPaths,
+    profile_id: &str,
+    profile: &UserAgentProfile,
+    config: &StudioConfig,
+    acp: &super::AcpDefinitionsSnapshot,
+    save: ProfileSave<'_>,
+) -> ResultWithConfig<Option<AgentProfile>> {
     paths.ensure_user_configuration()?;
     validate_user_agent_profile_id(profile_id)?;
+    let path = paths.agents_dir().join(format!("{profile_id}.toml"));
+    let existing = match read_user_profile(&path) {
+        Err(ConfigRuntimeError::Migration(_)) if matches!(save, ProfileSave::OfflineRepair) => None,
+        result => result?,
+    };
+    if let ProfileSave::Checked(expected) = save
+        && existing.as_ref().map(|document| document.revision.as_str()) != expected
+    {
+        return Err(ConfigRuntimeError::ProfileConflict(profile_id.into()));
+    }
+    if existing
+        .as_ref()
+        .is_some_and(|document| document.profile == *profile)
+    {
+        return Ok(None);
+    }
     validate_user_profile(profile_id, profile, config, acp)?;
     let content = super::current_document::ProfileDocument::from_current(profile)
         .and_then(|document| document.encode())
         .map_err(|error| {
-            PureError::ConfigError(format!(
-                "failed to serialize Agent Profile `{profile_id}`: {error}"
-            ))
+            PureError::ConfigError(format!("failed to serialize Agent Profile: {error}"))
         })?;
-    let directory = paths.agents_dir();
-    fs::create_dir_all(&directory)?;
-    let path = directory.join(format!("{profile_id}.toml"));
-    let changed = match fs::read_to_string(&path) {
-        Ok(existing) => super::current_document::decode_profile(&path, &existing)
-            .and_then(|document| document.into_profile())
-            .map(|existing| existing != *profile)
-            .unwrap_or(true),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
-        Err(error) => return Err(error.into()),
+    let document = CurrentUserProfile {
+        profile: profile.clone(),
+        revision: profile_revision(profile)?,
     };
-    pl_tool::workspace::write_file_atomically(&path, content.as_bytes())?;
-    Ok(changed)
+    let published = materialize_user_profile(&path, document)?;
+    pl_tool::workspace::write_file_atomically(&path, content.as_bytes())
+        .map_err(PureError::from)?;
+    Ok(Some(published))
 }
 
 pub fn is_system_profile_id(profile_id: &str) -> Result<bool> {
@@ -500,41 +535,69 @@ pub(crate) fn effective_system_profile_route(
     ))
 }
 
-pub(crate) fn current_profile_revision(
-    paths: &ConfigPaths,
-    profile_id: &str,
-) -> Result<Option<String>> {
-    if !paths.reads_user_configuration() {
-        return Ok(None);
-    }
-    validate_user_agent_profile_id(profile_id)?;
-    let path = paths.agents_dir().join(format!("{profile_id}.toml"));
-    if !path.try_exists()? {
-        return Ok(None);
-    }
-    Ok(load_user_profile(&path, true)?.map(|profile| profile.definition.revision))
+type ResultWithConfig<T> = std::result::Result<T, ConfigRuntimeError>;
+
+struct CurrentUserProfile {
+    profile: UserAgentProfile,
+    revision: String,
 }
 
-fn load_user_profile(path: &Path, include_disabled: bool) -> Result<Option<AgentProfile>> {
-    let profile_id = path
-        .file_stem()
-        .and_then(|value| value.to_str())
-        .ok_or_else(|| PureError::ConfigError("Agent Profile filename is not UTF-8".to_string()))?;
-    validate_user_agent_profile_id(profile_id)?;
-    let content = fs::read_to_string(path)?;
-    // Existing, structurally valid files remain editable even if their account/model was removed.
-    // The canonical scan records route failures separately when it builds the executable view.
-    let profile = parse_profile_content(profile_id, &content)?;
-    if !profile.enabled && !include_disabled {
-        return Ok(None);
-    }
-    let revision = any_agent::context::content_hash(
-        toml::to_string(&profile)
-            .map_err(|error| {
-                PureError::ConfigError(format!("failed to serialize Profile revision: {error}"))
-            })?
-            .as_bytes(),
-    );
+fn read_user_profile(path: &Path) -> ResultWithConfig<Option<CurrentUserProfile>> {
+    let bytes = match read_regular_file(path) {
+        Ok(bytes) => bytes,
+        Err(DocumentReadError::NotFound(_)) => return Ok(None),
+        Err(DocumentReadError::Io(error)) => return Err(PureError::from(error).into()),
+        Err(_) => {
+            return Err(PureError::ConfigError(format!(
+                "Agent Profile must be a regular file: {}",
+                path.display()
+            ))
+            .into());
+        }
+    };
+    let schema_error = |source, stage, error| {
+        ConfigRuntimeError::Migration(crate::toml_schema::migration_error(
+            path,
+            "agent-profile",
+            source,
+            3,
+            stage,
+            error,
+        ))
+    };
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|error| schema_error(None, "UTF-8", anyhow::Error::new(error)))?;
+    let document = super::current_document::decode_profile(path, text)
+        .map_err(ConfigRuntimeError::Migration)?;
+    let profile = document
+        .into_profile()
+        .map_err(|error| schema_error(Some(3), "validate", error))?;
+    let id = profile_file_id(path);
+    id.and_then(|id| {
+        validate_user_agent_profile_id(id)?;
+        validate_user_profile_fields(id, &profile)
+    })
+    .map_err(|error| schema_error(Some(3), "validate", error.into()))?;
+    let revision = profile_revision(&profile)?;
+    Ok(Some(CurrentUserProfile { profile, revision }))
+}
+
+fn profile_revision(profile: &UserAgentProfile) -> Result<String> {
+    let content = toml::to_string(profile).map_err(|error| {
+        PureError::ConfigError(format!("failed to serialize Profile revision: {error}"))
+    })?;
+    Ok(any_agent::context::content_hash(content.as_bytes()))
+}
+
+fn profile_file_id(path: &Path) -> Result<&str> {
+    path.file_stem()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| PureError::ConfigError("Agent Profile filename is not UTF-8".into()))
+}
+
+fn materialize_user_profile(path: &Path, document: CurrentUserProfile) -> Result<AgentProfile> {
+    let CurrentUserProfile { profile, revision } = document;
+    let profile_id = profile_file_id(path)?;
     let mut current = AgentProfile {
         definition: AgentDefinitionSnapshot {
             definition_id: profile_id.to_string(),
@@ -556,16 +619,7 @@ fn load_user_profile(path: &Path, include_disabled: bool) -> Result<Option<Agent
             &serde_json::to_vec(&current).expect("Agent Profile must serialize"),
         ),
     };
-    Ok(Some(current))
-}
-
-fn parse_profile_content(profile_id: &str, content: &str) -> Result<UserAgentProfile> {
-    validate_user_agent_profile_id(profile_id)?;
-    let profile = super::current_document::decode_profile(Path::new(profile_id), content)
-        .and_then(|document| document.into_profile())
-        .map_err(|_| PureError::ConfigError(format!("invalid Agent Profile TOML: {profile_id}")))?;
-    validate_user_profile_fields(profile_id, &profile)?;
-    Ok(profile)
+    Ok(current)
 }
 
 pub(super) fn validate_user_profile(
@@ -735,6 +789,10 @@ mod tests {
                 effort: None,
             };
         }
+        assert!(matches!(
+            AgentProfileCatalog::load_validated(&paths),
+            Err(ConfigRuntimeError::Migration(_))
+        ));
         let catalog = AgentProfileCatalog::discover(&paths, &config, &Default::default());
         let automatic = catalog.executable(DelegationMode::Automatic)?;
         assert!(!automatic.profiles.is_empty());

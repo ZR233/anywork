@@ -41,11 +41,6 @@ impl StudioRuntime {
         self.observations
             .model_catalog_publication
             .publish(&self.agent_facility.product_events, catalog);
-        for mcp_catalog in self.config_runtime.refresh_mcp_catalogs_for_models()? {
-            self.agent_facility
-                .product_events
-                .emit_mcp_catalog(mcp_catalog);
-        }
         Ok(())
     }
 

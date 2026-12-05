@@ -18,8 +18,8 @@ impl StudioRuntime {
 
     /// 重新扫描配置目录，发布事件并通知受影响的打开 Thread 增量协调；不等待连接握手。
     pub async fn reload_mcp_catalog(&self, scope: &McpScope) -> Result<McpCatalogSnapshot> {
-        let (snapshot, changed_scopes) = self.config_runtime.reload_mcp_catalog(scope)?;
-        self.notify_mcp_scopes_changed(&changed_scopes).await;
+        let (snapshot, affected_scopes) = self.config_runtime.reload_mcp_catalog(scope)?;
+        self.reconcile_mcp_scopes(&affected_scopes).await;
         Ok(snapshot)
     }
 
@@ -36,8 +36,8 @@ impl StudioRuntime {
         &self,
         request: &CreateMcpDocumentRequest,
     ) -> std::result::Result<McpDocumentCommitReceipt, McpDocumentError> {
-        let (receipt, changed_scopes) = self.config_runtime.create_mcp_document(request)?;
-        self.notify_mcp_scopes_changed(&changed_scopes).await;
+        let (receipt, affected_scopes) = self.config_runtime.create_mcp_document(request)?;
+        self.reconcile_mcp_scopes(&affected_scopes).await;
         Ok(receipt)
     }
 
@@ -46,8 +46,8 @@ impl StudioRuntime {
         &self,
         request: &UpdateMcpDocumentRequest,
     ) -> std::result::Result<McpDocumentCommitReceipt, McpDocumentError> {
-        let (receipt, changed_scopes) = self.config_runtime.update_mcp_document(request)?;
-        self.notify_mcp_scopes_changed(&changed_scopes).await;
+        let (receipt, affected_scopes) = self.config_runtime.update_mcp_document(request)?;
+        self.reconcile_mcp_scopes(&affected_scopes).await;
         Ok(receipt)
     }
 
@@ -56,8 +56,8 @@ impl StudioRuntime {
         &self,
         request: &DeleteMcpDocumentRequest,
     ) -> std::result::Result<McpDocumentCommitReceipt, McpDocumentError> {
-        let (receipt, changed_scopes) = self.config_runtime.delete_mcp_document(request)?;
-        self.notify_mcp_scopes_changed(&changed_scopes).await;
+        let (receipt, affected_scopes) = self.config_runtime.delete_mcp_document(request)?;
+        self.reconcile_mcp_scopes(&affected_scopes).await;
         Ok(receipt)
     }
 
@@ -79,17 +79,12 @@ impl StudioRuntime {
         Ok(snapshot)
     }
 
-    pub(crate) async fn notify_mcp_scopes_changed(&self, changed_scopes: &[McpScope]) {
-        if changed_scopes.is_empty() {
+    pub(crate) async fn reconcile_mcp_scopes(&self, affected_scopes: &[McpScope]) {
+        if affected_scopes.is_empty() {
             return;
         }
-        for scope in changed_scopes {
-            if let Ok(catalog) = self.config_runtime.mcp_catalog_snapshot(scope) {
-                self.agent_facility.product_events.emit_mcp_catalog(catalog);
-            }
-        }
         self.thread_factory
-            .reconcile_open_threads_for_scopes(changed_scopes)
+            .reconcile_open_threads_for_scopes(affected_scopes)
             .await;
         self.tool_catalog_updates.notify_one();
     }

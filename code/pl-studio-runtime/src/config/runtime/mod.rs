@@ -218,14 +218,17 @@ impl ConfigRuntime {
         let observations = model_catalog::reconcile(store.paths(), &desired, &BTreeMap::new(), 1)?;
         let config = effective_runtime_config(&desired, &observations)?;
         config.validate_declarations()?;
-        super::AgentProfileCatalog::validate_for_startup(store.paths())?;
+        let user_profiles = super::AgentProfileCatalog::load_validated(store.paths())?;
         // canonical Agent Profiles 资源：启动装载一次扫描，之后查询/订阅只读缓存。
         let acp = super::AcpDefinitionsResource::new(store.paths());
         let acp_snapshot = acp.read();
-        let profiles = AgentProfilesResource::with_native_check(
-            store.paths(),
-            &config,
-            &acp_snapshot,
+        let profiles = AgentProfilesResource::with_catalog(
+            super::AgentProfileCatalog::from_validated(
+                user_profiles,
+                &config,
+                &acp_snapshot,
+                native_check,
+            ),
             native_check,
         );
         let mcp_catalog = McpCatalogResource::new(store.paths(), &config.models);
@@ -546,7 +549,7 @@ impl ConfigRuntime {
         )?;
         let config = effective_runtime_config(&desired, &next_observations)?;
         config.validate_declarations()?;
-        super::AgentProfileCatalog::validate_for_startup(self.store.paths())?;
+        let profiles = super::AgentProfileCatalog::load_validated(self.store.paths())?;
         self.commit_and_publish_snapshot(
             before,
             PreparedConfig {
@@ -554,7 +557,7 @@ impl ConfigRuntime {
                 effective: config,
                 observations: next_observations,
             },
-            ConfigCommit::Reload,
+            ConfigCommit::Reload(profiles),
         )
     }
 
@@ -590,16 +593,18 @@ impl ConfigRuntime {
             observations: next_observations,
         } = prepared;
         let catalogs = statuses(&next_observations);
-        let catalog_changed = matches!(&commit, ConfigCommit::Reload)
+        let catalog_changed = matches!(&commit, ConfigCommit::Reload(_))
             || catalogs != current_catalog.catalogs
             || config.models.accounts != current.config.models.accounts;
+        let refresh_mcp = matches!(&commit, ConfigCommit::Reload(_))
+            || current.config.models.accounts != config.models.accounts;
         // File and credential work completes before runtime state, leases or observers change.
-        let acp = match commit {
+        let (acp, validated_profiles) = match commit {
             ConfigCommit::Update(intents) => {
                 self.store.commit_config(&previous, &desired, &intents)?;
-                current.acp.clone()
+                (current.acp.clone(), None)
             }
-            ConfigCommit::Reload => self.acp.reload(self.store.paths()),
+            ConfigCommit::Reload(profiles) => (self.acp.reload(self.store.paths()), Some(profiles)),
         };
         let now = unix_seconds();
         let next = ConfigRuntimeSnapshot {
@@ -632,10 +637,17 @@ impl ConfigRuntime {
         state.catalog = catalog;
         drop(state);
 
-        self.profiles
-            .adopt_scan(self.store.paths(), &next.config, &next.acp);
-        self.mcp_catalog
-            .refresh_all_scopes(self.store.paths(), &next.config.models, &[]);
+        if let Some(profiles) = validated_profiles {
+            self.profiles
+                .adopt_validated(profiles, &next.config, &next.acp);
+        } else {
+            self.profiles
+                .adopt_scan(self.store.paths(), &next.config, &next.acp);
+        }
+        if refresh_mcp {
+            self.mcp_catalog
+                .refresh_all_scopes(self.store.paths(), &next.config.models);
+        }
         self.notify_settings_committed(&next);
         Ok(next)
     }
@@ -656,7 +668,7 @@ struct PreparedConfig {
 
 enum ConfigCommit {
     Update(super::credential_commit::CredentialIntents),
-    Reload,
+    Reload(Vec<crate::AgentProfile>),
 }
 
 fn revoke_replaced_chatgpt_sessions(previous: &StudioConfig, next: &StudioConfig) {
@@ -1458,6 +1470,22 @@ mod tests {
             .unwrap()
             .definition
             .revision;
+        let path = runtime.store.paths().agents_dir().join("acp-child.toml");
+        let original = std::fs::read_to_string(&path).unwrap();
+        let formatted = format!("# Keep external formatting\n{original}");
+        std::fs::write(&path, &formatted).unwrap();
+        let strict =
+            super::super::AgentProfileCatalog::load_validated(runtime.store.paths()).unwrap();
+        assert_eq!(strict[0].definition.revision, opened);
+        let before = runtime.read().unwrap();
+        let updates = runtime.profiles.subscribe();
+        let (unchanged, changed) = runtime
+            .save_user_agent_profile(Some(&opened), "acp-child", &profile)
+            .unwrap();
+        assert!(!changed);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), formatted);
+        assert_eq!(unchanged.revision, before.revision);
+        assert!(!updates.has_changed().unwrap());
         runtime
             .save_user_agent_profile(None, "another-child", &profile)
             .unwrap();
@@ -1470,7 +1498,6 @@ mod tests {
             runtime.save_user_agent_profile(Some(&opened), "acp-child", &profile),
             Err(ConfigRuntimeError::ProfileConflict(_))
         ));
-        let path = runtime.store.paths().agents_dir().join("acp-child.toml");
         assert!(
             std::fs::read_to_string(path)
                 .unwrap()
@@ -1501,6 +1528,29 @@ mod tests {
             );
         }
 
+        let broken = runtime
+            .store
+            .paths()
+            .agents_dir()
+            .join("offline-repair.toml");
+        std::fs::write(&broken, "broken TOML [").unwrap();
+        assert!(matches!(
+            runtime.save_user_agent_profile(None, "offline-repair", &profile),
+            Err(ConfigRuntimeError::Migration(_))
+        ));
+        assert_eq!(std::fs::read_to_string(&broken).unwrap(), "broken TOML [");
+        let current = runtime.read().unwrap();
+        assert!(
+            crate::config::save_user_agent_profile(
+                runtime.store.paths(),
+                "offline-repair",
+                &profile,
+                &current.config,
+                &current.acp,
+            )
+            .unwrap()
+        );
+        assert!(super::super::AgentProfileCatalog::load_validated(runtime.store.paths()).is_ok());
         let error = runtime
             .resolve_agent_profile("acp-child")
             .expect_err("Native resolver must not fabricate an ACP model route");

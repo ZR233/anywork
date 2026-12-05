@@ -118,7 +118,7 @@ pub(crate) fn read_optional_file(path: &Path) -> io::Result<Option<Vec<u8>>> {
 }
 
 /// Content digest revision: identical `(relative_path, bytes)` always map to the
-/// same non-zero value that fits a JavaScript safe integer.
+/// same non-zero value within the positive signed 64-bit range.
 pub fn document_revision(relative_path: &str, bytes: &[u8]) -> u64 {
     let mut hasher = Sha256::new();
     hasher.update(relative_path.as_bytes());
@@ -128,6 +128,39 @@ pub fn document_revision(relative_path: &str, bytes: &[u8]) -> u64 {
     let mut raw = [0u8; 8];
     raw.copy_from_slice(&digest[..8]);
     (u64::from_be_bytes(raw) & i64::MAX as u64).max(1)
+}
+
+/// Reads a document once and computes its revision from the same bytes.
+pub(crate) fn read_document_revision(
+    path: &Path,
+    relative_path: &str,
+    limit: u64,
+) -> Result<(Vec<u8>, u64), DocumentReadError> {
+    let bytes = read_regular_file_bounded(path, limit)?;
+    let revision = document_revision(relative_path, &bytes);
+    Ok((bytes, revision))
+}
+
+/// Returns the revision only after the existing atomic writer confirms the replacement.
+pub(crate) fn write_document_revision(
+    path: &Path,
+    relative_path: &str,
+    bytes: &[u8],
+) -> io::Result<u64> {
+    pl_tool::workspace::write_file_atomically(path, bytes)?;
+    Ok(document_revision(relative_path, bytes))
+}
+
+/// Publishes the revision of an already committed state. Concurrent publishers
+/// can reach the channel in a different order from their state commits.
+pub(crate) fn publish_revision(updates: &watch::Sender<u64>, revision: u64) {
+    updates.send_if_modified(|published| {
+        if *published >= revision {
+            return false;
+        }
+        *published = revision;
+        true
+    });
 }
 
 /// State whose `revision` advances once per published change.
@@ -174,7 +207,7 @@ impl<T: RevisionedState + Clone> WatchedResource<T> {
         *state.revision_mut() = revision;
         let published = state.clone();
         drop(state);
-        self.updates.send_replace(revision);
+        publish_revision(&self.updates, revision);
         (published, true)
     }
 }
@@ -256,6 +289,16 @@ mod tests {
         assert!(changes.has_changed().unwrap());
         assert_eq!(*changes.borrow_and_update(), 2);
         assert_eq!(resource.read(), state);
+    }
+
+    #[test]
+    fn late_publication_cannot_reverse_a_committed_revision() {
+        let (updates, mut observer) = watch::channel(1);
+        publish_revision(&updates, 3);
+        assert_eq!(*observer.borrow_and_update(), 3);
+        publish_revision(&updates, 2);
+        assert!(!observer.has_changed().unwrap());
+        assert_eq!(*observer.borrow(), 3);
     }
 
     #[test]

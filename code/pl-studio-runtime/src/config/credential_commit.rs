@@ -182,16 +182,11 @@ impl CleanupIo<'_> {
     }
 }
 fn file_bytes(path: &Path) -> Result<Option<Vec<u8>>> {
-    match fs::read(path) {
-        Ok(value) => Ok(Some(value)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            if fs::symlink_metadata(path).is_ok() {
-                return Err(recovery_required());
-            }
-            Ok(None)
-        }
-        Err(error) => Err(error.into()),
+    let bytes = super::read_optional_file(path)?;
+    if bytes.is_none() && fs::symlink_metadata(path).is_ok() {
+        return Err(recovery_required());
     }
+    Ok(bytes)
 }
 
 impl ConfigStore {

@@ -246,6 +246,12 @@ impl StudioRuntime {
         runtime
             .acp_accounts
             .install_settings_observer(&runtime.config_runtime)?;
+        runtime.config_runtime.install_mcp_catalog_publisher({
+            let product_events = runtime.agent_facility.product_events.clone();
+            move |snapshot| {
+                product_events.emit_mcp_catalog(snapshot);
+            }
+        })?;
         Ok(runtime)
     }
 }
