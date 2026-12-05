@@ -6908,8 +6908,8 @@ mod history_fault_tests {
             .build()?;
         runtime.block_on(async {
             use pl_studio_runtime::history::{
-                EventPayloadEnvelope, HistoryBodyRole, HistoryEntityState, HistoryEvent,
-                HistoryEventKind, HistoryEventMeta, HistoryLimits, HistoryStore,
+                EventDisplayHead, EventPayloadEnvelope, HistoryBodyRole, HistoryEntityState,
+                HistoryEvent, HistoryEventKind, HistoryEventMeta, HistoryLimits, HistoryStore,
                 HistoryTimelineRole, PendingBody, pack_bodies,
             };
             let (_, mut atom, _, body) = tool(
@@ -6943,7 +6943,10 @@ mod history_fault_tests {
                 store.database_id(),
             )?;
             let envelope = EventPayloadEnvelope {
-                head: None,
+                head: Some(EventDisplayHead {
+                    status: "backgrounded".into(),
+                    preview: None,
+                }),
                 data_ref: None,
 
                 content_catalog: None,

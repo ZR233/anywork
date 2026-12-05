@@ -3166,6 +3166,16 @@ async fn oversized_member_details_keep_all_bodies_and_do_not_block_later_heads()
             }
 
             crate::studio::runtime::chat_item::prepare_product_history(&mut event, db, env)?;
+            let prepared = crate::history::decode_event_envelope(&event.to_record())?;
+            assert_eq!(
+                prepared.content_catalog,
+                Some(if id == "one-large-manifest" {
+                    crate::history::ContentCatalog::Links
+                } else {
+                    crate::history::ContentCatalog::Bodies
+                })
+            );
+
             events.push(event);
         }
     }

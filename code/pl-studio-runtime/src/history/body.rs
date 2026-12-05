@@ -1,6 +1,9 @@
 //! Hybrid 16 KiB body packing and unified read helpers for Schema 26 events.
 
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use base64::Engine as _;
 use sea_orm::ConnectionTrait;
@@ -323,25 +326,40 @@ fn prepare_catalog(
     let physical = event
         .bodies
         .iter()
-        .filter(|body| is_named_content_key(&body.body_key));
-    let mut physical = physical.peekable();
-    let same_layout = entries.iter().all(|entry| {
-        physical.next().is_some_and(|body| {
-            entry.key == body.body_key
-                && entry.role == body.role.as_str()
-                && entry.media_type == body.media_type
-                && entry.reference.as_ref().is_some_and(|reference| {
-                    reference.database_id == database_id
-                        && reference.owner_event_id == event.event_id
-                        && reference.body_id == body.body_id
-                        && reference.body_key == entry.key
-                        && reference.byte_start == 0
-                        && reference.byte_length == entry.byte_length
-                        && reference.byte_length == body.bytes.len() as u64
-                })
-        })
-    }) && physical.peek().is_none();
-    if same_layout {
+        .filter(|body| is_named_content_key(&body.body_key))
+        .map(|body| (body.body_key.as_str(), body))
+        .collect::<BTreeMap<_, _>>();
+    let logical_order = entries
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| (entry.key.as_str(), index))
+        .collect::<BTreeMap<_, _>>();
+    let can_use_bodies = physical.len() == entries.len()
+        && logical_order.len() == entries.len()
+        && entries.iter().all(|entry| {
+            physical.get(entry.key.as_str()).is_some_and(|body| {
+                entry.role == body.role.as_str()
+                    && entry.media_type == body.media_type
+                    && entry.reference.as_ref().is_some_and(|reference| {
+                        reference.database_id == database_id
+                            && reference.owner_event_id == event.event_id
+                            && reference.body_id == body.body_id
+                            && reference.body_key == entry.key
+                            && reference.byte_start == 0
+                            && reference.byte_length == entry.byte_length
+                            && reference.byte_length == body.bytes.len() as u64
+                    })
+            })
+        });
+    if can_use_bodies {
+        // These bodies have not been appended yet. Their existing ordinal column
+        // can carry the logical order without writing a second set of records.
+        event.bodies.sort_by_key(|body| {
+            logical_order
+                .get(body.body_key.as_str())
+                .copied()
+                .unwrap_or(usize::MAX)
+        });
         return Ok(ContentCatalog::Bodies);
     }
     let mut keys: BTreeSet<String> = event
