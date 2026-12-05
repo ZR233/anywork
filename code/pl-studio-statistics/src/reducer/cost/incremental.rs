@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     CostCompleteness, CostCoverage, CostRecordCoverage, CostSummary, CostTotals, CurrencyTotal,
-    StatisticsArithmeticError, StatisticsCounter, StatisticsHealth,
+    StatisticsArithmeticError, StatisticsCounter,
 };
 
 /// One selected cost dimension with its reversible amounts and coverage evidence.
@@ -25,14 +25,6 @@ pub struct SelectedCostDimension {
 pub struct SelectedCosts {
     pub standard: SelectedCostDimension,
     pub actual: SelectedCostDimension,
-}
-
-/// Effective costs of one selection domain, including its actual purpose groups.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SelectedAgentCosts {
-    pub overall: SelectedCosts,
-    pub by_purpose: Vec<(Option<String>, SelectedCosts)>,
-    pub health: StatisticsHealth,
 }
 
 /// Reversible committed cost state for one Agent, Session, or purpose.
@@ -85,6 +77,13 @@ impl CommittedCosts {
         Ok(())
     }
 
+    /// Returns persistent source-selection conflicts in either cost dimension.
+    pub fn has_source_gap(&self) -> bool {
+        [&self.standard, &self.actual].into_iter().any(|dimension| {
+            dimension.record_conflicts != 0 || dimension.permanent_report_gaps != 0
+        })
+    }
+
     /// Build a summary from compact state. Per-stream coverage detail is held by the selected
     /// source and can be attached by an explicit analysis query without affecting these totals.
     pub fn snapshot(&self) -> CostSummary {
@@ -103,6 +102,7 @@ struct CommittedDimension {
     report_nonzero: u64,
     report_zero: u64,
     unresolved_reports: u64,
+    permanent_report_gaps: u64,
     arithmetic_gaps: u64,
     record_conflicts: u64,
 }
@@ -121,10 +121,18 @@ impl CommittedDimension {
             .session_reports
             .iter()
             .any(|scope| !scope.unresolved_scope.is_empty());
+        let permanent = coverage.session_reports.iter().any(|scope| {
+            scope
+                .unresolved_scope
+                .iter()
+                .copied()
+                .any(super::aggregate::permanent_gap)
+        });
         for (target, present) in [
             (&mut self.report_nonzero, source.session_nonzero),
             (&mut self.report_zero, source.session_zero),
             (&mut self.unresolved_reports, unresolved),
+            (&mut self.permanent_report_gaps, permanent),
             (&mut self.arithmetic_gaps, coverage.arithmetic_gap),
             (&mut self.record_conflicts, coverage.record_conflict),
         ] {
@@ -141,6 +149,10 @@ impl CommittedDimension {
             (&mut self.report_nonzero, source.report_nonzero),
             (&mut self.report_zero, source.report_zero),
             (&mut self.unresolved_reports, source.unresolved_reports),
+            (
+                &mut self.permanent_report_gaps,
+                source.permanent_report_gaps,
+            ),
             (&mut self.arithmetic_gaps, source.arithmetic_gaps),
             (&mut self.record_conflicts, source.record_conflicts),
         ] {
@@ -184,6 +196,7 @@ impl CommittedDimension {
                 native_attempts: self.native.clone(),
                 acp_prompts: self.acp.clone(),
                 session_reports: Vec::new(),
+                has_unresolved_reports: self.unresolved_reports != 0,
             },
             completeness,
         }

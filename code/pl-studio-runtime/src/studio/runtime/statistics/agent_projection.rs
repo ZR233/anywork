@@ -36,7 +36,7 @@ pub(super) enum Publication {
 struct Committed {
     revision: u64,
     totals: AgentUsageTotals,
-    arithmetic_gap: bool,
+    statistics_gap: bool,
     cost: CostSummary,
     last_completed: Option<CompletedStatistics>,
     completed_run: Option<CompletedRun>,
@@ -163,7 +163,7 @@ impl AgentSlot {
             totals: self.committed.totals,
             costs: self.committed.cost.clone(),
             health: StatisticsHealth {
-                statistics_gap: self.health.statistics_gap || self.committed.arithmetic_gap,
+                statistics_gap: self.health.statistics_gap || self.committed.statistics_gap,
                 ..self.health
             },
         }
@@ -442,7 +442,7 @@ impl AgentProjection {
             .map(|latest| CompletedStatistics::from_terminal(&latest.observation));
         slot.committed.revision = material.committed_revision;
         slot.committed.totals = material.totals;
-        slot.committed.arithmetic_gap = arithmetic_gap(material);
+        slot.committed.statistics_gap = committed_gap(material);
         slot.committed.cost = material.cost.clone();
         slot.health.read_failed = false;
         slot.refreshed = true;
@@ -636,8 +636,9 @@ impl AgentProjection {
     }
 }
 
-fn arithmetic_gap(material: &AgentMaterial) -> bool {
+fn committed_gap(material: &AgentMaterial) -> bool {
     material.usage_overflow
+        || material.cost_source_gap
         || material.cost.standard.coverage.arithmetic_gap
         || material.cost.actual.coverage.arithmetic_gap
 }
@@ -664,7 +665,7 @@ pub(super) fn cold_snapshot(
         totals: material.totals,
         costs: material.cost.clone(),
         health: StatisticsHealth {
-            statistics_gap: arithmetic_gap(material),
+            statistics_gap: committed_gap(material),
             ..StatisticsHealth::default()
         },
     }

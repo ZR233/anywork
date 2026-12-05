@@ -6,8 +6,9 @@ use std::fmt;
 mod cost;
 mod usage;
 pub use cost::{
-    AcpReportHead, AcpReportMutation, CommittedCosts, CostAccumulator, CostGroupBy, CostQuery,
-    CostReducer, CostScope, SelectedAgentCosts, SelectedCostDimension, SelectedCosts,
+    AcpPromptCoverage, AcpPromptMatch, AcpReportHead, AcpReportMutation, CommittedCosts,
+    CostAccumulator, CostGroupBy, CostQuery, CostQueryTotals, CostReducer, CostScope,
+    SelectedCostDimension, SelectedCosts,
 };
 pub use usage::AgentUsageAccumulator;
 

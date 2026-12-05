@@ -16,10 +16,10 @@ use crate::{
     TerminalObservation,
 };
 
-pub use aggregate::{CostGroupBy, CostQuery, CostScope};
-pub use incremental::{
-    CommittedCosts, CostAccumulator, SelectedAgentCosts, SelectedCostDimension, SelectedCosts,
+pub use aggregate::{
+    AcpPromptCoverage, AcpPromptMatch, CostGroupBy, CostQuery, CostQueryTotals, CostScope,
 };
+pub use incremental::{CommittedCosts, CostAccumulator, SelectedCostDimension, SelectedCosts};
 use stream::Stream;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
@@ -73,6 +73,8 @@ pub struct AcpReportMutation<'a> {
     pub report: &'a AcpCostObservation,
     pub baseline: pl_model_types::model::Decimal,
     pub total_movements: u64,
+    /// Advances on accepted order-only reports as well as monetary changes.
+    pub last_accepted_sequence: u64,
     pub adopted: bool,
     pub new_movements: &'a [crate::AcpCostDelta],
 }
@@ -88,7 +90,7 @@ pub struct CostReducer {
     active: BTreeMap<AgentKey, AgentExecutionKey>,
     seen_executions: BTreeSet<(AgentKey, String)>,
     owners: BTreeMap<AcpRemoteSession, AgentKey>,
-    terminals: BTreeMap<String, Terminal>,
+    terminals: BTreeMap<(ObservationUnit, String), Terminal>,
     measurements: BTreeMap<MeasurementIdentity, String>,
     streams: BTreeMap<StreamKey, Stream>,
     primary_currency: BTreeMap<(AcpRemoteSession, ReportedCostKind), Currency>,
@@ -277,6 +279,7 @@ impl CostReducer {
             report: &stream.report,
             baseline: stream.baseline,
             total_movements: stream.delta_count,
+            last_accepted_sequence: stream.last.source_sequence,
             adopted: stream.adopted,
             new_movements: &stream.deltas,
         })
@@ -285,9 +288,10 @@ impl CostReducer {
     pub fn original_terminal(
         &self,
         agent: &AgentKey,
+        unit: ObservationUnit,
         record_id: &str,
     ) -> Option<&TerminalObservation> {
-        self.terminal(agent, record_id)
+        self.terminal(agent, unit, record_id)
             .map(|record| &record.original)
     }
 
@@ -296,9 +300,11 @@ impl CostReducer {
     pub fn effective_terminal(
         &self,
         agent: &AgentKey,
+        unit: ObservationUnit,
         record_id: &str,
     ) -> Option<&TerminalObservation> {
-        self.terminal(agent, record_id).map(Terminal::effective)
+        self.terminal(agent, unit, record_id)
+            .map(Terminal::effective)
     }
 
     /// Diagnostic reports and deltas, including unclassified and quarantined currencies.
@@ -322,9 +328,14 @@ impl CostReducer {
             })
     }
 
-    fn terminal(&self, agent: &AgentKey, record_id: &str) -> Option<&Terminal> {
+    fn terminal(
+        &self,
+        agent: &AgentKey,
+        unit: ObservationUnit,
+        record_id: &str,
+    ) -> Option<&Terminal> {
         self.terminals
-            .get(record_id)
+            .get(&(unit, record_id.to_owned()))
             .filter(|record| &record.execution.agent == agent)
     }
 
@@ -350,7 +361,8 @@ impl CostReducer {
                 "terminal execution is stale",
             );
         }
-        if let Some(existing) = self.terminals.get_mut(&terminal.record_id) {
+        let key = (terminal.unit, terminal.record_id.clone());
+        if let Some(existing) = self.terminals.get_mut(&key) {
             if existing.execution == *execution && existing.original == terminal {
                 return (false, Ok(()));
             }
@@ -378,7 +390,7 @@ impl CostReducer {
             );
         }
         self.terminals.insert(
-            terminal.record_id.clone(),
+            key,
             Terminal {
                 execution: execution.clone(),
                 original: terminal,
@@ -399,7 +411,7 @@ impl CostReducer {
         let valid_lease = self.is_current(execution) && measurement.agent == execution.agent;
         let Some(record) = self
             .terminals
-            .get_mut(&measurement.record_id)
+            .get_mut(&(ObservationUnit::AcpPrompt, measurement.record_id.clone()))
             .filter(|record| {
                 valid_lease
                     && record.execution == *execution

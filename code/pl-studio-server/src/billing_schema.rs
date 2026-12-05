@@ -141,6 +141,7 @@ pub(crate) fn complete(openapi: &mut OpenApi) {
             "nativeAttempts": record_coverage,
             "acpPrompts": record_coverage,
             "sessionReports": array(report),
+            "hasUnresolvedReports": boolean,
             "arithmeticGap": boolean,
             "recordConflict": boolean
         }),

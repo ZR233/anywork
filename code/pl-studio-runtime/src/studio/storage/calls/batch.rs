@@ -329,12 +329,23 @@ async fn apply_billing(
     if let Some(identity) = &record.identity {
         ensure_thread_owner(db, &record.thread_id, &identity.agent).await?;
     }
+    let terminal = match receipt {
+        Some(receipt) => agent_read::native_receipt_terminal(receipt, run_id.map(str::to_owned)),
+        // Plain CallLogRecord JSON is not an OpaquePayload. Keep the same unknown-terminal
+        // interpretation that cold replay uses for a ledger row containing log bytes.
+        None => agent_read::legacy_unknown_terminal(
+            record.call_id.clone(),
+            run_id.map(str::to_owned),
+            record.recorded_at,
+        ),
+    };
+    terminal.validate()?;
     let inserted = db
         .execute_raw(statement(
             "INSERT INTO api_call_ledger(
                 kind,inference_id,root_thread_id,thread_id,run_id,recorded_at,content_hash,billing_json,
-                session_id,agent_id,instance_id)
-             VALUES('native',?,?,?,?,?,?,?,?,?,?) ON CONFLICT(kind,inference_id) DO NOTHING",
+                session_id,agent_id,instance_id,effective_cost_account,effective_cost_at)
+             VALUES('native',?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(kind,inference_id) DO NOTHING",
             vec![
                 record.call_id.clone().into(),
                 root.into(),
@@ -358,6 +369,8 @@ async fn apply_billing(
                     .as_ref()
                     .map(|identity| identity.instance_id.clone())
                     .into(),
+                terminal.account_id.clone().into(),
+                terminal.completed_at.into(),
             ],
         ))
         .await?;
@@ -391,16 +404,6 @@ async fn apply_billing(
         return Ok(MaterialChanges::default());
     }
     let identity = record.identity.as_ref();
-    let terminal = match receipt {
-        Some(receipt) => agent_read::native_receipt_terminal(receipt, run_id.map(str::to_owned)),
-        // Plain CallLogRecord JSON is not an OpaquePayload. Keep the same unknown-terminal
-        // interpretation that cold replay uses for a ledger row containing log bytes.
-        None => agent_read::legacy_unknown_terminal(
-            record.call_id.clone(),
-            run_id.map(str::to_owned),
-            record.recorded_at,
-        ),
-    };
     dual_costs::record(db, "native", &record.call_id, 0, &terminal.costs).await?;
     let usage = match receipt {
         Some(receipt) => native::add_thread_usage(db, &record.thread_id, receipt, identity).await?,

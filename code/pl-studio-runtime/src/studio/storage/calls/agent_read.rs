@@ -49,6 +49,7 @@ pub(crate) struct AgentMaterial {
     pub(crate) exists: bool,
     pub(crate) totals: AgentUsageTotals,
     pub(crate) usage_overflow: bool,
+    pub(crate) cost_source_gap: bool,
     pub(crate) committed_revision: u64,
     pub(crate) cost: pl_studio_statistics::CostSummary,
     pub(crate) completed: Option<AgentLatestRow>,
@@ -80,7 +81,7 @@ pub(super) async fn exists(db: &impl ConnectionTrait, agent: &CallAgentKey) -> R
              UNION ALL SELECT 1 FROM legacy_call_usage_summary WHERE session_id=? AND agent_id=?
              UNION ALL SELECT 1 FROM call_usage_totals WHERE session_id=? AND agent_id=?
              UNION ALL SELECT 1 FROM performance_samples WHERE session_id=? AND agent_id=?
-             UNION ALL SELECT 1 FROM acp_cost_state WHERE session_id=? AND agent_id=?
+             UNION ALL SELECT 1 FROM acp_cost_owners WHERE session_id=? AND agent_id=?
              LIMIT 1",
             [
                 agent.session_id.clone().into(),
@@ -244,8 +245,9 @@ impl AgentCostState {
         db: &impl ConnectionTrait,
         agent: &CallAgentKey,
         remote: &pl_studio_statistics::AcpRemoteSession,
-    ) -> Result<pl_studio_statistics::SelectedAgentCosts> {
-        let mut state = Self::load_remote_reports(db, agent, remote).await?;
+        reason: &'static str,
+    ) -> Result<cost_material::RemoteCosts> {
+        let state = Self::load_remote_reports(db, agent, remote).await?;
         let mut values = agent_values(agent);
         values.extend([
             remote.account_id.clone().into(),
@@ -254,7 +256,8 @@ impl AgentCostState {
         let mut blockers = agent_values(agent);
         blockers.push(remote.account_id.clone().into());
         values.extend(blockers);
-        for row in db
+        values.push(i64::from(!state.reducer.prompt_coverage().is_empty()).into());
+        let rows = db
             .query_all_raw(statement(
                 "SELECT recorded_at,kind,inference_id,run_id,instance_id,billing_json,
                     COALESCE(effective_observation_json,observation_json) AS observation_json
@@ -264,14 +267,49 @@ impl AgentCostState {
              SELECT recorded_at,kind,inference_id,run_id,instance_id,billing_json,
                     COALESCE(effective_observation_json,observation_json) AS observation_json
              FROM api_call_ledger WHERE kind='acp' AND session_id=? AND agent_id=?
-               AND acp_remote_id IS NULL AND (acp_prompt_account=? OR acp_prompt_account IS NULL)",
+               AND acp_remote_id IS NULL AND (acp_prompt_account=? OR acp_prompt_account IS NULL) AND ?=1",
                 values,
             ))
-            .await?
-        {
-            state.apply_terminal(ledger_row(&row)?.observation)?;
-        }
-        Ok(state.reducer.selected_remote_costs(&state.key))
+            .await?;
+        tracing::debug!(
+            operation = "acp_cost_reselect",
+            reason,
+            ledger_rows = rows.len()
+        );
+        cost_material::RemoteCosts::rebuild(state, remote, &rows)
+    }
+
+    pub(super) async fn read_coverage_suffix(
+        db: &impl ConnectionTrait,
+        agent: &CallAgentKey,
+        remote: &pl_studio_statistics::AcpRemoteSession,
+        suffix: pl_studio_statistics::AcpCostInterval,
+    ) -> Result<Vec<TerminalObservation>> {
+        let mut values = agent_values(agent);
+        values.extend([
+            remote.account_id.clone().into(),
+            remote.external_session_id.clone().into(),
+            i64::try_from(suffix.start)?.into(),
+            i64::try_from(suffix.end)?.into(),
+        ]);
+        let rows = db
+            .query_all_raw(statement(
+                "SELECT recorded_at,kind,inference_id,run_id,instance_id,billing_json,
+                    COALESCE(effective_observation_json,observation_json) AS observation_json
+             FROM api_call_ledger WHERE kind='acp' AND session_id=? AND agent_id=?
+               AND acp_remote_account=? AND acp_remote_id=?
+               AND acp_prompt_end>? AND acp_prompt_start<?",
+                values,
+            ))
+            .await?;
+        tracing::debug!(
+            operation = "acp_cost_reselect",
+            reason = "extended coverage",
+            ledger_rows = rows.len()
+        );
+        rows.iter()
+            .map(|row| Ok(ledger_row(row)?.observation))
+            .collect()
     }
 
     pub(super) fn apply_scoped_report(
@@ -329,6 +367,85 @@ impl AgentCostState {
     }
 }
 
+/// Index the effective account using the same decoder as explicit historical analysis.
+pub(super) async fn migrate_cost_accounts(db: &impl ConnectionTrait) -> Result<()> {
+    db.execute_unprepared(
+        "ALTER TABLE api_call_ledger ADD COLUMN effective_cost_account TEXT;
+         ALTER TABLE api_call_ledger ADD COLUMN effective_cost_at INTEGER;
+         UPDATE api_call_ledger SET effective_cost_account=COALESCE(acp_prompt_account,acp_remote_account),
+             effective_cost_at=json_extract(COALESCE(effective_observation_json,observation_json),'$.completedAt')
+             WHERE kind='acp';
+         CREATE INDEX api_call_ledger_by_cost_account
+             ON api_call_ledger(effective_cost_account,session_id,agent_id,root_thread_id);
+         CREATE INDEX api_call_ledger_by_cost_time
+             ON api_call_ledger(effective_cost_at,session_id,agent_id,root_thread_id);
+         CREATE INDEX acp_cost_reports_by_account ON acp_cost_reports(account_id,session_id,agent_id);
+         CREATE INDEX acp_cost_reports_by_time
+             ON acp_cost_reports(CAST(json_extract(body,'$.observedAt') AS INTEGER),session_id,agent_id);
+         CREATE INDEX acp_cost_reports_rejected_scopes
+             ON acp_cost_reports(session_id,agent_id) WHERE rejection IS NOT NULL;",
+    ).await?;
+    let mut cursor: Option<String> = None;
+    loop {
+        let rows = db.query_all_raw(statement(
+            "SELECT recorded_at,kind,inference_id,run_id,instance_id,billing_json,observation_json
+             FROM api_call_ledger WHERE kind='native' AND inference_id>? ORDER BY inference_id LIMIT 512",
+            vec![cursor.clone().unwrap_or_default().into()],
+        )).await?;
+        for row in &rows {
+            let terminal = ledger_row(row)?.observation;
+            db.execute_raw(statement(
+                "UPDATE api_call_ledger SET effective_cost_account=?,effective_cost_at=?
+                 WHERE kind='native' AND inference_id=?",
+                vec![
+                    terminal.account_id.into(),
+                    terminal.completed_at.into(),
+                    terminal.record_id.clone().into(),
+                ],
+            ))
+            .await?;
+            cursor = Some(terminal.record_id);
+        }
+        if rows.len() < 512 {
+            return Ok(());
+        }
+    }
+}
+
+/// Rebuild only direct terminal contributions. Scoped ACP prompts are selected per remote.
+pub(super) async fn migration_uncovered_costs(
+    db: &impl ConnectionTrait,
+    agent: &CallAgentKey,
+) -> Result<Vec<TerminalObservation>> {
+    let (predicate, params) = if agent.agent_id.is_empty() {
+        (
+            "root_thread_id=? AND session_id IS NULL AND agent_id IS NULL",
+            vec![agent.session_id.clone().into()],
+        )
+    } else {
+        (
+            "session_id=? AND agent_id=? AND acp_remote_id IS NULL",
+            agent_values(agent),
+        )
+    };
+    db.query_all_raw(statement(
+        &format!(
+            "SELECT recorded_at,kind,inference_id,run_id,instance_id,billing_json,
+                    COALESCE(effective_observation_json,observation_json) AS observation_json
+             FROM api_call_ledger WHERE {predicate}"
+        ),
+        params,
+    ))
+    .await?
+    .iter()
+    .map(|row| {
+        let observation = ledger_row(row)?.observation;
+        observation.validate()?;
+        Ok(observation)
+    })
+    .collect()
+}
+
 async fn apply_ledger_terminals(
     db: &impl ConnectionTrait,
     agent: &CallAgentKey,
@@ -353,6 +470,7 @@ async fn apply_ledger_terminals(
             values,
         ))
         .await?;
+    tracing::debug!(operation = "cost_query_ledger", ledger_rows = ledger.len());
     for row in ledger {
         state.apply_terminal(ledger_row(&row)?.observation)?;
     }
@@ -588,7 +706,7 @@ pub(super) async fn read_unattributed_threads(db: &impl ConnectionTrait) -> Resu
 
 /// 账本行 → 归一化终态。ACP 行直接解码已版本化的 observation；Native 行从原始回执派生，
 /// 不重复持久化第二份正文，并核对账本身份。
-fn ledger_row(row: &QueryResult) -> Result<AgentLedgerRow> {
+pub(super) fn ledger_row(row: &QueryResult) -> Result<AgentLedgerRow> {
     let kind: String = row.try_get("", "kind")?;
     let inference_id: String = row.try_get("", "inference_id")?;
     let run_id: Option<String> = row.try_get("", "run_id")?;
@@ -1131,7 +1249,9 @@ mod tests {
         let mut cost_batch = cost_material::CostBatch::default();
         for record in ["acp:gen:1", "acp:gen:2"] {
             let prompt = serde_json::from_str(&acp_observation(record))?;
-            cost_batch.apply_prompt(&tx, &key, &prompt, false).await?;
+            cost_batch
+                .update_prompt(&tx, &key, None, Some(&prompt))
+                .await?;
         }
         let legacy = legacy_unknown_terminal("legacy-raw".into(), None, 101);
         cost_batch

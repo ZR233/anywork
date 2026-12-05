@@ -27,6 +27,7 @@ BridgeCostTotals bridgeTotals(
     nativeAttempts: bridgeRecordCoverage(known: known, unknown: unknown),
     acpPrompts: bridgeRecordCoverage(),
     sessionReports: [],
+    hasUnresolvedReports: false,
     arithmeticGap: false,
     recordConflict: false,
   ),

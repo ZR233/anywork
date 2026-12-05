@@ -750,11 +750,7 @@ async fn terminal_facts_commit_before_they_publish_and_replays_change_no_amount(
             .iter()
             .all(|amount| amount.known_amount.is_zero())
     );
-    assert!(
-        actual.coverage.session_reports[0]
-            .unresolved_scope
-            .contains(&pl_studio_statistics::AcpCostGap::AdoptedPrefix)
-    );
+    assert!(actual.coverage.has_unresolved_reports);
     assert_eq!(
         fixture.service.query_cost(member.agent.clone()).await?,
         snapshot.costs

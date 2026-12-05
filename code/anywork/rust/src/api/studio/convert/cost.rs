@@ -74,6 +74,7 @@ impl From<&CostCoverage> for BridgeCostCoverage {
             unknown_records: value.unknown_records,
             native_attempts: (&value.native_attempts).into(),
             acp_prompts: (&value.acp_prompts).into(),
+            has_unresolved_reports: value.has_unresolved_reports,
             session_reports: value.session_reports.iter().map(Into::into).collect(),
             arithmetic_gap: value.arithmetic_gap,
             record_conflict: value.record_conflict,

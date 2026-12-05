@@ -246,12 +246,9 @@ fn currencies_and_exact_wire_totals_are_independent_and_overflow_is_a_gap() {
     assert_eq!(snapshot.costs.standard.completeness, Partial);
     assert_eq!(snapshot.costs.actual.completeness, CompleteZero);
     assert!(snapshot.costs.standard.coverage.arithmetic_gap);
-    assert_eq!(snapshot.costs.standard.coverage.unknown_records, 1);
-    assert_eq!(
-        snapshot.costs.standard.amounts[1].known_amount,
-        Decimal::MAX
-    );
-    assert_eq!(snapshot.costs.standard.amounts[1].confirmed_amount, None);
+    assert_eq!(snapshot.costs.standard.coverage.unknown_records, 0);
+    assert_eq!(snapshot.costs.standard.coverage.known_nonzero_records, 3);
+    assert_eq!(snapshot.costs.standard.amounts.len(), 1);
     let wire = serde_json::to_value(&snapshot).unwrap();
     assert_eq!(
         wire["costs"]["standard"]["amounts"][0],
@@ -314,7 +311,7 @@ fn live_and_terminal_replays_do_not_advance_cost_ledger() {
         Err(StatisticsAdmissionError::Conflict { .. })
     ));
     assert_eq!(
-        reducer.original_terminal(&lease.agent, "call"),
+        reducer.original_terminal(&lease.agent, ObservationUnit::ApiAttempt, "call"),
         Some(&original)
     );
     let after = reducer.agent_snapshot(&lease.agent);
@@ -398,10 +395,12 @@ fn measurement_replaces_estimate_without_overwriting_original_or_other_dimension
     );
     assert_eq!(snapshot.costs.standard.completeness, CompleteZero);
     assert_eq!(
-        reducer.original_terminal(&lease.agent, "prompt"),
+        reducer.original_terminal(&lease.agent, ObservationUnit::AcpPrompt, "prompt"),
         Some(&original)
     );
-    let effective = reducer.effective_terminal(&lease.agent, "prompt").unwrap();
+    let effective = reducer
+        .effective_terminal(&lease.agent, ObservationUnit::AcpPrompt, "prompt")
+        .unwrap();
     assert_eq!(effective.record_id, original.record_id);
     assert_eq!(effective.usage.output_tokens, Some(42));
     assert_eq!(effective.usage.input_tokens, None);
@@ -632,7 +631,7 @@ fn authority_replaces_overlapping_prompts_and_moves_model_and_purpose_rankings()
         1
     );
     assert_eq!(
-        reducer.original_terminal(&lease.agent, "inside"),
+        reducer.original_terminal(&lease.agent, ObservationUnit::AcpPrompt, "inside"),
         Some(&original)
     );
 
@@ -906,13 +905,19 @@ fn selected_costs_replace_only_the_changed_prompt_or_report_group() {
         },
     );
     submit(&mut reducer, &lease, prompt);
-    let before = reducer.selected_agent_costs(&lease.agent);
+    let before = reducer.select_query(&CostQuery {
+        scope: CostScope::Agent(&lease.agent),
+        ..Default::default()
+    });
     let mut state = CommittedCosts::default();
     state.replace(None, Some(&before.overall)).unwrap();
     assert_eq!(state.snapshot(), reducer.agent_snapshot(&lease.agent).costs);
 
     accept(&mut reducer, &lease, report(&lease, Standard, 1, "0.90"));
-    let after = reducer.selected_agent_costs(&lease.agent);
+    let after = reducer.select_query(&CostQuery {
+        scope: CostScope::Agent(&lease.agent),
+        ..Default::default()
+    });
     state
         .replace(Some(&before.overall), Some(&after.overall))
         .unwrap();
@@ -935,11 +940,14 @@ fn restored_report_head_keeps_movements_and_order_without_the_report_history() {
     reducer.bind_execution(lease.clone()).unwrap();
     accept(&mut reducer, &lease, report(&lease, Actual, 1, "0.10"));
     accept(&mut reducer, &lease, report(&lease, Actual, 2, "0.25"));
-    let before = reducer.selected_remote_costs(&lease.agent);
+    let before = reducer.selected_reports(&lease.agent, Default::default());
     let encoded = serde_json::to_string(&reducer.report_head(&lease.agent, &remote())).unwrap();
     let head = serde_json::from_str(&encoded).unwrap();
     let mut reopened = CostReducer::from_report_head(&lease.agent, &remote(), head).unwrap();
-    assert_eq!(reopened.selected_remote_costs(&lease.agent), before);
+    assert_eq!(
+        reopened.selected_reports(&lease.agent, Default::default()),
+        before
+    );
     let next = report(&lease, Actual, 3, "0.40");
     assert!(
         reopened
@@ -948,8 +956,8 @@ fn restored_report_head_keeps_movements_and_order_without_the_report_history() {
     );
     accept(&mut reducer, &lease, next.clone());
     assert_eq!(
-        reopened.selected_remote_costs(&lease.agent),
-        reducer.selected_remote_costs(&lease.agent)
+        reopened.selected_reports(&lease.agent, Default::default()),
+        reducer.selected_reports(&lease.agent, Default::default())
     );
     let movement = reopened.report_mutation(&next).unwrap();
     assert_eq!(movement.total_movements, 3);
@@ -976,23 +984,26 @@ fn unbound_prompts_can_block_remote_coverage_without_adding_their_amount_to_it()
         },
     );
     blocker.acp_cost_scope = None;
-    submit(&mut reducer, &lease, blocker);
+    submit(&mut reducer, &lease, blocker.clone());
     accept(&mut reducer, &lease, report(&lease, Standard, 1, "2.00"));
-    let selected = reducer.selected_remote_costs(&lease.agent);
+    let blocked = reducer
+        .prompt_coverage()
+        .into_iter()
+        .filter_map(|rule| {
+            (rule.classify(&remote(), &blocker) == pl_studio_statistics::AcpPromptMatch::Ambiguous)
+                .then_some(rule.kind)
+        })
+        .collect();
+    let selected = reducer.selected_reports(&lease.agent, blocked);
     assert_eq!(
-        selected
-            .overall
-            .standard
-            .coverage
-            .acp_prompts
-            .known_nonzero_records,
+        selected.standard.coverage.acp_prompts.known_nonzero_records,
         0
     );
     assert_eq!(
-        selected.overall.standard.coverage.session_reports[0].unresolved_scope,
-        [AcpCostGap::AmbiguousOverlap],
+        selected.standard.coverage.session_reports[0].unresolved_scope,
+        [AcpCostGap::AmbiguousOverlap]
     );
-    let (amounts, gap) = selected.overall.standard.amounts.snapshot();
+    let (amounts, gap) = selected.standard.amounts.snapshot();
     assert!(amounts.is_empty());
     assert!(!gap);
     assert_eq!(

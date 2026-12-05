@@ -646,7 +646,7 @@ impl CallsStore {
                 let mut cost_batch = cost_material::CostBatch::default();
                 for id in &ids {
                     for (owner, prompt) in cost_batch.agents.remove_thread(&tx, id).await? {
-                        cost_batch.apply_prompt(&tx, &owner, &prompt, true).await?;
+                        cost_batch.remove_prompt(&tx, &owner, &prompt).await?;
                     }
                     for (owner, terminal) in
                         agent_read::read_native_thread_costs(&tx, id, false).await?
@@ -1064,7 +1064,7 @@ impl CallsStore {
     pub(crate) async fn read_agent_material(&self, agent: &CallAgentKey) -> Result<AgentMaterial> {
         let tx = self.writer.db.begin().await?;
         let exists = agent_read::exists(&tx, agent).await?;
-        let (totals, cost, committed_revision) =
+        let (totals, cost, committed_revision, cost_source_gap) =
             cost_material::read_agent_aggregate(&tx, agent).await?;
         let completed = if exists {
             agent_read::read_agent_completed_sample(&tx, agent).await?
@@ -1077,6 +1077,7 @@ impl CallsStore {
             exists,
             totals,
             usage_overflow,
+            cost_source_gap,
             committed_revision,
             cost,
             completed,

@@ -201,7 +201,6 @@ pub(super) async fn migrate(db: &impl ConnectionTrait) -> Result<()> {
         "CREATE TABLE agent_statistics (
             session_id TEXT NOT NULL, agent_id TEXT NOT NULL,
             usage_json TEXT NOT NULL, cost_json TEXT NOT NULL DEFAULT '{}',
-            acp_selection_json TEXT,
             committed_revision INTEGER NOT NULL,
             PRIMARY KEY(session_id, agent_id)
         ) WITHOUT ROWID",

@@ -1124,15 +1124,7 @@ mod tests {
             snapshot.costs.actual.amounts.is_empty(),
             "generic report does not attest to actual charge"
         );
-        assert!(
-            snapshot
-                .costs
-                .actual
-                .coverage
-                .session_reports
-                .iter()
-                .any(|report| report.kind == ReportedCostKind::Unclassified)
-        );
+        assert!(snapshot.costs.actual.coverage.has_unresolved_reports);
         // 累计快照只经 AcpCost 归属，从不写进单条终态。
         let rows = history(&harness).await;
         assert_eq!(rows.len(), 1);
@@ -1210,7 +1202,7 @@ mod tests {
             .observe(usage_update(None, 40_000, 200_000, Some(0.35)));
         let snapshot = harness.snapshot().await?;
         assert!(snapshot.costs.actual.amounts.is_empty());
-        assert_eq!(snapshot.costs.actual.coverage.session_reports.len(), 1);
+        assert!(snapshot.costs.actual.coverage.has_unresolved_reports);
         assert_eq!(snapshot.totals.estimated.output_tokens.known, 160);
         assert_eq!(snapshot.totals.acp_prompts.succeeded, 2);
         drop(subscription);
@@ -1493,14 +1485,8 @@ mod tests {
             let snapshot = harness.snapshot().await?;
             assert!(snapshot.costs.standard.amounts.is_empty());
             assert!(snapshot.costs.actual.amounts.is_empty());
-            let scope = &snapshot.costs.actual.coverage.session_reports[0];
-            assert_eq!(scope.kind, ReportedCostKind::Unclassified);
-            assert_eq!(scope.session.external_session_id, "remote-1");
-            assert!(
-                scope
-                    .unresolved_scope
-                    .contains(&pl_studio_statistics::AcpCostGap::Unclassified)
-            );
+            assert!(snapshot.costs.actual.coverage.has_unresolved_reports);
+            assert!(snapshot.costs.actual.coverage.session_reports.is_empty());
             harness.close().await?;
         }
         Ok(())

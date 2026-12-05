@@ -17,7 +17,7 @@ pub(super) struct Stream {
     pub(super) zero_at: Option<i64>,
     anchor: Option<u64>,
     // Keep order guards even when a same-value report does not change published material.
-    last: AcpCostObservation,
+    pub(super) last: AcpCostObservation,
     last_covered: Option<(u64, Decimal, u8)>,
 }
 

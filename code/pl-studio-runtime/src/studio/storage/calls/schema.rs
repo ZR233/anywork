@@ -116,6 +116,20 @@ async fn backup_before_upgrade(db: &DatabaseConnection, path: &Path, version: i6
     Ok(())
 }
 
+/// Build the published schema 14 / maintenance 3 layout with the original migration steps.
+#[cfg(test)]
+pub(super) async fn prepare_schema_14_v3(db: &DatabaseConnection, root_dir: &Path) -> Result<()> {
+    Migrator {
+        log_dir: root_dir.join(super::CALL_LOG_DIR_NAME),
+    }
+    .up(db, None)
+    .await?;
+    backfill_requested_service_tier(db).await?;
+    dual_costs::introduce_session_rollups(db).await?;
+    db.execute_unprepared("PRAGMA user_version=3").await?;
+    Ok(())
+}
+
 pub(super) async fn initialize(db: &DatabaseConnection, root_dir: &Path) -> Result<()> {
     admit(db)
         .await
@@ -225,10 +239,12 @@ async fn admitted_version(db: &DatabaseConnection) -> Result<Option<i64>> {
             );
         }
         if version >= 13 {
-            ensure!(
-                manager.has_table("acp_cost_state").await?,
-                "current ACP cost state is missing; existing data preserved"
-            );
+            if version == 13 || summary_maintenance_revision(db).await? < 4 {
+                ensure!(
+                    manager.has_table("acp_cost_state").await?,
+                    "ACP cost state required for migration is missing; existing data preserved"
+                );
+            }
             let ledger = table_columns(db, "api_call_ledger").await?;
             ensure!(
                 [
@@ -296,7 +312,6 @@ async fn admitted_version(db: &DatabaseConnection) -> Result<Option<i64>> {
                         "agent_id",
                         "usage_json",
                         "cost_json",
-                        "acp_selection_json",
                         "committed_revision"
                     ]
                     .iter()
@@ -306,10 +321,7 @@ async fn admitted_version(db: &DatabaseConnection) -> Result<Option<i64>> {
                 ensure!(
                     manager
                         .has_column(dual_costs::SESSION_ROLLUPS_TABLE, "aggregate_json")
-                        .await?
-                        && manager
-                            .has_column(dual_costs::SESSION_ROLLUPS_TABLE, "acp_coverage_json")
-                            .await?,
+                        .await?,
                     "current Session aggregate column is missing; existing data preserved"
                 );
                 ensure!(
@@ -1040,6 +1052,7 @@ async fn finish_summary_maintenance(db: &DatabaseConnection) -> Result<()> {
     }
     if revision < 4 {
         acp::migrate_report_leases(&tx).await?;
+        agent_read::migrate_cost_accounts(&tx).await?;
         if tx
             .query_one_raw(statement(
                 "SELECT 1 FROM api_call_ledger UNION ALL SELECT 1 FROM call_usage_totals
@@ -1053,6 +1066,7 @@ async fn finish_summary_maintenance(db: &DatabaseConnection) -> Result<()> {
         }
         usage::migrate(&tx).await?;
         cost_material::migrate(&tx).await?;
+        tx.execute_unprepared("DROP TABLE acp_cost_state").await?;
         tx.execute_unprepared("PRAGMA user_version=4").await?;
     }
     tx.commit().await?;

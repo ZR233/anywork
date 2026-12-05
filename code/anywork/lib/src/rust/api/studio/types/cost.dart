@@ -209,6 +209,7 @@ class BridgeCostCoverage {
   final BigInt unknownRecords;
   final BridgeCostRecordCoverage nativeAttempts;
   final BridgeCostRecordCoverage acpPrompts;
+  final bool hasUnresolvedReports;
   final List<BridgeAcpCostScopeCoverage> sessionReports;
   final bool arithmeticGap;
   final bool recordConflict;
@@ -219,6 +220,7 @@ class BridgeCostCoverage {
     required this.unknownRecords,
     required this.nativeAttempts,
     required this.acpPrompts,
+    required this.hasUnresolvedReports,
     required this.sessionReports,
     required this.arithmeticGap,
     required this.recordConflict,
@@ -234,6 +236,7 @@ class BridgeCostCoverage {
       unknownRecords.hashCode ^
       nativeAttempts.hashCode ^
       acpPrompts.hashCode ^
+      hasUnresolvedReports.hashCode ^
       sessionReports.hashCode ^
       arithmeticGap.hashCode ^
       recordConflict.hashCode;
@@ -248,6 +251,7 @@ class BridgeCostCoverage {
           unknownRecords == other.unknownRecords &&
           nativeAttempts == other.nativeAttempts &&
           acpPrompts == other.acpPrompts &&
+          hasUnresolvedReports == other.hasUnresolvedReports &&
           sessionReports == other.sessionReports &&
           arithmeticGap == other.arithmeticGap &&
           recordConflict == other.recordConflict;

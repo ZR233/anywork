@@ -17935,17 +17935,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   BridgeCostCoverage dco_decode_bridge_cost_coverage(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 8)
-      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
+    if (arr.length != 9)
+      throw Exception('unexpected arr length: expect 9 but see ${arr.length}');
     return BridgeCostCoverage(
       knownNonzeroRecords: dco_decode_u_64(arr[0]),
       zeroCostRecords: dco_decode_u_64(arr[1]),
       unknownRecords: dco_decode_u_64(arr[2]),
       nativeAttempts: dco_decode_bridge_cost_record_coverage(arr[3]),
       acpPrompts: dco_decode_bridge_cost_record_coverage(arr[4]),
-      sessionReports: dco_decode_list_bridge_acp_cost_scope_coverage(arr[5]),
-      arithmeticGap: dco_decode_bool(arr[6]),
-      recordConflict: dco_decode_bool(arr[7]),
+      hasUnresolvedReports: dco_decode_bool(arr[5]),
+      sessionReports: dco_decode_list_bridge_acp_cost_scope_coverage(arr[6]),
+      arithmeticGap: dco_decode_bool(arr[7]),
+      recordConflict: dco_decode_bool(arr[8]),
     );
   }
 
@@ -37347,6 +37348,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       deserializer,
     );
     var var_acpPrompts = sse_decode_bridge_cost_record_coverage(deserializer);
+    var var_hasUnresolvedReports = sse_decode_bool(deserializer);
     var var_sessionReports = sse_decode_list_bridge_acp_cost_scope_coverage(
       deserializer,
     );
@@ -37358,6 +37360,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       unknownRecords: var_unknownRecords,
       nativeAttempts: var_nativeAttempts,
       acpPrompts: var_acpPrompts,
+      hasUnresolvedReports: var_hasUnresolvedReports,
       sessionReports: var_sessionReports,
       arithmeticGap: var_arithmeticGap,
       recordConflict: var_recordConflict,
@@ -59239,6 +59242,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_u_64(self.unknownRecords, serializer);
     sse_encode_bridge_cost_record_coverage(self.nativeAttempts, serializer);
     sse_encode_bridge_cost_record_coverage(self.acpPrompts, serializer);
+    sse_encode_bool(self.hasUnresolvedReports, serializer);
     sse_encode_list_bridge_acp_cost_scope_coverage(
       self.sessionReports,
       serializer,

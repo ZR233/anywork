@@ -272,6 +272,9 @@ pub struct CostCoverage {
     pub unknown_records: u64,
     pub native_attempts: CostRecordCoverage,
     pub acp_prompts: CostRecordCoverage,
+    /// At least one cumulative report has unresolved coverage.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_unresolved_reports: bool,
     /// Scopes settled by cumulative reports are not represented as prompt amounts.
     pub session_reports: Vec<AcpCostScopeCoverage>,
     /// At least one amount could not be represented exactly.

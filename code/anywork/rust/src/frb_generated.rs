@@ -16749,6 +16749,7 @@ impl SseDecode for crate::api::studio::types::cost::BridgeCostCoverage {
             <crate::api::studio::types::cost::BridgeCostRecordCoverage>::sse_decode(deserializer);
         let mut var_acpPrompts =
             <crate::api::studio::types::cost::BridgeCostRecordCoverage>::sse_decode(deserializer);
+        let mut var_hasUnresolvedReports = <bool>::sse_decode(deserializer);
         let mut var_sessionReports = <Vec<
             crate::api::studio::types::cost::BridgeAcpCostScopeCoverage,
         >>::sse_decode(deserializer);
@@ -16760,6 +16761,7 @@ impl SseDecode for crate::api::studio::types::cost::BridgeCostCoverage {
             unknown_records: var_unknownRecords,
             native_attempts: var_nativeAttempts,
             acp_prompts: var_acpPrompts,
+            has_unresolved_reports: var_hasUnresolvedReports,
             session_reports: var_sessionReports,
             arithmetic_gap: var_arithmeticGap,
             record_conflict: var_recordConflict,
@@ -40616,6 +40618,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::studio::types::cost::BridgeCo
             self.unknown_records.into_into_dart().into_dart(),
             self.native_attempts.into_into_dart().into_dart(),
             self.acp_prompts.into_into_dart().into_dart(),
+            self.has_unresolved_reports.into_into_dart().into_dart(),
             self.session_reports.into_into_dart().into_dart(),
             self.arithmetic_gap.into_into_dart().into_dart(),
             self.record_conflict.into_into_dart().into_dart(),
@@ -59183,6 +59186,7 @@ impl SseEncode for crate::api::studio::types::cost::BridgeCostCoverage {
             self.acp_prompts,
             serializer,
         );
+        <bool>::sse_encode(self.has_unresolved_reports, serializer);
         <Vec<crate::api::studio::types::cost::BridgeAcpCostScopeCoverage>>::sse_encode(
             self.session_reports,
             serializer,

@@ -37,11 +37,12 @@ pub use pl_model_types::model::{
 };
 pub use pl_protocol::{AgentId, FirstOutputSource, SessionId, ThreadId};
 pub use reducer::{
-    AcpReportHead, AcpReportMutation, AgentUsageAccumulator, CommittedCosts, CostAccumulator,
-    CostGroupBy, CostQuery, CostReducer, CostScope, LiveIgnoredReason, LiveRate, LiveRateReducer,
-    LiveSampleOutcome, PerformanceAggregate, PerformanceContribution, PerformancePopulation,
-    SelectedAgentCosts, SelectedCostDimension, SelectedCosts, StatisticsArithmeticError,
-    StatisticsCounter, ThroughputSample, performance_population, terminal_throughput_sample,
+    AcpPromptCoverage, AcpPromptMatch, AcpReportHead, AcpReportMutation, AgentUsageAccumulator,
+    CommittedCosts, CostAccumulator, CostGroupBy, CostQuery, CostQueryTotals, CostReducer,
+    CostScope, LiveIgnoredReason, LiveRate, LiveRateReducer, LiveSampleOutcome,
+    PerformanceAggregate, PerformanceContribution, PerformancePopulation, SelectedCostDimension,
+    SelectedCosts, StatisticsArithmeticError, StatisticsCounter, ThroughputSample,
+    performance_population, terminal_throughput_sample,
 };
 pub use snapshot::{
     AcpCostDelta, AcpCostGap, AcpCostScopeCoverage, AcpCostStreamSnapshot, ActiveStatistics,
