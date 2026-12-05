@@ -6,11 +6,12 @@ use crate::{
     AcpCostSessionOrigin,
 };
 
-#[derive(Debug)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct Stream {
     pub(super) report: AcpCostObservation,
     pub(super) baseline: Decimal,
     pub(super) deltas: Vec<AcpCostDelta>,
+    pub(super) delta_count: u64,
     pub(super) adopted: bool,
     pub(super) covered: Option<AcpCostInterval>,
     pub(super) zero_at: Option<i64>,
@@ -62,6 +63,7 @@ impl Stream {
             last: report.clone(),
             report,
             baseline,
+            delta_count: deltas.len() as u64,
             deltas,
             adopted,
             covered,
@@ -135,10 +137,15 @@ impl Stream {
         } else {
             Decimal::ZERO
         };
+        let delta_count = self
+            .delta_count
+            .checked_add(u64::from(!delta.is_zero()))
+            .ok_or((AcpCostGap::Arithmetic, "ACP cost delta count overflowed"))?;
         let changed = incoming.reported_amount != self.report.reported_amount
             || incoming.coverage_scope != self.report.coverage_scope
             || classification != previous;
         self.last = incoming.clone();
+        self.delta_count = delta_count;
         if changed {
             if !delta.is_zero() {
                 self.deltas.push(AcpCostDelta {
@@ -149,7 +156,7 @@ impl Stream {
             self.covered = scoped;
             if let Some(scope) = scoped {
                 self.last_covered = Some((scope.end, incoming.reported_amount, rank));
-                if self.deltas.is_empty() {
+                if self.delta_count == 0 {
                     self.zero_at.get_or_insert(incoming.observed_at);
                 }
             }

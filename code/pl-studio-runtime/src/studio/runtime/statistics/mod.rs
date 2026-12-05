@@ -44,7 +44,7 @@ pub(crate) use global_projection::GlobalStatisticsProjection;
 pub(super) use session_costs::SessionCostsObservation;
 pub(crate) use sink::StatisticsSink;
 
-use agent_projection::{AgentProjection, Publication, cold_snapshot, fold_material, storage_key};
+use agent_projection::{AgentProjection, Publication, cold_snapshot, storage_key};
 use ingress::Ingress;
 use sink::Lease;
 
@@ -872,9 +872,7 @@ impl StatisticsService {
         if !self.known(&agent, material.exists) {
             return Err(Self::not_found(&agent));
         }
-        let mut overflow = false;
-        let (_, cost) = fold_material(&material.totals, &material.cost, &mut overflow);
-        Ok(cost)
+        Ok(material.cost)
     }
 
     /// Keyset 历史页：稳定排序，cursor 为最后一条，limit 默认 64、上限 128。

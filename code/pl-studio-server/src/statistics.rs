@@ -760,7 +760,7 @@ mod tests {
             let db = Database::connect(format!("sqlite://{}?mode=rw", database.display())).await?;
             db.execute_raw(Statement::from_sql_and_values(
                 DatabaseBackend::Sqlite,
-                "INSERT INTO session_cost_rollups(session_id,rollup_json) VALUES (?,'{')",
+                "INSERT INTO session_cost_rollups(session_id,aggregate_json) VALUES (?,'{')",
                 [affected.id.clone().into()],
             ))
             .await?;

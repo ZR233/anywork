@@ -3,7 +3,7 @@
 //! 新调用在账本事务内累加。版本字段仅由显式的旧库迁移消费。
 
 use super::*;
-use pl_studio_statistics::{CostSummary, Decimal};
+use pl_studio_statistics::CostSummary;
 
 /// 旧版本摘要的编码，用于验证或迁移已经保存的摘要。
 #[derive(Debug, Clone, serde::Serialize)]
@@ -96,333 +96,50 @@ pub(super) async fn migrate_from_legacy(db: &impl ConnectionTrait) -> Result<()>
 
 /// The ungrouped key is not a JSON value. Grouped keys encode `Option<String>`,
 /// so an unattributed group cannot collide with a literal purpose.
+#[cfg(test)]
 const ALL_PURPOSES: &str = "";
 
-/// Cold updates such as permanent deletion and identity backfill share one
-/// commit stamp and write one rollup per affected session.
-pub(super) async fn refresh_changed_sessions<'a>(
-    db: &impl ConnectionTrait,
-    agents: impl IntoIterator<Item = &'a CallAgentKey>,
-    sessions: &BTreeSet<String>,
-) -> Result<()> {
-    if sessions.is_empty() {
-        return Ok(());
-    }
-    advance_projection_revision(db).await?;
-    for agent in agents {
-        let (key, reducer) = agent_read::agent_cost_reducer(db, agent).await?;
-        refresh_agent_material(db, agent, &key, &reducer).await?;
-    }
-    for session in sessions {
-        refresh_session_rollup(db, session).await?;
-    }
-    Ok(())
-}
-
-pub(super) async fn finish_session_rollup(
-    db: &impl ConnectionTrait,
-    agent: &CallAgentKey,
-    rollup: Option<&SessionCostRollup>,
-) -> Result<()> {
-    let has_other_agents = db
-        .query_one_raw(statement(
-            "SELECT 1 FROM call_usage_summary WHERE session_id=? AND agent_id<>? LIMIT 1",
-            vec![
-                agent.session_id.as_str().into(),
-                agent.agent_id.as_str().into(),
-            ],
-        ))
-        .await?
-        .is_some();
-    if has_other_agents {
-        refresh_session_rollup(db, &agent.session_id).await
-    } else {
-        write_session_rollup(db, &agent.session_id, rollup).await
-    }
-}
-
-/// Write the unchanged agent-granularity material and return its in-memory projection.
-pub(super) async fn refresh_agent_material(
-    db: &impl ConnectionTrait,
-    agent: &CallAgentKey,
-    key: &pl_studio_statistics::AgentKey,
-    reducer: &pl_studio_statistics::CostReducer,
-) -> Result<Option<SessionCostRollup>> {
-    use pl_studio_statistics::{CostGroupBy, CostGroupKey, CostQuery, CostScope};
-    let projection = reducer.query(&CostQuery {
-        scope: CostScope::Agent(key),
-        group_by: Some(CostGroupBy::Purpose),
-        ..Default::default()
-    });
-    db.execute_raw(statement(
-        "DELETE FROM call_usage_summary WHERE session_id=? AND agent_id=?",
-        vec![
-            agent.session_id.as_str().into(),
-            agent.agent_id.as_str().into(),
-        ],
-    ))
-    .await?;
-    if projection.costs == CostSummary::default() && projection.groups.is_empty() {
-        return Ok(None);
-    }
-    let mut rollup = SessionCostRollup {
-        session_id: agent.session_id.clone(),
-        ..Default::default()
-    };
-    let mut rows = Vec::new();
-    rollup.highest_input_scale = highest_amount_scale(&projection.costs);
-    summary_rows(&mut rows, agent, ALL_PURPOSES, &projection.costs)?;
-    merge_summary(&mut rollup.costs, projection.costs);
-    for group in projection.groups {
-        let purpose = match group.key {
-            CostGroupKey::Purpose(purpose) => Some(purpose),
-            CostGroupKey::Unattributed => None,
-            _ => bail!("unexpected grouping in Agent purpose projection"),
-        };
-        rollup.highest_input_scale = rollup
-            .highest_input_scale
-            .max(highest_amount_scale(&group.costs));
-        summary_rows(
-            &mut rows,
-            agent,
-            &serde_json::to_string(&purpose)?,
-            &group.costs,
-        )?;
-        rollup.purpose_costs.push(PurposeCostRollup {
-            purpose,
-            costs: group.costs,
-        });
-    }
-    rollup
-        .purpose_costs
-        .sort_unstable_by(|a, b| a.purpose.cmp(&b.purpose));
-    write_summary(db, rows).await?;
-    Ok(Some(rollup))
-}
-
-const SUMMARY_COLUMNS: usize = 10;
-type SummaryRow = [Value; SUMMARY_COLUMNS];
-
-fn summary_rows(
-    rows: &mut Vec<SummaryRow>,
-    agent: &CallAgentKey,
-    purpose_key: &str,
-    summary: &CostSummary,
-) -> Result<()> {
-    for (kind, totals) in [("standard", &summary.standard), ("actual", &summary.actual)] {
-        let key = || {
-            [
-                agent.session_id.as_str().into(),
-                agent.agent_id.as_str().into(),
-                purpose_key.into(),
-                kind.into(),
-            ]
-        };
-        let [session, agent_id, purpose, kind_value] = key();
-        rows.push([
-            session,
-            agent_id,
-            purpose,
-            kind_value,
-            "".into(),
-            Option::<String>::None.into(),
-            Option::<String>::None.into(),
-            Option::<String>::None.into(),
-            serde_json::to_string(&totals.coverage)?.into(),
-            serde_json::to_string(&totals.completeness)?.into(),
-        ]);
-        for amount in &totals.amounts {
-            let [session, agent_id, purpose, kind_value] = key();
-            rows.push([
-                session,
-                agent_id,
-                purpose,
-                kind_value,
-                amount.currency.as_str().into(),
-                amount.known_amount.normalize().to_string().into(),
-                amount
-                    .estimated_amount
-                    .map(|d| d.normalize().to_string())
-                    .into(),
-                amount
-                    .confirmed_amount
-                    .map(|d| d.normalize().to_string())
-                    .into(),
-                Option::<String>::None.into(),
-                Option::<String>::None.into(),
-            ]);
-        }
-    }
-    Ok(())
-}
-
-async fn write_summary(db: &impl ConnectionTrait, rows: Vec<SummaryRow>) -> Result<()> {
-    // Stay within SQLite's historical 999-variable limit as well as modern builds.
-    const ROWS_PER_INSERT: usize = 999 / SUMMARY_COLUMNS;
-    let mut rows = rows.into_iter();
-    while rows.len() != 0 {
-        let count = rows.len().min(ROWS_PER_INSERT);
-        let placeholders = std::iter::repeat_n("(?,?,?,?,?,?,?,?,?,?)", count)
-            .collect::<Vec<_>>()
-            .join(",");
-        let sql = format!(
-            "INSERT INTO call_usage_summary(session_id,agent_id,purpose_key,cost_kind,currency,
-                 known_decimal,estimated_decimal,confirmed_decimal,coverage_json,completeness_json)
-             VALUES {placeholders}"
-        );
-        db.execute_raw(statement(
-            &sql,
-            rows.by_ref().take(count).flatten().collect(),
-        ))
-        .await?;
-    }
-    Ok(())
-}
-
+#[cfg(test)]
 type SummaryMaterial = BTreeMap<(String, String, String), CostSummary>;
 
+#[cfg(test)]
 pub(super) async fn read_material(
     db: &impl ConnectionTrait,
     agent: Option<&CallAgentKey>,
 ) -> Result<SummaryMaterial> {
-    match agent {
-        Some(agent) => read_agent_material(db, agent).await,
-        None => read_summary_rows(db, "", vec![]).await,
-    }
-}
-
-pub(super) async fn read_agent_material(
-    db: &impl ConnectionTrait,
-    agent: &CallAgentKey,
-) -> Result<SummaryMaterial> {
-    read_summary_rows(
-        db,
-        "WHERE session_id=? AND agent_id=?",
-        vec![
-            agent.session_id.as_str().into(),
-            agent.agent_id.as_str().into(),
-        ],
-    )
-    .await
-}
-
-async fn read_summary_rows(
-    db: &impl ConnectionTrait,
-    filter: &str,
-    values: Vec<Value>,
-) -> Result<SummaryMaterial> {
-    use pl_studio_statistics::{Currency, CurrencyTotal, Decimal};
-
-    let sql = format!(
-        "SELECT session_id,agent_id,purpose_key,cost_kind,currency,known_decimal,estimated_decimal,
-                confirmed_decimal,coverage_json,completeness_json
-         FROM call_usage_summary {filter}
-         ORDER BY session_id,agent_id,purpose_key,cost_kind,currency"
-    );
-    let mut material = SummaryMaterial::new();
-    for row in db.query_all_raw(statement(&sql, values)).await? {
-        let summary = material
-            .entry((
-                row.try_get("", "session_id")?,
-                row.try_get("", "agent_id")?,
-                row.try_get("", "purpose_key")?,
+    let agents = match agent {
+        Some(agent) => vec![agent.clone()],
+        None => db
+            .query_all_raw(statement(
+                "SELECT session_id,agent_id FROM agent_statistics ORDER BY session_id,agent_id",
+                vec![],
             ))
-            .or_default();
-        let totals = match row.try_get::<String>("", "cost_kind")?.as_str() {
-            "standard" => &mut summary.standard,
-            "actual" => &mut summary.actual,
-            kind => bail!("invalid persisted cost kind {kind}"),
+            .await?
+            .iter()
+            .map(|row| {
+                Ok(CallAgentKey {
+                    session_id: row.try_get("", "session_id")?,
+                    agent_id: row.try_get("", "agent_id")?,
+                })
+            })
+            .collect::<Result<_>>()?,
+    };
+    let mut rows = SummaryMaterial::new();
+    for agent in agents {
+        let costs = cost_material::read_agent_costs(db, &agent).await?;
+        let Some(mut rollup) = costs.session_rollup(&agent.session_id) else {
+            continue;
         };
-        let currency: String = row.try_get("", "currency")?;
-        if currency.is_empty() {
-            totals.coverage = serde_json::from_str(&row.try_get::<String>("", "coverage_json")?)?;
-            totals.completeness =
-                serde_json::from_str(&row.try_get::<String>("", "completeness_json")?)?;
-        } else {
-            let estimated: Option<String> = row.try_get("", "estimated_decimal")?;
-            let confirmed: Option<String> = row.try_get("", "confirmed_decimal")?;
-            totals.amounts.push(CurrencyTotal {
-                currency: Currency::new(currency)?,
-                known_amount: Decimal::from_str_exact(
-                    &row.try_get::<String>("", "known_decimal")?,
-                )?,
-                estimated_amount: estimated
-                    .as_deref()
-                    .map(Decimal::from_str_exact)
-                    .transpose()?,
-                confirmed_amount: confirmed
-                    .as_deref()
-                    .map(Decimal::from_str_exact)
-                    .transpose()?,
-            });
+        if let Some(coverage) = cost_material::read_acp_coverage(db, &agent).await? {
+            coverage.attach(&mut rollup);
+        }
+        let key = |purpose| (agent.session_id.clone(), agent.agent_id.clone(), purpose);
+        rows.insert(key(ALL_PURPOSES.into()), rollup.costs);
+        for purpose in rollup.purpose_costs {
+            rows.insert(key(serde_json::to_string(&purpose.purpose)?), purpose.costs);
         }
     }
-    Ok(material)
-}
-
-/// Rebuild only the affected session after changing or deleting its agent material.
-pub(super) async fn refresh_session_rollup(
-    db: &impl ConnectionTrait,
-    session_id: &str,
-) -> Result<()> {
-    let material = read_summary_rows(db, "WHERE session_id=?", vec![session_id.into()]).await?;
-    let mut rollup = (!material.is_empty()).then(|| SessionCostRollup {
-        session_id: session_id.to_owned(),
-        ..Default::default()
-    });
-    if let Some(rollup) = &mut rollup {
-        for ((_, _, purpose_key), costs) in material {
-            rollup.highest_input_scale =
-                rollup.highest_input_scale.max(highest_amount_scale(&costs));
-            if purpose_key == ALL_PURPOSES {
-                merge_summary(&mut rollup.costs, costs);
-                continue;
-            }
-            let purpose: Option<String> = serde_json::from_str(&purpose_key)?;
-            match rollup
-                .purpose_costs
-                .binary_search_by(|group| group.purpose.cmp(&purpose))
-            {
-                Ok(index) => merge_summary(&mut rollup.purpose_costs[index].costs, costs),
-                Err(index) => rollup
-                    .purpose_costs
-                    .insert(index, PurposeCostRollup { purpose, costs }),
-            }
-        }
-    }
-    write_session_rollup(db, session_id, rollup.as_ref()).await
-}
-
-async fn write_session_rollup(
-    db: &impl ConnectionTrait,
-    session_id: &str,
-    rollup: Option<&SessionCostRollup>,
-) -> Result<()> {
-    // The caller has changed committed cost material. Account grouping can change
-    // even if the serialized session totals and purposes stay identical.
-    db.execute_raw(statement(
-        "INSERT INTO session_cost_rollups(session_id,rollup_json,committed_revision)
-         SELECT ?1,?2,cost_projection_revision FROM calls_meta WHERE id=1 AND
-             (?2 <> 'null' OR EXISTS (SELECT 1 FROM session_cost_rollups WHERE session_id=?1))
-         ON CONFLICT(session_id) DO UPDATE SET
-             rollup_json=excluded.rollup_json, committed_revision=excluded.committed_revision",
-        vec![session_id.into(), serde_json::to_string(&rollup)?.into()],
-    ))
-    .await?;
-    Ok(())
-}
-
-pub(super) async fn backfill_session_rollups(db: &impl ConnectionTrait) -> Result<()> {
-    for row in db
-        .query_all_raw(statement(
-            "SELECT DISTINCT session_id FROM call_usage_summary",
-            vec![],
-        ))
-        .await?
-    {
-        refresh_session_rollup(db, &row.try_get::<String>("", "session_id")?).await?;
-    }
-    Ok(())
+    Ok(rows)
 }
 
 /// Read one committed projection per session; never scan agent material on this path.
@@ -436,7 +153,8 @@ pub(super) async fn read_session_rollup(
     // Capture the material and its last committed change in the same statement.
     let row = db
         .query_one_raw(statement(
-            "SELECT m.cost_projection_revision, r.committed_revision, r.rollup_json
+            "SELECT r.session_id, m.cost_projection_revision, r.committed_revision,
+                    r.aggregate_json, r.acp_coverage_json
              FROM calls_meta m LEFT JOIN session_cost_rollups r ON r.session_id=? WHERE m.id=1",
             vec![session_id.map(str::to_owned).into()],
         ))
@@ -460,12 +178,12 @@ pub(super) async fn read_session_rollups_for(
     let rows = db
         .query_all_raw(statement(
             "WITH matching AS (
-                 SELECT r.session_id, r.committed_revision, r.rollup_json
+                 SELECT r.session_id, r.committed_revision, r.aggregate_json, r.acp_coverage_json
                  FROM json_each(?1) ids
                  CROSS JOIN session_cost_rollups r ON r.session_id=ids.value
-                 WHERE r.rollup_json <> 'null'
              )
-             SELECT r.session_id, m.cost_projection_revision, r.committed_revision, r.rollup_json
+             SELECT r.session_id, m.cost_projection_revision, r.committed_revision,
+                    r.aggregate_json, r.acp_coverage_json
              FROM calls_meta m LEFT JOIN matching r ON TRUE WHERE m.id=1",
             vec![serde_json::to_string(sessions)?.into()],
         ))
@@ -474,17 +192,23 @@ pub(super) async fn read_session_rollups_for(
     let mut results = BTreeMap::new();
     for row in rows {
         if let Some(id) = row.try_get::<Option<String>>("", "session_id")? {
-            results.insert(id, decode_session_rollup(&row));
+            let decoded = decode_session_rollup(&row);
+            if decoded.as_ref().is_err()
+                || decoded.as_ref().is_ok_and(|value| value.rollup.is_some())
+            {
+                results.insert(id, decoded);
+            }
         }
     }
     Ok(results)
 }
 
 fn decode_session_rollup(row: &sea_orm::QueryResult) -> Result<SessionCostRollupRead> {
-    let rollup = match row.try_get::<Option<String>>("", "rollup_json")? {
-        Some(json) => serde_json::from_str(&json)?,
-        None => None,
-    };
+    let rollup = row
+        .try_get::<Option<String>>("", "session_id")?
+        .map(|session| decode_aggregate_rollup(row, &session))
+        .transpose()?
+        .flatten();
     Ok(SessionCostRollupRead {
         ledger_clock: u64::try_from(row.try_get::<i64>("", "cost_projection_revision")?)?,
         scope_revision: u64::try_from(
@@ -505,19 +229,36 @@ pub(super) async fn read_rollups(
     read_session_rollups(db).await
 }
 
+fn decode_aggregate_rollup(
+    row: &sea_orm::QueryResult,
+    session_id: &str,
+) -> Result<Option<SessionCostRollup>> {
+    let aggregate: cost_material::GroupedCosts =
+        serde_json::from_str(&row.try_get::<String>("", "aggregate_json")?)?;
+    let mut rollup = aggregate.session_rollup(session_id);
+    if let Some(rollup) = &mut rollup {
+        let coverage: cost_material::CoverageByAgent =
+            serde_json::from_str(&row.try_get::<String>("", "acp_coverage_json")?)?;
+        coverage.attach(rollup);
+    }
+    Ok(rollup)
+}
+
+#[cfg(any(test, feature = "benchmarks"))]
 async fn read_session_rollups(db: &impl ConnectionTrait) -> Result<Vec<SessionCostRollup>> {
-    db.query_all_raw(statement(
-        "SELECT rollup_json FROM session_cost_rollups WHERE rollup_json <> 'null' ORDER BY session_id",
+    let rows = db.query_all_raw(statement(
+        "SELECT session_id,aggregate_json,acp_coverage_json FROM session_cost_rollups ORDER BY session_id",
         vec![],
-    ))
-    .await?
-    .into_iter()
-    .map(|row| {
-        Ok(serde_json::from_str(
-            &row.try_get::<String>("", "rollup_json")?,
-        )?)
-    })
-    .collect()
+    )).await?;
+    let mut rollups = Vec::new();
+    for row in rows {
+        if let Some(rollup) =
+            decode_aggregate_rollup(&row, &row.try_get::<String>("", "session_id")?)?
+        {
+            rollups.push(rollup);
+        }
+    }
+    Ok(rollups)
 }
 
 /// Committed cost query, using the same contribution selection as the writer.
@@ -525,7 +266,7 @@ pub(super) async fn query_costs(
     db: &impl ConnectionTrait,
     query: &pl_studio_statistics::CostQuery<'_>,
 ) -> Result<pl_studio_statistics::CostProjection> {
-    use pl_studio_statistics::{CostGroup, CostGroupBy, CostGroupKey, CostProjection, CostScope};
+    use pl_studio_statistics::{CostGroup, CostGroupKey, CostProjection, CostScope};
     let revision = projection_revision(db).await?;
     let mut projection = CostProjection {
         revision: u64::try_from(revision)?,
@@ -534,87 +275,44 @@ pub(super) async fn query_costs(
         health: Default::default(),
     };
     let mut groups = BTreeMap::<CostGroupKey, CostSummary>::new();
-    // The unfiltered global view can use the already selected material directly.
-    if matches!(query.scope, CostScope::Global)
-        && query.time_range.is_none()
-        && matches!(query.group_by, None | Some(CostGroupBy::Purpose))
-    {
-        let mut highest_input_scale = 0;
-        for rollup in read_session_rollups(db).await? {
-            highest_input_scale = highest_input_scale.max(rollup.highest_input_scale);
-            merge_summary(&mut projection.costs, rollup.costs);
-            if query.group_by.is_some() {
-                for group in rollup.purpose_costs {
-                    let key = group
-                        .purpose
-                        .map_or(CostGroupKey::Unattributed, CostGroupKey::Purpose);
-                    merge_summary(groups.entry(key).or_default(), group.costs);
-                }
-            }
-        }
-        // At Decimal's capacity, exact checked addition can be order-dependent:
-        // two fractional Agent amounts can sum to an integer that fits even when
-        // neither fraction can be added to the running total. Keep the original
-        // Agent order only when the session projection cannot rule that out.
-        if std::iter::once(&projection.costs)
-            .chain(groups.values())
-            .any(|summary| !can_regroup_exactly(summary, highest_input_scale))
-        {
-            projection.costs = CostSummary::default();
-            groups.clear();
-            for ((_, _, purpose), costs) in read_material(db, None).await? {
-                if purpose == ALL_PURPOSES {
-                    merge_summary(&mut projection.costs, costs);
-                } else if query.group_by.is_some() {
-                    let name: Option<String> = serde_json::from_str(&purpose)?;
-                    let key = name.map_or(CostGroupKey::Unattributed, CostGroupKey::Purpose);
-                    merge_summary(groups.entry(key).or_default(), costs);
-                }
-            }
-        }
-    } else {
-        let (filter, params) = match query.scope {
-            CostScope::Agent(agent) => (
-                "AND session_id=? AND agent_id=?",
-                vec![
-                    agent.session_id.as_str().into(),
-                    agent.agent_id.as_str().into(),
-                ],
+    // Explicit analysis can select by account, time or another grouping. Keep the original
+    // assessment order for this operation; ordinary Agent and Session reads use committed rows.
+    let (filter, params) = match query.scope {
+        CostScope::Agent(agent) => (
+            "WHERE session_id=? AND agent_id=?",
+            vec![
+                agent.session_id.as_str().into(),
+                agent.agent_id.as_str().into(),
+            ],
+        ),
+        CostScope::Session(session) => ("WHERE session_id=?", vec![session.as_str().into()]),
+        CostScope::Global | CostScope::Account(_) => ("", vec![]),
+    };
+    for row in db
+        .query_all_raw(statement(
+            &format!(
+                "SELECT session_id,agent_id FROM agent_statistics {filter}
+                 ORDER BY session_id,agent_id"
             ),
-            CostScope::Session(session) => ("AND session_id=?", vec![session.as_str().into()]),
-            CostScope::Global | CostScope::Account(_) => ("", vec![]),
+            params,
+        ))
+        .await?
+    {
+        let agent = CallAgentKey {
+            session_id: row.try_get("", "session_id")?,
+            agent_id: row.try_get("", "agent_id")?,
         };
-        for row in db
-            .query_all_raw(statement(
-                &format!(
-                    "SELECT session_id,agent_id FROM call_usage_summary
-                      WHERE purpose_key='' {filter} GROUP BY session_id,agent_id
-                      ORDER BY session_id,agent_id"
-                ),
-                params,
-            ))
-            .await?
-        {
-            let session_id: String = row.try_get("", "session_id")?;
-            let agent_id: String = row.try_get("", "agent_id")?;
-            let unbound = agent_id.is_empty();
-            let (_, reducer) = if unbound {
-                agent_read::unbound_cost_reducer(db, &session_id).await?
+        let (_, reducer) = agent_read::agent_cost_reducer(db, &agent).await?;
+        let part = reducer.query(query);
+        merge_summary(&mut projection.costs, part.costs);
+        projection.health.statistics_gap |= part.health.statistics_gap;
+        for group in part.groups {
+            let key = if agent.agent_id.is_empty() && matches!(group.key, CostGroupKey::Agent(_)) {
+                CostGroupKey::Unattributed
             } else {
-                agent_read::agent_cost_reducer(db, &CallAgentKey::new(session_id, agent_id)?)
-                    .await?
+                group.key
             };
-            let part = reducer.query(query);
-            merge_summary(&mut projection.costs, part.costs);
-            projection.health.statistics_gap |= part.health.statistics_gap;
-            for group in part.groups {
-                let key = if unbound && matches!(group.key, CostGroupKey::Agent(_)) {
-                    CostGroupKey::Unattributed
-                } else {
-                    group.key
-                };
-                merge_summary(groups.entry(key).or_default(), group.costs);
-            }
+            merge_summary(groups.entry(key).or_default(), group.costs);
         }
     }
     projection.groups = groups
@@ -622,42 +320,6 @@ pub(super) async fn query_costs(
         .map(|(key, costs)| CostGroup { key, costs })
         .collect();
     Ok(projection)
-}
-
-fn all_amounts(summary: &CostSummary) -> impl Iterator<Item = Decimal> {
-    [&summary.standard, &summary.actual]
-        .into_iter()
-        .flat_map(|totals| &totals.amounts)
-        .flat_map(|amount| {
-            [
-                Some(amount.known_amount),
-                amount.estimated_amount,
-                amount.confirmed_amount,
-            ]
-            .into_iter()
-            .flatten()
-        })
-        .map(|amount| amount.normalize())
-}
-
-fn highest_amount_scale(summary: &CostSummary) -> u32 {
-    all_amounts(summary)
-        .map(|amount| amount.scale())
-        .max()
-        .unwrap_or(0)
-}
-
-fn can_regroup_exactly(summary: &CostSummary, highest_input_scale: u32) -> bool {
-    !summary.standard.coverage.arithmetic_gap
-        && !summary.actual.coverage.arithmetic_gap
-        // Inputs are non-negative. If even the final total fits at the finest
-        // constituent scale, every prefix at that scale fits as well.
-        && all_amounts(summary).all(|amount| {
-            highest_input_scale.checked_sub(amount.scale())
-                .and_then(|shift| 10_i128.checked_pow(shift))
-                .and_then(|factor| amount.mantissa().checked_mul(factor))
-                .is_some_and(|mantissa| mantissa <= Decimal::MAX.mantissa())
-        })
 }
 
 pub(super) async fn projection_revision(db: &impl ConnectionTrait) -> Result<i64> {
@@ -814,21 +476,29 @@ mod tests {
         let calls = CallsStore::prepare(&directory.path().join("calls.sqlite")).await?;
         let db = &calls.writer.db;
         let target = "root-target";
-        let rollup = SessionCostRollup {
-            session_id: target.into(),
-            ..Default::default()
-        };
-        let target_stamp = u64::try_from(advance_projection_revision(db).await?)?;
-        write_session_rollup(db, target, Some(&rollup)).await?;
+        let mut aggregate = cost_material::GroupedCosts::default();
+        aggregate.apply_terminal(
+            &agent_read::legacy_unknown_terminal("fixture".into(), None, 100),
+            false,
+        )?;
+        let rollup = aggregate
+            .session_rollup(target)
+            .context("fixture cost row")?;
+        let revision = advance_projection_revision(db).await?;
+        let target_stamp = u64::try_from(revision)?;
+        cost_material::write_session_costs(db, target, &aggregate, None, revision).await?;
         let mut seeded = 1;
         for size in [10, 100, 1000, 5000] {
             let tx = db.begin().await?;
             for index in seeded..size {
-                let row = SessionCostRollup {
-                    session_id: format!("root-{index:04}"),
-                    ..Default::default()
-                };
-                write_session_rollup(&tx, &row.session_id, Some(&row)).await?;
+                cost_material::write_session_costs(
+                    &tx,
+                    &format!("root-{index:04}"),
+                    &aggregate,
+                    None,
+                    projection_revision(&tx).await?,
+                )
+                .await?;
             }
             let expected_revision = u64::try_from(advance_projection_revision(&tx).await?)?;
             tx.commit().await?;
@@ -878,7 +548,7 @@ mod tests {
             );
         }
         db.execute_unprepared(
-            "INSERT INTO session_cost_rollups(session_id, rollup_json)
+            "INSERT INTO session_cost_rollups(session_id, aggregate_json)
              VALUES ('unrelated-invalid', '{invalid unrelated row')",
         )
         .await?;

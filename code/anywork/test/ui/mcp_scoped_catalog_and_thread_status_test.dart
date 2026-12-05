@@ -192,7 +192,9 @@ void main() {
         statisticsFeed: const TestStatisticsFeedPort(),
         // The demo runtime's saved Turn pair reaches the readout through the
         // demo agent statistics, as in the Demo composition root.
-        agentStatistics: DemoAgentStatisticsPort(),
+        agentStatistics: DemoAgentStatisticsPort(
+          readRuntime: transport.statisticsRuntime,
+        ),
         transport: transport,
         clientId: 'thread-mcp-status-ui',
       );

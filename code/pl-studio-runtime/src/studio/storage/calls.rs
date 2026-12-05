@@ -6,7 +6,7 @@
 //! 不会无限膨胀。段尾半条记录（进程在写入中途退出）在打开时回退到最后一个换行。
 //!
 //! `calls.sqlite` 通过调用账本（`api_call_ledger`）的唯一主键，与累计费用摘要
-//! （`call_usage_summary`、`session_cost_rollups`）和有界性能样本（`performance_samples`）一起提交。
+//! （`agent_statistics`、`session_cost_rollups`）和有界性能样本（`performance_samples`）一起提交。
 //! 滚动日志索引（`call_log_index`）由独立诊断任务维护。
 //!
 //! 统计写入器在提交后尽力交付诊断正文，诊断文件错误独立记录。统计队列满或写入失败
@@ -58,13 +58,14 @@ mod performance;
 pub(crate) use performance::ACP_TEXT_ESTIMATE;
 mod schema;
 mod summary;
+mod usage;
 
 // 这些合同由运行时统计服务在受理时构造；存储层测试同样直接构造它们。
 pub(crate) use acp::{
     AcpCostFact, AcpCostSessionOrigin, AcpEstimateSample, AcpMeasuredIdentity, AcpMeasurementFact,
     AcpTerminalFact,
 };
-pub(crate) use agent_read::{AgentHistoryRow, AgentMaterial, AgentTotalsRow};
+pub(crate) use agent_read::{AgentHistoryRow, AgentMaterial};
 #[cfg(test)]
 pub(super) async fn seed_version_for_test(path: &Path, version: i64, sql: &str) -> Result<()> {
     schema::seed_version_for_test(path, version, sql).await
@@ -156,8 +157,6 @@ pub(crate) struct SessionCostRollup {
     pub(crate) session_id: String,
     pub(crate) costs: pl_studio_statistics::CostSummary,
     pub(crate) purpose_costs: Vec<PurposeCostRollup>,
-    /// Finest normalized scale of any constituent Agent amount before folding.
-    highest_input_scale: u32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -237,7 +236,7 @@ pub(crate) struct CallsMaterialProgress {
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct CallAgentProgress {
     pub(crate) admitted: u64,
-    pub(crate) committed: u64,
+    pub(crate) committed_revision: u64,
     pub(crate) gap: bool,
 }
 
@@ -255,6 +254,7 @@ pub(crate) struct SessionCostRollupRead {
 }
 
 mod batch;
+mod cost_material;
 mod dual_costs;
 mod queue;
 mod worker;
@@ -339,6 +339,18 @@ impl CallsWriter {
         self.agent_progress
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn update_agent_commits<'a>(
+        &self,
+        agents: impl IntoIterator<Item = &'a CallAgentKey>,
+        revision: u64,
+    ) {
+        let mut progress = self.agent_progress();
+        for agent in agents {
+            let entry = progress.entry(agent.clone()).or_default();
+            entry.committed_revision = entry.committed_revision.max(revision);
+        }
     }
 
     fn admit_mutation(&self, mutation: CallMutation) -> Result<u64> {
@@ -631,7 +643,18 @@ impl CallsStore {
                 let tx = writer.db.begin().await?;
                 let mut affected_agents = BTreeSet::new();
                 let mut affected_roots = BTreeSet::new();
-                for id in &thread_ids {
+                let mut cost_batch = cost_material::CostBatch::default();
+                for id in &ids {
+                    for (owner, prompt) in cost_batch.agents.remove_thread(&tx, id).await? {
+                        cost_batch.apply_prompt(&tx, &owner, &prompt, true).await?;
+                    }
+                    for (owner, terminal) in
+                        agent_read::read_native_thread_costs(&tx, id, false).await?
+                    {
+                        cost_batch
+                            .apply_uncovered(&tx, &owner, &terminal, true)
+                            .await?;
+                    }
                     for row in tx.query_all_raw(statement(
                         "SELECT DISTINCT root_thread_id,session_id,agent_id FROM api_call_ledger
                          WHERE thread_id=?",
@@ -664,18 +687,39 @@ impl CallsStore {
                         .await?;
                     }
                 }
+                for agent in &affected_agents {
+                    cost_batch.agents.touch(&tx, agent).await?;
+                }
+                for agent in &agents {
+                    cost_batch.remove_reports(&tx, agent).await?;
+                }
                 let mut changed_sessions = acp::delete_cost_state(&tx, &agents).await?;
                 changed_sessions
                     .extend(affected_agents.iter().map(|agent| agent.session_id.clone()));
                 changed_sessions.extend(affected_roots.iter().cloned());
-                affected_agents.retain(|agent| !agents.contains(agent));
-                affected_agents.extend(
-                    affected_roots
-                        .iter()
-                        .map(|root| CallAgentKey::unbound(root)),
+                changed_sessions.extend(
+                    cost_batch
+                        .agents
+                        .agents()
+                        .map(|agent| agent.session_id.clone()),
                 );
-                summary::refresh_changed_sessions(&tx, &affected_agents, &changed_sessions).await?;
+                for session in &changed_sessions {
+                    cost_batch.touch_session(&tx, session).await?;
+                }
+                let revision = if changed_sessions.is_empty() {
+                    summary::projection_revision(&tx).await?
+                } else {
+                    summary::advance_projection_revision(&tx).await?
+                };
+                let affected_usage = cost_batch.agents.agents().cloned().collect::<Vec<_>>();
+                cost_batch.write(&tx, revision).await?;
                 tx.commit().await?;
+                writer.update_agent_commits(
+                    affected_usage
+                        .iter()
+                        .filter(|agent| !agent.agent_id.is_empty() && !agents.contains(agent)),
+                    u64::try_from(revision)?,
+                );
                 if !changed_sessions.is_empty() {
                     writer.wake_cost_sessions(changed_sessions.iter().map(String::as_str));
                     writer
@@ -989,10 +1033,17 @@ impl CallsStore {
         &self,
         mappings: &[ThreadAgentMapping],
     ) -> Result<usize> {
-        let (updated, sessions) = identity::backfill(&self.writer.db, mappings).await?;
+        let backfill = identity::backfill(&self.writer.db, mappings).await?;
         self.writer
-            .wake_cost_sessions(sessions.iter().map(String::as_str));
-        Ok(updated)
+            .update_agent_commits(&backfill.agents, backfill.revision);
+        self.writer
+            .wake_cost_sessions(backfill.sessions.iter().map(String::as_str));
+        if !backfill.sessions.is_empty() {
+            self.writer
+                .materials
+                .send_modify(|progress| progress.versions.costs += 1);
+        }
+        Ok(backfill.updated)
     }
 
     /// 写入器是否已封闭准入；受理失败后据此区分"关闭"与"队列满"。
@@ -1013,19 +1064,20 @@ impl CallsStore {
     pub(crate) async fn read_agent_material(&self, agent: &CallAgentKey) -> Result<AgentMaterial> {
         let tx = self.writer.db.begin().await?;
         let exists = agent_read::exists(&tx, agent).await?;
-        let (totals, cost, completed) = if exists {
-            (
-                agent_read::read_agent_totals(&tx, agent).await?,
-                agent_read::read_agent_cost_rollups(&tx, agent).await?,
-                agent_read::read_agent_completed_sample(&tx, agent).await?,
-            )
+        let (totals, cost, committed_revision) =
+            cost_material::read_agent_aggregate(&tx, agent).await?;
+        let completed = if exists {
+            agent_read::read_agent_completed_sample(&tx, agent).await?
         } else {
-            Default::default()
+            None
         };
         tx.commit().await?;
+        let (totals, usage_overflow) = totals.snapshot();
         Ok(AgentMaterial {
             exists,
             totals,
+            usage_overflow,
+            committed_revision,
             cost,
             completed,
         })

@@ -1,14 +1,110 @@
 use pl_protocol::FirstOutputSource;
 use pl_studio_statistics::{
-    AgentUsageTotals, CompletedStatistics, Completeness, Evidence, KnownCounter, LiveIgnoredReason,
-    LiveObservation, LiveRateReducer, LiveSampleOutcome, ObservationUnit, Outcome,
-    PerformanceAggregate, PerformanceContribution, PerformancePopulation, RunCorrelation, Source,
-    StatisticsArithmeticError, StatisticsCounter, StatisticsPhase, TerminalObservation,
-    ThroughputSample, TimingObservation, UsageCounters, UsageReportStatus, performance_population,
-    terminal_throughput_sample,
+    AgentUsageAccumulator, AgentUsageTotals, CompletedStatistics, Completeness, Evidence,
+    KnownCounter, LiveIgnoredReason, LiveObservation, LiveRateReducer, LiveSampleOutcome,
+    ObservationUnit, Outcome, PerformanceAggregate, PerformanceContribution, PerformancePopulation,
+    RunCorrelation, Source, StatisticsArithmeticError, StatisticsCounter, StatisticsPhase,
+    TerminalObservation, ThroughputSample, TimingObservation, UsageCounters, UsageReportStatus,
+    performance_population, terminal_throughput_sample,
 };
 
 const INSTANCE: &str = "instance-a";
+
+#[test]
+fn replacing_effective_usage_moves_evidence_and_restores_completeness() {
+    let mut estimated = AgentUsageTotals::default();
+    estimated
+        .estimated
+        .output_tokens
+        .record(Some(21), StatisticsCounter::OutputTokens)
+        .unwrap();
+    estimated.acp_prompts.succeeded = 1;
+    estimated
+        .known_internal_api_calls
+        .record(None, StatisticsCounter::InternalApiCalls)
+        .unwrap();
+
+    let mut absent = AgentUsageTotals::default();
+    absent
+        .measured
+        .output_tokens
+        .record(None, StatisticsCounter::OutputTokens)
+        .unwrap();
+
+    let mut measured = AgentUsageTotals::default();
+    measured
+        .measured
+        .output_tokens
+        .record(Some(0), StatisticsCounter::OutputTokens)
+        .unwrap();
+    measured.acp_prompts.succeeded = 1;
+    measured
+        .known_internal_api_calls
+        .record(Some(3), StatisticsCounter::InternalApiCalls)
+        .unwrap();
+
+    let mut state = AgentUsageAccumulator::default();
+    state.apply_change(None, Some(&estimated)).unwrap();
+    state.apply_change(None, Some(&absent)).unwrap();
+    state
+        .apply_change(Some(&estimated), Some(&measured))
+        .unwrap();
+    let (result, overflowed) = state.snapshot();
+    assert!(!overflowed);
+    assert_eq!(
+        result.measured.output_tokens,
+        KnownCounter::new(0, Completeness::Partial)
+    );
+    assert_eq!(
+        result.estimated.output_tokens.completeness,
+        Completeness::Unknown
+    );
+    assert_eq!(result.acp_prompts.succeeded, 1);
+    assert_eq!(
+        result.known_internal_api_calls,
+        KnownCounter::new(3, Completeness::Complete)
+    );
+
+    let json = serde_json::to_string(&state).unwrap();
+    let mut reopened: AgentUsageAccumulator = serde_json::from_str(&json).unwrap();
+    reopened.apply_change(Some(&absent), None).unwrap();
+    assert_eq!(reopened.snapshot(), (measured, false));
+    reopened.apply_change(Some(&measured), None).unwrap();
+    assert_eq!(reopened.snapshot(), (AgentUsageTotals::default(), false));
+}
+
+#[test]
+fn overflowing_usage_becomes_representable_again_after_retraction() {
+    let contribution = |value| {
+        let mut usage = AgentUsageTotals::default();
+        usage
+            .measured
+            .output_tokens
+            .record(Some(value), StatisticsCounter::OutputTokens)
+            .unwrap();
+        usage
+    };
+    let full = contribution(u64::MAX);
+    let extra = contribution(1);
+    let mut state = AgentUsageAccumulator::default();
+    state.apply_change(None, Some(&full)).unwrap();
+    state.apply_change(None, Some(&extra)).unwrap();
+    let (snapshot, overflowed) = state.snapshot();
+    assert!(overflowed);
+    assert_eq!(snapshot.measured.output_tokens, KnownCounter::default());
+    let serialized = serde_json::to_string(&state).unwrap();
+    state = serde_json::from_str(&serialized).unwrap();
+    state.apply_change(Some(&extra), None).unwrap();
+    assert_eq!(state.snapshot(), (full, false));
+    state.apply_change(Some(&full), None).unwrap();
+    assert!(matches!(
+        state.apply_change(Some(&extra), None),
+        Err(StatisticsArithmeticError::Underflow {
+            counter: StatisticsCounter::OutputTokens
+        })
+    ));
+    assert_eq!(state.snapshot(), (AgentUsageTotals::default(), false));
+}
 
 fn live(
     run_id: &str,

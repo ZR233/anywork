@@ -1,22 +1,20 @@
 //! 按 Agent 身份的只读查询：只读 `calls.sqlite` 的已提交材料，不读 JSONL。
 //!
-//! 全部过滤走 `*_by_agent` 索引。账本索引 `(session_id,agent_id,recorded_at DESC,kind,inference_id DESC)`
-//! 与历史排序完全一致，keyset 游标因此只读取该 Agent 的索引范围；累计用量与费用直接来自
-//! `call_usage_totals`/`call_usage_summary`/`acp_cost_state`，不重算金额。Native 回执与 ACP
-//! 归一化终态在这里统一派生为 [`TerminalObservation`]，服务层只做合同 reducer 的折叠。
+//! 历史使用与排序一致的账本身份索引。普通统计查询读取智能体已提交的累计主键行和最近终态。
+//! Native 回执与 ACP 归一化终态在这里转换为 [`TerminalObservation`]，供历史、迁移与显式分析使用。
 
 use super::*;
 use any_agent::context::OpaquePayload;
 use pl_model::completion::{InferenceAttemptMetadata, InferenceAttemptOutcome};
 use pl_studio_statistics::{
-    CostAssessment, CostUnknownReason, Evidence, HistoryCursor, ObservationUnit, Outcome,
-    RunCorrelation, Source, StatisticsRecordKind, TerminalObservation, TimingObservation,
+    AgentUsageTotals, CostAssessment, CostUnknownReason, Evidence, HistoryCursor, ObservationUnit,
+    Outcome, RunCorrelation, Source, StatisticsRecordKind, TerminalObservation, TimingObservation,
     UsageCosts, UsageCounters, UsageReportStatus,
 };
 
-/// 一个 Agent 的累计用量材料：Native 线程摘要与 ACP 账本终态，由服务层按合同 reducer 折叠。
+/// 用于一次性回填的 Native 线程摘要与 ACP 账本终态。
 #[derive(Debug, Default)]
-pub(crate) struct AgentTotalsRow {
+pub(super) struct AgentTotalsRow {
     /// 该 Agent 各 thread 的 Native 累计用量（含辅助调用与失败/取消的已报告用量）。
     pub(crate) native_threads: Vec<any_agent::thread::UsageSummary>,
     /// 账本中每条 ACP 终态的最新 observation（文本估算或 AGY 补全后）。
@@ -49,7 +47,9 @@ pub(crate) struct AgentHistoryRow {
 #[derive(Debug)]
 pub(crate) struct AgentMaterial {
     pub(crate) exists: bool,
-    pub(crate) totals: AgentTotalsRow,
+    pub(crate) totals: AgentUsageTotals,
+    pub(crate) usage_overflow: bool,
+    pub(crate) committed_revision: u64,
     pub(crate) cost: pl_studio_statistics::CostSummary,
     pub(crate) completed: Option<AgentLatestRow>,
 }
@@ -100,7 +100,7 @@ pub(super) async fn exists(db: &impl ConnectionTrait, agent: &CallAgentKey) -> R
     Ok(row.is_some())
 }
 
-/// 累计用量：Native 线程摘要与 ACP 账本终态。
+/// 仅在升级数据库时回放既有事实。
 pub(super) async fn read_agent_totals(
     db: &impl ConnectionTrait,
     agent: &CallAgentKey,
@@ -135,21 +135,6 @@ pub(super) async fn read_agent_totals(
     })
 }
 
-/// Read the Agent's transactionally materialized effective costs.
-pub(super) async fn read_agent_cost_rollups(
-    db: &impl ConnectionTrait,
-    agent: &CallAgentKey,
-) -> Result<pl_studio_statistics::CostSummary> {
-    Ok(summary::read_agent_material(db, agent)
-        .await?
-        .remove(&(
-            agent.session_id.clone(),
-            agent.agent_id.clone(),
-            String::new(),
-        ))
-        .unwrap_or_default())
-}
-
 /// Rebuild one Agent's selection from indexed facts.
 pub(super) async fn agent_cost_reducer(
     db: &impl ConnectionTrait,
@@ -170,7 +155,6 @@ pub(super) struct AgentCostState {
     pub(super) key: pl_studio_statistics::AgentKey,
     pub(super) reducer: pl_studio_statistics::CostReducer,
     execution: Option<pl_studio_statistics::AgentExecutionKey>,
-    used_ledger_lease: bool,
 }
 
 impl AgentCostState {
@@ -179,7 +163,6 @@ impl AgentCostState {
             key,
             reducer: Default::default(),
             execution: None,
-            used_ledger_lease: false,
         }
     }
 
@@ -209,8 +192,101 @@ impl AgentCostState {
         Ok(state)
     }
 
-    pub(super) fn collides_with_ledger_lease(&self, instance_id: &str) -> bool {
-        self.used_ledger_lease && instance_id == LEDGER_LEASE
+    pub(super) async fn load_remote_reports(
+        db: &impl ConnectionTrait,
+        agent: &CallAgentKey,
+        remote: &pl_studio_statistics::AcpRemoteSession,
+    ) -> Result<Self> {
+        let mut state = Self::new(pl_studio_statistics::AgentKey {
+            session_id: pl_protocol::SessionId::new(&agent.session_id)?,
+            agent_id: pl_protocol::AgentId::new(&agent.agent_id)?,
+        });
+        let mut values = agent_values(agent);
+        values.extend([
+            remote.account_id.clone().into(),
+            remote.external_session_id.clone().into(),
+        ]);
+        let row = db
+            .query_one_raw(statement(
+                "SELECT report_head_json FROM acp_cost_owners WHERE session_id=? AND agent_id=?
+             AND account_id=? AND external_session_id=?",
+                values,
+            ))
+            .await?;
+        if let Some(row) = row {
+            let head = serde_json::from_str(&row.try_get::<String>("", "report_head_json")?)?;
+            state.reducer =
+                pl_studio_statistics::CostReducer::from_report_head(&state.key, remote, head)?;
+        }
+        Ok(state)
+    }
+
+    pub(super) async fn migrate_remote_head(
+        db: &impl ConnectionTrait,
+        agent: &CallAgentKey,
+        remote: &pl_studio_statistics::AcpRemoteSession,
+    ) -> Result<()> {
+        let mut state = Self::new(pl_studio_statistics::AgentKey {
+            session_id: pl_protocol::SessionId::new(&agent.session_id)?,
+            agent_id: pl_protocol::AgentId::new(&agent.agent_id)?,
+        });
+        acp::replay_remote_reports(db, agent, remote, &mut state).await?;
+        acp::write_remote_head(
+            db,
+            agent,
+            remote,
+            &state.reducer.report_head(&state.key, remote),
+        )
+        .await
+    }
+
+    pub(super) async fn load_remote_selection(
+        db: &impl ConnectionTrait,
+        agent: &CallAgentKey,
+        remote: &pl_studio_statistics::AcpRemoteSession,
+    ) -> Result<pl_studio_statistics::SelectedAgentCosts> {
+        let mut state = Self::load_remote_reports(db, agent, remote).await?;
+        let mut values = agent_values(agent);
+        values.extend([
+            remote.account_id.clone().into(),
+            remote.external_session_id.clone().into(),
+        ]);
+        let mut blockers = agent_values(agent);
+        blockers.push(remote.account_id.clone().into());
+        values.extend(blockers);
+        for row in db
+            .query_all_raw(statement(
+                "SELECT recorded_at,kind,inference_id,run_id,instance_id,billing_json,
+                    COALESCE(effective_observation_json,observation_json) AS observation_json
+             FROM api_call_ledger WHERE kind='acp' AND session_id=? AND agent_id=?
+               AND acp_remote_account=? AND acp_remote_id=?
+             UNION ALL
+             SELECT recorded_at,kind,inference_id,run_id,instance_id,billing_json,
+                    COALESCE(effective_observation_json,observation_json) AS observation_json
+             FROM api_call_ledger WHERE kind='acp' AND session_id=? AND agent_id=?
+               AND acp_remote_id IS NULL AND (acp_prompt_account=? OR acp_prompt_account IS NULL)",
+                values,
+            ))
+            .await?
+        {
+            state.apply_terminal(ledger_row(&row)?.observation)?;
+        }
+        Ok(state.reducer.selected_remote_costs(&state.key))
+    }
+
+    pub(super) fn apply_scoped_report(
+        &mut self,
+        thread_id: pl_protocol::ThreadId,
+        report: pl_studio_statistics::AcpCostObservation,
+        lease_current: bool,
+    ) -> Result<bool, pl_studio_statistics::StatisticsAdmissionError> {
+        let execution = pl_studio_statistics::AgentExecutionKey {
+            agent: self.key.clone(),
+            thread_id,
+            instance_id: report.instance_id.clone(),
+        };
+        self.reducer
+            .apply_report_with_lease(&execution, report, lease_current)
     }
 
     pub(super) fn apply_report(
@@ -242,7 +318,6 @@ impl AgentCostState {
             };
             self.reducer.bind_execution(lease.clone())?;
             self.execution = Some(lease);
-            self.used_ledger_lease = true;
         }
         self.reducer.apply(
             self.execution
@@ -252,35 +327,6 @@ impl AgentCostState {
         )?;
         Ok(())
     }
-
-    /// Only called for an INSERT that really added a row. Reuse the cold
-    /// decoder so raw historical billing and effective observations agree.
-    pub(super) async fn append_acp_terminal(
-        &mut self,
-        db: &impl ConnectionTrait,
-        id: &str,
-    ) -> Result<()> {
-        let row = db
-            .query_one_raw(statement(
-                "SELECT recorded_at,kind,inference_id,run_id,instance_id,billing_json,
-                    COALESCE(effective_observation_json,observation_json) AS observation_json
-                 FROM api_call_ledger WHERE kind='acp' AND inference_id=?",
-                vec![id.into()],
-            ))
-            .await?
-            .context("inserted ledger terminal is missing")?;
-        self.apply_terminal(ledger_row(&row)?.observation)
-    }
-}
-
-pub(super) async fn unbound_cost_reducer(
-    db: &impl ConnectionTrait,
-    root: &str,
-) -> Result<(
-    pl_studio_statistics::AgentKey,
-    pl_studio_statistics::CostReducer,
-)> {
-    agent_cost_reducer(db, &CallAgentKey::unbound(root)).await
 }
 
 async fn apply_ledger_terminals(
@@ -311,6 +357,41 @@ async fn apply_ledger_terminals(
         state.apply_terminal(ledger_row(&row)?.observation)?;
     }
     Ok(())
+}
+
+/// Facts touched by permanent removal or explicit identity backfill of one Thread.
+pub(super) async fn read_native_thread_costs(
+    db: &impl ConnectionTrait,
+    thread: &str,
+    unbound_only: bool,
+) -> Result<Vec<(CallAgentKey, TerminalObservation)>> {
+    let ownership = if unbound_only {
+        "AND session_id IS NULL"
+    } else {
+        ""
+    };
+    db.query_all_raw(statement(
+        &format!(
+            "SELECT recorded_at,kind,inference_id,run_id,instance_id,billing_json,
+                  observation_json,root_thread_id,session_id,agent_id
+            FROM api_call_ledger WHERE thread_id=? AND kind='native' {ownership}"
+        ),
+        vec![thread.into()],
+    ))
+    .await?
+    .iter()
+    .map(|row| {
+        let agent = match (
+            row.try_get::<Option<String>>("", "session_id")?,
+            row.try_get::<Option<String>>("", "agent_id")?,
+        ) {
+            (Some(session), Some(agent)) => CallAgentKey::new(session, agent)?,
+            (None, None) => CallAgentKey::unbound(&row.try_get::<String>("", "root_thread_id")?),
+            _ => bail!("partially attributed Native ledger row"),
+        };
+        Ok((agent, ledger_row(row)?.observation))
+    })
+    .collect()
 }
 
 /// 最近一条入库的终态；同一记录的迟到补全会原地替换 observation。
@@ -482,7 +563,7 @@ fn legacy_after_cursor(cursor: &HistoryCursor) -> (String, Vec<Value>) {
     }
 }
 
-fn agent_values(agent: &CallAgentKey) -> Vec<Value> {
+pub(super) fn agent_values(agent: &CallAgentKey) -> Vec<Value> {
     vec![
         agent.session_id.clone().into(),
         agent.agent_id.clone().into(),
@@ -1046,12 +1127,17 @@ mod tests {
         // The test inserted physical ledger rows directly; the writer would build
         // this material in the same transaction as those inserts.
         let tx = db.begin().await?;
-        summary::refresh_changed_sessions(
-            &tx,
-            std::iter::once(&key),
-            &BTreeSet::from([key.session_id.clone()]),
-        )
-        .await?;
+        let revision = summary::advance_projection_revision(&tx).await?;
+        let mut cost_batch = cost_material::CostBatch::default();
+        for record in ["acp:gen:1", "acp:gen:2"] {
+            let prompt = serde_json::from_str(&acp_observation(record))?;
+            cost_batch.apply_prompt(&tx, &key, &prompt, false).await?;
+        }
+        let legacy = legacy_unknown_terminal("legacy-raw".into(), None, 101);
+        cost_batch
+            .apply_uncovered(&tx, &key, &legacy, false)
+            .await?;
+        cost_batch.write(&tx, revision).await?;
         tx.commit().await?;
         let material = store.read_agent_material(&key).await?;
         assert!(material.exists);
@@ -1067,7 +1153,7 @@ mod tests {
         assert_eq!(latest.observation.usage, UsageCounters::default());
         assert_eq!(latest.observation.record_id, "legacy-raw");
         assert_eq!(latest.instance_id.as_deref(), Some("instance-1"));
-        assert_eq!(material.totals.acp_terminals.len(), 2);
+        assert_eq!(read_agent_totals(db, &key).await?.acp_terminals.len(), 2);
         assert_eq!(material.cost.actual.coverage.acp_prompts.unknown_records, 2);
 
         // 未知身份与"存在但无数据"可区分：空库返回 `exists == false`。

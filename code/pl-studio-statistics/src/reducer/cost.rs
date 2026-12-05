@@ -2,6 +2,7 @@
 //! this reducer does not own a sink, a task, a database, or a second statistics feed.
 
 mod aggregate;
+mod incremental;
 mod stream;
 
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
@@ -16,9 +17,12 @@ use crate::{
 };
 
 pub use aggregate::{CostGroupBy, CostQuery, CostScope};
+pub use incremental::{
+    CommittedCosts, CostAccumulator, SelectedAgentCosts, SelectedCostDimension, SelectedCosts,
+};
 use stream::Stream;
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 struct StreamKey {
     session: AcpRemoteSession,
     kind: ReportedCostKind,
@@ -53,6 +57,25 @@ impl Terminal {
 }
 
 type MeasurementIdentity = (String, String, u64);
+
+/// Compact report state of one remote session. The durable reports and movements remain the
+/// source of detailed and time-filtered analysis.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct AcpReportHead {
+    streams: Vec<(StreamKey, Stream)>,
+    primary: Vec<(ReportedCostKind, Currency)>,
+    gaps: Vec<(StreamKey, BTreeSet<AcpCostGap>)>,
+}
+
+/// Ordering and movement information used by the durable writer after applying a report.
+pub struct AcpReportMutation<'a> {
+    pub report: &'a AcpCostObservation,
+    pub baseline: pl_model_types::model::Decimal,
+    pub total_movements: u64,
+    pub adopted: bool,
+    pub new_movements: &'a [crate::AcpCostDelta],
+}
 
 /// Single-writer reducer for cost facts across Agents sharing remote session ownership.
 /// Rebuild by replaying committed terminal/measurement/report facts with their original execution
@@ -138,13 +161,125 @@ impl CostReducer {
             StatisticsInput::AcpMeasurement(measurement) => {
                 self.record_measurement(execution, measurement)
             }
-            StatisticsInput::AcpCost(report) => self.record_report(execution, report),
+            StatisticsInput::AcpCost(report) => {
+                self.record_report(execution, report, self.is_current(execution))
+            }
             _ => return Ok(false),
         };
         if changed {
             self.revision = next;
         }
         result.map(|()| changed)
+    }
+
+    /// Applies a report whose execution lease was decided by the durable writer.
+    ///
+    /// This lets an explicitly selected remote stream apply reports without replaying the
+    /// unrelated reports that originally opened or retired their execution leases.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid reports and coverage, ordering, ownership or lease conflicts.
+    pub fn apply_report_with_lease(
+        &mut self,
+        execution: &AgentExecutionKey,
+        report: AcpCostObservation,
+        lease_current: bool,
+    ) -> Result<bool, StatisticsAdmissionError> {
+        report.validate()?;
+        let next = self
+            .revision
+            .checked_add(1)
+            .ok_or_else(|| invalid("cost revision overflow"))?;
+        let (changed, result) = self.record_report(execution, report, lease_current);
+        if changed {
+            self.revision = next;
+        }
+        result.map(|()| changed)
+    }
+
+    /// Export the current source-selection and order guards without report history.
+    pub fn report_head(&self, agent: &AgentKey, remote: &AcpRemoteSession) -> AcpReportHead {
+        let streams = self
+            .streams
+            .iter()
+            .filter_map(|(key, stream)| {
+                if &key.session != remote || self.owners.get(remote) != Some(agent) {
+                    return None;
+                }
+                let mut head = stream.clone();
+                head.deltas.clear();
+                Some((key.clone(), head))
+            })
+            .collect();
+        let primary = self
+            .primary_currency
+            .iter()
+            .filter(|((session, _), _)| session == remote)
+            .map(|((_, kind), currency)| (*kind, currency.clone()))
+            .collect();
+        let gaps = self
+            .stream_gaps
+            .iter()
+            .filter(|((owner, key), _)| owner == agent && &key.session == remote)
+            .map(|((_, key), gaps)| (key.clone(), gaps.clone()))
+            .collect();
+        AcpReportHead {
+            streams,
+            primary,
+            gaps,
+        }
+    }
+
+    /// Reopen one remote report reducer for current selection or append admission.
+    ///
+    /// # Errors
+    ///
+    /// Rejects a stored head with another remote identity.
+    pub fn from_report_head(
+        agent: &AgentKey,
+        remote: &AcpRemoteSession,
+        head: AcpReportHead,
+    ) -> Result<Self, StatisticsAdmissionError> {
+        let mut state = Self::default();
+        if !head.streams.is_empty() {
+            state.owners.insert(remote.clone(), agent.clone());
+        }
+        for (key, stream) in head.streams {
+            if &key.session != remote
+                || key != StreamKey::from(&stream.report)
+                || !stream.deltas.is_empty()
+            {
+                return Err(invalid(
+                    "ACP report head has inconsistent stream identity or movements",
+                ));
+            }
+            state.streams.insert(key, stream);
+        }
+        for (kind, currency) in head.primary {
+            state
+                .primary_currency
+                .insert((remote.clone(), kind), currency);
+        }
+        for (key, gaps) in head.gaps {
+            if &key.session != remote {
+                return Err(invalid("ACP report head has inconsistent gap identity"));
+            }
+            state.stream_gaps.insert((agent.clone(), key), gaps);
+        }
+        Ok(state)
+    }
+
+    /// Inspect the selected stream and movements produced since opening its head.
+    pub fn report_mutation(&self, report: &AcpCostObservation) -> Option<AcpReportMutation<'_>> {
+        let stream = self.streams.get(&StreamKey::from(report))?;
+        Some(AcpReportMutation {
+            report: &stream.report,
+            baseline: stream.baseline,
+            total_movements: stream.delta_count,
+            adopted: stream.adopted,
+            new_movements: &stream.deltas,
+        })
     }
 
     pub fn original_terminal(
@@ -349,6 +484,7 @@ impl CostReducer {
         &mut self,
         execution: &AgentExecutionKey,
         report: AcpCostObservation,
+        lease_current: bool,
     ) -> Transition {
         let agent = &execution.agent;
         let key = StreamKey::from(&report);
@@ -360,7 +496,7 @@ impl CostReducer {
                 .insert(gap);
             rejected(changed, reason)
         };
-        if !self.is_current(execution) || execution.instance_id != report.instance_id {
+        if !lease_current || execution.instance_id != report.instance_id {
             return reject(
                 self,
                 AcpCostGap::StaleExecution,

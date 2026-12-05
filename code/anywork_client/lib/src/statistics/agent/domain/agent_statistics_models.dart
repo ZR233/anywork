@@ -317,6 +317,50 @@ final class OutcomeCounts {
   int get hashCode => Object.hash(succeeded, failed, cancelled, unknown);
 }
 
+/// Cache samples whose input and read counters were reported together.
+final class NativeCacheUsage {
+  const NativeCacheUsage({
+    this.sampleCount = 0,
+    this.inputTokens = 0,
+    this.readTokens = 0,
+    this.incomplete = false,
+  });
+
+  static NativeCacheUsage _read(_JsonReader reader) => NativeCacheUsage(
+    sampleCount: reader.unsigned('sampleCount'),
+    inputTokens: reader.unsigned('inputTokens'),
+    readTokens: reader.unsigned('readTokens'),
+    incomplete: reader.boolean('incomplete'),
+  );
+
+  final int sampleCount;
+  final int inputTokens;
+  final int readTokens;
+  final bool incomplete;
+
+  double? get hitRate => inputTokens == 0 ? null : readTokens / inputTokens;
+
+  Map<String, Object?> toJson() => {
+    'sampleCount': sampleCount,
+    'inputTokens': inputTokens,
+    'readTokens': readTokens,
+    'incomplete': incomplete,
+  };
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is NativeCacheUsage &&
+          sampleCount == other.sampleCount &&
+          inputTokens == other.inputTokens &&
+          readTokens == other.readTokens &&
+          incomplete == other.incomplete;
+
+  @override
+  int get hashCode =>
+      Object.hash(sampleCount, inputTokens, readTokens, incomplete);
+}
+
 /// Known usage of one agent.
 ///
 /// Measured and estimated tokens are accumulated separately and an ACP prompt
@@ -328,6 +372,8 @@ final class AgentUsageTotals {
     this.measured = const TokenCounters(),
     this.estimated = const TokenCounters(),
     this.nativeApiAttempts = const OutcomeCounts(),
+    this.nativeInferenceCalls = const KnownCounter(),
+    this.nativeCacheUsage = const NativeCacheUsage(),
     this.acpPrompts = const OutcomeCounts(),
     this.knownInternalApiCalls = const KnownCounter(),
   });
@@ -343,6 +389,12 @@ final class AgentUsageTotals {
     measured: reader.object('measured', TokenCounters._read),
     estimated: reader.object('estimated', TokenCounters._read),
     nativeApiAttempts: reader.object('nativeApiAttempts', OutcomeCounts._read),
+    nativeInferenceCalls:
+        reader.optionalObject('nativeInferenceCalls', KnownCounter._read) ??
+        const KnownCounter(),
+    nativeCacheUsage:
+        reader.optionalObject('nativeCacheUsage', NativeCacheUsage._read) ??
+        const NativeCacheUsage(),
     acpPrompts: reader.object('acpPrompts', OutcomeCounts._read),
     knownInternalApiCalls: reader.object(
       'knownInternalApiCalls',
@@ -361,6 +413,9 @@ final class AgentUsageTotals {
   /// several.
   final OutcomeCounts nativeApiAttempts;
 
+  final KnownCounter nativeInferenceCalls;
+  final NativeCacheUsage nativeCacheUsage;
+
   /// ACP prompts by outcome.
   final OutcomeCounts acpPrompts;
 
@@ -372,6 +427,8 @@ final class AgentUsageTotals {
     'measured': measured.toJson(),
     'estimated': estimated.toJson(),
     'nativeApiAttempts': nativeApiAttempts.toJson(),
+    'nativeInferenceCalls': nativeInferenceCalls.toJson(),
+    'nativeCacheUsage': nativeCacheUsage.toJson(),
     'acpPrompts': acpPrompts.toJson(),
     'knownInternalApiCalls': knownInternalApiCalls.toJson(),
   };
@@ -383,6 +440,8 @@ final class AgentUsageTotals {
           measured == other.measured &&
           estimated == other.estimated &&
           nativeApiAttempts == other.nativeApiAttempts &&
+          nativeInferenceCalls == other.nativeInferenceCalls &&
+          nativeCacheUsage == other.nativeCacheUsage &&
           acpPrompts == other.acpPrompts &&
           knownInternalApiCalls == other.knownInternalApiCalls;
 
@@ -391,6 +450,8 @@ final class AgentUsageTotals {
     measured,
     estimated,
     nativeApiAttempts,
+    nativeInferenceCalls,
+    nativeCacheUsage,
     acpPrompts,
     knownInternalApiCalls,
   );

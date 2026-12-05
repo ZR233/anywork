@@ -3360,6 +3360,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeNativeCacheUsage dco_decode_bridge_native_cache_usage(dynamic raw);
+
+  @protected
   BridgeNativePromptInfo dco_decode_bridge_native_prompt_info(dynamic raw);
 
   @protected
@@ -9812,6 +9815,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeNativeAgentInfoSnapshot sse_decode_bridge_native_agent_info_snapshot(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeNativeCacheUsage sse_decode_bridge_native_cache_usage(
     SseDeserializer deserializer,
   );
 
@@ -17560,6 +17568,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_bridge_native_agent_info_snapshot(
     BridgeNativeAgentInfoSnapshot self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_bridge_native_cache_usage(
+    BridgeNativeCacheUsage self,
     SseSerializer serializer,
   );
 

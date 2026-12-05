@@ -4,7 +4,12 @@
 use std::fmt;
 
 mod cost;
-pub use cost::{CostGroupBy, CostQuery, CostReducer, CostScope};
+mod usage;
+pub use cost::{
+    AcpReportHead, AcpReportMutation, CommittedCosts, CostAccumulator, CostGroupBy, CostQuery,
+    CostReducer, CostScope, SelectedAgentCosts, SelectedCostDimension, SelectedCosts,
+};
+pub use usage::AgentUsageAccumulator;
 
 use serde::{Deserialize, Serialize};
 
@@ -24,10 +29,13 @@ pub enum StatisticsCounter {
     OutputTokens,
     CacheReadTokens,
     CacheWriteTokens,
+    CacheSamples,
+    NativeInferenceCalls,
     ReasoningTokens,
     InternalApiCalls,
     NativeApiAttempts,
     AcpPrompts,
+    CostContributions,
     ThroughputOutputTokens,
     ThroughputResponseMillis,
     FirstTokenMillis,
@@ -42,10 +50,13 @@ impl fmt::Display for StatisticsCounter {
             Self::OutputTokens => "output tokens",
             Self::CacheReadTokens => "cache read tokens",
             Self::CacheWriteTokens => "cache write tokens",
+            Self::CacheSamples => "cache samples",
+            Self::NativeInferenceCalls => "Native inference calls",
             Self::ReasoningTokens => "reasoning tokens",
             Self::InternalApiCalls => "internal api calls",
             Self::NativeApiAttempts => "native api attempts",
             Self::AcpPrompts => "acp prompts",
+            Self::CostContributions => "cost contributions",
             Self::ThroughputOutputTokens => "throughput output tokens",
             Self::ThroughputResponseMillis => "throughput response millis",
             Self::FirstTokenMillis => "first token millis",
@@ -63,6 +74,8 @@ impl fmt::Display for StatisticsCounter {
 pub enum StatisticsArithmeticError {
     #[error("statistics counter {counter} overflowed; the contribution was rejected")]
     Overflow { counter: StatisticsCounter },
+    #[error("statistics counter {counter} cannot retract an absent contribution")]
+    Underflow { counter: StatisticsCounter },
 }
 
 fn overflow(counter: StatisticsCounter) -> StatisticsArithmeticError {

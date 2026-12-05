@@ -3,12 +3,13 @@ use std::ops::Range;
 
 use pl_model_types::model::{CostKind, CostValue, Currency, Decimal, checked_add_decimal};
 
-use super::{CostReducer, StreamKey, Terminal};
+use super::incremental::{SelectedAgentCosts, SelectedCostDimension, SelectedCosts};
+use super::{CostAccumulator, CostReducer, StreamKey, Terminal};
 use crate::input::{ObservationUnit, cost_evidence_rank, cost_rank};
 use crate::{
-    AcpCostGap, AcpCostInterval, AcpCostScopeCoverage, AgentCostSnapshot, AgentKey,
-    CostCompleteness, CostCoverage, CostGroup, CostGroupKey, CostProjection, CostSummary,
-    CostTotals, CurrencyTotal, SessionId, StatisticsGapKind, StatisticsHealth, TerminalObservation,
+    AcpCostGap, AcpCostInterval, AcpCostScopeCoverage, AgentCostSnapshot, AgentKey, CostCoverage,
+    CostGroup, CostGroupKey, CostProjection, CostSummary, CostTotals, CurrencyTotal, SessionId,
+    StatisticsGapKind, StatisticsHealth, TerminalObservation,
 };
 
 const KINDS: [CostKind; 2] = [CostKind::Standard, CostKind::Actual];
@@ -114,7 +115,56 @@ impl CostReducer {
     /// Folds the selected Agent/Session/Account/Global totals and optional groups from one
     /// effective-source selection at one revision.
     pub fn query(&self, query: &CostQuery<'_>) -> CostProjection {
-        let mut projection = Projection::default();
+        self.select(query, Projection::default())
+            .finish(self.revision)
+    }
+
+    /// Select the effective costs for the supplied facts, with exact retractable amounts.
+    ///
+    /// The caller supplies all facts that participate in the selection domain. A scoped
+    /// recomputation must include overlapping or unbound prompts that can change coverage.
+    pub fn selected_agent_costs(&self, agent: &AgentKey) -> SelectedAgentCosts {
+        self.select_agent_costs(agent, true)
+    }
+
+    /// Select remote-session costs from the reports and prompts of one remote session.
+    ///
+    /// Unbound prompts are consulted as possible coverage blockers. Their own costs are excluded,
+    /// so a caller can maintain them once across all competing session reports.
+    pub fn selected_remote_costs(&self, agent: &AgentKey) -> SelectedAgentCosts {
+        self.select_agent_costs(agent, false)
+    }
+
+    fn select_agent_costs(&self, agent: &AgentKey, include_unbound: bool) -> SelectedAgentCosts {
+        let mut result = Projection::exact();
+        result.coverage_blockers_only = !include_unbound;
+        let projection = self.select(
+            &CostQuery {
+                scope: CostScope::Agent(agent),
+                group_by: Some(CostGroupBy::Purpose),
+                ..CostQuery::default()
+            },
+            result,
+        );
+        SelectedAgentCosts {
+            overall: projection.overall.selected(),
+            by_purpose: projection
+                .groups
+                .into_iter()
+                .map(|(key, costs)| {
+                    let purpose = match key {
+                        CostGroupKey::Purpose(purpose) => Some(purpose),
+                        CostGroupKey::Unattributed => None,
+                        _ => unreachable!("only purpose groups are selected"),
+                    };
+                    (purpose, costs.selected())
+                })
+                .collect(),
+            health: projection.health,
+        }
+    }
+
+    fn select(&self, query: &CostQuery<'_>, mut projection: Projection) -> Projection {
         for agent in &self.record_gaps {
             if query.scope.includes(agent, None) {
                 projection.health.mark(StatisticsGapKind::Conflict);
@@ -263,6 +313,21 @@ impl CostReducer {
                 continue;
             };
             let confirmed = cost_evidence_rank(stream.report.classification.evidence) == 2;
+            if projection.overall.standard.amounts.is_exact() && query.time_range.is_none() {
+                projection.each(
+                    kind,
+                    query.group(agent, Some(account), None, stream.report.observed_at),
+                    |fold| {
+                        if stream.zero_at.is_some() {
+                            fold.report(key, interval, &gaps, Decimal::ZERO, confirmed);
+                        }
+                        if stream.delta_count != 0 {
+                            fold.report_span(key, stream, confirmed);
+                        }
+                    },
+                );
+                continue;
+            }
             let mut contribution = |amount, observed_at| {
                 if query.includes_time(observed_at) {
                     projection.each(
@@ -306,6 +371,12 @@ impl CostReducer {
 
         for record in self.terminals.values() {
             let terminal = record.effective();
+            if projection.coverage_blockers_only
+                && terminal.unit == ObservationUnit::AcpPrompt
+                && terminal.acp_cost_scope.is_none()
+            {
+                continue;
+            }
             let agent = &record.execution.agent;
             let account = terminal.account_id.as_deref().or_else(|| {
                 terminal
@@ -333,7 +404,18 @@ impl CostReducer {
                 );
             }
         }
-        projection.finish(self.revision)
+        projection
+    }
+}
+
+impl SelectedCosts {
+    /// Select an individual terminal's assessments when no cumulative report can cover it.
+    pub fn from_uncovered_terminal(terminal: &TerminalObservation) -> Self {
+        let mut summary = SummaryFold::exact();
+        for kind in KINDS {
+            summary.dimension(kind).terminal(terminal, kind, false);
+        }
+        summary.selected()
     }
 }
 
@@ -393,12 +475,20 @@ fn permanent_gap(gap: AcpCostGap) -> bool {
 
 #[derive(Default)]
 struct Projection {
+    coverage_blockers_only: bool,
     overall: SummaryFold,
     groups: BTreeMap<CostGroupKey, SummaryFold>,
     health: StatisticsHealth,
 }
 
 impl Projection {
+    fn exact() -> Self {
+        Self {
+            overall: SummaryFold::exact(),
+            ..Self::default()
+        }
+    }
+
     fn each(
         &mut self,
         kind: CostKind,
@@ -407,7 +497,18 @@ impl Projection {
     ) {
         f(self.overall.dimension(kind));
         if let Some(group) = group {
-            f(self.groups.entry(group).or_default().dimension(kind));
+            let exact = self.overall.standard.amounts.is_exact();
+            f(self
+                .groups
+                .entry(group)
+                .or_insert_with(|| {
+                    if exact {
+                        SummaryFold::exact()
+                    } else {
+                        SummaryFold::default()
+                    }
+                })
+                .dimension(kind));
         }
     }
 
@@ -438,6 +539,20 @@ struct SummaryFold {
 }
 
 impl SummaryFold {
+    fn exact() -> Self {
+        Self {
+            standard: TotalsFold::exact(),
+            actual: TotalsFold::exact(),
+        }
+    }
+
+    fn selected(self) -> SelectedCosts {
+        SelectedCosts {
+            standard: self.standard.selected(),
+            actual: self.actual.selected(),
+        }
+    }
+
     fn dimension(&mut self, kind: CostKind) -> &mut TotalsFold {
         match kind {
             CostKind::Standard => &mut self.standard,
@@ -459,14 +574,61 @@ impl SummaryFold {
 
 #[derive(Default)]
 struct TotalsFold {
-    amounts: BTreeMap<Currency, CurrencyTotal>,
+    amounts: AmountMode,
     coverage: CostCoverage,
     sessions: BTreeMap<StreamKey, AcpCostScopeCoverage>,
     session_nonzero: bool,
     session_zero: bool,
 }
 
+enum AmountMode {
+    Bounded(BTreeMap<Currency, CurrencyTotal>),
+    Exact(CostAccumulator),
+}
+
+impl Default for AmountMode {
+    fn default() -> Self {
+        Self::Bounded(BTreeMap::new())
+    }
+}
+
+impl AmountMode {
+    fn is_exact(&self) -> bool {
+        matches!(self, Self::Exact(_))
+    }
+
+    fn add(&mut self, currency: &Currency, amount: Decimal, confirmed: bool) -> bool {
+        match self {
+            Self::Bounded(amounts) => add_amount(amounts, currency, amount, confirmed),
+            Self::Exact(amounts) => amounts
+                .apply_amount(currency, amount, confirmed, false)
+                .is_ok(),
+        }
+    }
+}
+
 impl TotalsFold {
+    fn exact() -> Self {
+        Self {
+            amounts: AmountMode::Exact(CostAccumulator::default()),
+            ..Self::default()
+        }
+    }
+
+    fn selected(self) -> SelectedCostDimension {
+        let AmountMode::Exact(amounts) = self.amounts else {
+            unreachable!("selected contributions require exact amounts")
+        };
+        let mut coverage = self.coverage;
+        coverage.session_reports = self.sessions.into_values().collect();
+        SelectedCostDimension {
+            amounts,
+            coverage,
+            session_nonzero: self.session_nonzero,
+            session_zero: self.session_zero,
+        }
+    }
+
     fn terminal(&mut self, terminal: &TerminalObservation, kind: CostKind, suppressed: bool) {
         let unit = match terminal.unit {
             ObservationUnit::ApiAttempt => &mut self.coverage.native_attempts,
@@ -491,7 +653,7 @@ impl TotalsFold {
             }
         };
         if let Some(currency) = currency
-            && !add_amount(&mut self.amounts, currency, amount, confirmed)
+            && !self.amounts.add(currency, amount, confirmed)
         {
             *gap = true;
             bump(&mut unit.unknown_records, gap);
@@ -548,7 +710,7 @@ impl TotalsFold {
         confirmed: bool,
     ) {
         self.scope(key, Some(interval), gaps);
-        if !add_amount(&mut self.amounts, &key.currency, amount, confirmed) {
+        if !self.amounts.add(&key.currency, amount, confirmed) {
             self.coverage.arithmetic_gap = true;
             return;
         }
@@ -566,6 +728,35 @@ impl TotalsFold {
         }
     }
 
+    fn report_span(&mut self, key: &StreamKey, stream: &super::stream::Stream, confirmed: bool) {
+        let AmountMode::Exact(amounts) = &mut self.amounts else {
+            unreachable!("range-free selection uses exact report accumulation");
+        };
+        if !amounts.add_report_span(
+            &key.currency,
+            stream.report.reported_amount,
+            stream.baseline,
+            stream.delta_count,
+            confirmed,
+        ) {
+            self.coverage.arithmetic_gap = true;
+            return;
+        }
+        self.session_nonzero = true;
+        if let Some(entry) = self.sessions.get_mut(key) {
+            let target = if confirmed {
+                &mut entry.confirmed_reports
+            } else {
+                &mut entry.estimated_reports
+            };
+            if let Some(count) = target.checked_add(stream.delta_count) {
+                *target = count;
+            } else {
+                self.coverage.arithmetic_gap = true;
+            }
+        }
+    }
+
     fn finish(mut self) -> CostTotals {
         let nonzero = self.coverage.known_nonzero_records != 0 || self.session_nonzero;
         let zero = self.coverage.zero_cost_records != 0 || self.session_zero;
@@ -577,15 +768,12 @@ impl TotalsFold {
                 .values()
                 .any(|scope| !scope.unresolved_scope.is_empty());
         self.coverage.session_reports = self.sessions.into_values().collect();
-        let completeness = match (nonzero, zero, incomplete) {
-            (false, false, false) => CostCompleteness::Empty,
-            (false, false, true) => CostCompleteness::Unknown,
-            (_, _, true) => CostCompleteness::Partial,
-            (true, _, false) => CostCompleteness::Complete,
-            (false, true, false) => CostCompleteness::CompleteZero,
-        };
+        let completeness = super::incremental::cost_completeness(nonzero, zero, incomplete);
         CostTotals {
-            amounts: self.amounts.into_values().collect(),
+            amounts: match self.amounts {
+                AmountMode::Bounded(amounts) => amounts.into_values().collect(),
+                AmountMode::Exact(_) => unreachable!("exact folds select contributions"),
+            },
             coverage: self.coverage,
             completeness,
         }

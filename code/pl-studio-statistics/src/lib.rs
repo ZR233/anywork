@@ -37,10 +37,11 @@ pub use pl_model_types::model::{
 };
 pub use pl_protocol::{AgentId, FirstOutputSource, SessionId, ThreadId};
 pub use reducer::{
+    AcpReportHead, AcpReportMutation, AgentUsageAccumulator, CommittedCosts, CostAccumulator,
     CostGroupBy, CostQuery, CostReducer, CostScope, LiveIgnoredReason, LiveRate, LiveRateReducer,
     LiveSampleOutcome, PerformanceAggregate, PerformanceContribution, PerformancePopulation,
-    StatisticsArithmeticError, StatisticsCounter, ThroughputSample, performance_population,
-    terminal_throughput_sample,
+    SelectedAgentCosts, SelectedCostDimension, SelectedCosts, StatisticsArithmeticError,
+    StatisticsCounter, ThroughputSample, performance_population, terminal_throughput_sample,
 };
 pub use snapshot::{
     AcpCostDelta, AcpCostGap, AcpCostScopeCoverage, AcpCostStreamSnapshot, ActiveStatistics,
@@ -48,6 +49,6 @@ pub use snapshot::{
     AgentUsageTotals, CompletedStatistics, Completeness, ContextStatistics, CostCompleteness,
     CostCoverage, CostGroup, CostGroupKey, CostProjection, CostRecordCoverage, CostSummary,
     CostTotals, CurrencyTotal, DEFAULT_HISTORY_LIMIT, HistoryCursor, HistoryQuery, KnownCounter,
-    MAX_HISTORY_LIMIT, OutcomeCounts, StatisticsGapKind, StatisticsHealth, StatisticsRecordKind,
-    TokenCounters,
+    MAX_HISTORY_LIMIT, NativeCacheUsage, OutcomeCounts, StatisticsGapKind, StatisticsHealth,
+    StatisticsRecordKind, TokenCounters,
 };

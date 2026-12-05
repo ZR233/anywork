@@ -34,7 +34,9 @@ pub(super) enum Publication {
 /// 最近一次读事务得到的已提交材料。
 #[derive(Debug, Default, Clone, PartialEq)]
 struct Committed {
+    revision: u64,
     totals: AgentUsageTotals,
+    arithmetic_gap: bool,
     cost: CostSummary,
     last_completed: Option<CompletedStatistics>,
     completed_run: Option<CompletedRun>,
@@ -153,13 +155,17 @@ impl AgentSlot {
             agent: agent.clone(),
             owner_epoch: owner_epoch.to_owned(),
             revision: self.revision,
+            committed_revision: self.committed.revision,
             updated_at: now,
             active: self.live.active().cloned(),
             context: self.context.map(ContextState::snapshot),
             last_completed: self.committed.last_completed.clone(),
             totals: self.committed.totals,
             costs: self.committed.cost.clone(),
-            health: self.health,
+            health: StatisticsHealth {
+                statistics_gap: self.health.statistics_gap || self.committed.arithmetic_gap,
+                ..self.health
+            },
         }
     }
 
@@ -413,50 +419,31 @@ impl AgentProjection {
     }
 
     fn apply(&self, slot: &mut AgentSlot, agent: &AgentKey, material: &AgentMaterial) {
-        if !material.exists {
-            // 已知但尚无账本行，或删除通知尚未到达。读成功可恢复健康标记，保留最后已知材料。
+        if !material.exists && material.committed_revision == 0 {
+            // A first empty query leaves the unobserved live baseline in memory.
             slot.refreshed = true;
+            let health = slot.health;
             slot.health.read_failed = false;
-            if slot
-                .published
-                .as_ref()
-                .is_some_and(|snapshot| snapshot.health != slot.health)
-            {
+            if health != slot.health {
                 self.publish(slot, agent, true);
             }
             return;
         }
-        let mut overflow = false;
-        let (totals, cost) = fold_material(&material.totals, &material.cost, &mut overflow);
-        if overflow {
-            slot.health.mark(StatisticsGapKind::Overflow);
-        }
-        let mut completed_run = None;
-        if let Some(latest) = &material.completed {
-            completed_run = latest
-                .instance_id
-                .clone()
-                .zip(latest.observation.correlation.run_id.clone())
-                .map(|(instance_id, run_id)| CompletedRun {
-                    kind: latest.kind,
-                    instance_id,
-                    run_id,
-                });
-            match &slot.committed.last_completed {
-                Some(current) => {
-                    if current.superseded_by(&latest.observation) {
-                        slot.committed.last_completed =
-                            Some(CompletedStatistics::from_terminal(&latest.observation));
-                    }
-                }
-                None => {
-                    slot.committed.last_completed =
-                        Some(CompletedStatistics::from_terminal(&latest.observation))
-                }
-            }
-        }
-        slot.committed.totals = totals;
-        slot.committed.cost = cost;
+        let completed_run = material.completed.as_ref().and_then(|latest| {
+            Some(CompletedRun {
+                kind: latest.kind,
+                instance_id: latest.instance_id.clone()?,
+                run_id: latest.observation.correlation.run_id.clone()?,
+            })
+        });
+        slot.committed.last_completed = material
+            .completed
+            .as_ref()
+            .map(|latest| CompletedStatistics::from_terminal(&latest.observation));
+        slot.committed.revision = material.committed_revision;
+        slot.committed.totals = material.totals;
+        slot.committed.arithmetic_gap = arithmetic_gap(material);
+        slot.committed.cost = material.cost.clone();
         slot.health.read_failed = false;
         slot.refreshed = true;
         if let (Some(active), Some(run)) = (slot.live.active().cloned(), completed_run.as_ref())
@@ -474,12 +461,13 @@ impl AgentProjection {
     fn sync_progress(&self, slot: &mut AgentSlot) -> bool {
         let processed = self.calls.processed_ticket();
         let progress = self.calls.agent_progress(&slot.storage_key);
-        let pending = progress.admitted > processed || progress.committed > slot.loaded_commit;
+        let pending =
+            progress.admitted > processed || progress.committed_revision > slot.loaded_commit;
         if progress.gap {
             slot.health.mark(StatisticsGapKind::StatisticsGap);
         }
         slot.health.statistics_pending = pending;
-        progress.committed > slot.loaded_commit
+        progress.committed_revision > slot.loaded_commit
     }
 
     pub(super) fn take_dirty(&self) -> Vec<AgentKey> {
@@ -585,7 +573,8 @@ impl AgentProjection {
         let now = unix_seconds();
         let mut snapshot = slot.snapshot(agent, &self.owner_epoch, now);
         let unchanged = slot.published.as_ref().is_some_and(|published| {
-            published.active == snapshot.active
+            published.committed_revision == snapshot.committed_revision
+                && published.active == snapshot.active
                 && published.context == snapshot.context
                 && published.last_completed == snapshot.last_completed
                 && published.totals == snapshot.totals
@@ -621,14 +610,19 @@ impl AgentProjection {
         // 先取得本槽的发布权，再启动读事务。同一终态的补证或费用变化也按快照顺序生效。
         let _guard = refresh_lock.lock().await;
         // Capture the watermark before starting the read. A commit during the read stays dirty.
-        let commit = self.calls.agent_progress(&storage_key(agent)?).committed;
+        let commit = self
+            .calls
+            .agent_progress(&storage_key(agent)?)
+            .committed_revision;
         let result = read.await;
         let mut slots = self.lock();
         // 删除或释放后即使同键已重新建槽，旧读取的成功和失败都只属于原槽。
         if let Some(slot) = slots.get_mut(agent)
             && Arc::ptr_eq(&slot.refresh_lock, &refresh_lock)
         {
-            slot.loaded_commit = commit;
+            slot.loaded_commit = result
+                .as_ref()
+                .map_or(commit, |material| material.committed_revision);
             self.sync_progress(slot);
             match &result {
                 Ok(material) => self.apply(slot, agent, material),
@@ -642,89 +636,10 @@ impl AgentProjection {
     }
 }
 
-/// 把一次读事务的材料折叠为快照字段；溢出只标记，不饱和、不猜测。
-pub(super) fn fold_material(
-    totals: &crate::studio::storage::calls::AgentTotalsRow,
-    cost: &CostSummary,
-    overflow: &mut bool,
-) -> (AgentUsageTotals, CostSummary) {
-    let mut usage = AgentUsageTotals::default();
-    for terminal in &totals.acp_terminals {
-        if usage.record(terminal).is_err() {
-            *overflow = true;
-        }
-    }
-    for thread in &totals.native_threads {
-        record_native_thread(&mut usage, thread, overflow);
-    }
-    *overflow |= cost.standard.coverage.arithmetic_gap || cost.actual.coverage.arithmetic_gap;
-    (usage, cost.clone())
-}
-
-/// Native 线程累计用量：全部是实测 API 报告；用量不完整的调用让计数成为已知部分。
-fn record_native_thread(
-    usage: &mut AgentUsageTotals,
-    thread: &any_agent::thread::UsageSummary,
-    overflow: &mut bool,
-) {
-    let totals = &thread.totals;
-    let calls = totals.inference_count;
-    let complete = !thread.diagnostics.legacy_unknown
-        && !thread.diagnostics.legacy_incomplete
-        && !thread.diagnostics.counts_overflowed
-        && thread.diagnostics.incomplete_calls == 0
-        && thread.diagnostics.missing_calls == 0
-        && thread.diagnostics.partial_calls == 0
-        && thread.diagnostics.invalid_calls == 0;
-    let measured = &mut usage.measured;
-    let mut record = |counter: &mut pl_studio_statistics::KnownCounter,
-                      value: u64,
-                      name: pl_studio_statistics::StatisticsCounter| {
-        let result = counter.record((calls > 0).then_some(value), name);
-        if result.is_err() {
-            *overflow = true;
-        } else if calls > 0 && !complete {
-            counter.completeness = pl_studio_statistics::Completeness::Partial;
-        }
-    };
-    record(
-        &mut measured.input_tokens,
-        totals.prompt_tokens,
-        pl_studio_statistics::StatisticsCounter::InputTokens,
-    );
-    record(
-        &mut measured.output_tokens,
-        totals.completion_tokens,
-        pl_studio_statistics::StatisticsCounter::OutputTokens,
-    );
-    record(
-        &mut measured.cache_read_tokens,
-        totals.cached_prompt_tokens,
-        pl_studio_statistics::StatisticsCounter::CacheReadTokens,
-    );
-    record(
-        &mut measured.cache_write_tokens,
-        totals.cache_write_tokens,
-        pl_studio_statistics::StatisticsCounter::CacheWriteTokens,
-    );
-    record(
-        &mut measured.reasoning_tokens,
-        totals.reasoning_tokens,
-        pl_studio_statistics::StatisticsCounter::ReasoningTokens,
-    );
-    for outcome in &thread.diagnostics.by_outcome {
-        let target = match outcome.outcome {
-            any_agent::usage::UsageOutcome::Succeeded => &mut usage.native_api_attempts.succeeded,
-            any_agent::usage::UsageOutcome::Failed => &mut usage.native_api_attempts.failed,
-            any_agent::usage::UsageOutcome::Cancelled => &mut usage.native_api_attempts.cancelled,
-            any_agent::usage::UsageOutcome::Rejected
-            | any_agent::usage::UsageOutcome::Interrupted => &mut usage.native_api_attempts.unknown,
-        };
-        match target.checked_add(outcome.calls) {
-            Some(sum) => *target = sum,
-            None => *overflow = true,
-        }
-    }
+fn arithmetic_gap(material: &AgentMaterial) -> bool {
+    material.usage_overflow
+        || material.cost.standard.coverage.arithmetic_gap
+        || material.cost.actual.coverage.arithmetic_gap
 }
 
 /// 冷查询：没有槽时直接从读事务材料构建快照；`revision` 为 0，不建立缓存。
@@ -734,19 +649,11 @@ pub(super) fn cold_snapshot(
     material: &AgentMaterial,
 ) -> AgentStatisticsSnapshot {
     let now = unix_seconds();
-    if !material.exists {
-        return AgentStatisticsSnapshot::empty(agent.clone(), owner_epoch, now);
-    }
-    let mut overflow = false;
-    let (totals, cost) = fold_material(&material.totals, &material.cost, &mut overflow);
-    let mut health = StatisticsHealth::default();
-    if overflow {
-        health.mark(StatisticsGapKind::Overflow);
-    }
     AgentStatisticsSnapshot {
         agent: agent.clone(),
         owner_epoch: owner_epoch.to_owned(),
         revision: 0,
+        committed_revision: material.committed_revision,
         updated_at: now,
         active: None,
         context: None,
@@ -754,9 +661,12 @@ pub(super) fn cold_snapshot(
             .completed
             .as_ref()
             .map(|latest| CompletedStatistics::from_terminal(&latest.observation)),
-        totals,
-        costs: cost,
-        health,
+        totals: material.totals,
+        costs: material.cost.clone(),
+        health: StatisticsHealth {
+            statistics_gap: arithmetic_gap(material),
+            ..StatisticsHealth::default()
+        },
     }
 }
 
