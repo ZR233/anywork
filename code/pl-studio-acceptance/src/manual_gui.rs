@@ -9,6 +9,7 @@ mod mode_editor;
 mod model_catalog;
 mod question_history;
 mod shutdown;
+mod sidebar_profile_seed;
 mod sidebar_query;
 mod skill_activity;
 mod thread_lsp_status;
@@ -78,6 +79,9 @@ pub(crate) struct ManualGuiOptions {
     /// Copies the home and audits the required history through the current Runtime.
     #[arg(long, value_name = "DIR", requires = "profile_read_samples")]
     pub(crate) profile_read_seed: Option<PathBuf>,
+    /// Number of isolated sessions to write for the sidebar profile preset.
+    #[arg(long, value_name = "COUNT")]
+    pub(crate) sidebar_profile_sessions: Option<usize>,
     /// Directory for sanitized evidence (defaults to target/manual-gui/<timestamp>-<pid>).
     #[arg(long, value_name = "DIR")]
     pub(crate) output: Option<std::path::PathBuf>,
@@ -166,8 +170,10 @@ fn parse_manual_gui_scenario(value: &str) -> std::result::Result<String, String>
     ) {
         return Err(format!("unknown manual GUI scenario: {value}"));
     }
-    if matches!(value, "sidebar-query" | "thread-lsp-status")
-        || pl_provider_fixture::GUI_SCENARIOS.contains(&value)
+    if matches!(
+        value,
+        "sidebar-query" | "sidebar-profile-seed" | "thread-lsp-status"
+    ) || pl_provider_fixture::GUI_SCENARIOS.contains(&value)
     {
         Ok(value.to_owned())
     } else {
@@ -834,6 +840,14 @@ pub(crate) fn run(options: ManualGuiOptions) -> Result<()> {
         !options.profile_read_samples || options.preset == "conversation-read-work",
         "--profile-read-samples requires --preset conversation-read-work"
     );
+    ensure!(
+        options.sidebar_profile_sessions.is_some() == (options.preset == "sidebar-profile-seed"),
+        "--sidebar-profile-sessions is required for the sidebar-profile-seed preset"
+    );
+    ensure!(
+        options.sidebar_profile_sessions.is_none() || cfg!(target_os = "linux"),
+        "sidebar-profile-seed is supported only on Linux"
+    );
     validate_inspect_options(&options)?;
     let capture_presentation = presentation_capture_requested()?;
     delegation::validate(&options)?;
@@ -980,6 +994,10 @@ pub(crate) fn run(options: ManualGuiOptions) -> Result<()> {
         "{\"human_verdict\":\"pending\"}\n",
     )?;
     fs::write(output.join("operations.json"), "[]\n")?;
+
+    if let Some(count) = options.sidebar_profile_sessions {
+        return sidebar_profile_seed::run(&output, count, &interrupt_rx);
+    }
 
     if options.preset == "conversation-read-work" {
         let working = tempfile::Builder::new()

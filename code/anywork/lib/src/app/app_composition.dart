@@ -13,8 +13,8 @@ import 'frb_startup_host.dart';
 import 'studio_startup_host.dart';
 
 /// Production composition root. The only module that names FRB adapters.
-AppGraph createProductionAppGraph() {
-  final root = ClientScope(owner: 'application');
+AppGraph createProductionAppGraph({ClientResourceTrace? resourceTrace}) {
+  final root = ClientScope(owner: 'application', resourceTrace: resourceTrace);
   final runtime = FrbRuntimeOwner(startupScope: root.child('startup'));
   final content = root.child('transport-content');
   final progress = root.child('shutdown-progress');

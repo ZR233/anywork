@@ -9,6 +9,26 @@ import 'close_report.dart';
 
 enum _ResourceState { opening, active, closing, failedClose, closed }
 
+/// Lifecycle transitions recorded by the owning scope.
+enum ClientResourcePhase {
+  registered,
+  acquired,
+  releaseRequested,
+  releaseCompleted,
+  releaseFailed,
+  releaseRetried,
+}
+
+/// Optional observation of resource ownership, delivered in transition order
+/// outside the owning scope's synchronous mutations.
+typedef ClientResourceTrace = void Function(
+  ClientResourceId id,
+  List<String> scopePath,
+  String owner,
+  ClientOwnership? ownership,
+  ClientResourcePhase phase,
+);
+
 /// Owns child scopes, observations, leases and asynchronous resource cleanup.
 ///
 /// An application or independent SDK caller owns its root and injects children
@@ -16,15 +36,20 @@ enum _ResourceState { opening, active, closing, failedClose, closed }
 /// failed and pending resources until their actual cleanup is acknowledged.
 final class ClientScope {
   /// Creates an independent lifecycle root labelled by [owner].
-  ClientScope({required String owner})
+  ClientScope({required String owner, ClientResourceTrace? resourceTrace})
     : _owner = owner,
       _root = _RootIndex(),
+      _resourceTrace = resourceTrace,
       _parent = null;
 
-  ClientScope._(this._owner, this._parent) : _root = _parent!._root;
+  ClientScope._(this._owner, ClientScope parent)
+    : _parent = parent,
+      _root = parent._root,
+      _resourceTrace = parent._resourceTrace;
 
   final String _owner;
   final _RootIndex _root;
+  final ClientResourceTrace? _resourceTrace;
   final ClientScope? _parent;
   final Set<ClientScope> _children = {};
   final Set<_Entry> _entries = {};
@@ -74,6 +99,7 @@ final class ClientScope {
     );
     _root.register(entry);
     _entries.add(entry);
+    entry.trace(ClientResourcePhase.registered);
     _root.inheritCloseRequest(entry);
     entry.create(create);
     return entry;
@@ -87,6 +113,7 @@ final class ClientScope {
     _checkOpen();
     final entry = _LeaseEntry<T>(this, owner, _root.allocate());
     _entries.add(entry);
+    entry.trace(ClientResourcePhase.registered);
     try {
       final lease = acquire();
       entry.attach(lease);
@@ -229,6 +256,20 @@ abstract class _Entry implements ClientOperation {
   Object? failure;
   StackTrace? failureStack;
 
+  ClientOwnership? get traceOwnership => null;
+
+  void trace(ClientResourcePhase phase) {
+    final observer = scope._resourceTrace;
+    if (observer == null) return;
+    scheduleMicrotask(() {
+      try {
+        observer(resourceId, scope._path, owner, traceOwnership, phase);
+      } catch (_) {
+        // Collection failures must not interrupt resource ownership or cleanup.
+      }
+    });
+  }
+
   Future<void> get closeFuture => _result!.future;
 
   void markCloseRequested() {
@@ -236,6 +277,7 @@ abstract class _Entry implements ClientOperation {
     closeRequested = true;
     if (state != _ResourceState.closed) state = _ResourceState.closing;
     _newResult();
+    trace(ClientResourcePhase.releaseRequested);
   }
 
   void _newResult() {
@@ -265,6 +307,7 @@ abstract class _Entry implements ClientOperation {
     failureStack = null;
     if (!(_result?.isCompleted ?? true)) _result!.complete();
     scope._remove(this);
+    trace(ClientResourcePhase.releaseCompleted);
   }
 
   void fail(Object error, StackTrace stack) {
@@ -272,11 +315,13 @@ abstract class _Entry implements ClientOperation {
     failure = error;
     failureStack = stack;
     _result!.completeError(error, stack);
+    trace(ClientResourcePhase.releaseFailed);
   }
 
   void prepareRetry() {
     state = _ResourceState.closing;
     _newResult();
+    trace(ClientResourcePhase.releaseRetried);
   }
 
   UnresolvedResource report(
@@ -312,6 +357,9 @@ final class _ResourceEntry<R extends ClientResource> extends _Entry
   }
 
   final ClientOwnership ownership;
+  @override
+  ClientOwnership get traceOwnership => ownership;
+
   Future<void> Function(R, ClientOperation)? _consume;
   void Function(Object, StackTrace)? _onFailure;
   Completer<R>? _ready = Completer<R>();
@@ -376,6 +424,7 @@ final class _ResourceEntry<R extends ClientResource> extends _Entry
       return;
     }
     state = _ResourceState.active;
+    trace(ClientResourcePhase.acquired);
     _readyHasResource = true;
     _ready!.complete(resource);
     final consume = _consume;
@@ -563,6 +612,7 @@ final class _LeaseEntry<T extends ClientLease> extends _Entry {
       startClose();
     } else {
       state = _ResourceState.active;
+      trace(ClientResourcePhase.acquired);
     }
   }
 
