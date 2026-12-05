@@ -903,6 +903,23 @@ class _SubmissionConversationFeed implements ConversationFeedHandle {
     limit: limit,
   );
   @override
+  Future<WorkMemberDetail> readWorkMemberDetail({
+    required String reference,
+    String? cursor,
+  }) => original.readWorkMemberDetail(reference: reference, cursor: cursor);
+
+  @override
+  Future<TimelineContentPage> readEventContents({
+    required String catalog,
+    String? cursor,
+    List<String> keys = const [],
+  }) => original.readEventContents(catalog: catalog, cursor: cursor);
+
+  @override
+  Future<TimelineItem> readBoundaryDetail({required String eventId}) =>
+      original.readBoundaryDetail(eventId: eventId);
+
+  @override
   Future<BodyWindow> readBodyWindow({
     required BodyRef reference,
     required int offset,

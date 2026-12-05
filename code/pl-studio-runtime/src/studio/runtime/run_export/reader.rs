@@ -76,7 +76,7 @@ pub async fn export_history_originals_window<S: ContentBlobSink>(
     let next_pivot = entries.last().map(|detail| detail.seq).unwrap_or(pivot);
     let mut records = Vec::with_capacity(entries.len());
     for detail in entries {
-        records.push(export_single_original(history, detail, sink).await?);
+        records.push(export_single_original(history, detail, through, sink).await?);
     }
     Ok(HistoryExportPage {
         through,
@@ -89,6 +89,7 @@ pub async fn export_history_originals_window<S: ContentBlobSink>(
 async fn export_single_original<S: ContentBlobSink>(
     history: &HistoryReader,
     detail: HistoryEventRecord,
+    through: u64,
     sink: &mut S,
 ) -> Result<ExportedCompletionRecord> {
     ensure!(
@@ -109,7 +110,7 @@ async fn export_single_original<S: ContentBlobSink>(
     .await?;
 
     let contents_manifest =
-        stream_body_manifest(history, &detail.event_id, &envelope.bodies, sink).await?;
+        stream_body_manifest(history, &detail, &envelope, through, sink).await?;
 
     let header = ChatItemHeaderExportV4::from_history(&detail);
     let header_payload_fingerprint =
@@ -134,60 +135,48 @@ async fn export_single_original<S: ContentBlobSink>(
 
 async fn stream_body_manifest<S: ContentBlobSink>(
     history: &HistoryReader,
-    event_id: &str,
-    declared_bodies: &[crate::history::HistoryBodyManifestEntry],
+    event: &HistoryEventRecord,
+    envelope: &crate::history::EventPayloadEnvelope,
+    through: u64,
     sink: &mut S,
 ) -> Result<ExportedBlobV4> {
+    let event_id = event.event_id.as_str();
     let mut writer = sink.begin_blob().await?;
     let mut exported_body_ids = HashSet::new();
 
-    for entry in declared_bodies {
-        let history_role = HistoryBodyRole::from_string(entry.role.clone());
-        let role = content_role_from_parts(&history_role, &entry.key);
-        let (native_ref, blob) = if let Some(text) = &entry.inline_text {
-            ensure!(
-                text.len() as u64 == entry.byte_length,
-                "inline body {} declared {} bytes but decoded to {}",
-                entry.key,
-                entry.byte_length,
-                text.len()
-            );
-            let blob = write_static_blob(
-                sink,
-                text.as_bytes(),
-                entry.media_type.clone(),
-                "utf-8".into(),
-            )
-            .await?;
-            (None, blob)
-        } else if let Some(reference) = &entry.reference {
+    for entry in &envelope.bodies {
+        if let Some(reference) = &entry.reference {
             exported_body_ids.insert(reference.body_id.clone());
-            let blob = read_body_bytes(history, reference, sink, entry.media_type.clone()).await?;
-            (Some(reference.clone()), blob)
-        } else if entry.byte_length == 0 {
-            let blob =
-                write_static_blob(sink, &[], entry.media_type.clone(), "utf-8".into()).await?;
-            (None, blob)
-        } else {
-            anyhow::bail!(
-                "body entry {} for event {} has neither inlineText nor reference",
-                entry.key,
-                event_id
-            );
-        };
-        let line = serde_json::to_vec(&ExportedContentV4 {
-            body_key: entry.key.clone(),
-            native_ref,
-            role,
-            history_role,
-            path: blob.path,
-            byte_length: blob.byte_length,
-            sha256: blob.sha256,
-            media_type: blob.media_type,
-            encoding: blob.encoding,
-        })?;
-        writer.write_chunk(&line).await?;
-        writer.write_chunk(b"\n").await?;
+        }
+        write_manifest_entry(history, event_id, entry, sink, &mut writer).await?;
+    }
+    if envelope.content_catalog.is_some() {
+        let catalog = history.content_catalog_ref(event, through)?;
+        let mut cursor = None;
+        loop {
+            let (_, entries, next) = history
+                .logical_content_page(catalog.clone(), cursor, Vec::new())
+                .await?;
+            for entry in &entries {
+                write_manifest_entry(history, event_id, entry, sink, &mut writer).await?;
+            }
+            let Some(next) = next else { break };
+            cursor = Some(next);
+        }
+        if let crate::history::EventData::Ref(reference) = envelope.data_content()? {
+            let entry = crate::history::HistoryBodyManifestEntry {
+                key: reference.body_key.clone(),
+                role: reference.body_key.clone(),
+                byte_length: reference.byte_length,
+                media_type: Some("application/json".into()),
+                inline_text: None,
+                reference: Some(reference.clone()),
+            };
+            write_manifest_entry(history, event_id, &entry, sink, &mut writer).await?;
+        }
+        return writer
+            .finish(Some("application/x-ndjson".into()), "utf-8".into())
+            .await;
     }
 
     let mut cursor = None;
@@ -243,6 +232,60 @@ async fn stream_body_manifest<S: ContentBlobSink>(
     writer
         .finish(Some("application/x-ndjson".into()), "utf-8".into())
         .await
+}
+
+async fn write_manifest_entry<S: ContentBlobSink>(
+    history: &HistoryReader,
+    event_id: &str,
+    entry: &crate::history::HistoryBodyManifestEntry,
+    sink: &mut S,
+    writer: &mut S::Writer,
+) -> Result<()> {
+    let history_role = HistoryBodyRole::from_string(entry.role.clone());
+    let role = content_role_from_parts(&history_role, &entry.key);
+    let (native_ref, blob) = if let Some(text) = &entry.inline_text {
+        ensure!(
+            text.len() as u64 == entry.byte_length,
+            "inline body {} declared {} bytes but decoded to {}",
+            entry.key,
+            entry.byte_length,
+            text.len()
+        );
+        let blob = write_static_blob(
+            sink,
+            text.as_bytes(),
+            entry.media_type.clone(),
+            "utf-8".into(),
+        )
+        .await?;
+        (None, blob)
+    } else if let Some(reference) = &entry.reference {
+        let blob = read_body_bytes(history, reference, sink, entry.media_type.clone()).await?;
+        (Some(reference.clone()), blob)
+    } else if entry.byte_length == 0 {
+        let blob = write_static_blob(sink, &[], entry.media_type.clone(), "utf-8".into()).await?;
+        (None, blob)
+    } else {
+        anyhow::bail!(
+            "body entry {} for event {} has neither inlineText nor reference",
+            entry.key,
+            event_id
+        );
+    };
+    let line = serde_json::to_vec(&ExportedContentV4 {
+        body_key: entry.key.clone(),
+        native_ref,
+        role,
+        history_role,
+        path: blob.path,
+        byte_length: blob.byte_length,
+        sha256: blob.sha256,
+        media_type: blob.media_type,
+        encoding: blob.encoding,
+    })?;
+    writer.write_chunk(&line).await?;
+    writer.write_chunk(b"\n").await?;
+    Ok(())
 }
 
 fn content_role_from_parts(

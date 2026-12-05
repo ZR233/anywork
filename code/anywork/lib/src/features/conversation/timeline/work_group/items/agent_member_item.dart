@@ -1,6 +1,5 @@
 import '../../widgets/timeline_expandable_item.dart';
 
-import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:anywork_client/models.dart';
@@ -36,7 +35,7 @@ class AgentMemberItem extends WorkGroupMemberAdapter {
     final reducedMotion =
         MediaQuery.maybeDisableAnimationsOf(buildContext) ?? false;
 
-    final parsed = _parseAgentPayload(member);
+    final parsed = _parseAgentPayload(context, member);
     final isRunning =
         member.status == 'running' ||
         member.status == 'queued' ||
@@ -172,6 +171,12 @@ class AgentMemberItem extends WorkGroupMemberAdapter {
           ],
         ),
     ];
+    if (context.detailsOnly) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: expandedChildren,
+      );
+    }
     final expandable = expandedChildren.isNotEmpty;
 
     return TimelineActivityClock(
@@ -234,27 +239,17 @@ class _ParsedAgentPayload {
   final String? formattedJson;
 }
 
-_ParsedAgentPayload _parseAgentPayload(WorkGroupAgent member) {
-  Map<String, dynamic>? root;
-  String? formattedJson;
-  final raw = member.payloadJson.trim();
-  if (raw.isNotEmpty) {
-    try {
-      final decoded = jsonDecode(raw);
-      if (decoded is Map<String, dynamic>) {
-        root = decoded;
-        formattedJson = const JsonEncoder.withIndent('  ').convert(decoded);
-      }
-    } on FormatException {
-      // Malformed payload falls back to structured member fields.
-    }
-  }
-
-  final data = root?['data'] is Map<String, dynamic>
-      ? root!['data'] as Map<String, dynamic>
-      : root;
+_ParsedAgentPayload _parseAgentPayload(
+  WorkGroupMemberContext context,
+  WorkGroupAgent member,
+) {
+  final (:data, :formattedJson) = context.readPayload(member.payloadJson);
   final identity = data?['identity'] is Map<String, dynamic>
       ? data!['identity'] as Map<String, dynamic>
+      : null;
+  final earlier = context.startingData;
+  final startIdentity = earlier?['identity'] is Map<String, Object?>
+      ? earlier!['identity'] as Map<String, Object?>
       : null;
   final outcome = data?['outcome'];
   final outcomeData =
@@ -263,11 +258,16 @@ _ParsedAgentPayload _parseAgentPayload(WorkGroupAgent member) {
       : null;
 
   final role =
-      _readableLabel(identity?['role']) ?? _readableLabel(data?['role']);
+      _readableLabel(identity?['role']) ??
+      _readableLabel(data?['role']) ??
+      _readableLabel(startIdentity?['role']) ??
+      _readableLabel(earlier?['role']);
   final displayName =
       _readableLabel(identity?['name']) ??
       _readableLabel(identity?['displayName']) ??
       _readableLabel(data?['name']) ??
+      _readableLabel(startIdentity?['name']) ??
+      _readableLabel(startIdentity?['displayName']) ??
       _readableLabel(member.name);
   final taskSummary =
       _readableLabel(identity?['taskSummary']) ??
@@ -276,6 +276,10 @@ _ParsedAgentPayload _parseAgentPayload(WorkGroupAgent member) {
       _readableLabel(data?['taskSummary']) ??
       _readableLabel(data?['task_summary']) ??
       _readableLabel(data?['summary']) ??
+      _readableLabel(startIdentity?['taskSummary']) ??
+      _readableLabel(startIdentity?['task_summary']) ??
+      _readableLabel(startIdentity?['task']) ??
+      _readableLabel(earlier?['taskSummary']) ??
       _readableLabel(outcomeData?['summary']) ??
       _readableLabel(outcomeData?['reason']) ??
       _readableLabel(member.summary);

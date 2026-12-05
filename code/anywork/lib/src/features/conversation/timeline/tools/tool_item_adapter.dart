@@ -42,7 +42,7 @@ class TimelineToolMatchContext {
     final name =
         invocation is Map<String, Object?> && invocation['name'] is String
         ? invocation['name'] as String
-        : '';
+        : item.publicToolName ?? '';
     return TimelineToolMatchContext(
       toolName: name,
       presentationContract: item.presentationContract,

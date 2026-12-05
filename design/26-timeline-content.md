@@ -43,7 +43,7 @@ flowchart TD
 `LiveStatusDataLayer` 与主时间线的 `Work`（折叠/隐藏）vs `Boundary`（直接可见）分割在语义上严格对齐：实时状态栏只展示当前活动类型，收到类型不一致的事件（例如从 `Work` 切到 `StreamingText`、`Compacting`、`Reconnecting`、`Stopping` 或 `Boundary`）立即切换状态；凡属于 `Work` / hide 的内容（轮次准备、等待模型 API 响应、思考推理、普通工具调用、`run_code` 程序、运行中 `exec` 命令、`ExecutionPhase::Waiting` 以及从属子智能体等待）统一收敛入 **`Working`（思考中工作组）**。驱动后端仍以六个互斥相位（`Idle`、`Working`、`StreamingText`、`Compacting`、`Reconnecting`、`Stopping`）输出，并在 Flutter 侧合并权威交互与存储状态，最终形成 **7 个扁平互斥展示态**（`Hidden`、`Working`、`Streaming`、`Compacting`、`Reconnecting`、`Stopping`、`StorageBlocked`）：
 
 1. **执行启动即入思考态（`Working`）**：一旦收到 `RunActivity` 进入执行、`TurnStarted`、`InputAccepted` 或后端仍处在等待 API / 轮次准备 / 推理 / 工具 / 等待阶段，立即切入 `Working`。标题默认展示**「思考中」**与**趴卧摇尾猫**图标；一旦本组出现最新有效思考摘要 `reasoningPreview`（单行 Markdown），顶行立即原位替换为该思考摘要，工作容器仍可折叠展开查看全部工作成员。
-2. **复用 `Work` 角色与统一 `WorkGroupMember` 累加工作项**：持久化层 `timeline_role = 1`（`Work`：工具生命周期、推理终态、子智能体起止、文件变更与技能激活）与实时 `ReasoningDelta` / `ToolProgress` 进入当前 `Working` 容器；前端同时将仍在运行的 `Program`（`run_code`）、`Process`（`exec`）及活动工具按稳定 `callId` 折叠合入 `LiveStatusWorkingState.items`，不再在状态栏下方额外堆叠命令条。`LiveStatusPhase::Working.items` 直接复用与历史工作组同一套强类型 `WorkGroupMember`（`Reasoning`、`ToolCall`、`Agent`、`FileChange`、`Skill`、`Fallback`，已移除旧 `LiveWorkItem`/`LiveWorkMember`），经共享 `member_decoder` 解码并按调用/实体身份原位更新（保留初次开始时间；`is_summary` 思考摘要优先于原始正文片段，已有有效进展摘要不被终态参数回退覆盖）；`latest_reasoning_summary_preview` 仅提取最新非空单行及其最新强调片段，超长时从右端安全截断并在需要时补全闭合 `**`，避免 `****` 乱码或左端截断破坏 Markdown 语法；未匹配到前序开始的终态事件直接追加为已完成；处于 `Idle` 非执行态的迟到终态事件不重开 `Working`（防止状态栏误弹）。
+2. **复用 `Work` 角色与统一 `WorkGroupMember` 累加工作项**：持久化层 `timeline_role = 1`（`Work`：工具生命周期、推理终态、子智能体起止、文件变更与技能激活）与实时 `ReasoningDelta` / `ToolProgress` 进入当前 `Working` 容器；前端同时将仍在运行的 `Program`（`run_code`）、`Process`（`exec`）及活动工具按稳定 `callId` 折叠合入 `LiveStatusWorkingState.items`，不再在状态栏下方额外堆叠命令条。`LiveStatusPhase::Working.items` 直接使用与历史详情相同的强类型 `WorkGroupMember`（`Reasoning`、`ToolCall`、`Agent`、`FileChange`、`Skill`、`Fallback`，已移除旧 `LiveWorkItem`/`LiveWorkMember`），经共享 `member_decoder` 解码并按调用/实体身份原位更新（保留初次开始时间；`is_summary` 思考摘要优先于原始正文片段，已有有效进展摘要不被终态参数回退覆盖）；`latest_reasoning_summary_preview` 仅提取最新非空单行及其最新强调片段，超长时从右端安全截断并在需要时补全闭合 `**`，避免 `****` 乱码或左端截断破坏 Markdown 语法；未匹配到前序开始的终态事件直接追加为已完成；处于 `Idle` 非执行态的迟到终态事件不重开 `Working`（防止状态栏误弹）。
 3. **展示类／边界事件天然切分工作组，脱离进程不在非 `Working` 态展示**：任意展示类信号（`TextStreamStarted` / `TextStreamDelta`、`CompactionStarted`、`ModelRecovery`、`RunActivity(Stopping)`）或持久化 `timeline_role = 2`（`Boundary`）到达时，立即切换对应相位并清空前序 `Working` 容器，无需等待在途工具全部收齐终态；脱离前序 Turn 仍在后台运行的 `Process`（`exec`）在 `Idle` / `Streaming` / `Compacting` / `Reconnecting` / `Stopping` 相位下**不在实时状态栏单独展示**，避免打断状态栏互斥切换，并在下次重新进入 `Working` 时自动回到当前 `Working` 工作组内展示（同时长期常驻于智能体详情右侧栏「后台任务」分区，随当前运行中子线程列表一并供随时查看与跳转）。
 4. **`Stopping` 锁存与归零**：执行阶段进入停止中即切入 `Stopping` 并锁存，屏蔽迟到的推理/工具/文本增量，直到执行彻底结束（`RunActivity(None)`、`TurnEnded`、`RunEnded` 或 `TurnReceiptRecorded`）归位 `Idle`。
 
@@ -83,11 +83,11 @@ stateDiagram-v2
     Stopping --> Idle : RunActivity(None) / TurnEnded / RunEnded / TurnReceiptRecorded
 ```
 
-Flutter 侧只依据上述快照配合权威待决交互与存储状态投影为 **7 态扁平互斥展示态**（`Hidden`、`Working`、`Streaming`、`Compacting`、`Reconnecting`、`Stopping`、`StorageBlocked`）：任何存在待决交互的会话（根线程由交互 Dock 承载、子线程由底部只读面板 `AgentReadOnlyDockView` 承载详情）均收敛为 `Hidden`；`LiveStatusSurfaceView` 与主时间线 `CompletionRunConnector` 共用 `timeline/work_group/` 下的 `WorkGroupMemberView` 渲染实时与历史工作组成员（由 `WorkGroupMemberRegistry` 与 `WorkGroupMemberAdapter` 为每种成员类型提供独立适配器），实时工作组采用 `AnimatedList` + 按条目 `ValueNotifier<WorkGroupMemberPresentation>` 与槽位子树缓存（`cachedChild`），新条目插入或单条输出更新时保持外层折叠外壳 `TimelineWorkGroupShell` 实例、展开状态与已展开条目详情不被整体重刷，兄弟节点零重建；工作组折叠内容直接呈现在实时容器导轨内（单行紧凑条目，无二级描述，无冗余 `思考 · ` 前缀，完成态保留类别图标、失败仅图标变红而不覆写命令、子智能体与协作工具不裸露 `thread-...`，并支持实时组内按需展开查看详情），`StreamingText` 按 `itemId` 复用同一个有界响应窗口随增量刷新，停止、重连与存储阻塞各由独立单态承接而不堆叠多行；持续存在的后台任务（`Program` / `Process`）与当前智能体运行中子线程列表统一展示于智能体详情右侧栏 `AgentInfoPanelView`。
+Flutter 侧只依据上述快照配合权威待决交互与存储状态投影为 **7 态扁平互斥展示态**（`Hidden`、`Working`、`Streaming`、`Compacting`、`Reconnecting`、`Stopping`、`StorageBlocked`）：任何存在待决交互的会话（根线程由交互 Dock 承载、子线程由底部只读面板 `AgentReadOnlyDockView` 承载详情）均收敛为 `Hidden`；`LiveStatusSurfaceView` 直接呈现实时成员。主时间线 `CompletionRunConnector` 先呈现历史成员摘要，展开详情后与实时工作组共用 `WorkGroupMemberView`、成员注册表和专用适配器，实时工作组采用 `AnimatedList` + 按条目 `ValueNotifier<WorkGroupMemberPresentation>` 与槽位子树缓存（`cachedChild`），新条目插入或单条输出更新时保持外层折叠外壳 `TimelineWorkGroupShell` 实例、展开状态与已展开条目详情不被整体重刷，兄弟节点零重建；工作组折叠内容直接呈现在实时容器导轨内（单行紧凑条目，无二级描述，无冗余 `思考 · ` 前缀，完成态保留类别图标、失败仅图标变红而不覆写命令、子智能体与协作工具不裸露 `thread-...`，并支持实时组内按需展开查看详情），`StreamingText` 按 `itemId` 复用同一个有界响应窗口随增量刷新，停止、重连与存储阻塞各由独立单态承接而不堆叠多行；持续存在的后台任务（`Program` / `Process`）与当前智能体运行中子线程列表统一展示于智能体详情右侧栏 `AgentInfoPanelView`。
 
 通用工具和终端命令的成功状态统一为「已完成」。终端命令将操作对象放在行首，失败时显示失败状态及可用退出码。
 
-运行时根据 `run_code` 实际调用和返回的结果判断外层输出是否可以收起；对于经原生可空投影进入 Lua 视图的子工具结果，转发等价比对以投影后的 Lua 视图为准，无法证明等价时安全退化为不转发。仅转交子调用结果的成功 Program 可在终态输出描述中提供 `forwardedCallIds`。实时与历史工作组共用展示规则。对应调用均在同一组、都已结束且可展示时，外层详情收进显示顺序里的第一项操作。每项操作保留自己的行与状态。独立输出、失败、进行中、跨组或缺少可靠关联的外层记录有自己的条目。工具调用及原始结果仍各自保存。
+运行时根据 `run_code` 实际调用和返回的结果判断外层输出是否可以收起；对于经原生可空投影进入 Lua 视图的子工具结果，转发等价比对以投影后的 Lua 视图为准，无法证明等价时安全退化为不转发。仅转交子调用结果的成功 Program 可在终态输出描述中提供 `forwardedCallIds`。实时与历史工作组共用展示规则。对应调用均可在当前成员页确认、都已结束且可展示时，外层详情收进显示顺序里的第一项操作。跨页的外层记录保留独立条目。每项操作保留自己的行与状态。独立输出、失败、进行中、跨组或缺少可靠关联的外层记录有自己的条目。工具调用及原始结果仍各自保存。
 
 普通问答沿同一回执交付原问题、选项和实际回答。Lua Program 保留透传结果及其子调用身份，界面据此避免重复展示。公开历史正文清单与窗口读取均排除内部 Native 执行回执，并校验真实正文引用的归属。窗口直接读取 SQLite 中的正文分块。
 
@@ -106,7 +106,7 @@ stateDiagram-v2
     Accumulating --> Clean : 任意 Boundary 事件 -> 先封组 Append [WorkGroup, Boundary], 清空 pending_work
 ```
 
-冷打开和实时追加使用相同的折叠规则。冷读在固定切面上按工作事件索引扫描可见边界所涉及的区间，每批最多 64 条。每批归并后即释放原始事件。封组前只保留首尾序号、时间和每个独立成员的身份、类别、终态与工具名称。折叠阶段直接解码摘要字段，内存随该区间的独立成员数变化。界面通过展开接口请求成员详情，通过正文窗口读取大正文分块。封组后释放摘要。旧页固定原查询上界，分页交界使用游标记录的后继边界。同一游标重复读取返回同一组范围。新材料从已提交行序号之后补入。
+冷打开和实时追加使用相同的折叠规则。冷读在固定切面上按工作事件索引扫描可见边界所涉及的区间，每批最多 64 条。每批归并后即释放原始事件。封组前只保留首尾序号、时间和每个独立成员的身份、类别、终态与工具名称。折叠阶段直接解码摘要字段，内存随该区间的独立成员数变化。界面按工作组摘要、成员页和单成员详情逐级请求，通过正文窗口读取大正文分块。封组后释放摘要。旧页固定原查询上界，分页交界使用游标记录的后继边界。同一游标重复读取返回同一组范围。新材料从已提交行序号之后补入。
 
 ### 26.3.3 已提交时间线与瞬态状态
 
@@ -131,13 +131,15 @@ sequenceDiagram
 
 ## 26.4 混合正文、工作组折叠与单条回退
 
-1. **16 KiB 混合正文**：单正文 `<= 16 KiB` 且单事件累计内联 `<= 16 KiB` 的有效 UTF-8 直接以内联文本交付，首帧直出。`show_files` 的 JSON 回执记录文件名、来源和资源引用，按同一预算随文件行交付。超限正文、超限回执、二进制附件和已有历史引用使用 `read_body_window` 的 64 KiB 分段读取。`show_files` 原件按资源引用读取。文件组件按回执和读取资格更新，其他消息字段变化时保留已显示的附件和在途操作。
-2. **工作组展开折叠**：展开时，Rust 在同一个已提交历史切面中，按调用或实体首次出现的顺序分页。SQLite 在固定区间里用已有调用、实体与事件索引排除已出现的成员，只返回本页和一个预读锚点。首次读取确定是否有缺少索引列的旧行，并将该判断写入受签名保护的续页游标。正常后续页跳过兼容检查。已由写入者打开的格式 27 数据库维护缺列行的稀疏索引。读取器不缓存全组成员。详情每批最多归并 8 个成员，数据库先按字节长度选取有界记录，再读取载荷。页大小包含包装和游标，续页从上一页实际交付的最后一个成员继续。跨组调用在同一切面内批量查询起始事件，并兼容旧导入缺少索引列的记录。历史分页、冷态摘要和已提交事件都使用同一规范键。无法解码的事件保留原定位，且不覆盖同一成员的有效状态。原生实时状态继续消费 Core 事实。现有正文引用照常通过 SQLite 正文分块读取。工具参数和结果由生产者与迁移流程按正文存储规则外置。遇到超限事件，详情查询仅去掉呈现契约未使用的扩展字段，继续用该事件的类型、状态和真实正文引用归并整个成员。Flutter、FRB 和 HTTP 共用成员页和续页游标。工具转发在同页具备完整关联证据时合并展示。
+1. **公共内容**。有界消息正文仍可随信封首次呈现。大 Data、正文、二进制、超限清单使用真实引用。内容实际访问由正文 64 KiB 窗口负责，文件下载和复制沿原明确意图。存储、大小和版本见 [Index、Head 与 Data](15-session-storage.md#1522-通用-indexhead-与-data)。
+2. **L1 时间线**。按提交 cut、现有边界、`timeline_role` 和公共生命周期读取直接消息及工作组摘要。摘要保持精确计数、状态、稳定身份与时序，直接消息保留作者、顺序和公共状态。用户消息由公开 `body` 条目决定显示内联文字或引用，显式空文字仍是有效正文，输入接纳原件用于接纳和恢复。可见消息补取外置附件描述或业务详情，沿原展示适配器交付。外置逻辑目录独立于 Data，签发引用时绑定所属事件与已提交切面。普通问答展开后按可见问题读取字段引用，复制整个问答时按原顺序读取全文。普通专用展示的完整数据预算为 512 KiB，更大的自定义内容按范围读取。实时状态栏继续消费内存投影。
+3. **L2 成员页**。展开组以默认 32 条取得小型 Head。游标绑定原组边界、固定 cut 和已交付的最后一个 canonical member 的首序号。先取有限锚点，再批量查询公共元信息和可选作者预览，包括同一真实调用跨边界的起始头。SQL 选择通用信封位置。精确 ID、呈现契约及关系禁止截断。普通 Lua 转发经现有适配器核对父子、状态与同页资格；缺少同页关系保持原成员可访问。
+4. **L3 单成员详情**。签名 MemberRef 绑定 reader、库、会话、组界、cut 与成员首序号。首次以同一切面的索引定位真实起始及最新有效事实，交付稳定主卡和主要正文入口。已知成员适配器共用可见范围内的 Data 解析，专用字段取自原值，公共名称和终态延续摘要定义。先前阶段在实际展开时按有界序号游标读取，每项保留原身份、契约、内联值或正文引用，以及原内容目录。翻页应用于阶段列表。按目录及正文范围各自读取，单次详情响应限定 1 MiB。
+5. **引用和局部失败**。签名与数据库内容所有权验证继续拒绝越权和内部回执，关闭后引用失效。已认识的事件携带未知工具契约时以通用组件展示并可访问原数据；真实损坏和不识别的事件格式在原行报告。详情失败只影响对应成员。组件的可见范围与代次控制见 [前端状态](25-frontend-state.md#2515-会话草稿与呈现分域)。
+6. **旧路径清理**。此迁移替换工具绑定 SQL、具体工具头部 DTO、按偏移反复重算整成员的 Fragment、前端自动拼接与对应测试夹具。线程状态、暂停、等待、问答/Plan、文件、图片和工具卡保持原功能。跨端接口同步替换。
+7. **复制按钮约定**：用户及上级智能体输入气泡外下方末端对齐显示复制图标；智能体输出中仅成功提交的原始报告正文在下方起始侧显示复制图标（涵盖内联正文与分段正文）；思考项无独立复制按钮。
 
-   单个工作组成员的投影超过分页预算时，页中保留该成员的类型、状态和可保留的真实正文引用，并在 `limitedMembers` 标明详情不完整。后续事件继续更新同一成员，分页游标继续交付之后的成员。
-
-3. **单条独立降级**：未知工具契约回退内置 `generic@1` 适配器；未知事件 `kind`、未知 `payload_schema` 或损坏记录在单条原地转为 `Fallback` 卡片，绝不中断整页读取。
-4. **复制按钮约定**：用户及上级智能体输入气泡外下方末端对齐显示复制图标；智能体输出中仅成功提交的原始报告正文在下方起始侧显示复制图标（涵盖内联正文与分段正文）；思考项无独立复制按钮。
+文件工具的组件选择与展示共用同一份已解析的工具呈现值。文件回执根据公共状态及真实正文引用可访问，外置 Data 超出解析预算时仍可打开文件并单独查看原 Data 窗口。
 
 ## 26.5 Flyer Chat 增量接入与零整表重刷约束
 

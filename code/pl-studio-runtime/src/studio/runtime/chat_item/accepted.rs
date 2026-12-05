@@ -377,32 +377,154 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn attachment_only_admission_keeps_the_original_attachment_manifest() -> Result<()> {
-        let thread = crate::Thread::placeholder("thread");
-        let mut record = input("attachment");
-        let attachment = serde_json::json!({
-            "id":"asset", "threadId":"thread", "modality":"image", "mediaType":"image/png",
-            "filename":"picture.png", "storagePath":"attachments/asset", "byteSize":31,
-            "contentSha256":"original-digest", "width":2, "height":3, "createdAt":123,
-        });
-        record.input.payload = OpaquePayload::new(
-            "pl.studio.prompt",
-            1,
-            serde_json::json!({
-                "text":"", "presentation":"visible","attachments":[attachment],"request":null,
-            })
-            .to_string(),
-        )?;
-        let draft = accepted_input_draft((&thread).into(), &record, at(), 123, "database")?
-            .unwrap()
-            .to_legacy_draft("database")?;
-        let atom: ChatAtom = serde_json::from_slice(&draft.metadata)?;
-        assert_eq!(atom.content_present, Some(true));
-        let envelope: serde_json::Value = serde_json::from_slice(&draft.payload)?;
-        assert_eq!(envelope["data"]["attachments"][0]["id"], "asset");
-        assert_eq!(envelope["data"]["attachments"][0]["byteSize"], 31);
+    #[tokio::test]
+    async fn admission_keeps_public_text_and_attachments_separate_from_the_original_payload()
+    -> Result<()> {
+        use crate::history::{
+            EventData, HistoryDemand, HistoryEvent, HistoryEventKind, HistoryLimits, HistoryStore,
+            HistoryTimelineRole, decode_event_envelope, read_event_body_bytes,
+        };
+        use crate::timeline::{
+            ConversationEvent, ConversationFeed, SessionMetaLayer, TimelineItem, TimelinePatch,
+        };
 
+        let temp = tempfile::tempdir()?;
+        let store = HistoryStore::open(
+            &temp.path().join("history.sqlite"),
+            "thread",
+            HistoryLimits::default(),
+        )
+        .await?;
+        let thread = crate::Thread::placeholder("thread");
+        let attachments: Vec<_> = (0..18).map(|i| serde_json::json!({
+            "id":format!("asset-{i}"), "threadId":"thread", "modality":"image", "mediaType":"image/png",
+            "filename":format!("{i}-{}.png", "picture".repeat(150)), "storagePath":format!("attachments/asset-{i}"), "byteSize":31,
+            "contentSha256":"original-digest", "width":2, "height":3, "createdAt":123,
+        })).collect();
+        let cases = [
+            (
+                "message-and-attachments",
+                "Actual prompt".to_owned(),
+                attachments.as_slice(),
+            ),
+            ("attachment-only", String::new(), attachments.as_slice()),
+            ("long-message", "原正文\n".repeat(5_000), &[][..]),
+            ("small-message", "Ordinary prompt".to_owned(), &[][..]),
+        ];
+        let reader = store.reader();
+        for (id, text, attachments) in &cases {
+            let mut record = input(id);
+            let original = serde_json::json!({
+                "text":text,"presentation":"visible","attachments":attachments,"request":null,
+            })
+            .to_string();
+            record.input.payload = OpaquePayload::new("pl.studio.prompt", 1, original.as_str())?;
+            let draft =
+                accepted_input_draft((&thread).into(), &record, at(), 123, store.database_id())?
+                    .unwrap();
+            let atom = &draft.atom;
+            assert_eq!(atom.content_present, Some(true));
+            let mut event = HistoryEvent::new(
+                *id,
+                HistoryEventKind::InputAccepted,
+                HistoryTimelineRole::Boundary,
+                123,
+            );
+            event.source = Some(atom.source.clone());
+            super::super::build_event_from_draft(
+                &mut event,
+                atom,
+                &draft,
+                store.database_id(),
+                Vec::new(),
+            )?;
+            store.accept_batch(&[event]).await?;
+            let event = reader
+                .read_event((*id).into(), HistoryDemand::default())
+                .await?;
+            if !attachments.is_empty() {
+                let envelope = decode_event_envelope(&event)?;
+                assert!(matches!(envelope.data_content()?, EventData::Ref(_)));
+                assert!(
+                    envelope
+                        .bodies
+                        .iter()
+                        .any(|body| body.key == "accepted.payload" && body.reference.is_some())
+                );
+            }
+            assert_eq!(
+                read_event_body_bytes(&reader, &event, "accepted.payload", None).await?,
+                Some(original.into_bytes()),
+            );
+        }
+
+        let (_owner, changes) = tokio::sync::watch::channel(None);
+        let feed = ConversationFeed::open(
+            "thread",
+            store.reader(),
+            changes,
+            SessionMetaLayer::empty("thread").snapshot(),
+            32,
+        )
+        .await?;
+        let Some(ConversationEvent::Timeline(TimelinePatch::Reset { items, .. })) =
+            feed.next_event().await
+        else {
+            anyhow::bail!("initial timeline reset missing");
+        };
+        for (id, expected_text, expected_attachments) in &cases {
+            let item = items
+                .iter()
+                .find(|item| {
+                    matches!(
+                        item,
+                        TimelineItem::UserMessage {input_id: Some(input), ..} if input == id
+                    )
+                })
+                .expect("production prompt is visible");
+            let resolved;
+            let displayed = if !expected_attachments.is_empty() {
+                assert!(matches!(
+                    item,
+                    TimelineItem::UserMessage { deferred: Some(_), body_ref: None, text, .. }
+                        if text == expected_text
+                ));
+                resolved = feed.read_boundary_detail((*id).into()).await?;
+                &resolved
+            } else {
+                item
+            };
+            let TimelineItem::UserMessage {
+                text,
+                body_ref,
+                attachments: shown,
+                deferred: None,
+                ..
+            } = displayed
+            else {
+                anyhow::bail!("resolved user message missing");
+            };
+            assert_eq!(shown.as_slice(), *expected_attachments);
+            if *id == "long-message" {
+                let reference = body_ref.as_ref().expect("long visible text is external");
+                assert_eq!(reference.body_key, "body");
+                assert_eq!(reference.byte_length, expected_text.len() as u64);
+                assert!(text.is_empty());
+                let window = feed.read_body_window(reference, 0, 1000).await?;
+                assert!(
+                    window
+                        .text
+                        .as_ref()
+                        .is_some_and(|text| expected_text.starts_with(text))
+                );
+            } else {
+                assert_eq!(text, expected_text);
+                assert!(body_ref.is_none());
+            }
+        }
+        feed.close().await;
+        reader.close().await;
+        store.close().await?;
         Ok(())
     }
 }

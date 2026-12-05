@@ -463,6 +463,44 @@ final class _ObservedFeed implements ConversationFeedHandle {
     limit: limit,
   );
   @override
+  Future<WorkMemberDetail> readWorkMemberDetail({
+    required String reference,
+    String? cursor,
+  }) async {
+    if (owner._retired) throw const ClientResourceClosed();
+    final detail = await native.readWorkMemberDetail(
+      reference: reference,
+      cursor: cursor,
+    );
+    if (owner._retired) throw const ClientResourceClosed();
+    return detail;
+  }
+
+  @override
+  Future<TimelineContentPage> readEventContents({
+    required String catalog,
+    String? cursor,
+    List<String> keys = const [],
+  }) async {
+    if (owner._retired) throw const ClientResourceClosed();
+    final page = await native.readEventContents(
+      catalog: catalog,
+      cursor: cursor,
+      keys: keys,
+    );
+    if (owner._retired) throw const ClientResourceClosed();
+    return page;
+  }
+
+  @override
+  Future<TimelineItem> readBoundaryDetail({required String eventId}) async {
+    if (owner._retired) throw const ClientResourceClosed();
+    final item = await native.readBoundaryDetail(eventId: eventId);
+    if (owner._retired) throw const ClientResourceClosed();
+    return item;
+  }
+
+  @override
   Future<BodyWindow> readBodyWindow({
     required BodyRef reference,
     required int offset,

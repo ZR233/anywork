@@ -1,7 +1,5 @@
 import '../../widgets/timeline_expandable_item.dart';
 
-import 'dart:convert';
-
 import 'package:anywork_client/models.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -29,7 +27,7 @@ class FileChangeMemberItem extends WorkGroupMemberAdapter {
   Widget build(WorkGroupMemberContext context) {
     final l10n = context.l10n;
     final member = context.member as WorkGroupFileChange;
-    final parsed = _parseFileChangePayload(member);
+    final parsed = _parseFileChangePayload(context, member);
     final path = parsed.path;
     final label = path != null
         ? l10n.workGroupFileChanged(path)
@@ -70,6 +68,12 @@ class FileChangeMemberItem extends WorkGroupMemberAdapter {
           ],
         ),
     ];
+    if (context.detailsOnly) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: expandedChildren,
+      );
+    }
     final expandable = expandedChildren.isNotEmpty;
 
     if (!expandable) {
@@ -98,7 +102,8 @@ class FileChangeMemberItem extends WorkGroupMemberAdapter {
     WorkGroupFileChange member,
     BodyRef ref,
   ) {
-    final id = '${member.id}:${ref.bodyKey}';
+    final key = ref.logicalKey ?? ref.bodyKey;
+    final id = '${member.id}:$key';
     Widget render(String text) =>
         context.bodyBuilder?.call(id, text) ??
         StudioPlainText(id: id, text: text);
@@ -123,7 +128,7 @@ class FileChangeMemberItem extends WorkGroupMemberAdapter {
     return TimelineFeedBodyConnector(
       itemId: member.id,
       reference: ref,
-      label: '${ref.bodyKey} · ${ref.byteLength} 字节',
+      label: '$key · ${ref.byteLength} 字节',
       disclosed: true,
       bodyBuilder: render,
       witness: witness,
@@ -139,24 +144,11 @@ class _ParsedFileChange {
   final String? formattedJson;
 }
 
-_ParsedFileChange _parseFileChangePayload(WorkGroupFileChange member) {
-  Map<String, dynamic>? root;
-  String? formattedJson;
-  final raw = member.payloadJson.trim();
-  if (raw.isNotEmpty) {
-    try {
-      final decoded = jsonDecode(raw);
-      if (decoded is Map<String, dynamic>) {
-        root = decoded;
-        formattedJson = const JsonEncoder.withIndent('  ').convert(decoded);
-      }
-    } on FormatException {
-      // Ignore malformed payload and fall back to member summary.
-    }
-  }
-  final data = root?['data'] is Map<String, dynamic>
-      ? root!['data'] as Map<String, dynamic>
-      : root;
+_ParsedFileChange _parseFileChangePayload(
+  WorkGroupMemberContext context,
+  WorkGroupFileChange member,
+) {
+  final (:data, :formattedJson) = context.readPayload(member.payloadJson);
   final path =
       _nonEmpty(data?['path']) ??
       _nonEmpty(data?['summary']) ??

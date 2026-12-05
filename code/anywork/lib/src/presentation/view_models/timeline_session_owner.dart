@@ -149,6 +149,9 @@ final class TimelineDisplayLease implements TimelineUiControllers {
     ),
   );
 
+  Future<TimelineItem> readBoundaryDetail(String eventId) =>
+      _query((feed) => feed.readBoundaryDetail(eventId: eventId));
+
   Future<BodyWindow> readBodyWindow(
     BodyRef reference, {
     required int offset,
@@ -159,6 +162,32 @@ final class TimelineDisplayLease implements TimelineUiControllers {
       offset: offset,
       maxBytes: maxBytes,
     ),
+  );
+
+  Future<WorkMemberDetail> readWorkMember(
+    WorkMemberHead head, {
+    String? cursor,
+    required bool Function() isCurrent,
+  }) => _query((feed) async {
+    if (!isCurrent()) throw StateError('Work member detail retired');
+    final detail = await feed.readWorkMemberDetail(
+      reference: head.reference,
+      cursor: cursor,
+    );
+    if (!isCurrent()) throw StateError('Work member detail retired');
+    if (cursor == null ? detail.member?.id != head.id : detail.member != null) {
+      throw const FormatException('Work member identity changed');
+    }
+    return detail;
+  });
+
+  Future<TimelineContentPage> readEventContents(
+    String catalog, {
+    String? cursor,
+    List<String> keys = const [],
+  }) => _query(
+    (feed) =>
+        feed.readEventContents(catalog: catalog, cursor: cursor, keys: keys),
   );
 
   Future<T> _query<T>(Future<T> Function(ConversationFeedHandle) run) async {

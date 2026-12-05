@@ -50,11 +50,44 @@ final class FrbConversationFeedHandle
       limit: limit,
     ),
     (page) => WorkGroupMemberPage(
-      members: page.members.map(_workGroupMemberFromFrb),
-      limitedMembers: page.limitedMembers,
+      members: page.members.map(_workMemberHeadFromFrb),
       next: page.next,
     ),
   );
+
+  @override
+  Future<WorkMemberDetail> readWorkMemberDetail({
+    required String reference,
+    String? cursor,
+  }) => _raw._guardedCall(
+    () =>
+        _raw.handle.readWorkMemberDetail(reference: reference, cursor: cursor),
+    _workMemberDetailFromFrb,
+  );
+
+  @override
+  Future<TimelineContentPage> readEventContents({
+    required String catalog,
+    String? cursor,
+    List<String> keys = const [],
+  }) => _raw._guardedCall(
+    () => _raw.handle.readEventContents(
+      catalog: catalog,
+      cursor: cursor,
+      keys: keys,
+    ),
+    (page) => TimelineContentPage(
+      page.contents.map(_bodyRefFromFrb).toList(growable: false),
+      next: page.next,
+    ),
+  );
+
+  @override
+  Future<TimelineItem> readBoundaryDetail({required String eventId}) =>
+      _raw._guardedCall(
+        () => _raw.handle.readBoundaryDetail(eventId: eventId),
+        _timelineItemFromFrb,
+      );
 
   @override
   Future<BodyWindow> readBodyWindow({

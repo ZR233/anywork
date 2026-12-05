@@ -360,6 +360,13 @@ fn terminal(delivery: &ToolDelivery, at: i64) -> Result<ThreadToolState, Project
         // model presentation, including explicit null and business failures.
         resources.push(serde_json::json!({"toolData": data}));
     }
+    if let Some(head) = delivery
+        .output
+        .details()
+        .and_then(|details| details.get("displayHead"))
+    {
+        resources.push(serde_json::json!({"displayHead": head}));
+    }
     let output = ThreadToolOutput::new(
         text_content(delivery_context(delivery)),
         super::delivery_attachments(delivery)?,

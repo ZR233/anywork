@@ -161,7 +161,6 @@ class _WorkingCard extends StatelessWidget {
           _buildHeader(context, expanded: expanded, expandable: expandable),
       bodyBuilder: (context) => WorkGroupMembersView(
         members: working.items,
-        isLive: true,
         now: now,
         bodyBuilder: effectiveBodyBuilder,
         attachmentBuilder: attachmentBuilder,

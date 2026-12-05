@@ -619,6 +619,12 @@ impl ThreadToolOutput {
         self.forwarded_call_ids = call_ids;
         self
     }
+
+    pub(crate) fn display_head(&self) -> Option<&serde_json::Value> {
+        self.output_artifacts
+            .iter()
+            .find_map(|artifact| artifact.get("displayHead"))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

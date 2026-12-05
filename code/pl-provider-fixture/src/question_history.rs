@@ -64,6 +64,20 @@ pub(super) fn matches_answers(actual: Option<&str>, expected: &str) -> bool {
 }
 
 fn question_history_arguments() -> String {
+    // This ordinary question exceeds the inline history directory budget. Keep
+    // the first two questions short so the same receipt also exercises the visible-page boundary.
+    let options: Vec<_> = (1..=36)
+        .map(|index| {
+            json!({
+                "label": format!("扩展选项 {index:02}"),
+                "description": if index == 36 {
+                    "此选项保留原始说明，交付时由项目维护者核对内容与顺序。".repeat(12)
+                } else {
+                    "其他发布标签候选".into()
+                },
+            })
+        })
+        .collect();
     json!({
         "questions": [
             {
@@ -91,7 +105,7 @@ fn question_history_arguments() -> String {
                 "id": GUI_QUESTION_HISTORY_LABEL_ID,
                 "header": "发布标签",
                 "question": "请输入这次验收的发布标签。",
-                "options": null
+                "options": options
             }
         ]
     })

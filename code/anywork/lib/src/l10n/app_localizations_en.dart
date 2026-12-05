@@ -667,6 +667,15 @@ class AppLocalizationsEn extends AppLocalizations {
   String get threadOpenAction => 'Open session';
 
   @override
+  String get timelineMemberEarlierStages => 'Earlier recorded stages';
+
+  @override
+  String get timelineMemberData => 'Structured data';
+
+  @override
+  String get timelineMemberContentDirectory => 'Content directory';
+
+  @override
   String get timelineItemBodyLoad => 'Load full content';
 
   @override
@@ -7937,10 +7946,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get timelineToolCallFallback => 'Tool call';
-
-  @override
-  String get timelineWorkDetailsLimited =>
-      'Some work details exceed the display limit. Available content can still be opened.';
 
   @override
   String get timelineToolArgumentsIncompleteTitle =>

@@ -48,6 +48,7 @@ BodyRef _bodyRefFromFrb(frb_presentation.BridgeBodyRef value) => BodyRef(
   bodyId: value.bodyId,
   ownerEventId: value.ownerEventId,
   bodyKey: value.bodyKey,
+  logicalKey: value.logicalKey,
   role: value.role,
   byteLength: exactTimelineInt(value.byteLength, 'body length'),
   mediaType: value.mediaType,
@@ -60,6 +61,7 @@ frb_presentation.BridgeBodyRef _bodyRefToFrb(BodyRef value) =>
       bodyId: value.bodyId,
       ownerEventId: value.ownerEventId,
       bodyKey: value.bodyKey,
+      logicalKey: value.logicalKey,
       role: value.role,
       byteLength: BigInt.from(value.byteLength),
       mediaType: value.mediaType,
@@ -117,23 +119,36 @@ StudioModelRecoveryNotice _recoveryNoticeFromFrb(
   failure: value.failure == null ? null : _turnFailureFromFrb(value.failure!),
 );
 
+DeferredBoundaryContent? _deferredBoundaryFromFrb(
+  frb_presentation.BridgeDeferredBoundaryContent? value,
+) => value == null
+    ? null
+    : DeferredBoundaryContent(
+        eventId: value.eventId,
+        catalog: value.catalog,
+        dataRef: value.dataRef == null ? null : _bodyRefFromFrb(value.dataRef!),
+      );
+
 TimelineItem _timelineItemFromFrb(
   frb_presentation.BridgeTimelineItem value,
 ) => switch (value) {
   final frb_presentation.BridgeTimelineItem_UserMessage row =>
     TimelineUserMessage(
       id: row.id,
+      deferred: _deferredBoundaryFromFrb(row.deferred_),
       seq: exactTimelineInt(row.seq, 'sequence'),
       turnId: row.turnId,
       inputId: row.inputId,
       channel: row.channel,
       text: row.text,
+      bodyRef: row.bodyRef == null ? null : _bodyRefFromFrb(row.bodyRef!),
       attachments: jsonDecode(row.attachmentsJson) as List<Object?>,
       occurredAtMs: _timelineMillisFromFrb(row.occurredAtMs),
     ),
   final frb_presentation.BridgeTimelineItem_AssistantText row =>
     TimelineAssistantText(
       id: row.id,
+      deferred: _deferredBoundaryFromFrb(row.deferred_),
       seq: exactTimelineInt(row.seq, 'sequence'),
       turnId: row.turnId,
       attemptId: row.attemptId,
@@ -168,6 +183,7 @@ TimelineItem _timelineItemFromFrb(
   final frb_presentation.BridgeTimelineItem_Compaction row =>
     TimelineCompaction(
       id: row.id,
+      deferred: _deferredBoundaryFromFrb(row.deferred_),
       seq: exactTimelineInt(row.seq, 'sequence'),
       turnId: row.turnId,
       summary: row.summary,
@@ -185,6 +201,7 @@ TimelineItem _timelineItemFromFrb(
   final frb_presentation.BridgeTimelineItem_PlanResolution row =>
     TimelinePlanResolution(
       id: row.id,
+      deferred: _deferredBoundaryFromFrb(row.deferred_),
       seq: exactTimelineInt(row.seq, 'sequence'),
       turnId: row.turnId,
       decision: row.decision,
@@ -198,6 +215,7 @@ TimelineItem _timelineItemFromFrb(
   final frb_presentation.BridgeTimelineItem_ConnectionNotice row =>
     TimelineConnectionNotice(
       id: row.id,
+      deferred: _deferredBoundaryFromFrb(row.deferred_),
       seq: exactTimelineInt(row.seq, 'sequence'),
       turnId: row.turnId,
       scope: row.scope,
@@ -217,6 +235,7 @@ TimelineItem _timelineItemFromFrb(
   final frb_presentation.BridgeTimelineItem_TurnOutcome row =>
     TimelineTurnOutcome(
       id: row.id,
+      deferred: _deferredBoundaryFromFrb(row.deferred_),
       seq: exactTimelineInt(row.seq, 'sequence'),
       turnId: row.turnId,
       inputId: row.inputId,
@@ -230,6 +249,7 @@ TimelineItem _timelineItemFromFrb(
   final frb_presentation.BridgeTimelineItem_StandaloneTool row =>
     TimelineStandaloneTool(
       id: row.id,
+      deferred: _deferredBoundaryFromFrb(row.deferred_),
       seq: exactTimelineInt(row.seq, 'sequence'),
       turnId: row.turnId,
       callId: row.callId,
@@ -243,6 +263,7 @@ TimelineItem _timelineItemFromFrb(
     ),
   final frb_presentation.BridgeTimelineItem_Fallback row => TimelineFallback(
     id: row.id,
+    deferred: _deferredBoundaryFromFrb(row.deferred_),
     seq: exactTimelineInt(row.seq, 'sequence'),
     eventId: row.eventId,
     eventKind: row.eventKind,
@@ -262,6 +283,98 @@ ToolExecutionMetadata? _toolExecutionFromFrb(
         targetLabel: value.targetLabel,
         transport: value.transport,
         cwd: value.cwd,
+      );
+
+WorkMemberHead _workMemberHeadFromFrb(
+  frb_presentation.BridgeWorkMemberHead value,
+) => WorkMemberHead(
+  reference: value.reference,
+  id: value.id,
+  firstSeq: value.firstSeq.toInt(),
+  startedAtMs: value.startedAtMs?.toInt(),
+  finishedAtMs: value.finishedAtMs?.toInt(),
+  kind: switch (value.kind) {
+    frb_presentation.BridgeMemberHeadKind_ToolCall(
+      :final callId,
+      :final toolName,
+      :final status,
+      :final presentationContract,
+      :final previewJson,
+    ) =>
+      ToolMemberHead(
+        callId: callId,
+        toolName: toolName,
+        status: status,
+        presentationContract: presentationContract,
+        preview: previewJson == null ? null : jsonDecode(previewJson),
+      ),
+    frb_presentation.BridgeMemberHeadKind_Reasoning(
+      :final outcome,
+      :final preview,
+      :final hasDetail,
+    ) =>
+      ReasoningMemberHead(
+        outcome: outcome,
+        preview: preview,
+        hasDetail: hasDetail,
+      ),
+    frb_presentation.BridgeMemberHeadKind_Agent(
+      :final agentId,
+      :final name,
+      :final status,
+      :final preview,
+    ) =>
+      AgentMemberHead(
+        agentId: agentId,
+        name: name,
+        status: status,
+        preview: preview,
+      ),
+    frb_presentation.BridgeMemberHeadKind_FileChange(:final preview) =>
+      FileChangeMemberHead(preview: preview),
+    frb_presentation.BridgeMemberHeadKind_Skill(:final name, :final preview) =>
+      SkillMemberHead(name: name, preview: preview),
+    frb_presentation.BridgeMemberHeadKind_Fallback(
+      :final eventId,
+      :final eventKind,
+      :final reason,
+    ) =>
+      FallbackMemberHead(
+        eventId: eventId,
+        eventKind: eventKind,
+        reason: reason,
+      ),
+  },
+);
+
+WorkMemberDetail _workMemberDetailFromFrb(
+  frb_presentation.BridgeWorkMemberDetail value,
+) => WorkMemberDetail(
+  value.member == null ? null : _workGroupMemberFromFrb(value.member!),
+  start: _workMemberStageFromFrb(value.start),
+  latest: _workMemberStageFromFrb(value.latest),
+  stages: [for (final stage in value.stages) _workMemberStageFromFrb(stage)!],
+  next: value.next,
+);
+
+WorkMemberStage? _workMemberStageFromFrb(
+  frb_presentation.BridgeWorkMemberStage? stage,
+) => stage == null
+    ? null
+    : WorkMemberStage(
+        seq: exactTimelineInt(stage.seq, 'stage sequence'),
+        eventId: stage.eventId,
+        contract: stage.contract,
+        data: switch (stage.data) {
+          frb_presentation.BridgeEventContent_Inline(:final json) =>
+            InlineEventContent(jsonDecode(json)),
+          frb_presentation.BridgeEventContent_Ref(:final reference) =>
+            ReferencedEventContent(_bodyRefFromFrb(reference)),
+          frb_presentation.BridgeEventContent_Invalid(:final reason) =>
+            InvalidEventContent(reason),
+        },
+        contents: stage.contents.map(_bodyRefFromFrb).toList(growable: false),
+        catalog: stage.catalog,
       );
 
 WorkGroupMember _workGroupMemberFromFrb(

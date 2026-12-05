@@ -18,7 +18,7 @@ use serde::Serialize;
 pub(super) enum ItemDescriptor {
     Text(TextDescriptor),
     Thinking(ThinkingDescriptor),
-    Tool(ToolDescriptor),
+    Tool(Box<ToolDescriptor>),
     Raw(RawDescriptor),
     Agent(AgentDescriptor),
     Turn(TurnDescriptor),
@@ -211,6 +211,8 @@ pub(super) struct ToolOutputDescriptor {
     pub exit_code: Option<i32>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub forwarded_call_ids: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_head: Option<Box<serde_json::Value>>,
 }
 
 #[derive(Serialize)]

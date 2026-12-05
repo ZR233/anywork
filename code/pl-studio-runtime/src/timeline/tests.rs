@@ -13,8 +13,21 @@ use super::conversation_feed::{ConversationFeed, SessionMetaLayer};
 use super::live_status_layer::{LiveStatusDataLayer, STREAMING_TEXT_COALESCE_INTERVAL};
 use super::meta_bus::MetaEventBus;
 use super::models::{
-    ConversationEvent, LiveStatusPhase, TimelineItem, TimelinePatch, WorkGroupMember,
+    ConversationEvent, LiveStatusPhase, MemberHeadKind, TimelineItem, TimelinePatch,
+    WorkGroupMember, WorkMemberHead,
 };
+
+async fn member_detail(
+    reader: &crate::history::HistoryReader,
+    head: &WorkMemberHead,
+) -> Result<WorkGroupMember> {
+    let detail = reader
+        .work_member_detail(head.reference.clone(), None)
+        .await?;
+    let member = detail.member.context("initial member card")?;
+    assert_eq!(member.id(), head.id);
+    Ok(*member)
+}
 
 fn make_text_event(
     id: &str,
@@ -55,6 +68,9 @@ fn make_text_event(
         database_id,
     )?;
     let envelope = EventPayloadEnvelope {
+        head: None,
+        data_ref: None,
+        content_catalog: None,
         contract: "anywork.event/1".into(),
         item_type: if entity_kind == HistoryEntityKind::Reasoning {
             "thinking".into()
@@ -89,8 +105,7 @@ fn make_text_event(
         turn_id: Some(turn_id.into()),
         captured_at: Some(1_000_000),
     };
-    event.payload_schema = "anywork.event/1".into();
-    event.payload_json = serde_json::to_string(&envelope)?;
+    crate::studio::runtime::chat_item::prepare_product_history(&mut event, database_id, envelope)?;
     Ok(event)
 }
 
@@ -140,6 +155,9 @@ fn make_tool_event(
     }
     let bodies = pack_bodies(&mut event, pending, database_id)?;
     let envelope = EventPayloadEnvelope {
+        head: None,
+        data_ref: None,
+        content_catalog: None,
         contract: "anywork.event/1".into(),
         item_type: "tool".into(),
         meta: HistoryEventMeta {
@@ -178,8 +196,7 @@ fn make_tool_event(
         turn_id: Some(turn_id.into()),
         captured_at: Some(1_000_100),
     };
-    event.payload_schema = "anywork.event/1".into();
-    event.payload_json = serde_json::to_string(&envelope)?;
+    crate::studio::runtime::chat_item::prepare_product_history(&mut event, database_id, envelope)?;
     Ok(event)
 }
 
@@ -202,7 +219,11 @@ fn forwarded_question_events(database_id: &str) -> Result<[HistoryEvent; 4]> {
     payload.data["userInput"] = json!({
         "state": {"kind": "resolved", "answers": [{"questionId": "answer", "answerCount": 1}]},
     });
-    question.payload_json = serde_json::to_string(&payload)?;
+    crate::studio::runtime::chat_item::prepare_product_history(
+        &mut question,
+        database_id,
+        payload,
+    )?;
 
     let healthy = make_tool_event(
         "tool:7:healthy",
@@ -247,7 +268,8 @@ fn forwarded_question_events(database_id: &str) -> Result<[HistoryEvent; 4]> {
         ],
         database_id,
     )?);
-    parent.payload_json = serde_json::to_string(&payload)?;
+    payload.head = None;
+    crate::studio::runtime::chat_item::prepare_product_history(&mut parent, database_id, payload)?;
 
     let mut unrelated = make_tool_event(
         "tool:5:other",
@@ -261,7 +283,11 @@ fn forwarded_question_events(database_id: &str) -> Result<[HistoryEvent; 4]> {
     )?;
     let mut payload = crate::history::decode_event_envelope(&unrelated.to_record())?;
     payload.meta.presentation_contract = Some(pl_tool::lua::PRESENTATION_CONTRACT.into());
-    unrelated.payload_json = serde_json::to_string(&payload)?;
+    crate::studio::runtime::chat_item::prepare_product_history(
+        &mut unrelated,
+        database_id,
+        payload,
+    )?;
 
     Ok([question, healthy, parent, unrelated])
 }
@@ -400,7 +426,11 @@ fn wait_and_sleep_fold_to_one_tool_with_original_turn_and_both_deferred_bodies()
         )?;
         let mut call_payload: EventPayloadEnvelope = serde_json::from_str(&called.payload_json)?;
         call_payload.data["wait"] = wait.clone();
-        called.payload_json = serde_json::to_string(&call_payload)?;
+        crate::studio::runtime::chat_item::prepare_product_history(
+            &mut called,
+            "database",
+            call_payload,
+        )?;
         called.seq = 11;
         let mut completed = make_tool_event(
             "completed",
@@ -417,7 +447,11 @@ fn wait_and_sleep_fold_to_one_tool_with_original_turn_and_both_deferred_bodies()
         result_payload
             .bodies
             .retain(|body| body.key != "tool.arguments");
-        completed.payload_json = serde_json::to_string(&result_payload)?;
+        crate::studio::runtime::chat_item::prepare_product_history(
+            &mut completed,
+            "database",
+            result_payload,
+        )?;
         completed.seq = 15;
         completed.turn_id = completed_turn.map(str::to_owned);
 
@@ -621,9 +655,14 @@ async fn live_turns_use_committed_rows_and_match_the_reopened_timeline() -> Resu
         other => panic!("expected WorkGroup, got {other:?}"),
     };
     assert_eq!(members.len(), 2);
-    assert!(matches!(members[0], WorkGroupMember::Reasoning { .. }));
+    assert!(matches!(members[0].kind, MemberHeadKind::Reasoning { .. }));
+    let member = feed
+        .read_work_member_detail(members[1].reference.clone(), None)
+        .await?
+        .member
+        .context("initial member card")?;
     assert!(matches!(
-        &members[1],
+        &*member,
         WorkGroupMember::ToolCall { call_id, status, arguments: Some(args), result_preview: Some(res), .. }
         if call_id == "call-1" && status == "succeeded" && args.contains("ls") && res == "Cargo.toml"
     ));
@@ -1067,7 +1106,7 @@ async fn live_sealed_work_group_expands_without_leaking_next_turn_and_broadcasts
         .members;
     assert_eq!(members.len(), 1);
     assert!(
-        matches!(&members[0], WorkGroupMember::ToolCall { call_id, .. } if call_id == "call-t1")
+        matches!(&members[0].kind, MemberHeadKind::ToolCall { call_id, .. } if call_id == "call-t1")
     );
 
     // Seal Turn 2 before reopening in the middle of the next group.
@@ -1356,7 +1395,7 @@ async fn cold_opened_feed_transitions_seamlessly_when_bus_attaches() -> Result<(
     };
     assert!(store.durable_head() >= sequences[1]);
     assert!(
-        matches!(members.as_slice(), [WorkGroupMember::ToolCall { call_id, .. }] if call_id == "new-call")
+        matches!(members.as_slice(), [WorkMemberHead { kind: MemberHeadKind::ToolCall { call_id, .. }, .. }] if call_id == "new-call")
     );
     assert!(body_ref.inline_text.is_none());
     let offset = 65_536;
@@ -2285,7 +2324,8 @@ fn live_status_tool_progress_preserves_arguments_across_failed_completion() -> R
         outcome: ChatTerminalOutcome::Failed,
     };
     env.data["state"] = serde_json::json!({ "kind": "failed" });
-    failed.payload_json = serde_json::to_string(&env)?;
+    env.head = None;
+    crate::studio::runtime::chat_item::prepare_product_history(&mut failed, "database", env)?;
     failed.seq = 6;
 
     let snap_failed = layer.on_history_record(&failed.to_record()).unwrap();
@@ -2335,6 +2375,9 @@ fn live_status_preserves_structured_agent_file_change_and_skill_members() -> Res
         ev.occurred_at = Some(2_000);
         ev.entity_id = Some(entity_id.into());
         let envelope = EventPayloadEnvelope {
+            head: None,
+            data_ref: None,
+            content_catalog: None,
             contract: "anywork.event/1".into(),
             item_type: item_type.into(),
             meta: HistoryEventMeta {
@@ -2359,8 +2402,7 @@ fn live_status_preserves_structured_agent_file_change_and_skill_members() -> Res
             turn_id: Some("turn-1".into()),
             captured_at: Some(2_000),
         };
-        ev.payload_schema = "anywork.event/1".into();
-        ev.payload_json = serde_json::to_string(&envelope)?;
+        crate::studio::runtime::chat_item::prepare_product_history(&mut ev, "database", envelope)?;
         Ok(ev.to_record())
     };
 
@@ -2473,7 +2515,7 @@ async fn work_members_page_by_first_occurrence_at_one_cut_with_batched_cross_gro
     let path = temp.path().join("members.sqlite");
     let store = HistoryStore::open(&path, "thread", HistoryLimits::default()).await?;
     let db = store.database_id();
-    let mut original = make_tool_event(
+    let original = make_tool_event(
         "cross-start",
         "cross",
         "shell",
@@ -2483,7 +2525,6 @@ async fn work_members_page_by_first_occurrence_at_one_cut_with_batched_cross_gro
         "turn",
         db,
     )?;
-    original.call_id = None;
     store.accept_batch(&[original]).await?;
     let older = (0..40)
         .map(|index| {
@@ -2520,7 +2561,7 @@ async fn work_members_page_by_first_occurrence_at_one_cut_with_batched_cross_gro
     )?;
     let mut envelope: EventPayloadEnvelope = serde_json::from_str(&completed.payload_json)?;
     envelope.bodies.retain(|item| item.key != "tool.arguments");
-    completed.payload_json = serde_json::to_string(&envelope)?;
+    crate::studio::runtime::chat_item::prepare_product_history(&mut completed, db, envelope)?;
     let mut batch = vec![completed];
     for i in 0..79 {
         let call = format!("tool-{i}");
@@ -2541,7 +2582,7 @@ async fn work_members_page_by_first_occurrence_at_one_cut_with_batched_cross_gro
         }
     }
     let body = "large reasoning body ".repeat(8_000);
-    let mut reasoning = make_text_event(
+    let reasoning = make_text_event(
         "reasoning",
         HistoryEventKind::ReasoningCompleted,
         None,
@@ -2549,8 +2590,6 @@ async fn work_members_page_by_first_occurrence_at_one_cut_with_batched_cross_gro
         "turn",
         db,
     )?;
-    // Imported rows can lack the indexed entity column while preserving their envelope identity.
-    reasoning.entity_id = None;
     batch.push(reasoning);
     store.accept_batch(&batch).await?;
     let reader = store.reader();
@@ -2560,9 +2599,11 @@ async fn work_members_page_by_first_occurrence_at_one_cut_with_batched_cross_gro
     };
     let first = load(None).await?;
     assert_eq!(first.members.len(), 9);
-    assert!(matches!(&first.members[0], WorkGroupMember::ToolCall {
+    assert!(
+        matches!(&member_detail(&reader, &first.members[0]).await?, WorkGroupMember::ToolCall {
         call_id, arguments: Some(arguments), presentation_contract: Some(contract), ..
-    } if call_id == "cross" && arguments == "original-arguments" && contract == "shell@1"));
+    } if call_id == "cross" && arguments == "original-arguments" && contract == "shell@1")
+    );
     let second = load(first.next.clone()).await?;
     assert_eq!(second, load(first.next.clone()).await?);
     assert!(
@@ -2599,19 +2640,20 @@ async fn work_members_page_by_first_occurrence_at_one_cut_with_batched_cross_gro
         pages += 1;
     }
     assert_eq!(pages, 9);
-    let ids = members.iter().map(WorkGroupMember::id).collect::<Vec<_>>();
+    let ids = members.iter().map(WorkMemberHead::id).collect::<Vec<_>>();
     let mut expected = vec!["call:cross".to_owned()];
     expected.extend((0..79).map(|index| format!("call:tool-{index}")));
     expected.push("reasoning".into());
     assert_eq!(ids, expected);
-    let Some(WorkGroupMember::Reasoning {
+    let WorkGroupMember::Reasoning {
         body_ref: Some(body_ref),
         ..
-    }) = members.last()
+    } = member_detail(&reader, members.last().context("reasoning head")?).await?
     else {
         anyhow::bail!("large reasoning must remain a body reference");
     };
-    let window = super::TimelineDataLayer::read_body_window(&reader, body_ref, 0, u32::MAX).await?;
+    let window =
+        super::TimelineDataLayer::read_body_window(&reader, &body_ref, 0, u32::MAX).await?;
     assert_eq!(window.total_bytes, body.len() as u64);
     assert_eq!(window.text.as_deref(), Some(&body[..64 * 1024]));
     let elapsed = started.elapsed();
@@ -2626,7 +2668,24 @@ async fn work_members_page_by_first_occurrence_at_one_cut_with_batched_cross_gro
         9,
     )
     .await?;
-    assert_eq!(current.members, members[..9]);
+    assert_eq!(
+        current
+            .members
+            .iter()
+            .map(WorkMemberHead::id)
+            .collect::<Vec<_>>(),
+        members[..9]
+            .iter()
+            .map(WorkMemberHead::id)
+            .collect::<Vec<_>>(),
+    );
+    assert!(
+        reopened
+            .reader()
+            .work_member_detail(members[0].reference.clone(), None)
+            .await
+            .is_err()
+    );
     eprintln!(
         "work_group_members records={} members={} pages={} elapsed_ms={}",
         batch.len(),
@@ -2664,7 +2723,7 @@ async fn work_page_keeps_typed_details_across_large_events_and_page_byte_limits(
     let with_extension = |mut event: HistoryEvent, extension: &str| -> Result<HistoryEvent> {
         let mut envelope: EventPayloadEnvelope = serde_json::from_str(&event.payload_json)?;
         envelope.data["legacyExtension"] = extension.into();
-        event.payload_json = serde_json::to_string(&envelope)?;
+        crate::studio::runtime::chat_item::prepare_product_history(&mut event, database, envelope)?;
         Ok(event)
     };
     let call = |id: &str| {
@@ -2679,8 +2738,7 @@ async fn work_page_keeps_typed_details_across_large_events_and_page_byte_limits(
             database,
         )
     };
-    let mut cross = with_extension(call("cross")?, &large)?;
-    cross.call_id = None;
+    let cross = with_extension(call("cross")?, &large)?;
     let wait = serde_json::json!({
         "intent": {"kind": "events", "data": {"targets": (0..2_000).map(|index|
             format!("observed-tool-{index}-{}", "x".repeat(32))).collect::<Vec<_>>()}},
@@ -2709,7 +2767,9 @@ async fn work_page_keeps_typed_details_across_large_events_and_page_byte_limits(
                 called
             });
         }
-        let revisions = if id == "aggregate" { 4 } else { 1 };
+        let revisions = if id == "aggregate" { 90 } else { 1 };
+        let inline_stage = "i".repeat(3000);
+        let referenced_stage = "r".repeat(8000);
         for revision in 0..revisions {
             if id == "large-middle" || id == "aggregate" {
                 let progress = make_tool_event(
@@ -2726,8 +2786,10 @@ async fn work_page_keeps_typed_details_across_large_events_and_page_byte_limits(
                     progress,
                     if id == "large-middle" {
                         &large
+                    } else if revision % 3 == 0 {
+                        &referenced_stage
                     } else {
-                        &medium
+                        &inline_stage
                     },
                 )?);
             }
@@ -2745,12 +2807,15 @@ async fn work_page_keeps_typed_details_across_large_events_and_page_byte_limits(
         let mut payload: EventPayloadEnvelope = serde_json::from_str(&terminal.payload_json)?;
         payload.bodies.retain(|entry| entry.key != "tool.arguments");
         payload.meta.presentation_contract = None;
-        terminal.payload_json = serde_json::to_string(&payload)?;
         if id == "large-call" {
             payload.data["wait"] = wait.clone();
-            terminal.payload_json = serde_json::to_string(&payload)?;
-            terminal = with_extension(terminal, &large)?;
+            payload.data["legacyExtension"] = large.clone().into();
         }
+        crate::studio::runtime::chat_item::prepare_product_history(
+            &mut terminal,
+            database,
+            payload,
+        )?;
         events.push(terminal);
     }
     for index in 0..8 {
@@ -2770,7 +2835,7 @@ async fn work_page_keeps_typed_details_across_large_events_and_page_byte_limits(
     store.accept_batch(&events).await?;
     let reader = store.reader();
     let demand = HistoryDemand {
-        max_rows: 512,
+        max_rows: 5,
         max_bytes: 1024 * 1024,
     };
     let first = reader
@@ -2778,7 +2843,7 @@ async fn work_page_keeps_typed_details_across_large_events_and_page_byte_limits(
         .await?;
     assert!(
         first.next.is_some(),
-        "byte limit must stop before the row limit"
+        "remaining heads must have a continuation"
     );
     for (member, id) in
         first
@@ -2786,17 +2851,19 @@ async fn work_page_keeps_typed_details_across_large_events_and_page_byte_limits(
             .iter()
             .zip(["large-call", "large-middle", "aggregate", "cross"])
     {
+        let detail = reader
+            .work_member_detail(member.reference.clone(), None)
+            .await?;
         let WorkGroupMember::ToolCall {
             call_id,
             status,
             presentation_contract,
             started_at_ms,
             finished_at_ms,
-            wait_json,
             bodies,
             payload_json,
             ..
-        } = member
+        } = detail.member.as_deref().context("initial member card")?
         else {
             anyhow::bail!("expected a typed tool after folding {id}");
         };
@@ -2808,9 +2875,63 @@ async fn work_page_keeps_typed_details_across_large_events_and_page_byte_limits(
             (Some(1_000_100), Some(1_000_200))
         );
         if id == "large-call" {
+            let super::EventContent::Ref { reference: data } =
+                &detail.latest.as_ref().context("terminal stage")?.data
+            else {
+                anyhow::bail!("terminal Data is deferred");
+            };
+            assert_eq!(data.owner_event_id, "large-call-completed");
+            let window =
+                super::TimelineDataLayer::read_body_window(&reader, data, 0, 65_536).await?;
+            assert_eq!(window.text.as_ref().map(String::len), Some(65_536));
+            let retained = crate::history::stream_body_reference(
+                &reader,
+                &crate::history::HistoryEventBodyRef {
+                    database_id: data.database_id.clone(),
+                    owner_event_id: data.owner_event_id.clone(),
+                    body_key: data.body_key.clone(),
+                    body_id: data.body_id.clone(),
+                    byte_start: 0,
+                    byte_length: data.byte_length,
+                },
+            )
+            .await?;
+            let retained: serde_json::Value = serde_json::from_slice(&retained)?;
+            assert_eq!(retained["wait"], wait);
+            assert_eq!(retained["legacyExtension"].as_str(), Some(large.as_str()));
+        }
+        if id == "aggregate" {
+            let mut next = detail.next.clone();
+            let mut event_ids = Vec::new();
+            let mut counts = (0, 0);
+            while let Some(cursor) = next {
+                let page = reader
+                    .work_member_detail(member.reference.clone(), Some(cursor))
+                    .await?;
+                assert!(page.member.is_none() && page.start.is_none() && page.latest.is_none());
+                assert!(!page.stages.is_empty());
+                for stage in page.stages {
+                    match stage.data {
+                        super::EventContent::Inline { .. } => counts.0 += 1,
+                        super::EventContent::Ref { reference } => {
+                            assert_eq!(reference.owner_event_id, stage.event_id);
+                            counts.1 += 1;
+                        }
+                        _ => anyhow::bail!("valid stage disappeared"),
+                    }
+                    event_ids.push(stage.event_id);
+                }
+                next = page.next;
+            }
+            assert_eq!(counts, (62, 30));
+            assert_eq!(event_ids.first().unwrap(), "aggregate-called");
+            assert_eq!(event_ids.last().unwrap(), "aggregate-completed");
             assert_eq!(
-                serde_json::from_str::<serde_json::Value>(wait_json.as_deref().unwrap())?,
-                wait
+                event_ids
+                    .iter()
+                    .collect::<std::collections::HashSet<_>>()
+                    .len(),
+                92
             );
         }
         assert!(!payload_json.contains("legacyExtension"));
@@ -2829,7 +2950,8 @@ async fn work_page_keeps_typed_details_across_large_events_and_page_byte_limits(
             );
         }
     }
-    assert!(first.members.len() >= 4);
+    assert_eq!(first.members.len(), 5);
+    assert!(serde_json::to_vec(&first)?.len() < 8 * 1024);
     let mut ids = first
         .members
         .iter()
@@ -2878,6 +3000,8 @@ async fn oversized_file_change_preserves_known_detail_and_original_body() -> Res
     let mut envelope = crate::history::decode_event_envelope(&event.to_record())?;
     envelope.item_type = "file".into();
     envelope.meta.entity_kind = HistoryEntityKind::FileChange;
+    envelope.meta.tool = None;
+    envelope.head = None;
     let change = crate::ThreadFileItem::new(path.into(), Some("text/x-rust".into()), 1_000_500);
     let mut details = serde_json::to_value(change)?;
     details["action"] = "modified".into();
@@ -2886,27 +3010,58 @@ async fn oversized_file_change_preserves_known_detail_and_original_body() -> Res
     details["kind"] = "fileChange".into();
     envelope.data = details.clone();
     envelope.data["legacyExtension"] = "x".repeat(1_100_000).into();
-    event.payload_json = serde_json::to_string(&envelope)?;
+    crate::studio::runtime::chat_item::prepare_product_history(
+        &mut event,
+        store.database_id(),
+        envelope,
+    )?;
     store.accept_batch(&[event]).await?;
 
     let reader = store.reader();
     let page =
         super::TimelineDataLayer::load_work_group_members(&reader, None, None, None, 32).await?;
-    assert!(page.limited_members.is_empty());
-    let [
-        WorkGroupMember::FileChange {
-            summary,
-            bodies,
-            payload_json,
-            ..
-        },
-    ] = page.members.as_slice()
+    let [head] = page.members.as_slice() else {
+        anyhow::bail!("file change head missing");
+    };
+    assert!(matches!(&head.kind, MemberHeadKind::FileChange { preview } if preview == path));
+    let detail = reader
+        .work_member_detail(head.reference.clone(), None)
+        .await?;
+    let WorkGroupMember::FileChange {
+        summary,
+        bodies,
+        payload_json,
+        ..
+    } = detail.member.as_deref().context("initial member card")?
     else {
         anyhow::bail!("file change must remain a typed work member");
     };
     assert_eq!(summary, path);
+    assert!(
+        serde_json::from_str::<EventPayloadEnvelope>(payload_json)?
+            .data
+            .is_null()
+    );
+    let super::EventContent::Ref { reference: source } =
+        &detail.latest.as_ref().context("latest stage")?.data
+    else {
+        anyhow::bail!("large original Data needs its own reference");
+    };
+    let original = crate::history::stream_body_reference(
+        &reader,
+        &crate::history::HistoryEventBodyRef {
+            database_id: source.database_id.clone(),
+            owner_event_id: source.owner_event_id.clone(),
+            body_id: source.body_id.clone(),
+            body_key: source.body_key.clone(),
+            byte_start: 0,
+            byte_length: source.byte_length,
+        },
+    )
+    .await?;
+    details["legacyExtension"] = "x".repeat(1_100_000).into();
     assert_eq!(
-        serde_json::from_str::<EventPayloadEnvelope>(payload_json)?.data,
+        serde_json::from_slice::<serde_json::Value>(&original)?,
         details
     );
     let [reference] = bodies.as_slice() else {
@@ -2924,7 +3079,7 @@ async fn oversized_file_change_preserves_known_detail_and_original_body() -> Res
 }
 
 #[tokio::test]
-async fn limited_member_keeps_primary_bodies_and_does_not_block_later_members() -> Result<()> {
+async fn oversized_member_details_keep_all_bodies_and_do_not_block_later_heads() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let store = HistoryStore::open(
         &temp.path().join("history.sqlite"),
@@ -2933,7 +3088,27 @@ async fn limited_member_keeps_primary_bodies_and_does_not_block_later_members() 
     )
     .await?;
     let db = store.database_id();
-    let mut events = Vec::new();
+    let mut earlier = HistoryEvent::new(
+        "earlier-owner",
+        HistoryEventKind::LegacyObserved,
+        HistoryTimelineRole::Hidden,
+        0,
+    );
+    let bytes = b"original alias bytes";
+    let reference = pack_bodies(
+        &mut earlier,
+        vec![PendingBody::new(
+            "physical-name",
+            HistoryBodyRole::Attachment,
+            Some("text/plain".into()),
+            bytes.to_vec(),
+        )],
+        db,
+    )?[0]
+        .reference
+        .clone()
+        .unwrap();
+    let mut events = vec![earlier];
     for (id, manifests, count, key_length) in [
         ("one-large-manifest", 1, 550, 1800),
         ("merged-manifests", 4, 300, 660),
@@ -2977,7 +3152,30 @@ async fn limited_member_keeps_primary_bodies_and_does_not_block_later_members() 
                 })
                 .collect();
             env.bodies.extend(pack_bodies(&mut event, pending, db)?);
-            event.payload_json = serde_json::to_string(&env)?;
+            if id == "one-large-manifest" {
+                for name in ["logical-receipt", "same-original-different-name"] {
+                    env.bodies.push(crate::history::HistoryBodyManifestEntry {
+                        key: name.into(),
+                        role: "attachment".into(),
+                        byte_length: bytes.len() as u64,
+                        media_type: Some("text/plain".into()),
+                        inline_text: None,
+                        reference: Some(reference.clone()),
+                    });
+                }
+            }
+
+            crate::studio::runtime::chat_item::prepare_product_history(&mut event, db, env)?;
+            let prepared = crate::history::decode_event_envelope(&event.to_record())?;
+            assert_eq!(
+                prepared.content_catalog,
+                Some(if id == "one-large-manifest" {
+                    crate::history::ContentCatalog::Links
+                } else {
+                    crate::history::ContentCatalog::Bodies
+                })
+            );
+
             events.push(event);
         }
     }
@@ -2997,13 +3195,16 @@ async fn limited_member_keeps_primary_bodies_and_does_not_block_later_members() 
     for id in ["one-large-manifest", "merged-manifests", "after"] {
         let page =
             super::TimelineDataLayer::load_work_group_members(&reader, None, None, next, 1).await?;
+        let detail = reader
+            .work_member_detail(page.members[0].reference.clone(), None)
+            .await?;
         let WorkGroupMember::ToolCall {
             call_id,
             status,
             bodies,
             presentation_contract,
             ..
-        } = &page.members[0]
+        } = detail.member.as_deref().context("initial member card")?
         else {
             anyhow::bail!("valid oversized member was not typed");
         };
@@ -3011,7 +3212,6 @@ async fn limited_member_keeps_primary_bodies_and_does_not_block_later_members() 
         assert_eq!(status, "succeeded");
         assert_eq!(presentation_contract.as_deref(), Some("shell@1"));
         if id != "after" {
-            assert_eq!(page.limited_members, [format!("call:{id}")]);
             let result = bodies
                 .iter()
                 .find(|body| body.body_key == "tool.result")
@@ -3019,52 +3219,154 @@ async fn limited_member_keeps_primary_bodies_and_does_not_block_later_members() 
             let window =
                 super::TimelineDataLayer::read_body_window(&reader, result, 0, 64 * 1024).await?;
             assert_eq!(window.text.as_ref().map(String::len), Some(65536));
-            let owner = format!("{id}-0");
-            let last_attachment = if id == "one-large-manifest" {
+            let last_key = if id == "one-large-manifest" {
                 "extra-0-549-"
             } else {
-                "extra-0-299-"
+                "extra-3-299-"
             };
-            let mut after = None;
-            loop {
-                let more = reader
-                    .list_bodies(
-                        owner.clone(),
-                        after,
-                        crate::history::HistoryDemand {
-                            max_rows: 16,
-                            max_bytes: 1024 * 1024,
-                        },
+            assert!(
+                !bodies
+                    .iter()
+                    .any(|body| body.body_key.starts_with(last_key))
+            );
+            let catalog = detail
+                .latest
+                .as_ref()
+                .and_then(|stage| stage.catalog.as_ref())
+                .context("contents catalog")?;
+            if id == "one-large-manifest" {
+                let selected = reader
+                    .read_event(
+                        "one-large-manifest-0".into(),
+                        crate::history::HistoryDemand::default(),
                     )
                     .await?;
-                if let Some(entry) = more
-                    .entries
-                    .iter()
-                    .find(|entry| entry.body_key.starts_with(last_attachment))
-                {
-                    assert!(
-                        bodies
-                            .iter()
-                            .all(|body| body.body_id != entry.reference.body_id)
-                    );
-                    assert_eq!(
-                        reader.read_body(entry.reference.clone(), 0, 2).await?.bytes,
-                        [0xff, 0]
-                    );
-                    break;
+                let actual = crate::history::read_event_body_bytes(
+                    &reader,
+                    &selected,
+                    "same-original-different-name",
+                    Some(128),
+                )
+                .await?;
+                assert_eq!(actual.as_deref(), Some(bytes.as_slice()));
+                let mut cursor = None;
+                let mut aliases = Vec::new();
+                loop {
+                    let page = reader
+                        .timeline_event_contents(catalog.clone(), cursor.clone(), Vec::new())
+                        .await?;
+                    for body in page.contents {
+                        if let Some(alias) = body.logical_key.as_deref() {
+                            assert_eq!(body.body_key, "physical-name");
+                            assert_eq!(body.owner_event_id, "earlier-owner");
+                            let window =
+                                super::TimelineDataLayer::read_body_window(&reader, &body, 0, 64)
+                                    .await?;
+                            assert_eq!(
+                                window.text.as_deref().map(str::as_bytes),
+                                Some(bytes.as_slice())
+                            );
+                            aliases.push(alias.to_owned());
+                        }
+                    }
+                    cursor = page.next;
+                    if cursor.is_none() {
+                        break;
+                    }
                 }
-                after = more.next;
-                assert!(
-                    after.is_some(),
-                    "the original body list must expose later attachments"
-                );
+                assert_eq!(aliases, ["logical-receipt", "same-original-different-name"]);
             }
-        } else {
-            assert!(page.limited_members.is_empty());
+            let mut cursor = None;
+            let attachment = loop {
+                let page = reader
+                    .timeline_event_contents(catalog.clone(), cursor, Vec::new())
+                    .await?;
+                if let Some(attachment) = page
+                    .contents
+                    .into_iter()
+                    .find(|body| body.body_key.starts_with(last_key))
+                {
+                    break attachment;
+                }
+                cursor = Some(
+                    page.next
+                        .context("later attachment is reachable from the catalog")?,
+                );
+            };
+            let window =
+                super::TimelineDataLayer::read_body_window(&reader, &attachment, 0, 2).await?;
+            assert_eq!(window.bytes_base64.as_deref(), Some("/wA="));
         }
         next = page.next;
     }
     assert!(next.is_none());
+
+    let source = events
+        .iter()
+        .find(|event| event.event_id == "one-large-manifest-0")
+        .context("large event with aliased contents")?;
+    let link = source
+        .bodies
+        .iter()
+        .find_map(|body| {
+            let descriptor = serde_json::from_slice::<serde_json::Value>(&body.bytes).ok()?;
+            (descriptor["key"] == "logical-receipt").then_some((body, descriptor))
+        })
+        .context("real logical link to the earlier owner")?;
+    for (case, change, valid) in [
+        ("valid-link", serde_json::Value::Null, true),
+        (
+            "missing-descriptor",
+            serde_json::json!({"reference": null}),
+            false,
+        ),
+        (
+            "conflicting-inline",
+            serde_json::json!({"inlineText": ""}),
+            false,
+        ),
+        (
+            "inconsistent-length",
+            serde_json::json!({"byteLength": 1}),
+            false,
+        ),
+        (
+            "oversized-descriptor",
+            serde_json::json!({"mediaType": "x".repeat(18 * 1024)}),
+            false,
+        ),
+    ] {
+        let mut event = source.clone();
+        event.event_id = case.into();
+        let mut envelope = crate::history::decode_event_envelope(&source.to_record())?;
+        envelope.data = serde_json::Value::Null;
+        envelope.data_ref = None;
+        envelope.bodies.clear();
+        event.payload_json = serde_json::to_string(&envelope)?;
+        let (link, mut descriptor) = (link.0, link.1.clone());
+        if let Some(fields) = change.as_object() {
+            for (key, value) in fields {
+                descriptor[key] = value.clone();
+            }
+        }
+        let mut stored = crate::history::HistoryBody::new(
+            link.body_key.clone(),
+            link.role.clone(),
+            serde_json::to_vec(&descriptor)?,
+        );
+        stored.media_type.clone_from(&link.media_type);
+        event.bodies = vec![stored];
+        let result = store.accept_batch(&[event]).await;
+        if valid {
+            result?;
+        } else {
+            assert!(
+                matches!(result, Err(crate::history::HistoryError::InvalidEvent(ref error)) if
+                    error.contains("logical content") || error.contains("exceeds budget")),
+                "{case}: {result:?}",
+            );
+        }
+    }
     reader.close().await;
     store.close().await?;
     Ok(())
@@ -3083,18 +3385,24 @@ async fn compact_large_forwarded_work_keeps_private_receipts_hidden() -> Result<
     parent.tool_name = None;
     let mut envelope: EventPayloadEnvelope = serde_json::from_str(&parent.payload_json)?;
     envelope.data["legacyExtension"] = "x".repeat(1_100_000).into();
-    parent.payload_json = serde_json::to_string(&envelope)?;
+    crate::studio::runtime::chat_item::prepare_product_history(
+        &mut parent,
+        store.database_id(),
+        envelope,
+    )?;
     let boundary = store.accept_batch(&[question, healthy, parent]).await?[0];
     let reader = store.reader();
     let page =
         super::TimelineDataLayer::load_work_group_members(&reader, Some(boundary), None, None, 32)
             .await?;
-    assert!(matches!(&page.members[1], WorkGroupMember::ToolCall {
+    assert!(
+        matches!(&member_detail(&reader, &page.members[1]).await?, WorkGroupMember::ToolCall {
         call_id, status, result_preview: None, bodies, payload_json, ..
     } if call_id == "parent" && status == "succeeded" && bodies.iter().any(|body| body.body_key == "tool.result")
         && bodies.iter().any(|body| body.body_key == "tool.output-artifacts")
         && !payload_json.contains("native.tool-task.v2")
-        && payload_json.contains("forwardedCallIds")));
+        && payload_json.contains("forwardedCallIds"))
+    );
     reader.close().await;
     store.close().await?;
     Ok(())
@@ -3104,12 +3412,8 @@ async fn compact_large_forwarded_work_keeps_private_receipts_hidden() -> Result<
 async fn work_history_keeps_the_indexed_identity_and_valid_state_after_an_invalid_revision()
 -> Result<()> {
     let temp = tempfile::tempdir()?;
-    let store = HistoryStore::open(
-        &temp.path().join("history.sqlite"),
-        "work-identities",
-        HistoryLimits::default(),
-    )
-    .await?;
+    let path = temp.path().join("history.sqlite");
+    let store = HistoryStore::open(&path, "work-identities", HistoryLimits::default()).await?;
     let mut valid = make_tool_event(
         "original",
         "indexed",
@@ -3121,10 +3425,15 @@ async fn work_history_keeps_the_indexed_identity_and_valid_state_after_an_invali
         store.database_id(),
     )?;
     let mut envelope: EventPayloadEnvelope = serde_json::from_str(&valid.payload_json)?;
-    envelope.meta.tool.as_mut().unwrap().call_id = "conflicting-payload-id".into();
+    envelope.head = None;
     envelope.data["state"]["kind"] = "failed".into();
-    valid.payload_json = serde_json::to_string(&envelope)?;
-    let mut updates = vec![valid.clone()];
+    crate::studio::runtime::chat_item::prepare_product_history(
+        &mut valid,
+        store.database_id(),
+        envelope.clone(),
+    )?;
+    let seq = store.accept_batch(&[valid.clone()]).await?[0];
+    let mut updates = Vec::new();
     for missing in ["data", "contract", "type"] {
         let mut invalid = valid.clone();
         invalid.event_id = format!("missing-{missing}");
@@ -3149,7 +3458,59 @@ async fn work_history_keeps_the_indexed_identity_and_valid_state_after_an_invali
     orphan.entity_id = None;
     orphan.payload_json = "{}".into();
     updates.push(orphan);
-    let through = *store.accept_batch(&updates).await?.last().unwrap();
+    for update in &updates {
+        assert!(
+            matches!(
+                store.accept_batch(std::slice::from_ref(update)).await,
+                Err(crate::history::HistoryError::InvalidEvent(_))
+            ),
+            "{}",
+            update.event_id
+        );
+    }
+    for (name, address, value) in [
+        (
+            "root",
+            "/data",
+            serde_json::Value::String("x".repeat(crate::history::HEAD_MAX_BYTES)),
+        ),
+        (
+            "preview",
+            "/head/preview",
+            serde_json::Value::String("x".repeat(5000)),
+        ),
+        (
+            "ref",
+            "/dataRef",
+            serde_json::json!({
+                "databaseId":store.database_id(), "ownerEventId":"not-this-event",
+                "bodyKey":crate::history::EVENT_DATA, "bodyId":"missing", "byteStart":0, "byteLength":24
+            }),
+        ),
+    ] {
+        let mut invalid = updates[0].clone();
+        invalid.event_id = format!("invalid-{name}");
+        let mut payload = serde_json::to_value(&envelope)?;
+        payload.as_object_mut().unwrap().insert(
+            "head".into(),
+            serde_json::json!({"status":"failed","preview":{}}),
+        );
+        if let Some(field) = payload.pointer_mut(address) {
+            *field = value;
+        } else {
+            payload[address.trim_start_matches('/')] = value;
+        }
+        invalid.payload_json = payload.to_string();
+        assert!(
+            matches!(
+                store.accept_batch(&[invalid]).await,
+                Err(crate::history::HistoryError::InvalidEvent(_))
+            ),
+            "{name}"
+        );
+    }
+    assert_eq!(store.reader().head().await?, seq);
+    let through = crate::history::insert_damaged_stage_fixture(&path, &updates).await?;
     let reader = store.reader();
     let cut = reader.capture().await?;
     let cold = reader
@@ -3172,19 +3533,51 @@ async fn work_history_keeps_the_indexed_identity_and_valid_state_after_an_invali
     let page =
         super::TimelineDataLayer::load_work_group_members(&reader, None, None, None, 32).await?;
     assert!(matches!(page.members.as_slice(), [
-        WorkGroupMember::ToolCall { id, status, .. },
-        WorkGroupMember::Fallback { id: orphan_id, .. },
+        WorkMemberHead { id, kind: MemberHeadKind::ToolCall { status, .. }, .. },
+        WorkMemberHead { id: orphan_id, kind: MemberHeadKind::Fallback { .. }, .. },
     ] if id == "call:indexed" && status == "failed" && orphan_id == "invalid-original"));
+    let card = reader
+        .work_member_detail(page.members[0].reference.clone(), None)
+        .await?;
+    assert!(matches!(card.member.as_deref(),
+        Some(WorkGroupMember::ToolCall { status, .. }) if status == "failed"
+    ));
+    let stages = reader
+        .work_member_detail(page.members[0].reference.clone(), card.next)
+        .await?;
+    assert!(
+        stages.member.is_none()
+            && stages
+                .stages
+                .iter()
+                .any(|stage| matches!(stage.data, super::EventContent::Invalid { .. }))
+    );
     reader.close().await;
     store.close().await?;
     Ok(())
 }
 
 #[tokio::test]
-#[ignore = "explicit 50,001-member SQLite pagination and heap measurement"]
+#[ignore = "explicit SQLite pagination, mixed result sizes and latency measurement"]
 async fn work_member_pages_scale_without_a_group_cache() -> Result<()> {
-    const TOTAL: usize = 50_001;
     const PAGE_SIZE: u32 = 32;
+    let total = std::env::var("ANYWORK_WORK_SCALE_MEMBERS")
+        .ok()
+        .map(|value| value.parse::<usize>())
+        .transpose()?
+        .unwrap_or(50_001);
+    anyhow::ensure!(total >= PAGE_SIZE as usize);
+    let result_size = std::env::var("ANYWORK_WORK_SCALE_RESULT_BYTES")
+        .ok()
+        .map(|value| value.parse::<usize>())
+        .transpose()?
+        .unwrap_or(16 * 1024 * 1024);
+    let trace = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_test_writer()
+        .without_time()
+        .finish();
+    let _subscriber = tracing::subscriber::set_default(trace);
     let directory = tempfile::tempdir()?;
     let store = HistoryStore::open(
         &directory.path().join("history.sqlite"),
@@ -3193,8 +3586,44 @@ async fn work_member_pages_scale_without_a_group_cache() -> Result<()> {
     )
     .await?;
     let db = store.database_id();
-    for start in (0..TOTAL).step_by(1024) {
-        let events = (start..(start + 1024).min(TOTAL))
+    store
+        .accept_batch(&[make_tool_event(
+            "large-start",
+            "large",
+            "shell",
+            HistoryEventKind::ToolCalled,
+            "{\"command\":\"cat result.txt\"}",
+            None,
+            "turn",
+            db,
+        )?])
+        .await?;
+    let lower = store
+        .accept_batch(&[make_text_event(
+            "open",
+            HistoryEventKind::InputAccepted,
+            Some(ThreadTextChannel::User),
+            "start",
+            "turn",
+            db,
+        )?])
+        .await?[0];
+    let result = "x".repeat(result_size);
+    store
+        .accept_batch(&[make_tool_event(
+            "large-completion",
+            "large",
+            "shell",
+            HistoryEventKind::ToolCompleted,
+            "{}",
+            Some(&result),
+            "turn",
+            db,
+        )?])
+        .await?;
+    drop(result);
+    for start in (1..total).step_by(1024) {
+        let events = (start..(start + 1024).min(total))
             .map(|index| {
                 make_text_event(
                     &format!("work-{index}"),
@@ -3218,62 +3647,62 @@ async fn work_member_pages_scale_without_a_group_cache() -> Result<()> {
             db,
         )?])
         .await?[0];
-    let second_group = (0..40)
-        .map(|index| {
-            make_text_event(
-                &format!("next-{index}"),
-                HistoryEventKind::ReasoningCompleted,
-                None,
-                "bounded",
-                "turn",
-                db,
-            )
-        })
-        .collect::<Result<Vec<_>>>()?;
-    store.accept_batch(&second_group).await?;
     let reader = store.reader();
     let load = |cursor| {
         super::TimelineDataLayer::load_work_group_members(
             &reader,
-            None,
+            Some(lower),
             Some(boundary),
             cursor,
             PAGE_SIZE,
         )
     };
-    let started = std::time::Instant::now();
-    let first = load(None).await?;
-    let first_millis = started.elapsed().as_secs_f64() * 1_000.0;
-    let second = load(first.next.clone()).await?;
-    let other = super::TimelineDataLayer::load_work_group_members(
-        &reader,
-        Some(boundary),
-        None,
-        None,
-        PAGE_SIZE,
-    )
-    .await?;
-    assert_eq!(other.members[0].id(), "next-0");
-    assert_eq!(load(first.next.clone()).await?, second);
 
-    let mut total = 0;
-    let mut page = first;
+    let began = std::time::Instant::now();
+    let mut cursor = None;
+    let mut seen = 0;
     let mut pages = 0;
-    loop {
+    let mut middle = None;
+    let tail = loop {
+        if middle.is_none() && seen >= total / 2 {
+            middle = cursor.clone();
+        }
+        let page = load(cursor.clone()).await?;
         pages += 1;
         assert!(page.members.len() <= PAGE_SIZE as usize);
         for member in page.members {
-            assert_eq!(member.id(), format!("work-{total}"));
-            total += 1;
+            let id = if seen == 0 {
+                "call:large".into()
+            } else {
+                format!("work-{seen}")
+            };
+            assert_eq!(member.id(), id);
+            seen += 1;
         }
-        let Some(cursor) = page.next else { break };
-        page = load(Some(cursor)).await?;
+        let Some(next) = page.next else {
+            break cursor;
+        };
+        cursor = Some(next);
+    };
+    assert_eq!(seen, total);
+    let total_ms = began.elapsed().as_secs_f64() * 1_000.0;
+    for (label, cursor) in [("first", None), ("middle", middle), ("tail", tail)] {
+        let mut durations = Vec::new();
+        let result = load(cursor.clone()).await?;
+        let bytes = serde_json::to_vec(&result)?.len();
+        for _ in 0..21 {
+            let started = std::time::Instant::now();
+            let page = load(cursor.clone()).await?;
+            durations.push(started.elapsed().as_secs_f64() * 1_000.0);
+            assert_eq!(page, result);
+        }
+        durations.sort_by(f64::total_cmp);
+        eprintln!(
+            "history_work_scale members={seen} pages={pages} body_bytes={result_size} \
+            page={label} p50_ms={:.3} p95_ms={:.3} encoded_bytes={bytes} total_ms={total_ms:.3}",
+            durations[10], durations[19]
+        );
     }
-    assert_eq!(total, TOTAL);
-    eprintln!(
-        "history_work_scale members={total} pages={pages} first_ms={first_millis:.2} total_ms={:.2}",
-        started.elapsed().as_secs_f64() * 1_000.0
-    );
     reader.close().await;
     store.close().await?;
     Ok(())

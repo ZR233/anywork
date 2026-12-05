@@ -5524,7 +5524,8 @@ mod plan_recovery_history_tests {
             original_kind: ChatAtomKind::Plan,
             tool_name: None,
         });
-        event.payload_schema = "anywork.event/1".into();
+        event.entity_id = Some(id.into());
+        event.payload_schema = pl_studio_runtime::history::EVENT_SCHEMA.into();
         event.payload_json = serde_json::json!({
             "contract": "anywork.event/1",
             "type": "plan",
@@ -6206,7 +6207,7 @@ fn history_fault_originals(database: &Path) -> Result<HistoryFaultOriginals> {
             }
             for (seq, event_id, turn_id, payload_schema, payload_json) in rows {
                 after = seq;
-                if payload_schema != "anywork.event/1" {
+                if payload_schema != pl_studio_runtime::history::EVENT_SCHEMA {
                     continue;
                 }
                 let envelope: EventPayloadEnvelope = serde_json::from_str(&payload_json)?;
@@ -6288,7 +6289,7 @@ fn history_payload_count(database: &Path, needle: &str) -> Result<i64> {
             }
             for (seq, event_id, payload_schema, payload_json) in events {
                 after = seq;
-                if payload_schema != "anywork.event/1" {
+                if payload_schema != pl_studio_runtime::history::EVENT_SCHEMA {
                     continue;
                 }
                 let envelope: pl_studio_runtime::history::EventPayloadEnvelope =
@@ -6851,6 +6852,13 @@ mod history_fault_tests {
                     &database_id,
                 )?;
                 let envelope = EventPayloadEnvelope {
+                    head: is_tool.then(|| pl_studio_runtime::history::EventDisplayHead {
+                        status: "succeeded".into(),
+                        preview: None,
+                    }),
+                    data_ref: None,
+
+        content_catalog: None,
                     contract: "anywork.event/1".into(),
                     item_type: if is_tool { "tool" } else { "text" }.into(),
                     meta: HistoryEventMeta {
@@ -6884,8 +6892,7 @@ mod history_fault_tests {
                     turn_id: atom.turn_id.clone(),
                     captured_at: None,
                 };
-                event.payload_schema = "anywork.event/1".into();
-                event.payload_json = serde_json::to_string(&envelope)?;
+                pl_studio_runtime::history::prepare_event_envelope(&mut event, &database_id, envelope)?;
                 events.push(event);
             }
             store.accept_batch(&events).await?;
@@ -6901,8 +6908,8 @@ mod history_fault_tests {
             .build()?;
         runtime.block_on(async {
             use pl_studio_runtime::history::{
-                EventPayloadEnvelope, HistoryBodyRole, HistoryEntityState, HistoryEvent,
-                HistoryEventKind, HistoryEventMeta, HistoryLimits, HistoryStore,
+                EventDisplayHead, EventPayloadEnvelope, HistoryBodyRole, HistoryEntityState,
+                HistoryEvent, HistoryEventKind, HistoryEventMeta, HistoryLimits, HistoryStore,
                 HistoryTimelineRole, PendingBody, pack_bodies,
             };
             let (_, mut atom, _, body) = tool(
@@ -6936,6 +6943,13 @@ mod history_fault_tests {
                 store.database_id(),
             )?;
             let envelope = EventPayloadEnvelope {
+                head: Some(EventDisplayHead {
+                    status: "backgrounded".into(),
+                    preview: None,
+                }),
+                data_ref: None,
+
+                content_catalog: None,
                 contract: "anywork.event/1".into(),
                 item_type: "tool".into(),
                 meta: HistoryEventMeta {
@@ -6962,8 +6976,11 @@ mod history_fault_tests {
                 turn_id: atom.turn_id,
                 captured_at: Some(0),
             };
-            event.payload_schema = "anywork.event/1".into();
-            event.payload_json = serde_json::to_string(&envelope)?;
+            pl_studio_runtime::history::prepare_event_envelope(
+                &mut event,
+                store.database_id(),
+                envelope,
+            )?;
             let events = [event];
             store.accept_batch(&events).await?;
             store.flush().await?;

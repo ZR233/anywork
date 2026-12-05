@@ -16,7 +16,8 @@ use crate::api::studio::{
     types::{
         BridgeBodyRef, BridgeBodyWindow, BridgeConversationEvent, BridgeError,
         BridgeLiveStatusSnapshot, BridgeSessionDetailKind, BridgeSessionDetailWindow,
-        BridgeSessionMetaSnapshot, BridgeTimelinePatch, BridgeWorkGroupMemberPage,
+        BridgeSessionMetaSnapshot, BridgeTimelineContentPage, BridgeTimelineItem,
+        BridgeTimelinePatch, BridgeWorkGroupMemberPage, BridgeWorkMemberDetail,
     },
 };
 
@@ -184,11 +185,61 @@ impl BridgeConversationFeed {
                     members: page
                         .members
                         .into_iter()
-                        .map(presentation::work_group_member)
+                        .map(presentation::work_member_head)
                         .collect(),
-                    limited_members: page.limited_members,
                     next: page.next,
                 })
+            })
+            .await
+    }
+
+    pub async fn read_work_member_detail(
+        &self,
+        reference: String,
+        cursor: Option<String>,
+    ) -> Result<BridgeWorkMemberDetail, BridgeError> {
+        let resource = self.inner.get();
+        resource
+            .query(async {
+                Ok(presentation::work_member_detail(
+                    resource
+                        .feed
+                        .read_work_member_detail(reference, cursor)
+                        .await?,
+                ))
+            })
+            .await
+    }
+
+    pub async fn read_event_contents(
+        &self,
+        catalog: String,
+        cursor: Option<String>,
+        keys: Vec<String>,
+    ) -> Result<BridgeTimelineContentPage, BridgeError> {
+        let resource = self.inner.get();
+        resource
+            .query(async {
+                Ok(presentation::timeline_content_page(
+                    resource
+                        .feed
+                        .read_event_contents(catalog, cursor, keys)
+                        .await?,
+                ))
+            })
+            .await
+    }
+
+    pub async fn read_boundary_detail(
+        &self,
+        event_id: String,
+    ) -> Result<BridgeTimelineItem, BridgeError> {
+        let resource = self.inner.get();
+        resource
+            .query(async {
+                Ok(presentation::timeline_item(
+                    resource.feed.read_boundary_detail(event_id).await?,
+                )?)
             })
             .await
     }

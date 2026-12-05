@@ -82,7 +82,11 @@ pub(super) async fn revision(db: &impl ConnectionTrait) -> Result<i64> {
         .ok_or_else(|| HistoryError::Integrity("history maintenance revision is missing".into()))?;
     let version: i64 = row.try_get("", "user_version")?;
     match version {
-        0 | MANIFEST_REVISION | CURRENT_REVISION | super::tool_results::REVISION => Ok(version),
+        0
+        | MANIFEST_REVISION
+        | CURRENT_REVISION
+        | super::tool_results::REVISION
+        | super::event_envelope::REVISION => Ok(version),
         _ => Err(HistoryError::Integrity(format!(
             "unsupported history maintenance revision {version}"
         ))),
@@ -494,7 +498,7 @@ mod tests {
                 assert_eq!(turn, serde_json::from_value::<crate::Turn>(expected)?);
             }
             let db = schema::connect(&path, true, false).await?;
-            assert_eq!(revision(&db).await?, super::super::tool_results::REVISION);
+            assert_eq!(revision(&db).await?, super::super::event_envelope::REVISION);
             assert_eq!(database_id(&db).await?, original_database_id);
             db.close().await?;
             let operations = std::fs::read_dir(backups)?.collect::<std::io::Result<Vec<_>>>()?;
@@ -642,12 +646,14 @@ mod tests {
             assert_eq!(failure.message, "old diagnostic");
             assert!(failure.recovery.is_none());
         }
+        let unrelated = reader
+            .read_event("unrelated".into(), HistoryDemand::default())
+            .await?;
+        let payload = crate::history::decode_event_envelope(&unrelated)?;
+        assert_eq!(payload.item_type, "raw");
         assert_eq!(
-            reader
-                .read_event("unrelated".into(), HistoryDemand::default())
-                .await?
-                .payload_json,
-            raw
+            payload.data,
+            serde_json::from_str::<serde_json::Value>(&raw)?["data"]
         );
         let chunked = reader
             .read_event("chunked".into(), HistoryDemand::default())
@@ -688,7 +694,7 @@ mod tests {
         reader.close().await;
 
         let db = super::super::super::schema::connect(&path, true, false).await?;
-        assert_eq!(revision(&db).await?, super::super::tool_results::REVISION);
+        assert_eq!(revision(&db).await?, super::super::event_envelope::REVISION);
         let original_chunks = db
             .query_all_raw(statement(
                 "SELECT data FROM history_body_chunks WHERE body_id='old-body' ORDER BY chunk_no",

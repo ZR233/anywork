@@ -216,7 +216,7 @@ fn read_history(home: &Path, thread_id: &str) -> Result<Value> {
                 for (seq, id, payload_schema, payload_json) in rows {
                     after = seq;
                     ensure!(
-                        payload_schema == "anywork.event/1",
+                        payload_schema == pl_studio_runtime::history::EVENT_SCHEMA,
                         "unexpected history payload schema {payload_schema} for {id}"
                     );
                     let envelope: pl_studio_runtime::history::EventPayloadEnvelope =
