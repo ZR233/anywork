@@ -85,41 +85,70 @@ CostTotals _priced(String amount, {String currency = 'USD'}) => CostTotals(
 );
 
 void main() {
-  for (final layout in CostOverviewLayout.values) {
-    testWidgets('$layout keeps independent dimensions at narrow width', (
-      tester,
-    ) async {
-      await tester.pumpWidget(
-        _host(CostOverview(costs: _mixed, layout: layout), width: 210),
-      );
-      final standard = find.text('Standard Cost');
-      final actual = find.text('Actual Cost');
-      expect(
-        tester.getTopLeft(standard).dy,
-        lessThan(tester.getTopLeft(actual).dy),
-      );
-      expect(
-        find.text('≈ USD 12,345,678,901,234,567,890.0001'),
-        findsOneWidget,
-      );
-      expect(find.text('JPY 7'), findsOneWidget);
-      expect(find.text('Partial coverage'), findsOneWidget);
-      expect(find.text('0'), findsOneWidget);
-      if (layout == CostOverviewLayout.detailed ||
-          layout == CostOverviewLayout.dashboard) {
-        expect(find.text('API attempts: 2/3 priced'), findsOneWidget);
-        expect(find.text('Confirmed'), findsOneWidget);
+  testWidgets(
+    'toolbar identifies partial subtotals without adding another line',
+    (tester) async {
+      final semantics = tester.ensureSemantics();
+      try {
+        for (final (totals, label) in [
+          (CostTotals.empty, 'Cost'),
+          (_unknown, '—'),
+          (_zero, '0.00'),
+          (_priced('0.0000145'), r'$0.00'),
+          (partialUsdCosts.standard, r'$0.25'),
+          (_mixed.standard, '2 currencies'),
+        ]) {
+          await tester.pumpWidget(
+            _host(CostSummaryReadout(totals: totals), width: 140),
+          );
+          expect(find.text(label), findsOneWidget);
+          final partial = totals.completeness == CostCompleteness.partial;
+          expect(find.text('Partial'), partial ? findsOneWidget : findsNothing);
+          expect(
+            find.bySemanticsLabel(
+              RegExp(r'Known subtotal.*Some costs are unknown'),
+            ),
+            partial ? findsOneWidget : findsNothing,
+          );
+          if (partial) {
+            expect(
+              tester.getCenter(find.text(label)).dy,
+              closeTo(tester.getCenter(find.text('Partial')).dy, 2),
+            );
+          }
+          expect(tester.takeException(), isNull);
+        }
+      } finally {
+        semantics.dispose();
       }
+    },
+  );
+
+  testWidgets(
+    'details retain multiscale evidence and a real zero in narrow width',
+    (tester) async {
+      await tester.pumpWidget(
+        _host(const CostDetails(costs: _mixed), width: 210),
+      );
+      expect(find.text('Standard Cost'), findsOneWidget);
+      expect(find.text('Actual Cost'), findsOneWidget);
+      expect(find.text(r'$12,345,678,901,234,567,890.00'), findsOneWidget);
+      expect(find.text('JPY 7.00'), findsOneWidget);
+      expect(find.text('Partial coverage'), findsOneWidget);
+      expect(find.text('0.00'), findsOneWidget);
+      expect(find.text('API attempts: 2/3 priced'), findsOneWidget);
+      expect(find.text('Estimated'), findsOneWidget);
+      expect(find.text('Confirmed'), findsOneWidget);
       expect(tester.takeException(), isNull);
-    });
-  }
+    },
+  );
 
   testWidgets('unknown Actual is not substituted by known Standard (Chinese)', (
     tester,
   ) async {
     await tester.pumpWidget(
       _host(
-        const CostOverview(costs: partialUsdCosts),
+        const CostDetails(costs: partialUsdCosts),
         width: 320,
         locale: 'zh',
       ),
@@ -128,7 +157,7 @@ void main() {
     expect(find.text('实际费用'), findsOneWidget);
     expect(find.text('未知'), findsOneWidget);
     expect(find.text('0'), findsNothing);
-    expect(find.text('USD 0.00'), findsNothing);
+    expect(find.text(r'$0.00'), findsNothing);
   });
 
   testWidgets(
@@ -187,7 +216,7 @@ void main() {
       final overview = find.byKey(
         const ValueKey('statistics-dual-cost-overview'),
       );
-      final stable = tester.widget<CostOverview>(overview).costs;
+      final stable = tester.widget<CostDetails>(overview).costs;
       await tester.tap(
         find.descendant(
           of: find.byKey(const ValueKey('statistics-cost-dimension')),
@@ -199,8 +228,8 @@ void main() {
         tester.getTopLeft(find.text('Model B')).dy,
         lessThan(tester.getTopLeft(find.text('Model A')).dy),
       );
-      expect(tester.widget<CostOverview>(overview).costs, same(stable));
-      expect(find.text('CNY 4.00'), findsOneWidget);
+      expect(tester.widget<CostDetails>(overview).costs, same(stable));
+      expect(find.text('¥4.00'), findsOneWidget);
       expect(find.text('Unknown'), findsNothing);
       expect(find.text('Ledger update pending'), findsOneWidget);
     },

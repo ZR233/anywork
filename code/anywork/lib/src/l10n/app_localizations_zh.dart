@@ -1381,12 +1381,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get statusCost => '费用';
 
   @override
-  String get statusTotalTokensLabel => '总词元数';
-
-  @override
-  String get statusModelLabel => '模型';
-
-  @override
   String get statusCapabilitiesTitle => '已启动项';
 
   @override
@@ -1451,6 +1445,33 @@ class AppLocalizationsZh extends AppLocalizations {
   String get statusReasoningEffort => '思考强度';
 
   @override
+  String get contextAgentUsage => '当前智能体累计用量';
+
+  @override
+  String get contextAgentCosts => '当前智能体费用';
+
+  @override
+  String get contextInputTokens => '输入';
+
+  @override
+  String get contextOutputTokens => '输出';
+
+  @override
+  String get contextReasoningTokens => '推理词元';
+
+  @override
+  String get contextModelCalls => '模型调用';
+
+  @override
+  String get contextAcpInternalCalls => '已核实的内部调用';
+
+  @override
+  String get contextCacheHitRate => '缓存命中率';
+
+  @override
+  String get contextPartial => '部分';
+
+  @override
   String get statusContextLabel => '上下文';
 
   @override
@@ -1465,43 +1486,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get statusModelMaxContextLabel => '最大上下文';
 
   @override
-  String get statusModelEffectiveWindowLabel => '有效窗口';
-
-  @override
   String get statusAutoCompactLimitLabel => '压缩阈值';
-
-  @override
-  String get statusSessionUsageSection => '会话累计';
-
-  @override
-  String get statusInputTokensLabel => '输入';
-
-  @override
-  String get statusOutputTokensLabel => '输出';
-
-  @override
-  String get statusUsageIncompleteLabel => '不完整';
-
-  @override
-  String get statusUsageNonTerminalSampleLabel => '不完整 · 缺少最终用量报告';
-
-  @override
-  String get statusCacheLabel => '缓存命中率';
-
-  @override
-  String get statusCacheHitTokensLabel => '缓存命中';
-
-  @override
-  String get statusCacheMissTokensLabel => '缓存未命中';
-
-  @override
-  String get statusCacheWriteTokensLabel => '缓存写入';
-
-  @override
-  String get statusReasoningTokensLabel => '推理词元数';
-
-  @override
-  String get statusInferenceCountLabel => '推理次数';
 
   @override
   String get sessionAllAgentsCostTooltip => '会话全部智能体费用';
@@ -7569,18 +7554,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get acpDetailSessionId => '远端会话';
 
   @override
-  String get acpContextDetailSection => '上下文明细';
-
-  @override
-  String get acpContextUsedLabel => '已用词元';
-
-  @override
-  String get acpContextCapacityLabel => '窗口容量';
-
-  @override
-  String get acpContextDeltaLabel => '较上次变化';
-
-  @override
   String get acpSessionDetailTitle => '会话信息';
 
   @override
@@ -8675,6 +8648,14 @@ class AppLocalizationsZh extends AppLocalizations {
   String get markdownCodeCopied => '已复制';
 
   @override
+  String costCurrencyCount(int count) {
+    return '$count 种币种';
+  }
+
+  @override
+  String get sidebarViewSessionDetails => '查看会话详情';
+
+  @override
   String get costStandard => '标准费用';
 
   @override
@@ -8687,7 +8668,28 @@ class AppLocalizationsZh extends AppLocalizations {
   String get costNoRecords => '无记录';
 
   @override
+  String get sessionCostLoading => '正在读取会话费用';
+
+  @override
+  String get sessionCostUnavailable => '会话费用暂不可用';
+
+  @override
+  String get sessionCostReadFailed => '无法读取会话费用';
+
+  @override
   String get costPartial => '覆盖不完整';
+
+  @override
+  String get costAccountGroupsUnaligned => '账号分组与上方总额尚未同步';
+
+  @override
+  String get costAccountGroupsRefreshing => '正在刷新账号分组…';
+
+  @override
+  String get costPartialSubtotal => '已知小计，部分费用未知';
+
+  @override
+  String get costPartialShort => '部分';
 
   @override
   String get costEstimated => '估算';
@@ -8730,7 +8732,7 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String get costZero => '0';
+  String get costZero => '0.00';
 
   @override
   String get costStatistics => '费用统计';

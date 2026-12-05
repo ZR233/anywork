@@ -23132,12 +23132,14 @@ impl SseDecode for crate::api::studio::directory::types::BridgeThreadDirectoryFr
         let mut var_stamp =
             <crate::api::studio::types::command::BridgeResourceStamp>::sse_decode(deserializer);
         let mut var_threadIds = <Vec<String>>::sse_decode(deserializer);
+        let mut var_workspaceIds = <Vec<String>>::sse_decode(deserializer);
         let mut var_nextCursor = <Option<String>>::sse_decode(deserializer);
         return crate::api::studio::directory::types::BridgeThreadDirectoryFrame {
             query: var_query,
             window: var_window,
             stamp: var_stamp,
             thread_ids: var_threadIds,
+            workspace_ids: var_workspaceIds,
             next_cursor: var_nextCursor,
         };
     }
@@ -23256,6 +23258,8 @@ impl SseDecode for crate::api::studio::directory::types::BridgeThreadDirectoryQu
             );
         let mut var_threadIds = <Option<Vec<String>>>::sse_decode(deserializer);
         let mut var_excludedThreadIds = <Vec<String>>::sse_decode(deserializer);
+        let mut var_groupByWorkspace = <bool>::sse_decode(deserializer);
+        let mut var_pinnedWorkspaceIds = <Vec<String>>::sse_decode(deserializer);
         return crate::api::studio::directory::types::BridgeThreadDirectoryQuery {
             workspace_id: var_workspaceId,
             search: var_search,
@@ -23263,6 +23267,8 @@ impl SseDecode for crate::api::studio::directory::types::BridgeThreadDirectoryQu
             filter: var_filter,
             thread_ids: var_threadIds,
             excluded_thread_ids: var_excludedThreadIds,
+            group_by_workspace: var_groupByWorkspace,
+            pinned_workspace_ids: var_pinnedWorkspaceIds,
         };
     }
 }
@@ -48207,6 +48213,7 @@ impl flutter_rust_bridge::IntoDart
             self.window.into_into_dart().into_dart(),
             self.stamp.into_into_dart().into_dart(),
             self.thread_ids.into_into_dart().into_dart(),
+            self.workspace_ids.into_into_dart().into_dart(),
             self.next_cursor.into_into_dart().into_dart(),
         ]
         .into_dart()
@@ -48335,6 +48342,8 @@ impl flutter_rust_bridge::IntoDart
             self.filter.into_into_dart().into_dart(),
             self.thread_ids.into_into_dart().into_dart(),
             self.excluded_thread_ids.into_into_dart().into_dart(),
+            self.group_by_workspace.into_into_dart().into_dart(),
+            self.pinned_workspace_ids.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -64033,6 +64042,7 @@ impl SseEncode for crate::api::studio::directory::types::BridgeThreadDirectoryFr
             self.stamp, serializer,
         );
         <Vec<String>>::sse_encode(self.thread_ids, serializer);
+        <Vec<String>>::sse_encode(self.workspace_ids, serializer);
         <Option<String>>::sse_encode(self.next_cursor, serializer);
     }
 }
@@ -64144,6 +64154,8 @@ impl SseEncode for crate::api::studio::directory::types::BridgeThreadDirectoryQu
         );
         <Option<Vec<String>>>::sse_encode(self.thread_ids, serializer);
         <Vec<String>>::sse_encode(self.excluded_thread_ids, serializer);
+        <bool>::sse_encode(self.group_by_workspace, serializer);
+        <Vec<String>>::sse_encode(self.pinned_workspace_ids, serializer);
     }
 }
 

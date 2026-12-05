@@ -88,7 +88,8 @@ final class ThreadDirectoryStore {
               'Thread directory observation resource mismatch',
             );
           }
-          if (frame.threadIds.length > window.limit) {
+          if (frame.threadIds.length + frame.workspaceIds.length >
+              window.limit) {
             throw _protocolFailure('Thread directory frame exceeds its window');
           }
         },

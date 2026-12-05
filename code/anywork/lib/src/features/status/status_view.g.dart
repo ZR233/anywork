@@ -266,7 +266,7 @@ final class StatusContextProjectionProvider
 }
 
 String _$statusContextProjectionHash() =>
-    r'e9ffac0aecc338e3eea47eebd34b59d675be2199';
+    r'76c747fa06a617780d0ae74cd256f91531cde5f9';
 
 final class StatusContextProjectionFamily extends $Family
     with $FunctionalFamilyOverride<StudioContextProjection?, String> {

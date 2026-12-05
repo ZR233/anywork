@@ -77,7 +77,7 @@ final class SessionCostsStoreProvider
   }
 }
 
-String _$sessionCostsStoreHash() => r'cc05c281df50ef0787af1923d7868d25f4614864';
+String _$sessionCostsStoreHash() => r'529ca8a0ca124536ce00540783bacd16ae687dcb';
 
 /// Riverpod owns this display observation; the Client owns the resource.
 

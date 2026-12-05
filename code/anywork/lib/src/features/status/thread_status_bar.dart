@@ -1,5 +1,3 @@
-import '../../presentation/providers/agent_statistics_providers.dart';
-
 import 'dart:async';
 
 import 'package:anywork_client/statistics.dart' show StatisticsEvidence;
@@ -12,6 +10,7 @@ import '../conversation/workspace/conversation_workspace.dart';
 import '../conversation/timeline/view_models/thread_runtime_fields.dart';
 import '../../shared/studio_driver_keys.dart';
 
+import 'connectors/context_technical_summary_connector.dart';
 import 'connectors/workflow_status_readout.dart';
 import 'context_usage_readout.dart';
 import 'started_items_panel.dart';
@@ -243,8 +242,8 @@ class _ContextUsageConnector extends ConsumerWidget {
     final compacting = command.pending;
     return ContextUsageReadout(
       projection: projection,
-      sessionId: ref.watch(agentKeyForThreadProvider(threadId))?.sessionId,
-      historyThreadId: threadId,
+      summaryBuilder: (_) =>
+          ContextTechnicalSummaryConnector(threadId: threadId, native: true),
       compacting: compacting,
       compactionFailed: command.error != null,
       onCompact: busy || compacting || !projection.hasUsage

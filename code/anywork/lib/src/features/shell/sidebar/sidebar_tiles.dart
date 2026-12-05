@@ -16,7 +16,6 @@ class _SidebarTile extends StatefulWidget {
     required this.onTap,
     required this.trailing,
     this.leading,
-    this.belowTitle,
     this.leadingPadding = 8,
     this.leadingActions,
     this.leadingActionsAlwaysVisible = false,
@@ -33,7 +32,6 @@ class _SidebarTile extends StatefulWidget {
   /// 右侧常驻状态区（例如会话工作树标识与恢复告警）。
   final Widget trailing;
   final Widget? leading;
-  final Widget? belowTitle;
 
   /// 行左侧内边距；项目行传 0 使折叠箭头贴齐第一列，会话行传 8 使前导状态槽位对齐项目图标列。
   final double leadingPadding;
@@ -103,23 +101,16 @@ class _SidebarTileState extends State<_SidebarTile> {
                     children: [
                       ?widget.leading,
                       Expanded(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              widget.title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: context.text.labelLarge?.copyWith(
-                                color: foreground,
-                                fontWeight: widget.selected || widget.emphasized
-                                    ? FontWeight.w600
-                                    : FontWeight.w500,
-                              ),
-                            ),
-                            ?widget.belowTitle,
-                          ],
+                        child: Text(
+                          widget.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: context.text.labelLarge?.copyWith(
+                            color: foreground,
+                            fontWeight: widget.selected || widget.emphasized
+                                ? FontWeight.w600
+                                : FontWeight.w500,
+                          ),
                         ),
                       ),
                       const SizedBox(width: 6),

@@ -13,7 +13,7 @@ use super::StudioRuntime;
 use super::pull_observation::{PullObservation, PullStep};
 use crate::StudioProductTopic;
 use crate::studio::product_event_bus::{ProductEventBus, ProductTopicSignal, ThreadMetadataSignal};
-use crate::studio::store::directory::ThreadDirectoryCursor;
+use crate::studio::store::directory::{ThreadDirectoryCursor, WorkspaceDirectoryCursor};
 
 #[derive(Clone)]
 pub struct ThreadsObservation {
@@ -28,7 +28,7 @@ struct ThreadsInner {
     next: PullObservation<ProductTopicSignal, Option<DirectorySelection>>,
 }
 
-type DirectorySelection = (Vec<String>, Option<String>);
+type DirectorySelection = (Vec<String>, Vec<String>, Option<String>);
 
 #[derive(Clone)]
 pub struct ThreadMetadataObservation {
@@ -75,11 +75,13 @@ impl ThreadsObservation {
     ) -> Result<Self> {
         let query = query.normalized()?;
         window.validate()?;
-        if window
-            .before
-            .as_ref()
-            .is_some_and(|before| ThreadDirectoryCursor::decode(before).is_none())
-        {
+        if window.before.as_ref().is_some_and(|before| {
+            if query.group_by_workspace {
+                WorkspaceDirectoryCursor::decode(before).is_none()
+            } else {
+                ThreadDirectoryCursor::decode(before).is_none()
+            }
+        }) {
             return Err(StudioError::invalid_argument("Invalid directory boundary").into());
         }
         // Registration precedes every initial read, including an empty result.
@@ -139,13 +141,26 @@ impl ThreadsObservation {
                     &self.inner.window,
                     &self.inner.epoch,
                 )?;
-                if last.as_ref().is_some_and(|(ids, cursor)| {
-                    ids == &frame.thread_ids && cursor == &frame.next_cursor
+                tracing::trace!(target: "studio_directory_profile",
+                    revision = frame.stamp.revision,
+                    grouped = frame.query.group_by_workspace,
+                    "directory window read");
+                if last.as_ref().is_some_and(|(threads, workspaces, cursor)| {
+                    threads == &frame.thread_ids
+                        && workspaces == &frame.workspace_ids
+                        && cursor == &frame.next_cursor
                 }) {
                     return Ok(PullStep::WaitAgain);
                 }
                 // No await separates the consistent owner read and delivery.
-                *last = Some((frame.thread_ids.clone(), frame.next_cursor.clone()));
+                *last = Some((
+                    frame.thread_ids.clone(),
+                    frame.workspace_ids.clone(),
+                    frame.next_cursor.clone(),
+                ));
+                tracing::trace!(target: "studio_directory_profile",
+                    revision = frame.stamp.revision,
+                    "directory window delivered");
                 Ok(PullStep::Deliver(frame))
             })
             .await
@@ -174,10 +189,16 @@ impl ThreadMetadataObservation {
                     .inner
                     .events
                     .read_thread_metadata(&self.inner.thread_id, &self.inner.epoch)?;
+                tracing::trace!(target: "studio_directory_profile",
+                    revision = frame.stamp.revision,
+                    "directory metadata read");
                 if last.as_ref() == Some(&frame.row) {
                     return Ok(PullStep::WaitAgain);
                 }
                 *last = Some(frame.row.clone());
+                tracing::trace!(target: "studio_directory_profile",
+                    revision = frame.stamp.revision,
+                    "directory metadata delivered");
                 Ok(PullStep::Deliver(frame))
             })
             .await

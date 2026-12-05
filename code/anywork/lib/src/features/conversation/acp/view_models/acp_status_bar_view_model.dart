@@ -180,21 +180,10 @@ CostSummary? acpCostViewModel(Ref ref, String threadId) => ref.watch(
 @riverpod
 AcpContextDetailViewState acpContextDetailViewModel(Ref ref, String threadId) {
   final usage = ref.watch(acpContextUsageViewModelProvider(threadId));
-  final context = ref.watch(
-    agentStatisticsStateProvider(threadId)
-        .select((state) => state?.snapshot?.context),
-  );
   return AcpContextDetailViewState(
     used: usage?.used,
     size: usage?.size,
-    previousUsed: context?.previousUsedTokens,
     isLive: usage?.isLive ?? false,
-    updatedAt: context == null
-        ? null
-        : DateTime.fromMillisecondsSinceEpoch(
-            context.observedAt * 1000,
-            isUtc: true,
-          ),
   );
 }
 

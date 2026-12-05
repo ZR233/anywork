@@ -10,7 +10,6 @@ import '../../presentation/providers/persistence_store.dart';
 import '../../presentation/providers/project_store.dart';
 import '../../presentation/providers/recovery_store.dart';
 import '../../presentation/providers/selection_store.dart';
-import '../../presentation/providers/session_costs_store.dart';
 import '../../presentation/providers/settings_store.dart';
 import '../../presentation/providers/account_domains.dart';
 import '../../presentation/providers/thread_directory_store.dart';
@@ -293,9 +292,6 @@ HeaderView headerView(Ref ref) {
     agents: workspaceAgents,
     selectedThreadId: selection.selectedThreadId,
     runtime: runtime,
-    sessionCost: sessionId == null
-        ? null
-        : ref.watch(sessionCostsStoreProvider(sessionId)).value?.cost,
     pendingInteractions: pending,
   );
 }

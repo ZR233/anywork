@@ -2,6 +2,8 @@
 
 use super::acp_activity::AcpActivityProjection;
 use super::*;
+use crate::{DirectoryCandidate, projected_directory_status};
+use std::ops::Bound::{Excluded, Unbounded};
 
 /// 一个会话在内存目录中的完整事实：会话记录 + 其全部成员。
 pub(super) struct SessionDirectoryEntry {
@@ -42,10 +44,12 @@ impl SessionDirectoryEntry {
 pub(in crate::studio::product_event_bus) struct ThreadDirectoryIndex {
     pub(super) sessions: HashMap<String, SessionDirectoryEntry>,
     pub(super) order: BTreeSet<(i64, String)>,
+    order_by_workspace: HashMap<(String, bool), BTreeSet<(i64, String)>>,
     pub(super) thread_to_session: HashMap<String, String>,
     pub(super) agent_to_session: HashMap<String, String>,
     agent_order: BTreeSet<String>,
-    pub(super) projects: HashMap<String, String>,
+    projects: HashMap<String, ProjectSearchEntry>,
+    project_order: BTreeSet<(i64, String)>,
     pub(super) explicitly_closed: HashSet<String>,
     pub(super) deleted: HashSet<String>,
     pub(super) deleted_sessions: HashSet<String>,
@@ -54,6 +58,12 @@ pub(in crate::studio::product_event_bus) struct ThreadDirectoryIndex {
     pub(super) native_activity: HashMap<String, NativeAgentProjection>,
     pub(super) acp_activity: HashMap<String, AcpActivityProjection>,
     pub(super) observation_generation: u64,
+}
+
+#[derive(PartialEq, Eq)]
+struct ProjectSearchEntry {
+    label: String,
+    active_order_time: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -84,14 +94,17 @@ impl ThreadDirectoryIndex {
         sessions: Vec<SessionDirectoryRecord>,
         agents: Vec<AgentDirectoryRecord>,
         projects: &[crate::WorkspaceRecord],
+        navigable_ids: &HashSet<&str>,
     ) -> ThreadDirectoryIndex {
         let mut index = Self {
             sessions: HashMap::new(),
             order: BTreeSet::new(),
+            order_by_workspace: HashMap::new(),
             thread_to_session: HashMap::new(),
             agent_to_session: HashMap::new(),
             agent_order: BTreeSet::new(),
             projects: HashMap::new(),
+            project_order: BTreeSet::new(),
             explicitly_closed: HashSet::new(),
             deleted: HashSet::new(),
             deleted_sessions: HashSet::new(),
@@ -106,7 +119,9 @@ impl ThreadDirectoryIndex {
         for agent in agents {
             index.insert_agent(agent);
         }
-        index.update_projects(projects, &[]);
+        index.update_projects(projects, &[], |project| {
+            navigable_ids.contains(project.id.as_str())
+        });
         index
     }
 
@@ -123,7 +138,9 @@ impl ThreadDirectoryIndex {
             }
         }
         let key = (session.directory_sort_time(), session.session_id.clone());
+        let workspace = (session.workspace_id.clone(), session.archived);
         let mut changed_members = Vec::new();
+        let mut previous_order = None;
         if let Some(previous) = self.sessions.get_mut(&session.session_id) {
             // Session updated_at is a persistence fact, not row metadata. The root row
             // includes every common visible field; unchanged root metadata cannot affect
@@ -141,9 +158,15 @@ impl ThreadDirectoryIndex {
                     }
                 }
             }
-            self.order.remove(&(
-                previous.session.directory_sort_time(),
-                session.session_id.clone(),
+            previous_order = Some((
+                (
+                    previous.session.workspace_id.clone(),
+                    previous.session.archived,
+                ),
+                (
+                    previous.session.directory_sort_time(),
+                    session.session_id.clone(),
+                ),
             ));
             previous.session = session;
         } else {
@@ -152,9 +175,30 @@ impl ThreadDirectoryIndex {
                 SessionDirectoryEntry::new(session),
             );
         }
-        self.order.insert(key);
+        if let Some((previous_workspace, previous_key)) = previous_order
+            && (previous_workspace != workspace || previous_key != key)
+        {
+            self.remove_order(&previous_workspace, &previous_key);
+        }
+        self.order.insert(key.clone());
+        self.order_by_workspace
+            .entry(workspace)
+            .or_default()
+            .insert(key);
         for id in changed_members {
             self.metadata_signals.wake(&id);
+        }
+    }
+
+    fn remove_order(&mut self, workspace: &(String, bool), key: &(i64, String)) {
+        self.order.remove(key);
+        if let std::collections::hash_map::Entry::Occupied(mut entry) =
+            self.order_by_workspace.entry(workspace.clone())
+        {
+            entry.get_mut().remove(key);
+            if entry.get().is_empty() {
+                entry.remove();
+            }
         }
     }
 
@@ -244,10 +288,13 @@ impl ThreadDirectoryIndex {
         if let Some(agent) = self.agent_by_thread(thread_id).cloned() {
             if agent.is_root_agent() {
                 if let Some(entry) = self.sessions.remove(&agent.session_id) {
-                    self.order.remove(&(
-                        entry.session.directory_sort_time(),
-                        agent.session_id.clone(),
-                    ));
+                    self.remove_order(
+                        &(entry.session.workspace_id.clone(), entry.session.archived),
+                        &(
+                            entry.session.directory_sort_time(),
+                            agent.session_id.clone(),
+                        ),
+                    );
                     for member in entry.agents.values() {
                         self.thread_to_session.remove(&member.thread_id);
                         self.agent_to_session.remove(&member.agent_id);
@@ -514,13 +561,36 @@ impl ThreadDirectoryIndex {
     pub(in crate::studio::product_event_bus) fn update_projects(
         &mut self,
         upserted: &[crate::WorkspaceRecord],
-        _removed: &[crate::studio::store::directory::ProjectRemoval],
+        removed: &[crate::studio::store::directory::ProjectRemoval],
+        navigable: impl Fn(&crate::WorkspaceRecord) -> bool,
     ) -> bool {
         let mut changed = false;
         for project in upserted {
-            let projection = format!("{} {}", project.name, project.path).to_lowercase();
+            let active_order_time = (project.kind == crate::WorkspaceKind::Project
+                && navigable(project))
+            .then_some(project.updated_at);
+            let projection = ProjectSearchEntry {
+                label: format!("{} {}", project.name, project.path).to_lowercase(),
+                active_order_time,
+            };
             if self.projects.get(&project.id) != Some(&projection) {
-                self.projects.insert(project.id.clone(), projection);
+                if let Some(previous) = self.projects.insert(project.id.clone(), projection)
+                    && let Some(time) = previous.active_order_time
+                {
+                    self.project_order.remove(&(time, project.id.clone()));
+                }
+                if let Some(time) = active_order_time {
+                    self.project_order.insert((time, project.id.clone()));
+                }
+                changed = true;
+            }
+        }
+        for removal in removed {
+            if let Some(project) = self.projects.get_mut(&removal.workspace_id)
+                && let Some(time) = project.active_order_time.take()
+            {
+                self.project_order
+                    .remove(&(time, removal.workspace_id.clone()));
                 changed = true;
             }
         }
@@ -551,6 +621,113 @@ impl ThreadDirectoryIndex {
             .collect()
     }
 
+    pub(super) fn matching_workspaces(
+        &self,
+        query: &ThreadDirectoryQuery,
+        before: Option<&WorkspaceDirectoryCursor>,
+        limit: usize,
+    ) -> (Vec<String>, Option<String>, WorkspaceReadMetrics) {
+        let search = query.normalized_search();
+        let pins = query
+            .pinned_workspace_ids
+            .iter()
+            .filter_map(|id| {
+                let time = self.projects.get(id)?.active_order_time?;
+                Some((time, id.clone()))
+            })
+            .collect::<BTreeSet<_>>();
+        let upper = |pinned| {
+            before
+                .filter(|cursor| cursor.pinned == pinned)
+                .map_or(Unbounded, |cursor| {
+                    Excluded((cursor.updated_at, cursor.id.clone()))
+                })
+        };
+        let pinned = pins
+            .range((Unbounded, upper(true)))
+            .rev()
+            .filter(|_| before.is_none_or(|cursor| cursor.pinned))
+            .map(|key| (true, key));
+        let ordinary = self
+            .project_order
+            .range((Unbounded, upper(false)))
+            .rev()
+            .filter(|(_, id)| query.pinned_workspace_ids.binary_search(id).is_err())
+            .map(|key| (false, key));
+        let mut ids: Vec<String> = Vec::with_capacity(limit);
+        let mut metrics = WorkspaceReadMetrics::default();
+        let mut continuation = None;
+        for (pinned, (time, id)) in pinned.chain(ordinary) {
+            metrics.visited += 1;
+            let project_matches = !search.is_empty() && self.projects[id].label.contains(&search);
+            let header_matches = !query.archived
+                && query.filter == crate::ThreadDirectoryFilter::All
+                && project_matches;
+            let mut root_matches = || {
+                self.order_by_workspace
+                    .get(&(id.clone(), query.archived))
+                    .into_iter()
+                    .flatten()
+                    .rev()
+                    .any(|(_, session_id)| {
+                        metrics.scanned += 1;
+                        self.sessions.get(session_id).is_some_and(|entry| {
+                            self.root_matches(query, &search, project_matches, entry)
+                                .is_some()
+                        })
+                    })
+            };
+            if header_matches || root_matches() {
+                if ids.len() == limit {
+                    return (
+                        ids,
+                        continuation.map(|cursor: WorkspaceDirectoryCursor| cursor.encode()),
+                        metrics,
+                    );
+                }
+                ids.push(id.clone());
+                continuation = Some(WorkspaceDirectoryCursor {
+                    pinned,
+                    updated_at: *time,
+                    id: id.clone(),
+                });
+            }
+        }
+        (ids, None, metrics)
+    }
+
+    fn root_matches<'a>(
+        &self,
+        query: &ThreadDirectoryQuery,
+        search: &str,
+        project_matches: bool,
+        entry: &'a SessionDirectoryEntry,
+    ) -> Option<&'a AgentDirectoryRecord> {
+        let agent = entry.root_agent()?;
+        let session = &entry.session;
+        let native = agent.native_status().map(|status| {
+            crate::studio::agent_close::directory_status(status, agent.explicitly_closed)
+        });
+        let acp = self
+            .acp_activity
+            .get(&agent.thread_id)
+            .and_then(|value| value.activity);
+        query
+            .matches_candidate(
+                DirectoryCandidate {
+                    root: agent.is_root_agent(),
+                    archived: session.archived,
+                    thread_id: &agent.thread_id,
+                    workspace_id: &session.workspace_id,
+                    title: session.display_title(),
+                    status: projected_directory_status(native, acp),
+                },
+                search,
+                project_matches,
+            )
+            .then_some(agent)
+    }
+
     pub(super) fn query(
         &self,
         query: &ThreadDirectoryQuery,
@@ -562,12 +739,7 @@ impl ThreadDirectoryIndex {
         DirectoryReadMetrics,
     ) {
         let boundary = before.map(|cursor| (cursor.sort_time, cursor.id.clone()));
-        let search = query
-            .search
-            .as_deref()
-            .map(str::trim)
-            .unwrap_or_default()
-            .to_lowercase();
+        let search = query.normalized_search();
         let mut rows = Vec::with_capacity(limit.saturating_add(1));
         let mut scanned = 0;
         let mut visit = |(_, id): &(i64, String)| {
@@ -575,17 +747,13 @@ impl ThreadDirectoryIndex {
                 return true;
             };
             scanned += 1;
-            let Some(agent) = entry.root_agent() else {
-                return true;
-            };
-            let row = self.projected_row(&entry.session, agent);
-            let project_matches = query.search.is_some()
+            let project_matches = !search.is_empty()
                 && self
                     .projects
-                    .get(&row.workspace_id)
-                    .is_some_and(|project| project.contains(&search));
-            if query.matches(&row, project_matches) {
-                rows.push(row);
+                    .get(&entry.session.workspace_id)
+                    .is_some_and(|project| project.label.contains(&search));
+            if let Some(agent) = self.root_matches(query, &search, project_matches, entry) {
+                rows.push(self.projected_row(&entry.session, agent));
                 if rows.len() > limit {
                     return false;
                 }
@@ -607,7 +775,16 @@ impl ThreadDirectoryIndex {
                 })
                 .collect::<BTreeSet<_>>()
         });
-        let order = included.as_ref().unwrap_or(&self.order);
+        let empty = BTreeSet::new();
+        let order = included
+            .as_ref()
+            .unwrap_or_else(|| match &query.workspace_id {
+                Some(workspace_id) => self
+                    .order_by_workspace
+                    .get(&(workspace_id.clone(), query.archived))
+                    .unwrap_or(&empty),
+                None => &self.order,
+            });
         if let Some(boundary) = boundary.as_ref() {
             for key in order.range(..boundary.clone()).rev() {
                 if !visit(key) {

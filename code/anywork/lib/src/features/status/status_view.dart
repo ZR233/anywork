@@ -354,9 +354,7 @@ StudioContextProjection? statusContextProjection(Ref ref, String threadId) {
     ref,
     threadId,
     (session) => StudioContextProjection.fromRuntime(
-      threadId,
       session.runtime ?? statusEmptyRuntime,
-      pricing: session.meta?.usage.pricing,
       modelRoute: session.modelRoute,
       accounts: accounts,
       isBusy: session.activeTurn?.state.isBusy ?? false,

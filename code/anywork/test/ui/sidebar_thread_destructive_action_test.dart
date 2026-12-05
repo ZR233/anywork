@@ -279,10 +279,6 @@ void main() {
       );
       expect(find.byKey(deleteButton), findsOneWidget);
       expect(find.byKey(restoreButton), findsOneWidget);
-      expect(
-        find.byKey(StudioDriverKeys.threadMenu(thread.threadId)),
-        findsNothing,
-      );
       await tester.tap(find.byKey(deleteButton));
       await tester.pump();
 

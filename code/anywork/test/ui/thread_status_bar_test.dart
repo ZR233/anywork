@@ -131,7 +131,6 @@ void main() {
         ),
       );
       expect(context.read()?.autoCompactLimit, 14780);
-      expect(context.read()?.contextWindow, 1050000);
       graph.accountDomains.acceptFrame(
         AccountModelsFrame(resource.stamp!, identity, catalog),
       );
@@ -141,7 +140,6 @@ void main() {
         reason: 'late catalog cannot undo settings return',
       );
       final running = StudioContextProjection.fromRuntime(
-        'thread-main',
         frozen,
         modelRoute: initial.modelRoute,
         accounts: accounts,
@@ -587,6 +585,7 @@ void main() {
       _runtimeUpdate(
         session.state.runtime!.copyWith(
           contextTokens: 100,
+          totalTokens: 1250,
           liveUsage: const ThreadRuntimeLiveUsageView(
             turnId: 'turn-2',
             attemptId: 'attempt-2',

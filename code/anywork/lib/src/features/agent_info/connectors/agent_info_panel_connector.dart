@@ -1,13 +1,17 @@
 import 'dart:async';
 
 import 'package:anywork_client/acp_sessions.dart';
-import 'package:anywork_client/models.dart' show StudioAgentView;
+import 'package:anywork_client/models.dart' show CostSummary, StudioAgentView;
+import 'package:anywork_client/statistics.dart'
+    show AgentStatisticsFound, AgentStatisticsPage, HistoryQuery, UsageCosts;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../l10n/studio_l10n.dart';
 import '../../../platform/external_url_launcher.dart';
+import '../../../presentation/providers/agent_statistics_providers.dart';
 import '../../../presentation/providers/client_provider.dart';
+import '../../../shared/billing/cost_overview.dart';
 import '../../../presentation/providers/project_store.dart';
 import '../../../presentation/providers/thread_directory_store.dart';
 import '../../../presentation/providers/thread_session_store.dart';
@@ -38,6 +42,7 @@ class NativeAgentInfoPanelConnector extends ConsumerWidget {
     return _AgentInfoQuery(
       request: (client, threadId, metadata),
       read: () => client.readThreadAgentInfo(threadId),
+      costDetails: _AgentCostDetails(threadId: threadId, native: true),
       present: (snapshot) => nativeAgentInfoViewData(snapshot, context.l10n),
       backgroundTasks: nativeAgentBackgroundTasks(activity),
       runningChildThreads: nativeAgentRunningChildThreads(
@@ -83,6 +88,7 @@ class AcpAgentInfoPanelConnector extends ConsumerWidget {
     return _AgentInfoQuery(
       request: (client, target, metadata),
       read: () => client.acpSessions.readAgentInfo(target),
+      costDetails: _AgentCostDetails(threadId: threadId),
       present: (snapshot) => acpAgentInfoViewData(snapshot, context.l10n),
     );
   }
@@ -96,8 +102,10 @@ class _AgentInfoQuery<T extends Object> extends ConsumerStatefulWidget {
     this.backgroundTasks = const [],
     this.runningChildThreads = const [],
     this.onSelectChildThread,
+    this.costDetails,
   });
 
+  final Widget? costDetails;
   final Object request;
   final Future<T> Function() read;
   final AgentInfoViewData Function(T) present;
@@ -151,6 +159,7 @@ class _AgentInfoQueryState<T extends Object>
         }
         return AgentInfoPanelView(
           data: widget.present(result.requireData),
+          costDetails: widget.costDetails,
           onRefresh: _reload,
           backgroundTasks: widget.backgroundTasks,
           runningChildThreads: widget.runningChildThreads,
@@ -165,6 +174,96 @@ class _AgentInfoQueryState<T extends Object>
           imageBuilder: (_, url) => TimelineRemoteImageConnector(url: url),
         );
       },
+    );
+  }
+}
+
+class _AgentCostDetails extends ConsumerWidget {
+  const _AgentCostDetails({required this.threadId, this.native = false});
+
+  final String threadId;
+  final bool native;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final costs = ref.watch(
+      agentStatisticsStateProvider(threadId)
+          .select((state) => state?.snapshot?.costs),
+    );
+    if (costs == null || costs == CostSummary.empty) {
+      return const SizedBox.shrink();
+    }
+    final pricing = native
+        ? ref.watch(
+            threadSessionStoreProvider(threadId)
+                .select((state) => state.meta?.usage.pricing),
+          )
+        : null;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        CostDetails(
+          costs: costs,
+          standardDetails: pricing == null
+              ? null
+              : ThreadPricingDetails(summary: pricing.standard),
+          actualDetails: pricing == null
+              ? null
+              : ThreadPricingDetails(summary: pricing.actual),
+        ),
+        ExpansionTile(
+          tilePadding: EdgeInsets.zero,
+          title: Text(context.l10n.costLatestCall),
+          children: [_LatestCallCosts(threadId: threadId)],
+        ),
+      ],
+    );
+  }
+}
+
+final _latestCallCostsProvider = FutureProvider.autoDispose
+    .family<UsageCosts?, String>((ref, threadId) async {
+      final agent = ref.watch(agentKeyForThreadProvider(threadId));
+      if (agent == null) return null;
+      ref.watch(
+        agentStatisticsStateProvider(threadId)
+            .select((state) => state?.snapshot?.lastCompleted?.recordId),
+      );
+      final result = await ref
+          .watch(agentStatisticsRepositoryProvider)
+          .queryHistory(agent, HistoryQuery(limit: 1));
+      if (result case AgentStatisticsFound<AgentStatisticsPage>(:final value)) {
+        return value.items.firstOrNull?.observation.costs;
+      }
+      return null;
+    });
+
+class _LatestCallCosts extends ConsumerWidget {
+  const _LatestCallCosts({required this.threadId});
+
+  final String threadId;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final state = ref.watch(_latestCallCostsProvider(threadId));
+    return state.when(
+      data: (costs) => costs == null
+          ? Text(context.l10n.costNoRecords)
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                UsageCostDetails(
+                  label: context.l10n.costStandard,
+                  assessment: costs.standard,
+                ),
+                UsageCostDetails(
+                  label: context.l10n.costActual,
+                  assessment: costs.actual,
+                ),
+              ],
+            ),
+      loading: () => const LinearProgressIndicator(),
+      error: (_, _) => Text(context.l10n.costReadFailed),
     );
   }
 }

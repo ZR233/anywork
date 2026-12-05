@@ -142,6 +142,39 @@ cargo bench --locked -p pl-studio-runtime --features benchmarks --bench statisti
 
 `manual-gui --preset conversation-read-work --profile-read-samples` 使用同一原生 Profile 场景采集 20 次首开和 20 次切换。重复验证当前实现时，可用 `--profile-read-seed <上次输出目录>` 复制已关闭的合成数据，省去重新执行 400 个输入 Turn；仍由当前 Runtime 公开接口重新核对两个会话各 200 个输入 Turn、20000 条模型文本。采样报告保留数据来源、当前源码与全部原生／Dart／bridge 构件身份，计时口径和 500 ms 门槛不变。工程工具按调用目录定位当前工作区，不使用编译缓存中旧 checkout 的物理路径。
 
+#### 侧栏原生 Profile 取样
+
+准备入口通过生产目录写入路径生成 10、100、1000 或 5000 个会话。每个规模在同一隔离数据根内包含一个大项目、多个小项目、非项目会话、置顶和归档。生成的清单由生产目录查询回读后核对。以下示例在仓库根目录执行，输出目录须尚未存在。
+
+```sh
+profile_dir="$PWD/target/manual-gui/sidebar-profile-1000"
+profile_xdg="${profile_dir}-xdg"
+mkdir -p "$profile_xdg"
+printf 'XDG_DOCUMENTS_DIR="%s"\n' "$profile_dir/documents" > "$profile_xdg/user-dirs.dirs"
+XDG_CONFIG_HOME="$profile_xdg" cargo xtask manual-gui \
+  --preset sidebar-profile-seed --sidebar-profile-sessions 1000 --output "$profile_dir"
+```
+
+每次测量复制已关闭的 `studio-home`，保留清单中的项目和非项目工作区位置。修改前后使用同一份清单、同一窗口尺寸、字体、主题、电源模式及采样口径。由官方入口运行真实 Profile 桌面，另一个终端传入启动日志中记录的原生进程 PID。无桌面环境时在相同尺寸的 Xvfb 下运行两版。
+
+```sh
+cp -a "$profile_dir/studio-home" "$profile_dir/sample-expanded-home"
+ANYWORK_HOME="$profile_dir/sample-expanded-home" XDG_CONFIG_HOME="$profile_xdg" \
+  cargo xtask run-gui --native-launch --profile \
+  --native-launch-target tool/profile_sidebar_main.dart \
+  --native-exit-report "$profile_dir/native-exit.json" > "$profile_dir/gui.log" 2>&1
+
+cargo dart --packages=.dart_tool/package_config.json tool/profile_sidebar_probe.dart \
+  "$profile_dir/gui.log" "$profile_dir/inventory.json" "$profile_dir/expanded.json" \
+  "$native_pid" 60 3 expanded
+```
+
+采样器支持 `folded`、`expanded`、`search`、`search-sparse`、`search-empty` 和 `archived`，每次使用新的运行目录与进程。采样前核对当前查询及分组顺序、当前挂载项目及非项目区的会话窗口、零命中或单命中的实际行数，并等待旧需求退役。搜索和归档还核对全部分组页及上一页。报告保留有序身份、已加载与可见行、主题引用计数、逐秒 CPU 和内存、滚动帧耗时。空闲取样前清除输入框焦点，避免光标动画把渲染成本计入目录空转。采样结束请求产品退出，验收同时检查原生退出报告及所属后代回收。
+
+为 `expanded` 模式再传入 `100`，可在静态取样后连续执行滚动、搜索和清除、折叠和展开、切换会话、悬浮详情打开和离开。每轮回到同一项目，并等待已挂载与可见行、目录窗口、主题引用、命令观察数和 Client 资源回到起点，并记录进程内存与 Dart 堆。悬浮以实际行元数据中的会话 ID 核对费用主题。相邻的 `.lifecycle.ndjson` 记录资源标识、所有者作用域、真实所有者与代理的注册、获取、请求释放及完成或失败。探针使用正式 Widget 树与 Client 所有权，采集器只在专用 Profile 入口启用。
+
+活动智能体单独采样。用同一版造数工具准备隔离数据，再启动 `cargo run --locked -p pl-provider-fixture -- --scenario sidebar-profile-load --bind-port 19332 --ready-file <就绪文件> --status-file <请求状态文件>`。原生进程设置 `ANYWORK_SIDEBAR_PROFILE_TOKEN=fixture`，采样参数使用 `60 3 expanded 0 1` 或 `60 3 expanded 0 5`，各用新进程和干净的数据副本。探针从实际会话输入框发出请求，并在每轮前后核对同一批会话的运行状态和身份。另起进程用 `RUST_LOG=warn,studio_directory_profile=trace,pl_studio_runtime::studio::product_event_bus::thread_directory=trace` 记录目录通知扇出、读取、去重后的交付、访问项目数、扫描根会话数、实际投影行数和目录锁的等待与持有时间。日志取样独立于稳定期 CPU 和帧测量。
+
 ## 24.9 按需打开、交付与保存的证据口径
 
 Current 与 History 分别验收。Current 通过唯一 State assembler 交付小状态、准确集合计数、有界分页与正文引用，owner 替换后旧引用失效；保存错误不依赖 History 的提交或回执。History 按固定 cut 读取原始事件、不可变正文及 Work/Single 分组，验证 pending 与落盘前缀合并、提交与回收交错、边界正文冻结及关闭取消。冷读不激活执行、不初始化工具，也不触发任一保存通路。

@@ -38,28 +38,51 @@ SessionDirectoryRow _row(String id) => SessionDirectoryRow(
   workspacePath: '/project',
 );
 
-Widget _host(Widget child, {double scale = 1}) => MaterialApp(
-  theme: pureStudioTheme(),
-  localizationsDelegates: [
-    AppLocalizations.delegate,
-    ...GlobalMaterialLocalizations.delegates,
-  ],
-  supportedLocales: AppLocalizations.supportedLocales,
-  home: Scaffold(
-    body: MediaQuery(
-      data: MediaQueryData(textScaler: TextScaler.linear(scale)),
-      child: SizedBox(width: 300, height: 420, child: child),
-    ),
-  ),
-);
+Widget _host(Widget child, {double scale = 1, double width = 300}) =>
+    MaterialApp(
+      theme: pureStudioTheme(),
+      localizationsDelegates: [
+        AppLocalizations.delegate,
+        ...GlobalMaterialLocalizations.delegates,
+      ],
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: Scaffold(
+        body: Builder(
+          builder: (context) => MediaQuery(
+            data: MediaQuery.of(context)
+                .copyWith(textScaler: TextScaler.linear(scale)),
+            child: SizedBox(width: width, height: 420, child: child),
+          ),
+        ),
+      ),
+    );
 
-Widget _sidebar() => StudioSidebar(
-  data: SidebarData(projectIds: [_project.id], selectedProjectId: _project.id),
-  projectStructureBuilder: (context, projectId, selection, builder) =>
+Widget _sidebar({
+  List<String> projectIds = const ['p'],
+  String? selectedProjectId = 'p',
+  String? standaloneProjectId,
+  Set<String> pinnedProjectIds = const {},
+}) => StudioSidebar(
+  workspaceGroupsBuilder: (selection, builder, onPageChanged) =>
+      SidebarWorkspaceGroups(
+        selection: selection,
+        pinnedWorkspaceIds: pinnedProjectIds,
+        projectOrder: projectIds,
+        builder: builder,
+        onPageChanged: onPageChanged,
+      ),
+  data: SidebarData(
+    projectIds: projectIds,
+    selectedProjectId: selectedProjectId,
+    standaloneProjectId: standaloneProjectId,
+    pinnedProjectIds: pinnedProjectIds,
+  ),
+  projectStructureBuilder: (context, projectId, selection, empty, builder) =>
       SidebarProjectConnector(
         key: ValueKey(projectId),
         projectId: projectId,
         selection: selection,
+        empty: empty,
         builder: builder,
       ),
   threadBuilder:
@@ -171,6 +194,46 @@ void main() {
         () => find.text('Row A').evaluate().isNotEmpty,
         'initial rows',
       );
+      final channels = graph.client.channels;
+      const costTopic = 'sessionCosts:session-A';
+      expect(
+        channels.activeTopicRefCountViews().keys.where(
+          (key) => key.startsWith('sessionCosts:'),
+        ),
+        isEmpty,
+      );
+      expect(transport.openedMetadataThreadIds.length, lessThan(20));
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      addTearDown(mouse.removePointer);
+      await mouse.addPointer(location: tester.getCenter(find.text('Row A')));
+      await tester.pump(const Duration(seconds: 1));
+      await pumpClientUntil(
+        tester,
+        () => channels.activeTopicRefCountViews()[costTopic] == 1,
+        'hover mounts exactly one cost demand',
+      );
+      final sharedCosts = channels.acquireSessionCosts('session-A');
+      addTearDown(
+        () => pumpClientFuture(
+          tester,
+          sharedCosts.release(),
+          'release shared cost demand on failure',
+        ),
+      );
+      expect(channels.activeTopicRefCountViews()[costTopic], 2);
+      await mouse.moveTo(const Offset(700, 500));
+      await tester.pumpAndSettle();
+      await pumpClientUntil(
+        tester,
+        () => channels.activeTopicRefCountViews()[costTopic] == 1,
+        'hover closes while the other consumer retains the topic',
+      );
+      await pumpClientFuture(
+        tester,
+        sharedCosts.release(),
+        'release shared cost demand',
+      );
+      expect(channels.activeTopicRefCountViews(), isNot(contains(costTopic)));
       final search = find.byKey(const ValueKey('sidebar-search'));
       final openedBefore = transport.openedDirectoryQueries.length;
       await tester.enterText(search, 'Row');
@@ -193,7 +256,7 @@ void main() {
       final focus = editable.focusNode;
       expect(focus.hasFocus, isTrue);
       final scroll = tester
-          .widget<SingleChildScrollView>(
+          .widget<CustomScrollView>(
             find.byKey(const ValueKey('sidebar-project-tree')),
           )
           .controller!;
@@ -290,18 +353,398 @@ void main() {
           'release shared metadata on failure',
         ),
       );
+      final beforeScrollClose = transport.directoryCloseCalls;
+      scroll.jumpTo(scroll.position.maxScrollExtent);
+      await pumpClientUntil(
+        tester,
+        () => transport.directoryCloseCalls > beforeScrollClose,
+        'offscreen row metadata close completes',
+      );
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
       transport.emitThread(acp.copyWith(title: 'Shared A'), 'A', revision: 6);
-      await shared.state
-          .waitFor((state) => state.frame?.row?.title == 'Shared A')
-          .timeout(const Duration(seconds: 5));
+      await pumpClientUntil(
+        tester,
+        () => shared.state.value.frame?.row?.title == 'Shared A',
+        'the other metadata subscriber still receives updates',
+      );
       expect(shared.state.value.closed, isFalse);
       await pumpClientFuture(
         tester,
         shared.release(),
         'release shared metadata',
       );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'collapsed and filtered projects demand only their visible page',
+    (tester) async {
+      final projects = [
+        for (var index = 0; index < 80; index++)
+          StudioProject(
+            id: 'p-$index',
+            name: 'Project $index',
+            path: '/projects/$index',
+          ),
+      ];
+      const standalone = StudioProject(
+        id: 'standalone',
+        kind: WorkspaceKind.standalone,
+        name: 'Standalone',
+        path: '/standalone',
+      );
+      const empty = StudioProject(
+        id: 'empty',
+        name: 'Label only',
+        path: '/empty',
+      );
+      final transport = _Transport()
+        ..directoryProjects = [...projects.reversed, empty, standalone]
+        ..seedThread(
+          _row('independent').copyWith(
+            workspaceId: standalone.id,
+            title: 'Specific conversation',
+          ),
+        );
+      for (var index = 0; index < projects.length; index++) {
+        transport.seedThread(
+          _row('project-session-$index').copyWith(
+            workspaceId: projects[index].id,
+            title: index == 79
+                ? 'Specific conversation'
+                : 'Conversation $index',
+            archived: index < 30,
+          ),
+        );
+      }
+      final graph = testAppGraph(
+        transport: transport,
+        statisticsFeed: const TestStatisticsFeedPort(),
+      );
+      graph.client.project.applyProjectDirectory(
+        ProjectDirectoryState(
+          revision: 1,
+          values: [...projects, empty, standalone],
+        ),
+      );
+      addTearDown(() async {
+        await tester.pumpWidget(const SizedBox.shrink());
+        final report = await pumpClientFuture(
+          tester,
+          graph.close(budget: testCloseBudget()),
+          'close collapsed sidebar',
+        );
+        expect(report.complete, isTrue);
+      });
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [appGraphProvider.overrideWithValue(graph)],
+          child: _host(
+            _sidebar(
+              projectIds: projects.map((project) => project.id).toList(),
+              selectedProjectId: null,
+              standaloneProjectId: standalone.id,
+              pinnedProjectIds: const {'p-0'},
+            ),
+          ),
+        ),
+      );
+      final mounted = find.byWidgetPredicate(
+        (widget) =>
+            widget is SidebarProjectConnector &&
+            widget.projectId != standalone.id,
+      );
+      expect(mounted.evaluate().length, lessThan(25));
+      expect(find.text('Project 0'), findsOneWidget);
+      expect(find.text('Project 79'), findsNothing);
+      expect(
+        transport.openedDirectoryQueries.every(
+          (query) => query.workspaceId == standalone.id,
+        ),
+        isTrue,
+      );
+
+      final search = find.byKey(const ValueKey('sidebar-search'));
+      final client = graph.client.threadDirectory;
+      ThreadDirectoryFrame? groups() => client.observedWindows
+          .where((frame) => frame.query.groupByWorkspace)
+          .singleOrNull;
+      Future<void> searchFor(String value) async {
+        await tester.enterText(search, value);
+        await tester.pump(const Duration(milliseconds: 220));
+        await pumpClientUntil(
+          tester,
+          () => groups()?.query.search == value,
+          'matching workspace page',
+        );
+      }
+
+      await searchFor('no matching conversation');
+      expect(groups()!.workspaceIds, isEmpty);
+      expect(mounted, findsNothing);
+      expect(
+        client.observedWindows.where(
+          (frame) => frame.query.workspaceId != standalone.id,
+        ),
+        hasLength(1),
+      );
+
+      await searchFor('Specific conversation');
+      expect(groups()!.workspaceIds, ['p-79']);
+      await pumpClientUntil(
+        tester,
+        () => find
+            .byKey(StudioDriverKeys.threadRow('project-session-79'))
+            .evaluate()
+            .isNotEmpty,
+        'offscreen project search result',
+      );
+      expect(mounted, findsOneWidget);
+      await searchFor('Label only');
+      expect(groups()!.workspaceIds, ['empty']);
+      await pumpClientUntil(
+        tester,
+        () => find.text('Label only').evaluate().isNotEmpty,
+        'matching project header without a session',
+      );
+
+      await tester.tap(find.byKey(const ValueKey('sidebar-search-clear')));
+      await tester.tap(find.byKey(const ValueKey('sidebar-archived')));
+      await pumpClientUntil(
+        tester,
+        () => groups()?.query.archived == true,
+        'archive workspace page',
+      );
+      final expected = [
+        'p-0',
+        for (var index = 29; index > 0; index--) 'p-$index',
+      ];
+      final next = find.byKey(const ValueKey('sidebar-workspaces-next'));
+      final previous = find.byKey(
+        const ValueKey('sidebar-workspaces-previous'),
+      );
+      for (var page = 0; page < 3; page++) {
+        final ids = expected.skip(page * 12).take(12).toList();
+        await pumpClientUntil(
+          tester,
+          () => groups()?.workspaceIds.firstOrNull == ids.first,
+          'archive workspace page ${page + 1}',
+        );
+        expect(groups()!.workspaceIds, ids);
+        final firstProject = projects.firstWhere(
+          (project) => project.id == ids.first,
+        );
+        await pumpClientUntil(
+          tester,
+          () => find.text(firstProject.name).evaluate().isNotEmpty,
+          'first visible project on archive page ${page + 1}',
+        );
+        expect(
+          mounted
+              .evaluate()
+              .map((element) {
+                return (element.widget as SidebarProjectConnector).projectId;
+              })
+              .every(ids.contains),
+          isTrue,
+        );
+        if (page < 2) {
+          await tester.ensureVisible(next);
+          await tester.tap(next);
+        }
+      }
+      expect(tester.widget<IconButton>(next).onPressed, isNull);
+      await tester.tap(previous);
+      await pumpClientUntil(
+        tester,
+        () => groups()?.workspaceIds.firstOrNull == expected[12],
+        'previous archive page',
+      );
+      expect(groups()!.workspaceIds, expected.skip(12).take(12));
+    },
+  );
+
+  testWidgets(
+    'narrow session hover can scroll through all currencies and releases its topic',
+    (tester) async {
+      tester.view
+        ..devicePixelRatio = 1
+        ..physicalSize = const Size(440, 280);
+      addTearDown(tester.view.reset);
+      final row = _row('A').copyWith(
+        title: '中文长标题用于验证悬浮详情在高倍率字号和矮窗口中仍可滚动',
+        workspacePath: '/${List.filled(48, '长工作目录').join('/')}',
+      );
+      final phases = <String, List<ClientResourcePhase>>{};
+      final topicResourceIds = <ClientResourceId>{};
+      final transport = _Transport(
+        lifecycleRoot: ClientScope(
+          owner: 'hover-test',
+          resourceTrace: (id, _, owner, ownership, phase) {
+            phases.putIfAbsent(owner, () => []).add(phase);
+            if (owner == 'topic:sessionCosts:${row.sessionId}') {
+              topicResourceIds.add(id);
+            }
+            if (ownership == ClientOwnership.owned &&
+                topicResourceIds.contains(id)) {
+              phases.putIfAbsent('owned cost source', () => []).add(phase);
+            }
+          },
+        ),
+      )..seedThread(row);
+      final graph = testAppGraph(
+        transport: transport,
+        statisticsFeed: const TestStatisticsFeedPort(),
+      );
+      void publish(int revision, String dollars) {
+        graph.client
+            .sessionCosts(row.sessionId)
+            .apply(
+              SessionCostsStateView(
+                rootThreadId: row.sessionId,
+                revision: revision,
+                cost: SessionCostView(
+                  rootThreadId: row.sessionId,
+                  costs: CostSummary(
+                    standard: CostTotals(
+                      amounts: [
+                        CurrencyTotal(currency: 'USD', knownAmount: dollars),
+                        const CurrencyTotal(
+                          currency: 'CNY',
+                          knownAmount: '3.15',
+                        ),
+                        const CurrencyTotal(currency: 'JPY', knownAmount: '51'),
+                      ],
+                      coverage: CostCoverage.empty,
+                      completeness: CostCompleteness.partial,
+                    ),
+                    actual: CostTotals.empty,
+                  ),
+                ),
+              ),
+            );
+      }
+
+      var selected = false;
+      addTearDown(() async {
+        await tester.pumpWidget(const SizedBox.shrink());
+        final report = await pumpClientFuture(
+          tester,
+          graph.close(budget: testCloseBudget()),
+          'close hover scope',
+        );
+        expect(report.complete, isTrue);
+      });
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [appGraphProvider.overrideWithValue(graph)],
+          child: _host(
+            Align(
+              alignment: Alignment.topLeft,
+              child: SidebarThreadConnector(
+                threadId: row.threadId,
+                project: const StudioProject(
+                  id: 'p',
+                  name: 'Project',
+                  path: '/project',
+                  sshAlias: '长名称远程主机.example',
+                ),
+                hostApps: _apps,
+                onSelect: (_) => selected = true,
+                onAction: (_, _) {},
+              ),
+            ),
+            width: 220,
+            scale: 1.6,
+          ),
+        ),
+      );
+      final rowFinder = find.byKey(StudioDriverKeys.threadRow(row.threadId));
+      await pumpClientUntil(
+        tester,
+        () => rowFinder.evaluate().isNotEmpty,
+        'narrow row ready',
+      );
+      final rowPosition = tester.getCenter(rowFinder);
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      addTearDown(mouse.removePointer);
+      await mouse.addPointer(location: rowPosition);
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pumpAndSettle();
+      final sessionId = row.sessionId;
+      final costOwners = [
+        'costs:$sessionId',
+        'topic:sessionCosts:$sessionId',
+        'owned cost source',
+      ];
+      expect(graph.client.selection.state.selectedThreadId, isNull);
+      expect(
+        graph.client.channels
+            .activeTopicRefCountViews()['sessionCosts:session-A'],
+        1,
+      );
+      publish(20, '1.235');
+      await tester.pump();
+      expect(find.text(r'$1.24'), findsOneWidget);
+      for (var step = 1; step <= 100; step++) {
+        publish(20 + step, '${step + 1}.235');
+        await tester.pump();
+        expect(find.text('\$${step + 1}.24'), findsOneWidget);
+      }
+      for (final owner in costOwners) {
+        expect(phases[owner], [
+          ClientResourcePhase.registered,
+          ClientResourcePhase.acquired,
+        ]);
+      }
+      expect(topicResourceIds, hasLength(1));
+      final tooltipScroll = find.ancestor(
+        of: find.text(r'$101.24'),
+        matching: find.byType(Scrollable),
+      );
+      final scroll = tester.state<ScrollableState>(tooltipScroll);
+      expect(scroll.position.maxScrollExtent, greaterThan(0));
+      final inside = tester.getCenter(tooltipScroll);
+      await mouse.moveTo(inside);
+      await tester.pumpAndSettle();
+      await tester.sendEventToBinding(
+        PointerScrollEvent(
+          kind: PointerDeviceKind.mouse,
+          device: 1,
+          position: inside,
+          scrollDelta: const Offset(0, 280),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(scroll.position.pixels, greaterThan(0));
+      expect(selected, isFalse);
+      await mouse.moveTo(const Offset(2, 270));
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pumpAndSettle();
+      await pumpClientUntil(
+        tester,
+        () =>
+            !graph.client.channels.activeTopicRefCountViews().containsKey(
+              'sessionCosts:session-A',
+            ) &&
+            costOwners.every(
+              (owner) =>
+                  phases[owner]?.last == ClientResourcePhase.releaseCompleted,
+            ),
+        'hover lease retired',
+      );
+      for (final owner in costOwners) {
+        expect(phases[owner], [
+          ClientResourcePhase.registered,
+          ClientResourcePhase.acquired,
+          ClientResourcePhase.releaseRequested,
+          ClientResourcePhase.releaseCompleted,
+        ]);
+      }
+      await tester.tapAt(rowPosition);
+      expect(selected, isTrue);
       expect(tester.takeException(), isNull);
     },
   );
@@ -721,6 +1164,10 @@ void main() {
 
 final class _Transport extends RecordingDemoTransport
     with DirectoryFeedFixture {
+  _Transport({super.lifecycleRoot}) {
+    directoryProjects = const [_project];
+  }
+
   @override
   ClientScope get lifecycleScope => contentScope;
 

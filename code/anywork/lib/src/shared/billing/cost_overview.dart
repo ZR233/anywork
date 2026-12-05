@@ -4,147 +4,197 @@ import 'package:material_ui/material_ui.dart';
 import '../../l10n/studio_l10n.dart';
 import 'cost_format.dart';
 
-enum CostOverviewLayout { compact, inline, detailed, dashboard }
+/// A bounded standard-cost readout for toolbars and status bars.
+class CostSummaryReadout extends StatelessWidget {
+  const CostSummaryReadout({super.key, required this.totals});
 
-class CostOverview extends StatelessWidget {
-  const CostOverview({
+  final CostTotals totals;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final value = switch (totals.completeness) {
+      CostCompleteness.empty => l10n.statusCost,
+      CostCompleteness.unknown => '—',
+      _ =>
+        totals.amounts.length > 1
+            ? l10n.costCurrencyCount(totals.amounts.length)
+            : _totalLabels(context, totals).single,
+    };
+    final partial = totals.completeness == CostCompleteness.partial;
+    final style = Theme.of(context).textTheme.labelLarge?.copyWith(
+      color: Theme.of(context).colorScheme.onSurfaceVariant,
+      fontFeatures: const [FontFeature.tabularFigures()],
+    );
+    return Semantics(
+      excludeSemantics: true,
+      label: [
+        l10n.costStandard,
+        _totalLabels(context, totals).join(', '),
+        if (partial) l10n.costPartialSubtotal,
+      ].join(' · '),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 152),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          spacing: 5,
+          children: [
+            Flexible(
+              child: Text(
+                value,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: style,
+              ),
+            ),
+            if (partial)
+              Text(
+                l10n.costPartialShort,
+                maxLines: 1,
+                style: style?.copyWith(
+                  fontSize: Theme.of(context).textTheme.labelSmall?.fontSize,
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Shared dual-dimension detail, with compact sections for grouped amounts.
+class CostDetails extends StatelessWidget {
+  const CostDetails({
     super.key,
     required this.costs,
-    this.layout = CostOverviewLayout.compact,
+    this.compact = false,
     this.standardDetails,
     this.actualDetails,
   });
 
   final CostSummary costs;
-  final CostOverviewLayout layout;
+  final bool compact;
   final Widget? standardDetails;
   final Widget? actualDetails;
 
   @override
-  Widget build(BuildContext context) {
-    final standard = CostDimensionView(
-      totals: costs.standard,
-      standard: true,
-      layout: layout,
-      details: standardDetails,
-    );
-    final actual = CostDimensionView(
-      totals: costs.actual,
-      standard: false,
-      layout: layout,
-      details: actualDetails,
-    );
-    final vertical = Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        standard,
-        if (layout == CostOverviewLayout.detailed)
-          const Divider()
-        else
-          const SizedBox(height: 6),
-        actual,
-      ],
-    );
-    if (layout == CostOverviewLayout.compact ||
-        layout == CostOverviewLayout.detailed) {
-      return vertical;
-    }
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final horizontal = switch (layout) {
-          CostOverviewLayout.inline => 250.0,
-          CostOverviewLayout.dashboard => 470.0,
-          _ => double.infinity,
-        };
-        if (constraints.hasBoundedWidth && constraints.maxWidth >= horizontal) {
-          return Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(child: standard),
-              const SizedBox(width: 16),
-              Expanded(child: actual),
-            ],
-          );
-        }
-        return vertical;
-      },
-    );
-  }
+  Widget build(BuildContext context) => Column(
+    mainAxisSize: MainAxisSize.min,
+    crossAxisAlignment: CrossAxisAlignment.start,
+    spacing: compact ? 4 : 8,
+    children: [
+      _CostDimension(
+        totals: costs.standard,
+        standard: true,
+        compact: compact,
+        details: standardDetails,
+      ),
+      _CostDimension(
+        totals: costs.actual,
+        standard: false,
+        compact: compact,
+        details: actualDetails,
+      ),
+    ],
+  );
 }
 
-class CostDimensionView extends StatelessWidget {
-  const CostDimensionView({
-    super.key,
+List<String> _totalLabels(BuildContext context, CostTotals totals) {
+  final l10n = context.l10n;
+  return switch (totals.completeness) {
+    CostCompleteness.empty => [l10n.costNoRecords],
+    CostCompleteness.unknown => [l10n.costUnknown],
+    CostCompleteness.completeZero when totals.amounts.isEmpty => [
+      l10n.costZero,
+    ],
+    _ when totals.amounts.isEmpty => [l10n.costUnknown],
+    _ => [
+      for (final amount in totals.amounts) costCurrencyLabel(context, amount),
+    ],
+  };
+}
+
+class _CostDimension extends StatelessWidget {
+  const _CostDimension({
     required this.totals,
     required this.standard,
-    required this.layout,
+    required this.compact,
     this.details,
   });
   final CostTotals totals;
   final bool standard;
-  final CostOverviewLayout layout;
+  final bool compact;
   final Widget? details;
 
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final theme = Theme.of(context).textTheme;
-    final expanded =
-        layout == CostOverviewLayout.detailed ||
-        layout == CostOverviewLayout.dashboard;
-    final style = expanded
-        ? (standard ? theme.headlineSmall : theme.titleMedium)
-        : (standard ? theme.bodyMedium : theme.bodySmall);
-    final coverage = totals.coverage;
-    final amounts =
-        totals.completeness == CostCompleteness.unknown ||
-            totals.completeness == CostCompleteness.empty
-        ? const <CurrencyTotal>[]
-        : totals.amounts;
+    final primary = standard && !compact;
+    final values = _totalLabels(context, totals);
+    final label = Text(
+      standard ? l10n.costStandard : l10n.costActual,
+      style: theme.labelMedium,
+    );
+    final amounts = Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: primary
+          ? CrossAxisAlignment.start
+          : CrossAxisAlignment.end,
+      children: [
+        for (final (index, value) in values.indexed)
+          Text(
+            value,
+            semanticsLabel: compact && index < totals.amounts.length
+                ? [
+                    value,
+                    if (totals.amounts[index].estimatedAmount != null)
+                      l10n.costEstimated,
+                    if (totals.amounts[index].confirmedAmount != null)
+                      l10n.costConfirmed,
+                  ].join(' · ')
+                : null,
+            style: (primary ? theme.titleMedium : theme.bodySmall)?.copyWith(
+              fontFeatures: const [FontFeature.tabularFigures()],
+              fontWeight: standard ? FontWeight.w600 : null,
+            ),
+          ),
+      ],
+    );
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Semantics(
-          header: expanded,
-          child: Text(
-            standard ? l10n.costStandard : l10n.costActual,
-            style: theme.labelMedium,
+        if (primary) ...[
+          label,
+          amounts,
+        ] else
+          OverflowBar(
+            spacing: 10,
+            alignment: MainAxisAlignment.spaceBetween,
+            overflowAlignment: OverflowBarAlignment.start,
+            children: [label, amounts],
           ),
-        ),
-        if (amounts.isEmpty)
-          Text(switch (totals.completeness) {
-            CostCompleteness.empty => l10n.costNoRecords,
-            CostCompleteness.completeZero => l10n.costZero,
-            _ => l10n.costUnknown,
-          }, style: style),
-        for (final amount in amounts) ...[
-          Text(
-            costCurrencyLabel(context, amount),
-            style: style,
-            semanticsLabel: amount.estimatedAmount == null
-                ? null
-                : '${l10n.costEstimated} ${costMoneyLabel(context, amount.currency, amount.knownAmount)}',
-          ),
-          if (amount.confirmedAmount != null && amount.estimatedAmount == null)
-            Text(l10n.costConfirmed, style: theme.bodySmall),
-          if (expanded &&
-              amount.confirmedAmount != null &&
-              amount.estimatedAmount != null) ...[
-            Text(
-              '${l10n.costEstimated}: ${costMoneyLabel(context, amount.currency, amount.estimatedAmount!)}',
-              style: theme.bodySmall,
-            ),
-            Text(
-              '${l10n.costConfirmed}: ${costMoneyLabel(context, amount.currency, amount.confirmedAmount!)}',
-              style: theme.bodySmall,
-            ),
-          ],
-        ],
         if (totals.completeness == CostCompleteness.partial)
           Text(l10n.costPartial, style: theme.bodySmall),
-        if (expanded) CostCoverageView(coverage: coverage),
+        if (!compact)
+          for (final amount in totals.amounts)
+            if (amount.estimatedAmount != null ||
+                amount.confirmedAmount != null)
+              Text(
+                [
+                  if (amount.estimatedAmount case final value?)
+                    amount.confirmedAmount == null
+                        ? l10n.costEstimated
+                        : '${l10n.costEstimated} ${costMoneyLabel(context, amount.currency, value)}',
+                  if (amount.confirmedAmount case final value?)
+                    amount.estimatedAmount == null
+                        ? l10n.costConfirmed
+                        : '${l10n.costConfirmed} ${costMoneyLabel(context, amount.currency, value)}',
+                ].join(' · '),
+                style: theme.bodySmall,
+              ),
+        if (!compact) CostCoverageView(coverage: totals.coverage),
         ?details,
       ],
     );
@@ -194,10 +244,8 @@ String costMoneyLabel(BuildContext context, String currency, String amount) =>
       locale: Localizations.localeOf(context).toLanguageTag(),
     );
 
-String costCurrencyLabel(BuildContext context, CurrencyTotal amount) {
-  final text = costMoneyLabel(context, amount.currency, amount.knownAmount);
-  return amount.estimatedAmount == null ? text : '≈ $text';
-}
+String costCurrencyLabel(BuildContext context, CurrencyTotal amount) =>
+    costMoneyLabel(context, amount.currency, amount.knownAmount);
 
 List<String> ledgerHealthLabels(
   BuildContext context, {
@@ -262,7 +310,12 @@ class ThreadPricingDetails extends StatelessWidget {
 /// One terminal observation. The frozen tariff, not today's account settings,
 /// supplies the currency for an available breakdown.
 class UsageCostDetails extends StatelessWidget {
-  const UsageCostDetails({super.key, required this.assessment});
+  const UsageCostDetails({
+    super.key,
+    required this.label,
+    required this.assessment,
+  });
+  final String label;
   final CostAssessment assessment;
 
   @override
@@ -272,7 +325,7 @@ class UsageCostDetails extends StatelessWidget {
     final value = assessment.value;
     final tariff = assessment.tariffSnapshot;
     final breakdown = assessment.breakdown;
-    final label = switch (value.kind) {
+    final amount = switch (value.kind) {
       CostValueKind.known => costMoneyLabel(
         context,
         value.amount!.currency,
@@ -327,8 +380,8 @@ class UsageCostDetails extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       spacing: 2,
       children: [
-        Text(l10n.costLatestCall, style: text.labelMedium),
-        Text([label, ?evidence, ?reason].join(' · '), style: text.bodySmall),
+        Text(label, style: text.labelMedium),
+        Text([amount, ?evidence, ?reason].join(' · '), style: text.bodySmall),
         if (breakdown != null && currency != null)
           for (final (name, amount) in [
             (l10n.costInput, breakdown.input),

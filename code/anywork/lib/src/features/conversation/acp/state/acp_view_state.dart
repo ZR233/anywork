@@ -529,9 +529,7 @@ abstract class AcpContextDetailViewState with _$AcpContextDetailViewState {
   const factory AcpContextDetailViewState({
     BigInt? used,
     BigInt? size,
-    BigInt? previousUsed,
     @Default(false) bool isLive,
-    DateTime? updatedAt,
   }) = _AcpContextDetailViewState;
 }
 

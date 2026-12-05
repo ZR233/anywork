@@ -74,7 +74,7 @@ final class ThreadMetadataDemandProvider
 }
 
 String _$threadMetadataDemandHash() =>
-    r'f4a0d99df1fb644cafebf3936cf2d302538155be';
+    r'2f1221530f534156c320639694e7331333311669';
 
 final class ThreadMetadataDemandFamily extends $Family
     with

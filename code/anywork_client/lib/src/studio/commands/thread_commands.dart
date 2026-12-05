@@ -1136,6 +1136,10 @@ class ThreadCommands extends ReadModel<ThreadCommandBoard>
     });
   }
 
+  /// A snapshot of the roots with in-flight archive or delete operations.
+  Set<String> get pendingThreadRemovals =>
+      Set.unmodifiable(_pendingThreadRemovals);
+
   /// True while an archive or delete call is still settling for this root.
   bool isThreadRemovalPending(String threadId) =>
       _pendingThreadRemovals.contains(threadId);

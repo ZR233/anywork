@@ -2693,18 +2693,6 @@ abstract class AppLocalizations {
   /// **'Cost'**
   String get statusCost;
 
-  /// No description provided for @statusTotalTokensLabel.
-  ///
-  /// In en, this message translates to:
-  /// **'Total tokens'**
-  String get statusTotalTokensLabel;
-
-  /// No description provided for @statusModelLabel.
-  ///
-  /// In en, this message translates to:
-  /// **'Model'**
-  String get statusModelLabel;
-
   /// No description provided for @statusCapabilitiesTitle.
   ///
   /// In en, this message translates to:
@@ -2825,6 +2813,60 @@ abstract class AppLocalizations {
   /// **'Reasoning effort'**
   String get statusReasoningEffort;
 
+  /// No description provided for @contextAgentUsage.
+  ///
+  /// In en, this message translates to:
+  /// **'Agent usage'**
+  String get contextAgentUsage;
+
+  /// No description provided for @contextAgentCosts.
+  ///
+  /// In en, this message translates to:
+  /// **'Agent costs'**
+  String get contextAgentCosts;
+
+  /// No description provided for @contextInputTokens.
+  ///
+  /// In en, this message translates to:
+  /// **'Input'**
+  String get contextInputTokens;
+
+  /// No description provided for @contextOutputTokens.
+  ///
+  /// In en, this message translates to:
+  /// **'Output'**
+  String get contextOutputTokens;
+
+  /// No description provided for @contextReasoningTokens.
+  ///
+  /// In en, this message translates to:
+  /// **'Reasoning tokens'**
+  String get contextReasoningTokens;
+
+  /// No description provided for @contextModelCalls.
+  ///
+  /// In en, this message translates to:
+  /// **'Model calls'**
+  String get contextModelCalls;
+
+  /// No description provided for @contextAcpInternalCalls.
+  ///
+  /// In en, this message translates to:
+  /// **'Verified internal calls'**
+  String get contextAcpInternalCalls;
+
+  /// No description provided for @contextCacheHitRate.
+  ///
+  /// In en, this message translates to:
+  /// **'Cache hit rate'**
+  String get contextCacheHitRate;
+
+  /// No description provided for @contextPartial.
+  ///
+  /// In en, this message translates to:
+  /// **'Partial'**
+  String get contextPartial;
+
   /// No description provided for @statusContextLabel.
   ///
   /// In en, this message translates to:
@@ -2849,83 +2891,11 @@ abstract class AppLocalizations {
   /// **'Max context'**
   String get statusModelMaxContextLabel;
 
-  /// No description provided for @statusModelEffectiveWindowLabel.
-  ///
-  /// In en, this message translates to:
-  /// **'Effective window'**
-  String get statusModelEffectiveWindowLabel;
-
   /// No description provided for @statusAutoCompactLimitLabel.
   ///
   /// In en, this message translates to:
   /// **'Compact at'**
   String get statusAutoCompactLimitLabel;
-
-  /// No description provided for @statusSessionUsageSection.
-  ///
-  /// In en, this message translates to:
-  /// **'Session usage'**
-  String get statusSessionUsageSection;
-
-  /// No description provided for @statusInputTokensLabel.
-  ///
-  /// In en, this message translates to:
-  /// **'Input'**
-  String get statusInputTokensLabel;
-
-  /// No description provided for @statusOutputTokensLabel.
-  ///
-  /// In en, this message translates to:
-  /// **'Output'**
-  String get statusOutputTokensLabel;
-
-  /// No description provided for @statusUsageIncompleteLabel.
-  ///
-  /// In en, this message translates to:
-  /// **'Incomplete'**
-  String get statusUsageIncompleteLabel;
-
-  /// No description provided for @statusUsageNonTerminalSampleLabel.
-  ///
-  /// In en, this message translates to:
-  /// **'Incomplete · Missing final usage reports'**
-  String get statusUsageNonTerminalSampleLabel;
-
-  /// No description provided for @statusCacheLabel.
-  ///
-  /// In en, this message translates to:
-  /// **'Cache hit rate'**
-  String get statusCacheLabel;
-
-  /// No description provided for @statusCacheHitTokensLabel.
-  ///
-  /// In en, this message translates to:
-  /// **'Cache read'**
-  String get statusCacheHitTokensLabel;
-
-  /// No description provided for @statusCacheMissTokensLabel.
-  ///
-  /// In en, this message translates to:
-  /// **'Cache miss'**
-  String get statusCacheMissTokensLabel;
-
-  /// No description provided for @statusCacheWriteTokensLabel.
-  ///
-  /// In en, this message translates to:
-  /// **'Cache write'**
-  String get statusCacheWriteTokensLabel;
-
-  /// No description provided for @statusReasoningTokensLabel.
-  ///
-  /// In en, this message translates to:
-  /// **'Reasoning tokens'**
-  String get statusReasoningTokensLabel;
-
-  /// No description provided for @statusInferenceCountLabel.
-  ///
-  /// In en, this message translates to:
-  /// **'Inferences'**
-  String get statusInferenceCountLabel;
 
   /// No description provided for @sessionAllAgentsCostTooltip.
   ///
@@ -14265,30 +14235,6 @@ abstract class AppLocalizations {
   /// **'Remote session'**
   String get acpDetailSessionId;
 
-  /// No description provided for @acpContextDetailSection.
-  ///
-  /// In en, this message translates to:
-  /// **'Context breakdown'**
-  String get acpContextDetailSection;
-
-  /// No description provided for @acpContextUsedLabel.
-  ///
-  /// In en, this message translates to:
-  /// **'Used tokens'**
-  String get acpContextUsedLabel;
-
-  /// No description provided for @acpContextCapacityLabel.
-  ///
-  /// In en, this message translates to:
-  /// **'Window capacity'**
-  String get acpContextCapacityLabel;
-
-  /// No description provided for @acpContextDeltaLabel.
-  ///
-  /// In en, this message translates to:
-  /// **'Delta vs previous'**
-  String get acpContextDeltaLabel;
-
   /// No description provided for @acpSessionDetailTitle.
   ///
   /// In en, this message translates to:
@@ -16293,6 +16239,18 @@ abstract class AppLocalizations {
   /// **'Copied!'**
   String get markdownCodeCopied;
 
+  /// No description provided for @costCurrencyCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, one{1 currency} other{{count} currencies}}'**
+  String costCurrencyCount(int count);
+
+  /// No description provided for @sidebarViewSessionDetails.
+  ///
+  /// In en, this message translates to:
+  /// **'View session details'**
+  String get sidebarViewSessionDetails;
+
   /// No description provided for @costStandard.
   ///
   /// In en, this message translates to:
@@ -16317,11 +16275,53 @@ abstract class AppLocalizations {
   /// **'No records'**
   String get costNoRecords;
 
+  /// No description provided for @sessionCostLoading.
+  ///
+  /// In en, this message translates to:
+  /// **'Reading session costs'**
+  String get sessionCostLoading;
+
+  /// No description provided for @sessionCostUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Session costs are unavailable'**
+  String get sessionCostUnavailable;
+
+  /// No description provided for @sessionCostReadFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Unable to read session costs'**
+  String get sessionCostReadFailed;
+
   /// No description provided for @costPartial.
   ///
   /// In en, this message translates to:
   /// **'Partial coverage'**
   String get costPartial;
+
+  /// No description provided for @costAccountGroupsUnaligned.
+  ///
+  /// In en, this message translates to:
+  /// **'Account groups and session totals are out of sync'**
+  String get costAccountGroupsUnaligned;
+
+  /// No description provided for @costAccountGroupsRefreshing.
+  ///
+  /// In en, this message translates to:
+  /// **'Refreshing account groups…'**
+  String get costAccountGroupsRefreshing;
+
+  /// No description provided for @costPartialSubtotal.
+  ///
+  /// In en, this message translates to:
+  /// **'Known subtotal. Some costs are unknown.'**
+  String get costPartialSubtotal;
+
+  /// No description provided for @costPartialShort.
+  ///
+  /// In en, this message translates to:
+  /// **'Partial'**
+  String get costPartialShort;
 
   /// No description provided for @costEstimated.
   ///
@@ -16398,7 +16398,7 @@ abstract class AppLocalizations {
   /// No description provided for @costZero.
   ///
   /// In en, this message translates to:
-  /// **'0'**
+  /// **'0.00'**
   String get costZero;
 
   /// No description provided for @costStatistics.

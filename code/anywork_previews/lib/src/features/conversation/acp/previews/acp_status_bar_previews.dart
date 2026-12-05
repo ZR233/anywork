@@ -4,6 +4,8 @@ import 'package:anywork/src/app/theme/material3_theme.dart';
 import 'package:anywork/src/app/theme/studio_tokens.dart';
 import 'package:anywork/src/features/conversation/acp/acp_views.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
+import 'package:anywork/src/shared/context_technical_summary.dart';
+import 'package:anywork_client/models.dart';
 import 'package:flutter/widget_previews.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -45,12 +47,22 @@ Widget _popoverCardFrame(
 final _liveContextDetail = AcpContextDetailViewState(
   used: BigInt.from(64500),
   size: BigInt.from(200000),
-  previousUsed: BigInt.from(50000),
   isLive: true,
-  updatedAt: DateTime(2026, 11, 23, 10, 42, 18),
 );
 
 final _retainedCostDetail = previewAcpCosts('0.15');
+
+final _technicalSummary = ContextTechnicalSummary(
+  input: const KnownCounter(
+    known: 183400,
+    completeness: StatisticsCompleteness.partial,
+  ),
+  output: const KnownCounter(
+    known: 24500,
+    completeness: StatisticsCompleteness.complete,
+  ),
+  costs: _retainedCostDetail,
+);
 
 final _sessionDetail = AcpSessionDetailViewState(
   phase: AcpSessionStatusPhase.completed,
@@ -83,9 +95,7 @@ final _sessionDetail = AcpSessionDetailViewState(
 final _overCapacityContextDetail = AcpContextDetailViewState(
   used: BigInt.from(215000),
   size: BigInt.from(200000),
-  previousUsed: BigInt.from(220000),
   isLive: false,
-  updatedAt: DateTime(2026, 11, 23, 9, 18, 5),
 );
 
 const _coldUnknownContextDetail = AcpContextDetailViewState(isLive: true);
@@ -111,8 +121,10 @@ Widget acpStatusBarContextPopoverPreview() => _acpStatusPreviewShell(
               size: BigInt.from(200000),
               isLive: true,
             ),
-            detailBuilder: (_) =>
-                AcpContextDetailView(state: _liveContextDetail),
+            detailBuilder: (_) => AcpContextDetailView(
+              state: _liveContextDetail,
+              summary: _technicalSummary,
+            ),
           ),
           throughput: const AcpThroughputReadoutView(tokensPerSecond: 82),
           cost: AcpCostReadoutView(state: _retainedCostDetail),
@@ -128,7 +140,10 @@ Widget acpStatusBarContextPopoverPreview() => _acpStatusPreviewShell(
         _popoverCardFrame(
           context,
           width: 364,
-          child: AcpContextDetailView(state: _liveContextDetail),
+          child: AcpContextDetailView(
+            state: _liveContextDetail,
+            summary: _technicalSummary,
+          ),
         ),
       ],
     ),

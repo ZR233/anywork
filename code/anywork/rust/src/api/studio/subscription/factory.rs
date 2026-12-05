@@ -290,6 +290,8 @@ pub(crate) mod tests {
                         filter: BridgeThreadDirectoryFilter::All,
                         thread_ids: None,
                         excluded_thread_ids: Vec::new(),
+                        group_by_workspace: false,
+                        pinned_workspace_ids: Vec::new(),
                     },
                     BridgeThreadDirectoryWindow {
                         before: None,

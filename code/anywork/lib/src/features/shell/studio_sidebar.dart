@@ -157,6 +157,14 @@ class _SidebarState extends ConsumerState<_Sidebar> {
       terminalUnavailableReason: _terminalUnavailableReason(context),
     );
     return StudioSidebar(
+      workspaceGroupsBuilder: (selection, builder, onPageChanged) =>
+          SidebarWorkspaceGroups(
+            selection: selection,
+            pinnedWorkspaceIds: pinnedProjects,
+            projectOrder: state.projectIds,
+            builder: builder,
+            onPageChanged: onPageChanged,
+          ),
       data: SidebarData(
         projectIds: state.projectIds,
         standaloneProjectId: state.standaloneProjectId,
@@ -170,13 +178,15 @@ class _SidebarState extends ConsumerState<_Sidebar> {
         preparing: preparation.isPreparing,
         preparationError: preparation.error,
       ),
-      projectStructureBuilder: (context, projectId, selection, builder) =>
-          SidebarProjectConnector(
-            key: ValueKey(('sidebar-project-structure', client, projectId)),
-            projectId: projectId,
-            selection: selection,
-            builder: builder,
-          ),
+      projectStructureBuilder:
+          (context, projectId, selection, empty, builder) =>
+              SidebarProjectConnector(
+                key: ValueKey(('sidebar-project-structure', client, projectId)),
+                projectId: projectId,
+                selection: selection,
+                empty: empty,
+                builder: builder,
+              ),
       threadBuilder:
           (
             context,
