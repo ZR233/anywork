@@ -118,11 +118,21 @@ class _CostDimension extends StatelessWidget {
           ? CrossAxisAlignment.start
           : CrossAxisAlignment.end,
       children: [
-        for (final value in values)
+        for (final (index, value) in values.indexed)
           Text(
             value,
+            semanticsLabel: compact && index < totals.amounts.length
+                ? [
+                    value,
+                    if (totals.amounts[index].estimatedAmount != null)
+                      l10n.costEstimated,
+                    if (totals.amounts[index].confirmedAmount != null)
+                      l10n.costConfirmed,
+                  ].join(' · ')
+                : null,
             style: (primary ? theme.titleMedium : theme.bodySmall)?.copyWith(
               fontFeatures: const [FontFeature.tabularFigures()],
+              fontWeight: standard ? FontWeight.w600 : null,
             ),
           ),
       ],
@@ -143,21 +153,23 @@ class _CostDimension extends StatelessWidget {
           ),
         if (totals.completeness == CostCompleteness.partial)
           Text(l10n.costPartial, style: theme.bodySmall),
-        for (final amount in totals.amounts)
-          if (amount.estimatedAmount != null || amount.confirmedAmount != null)
-            Text(
-              [
-                if (amount.estimatedAmount case final value?)
-                  compact || amount.confirmedAmount == null
-                      ? l10n.costEstimated
-                      : '${l10n.costEstimated} ${costMoneyLabel(context, amount.currency, value)}',
-                if (amount.confirmedAmount case final value?)
-                  compact || amount.estimatedAmount == null
-                      ? l10n.costConfirmed
-                      : '${l10n.costConfirmed} ${costMoneyLabel(context, amount.currency, value)}',
-              ].join(' · '),
-              style: theme.bodySmall,
-            ),
+        if (!compact)
+          for (final amount in totals.amounts)
+            if (amount.estimatedAmount != null ||
+                amount.confirmedAmount != null)
+              Text(
+                [
+                  if (amount.estimatedAmount case final value?)
+                    amount.confirmedAmount == null
+                        ? l10n.costEstimated
+                        : '${l10n.costEstimated} ${costMoneyLabel(context, amount.currency, value)}',
+                  if (amount.confirmedAmount case final value?)
+                    amount.estimatedAmount == null
+                        ? l10n.costConfirmed
+                        : '${l10n.costConfirmed} ${costMoneyLabel(context, amount.currency, value)}',
+                ].join(' · '),
+                style: theme.bodySmall,
+              ),
         if (!compact) CostCoverageView(coverage: totals.coverage),
         ?details,
       ],

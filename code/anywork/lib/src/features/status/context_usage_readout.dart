@@ -17,12 +17,14 @@ class ContextUsageReadout extends StatelessWidget {
   const ContextUsageReadout({
     required this.projection,
     this.onCompact,
+    this.summaryBuilder,
     this.compacting = false,
     this.compactionFailed = false,
     super.key,
   });
 
   final StudioContextProjection projection;
+  final WidgetBuilder? summaryBuilder;
   final VoidCallback? onCompact;
   final bool compacting;
   final bool compactionFailed;
@@ -37,11 +39,18 @@ class ContextUsageReadout extends StatelessWidget {
         semanticsValue: _contextSemanticsValue(projection),
         detailBuilder: (context) => KeyedSubtree(
           key: StudioDriverKeys.contextUsageDetail(),
-          child: _ContextDetail(
-            projection: projection,
-            onCompact: onCompact,
-            compacting: compacting,
-            compactionFailed: compactionFailed,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _ContextDetail(
+                projection: projection,
+                onCompact: onCompact,
+                compacting: compacting,
+                compactionFailed: compactionFailed,
+              ),
+              if (summaryBuilder case final builder?) Builder(builder: builder),
+            ],
           ),
         ),
         child: SizedBox.square(

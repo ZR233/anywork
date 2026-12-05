@@ -1529,6 +1529,30 @@ class AppLocalizationsEn extends AppLocalizations {
   String get statusReasoningEffort => 'Reasoning effort';
 
   @override
+  String get contextAgentUsage => 'Agent usage';
+
+  @override
+  String get contextAgentCosts => 'Agent costs';
+
+  @override
+  String get contextInputTokens => 'Input';
+
+  @override
+  String get contextOutputTokens => 'Output';
+
+  @override
+  String get contextReasoningTokens => 'Reasoning tokens';
+
+  @override
+  String get contextModelCalls => 'Model calls';
+
+  @override
+  String get contextCacheHitRate => 'Cache hit rate';
+
+  @override
+  String get contextPartial => 'Partial';
+
+  @override
   String get statusContextLabel => 'Context';
 
   @override

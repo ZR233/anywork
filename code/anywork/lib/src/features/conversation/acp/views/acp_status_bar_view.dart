@@ -262,7 +262,9 @@ class AcpContextUsageView extends StatelessWidget {
 }
 
 class AcpContextDetailView extends StatelessWidget {
-  const AcpContextDetailView({super.key, required this.state});
+  const AcpContextDetailView({super.key, required this.state, this.summary});
+
+  final Widget? summary;
 
   final AcpContextDetailViewState state;
 
@@ -321,6 +323,7 @@ class AcpContextDetailView extends StatelessWidget {
           Text(l10n.acpContextNotReported, style: context.text.bodySmall),
         if (!state.isLive && (used != null || capacity != null))
           Text(l10n.acpSnapshotRetainedBadge, style: context.text.bodySmall),
+        ?summary,
       ],
     );
   }

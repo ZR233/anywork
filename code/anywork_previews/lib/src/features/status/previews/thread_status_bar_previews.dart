@@ -7,6 +7,10 @@ import 'package:anywork/src/app/theme/material3_theme.dart';
 import 'package:anywork/src/domain/models/studio_models.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/features/status/context_usage_readout.dart';
+import 'package:anywork/src/features/status/context_technical_summary.dart';
+
+import '../../billing/previews/billing_preview_fixtures.dart';
+
 import 'package:anywork/src/features/status/status_bar_item.dart';
 import 'package:anywork/src/features/status/started_items_panel.dart';
 import 'package:anywork/src/features/status/started_items_state.dart';
@@ -100,8 +104,19 @@ Widget _threadStatusBarPreview({VoidCallback? onOpenPlan, bool dark = false}) =>
             ThreadStatusBar(
               key: const ValueKey('thread-status-bar-preview'),
               status: _statusFixture,
-              contextReadout: const ContextUsageReadout(
+              contextReadout: ContextUsageReadout(
                 projection: _contextProjection,
+                summaryBuilder: (_) => ContextTechnicalSummary(
+                  inputTokens: 2400000,
+                  outputTokens: 128000,
+                  reasoningTokens: 32000,
+                  calls: 42,
+                  cacheHitRate: .92,
+                  costs: CostSummary(
+                    standard: previewPriced('12.375'),
+                    actual: previewZero,
+                  ),
+                ),
               ),
               throughputReadout: const TokenThroughputReadout(
                 tokensPerSecond: 42,

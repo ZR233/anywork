@@ -4,6 +4,7 @@ import 'package:anywork/src/app/theme/material3_theme.dart';
 import 'package:anywork/src/app/theme/studio_tokens.dart';
 import 'package:anywork/src/features/conversation/acp/acp_views.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
+import 'package:anywork/src/features/status/context_technical_summary.dart';
 import 'package:flutter/widget_previews.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -49,6 +50,13 @@ final _liveContextDetail = AcpContextDetailViewState(
 );
 
 final _retainedCostDetail = previewAcpCosts('0.15');
+
+final _technicalSummary = ContextTechnicalSummary(
+  inputTokens: 183400,
+  outputTokens: 24500,
+  usagePartial: true,
+  costs: _retainedCostDetail,
+);
 
 final _sessionDetail = AcpSessionDetailViewState(
   phase: AcpSessionStatusPhase.completed,
@@ -107,8 +115,10 @@ Widget acpStatusBarContextPopoverPreview() => _acpStatusPreviewShell(
               size: BigInt.from(200000),
               isLive: true,
             ),
-            detailBuilder: (_) =>
-                AcpContextDetailView(state: _liveContextDetail),
+            detailBuilder: (_) => AcpContextDetailView(
+              state: _liveContextDetail,
+              summary: _technicalSummary,
+            ),
           ),
           throughput: const AcpThroughputReadoutView(tokensPerSecond: 82),
           cost: AcpCostReadoutView(state: _retainedCostDetail),
@@ -124,7 +134,10 @@ Widget acpStatusBarContextPopoverPreview() => _acpStatusPreviewShell(
         _popoverCardFrame(
           context,
           width: 364,
-          child: AcpContextDetailView(state: _liveContextDetail),
+          child: AcpContextDetailView(
+            state: _liveContextDetail,
+            summary: _technicalSummary,
+          ),
         ),
       ],
     ),

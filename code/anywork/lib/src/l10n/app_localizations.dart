@@ -2813,6 +2813,54 @@ abstract class AppLocalizations {
   /// **'Reasoning effort'**
   String get statusReasoningEffort;
 
+  /// No description provided for @contextAgentUsage.
+  ///
+  /// In en, this message translates to:
+  /// **'Agent usage'**
+  String get contextAgentUsage;
+
+  /// No description provided for @contextAgentCosts.
+  ///
+  /// In en, this message translates to:
+  /// **'Agent costs'**
+  String get contextAgentCosts;
+
+  /// No description provided for @contextInputTokens.
+  ///
+  /// In en, this message translates to:
+  /// **'Input'**
+  String get contextInputTokens;
+
+  /// No description provided for @contextOutputTokens.
+  ///
+  /// In en, this message translates to:
+  /// **'Output'**
+  String get contextOutputTokens;
+
+  /// No description provided for @contextReasoningTokens.
+  ///
+  /// In en, this message translates to:
+  /// **'Reasoning tokens'**
+  String get contextReasoningTokens;
+
+  /// No description provided for @contextModelCalls.
+  ///
+  /// In en, this message translates to:
+  /// **'Model calls'**
+  String get contextModelCalls;
+
+  /// No description provided for @contextCacheHitRate.
+  ///
+  /// In en, this message translates to:
+  /// **'Cache hit rate'**
+  String get contextCacheHitRate;
+
+  /// No description provided for @contextPartial.
+  ///
+  /// In en, this message translates to:
+  /// **'Partial'**
+  String get contextPartial;
+
   /// No description provided for @statusContextLabel.
   ///
   /// In en, this message translates to:

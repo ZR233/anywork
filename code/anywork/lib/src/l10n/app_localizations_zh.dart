@@ -1445,6 +1445,30 @@ class AppLocalizationsZh extends AppLocalizations {
   String get statusReasoningEffort => '思考强度';
 
   @override
+  String get contextAgentUsage => '当前智能体累计用量';
+
+  @override
+  String get contextAgentCosts => '当前智能体费用';
+
+  @override
+  String get contextInputTokens => '输入';
+
+  @override
+  String get contextOutputTokens => '输出';
+
+  @override
+  String get contextReasoningTokens => '推理词元';
+
+  @override
+  String get contextModelCalls => '模型调用';
+
+  @override
+  String get contextCacheHitRate => '缓存命中率';
+
+  @override
+  String get contextPartial => '部分';
+
+  @override
   String get statusContextLabel => '上下文';
 
   @override

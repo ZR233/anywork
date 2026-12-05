@@ -4,6 +4,7 @@ import 'package:anywork_client/statistics.dart' show StatisticsEvidence;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../status/connectors/context_technical_summary_connector.dart';
 import '../../../../presentation/providers/agent_statistics_providers.dart';
 import '../../../../app/theme/studio_tokens.dart';
 import '../../../../l10n/studio_l10n.dart';
@@ -323,6 +324,7 @@ class _AcpContextDetailConnector extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) => AcpContextDetailView(
     state: ref.watch(acpContextDetailViewModelProvider(threadId)),
+    summary: ContextTechnicalSummaryConnector(threadId: threadId),
   );
 }
 
