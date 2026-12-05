@@ -159,7 +159,7 @@ impl<B: CommandBackend> ThreadExecTool<B> {
     /// Owner uses this pure validator before Process registration and side effects.
     pub fn validate_input(input: &OpaquePayload) -> Result<String, ToolError> {
         let input = super::parse_and_validate_exec_input(
-            any_agent::binding::json_input_text(&input).map_err(ToolError::new)?,
+            any_agent::binding::json_input_text(input).map_err(ToolError::new)?,
         )
         .map_err(super::ExecInputError::into_tool_error)?;
         Ok(input
