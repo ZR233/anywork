@@ -359,6 +359,7 @@ void main() {
       publish(12, refreshed, ledgerRevision: 11);
       await tester.pump();
       expect(transport.reads, hasLength(2));
+      final chipBeforeAccountChange = tester.widget<TextButton>(chip);
       publish(13, refreshed, ledgerRevision: 12);
       await tester.pump();
       expect(transport.reads, hasLength(3));
@@ -367,6 +368,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('MATERIAL ACCOUNT'), findsOneWidget);
+      expect(tester.widget<TextButton>(chip), same(chipBeforeAccountChange));
       expect(tester.widget<AgentSwitcherMenu>(agents), same(originalAgents));
       expect(
         find.descendant(of: chip, matching: find.text(r'$12.38')),

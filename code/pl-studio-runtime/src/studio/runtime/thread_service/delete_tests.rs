@@ -3819,6 +3819,54 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
     assert_eq!(source.ledger_revision, prior_source.ledger_revision);
     assert_eq!(read.cost.as_ref(), Some(&prior));
 
+    // Deletion can commit after a successful SQL read. The admitted request
+    // rejects that cut, and the already registered observation sees the removal.
+    let removed = runtime
+        .create_thread(&project.id, "Delete during cost read")
+        .await?;
+    let removed_session = pl_protocol::SessionId::new(removed.id.as_str())?;
+    let mut removal = runtime
+        .subscribe_product_topic(StudioProductTopic::SessionCosts {
+            root_thread_id: removed_session.to_string(),
+        })
+        .await?;
+    assert!(matches!(
+        removal.recv().await?,
+        Some(crate::StudioProductFrame::Baseline(_))
+    ));
+    let pause = runtime.statistics().pause_after_session_cost_sql();
+    let remove_during_read = async {
+        pause.wait().await;
+        let result = runtime
+            .delete_thread("delete-during-cost-read".into(), removed.id)
+            .await;
+        pause.wait().await;
+        result
+    };
+    let (read, removed) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::join!(
+            runtime.read_session_costs(&removed_session),
+            remove_during_read
+        )
+    })
+    .await?;
+    removed?.context("permanent deletion should commit")?;
+    let error = read.expect_err("the removed directory identity cannot validate the SQL result");
+    assert_eq!(
+        error.downcast_ref::<crate::StudioError>().unwrap().code,
+        crate::StudioErrorCode::StaleRevision
+    );
+    let event = tokio::time::timeout(std::time::Duration::from_secs(5), removal.recv()).await??;
+    let Some(crate::StudioProductFrame::Event(event)) = event else {
+        anyhow::bail!("the registered observation must receive the removal");
+    };
+    let crate::StudioProductEventKind::SessionCostsChanged(state) = event.kind else {
+        anyhow::bail!("expected the removed session costs state");
+    };
+    assert!(state.cost.is_none());
+    assert!(state.source.context("removal cut")?.session_id.is_none());
+    drop(removal);
+
     let versions = calls.subscribe_materials().borrow().versions;
     let calls_db = sea_orm::Database::connect(
         sqlite_file_options(
