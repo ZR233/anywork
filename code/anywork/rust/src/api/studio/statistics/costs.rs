@@ -92,6 +92,7 @@ pub(super) async fn query_usage_costs_on(
             scope,
             time_range,
             group_by,
+            include_report_details: false,
         })
         .await?;
     Ok(BridgeCostProjection {

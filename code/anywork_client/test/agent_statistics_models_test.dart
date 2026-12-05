@@ -14,6 +14,7 @@ const _snapshotJson = '''
   },
   "ownerEpoch": "owner-epoch-1",
   "revision": 7,
+  "committedRevision": 5,
   "updatedAt": 1700000000,
   "context": null,
   "active": {
@@ -110,6 +111,8 @@ const _snapshotJson = '''
       "cancelled": 1,
       "unknown": 0
     },
+    "nativeInferenceCalls": {"known": 4, "completeness": "complete"},
+    "nativeCacheUsage": {"sampleCount": 2, "inputTokens": 200, "readTokens": 50, "incomplete": true},
     "knownInternalApiCalls": {
       "known": 3,
       "completeness": "partial"
@@ -205,6 +208,7 @@ const _emptySnapshotJson = '''
   },
   "ownerEpoch": "owner-epoch-1",
   "revision": 0,
+  "committedRevision": 0,
   "updatedAt": 1700000000,
   "context": null,
   "active": null,
@@ -266,6 +270,8 @@ const _emptySnapshotJson = '''
       "cancelled": 0,
       "unknown": 0
     },
+    "nativeInferenceCalls": {"known": 0, "completeness": "unknown"},
+    "nativeCacheUsage": {"sampleCount": 0, "inputTokens": 0, "readTokens": 0, "incomplete": false},
     "knownInternalApiCalls": {
       "known": 0,
       "completeness": "unknown"
@@ -547,6 +553,10 @@ void main() {
       // A reported zero with complete completeness is a real zero.
       expect(measured.cacheWriteTokens.knownOrNull, 0);
       expect(snapshot.totals.estimated.outputTokens.knownOrNull, 80);
+      expect(snapshot.committedRevision, 5);
+      expect(snapshot.totals.nativeInferenceCalls.knownOrNull, 4);
+      expect(snapshot.totals.nativeCacheUsage.hitRate, 0.25);
+      expect(snapshot.totals.nativeCacheUsage.incomplete, isTrue);
       expect(snapshot.totals.nativeApiAttempts.failed, 1);
       expect(snapshot.totals.acpPrompts.cancelled, 1);
       expect(snapshot.totals.knownInternalApiCalls.knownOrNull, 3);

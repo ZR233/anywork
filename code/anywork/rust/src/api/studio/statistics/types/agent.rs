@@ -97,6 +97,15 @@ pub struct BridgeOutcomeCounts {
     pub unknown: u64,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BridgeNativeCacheUsage {
+    pub sample_count: u64,
+    pub input_tokens: u64,
+    pub read_tokens: u64,
+    pub incomplete: bool,
+}
+
 /// Known usage of one agent; an ACP prompt is never counted as an API request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -104,6 +113,8 @@ pub struct BridgeAgentUsageTotals {
     pub measured: BridgeTokenCounters,
     pub estimated: BridgeTokenCounters,
     pub native_api_attempts: BridgeOutcomeCounts,
+    pub native_inference_calls: BridgeKnownCounter,
+    pub native_cache_usage: BridgeNativeCacheUsage,
     pub acp_prompts: BridgeOutcomeCounts,
     pub known_internal_api_calls: BridgeKnownCounter,
 }
@@ -237,6 +248,7 @@ pub struct BridgeAgentStatisticsSnapshot {
     pub owner_epoch: String,
     /// Monotonic within `owner_epoch`; equal revisions carry equal material.
     pub revision: u64,
+    pub committed_revision: u64,
     pub updated_at: i64,
     pub active: Option<BridgeActiveStatistics>,
     pub context: Option<BridgeContextStatistics>,

@@ -73,7 +73,7 @@ pub enum Source {
 }
 
 /// What one terminal counts as.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ObservationUnit {
     /// One physical Native API transport attempt; a domain request retry has its own record.

@@ -3,11 +3,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../presentation/providers/agent_statistics_providers.dart';
-import '../../../presentation/providers/thread_session_store.dart';
 import '../../../shared/context_technical_summary.dart';
 
 /// Mounted by the visible tooltip. Borrows the same committed statistics
-/// already used by the status bar and the existing Native session snapshot.
+/// already used by the status bar.
 class ContextTechnicalSummaryConnector extends ConsumerWidget {
   const ContextTechnicalSummaryConnector({
     super.key,
@@ -29,7 +28,10 @@ class ContextTechnicalSummaryConnector extends ConsumerWidget {
           input: totals.measured.inputTokens,
           output: totals.measured.outputTokens,
           reasoning: totals.measured.reasoningTokens,
-          internalCalls: totals.knownInternalApiCalls,
+          calls: native
+              ? totals.nativeInferenceCalls
+              : totals.knownInternalApiCalls,
+          cache: native ? totals.nativeCacheUsage : null,
           costs: snapshot.costs,
           pending: snapshot.health.statisticsPending,
           gap: snapshot.health.statisticsGap,
@@ -37,37 +39,14 @@ class ContextTechnicalSummaryConnector extends ConsumerWidget {
         );
       }),
     );
-    final runtime = native
-        ? ref.watch(
-            threadSessionStoreProvider(threadId).select((state) {
-              final runtime = state.runtime;
-              return (
-                calls: runtime != null && runtime.hasUsage
-                    ? runtime.inferenceCount
-                    : null,
-                hitRate: runtime?.cacheUsage.hitRate,
-                cachePartial: runtime?.cacheUsage.hasIncompleteUsage ?? false,
-              );
-            }),
-          )
-        : null;
-
     return ContextTechnicalSummary(
       input: stats?.input ?? const KnownCounter(),
       output: stats?.output ?? const KnownCounter(),
       reasoning: stats?.reasoning ?? const KnownCounter(),
-      calls: native
-          ? switch (runtime?.calls) {
-              final value? => KnownCounter(
-                known: value,
-                completeness: StatisticsCompleteness.complete,
-              ),
-              null => const KnownCounter(),
-            }
-          : stats?.internalCalls ?? const KnownCounter(),
+      calls: stats?.calls ?? const KnownCounter(),
       native: native,
-      cacheHitRate: runtime?.hitRate,
-      cachePartial: runtime?.cachePartial ?? false,
+      cacheHitRate: stats?.cache?.hitRate,
+      cachePartial: stats?.cache?.incomplete ?? false,
       costs: stats?.costs ?? CostSummary.empty,
       costPending: stats?.pending ?? false,
       costPartial: stats?.gap ?? false,

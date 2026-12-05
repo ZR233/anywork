@@ -116,6 +116,20 @@ async fn backup_before_upgrade(db: &DatabaseConnection, path: &Path, version: i6
     Ok(())
 }
 
+/// Build the published schema 14 / maintenance 3 layout with the original migration steps.
+#[cfg(test)]
+pub(super) async fn prepare_schema_14_v3(db: &DatabaseConnection, root_dir: &Path) -> Result<()> {
+    Migrator {
+        log_dir: root_dir.join(super::CALL_LOG_DIR_NAME),
+    }
+    .up(db, None)
+    .await?;
+    backfill_requested_service_tier(db).await?;
+    dual_costs::introduce_session_rollups(db).await?;
+    db.execute_unprepared("PRAGMA user_version=3").await?;
+    Ok(())
+}
+
 pub(super) async fn initialize(db: &DatabaseConnection, root_dir: &Path) -> Result<()> {
     admit(db)
         .await
@@ -225,10 +239,12 @@ async fn admitted_version(db: &DatabaseConnection) -> Result<Option<i64>> {
             );
         }
         if version >= 13 {
-            ensure!(
-                manager.has_table("acp_cost_state").await?,
-                "current ACP cost state is missing; existing data preserved"
-            );
+            if version == 13 || summary_maintenance_revision(db).await? < 4 {
+                ensure!(
+                    manager.has_table("acp_cost_state").await?,
+                    "ACP cost state required for migration is missing; existing data preserved"
+                );
+            }
             let ledger = table_columns(db, "api_call_ledger").await?;
             ensure!(
                 [
@@ -284,6 +300,41 @@ async fn admitted_version(db: &DatabaseConnection) -> Result<Option<i64>> {
                         .await?,
                 "current session cost stamp is missing; existing data preserved"
             );
+            if maintenance >= 4 {
+                ensure!(
+                    manager.has_table("agent_statistics").await?,
+                    "current Agent statistics table is missing; existing data preserved"
+                );
+                let columns = table_columns(db, "agent_statistics").await?;
+                ensure!(
+                    [
+                        "session_id",
+                        "agent_id",
+                        "usage_json",
+                        "cost_json",
+                        "committed_revision"
+                    ]
+                    .iter()
+                    .all(|column| columns.contains(*column)),
+                    "current Agent statistics columns are missing; existing data preserved"
+                );
+                ensure!(
+                    manager
+                        .has_column(dual_costs::SESSION_ROLLUPS_TABLE, "aggregate_json")
+                        .await?,
+                    "current Session aggregate column is missing; existing data preserved"
+                );
+                ensure!(
+                    manager
+                        .has_column("acp_cost_reports", "lease_current")
+                        .await?
+                        && manager
+                            .has_column("acp_cost_owners", "report_head_json")
+                            .await?
+                        && manager.has_table("acp_cost_selections").await?,
+                    "current ACP report or selection state is missing; existing data preserved"
+                );
+            }
         }
         Ok(Some(version))
     } else {
@@ -999,6 +1050,25 @@ async fn finish_summary_maintenance(db: &DatabaseConnection) -> Result<()> {
         }
         tx.execute_unprepared("PRAGMA user_version=3").await?;
     }
+    if revision < 4 {
+        acp::migrate_report_leases(&tx).await?;
+        agent_read::migrate_cost_accounts(&tx).await?;
+        if tx
+            .query_one_raw(statement(
+                "SELECT 1 FROM api_call_ledger UNION ALL SELECT 1 FROM call_usage_totals
+             UNION ALL SELECT 1 FROM acp_cost_reports LIMIT 1",
+                vec![],
+            ))
+            .await?
+            .is_some()
+        {
+            summary::advance_projection_revision(&tx).await?;
+        }
+        usage::migrate(&tx).await?;
+        cost_material::migrate(&tx).await?;
+        tx.execute_unprepared("DROP TABLE acp_cost_state").await?;
+        tx.execute_unprepared("PRAGMA user_version=4").await?;
+    }
     tx.commit().await?;
     Ok(())
 }
@@ -1010,7 +1080,7 @@ async fn summary_maintenance_revision(db: &impl ConnectionTrait) -> Result<i64> 
         .context("calls maintenance revision missing")?
         .try_get("", "user_version")?;
     ensure!(
-        (0..=3).contains(&revision),
+        (0..=4).contains(&revision),
         "unsupported calls maintenance revision {revision}"
     );
     Ok(revision)

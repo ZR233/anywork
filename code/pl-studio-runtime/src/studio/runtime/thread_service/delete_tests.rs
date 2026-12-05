@@ -244,7 +244,7 @@ async fn permanent_delete_revokes_agent_statistics_before_removing_the_ledger() 
     .await?;
     calls_db
         .execute_unprepared(
-            "CREATE TRIGGER reject_cost_deletion BEFORE UPDATE OF rollup_json ON session_cost_rollups WHEN NEW.rollup_json = 'null'
+            "CREATE TRIGGER reject_cost_deletion BEFORE UPDATE OF aggregate_json ON session_cost_rollups WHEN NEW.aggregate_json = '{}'
          BEGIN SELECT RAISE(ABORT, 'ledger cost deletion rejected'); END",
         )
         .await?;
@@ -3963,16 +3963,16 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
     let original = calls_db
         .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Sqlite,
-            "SELECT rollup_json FROM session_cost_rollups WHERE session_id = ?",
+            "SELECT aggregate_json FROM session_cost_rollups WHERE session_id = ?",
             [root.id.as_str().into()],
         ))
         .await?
         .context("original root cost material")?
-        .try_get::<String>("", "rollup_json")?;
+        .try_get::<String>("", "aggregate_json")?;
     let replace_rollup = |value: String| {
         Statement::from_sql_and_values(
             DatabaseBackend::Sqlite,
-            "UPDATE session_cost_rollups SET rollup_json = ? WHERE session_id = ?",
+            "UPDATE session_cost_rollups SET aggregate_json = ? WHERE session_id = ?",
             [value.into(), root.id.as_str().into()],
         )
     };

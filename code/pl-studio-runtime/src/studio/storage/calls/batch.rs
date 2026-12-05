@@ -1,48 +1,6 @@
 use super::*;
 use pl_model::runtime::ModelSubAttemptReceipt;
 
-const MAX_CACHED_COST_AGENTS: usize = 1024;
-
-/// Owned by one writer loop. The durable revision is a fence for maintenance
-/// transactions (e.g. thread deletion and backfill) outside the batch loop.
-#[derive(Default)]
-pub(super) struct AgentCostCache {
-    revision: Option<i64>,
-    agents: BTreeMap<CallAgentKey, agent_read::AgentCostState>,
-    #[cfg(test)]
-    pub(super) hits: usize,
-}
-
-impl AgentCostCache {
-    fn sync_revision(&mut self, revision: i64) {
-        if self.revision != Some(revision) {
-            self.agents.clear();
-            self.revision = Some(revision);
-        }
-    }
-
-    fn put(&mut self, agent: CallAgentKey, state: agent_read::AgentCostState) {
-        if self.agents.len() == MAX_CACHED_COST_AGENTS {
-            self.agents.pop_first();
-        }
-        self.agents.insert(agent, state);
-    }
-
-    fn take(&mut self, key: &CallAgentKey) -> Option<agent_read::AgentCostState> {
-        let state = self.agents.remove(key);
-        #[cfg(test)]
-        if state.is_some() {
-            self.hits += 1;
-        }
-        state
-    }
-
-    #[cfg(test)]
-    pub(super) fn contains(&self, agent: &CallAgentKey) -> bool {
-        self.agents.contains_key(agent)
-    }
-}
-
 /// 不可重试的批量失败；保留消息用于错误上报与诊断。
 #[derive(Debug)]
 pub(super) struct BatchFailure {
@@ -54,6 +12,9 @@ pub(super) struct BatchFailure {
 pub(super) struct MaterialChanges {
     pub(super) performance: bool,
     pub(super) costs: bool,
+    pub(super) usage: Option<usage::UsageChange>,
+    pub(super) native_cost: Option<pl_studio_statistics::TerminalObservation>,
+    pub(super) acp_cost: Option<cost_material::AcpCostChange>,
     pub(super) new_billing: bool,
     pub(super) agent_ledger: bool,
     pub(super) rejection: Option<String>,
@@ -62,7 +23,8 @@ pub(super) struct MaterialChanges {
 pub(super) struct AppliedBatch {
     pub(super) completed: usize,
     pub(super) failures: Vec<(usize, String)>,
-    pub(super) changed_agents: BTreeMap<CallAgentKey, u64>,
+    pub(super) changed_agents: BTreeSet<CallAgentKey>,
+    pub(super) revision: u64,
     pub(super) deferred: Option<BatchFailure>,
     pub(super) diagnostics: Vec<PreparedRecord>,
 }
@@ -70,7 +32,6 @@ pub(super) struct AppliedBatch {
 pub(super) async fn apply_material_batch(
     shared: &CallsWriter,
     pending: &VecDeque<QueuedCallMutation>,
-    cache: &mut AgentCostCache,
 ) -> Result<AppliedBatch> {
     let tx = shared
         .db
@@ -80,19 +41,18 @@ pub(super) async fn apply_material_batch(
         })
         .await?;
     let revision = summary::projection_revision(&tx).await?;
-    cache.sync_revision(revision);
-    // Move rather than clone a potentially large reducer. No staged value can
-    // survive a failed outer transaction or a cancelled/panicked writer.
-    let mut staged = BTreeMap::<CallAgentKey, agent_read::AgentCostState>::new();
+    // ACP report admission state belongs to this transaction and is never kept across commits.
+    let mut report_states = BTreeMap::new();
     let mut batch = AppliedBatch {
         completed: 0,
         failures: Vec::new(),
-        changed_agents: BTreeMap::new(),
+        changed_agents: BTreeSet::new(),
+        revision: u64::try_from(revision)?,
         deferred: None,
         diagnostics: Vec::new(),
     };
     let mut changes = MaterialChanges::default();
-    let mut changed_cost_agents = BTreeSet::new();
+    let mut cost_batch = cost_material::CostBatch::default();
     for entry in pending {
         let thread_id = match &entry.mutation {
             #[cfg(test)]
@@ -143,8 +103,15 @@ pub(super) async fn apply_material_batch(
             _ => None,
         };
         let material_agent = agent.or(unbound.as_ref());
-        let mut state =
-            material_agent.and_then(|key| staged.remove(key).or_else(|| cache.take(key)));
+        let report_agent = match mutation {
+            CallMutation::AcpCost(fact) => {
+                Some((fact.agent.clone(), fact.observation.session.clone()))
+            }
+            _ => None,
+        };
+        let mut state = report_agent
+            .as_ref()
+            .and_then(|key| report_states.remove(key));
         match apply_mutation(
             &tx,
             mutation,
@@ -156,33 +123,39 @@ pub(super) async fn apply_material_batch(
         .await
         {
             Ok(change) => {
+                if let Some(change) = change.usage {
+                    let agent = agent.context("usage contribution requires an attributed Agent")?;
+                    cost_batch.agents.apply(&tx, agent, change).await?;
+                }
+                if let Some(terminal) = change.native_cost.as_ref() {
+                    let key =
+                        material_agent.context("Native contribution requires a material key")?;
+                    cost_batch
+                        .apply_uncovered(&tx, key, terminal, false)
+                        .await?;
+                }
                 if let Some(message) = change.rejection {
                     batch.failures.push((batch.completed, message));
                 }
                 if (change.performance || change.costs || change.new_billing || change.agent_ledger)
                     && let Some(agent) = agent
                 {
-                    batch.changed_agents.insert(agent.clone(), entry.ticket);
+                    batch.changed_agents.insert(agent.clone());
+                    cost_batch.agents.touch(&tx, agent).await?;
                 }
                 changes.performance |= change.performance;
                 changes.costs |= change.costs;
-                if change.costs
-                    && let Some(key) = material_agent
-                {
-                    changed_cost_agents.insert(key.clone());
-                    if matches!(mutation, CallMutation::AcpMeasurement(_)) {
-                        // A replacement is not an append. Rebuild from the
-                        // effective ledger row, including changes to its scope.
-                        state = None;
-                    }
+                if let Some(cost) = change.acp_cost {
+                    let agent = agent.context("ACP contribution requires an attributed Agent")?;
+                    cost_batch.apply_acp(&tx, agent, cost).await?;
                 }
                 if change.new_billing
                     && let CallMutation::Billing(record) = mutation
                 {
                     batch.diagnostics.push((**record).clone());
                 }
-                if let (Some(key), Some(state)) = (material_agent, state) {
-                    staged.insert(key.clone(), state);
+                if let (Some(key), Some(state)) = (report_agent, state) {
+                    report_states.insert(key, state);
                 }
             }
             Err(failure) if failure.retryable => {
@@ -194,26 +167,13 @@ pub(super) async fn apply_material_batch(
         batch.completed += 1;
     }
 
-    let revision = if changes.costs {
+    let revision = if changes.costs || cost_batch.agents.agents().next().is_some() {
         summary::advance_projection_revision(&tx).await?
     } else {
         revision
     };
-    let changed_cost_agents: Vec<_> = changed_cost_agents.into_iter().collect();
-    for agents in changed_cost_agents.chunk_by(|left, right| left.session_id == right.session_id) {
-        let mut rollup = None;
-        for agent in agents {
-            let state = match staged.remove(agent) {
-                Some(state) => state,
-                None => agent_read::AgentCostState::load(&tx, agent).await?,
-            };
-            rollup =
-                summary::refresh_agent_material(&tx, agent, &state.key, &state.reducer).await?;
-            staged.insert(agent.clone(), state);
-        }
-        let last = agents.last().expect("nonempty session batch");
-        summary::finish_session_rollup(&tx, last, rollup.as_ref()).await?;
-    }
+    batch.revision = u64::try_from(revision)?;
+    cost_batch.write(&tx, revision).await?;
     if changes.performance {
         #[cfg(feature = "benchmarks")]
         shared
@@ -222,10 +182,6 @@ pub(super) async fn apply_material_batch(
         performance::trim(&tx).await?;
     }
     tx.commit().await?;
-    cache.revision = Some(revision);
-    for (agent, state) in staged {
-        cache.put(agent, state);
-    }
     #[cfg(feature = "benchmarks")]
     shared
         .observation
@@ -281,7 +237,6 @@ async fn apply_mutation(
                 &tx,
                 record,
                 native_receipt,
-                state,
                 #[cfg(feature = "benchmarks")]
                 observation,
             )
@@ -293,13 +248,6 @@ async fn apply_mutation(
     };
     match result {
         Ok(changes) => {
-            if changes.costs
-                && let CallMutation::AcpTerminal(fact) = mutation
-                && let Some(reducer) = state
-                && let Err(error) = reducer.append_acp_terminal(&tx, &fact.record_id).await
-            {
-                require_cold_replay(state, error);
-            }
             tx.commit()
                 .await
                 .map_err(|error| classify_failure(error.into()))?;
@@ -314,12 +262,6 @@ async fn apply_mutation(
             Err(classify_failure(error))
         }
     }
-}
-
-fn require_cold_replay(state: &mut Option<agent_read::AgentCostState>, error: anyhow::Error) {
-    // The authoritative replay gets the final say, including collisions between ledger kinds.
-    tracing::debug!(%error, "incremental ledger projection requires cold replay");
-    *state = None;
 }
 
 pub(super) fn classify_failure(error: anyhow::Error) -> BatchFailure {
@@ -365,7 +307,6 @@ async fn apply_billing(
     db: &DatabaseTransaction,
     record: &PreparedRecord,
     receipt: Option<&ModelSubAttemptReceipt>,
-    state: &mut Option<agent_read::AgentCostState>,
     #[cfg(feature = "benchmarks")] observation: &observation::Observation,
 ) -> Result<MaterialChanges> {
     #[cfg(feature = "benchmarks")]
@@ -388,12 +329,23 @@ async fn apply_billing(
     if let Some(identity) = &record.identity {
         ensure_thread_owner(db, &record.thread_id, &identity.agent).await?;
     }
+    let terminal = match receipt {
+        Some(receipt) => agent_read::native_receipt_terminal(receipt, run_id.map(str::to_owned)),
+        // Plain CallLogRecord JSON is not an OpaquePayload. Keep the same unknown-terminal
+        // interpretation that cold replay uses for a ledger row containing log bytes.
+        None => agent_read::legacy_unknown_terminal(
+            record.call_id.clone(),
+            run_id.map(str::to_owned),
+            record.recorded_at,
+        ),
+    };
+    terminal.validate()?;
     let inserted = db
         .execute_raw(statement(
             "INSERT INTO api_call_ledger(
                 kind,inference_id,root_thread_id,thread_id,run_id,recorded_at,content_hash,billing_json,
-                session_id,agent_id,instance_id)
-             VALUES('native',?,?,?,?,?,?,?,?,?,?) ON CONFLICT(kind,inference_id) DO NOTHING",
+                session_id,agent_id,instance_id,effective_cost_account,effective_cost_at)
+             VALUES('native',?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(kind,inference_id) DO NOTHING",
             vec![
                 record.call_id.clone().into(),
                 root.into(),
@@ -417,6 +369,8 @@ async fn apply_billing(
                     .as_ref()
                     .map(|identity| identity.instance_id.clone())
                     .into(),
+                terminal.account_id.clone().into(),
+                terminal.completed_at.into(),
             ],
         ))
         .await?;
@@ -450,23 +404,15 @@ async fn apply_billing(
         return Ok(MaterialChanges::default());
     }
     let identity = record.identity.as_ref();
-    let terminal = match receipt {
-        Some(receipt) => agent_read::native_receipt_terminal(receipt, run_id.map(str::to_owned)),
-        // Plain CallLogRecord JSON is not an OpaquePayload. Keep the same unknown-terminal
-        // interpretation that cold replay uses for a ledger row containing log bytes.
-        None => agent_read::legacy_unknown_terminal(
-            record.call_id.clone(),
-            run_id.map(str::to_owned),
-            record.recorded_at,
-        ),
-    };
     dual_costs::record(db, "native", &record.call_id, 0, &terminal.costs).await?;
-    if let Some(receipt) = receipt {
-        native::add_thread_usage(db, &record.thread_id, receipt, identity).await?;
-    }
+    let usage = match receipt {
+        Some(receipt) => native::add_thread_usage(db, &record.thread_id, receipt, identity).await?,
+        None => None,
+    };
     let mut changes = MaterialChanges {
         new_billing: true,
         costs: true,
+        usage,
         ..Default::default()
     };
     if record.status == CallStatus::Committed.as_str()
@@ -477,11 +423,7 @@ async fn apply_billing(
         performance::record(db, &sample).await?;
         changes.performance = true;
     }
-    if let Some(reducer) = state
-        && let Err(error) = reducer.apply_terminal(terminal)
-    {
-        require_cold_replay(state, error);
-    }
+    changes.native_cost = Some(terminal);
     Ok(changes)
 }
 

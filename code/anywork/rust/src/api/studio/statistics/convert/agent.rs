@@ -12,11 +12,11 @@ use super::super::types::agent::{
     BridgeActiveStatistics, BridgeAgentKey, BridgeAgentStatisticsPage, BridgeAgentStatisticsRecord,
     BridgeAgentStatisticsSnapshot, BridgeAgentUsageTotals, BridgeCompletedStatistics,
     BridgeContextStatistics, BridgeHistoryCursor, BridgeKnownCounter, BridgeLiveRate,
-    BridgeOutcomeCounts, BridgeRunCorrelation, BridgeStatisticsCompleteness,
-    BridgeStatisticsEvidence, BridgeStatisticsHealth, BridgeStatisticsOutcome,
-    BridgeStatisticsPhase, BridgeStatisticsRecordKind, BridgeStatisticsSource,
-    BridgeStatisticsUnit, BridgeTerminalObservation, BridgeTimingObservation, BridgeTokenCounters,
-    BridgeUsageCounters,
+    BridgeNativeCacheUsage, BridgeOutcomeCounts, BridgeRunCorrelation,
+    BridgeStatisticsCompleteness, BridgeStatisticsEvidence, BridgeStatisticsHealth,
+    BridgeStatisticsOutcome, BridgeStatisticsPhase, BridgeStatisticsRecordKind,
+    BridgeStatisticsSource, BridgeStatisticsUnit, BridgeTerminalObservation,
+    BridgeTimingObservation, BridgeTokenCounters, BridgeUsageCounters,
 };
 use crate::api::studio::types::BridgeError;
 
@@ -124,6 +124,13 @@ fn totals(value: &AgentUsageTotals) -> BridgeAgentUsageTotals {
         measured: tokens(&value.measured),
         estimated: tokens(&value.estimated),
         native_api_attempts: outcomes(&value.native_api_attempts),
+        native_inference_calls: known(&value.native_inference_calls),
+        native_cache_usage: BridgeNativeCacheUsage {
+            sample_count: value.native_cache_usage.sample_count,
+            input_tokens: value.native_cache_usage.input_tokens,
+            read_tokens: value.native_cache_usage.read_tokens,
+            incomplete: value.native_cache_usage.incomplete,
+        },
         acp_prompts: outcomes(&value.acp_prompts),
         known_internal_api_calls: known(&value.known_internal_api_calls),
     }
@@ -242,6 +249,7 @@ pub(in crate::api::studio::statistics) fn bridge_agent_snapshot(
         agent: bridge_agent_key(&value.agent),
         owner_epoch: value.owner_epoch.clone(),
         revision: value.revision,
+        committed_revision: value.committed_revision,
         updated_at: value.updated_at,
         active: value.active.as_ref().map(active),
         context: value

@@ -42,6 +42,7 @@ AgentStatisticsSnapshot agentSnapshotFromFrb(
   agent: agentKeyFromFrb(value.agent),
   ownerEpoch: value.ownerEpoch,
   revision: value.revision.toInt(),
+  committedRevision: value.committedRevision.toInt(),
   updatedAt: value.updatedAt.toInt(),
   active: value.active == null ? null : activeStatisticsFromFrb(value.active!),
   context: switch (value.context) {
@@ -141,6 +142,13 @@ AgentUsageTotals usageTotalsFromFrb(frb.BridgeAgentUsageTotals value) =>
       measured: tokenCountersFromFrb(value.measured),
       estimated: tokenCountersFromFrb(value.estimated),
       nativeApiAttempts: outcomeCountsFromFrb(value.nativeApiAttempts),
+      nativeInferenceCalls: knownCounterFromFrb(value.nativeInferenceCalls),
+      nativeCacheUsage: NativeCacheUsage(
+        sampleCount: value.nativeCacheUsage.sampleCount.toInt(),
+        inputTokens: value.nativeCacheUsage.inputTokens.toInt(),
+        readTokens: value.nativeCacheUsage.readTokens.toInt(),
+        incomplete: value.nativeCacheUsage.incomplete,
+      ),
       acpPrompts: outcomeCountsFromFrb(value.acpPrompts),
       knownInternalApiCalls: knownCounterFromFrb(value.knownInternalApiCalls),
     );

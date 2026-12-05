@@ -1734,6 +1734,11 @@ class DemoStudioTransport extends StudioTransport
         queue: PersistenceQueueSnapshot.empty(),
       );
 
+  ThreadRuntimeView? statisticsRuntime(String threadId) {
+    _ensureWorkspaceFixture();
+    return _workspaces[threadId]?.runtime;
+  }
+
   ThreadWorkspace _demoWorkspace(String threadId) {
     _ensureWorkspaceFixture();
     final workspace = _workspaces[threadId];

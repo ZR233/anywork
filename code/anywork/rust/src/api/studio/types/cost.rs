@@ -46,6 +46,7 @@ pub struct BridgeCostCoverage {
     pub unknown_records: u64,
     pub native_attempts: BridgeCostRecordCoverage,
     pub acp_prompts: BridgeCostRecordCoverage,
+    pub has_unresolved_reports: bool,
     pub session_reports: Vec<BridgeAcpCostScopeCoverage>,
     pub arithmetic_gap: bool,
     pub record_conflict: bool,

@@ -8,12 +8,10 @@ pub(super) const SESSION_ROLLUPS_TABLE: &str = "session_cost_rollups";
 pub(super) const TABLES: &[&str] = &[
     "tariff_snapshots",
     "cost_assessments",
-    "acp_cost_state",
     "acp_cost_reports",
     "acp_cost_owners",
     "acp_cost_deltas",
     "legacy_call_usage_summary",
-    "call_usage_summary",
     SESSION_ROLLUPS_TABLE,
 ];
 
@@ -96,23 +94,6 @@ pub(super) async fn introduce(db: &impl ConnectionTrait) -> Result<()> {
         CREATE INDEX acp_cost_reports_by_agent
             ON acp_cost_reports(session_id,agent_id,arrival);
         ALTER TABLE call_usage_summary RENAME TO legacy_call_usage_summary;
-        CREATE TABLE call_usage_summary (
-            session_id TEXT NOT NULL,
-            agent_id TEXT NOT NULL,
-            purpose_key TEXT NOT NULL,
-            cost_kind TEXT NOT NULL CHECK(cost_kind IN ('standard','actual')),
-            currency TEXT NOT NULL,
-            known_decimal TEXT,
-            estimated_decimal TEXT,
-            confirmed_decimal TEXT,
-            coverage_json TEXT,
-            completeness_json TEXT,
-            PRIMARY KEY(session_id,agent_id,purpose_key,cost_kind,currency),
-            CHECK((currency='' AND known_decimal IS NULL AND estimated_decimal IS NULL
-                   AND confirmed_decimal IS NULL AND coverage_json IS NOT NULL AND completeness_json IS NOT NULL)
-               OR (currency<>'' AND known_decimal IS NOT NULL
-                   AND coverage_json IS NULL AND completeness_json IS NULL))
-        ) WITHOUT ROWID;
         CREATE TABLE acp_cost_deltas (
             arrival INTEGER NOT NULL REFERENCES acp_cost_reports(arrival) ON DELETE CASCADE,
             ordinal INTEGER NOT NULL,
@@ -123,39 +104,10 @@ pub(super) async fn introduce(db: &impl ConnectionTrait) -> Result<()> {
     )
     .await?;
     backfill(db).await?;
-    for row in db
-        .query_all_raw(statement(
-            "SELECT DISTINCT session_id,agent_id FROM api_call_ledger
-         WHERE session_id IS NOT NULL AND agent_id IS NOT NULL",
-            vec![],
-        ))
-        .await?
-    {
-        let session_id: String = row.try_get("", "session_id")?;
-        let agent_id: String = row.try_get("", "agent_id")?;
-        let agent = CallAgentKey::new(session_id, agent_id)?;
-        let (key, reducer) = agent_read::agent_cost_reducer(db, &agent).await?;
-        summary::refresh_agent_material(db, &agent, &key, &reducer).await?;
-        summary::advance_projection_revision(db).await?;
-    }
-    for row in db
-        .query_all_raw(statement(
-            "SELECT DISTINCT root_thread_id FROM api_call_ledger
-         WHERE session_id IS NULL AND agent_id IS NULL",
-            vec![],
-        ))
-        .await?
-    {
-        let root: String = row.try_get("", "root_thread_id")?;
-        let agent = CallAgentKey::unbound(&root);
-        let (key, reducer) = agent_read::unbound_cost_reducer(db, &root).await?;
-        summary::refresh_agent_material(db, &agent, &key, &reducer).await?;
-    }
-    introduce_session_rollups(db).await
+    Ok(())
 }
 
-/// The table is derived from committed agent material; creation and population
-/// must run inside the migration or startup maintenance transaction.
+/// Initialize a pre-aggregate rollup outline during schema maintenance.
 pub(super) async fn introduce_session_rollups(db: &impl ConnectionTrait) -> Result<()> {
     db.execute_unprepared(
         "CREATE TABLE session_cost_rollups (
@@ -165,7 +117,7 @@ pub(super) async fn introduce_session_rollups(db: &impl ConnectionTrait) -> Resu
         ) WITHOUT ROWID;",
     )
     .await?;
-    summary::backfill_session_rollups(db).await
+    Ok(())
 }
 
 fn legacy_unknown() -> UsageCosts {
@@ -418,6 +370,7 @@ mod tests {
         let schema = sea_orm_migration::SchemaManager::new(&db);
         assert!(!schema.has_table("tariff_snapshots").await?);
         assert!(!schema.has_table("legacy_acp_cost_state").await?);
+        assert!(schema.has_table("acp_cost_owners").await?);
         assert!(schema.has_table("acp_cost_state").await?);
         db.execute_unprepared("DROP TABLE acp_cost_owners").await?;
         db.close().await?;
@@ -508,30 +461,41 @@ mod tests {
             .map(|row| row.try_get::<String>("", "amount_decimal"))
             .collect::<std::result::Result<Vec<_>, _>>()?;
         assert_eq!(amounts, ["0.2", "0.15"]);
-        let state = tx
-            .query_one_raw(statement(
-                "SELECT source_sequence,reported_decimal FROM acp_cost_state",
-                vec![],
-            ))
-            .await?
-            .context("ACP state")?;
-        assert_eq!(state.try_get::<i64>("", "source_sequence")?, 4);
-        assert_eq!(state.try_get::<String>("", "reported_decimal")?, "0.35");
-        summary::refresh_changed_sessions(
-            &tx,
-            std::iter::once(&agent),
-            &BTreeSet::from([agent.session_id.clone()]),
-        )
-        .await?;
+        let remote = fact(4, "0.35", 2)?.observation.session;
+        let state = agent_read::AgentCostState::load_remote_reports(&tx, &agent, &remote).await?;
+        let stream = state
+            .reducer
+            .acp_streams(&state.key)
+            .next()
+            .context("ACP head")?;
+        assert_eq!(stream.report.source_sequence, 4);
+        assert_eq!(stream.report.reported_amount.to_string(), "0.35");
+        let revision = summary::advance_projection_revision(&tx).await?;
+        let mut material = cost_material::CostBatch::default();
+        material
+            .apply_acp(
+                &tx,
+                &agent,
+                cost_material::AcpCostChange::Report(fact(4, "0.35", 2)?.observation.session),
+            )
+            .await?;
+        material.write(&tx, revision).await?;
         tx.commit().await?;
         reopened.close().await?;
 
         let rebuilt = CallsStore::prepare(&path).await?;
-        let summary = agent_read::read_agent_cost_rollups(&rebuilt.writer.db, &agent).await?;
+        let (_, summary, _, _) =
+            cost_material::read_agent_aggregate(&rebuilt.writer.db, &agent).await?;
         assert!(summary.standard.amounts.is_empty());
         assert_eq!(summary.actual.amounts[0].known_amount.to_string(), "0.35");
+        assert!(summary.actual.coverage.has_unresolved_reports);
+        let details = cost_material::read_report_details(
+            &rebuilt.writer.db,
+            pl_studio_statistics::CostScope::Global,
+        )
+        .await?;
         assert!(
-            summary.actual.coverage.session_reports[0]
+            details[0].1.actual.coverage.session_reports[0]
                 .unresolved_scope
                 .contains(&pl_studio_statistics::AcpCostGap::OutOfOrder)
         );
