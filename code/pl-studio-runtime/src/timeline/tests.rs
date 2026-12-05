@@ -14,46 +14,19 @@ use super::live_status_layer::{LiveStatusDataLayer, STREAMING_TEXT_COALESCE_INTE
 use super::meta_bus::MetaEventBus;
 use super::models::{
     ConversationEvent, LiveStatusPhase, MemberHeadKind, TimelineItem, TimelinePatch,
-    WorkGroupMember, WorkMemberDetail, WorkMemberHead,
+    WorkGroupMember, WorkMemberHead,
 };
 
 async fn member_detail(
     reader: &crate::history::HistoryReader,
     head: &WorkMemberHead,
 ) -> Result<WorkGroupMember> {
-    use base64::Engine as _;
-    let mut bytes = Vec::new();
-    loop {
-        match reader
-            .work_member_detail(head.reference.clone(), bytes.len() as u64)
-            .await?
-        {
-            WorkMemberDetail::Complete { member } => {
-                assert!(bytes.is_empty());
-                assert_eq!(member.id(), head.id);
-                return Ok(*member);
-            }
-            WorkMemberDetail::Fragment {
-                offset,
-                total_bytes,
-                bytes_base64,
-                next_offset,
-            } => {
-                assert_eq!(offset as usize, bytes.len());
-                assert!(bytes_base64.len() < 1024 * 1024);
-                bytes.extend(base64::engine::general_purpose::STANDARD.decode(bytes_base64)?);
-                if let Some(next) = next_offset {
-                    assert_eq!(next as usize, bytes.len());
-                    assert!(next > offset);
-                } else {
-                    assert_eq!(total_bytes as usize, bytes.len());
-                    let member: WorkGroupMember = serde_json::from_slice(&bytes)?;
-                    assert_eq!(member.id(), head.id);
-                    return Ok(member);
-                }
-            }
-        }
-    }
+    let detail = reader
+        .work_member_detail(head.reference.clone(), None)
+        .await?;
+    assert_eq!(detail.member.id(), head.id);
+    assert!(detail.next.is_none());
+    Ok(*detail.member)
 }
 
 fn make_text_event(
@@ -95,6 +68,10 @@ fn make_text_event(
         database_id,
     )?;
     let envelope = EventPayloadEnvelope {
+        head: None,
+        data_ref: None,
+        contents_ref: None,
+        has_content_catalog: false,
         contract: "anywork.event/1".into(),
         item_type: if entity_kind == HistoryEntityKind::Reasoning {
             "thinking".into()
@@ -180,6 +157,10 @@ fn make_tool_event(
     }
     let bodies = pack_bodies(&mut event, pending, database_id)?;
     let envelope = EventPayloadEnvelope {
+        head: None,
+        data_ref: None,
+        contents_ref: None,
+        has_content_catalog: false,
         contract: "anywork.event/1".into(),
         item_type: "tool".into(),
         meta: HistoryEventMeta {
@@ -662,12 +643,10 @@ async fn live_turns_use_committed_rows_and_match_the_reopened_timeline() -> Resu
     };
     assert_eq!(members.len(), 2);
     assert!(matches!(members[0].kind, MemberHeadKind::Reasoning { .. }));
-    let WorkMemberDetail::Complete { member } = feed
-        .read_work_member_detail(members[1].reference.clone(), 0)
+    let member = feed
+        .read_work_member_detail(members[1].reference.clone(), None)
         .await?
-    else {
-        anyhow::bail!("expected the small tool result in one response");
-    };
+        .member;
     assert!(matches!(
         &*member,
         WorkGroupMember::ToolCall { call_id, status, arguments: Some(args), result_preview: Some(res), .. }
@@ -2381,6 +2360,10 @@ fn live_status_preserves_structured_agent_file_change_and_skill_members() -> Res
         ev.occurred_at = Some(2_000);
         ev.entity_id = Some(entity_id.into());
         let envelope = EventPayloadEnvelope {
+            head: None,
+            data_ref: None,
+            contents_ref: None,
+            has_content_catalog: false,
             contract: "anywork.event/1".into(),
             item_type: item_type.into(),
             meta: HistoryEventMeta {
@@ -2689,7 +2672,7 @@ async fn work_members_page_by_first_occurrence_at_one_cut_with_batched_cross_gro
     assert!(
         reopened
             .reader()
-            .work_member_detail(members[0].reference.clone(), 0)
+            .work_member_detail(members[0].reference.clone(), None)
             .await
             .is_err()
     );
@@ -2852,18 +2835,19 @@ async fn work_page_keeps_typed_details_across_large_events_and_page_byte_limits(
             .iter()
             .zip(["large-call", "large-middle", "aggregate", "cross"])
     {
-        let detail = member_detail(&reader, member).await?;
+        let detail = reader
+            .work_member_detail(member.reference.clone(), None)
+            .await?;
         let WorkGroupMember::ToolCall {
             call_id,
             status,
             presentation_contract,
             started_at_ms,
             finished_at_ms,
-            wait_json,
             bodies,
             payload_json,
             ..
-        } = &detail
+        } = &*detail.member
         else {
             anyhow::bail!("expected a typed tool after folding {id}");
         };
@@ -2875,10 +2859,15 @@ async fn work_page_keeps_typed_details_across_large_events_and_page_byte_limits(
             (Some(1_000_100), Some(1_000_200))
         );
         if id == "large-call" {
-            assert_eq!(
-                serde_json::from_str::<serde_json::Value>(wait_json.as_deref().unwrap())?,
-                wait
-            );
+            let data = detail
+                .contents
+                .iter()
+                .find(|reference| reference.owner_event_id == "large-call-completed")
+                .context("terminal Data content")?;
+            let window =
+                super::TimelineDataLayer::read_body_window(&reader, data, 0, 65_536).await?;
+            assert_eq!(window.text.as_ref().map(String::len), Some(65_536));
+            assert!(window.text.unwrap().contains("legacyExtension"));
         }
         assert!(!payload_json.contains("legacyExtension"));
         for (key, expected) in [("tool.arguments", &arguments), ("tool.result", &result)] {
@@ -2964,19 +2953,42 @@ async fn oversized_file_change_preserves_known_detail_and_original_body() -> Res
         anyhow::bail!("file change head missing");
     };
     assert!(matches!(&head.kind, MemberHeadKind::FileChange { preview } if preview == path));
-    let detail = member_detail(&reader, head).await?;
+    let detail = reader
+        .work_member_detail(head.reference.clone(), None)
+        .await?;
     let WorkGroupMember::FileChange {
         summary,
         bodies,
         payload_json,
         ..
-    } = &detail
+    } = &*detail.member
     else {
         anyhow::bail!("file change must remain a typed work member");
     };
     assert_eq!(summary, path);
+    assert!(
+        serde_json::from_str::<EventPayloadEnvelope>(payload_json)?
+            .data
+            .is_null()
+    );
+    let [source] = detail.contents.as_slice() else {
+        anyhow::bail!("large original Data needs its own reference");
+    };
+    let original = crate::history::stream_body_reference(
+        &reader,
+        &crate::history::HistoryEventBodyRef {
+            database_id: source.database_id.clone(),
+            owner_event_id: source.owner_event_id.clone(),
+            body_id: source.body_id.clone(),
+            body_key: source.body_key.clone(),
+            byte_start: 0,
+            byte_length: source.byte_length,
+        },
+    )
+    .await?;
+    details["legacyExtension"] = "x".repeat(1_100_000).into();
     assert_eq!(
-        serde_json::from_str::<EventPayloadEnvelope>(payload_json)?.data,
+        serde_json::from_slice::<serde_json::Value>(&original)?,
         details
     );
     let [reference] = bodies.as_slice() else {
@@ -3067,14 +3079,16 @@ async fn oversized_member_details_keep_all_bodies_and_do_not_block_later_heads()
     for id in ["one-large-manifest", "merged-manifests", "after"] {
         let page =
             super::TimelineDataLayer::load_work_group_members(&reader, None, None, next, 1).await?;
-        let detail = member_detail(&reader, &page.members[0]).await?;
+        let detail = reader
+            .work_member_detail(page.members[0].reference.clone(), None)
+            .await?;
         let WorkGroupMember::ToolCall {
             call_id,
             status,
             bodies,
             presentation_contract,
             ..
-        } = &detail
+        } = &*detail.member
         else {
             anyhow::bail!("valid oversized member was not typed");
         };
@@ -3094,12 +3108,29 @@ async fn oversized_member_details_keep_all_bodies_and_do_not_block_later_heads()
             } else {
                 "extra-0-299-"
             };
-            let attachment = bodies
-                .iter()
-                .find(|body| body.body_key.starts_with(last_key))
-                .context("later attachment is reachable from the detail")?;
+            assert!(
+                !bodies
+                    .iter()
+                    .any(|body| body.body_key.starts_with(last_key))
+            );
+            let catalog = detail.catalogs.first().context("contents catalog")?;
+            let mut cursor = None;
+            let attachment = loop {
+                let page = reader.work_member_contents(catalog.clone(), cursor).await?;
+                if let Some(attachment) = page
+                    .contents
+                    .into_iter()
+                    .find(|body| body.body_key.starts_with(last_key))
+                {
+                    break attachment;
+                }
+                cursor = Some(
+                    page.next
+                        .context("later attachment is reachable from the catalog")?,
+                );
+            };
             let window =
-                super::TimelineDataLayer::read_body_window(&reader, attachment, 0, 2).await?;
+                super::TimelineDataLayer::read_body_window(&reader, &attachment, 0, 2).await?;
             assert_eq!(window.bytes_base64.as_deref(), Some("/wA="));
         }
         next = page.next;

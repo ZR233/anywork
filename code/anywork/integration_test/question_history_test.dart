@@ -729,10 +729,11 @@ Future<void> _expectParentProgram(
     for (final group in groups) {
       for (final head in (await lease.loadWorkGroupMembers(group)).members) {
         if (head.kind case ToolMemberHead(toolName: 'run_code')) {
-          final member = await lease.readWorkMember(
+          final detail = await lease.readWorkMember(
             head,
             isCurrent: () => true,
           );
+          final member = detail.member;
           if (member is WorkGroupToolCall && member.turnId == turnId) {
             programRows.add(member);
           }

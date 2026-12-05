@@ -667,6 +667,12 @@ class AppLocalizationsEn extends AppLocalizations {
   String get threadOpenAction => 'Open session';
 
   @override
+  String get timelineMemberData => 'Structured data';
+
+  @override
+  String get timelineMemberContentDirectory => 'Content directory';
+
+  @override
   String get timelineItemBodyLoad => 'Load full content';
 
   @override

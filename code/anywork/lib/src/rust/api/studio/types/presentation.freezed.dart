@@ -1583,10 +1583,10 @@ return fallback(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( String callId,  String toolName,  String status,  String? presentationContract,  int? exitCode,  List<String> forwardedCallIds,  bool presentsFiles)?  toolCall,TResult Function( String outcome,  String preview,  bool hasDetail)?  reasoning,TResult Function( String agentId,  String name,  String status,  String preview)?  agent,TResult Function( String preview)?  fileChange,TResult Function( String name,  String preview)?  skill,TResult Function( String eventId,  String eventKind,  String reason)?  fallback,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( String callId,  String toolName,  String status,  String? presentationContract,  String? previewJson)?  toolCall,TResult Function( String outcome,  String preview,  bool hasDetail)?  reasoning,TResult Function( String agentId,  String name,  String status,  String preview)?  agent,TResult Function( String preview)?  fileChange,TResult Function( String name,  String preview)?  skill,TResult Function( String eventId,  String eventKind,  String reason)?  fallback,required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case BridgeMemberHeadKind_ToolCall() when toolCall != null:
-return toolCall(_that.callId,_that.toolName,_that.status,_that.presentationContract,_that.exitCode,_that.forwardedCallIds,_that.presentsFiles);case BridgeMemberHeadKind_Reasoning() when reasoning != null:
+return toolCall(_that.callId,_that.toolName,_that.status,_that.presentationContract,_that.previewJson);case BridgeMemberHeadKind_Reasoning() when reasoning != null:
 return reasoning(_that.outcome,_that.preview,_that.hasDetail);case BridgeMemberHeadKind_Agent() when agent != null:
 return agent(_that.agentId,_that.name,_that.status,_that.preview);case BridgeMemberHeadKind_FileChange() when fileChange != null:
 return fileChange(_that.preview);case BridgeMemberHeadKind_Skill() when skill != null:
@@ -1609,10 +1609,10 @@ return fallback(_that.eventId,_that.eventKind,_that.reason);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( String callId,  String toolName,  String status,  String? presentationContract,  int? exitCode,  List<String> forwardedCallIds,  bool presentsFiles)  toolCall,required TResult Function( String outcome,  String preview,  bool hasDetail)  reasoning,required TResult Function( String agentId,  String name,  String status,  String preview)  agent,required TResult Function( String preview)  fileChange,required TResult Function( String name,  String preview)  skill,required TResult Function( String eventId,  String eventKind,  String reason)  fallback,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( String callId,  String toolName,  String status,  String? presentationContract,  String? previewJson)  toolCall,required TResult Function( String outcome,  String preview,  bool hasDetail)  reasoning,required TResult Function( String agentId,  String name,  String status,  String preview)  agent,required TResult Function( String preview)  fileChange,required TResult Function( String name,  String preview)  skill,required TResult Function( String eventId,  String eventKind,  String reason)  fallback,}) {final _that = this;
 switch (_that) {
 case BridgeMemberHeadKind_ToolCall():
-return toolCall(_that.callId,_that.toolName,_that.status,_that.presentationContract,_that.exitCode,_that.forwardedCallIds,_that.presentsFiles);case BridgeMemberHeadKind_Reasoning():
+return toolCall(_that.callId,_that.toolName,_that.status,_that.presentationContract,_that.previewJson);case BridgeMemberHeadKind_Reasoning():
 return reasoning(_that.outcome,_that.preview,_that.hasDetail);case BridgeMemberHeadKind_Agent():
 return agent(_that.agentId,_that.name,_that.status,_that.preview);case BridgeMemberHeadKind_FileChange():
 return fileChange(_that.preview);case BridgeMemberHeadKind_Skill():
@@ -1631,10 +1631,10 @@ return fallback(_that.eventId,_that.eventKind,_that.reason);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( String callId,  String toolName,  String status,  String? presentationContract,  int? exitCode,  List<String> forwardedCallIds,  bool presentsFiles)?  toolCall,TResult? Function( String outcome,  String preview,  bool hasDetail)?  reasoning,TResult? Function( String agentId,  String name,  String status,  String preview)?  agent,TResult? Function( String preview)?  fileChange,TResult? Function( String name,  String preview)?  skill,TResult? Function( String eventId,  String eventKind,  String reason)?  fallback,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( String callId,  String toolName,  String status,  String? presentationContract,  String? previewJson)?  toolCall,TResult? Function( String outcome,  String preview,  bool hasDetail)?  reasoning,TResult? Function( String agentId,  String name,  String status,  String preview)?  agent,TResult? Function( String preview)?  fileChange,TResult? Function( String name,  String preview)?  skill,TResult? Function( String eventId,  String eventKind,  String reason)?  fallback,}) {final _that = this;
 switch (_that) {
 case BridgeMemberHeadKind_ToolCall() when toolCall != null:
-return toolCall(_that.callId,_that.toolName,_that.status,_that.presentationContract,_that.exitCode,_that.forwardedCallIds,_that.presentsFiles);case BridgeMemberHeadKind_Reasoning() when reasoning != null:
+return toolCall(_that.callId,_that.toolName,_that.status,_that.presentationContract,_that.previewJson);case BridgeMemberHeadKind_Reasoning() when reasoning != null:
 return reasoning(_that.outcome,_that.preview,_that.hasDetail);case BridgeMemberHeadKind_Agent() when agent != null:
 return agent(_that.agentId,_that.name,_that.status,_that.preview);case BridgeMemberHeadKind_FileChange() when fileChange != null:
 return fileChange(_that.preview);case BridgeMemberHeadKind_Skill() when skill != null:
@@ -1651,22 +1651,14 @@ return fallback(_that.eventId,_that.eventKind,_that.reason);case _:
 
 
 class BridgeMemberHeadKind_ToolCall extends BridgeMemberHeadKind {
-  const BridgeMemberHeadKind_ToolCall({required this.callId, required this.toolName, required this.status, this.presentationContract, this.exitCode, required  List<String> forwardedCallIds, required this.presentsFiles}): _forwardedCallIds = forwardedCallIds,super._();
+  const BridgeMemberHeadKind_ToolCall({required this.callId, required this.toolName, required this.status, this.presentationContract, this.previewJson}): super._();
 
 
  final  String callId;
  final  String toolName;
  final  String status;
  final  String? presentationContract;
- final  int? exitCode;
- final  List<String> _forwardedCallIds;
- List<String> get forwardedCallIds {
-  if (_forwardedCallIds is EqualUnmodifiableListView) return _forwardedCallIds;
-  // ignore: implicit_dynamic_type
-  return EqualUnmodifiableListView(_forwardedCallIds);
-}
-
- final  bool presentsFiles;
+ final  String? previewJson;
 
 /// Create a copy of BridgeMemberHeadKind
 /// with the given fields replaced by the non-null parameter values.
@@ -1678,18 +1670,18 @@ $BridgeMemberHeadKind_ToolCallCopyWith<BridgeMemberHeadKind_ToolCall> get copyWi
 
 @override
 bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeMemberHeadKind_ToolCall&&(identical(other.callId, callId) || other.callId == callId)&&(identical(other.toolName, toolName) || other.toolName == toolName)&&(identical(other.status, status) || other.status == status)&&(identical(other.presentationContract, presentationContract) || other.presentationContract == presentationContract)&&(identical(other.exitCode, exitCode) || other.exitCode == exitCode)&&const DeepCollectionEquality().equals(other.forwardedCallIds, _forwardedCallIds)&&(identical(other.presentsFiles, presentsFiles) || other.presentsFiles == presentsFiles));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeMemberHeadKind_ToolCall&&(identical(other.callId, callId) || other.callId == callId)&&(identical(other.toolName, toolName) || other.toolName == toolName)&&(identical(other.status, status) || other.status == status)&&(identical(other.presentationContract, presentationContract) || other.presentationContract == presentationContract)&&(identical(other.previewJson, previewJson) || other.previewJson == previewJson));
 }
 
 
 @override
 int get hashCode {
-    return Object.hash(runtimeType,callId,toolName,status,presentationContract,exitCode,const DeepCollectionEquality().hash(_forwardedCallIds),presentsFiles);
+    return Object.hash(runtimeType,callId,toolName,status,presentationContract,previewJson);
 }
 
 @override
 String toString() {
-    return 'BridgeMemberHeadKind.toolCall(callId: $callId, toolName: $toolName, status: $status, presentationContract: $presentationContract, exitCode: $exitCode, forwardedCallIds: $forwardedCallIds, presentsFiles: $presentsFiles)';
+    return 'BridgeMemberHeadKind.toolCall(callId: $callId, toolName: $toolName, status: $status, presentationContract: $presentationContract, previewJson: $previewJson)';
 }
 
 
@@ -1700,7 +1692,7 @@ abstract mixin class $BridgeMemberHeadKind_ToolCallCopyWith<$Res> implements $Br
   factory $BridgeMemberHeadKind_ToolCallCopyWith(BridgeMemberHeadKind_ToolCall value, $Res Function(BridgeMemberHeadKind_ToolCall) _then) = _$BridgeMemberHeadKind_ToolCallCopyWithImpl;
 @useResult
 $Res call({
- String callId, String toolName, String status, String? presentationContract, int? exitCode, List<String> forwardedCallIds, bool presentsFiles
+ String callId, String toolName, String status, String? presentationContract, String? previewJson
 });
 
 
@@ -1717,16 +1709,14 @@ class _$BridgeMemberHeadKind_ToolCallCopyWithImpl<$Res>
 
 /// Create a copy of BridgeMemberHeadKind
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') $Res call({Object? callId = null,Object? toolName = null,Object? status = null,Object? presentationContract = freezed,Object? exitCode = freezed,Object? forwardedCallIds = null,Object? presentsFiles = null,}) {
+@pragma('vm:prefer-inline') $Res call({Object? callId = null,Object? toolName = null,Object? status = null,Object? presentationContract = freezed,Object? previewJson = freezed,}) {
   return _then(BridgeMemberHeadKind_ToolCall(
 callId: null == callId ? _self.callId : callId // ignore: cast_nullable_to_non_nullable
 as String,toolName: null == toolName ? _self.toolName : toolName // ignore: cast_nullable_to_non_nullable
 as String,status: null == status ? _self.status : status // ignore: cast_nullable_to_non_nullable
 as String,presentationContract: freezed == presentationContract ? _self.presentationContract : presentationContract // ignore: cast_nullable_to_non_nullable
-as String?,exitCode: freezed == exitCode ? _self.exitCode : exitCode // ignore: cast_nullable_to_non_nullable
-as int?,forwardedCallIds: null == forwardedCallIds ? _self._forwardedCallIds : forwardedCallIds // ignore: cast_nullable_to_non_nullable
-as List<String>,presentsFiles: null == presentsFiles ? _self.presentsFiles : presentsFiles // ignore: cast_nullable_to_non_nullable
-as bool,
+as String?,previewJson: freezed == previewJson ? _self.previewJson : previewJson // ignore: cast_nullable_to_non_nullable
+as String?,
   ));
 }
 
@@ -4375,317 +4365,6 @@ as String,eventKind: null == eventKind ? _self.eventKind : eventKind // ignore: 
 as String,reason: null == reason ? _self.reason : reason // ignore: cast_nullable_to_non_nullable
 as String,occurredAtMs: freezed == occurredAtMs ? _self.occurredAtMs : occurredAtMs // ignore: cast_nullable_to_non_nullable
 as PlatformInt64?,
-  ));
-}
-
-
-}
-
-/// @nodoc
-mixin _$BridgeWorkMemberDetail {
-
-
-
-
-
-@override
-bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeWorkMemberDetail);
-}
-
-
-@override
-int get hashCode => runtimeType.hashCode;
-
-@override
-String toString() {
-    return 'BridgeWorkMemberDetail()';
-}
-
-
-}
-
-/// @nodoc
-class $BridgeWorkMemberDetailCopyWith<$Res>  {
-$BridgeWorkMemberDetailCopyWith(BridgeWorkMemberDetail _, $Res Function(BridgeWorkMemberDetail) __);
-}
-
-
-/// Adds pattern-matching-related methods to [BridgeWorkMemberDetail].
-extension BridgeWorkMemberDetailPatterns on BridgeWorkMemberDetail {
-/// A variant of `map` that fallback to returning `orElse`.
-///
-/// It is equivalent to doing:
-/// ```dart
-/// switch (sealedClass) {
-///   case final Subclass value:
-///     return ...;
-///   case _:
-///     return orElse();
-/// }
-/// ```
-
-@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( BridgeWorkMemberDetail_Complete value)?  complete,TResult Function( BridgeWorkMemberDetail_Fragment value)?  fragment,required TResult orElse(),}){
-final _that = this;
-switch (_that) {
-case BridgeWorkMemberDetail_Complete() when complete != null:
-return complete(_that);case BridgeWorkMemberDetail_Fragment() when fragment != null:
-return fragment(_that);case _:
-  return orElse();
-
-}
-}
-/// A `switch`-like method, using callbacks.
-///
-/// Callbacks receives the raw object, upcasted.
-/// It is equivalent to doing:
-/// ```dart
-/// switch (sealedClass) {
-///   case final Subclass value:
-///     return ...;
-///   case final Subclass2 value:
-///     return ...;
-/// }
-/// ```
-
-@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( BridgeWorkMemberDetail_Complete value)  complete,required TResult Function( BridgeWorkMemberDetail_Fragment value)  fragment,}){
-final _that = this;
-switch (_that) {
-case BridgeWorkMemberDetail_Complete():
-return complete(_that);case BridgeWorkMemberDetail_Fragment():
-return fragment(_that);}
-}
-/// A variant of `map` that fallback to returning `null`.
-///
-/// It is equivalent to doing:
-/// ```dart
-/// switch (sealedClass) {
-///   case final Subclass value:
-///     return ...;
-///   case _:
-///     return null;
-/// }
-/// ```
-
-@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( BridgeWorkMemberDetail_Complete value)?  complete,TResult? Function( BridgeWorkMemberDetail_Fragment value)?  fragment,}){
-final _that = this;
-switch (_that) {
-case BridgeWorkMemberDetail_Complete() when complete != null:
-return complete(_that);case BridgeWorkMemberDetail_Fragment() when fragment != null:
-return fragment(_that);case _:
-  return null;
-
-}
-}
-/// A variant of `when` that fallback to an `orElse` callback.
-///
-/// It is equivalent to doing:
-/// ```dart
-/// switch (sealedClass) {
-///   case Subclass(:final field):
-///     return ...;
-///   case _:
-///     return orElse();
-/// }
-/// ```
-
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( BridgeWorkGroupMember member)?  complete,TResult Function( BigInt offset,  BigInt totalBytes,  String bytesBase64,  BigInt? nextOffset)?  fragment,required TResult orElse(),}) {final _that = this;
-switch (_that) {
-case BridgeWorkMemberDetail_Complete() when complete != null:
-return complete(_that.member);case BridgeWorkMemberDetail_Fragment() when fragment != null:
-return fragment(_that.offset,_that.totalBytes,_that.bytesBase64,_that.nextOffset);case _:
-  return orElse();
-
-}
-}
-/// A `switch`-like method, using callbacks.
-///
-/// As opposed to `map`, this offers destructuring.
-/// It is equivalent to doing:
-/// ```dart
-/// switch (sealedClass) {
-///   case Subclass(:final field):
-///     return ...;
-///   case Subclass2(:final field2):
-///     return ...;
-/// }
-/// ```
-
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( BridgeWorkGroupMember member)  complete,required TResult Function( BigInt offset,  BigInt totalBytes,  String bytesBase64,  BigInt? nextOffset)  fragment,}) {final _that = this;
-switch (_that) {
-case BridgeWorkMemberDetail_Complete():
-return complete(_that.member);case BridgeWorkMemberDetail_Fragment():
-return fragment(_that.offset,_that.totalBytes,_that.bytesBase64,_that.nextOffset);}
-}
-/// A variant of `when` that fallback to returning `null`
-///
-/// It is equivalent to doing:
-/// ```dart
-/// switch (sealedClass) {
-///   case Subclass(:final field):
-///     return ...;
-///   case _:
-///     return null;
-/// }
-/// ```
-
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( BridgeWorkGroupMember member)?  complete,TResult? Function( BigInt offset,  BigInt totalBytes,  String bytesBase64,  BigInt? nextOffset)?  fragment,}) {final _that = this;
-switch (_that) {
-case BridgeWorkMemberDetail_Complete() when complete != null:
-return complete(_that.member);case BridgeWorkMemberDetail_Fragment() when fragment != null:
-return fragment(_that.offset,_that.totalBytes,_that.bytesBase64,_that.nextOffset);case _:
-  return null;
-
-}
-}
-
-}
-
-/// @nodoc
-
-
-class BridgeWorkMemberDetail_Complete extends BridgeWorkMemberDetail {
-  const BridgeWorkMemberDetail_Complete({required this.member}): super._();
-
-
- final  BridgeWorkGroupMember member;
-
-/// Create a copy of BridgeWorkMemberDetail
-/// with the given fields replaced by the non-null parameter values.
-@JsonKey(includeFromJson: false, includeToJson: false)
-@pragma('vm:prefer-inline')
-$BridgeWorkMemberDetail_CompleteCopyWith<BridgeWorkMemberDetail_Complete> get copyWith => _$BridgeWorkMemberDetail_CompleteCopyWithImpl<BridgeWorkMemberDetail_Complete>(this, _$identity);
-
-
-
-@override
-bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeWorkMemberDetail_Complete&&(identical(other.member, member) || other.member == member));
-}
-
-
-@override
-int get hashCode {
-    return Object.hash(runtimeType,member);
-}
-
-@override
-String toString() {
-    return 'BridgeWorkMemberDetail.complete(member: $member)';
-}
-
-
-}
-
-/// @nodoc
-abstract mixin class $BridgeWorkMemberDetail_CompleteCopyWith<$Res> implements $BridgeWorkMemberDetailCopyWith<$Res> {
-  factory $BridgeWorkMemberDetail_CompleteCopyWith(BridgeWorkMemberDetail_Complete value, $Res Function(BridgeWorkMemberDetail_Complete) _then) = _$BridgeWorkMemberDetail_CompleteCopyWithImpl;
-@useResult
-$Res call({
- BridgeWorkGroupMember member
-});
-
-
-$BridgeWorkGroupMemberCopyWith<$Res> get member;
-
-}
-/// @nodoc
-class _$BridgeWorkMemberDetail_CompleteCopyWithImpl<$Res>
-    implements $BridgeWorkMemberDetail_CompleteCopyWith<$Res> {
-  _$BridgeWorkMemberDetail_CompleteCopyWithImpl(this._self, this._then);
-
-  final BridgeWorkMemberDetail_Complete _self;
-  final $Res Function(BridgeWorkMemberDetail_Complete) _then;
-
-/// Create a copy of BridgeWorkMemberDetail
-/// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') $Res call({Object? member = null,}) {
-  return _then(BridgeWorkMemberDetail_Complete(
-member: null == member ? _self.member : member // ignore: cast_nullable_to_non_nullable
-as BridgeWorkGroupMember,
-  ));
-}
-
-/// Create a copy of BridgeWorkMemberDetail
-/// with the given fields replaced by the non-null parameter values.
-@override
-@pragma('vm:prefer-inline')
-$BridgeWorkGroupMemberCopyWith<$Res> get member {
-
-  return $BridgeWorkGroupMemberCopyWith<$Res>(_self.member, (value) {
-    return _then(_self.copyWith(member: value));
-  });
-}
-}
-
-/// @nodoc
-
-
-class BridgeWorkMemberDetail_Fragment extends BridgeWorkMemberDetail {
-  const BridgeWorkMemberDetail_Fragment({required this.offset, required this.totalBytes, required this.bytesBase64, this.nextOffset}): super._();
-
-
- final  BigInt offset;
- final  BigInt totalBytes;
- final  String bytesBase64;
- final  BigInt? nextOffset;
-
-/// Create a copy of BridgeWorkMemberDetail
-/// with the given fields replaced by the non-null parameter values.
-@JsonKey(includeFromJson: false, includeToJson: false)
-@pragma('vm:prefer-inline')
-$BridgeWorkMemberDetail_FragmentCopyWith<BridgeWorkMemberDetail_Fragment> get copyWith => _$BridgeWorkMemberDetail_FragmentCopyWithImpl<BridgeWorkMemberDetail_Fragment>(this, _$identity);
-
-
-
-@override
-bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeWorkMemberDetail_Fragment&&(identical(other.offset, offset) || other.offset == offset)&&(identical(other.totalBytes, totalBytes) || other.totalBytes == totalBytes)&&(identical(other.bytesBase64, bytesBase64) || other.bytesBase64 == bytesBase64)&&(identical(other.nextOffset, nextOffset) || other.nextOffset == nextOffset));
-}
-
-
-@override
-int get hashCode {
-    return Object.hash(runtimeType,offset,totalBytes,bytesBase64,nextOffset);
-}
-
-@override
-String toString() {
-    return 'BridgeWorkMemberDetail.fragment(offset: $offset, totalBytes: $totalBytes, bytesBase64: $bytesBase64, nextOffset: $nextOffset)';
-}
-
-
-}
-
-/// @nodoc
-abstract mixin class $BridgeWorkMemberDetail_FragmentCopyWith<$Res> implements $BridgeWorkMemberDetailCopyWith<$Res> {
-  factory $BridgeWorkMemberDetail_FragmentCopyWith(BridgeWorkMemberDetail_Fragment value, $Res Function(BridgeWorkMemberDetail_Fragment) _then) = _$BridgeWorkMemberDetail_FragmentCopyWithImpl;
-@useResult
-$Res call({
- BigInt offset, BigInt totalBytes, String bytesBase64, BigInt? nextOffset
-});
-
-
-
-
-}
-/// @nodoc
-class _$BridgeWorkMemberDetail_FragmentCopyWithImpl<$Res>
-    implements $BridgeWorkMemberDetail_FragmentCopyWith<$Res> {
-  _$BridgeWorkMemberDetail_FragmentCopyWithImpl(this._self, this._then);
-
-  final BridgeWorkMemberDetail_Fragment _self;
-  final $Res Function(BridgeWorkMemberDetail_Fragment) _then;
-
-/// Create a copy of BridgeWorkMemberDetail
-/// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') $Res call({Object? offset = null,Object? totalBytes = null,Object? bytesBase64 = null,Object? nextOffset = freezed,}) {
-  return _then(BridgeWorkMemberDetail_Fragment(
-offset: null == offset ? _self.offset : offset // ignore: cast_nullable_to_non_nullable
-as BigInt,totalBytes: null == totalBytes ? _self.totalBytes : totalBytes // ignore: cast_nullable_to_non_nullable
-as BigInt,bytesBase64: null == bytesBase64 ? _self.bytesBase64 : bytesBase64 // ignore: cast_nullable_to_non_nullable
-as String,nextOffset: freezed == nextOffset ? _self.nextOffset : nextOffset // ignore: cast_nullable_to_non_nullable
-as BigInt?,
   ));
 }
 

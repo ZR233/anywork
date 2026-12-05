@@ -330,6 +330,7 @@ fn output(value: &ThreadToolOutput) -> ToolOutputDescriptor {
         attachments: value.attachments().to_vec(),
         exit_code: value.exit_code(),
         forwarded_call_ids: value.forwarded_call_ids().to_vec(),
+        display_head: value.display_head().cloned(),
     }
 }
 

@@ -679,23 +679,19 @@ sealed class MemberHeadKind {
 }
 
 final class ToolMemberHead extends MemberHeadKind {
-  ToolMemberHead({
+  const ToolMemberHead({
     required this.callId,
     required this.toolName,
     required this.status,
     this.presentationContract,
-    this.exitCode,
-    this.presentsFiles = false,
-    Iterable<String> forwardedCallIds = const [],
-  }) : forwardedCallIds = List.unmodifiable(forwardedCallIds);
+    this.preview,
+  });
 
   final String callId;
   final String toolName;
   final String status;
   final String? presentationContract;
-  final int? exitCode;
-  final bool presentsFiles;
-  final List<String> forwardedCallIds;
+  final Object? preview;
 }
 
 final class ReasoningMemberHead extends MemberHeadKind {
@@ -749,27 +745,25 @@ final class FallbackMemberHead extends MemberHeadKind {
   final String reason;
 }
 
-sealed class WorkMemberDetail {
-  const WorkMemberDetail();
-}
-
-final class CompleteWorkMemberDetail extends WorkMemberDetail {
-  const CompleteWorkMemberDetail(this.member);
-  final WorkGroupMember member;
-}
-
-/// A window of the UTF-8 JSON encoding of one merged [WorkGroupMember].
-final class WorkMemberDetailFragment extends WorkMemberDetail {
-  const WorkMemberDetailFragment({
-    required this.offset,
-    required this.totalBytes,
-    required this.bytesBase64,
-    this.nextOffset,
+final class WorkMemberDetail {
+  const WorkMemberDetail(
+    this.member, {
+    this.contents = const [],
+    this.catalogs = const [],
+    this.next,
   });
-  final int offset;
-  final int totalBytes;
-  final String bytesBase64;
-  final int? nextOffset;
+
+  final WorkGroupMember member;
+  final List<String> catalogs;
+  final List<BodyRef> contents;
+  final String? next;
+}
+
+final class WorkMemberContentPage {
+  const WorkMemberContentPage(this.contents, {this.next});
+
+  final List<BodyRef> contents;
+  final String? next;
 }
 
 sealed class WorkGroupMember {

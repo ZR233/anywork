@@ -50,9 +50,8 @@ pub enum MemberHeadKind {
         tool_name: String,
         status: String,
         presentation_contract: Option<String>,
-        exit_code: Option<i32>,
-        forwarded_call_ids: Vec<String>,
-        presents_files: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        preview: Option<serde_json::Value>,
     },
     Reasoning {
         outcome: String,
@@ -79,25 +78,21 @@ pub enum MemberHeadKind {
     },
 }
 
-/// A complete detail, or a bounded continuation of its typed encoding when the
-/// structured descriptor itself exceeds the one-response budget. Synopsis and
-/// content windows remain independent of this continuation.
+/// One bounded page of the selected member's detail and deferred content.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(
-    tag = "kind",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
-pub enum WorkMemberDetail {
-    Complete {
-        member: Box<WorkGroupMember>,
-    },
-    Fragment {
-        offset: u64,
-        total_bytes: u64,
-        bytes_base64: String,
-        next_offset: Option<u64>,
-    },
+#[serde(rename_all = "camelCase")]
+pub struct WorkMemberDetail {
+    pub member: Box<WorkGroupMember>,
+    pub contents: Vec<BodyRef>,
+    pub catalogs: Vec<String>,
+    pub next: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkMemberContentPage {
+    pub contents: Vec<BodyRef>,
+    pub next: Option<String>,
 }
 
 pub type TimelineItemId = String;

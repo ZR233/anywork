@@ -161,7 +161,8 @@ fn supplement_output(
         artifacts,
         output.exit_code(),
     )
-    .with_forwarded_call_ids(output.forwarded_call_ids().to_vec()))
+    .with_forwarded_call_ids(output.forwarded_call_ids().to_vec())
+    .with_display_head(output.display_head().cloned()))
 }
 
 fn project_invocation(
@@ -365,6 +366,13 @@ fn terminal(delivery: &ToolDelivery, at: i64) -> Result<ThreadToolState, Project
         super::delivery_attachments(delivery)?,
         resources,
         command_exit_code(delivery),
+    )
+    .with_display_head(
+        delivery
+            .output
+            .details()
+            .and_then(|details| details.get("displayHead"))
+            .cloned(),
     );
     Ok(match &delivery.outcome {
         ToolOutcome::Succeeded => {

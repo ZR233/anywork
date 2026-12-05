@@ -358,11 +358,11 @@ impl HistoryReader {
         self.run(move |reader| async move {
             demand.validate()?;
             let snapshot = reader.snapshot().await?;
-            let (cut, after_member, known_legacy) = match cursor {
+            let (cut, after_member) = match cursor {
                 None => {
                     let through =
                         before_seq.map_or(snapshot.head, |before| before.min(snapshot.head));
-                    (reader.inner.codec.cut(through)?, lower, None)
+                    (reader.inner.codec.cut(through)?, lower)
                 }
                 Some(cursor) => match reader.inner.codec.decode(&cursor)? {
                     Token::WorkMemberPage {
@@ -370,9 +370,8 @@ impl HistoryReader {
                         after_seq: saved_after,
                         before_seq: saved_before,
                         after_member,
-                        legacy,
                     } if (saved_after, saved_before) == (after_seq, before_seq) => {
-                        (cut, after_member, Some(legacy))
+                        (cut, after_member)
                     }
                     _ => return Err(HistoryError::InvalidCursor),
                 },
@@ -382,17 +381,12 @@ impl HistoryReader {
                 return Err(HistoryError::InvalidCursor);
             }
             let upper = before_seq.map_or(through, |before| (before - 1).min(through));
-            let legacy = match known_legacy {
-                Some(legacy) => legacy,
-                None => db::has_legacy_work(&snapshot.tx, lower, upper).await?,
-            };
             let anchors = db::work_member_anchors(
                 &snapshot.tx,
                 lower,
                 upper,
                 after_member,
                 demand.max_rows + 1,
-                legacy,
             )
             .await?;
             let count = anchors.len().min(demand.max_rows as usize);
@@ -438,7 +432,6 @@ impl HistoryReader {
                         position,
                         upper,
                         0,
-                        legacy,
                         db::WorkProjection::Head,
                     )
                     .await?;
@@ -480,7 +473,6 @@ impl HistoryReader {
                     lower,
                     upper,
                     first_seq: anchor.seq,
-                    legacy,
                 })?;
                 let next = (Some(anchor.seq) != anchors.last().map(|last| last.seq))
                     .then(|| {
@@ -489,7 +481,6 @@ impl HistoryReader {
                             after_seq,
                             before_seq,
                             after_member: anchor.seq,
-                            legacy,
                         })
                     })
                     .transpose()?;
@@ -526,82 +517,163 @@ impl HistoryReader {
     pub(crate) async fn work_member_detail(
         &self,
         reference: crate::timeline::WorkMemberRef,
-        offset: u64,
+        cursor: Option<String>,
     ) -> Result<crate::timeline::WorkMemberDetail> {
         use crate::timeline::{WorkMemberDetail, merge_work_group_member};
-        use base64::Engine as _;
-        // The fragment base64 and its envelope fit in the same 1 MiB response
-        // budget as an ordinary detail. Offset addresses the typed member DTO.
-        const DETAIL_BUDGET: u32 = 1024 * 1024;
-        const FRAGMENT_BYTES: usize = 512 * 1024;
+        // The smaller input budget leaves room for typed fields and JSON escaping
+        // when inline data is encoded for transport. Payload bytes never enter it.
+        const INPUT_BUDGET: u32 = 128 * 1024;
+        const OUTPUT_BUDGET: usize = 1024 * 1024;
         self.run(move |reader| async move {
-            let Token::WorkMember { through, lower, upper, first_seq, legacy } =
-                reader.inner.codec.decode(&reference)? else {
-                    return Err(HistoryError::InvalidCursor);
-                };
+            let Token::WorkMember {
+                through,
+                lower,
+                upper,
+                first_seq,
+            } = reader.inner.codec.decode(&reference)?
+            else {
+                return Err(HistoryError::InvalidCursor);
+            };
+            let after = match cursor {
+                Some(cursor) => match reader.inner.codec.decode(&cursor)? {
+                    Token::WorkMemberDetail {
+                        reference: owner,
+                        after,
+                    } if owner == reference && after >= first_seq && after < upper => after,
+                    _ => return Err(HistoryError::InvalidCursor),
+                },
+                None => lower,
+            };
             let snapshot = reader.snapshot().await?;
-            if through > snapshot.head || upper > through || first_seq <= lower || first_seq > upper {
+            if through > snapshot.head || upper > through || first_seq <= lower || first_seq > upper
+            {
                 return Err(HistoryError::InvalidCursor);
             }
-            let anchor = db::work_member_anchor(&snapshot.tx, first_seq).await?.ok_or_else(|| {
-                HistoryError::NotFound("work group member".into())
-            })?;
+            let anchor = db::work_member_anchor(&snapshot.tx, first_seq)
+                .await?
+                .ok_or_else(|| HistoryError::NotFound("work group member".into()))?;
             let ids = serde_json::to_string(&[&anchor.id])?;
+            let prior = if anchor.needs_prior && after == lower {
+                db::prior_work_calls(
+                    &snapshot.tx,
+                    &ids,
+                    lower,
+                    0,
+                    INPUT_BUDGET,
+                    db::WorkProjection::Detail,
+                )
+                .await?
+            } else {
+                Vec::new()
+            };
+            let rows = db::work_member_events(
+                &snapshot.tx,
+                &ids,
+                after,
+                upper,
+                INPUT_BUDGET,
+                db::WorkProjection::Detail,
+            )
+            .await?;
+            let next = match rows.last() {
+                Some(last) if last.has_more && last.record.seq < upper => {
+                    Some(reader.inner.codec.encode(Token::WorkMemberDetail {
+                        reference,
+                        after: last.record.seq,
+                    })?)
+                }
+                _ => None,
+            };
             let mut member = None;
+            let mut contents = Vec::new();
+            let mut catalogs = Vec::new();
             let mut read_rows = 0;
             let mut read_bytes = 0;
-            if anchor.needs_prior {
-                let rows = db::prior_work_calls(
-                    &snapshot.tx, &ids, lower, 0, DETAIL_BUDGET, db::WorkProjection::Detail,
-                ).await?;
-                for row in rows {
-                    read_rows += 1;
-                    read_bytes += row.record.payload_json.len();
-                    member = Some(read_work_member(row)?);
+            for row in prior.into_iter().chain(rows) {
+                read_rows += 1;
+                read_bytes += row.record.payload_json.len();
+                let owner = row.record.event_id.clone();
+                let (next_member, has_content_catalog) = read_work_member(row, &mut contents)?;
+                if has_content_catalog {
+                    catalogs.push(reader.inner.codec.encode(Token::MemberContents {
+                        event_id: owner,
+                        through,
+                    })?);
+                }
+                if let Some(previous) = &mut member {
+                    merge_work_group_member(previous, next_member);
+                } else {
+                    member = Some(next_member);
                 }
             }
-            let mut position = lower;
-            loop {
-                let rows = db::work_member_events(
-                    &snapshot.tx, &ids, position, upper, DETAIL_BUDGET, legacy, db::WorkProjection::Detail,
-                ).await?;
-                let more = rows.last().is_some_and(|row| row.has_more);
-                for row in rows {
-                    position = row.record.seq;
-                    read_rows += 1;
-                    read_bytes += row.record.payload_json.len();
-                    let next = read_work_member(row)?;
-                    if let Some(previous) = &mut member {
-                        merge_work_group_member(previous, next);
-                    } else {
-                        member = Some(next);
-                    }
-                }
-                if !more { break; }
-            }
-            let member = member.ok_or_else(|| HistoryError::NotFound("work group member".into()))?;
-            let bytes = serde_json::to_vec(&member)?;
-            let detail = if offset == 0 && bytes.len() + 29 <= DETAIL_BUDGET as usize {
-                WorkMemberDetail::Complete { member: Box::new(member) }
-            } else {
-                let start = usize::try_from(offset).map_err(|_| HistoryError::InvalidCursor)?;
-                if start >= bytes.len() || start % FRAGMENT_BYTES != 0 || bytes.len() + 29 <= DETAIL_BUDGET as usize {
-                    return Err(HistoryError::InvalidCursor);
-                }
-                let end = (start + FRAGMENT_BYTES).min(bytes.len());
-                WorkMemberDetail::Fragment {
-                    offset,
-                    total_bytes: bytes.len() as u64,
-                    bytes_base64: base64::engine::general_purpose::STANDARD.encode(&bytes[start..end]),
-                    next_offset: (end < bytes.len()).then_some(end as u64),
-                }
+            let member =
+                member.ok_or_else(|| HistoryError::NotFound("work group member".into()))?;
+            let detail = WorkMemberDetail {
+                member: Box::new(member),
+                contents,
+                catalogs,
+                next,
             };
+            let encoded_bytes = serde_json::to_vec(&detail)?.len();
+            if encoded_bytes > OUTPUT_BUDGET {
+                return Err(HistoryError::Integrity(
+                    "member detail exceeds the response budget".into(),
+                ));
+            }
             tracing::debug!(target: "conversation_work", work_detail_members = 1,
                 work_read_rows = read_rows, work_read_payload_bytes = read_bytes,
-                work_returned_bytes = serde_json::to_vec(&detail)?.len(), "history work member detail read");
+                work_returned_bytes = encoded_bytes, "history work member detail read");
             snapshot.tx.commit().await?;
             Ok(detail)
-        }).await
+        })
+        .await
+    }
+
+    pub(crate) async fn work_member_contents(
+        &self,
+        catalog: String,
+        cursor: Option<String>,
+    ) -> Result<crate::timeline::WorkMemberContentPage> {
+        let Token::MemberContents {
+            event_id,
+            through: _,
+        } = self.inner.codec.decode(&catalog)?
+        else {
+            return Err(HistoryError::InvalidCursor);
+        };
+        let page = self
+            .list_bodies(
+                event_id,
+                cursor,
+                HistoryDemand {
+                    max_rows: 32,
+                    max_bytes: 128 * 1024,
+                },
+            )
+            .await?;
+        Ok(crate::timeline::WorkMemberContentPage {
+            next: page.next,
+            contents: page
+                .entries
+                .into_iter()
+                .filter(|entry| {
+                    !matches!(
+                        entry.body_key.as_str(),
+                        super::EVENT_DATA | super::EVENT_CONTENTS
+                    )
+                })
+                .map(|entry| crate::timeline::BodyRef {
+                    database_id: entry.reference.database_id,
+                    body_id: entry.reference.body_id,
+                    owner_event_id: entry.reference.owner_event_id,
+                    body_key: entry.body_key,
+                    role: entry.role.as_str().into(),
+                    byte_length: entry.reference.byte_length,
+                    media_type: entry.media_type,
+                    inline_text: None,
+                })
+                .collect(),
+        })
     }
 
     pub async fn work_range_page(
@@ -1449,16 +1521,44 @@ fn work_prior_ids(anchors: &[db::WorkMemberAnchor]) -> Result<Option<String>> {
     }
 }
 
-fn read_work_member(mut row: db::WorkRecord) -> Result<crate::timeline::WorkGroupMember> {
+fn read_work_member(
+    mut row: db::WorkRecord,
+    contents: &mut Vec<crate::timeline::BodyRef>,
+) -> Result<(crate::timeline::WorkGroupMember, bool)> {
     use crate::timeline::member_decoder::{decode_history_work_member, fallback_work_group_member};
 
     let Ok(mut envelope) = decode_event_envelope(&row.record) else {
-        return Ok(fallback_work_group_member(
-            &row.record,
-            row.member_id,
-            "Invalid work event payload".into(),
+        return Ok((
+            fallback_work_group_member(
+                &row.record,
+                row.member_id,
+                "Invalid work event payload".into(),
+            ),
+            false,
         ));
     };
+    for reference in [&envelope.data_ref, &envelope.contents_ref]
+        .into_iter()
+        .flatten()
+    {
+        if reference.owner_event_id == row.record.event_id
+            && matches!(
+                reference.body_key.as_str(),
+                super::EVENT_DATA | super::EVENT_CONTENTS
+            )
+        {
+            contents.push(crate::timeline::BodyRef {
+                database_id: reference.database_id.clone(),
+                body_id: reference.body_id.clone(),
+                owner_event_id: reference.owner_event_id.clone(),
+                body_key: reference.body_key.clone(),
+                role: reference.body_key.clone(),
+                byte_length: reference.byte_length,
+                media_type: Some("application/json".into()),
+                inline_text: None,
+            });
+        }
+    }
     if let Some(call) = row.member_id.strip_prefix("call:")
         && row.record.call_id.as_deref().is_none_or(str::is_empty)
     {
@@ -1513,7 +1613,7 @@ fn read_work_member(mut row: db::WorkRecord) -> Result<crate::timeline::WorkGrou
             *payload_json = serde_json::to_string(&envelope)?;
         }
     }
-    Ok(member)
+    Ok((member, envelope.has_content_catalog))
 }
 
 fn require_public_body(body: &Body) -> Result<()> {

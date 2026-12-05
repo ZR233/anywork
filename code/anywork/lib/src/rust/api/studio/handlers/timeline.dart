@@ -59,9 +59,14 @@ abstract class BridgeConversationFeed implements RustOpaqueInterface {
     required int maxBytes,
   });
 
+  Future<BridgeWorkMemberContentPage> readWorkMemberContents({
+    required String catalog,
+    String? cursor,
+  });
+
   Future<BridgeWorkMemberDetail> readWorkMemberDetail({
     required String reference,
-    required BigInt offset,
+    String? cursor,
   });
 
   void requestClose();

@@ -139,6 +139,10 @@ fn text_original(
         database_id,
     )?;
     let envelope = EventPayloadEnvelope {
+        head: None,
+        data_ref: None,
+        contents_ref: None,
+        has_content_catalog: false,
         contract: "anywork.event/1".into(),
         item_type: "text".into(),
         meta,

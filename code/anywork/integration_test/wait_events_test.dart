@@ -213,7 +213,7 @@ void main() {
             if (head.kind case ToolMemberHead(callId: final id)
                 when id == process.callId && head.finishedAtMs != null) {
               matches.add(
-                await lease.readWorkMember(head, isCurrent: () => true)
+                (await lease.readWorkMember(head, isCurrent: () => true)).member
                     as WorkGroupToolCall,
               );
             }

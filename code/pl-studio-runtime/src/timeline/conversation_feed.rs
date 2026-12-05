@@ -365,12 +365,23 @@ impl ConversationFeed {
     pub async fn read_work_member_detail(
         &self,
         reference: WorkMemberRef,
-        offset: u64,
+        cursor: Option<String>,
     ) -> Result<WorkMemberDetail> {
         let reader = self.history_reader()?;
-        let detail = TimelineDataLayer::read_work_member_detail(&reader, reference, offset).await?;
+        let detail = TimelineDataLayer::read_work_member_detail(&reader, reference, cursor).await?;
         self.ensure_active()?;
         Ok(detail)
+    }
+
+    pub async fn read_work_member_contents(
+        &self,
+        catalog: String,
+        cursor: Option<String>,
+    ) -> Result<super::WorkMemberContentPage> {
+        let reader = self.history_reader()?;
+        let page = reader.work_member_contents(catalog, cursor).await?;
+        self.ensure_active()?;
+        Ok(page)
     }
 
     pub async fn reset_to_latest(&self, limit: u32) -> Result<TimelinePatch> {

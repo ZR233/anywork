@@ -54,26 +54,10 @@ Iterable<(WorkMemberHead, List<WorkMemberHead>)> historicalMemberRows(
 ) sync* {
   final hosts = _forwardingHosts([
     for (final member in members)
-      switch (member.kind) {
-        ToolMemberHead(
-          :final callId,
-          :final toolName,
-          :final presentationContract,
-          :final status,
-          :final exitCode,
-          :final forwardedCallIds,
-        ) =>
-          (
-            callId: callId,
-            lua: _isLuaExec(toolName, presentationContract),
-            successful:
-                const {'succeeded', 'completed'}.contains(status) &&
-                (exitCode == null || exitCode == 0),
-            terminal: _terminal(status),
-            forwarded: forwardedCallIds,
-          ),
-        _ => null,
-      },
+      if (member.kind case final ToolMemberHead tool)
+        _historicalForwardingFacts(tool)
+      else
+        null,
   ]);
   final details = <int, List<WorkMemberHead>>{};
   for (final MapEntry(key: parent, value: host) in hosts.entries) {
@@ -91,6 +75,51 @@ typedef _ForwardingFacts = ({
   bool terminal,
   List<String> forwarded,
 });
+
+_ForwardingFacts _historicalForwardingFacts(ToolMemberHead head) {
+  final lua = _isLuaExec(head.toolName, head.presentationContract);
+  final exitCode = historicalToolExitCode(head);
+  final preview = head.preview;
+  final relation = preview is Map ? preview['forwardedCallIds'] : null;
+  final ids = relation is List
+      ? relation.whereType<String>().toList()
+      : <String>[];
+  final verified =
+      relation is List &&
+      ids.length == relation.length &&
+      ids.length <= 64 &&
+      ids.toSet().length == ids.length &&
+      ids.every((id) => id.trim().isNotEmpty);
+  return (
+    callId: head.callId,
+    lua: lua,
+    successful:
+        const {'succeeded', 'completed'}.contains(head.status) &&
+        (exitCode == null || exitCode == 0),
+    terminal: _terminal(head.status),
+    forwarded: lua && verified ? ids : const [],
+  );
+}
+
+int? historicalToolExitCode(ToolMemberHead head) {
+  final preview = head.preview;
+  final code = preview is Map ? preview['exitCode'] : null;
+  return code is int ? code : null;
+}
+
+bool historicalToolPresentsFiles(MemberHeadKind kind) {
+  if (kind case ToolMemberHead(
+    presentationContract: 'builtin.show_files@1',
+    :final preview,
+    :final status,
+  )) {
+    return const {'succeeded', 'completed'}.contains(status) ||
+        (status == 'failed' &&
+            preview is Map &&
+            preview['hasOutputArtifacts'] == true);
+  }
+  return false;
+}
 
 _ForwardingFacts _liveForwardingFacts(WorkGroupToolCall member) {
   final lua = _isLuaExec(member.toolName, member.presentationContract);

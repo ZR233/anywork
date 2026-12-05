@@ -167,12 +167,16 @@ class _MembersState extends State<CompletionRunConnector>
             head: head,
             initiallyExpanded:
                 readAttachment != null &&
-                head.kind is ToolMemberHead &&
-                (head.kind as ToolMemberHead).presentsFiles,
+                historicalToolPresentsFiles(head.kind),
             forwardedCalls: forwardedCalls,
             isDisplayActive: () => isCurrent,
-            read: (head, isCurrent) =>
-                widget.content.readWorkMember(head, isCurrent: isCurrent),
+            read: (head, isCurrent, cursor) => widget.content.readWorkMember(
+              head,
+              isCurrent: isCurrent,
+              cursor: cursor,
+            ),
+            readCatalog: (catalog, cursor) =>
+                widget.content.readWorkMemberContents(catalog, cursor: cursor),
             bodyBuilder: widget.bodyBuilder,
             monotonicMicros: widget.monotonicMicros,
             onContentLayout: widget.onContentLayout,

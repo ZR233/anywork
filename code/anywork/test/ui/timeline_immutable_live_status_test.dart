@@ -304,13 +304,9 @@ void main() {
           seq: 5,
           name: 'Page two tool',
         );
-        feed.onReadWorkMember = (reference, _) async =>
-            CompleteWorkMemberDetail(
-              [
-                ...members,
-                pageTwo,
-              ].singleWhere((member) => member.id == reference),
-            );
+        feed.onReadWorkMember = (reference, _) async => WorkMemberDetail(
+          [...members, pageTwo].singleWhere((member) => member.id == reference),
+        );
         feed.onLoadMembers = (_, _, cursor) async => switch (cursor) {
           null => WorkGroupMemberPage(
             members: members.map(demoWorkMemberHead),
@@ -489,10 +485,10 @@ void main() {
     await tester.pump();
     await pumpClientUntil(
       tester,
-      () => feed.detailRequests.contains((parent.id, 0)),
+      () => feed.detailRequests.contains((parent.id, null)),
       'visible forwarding parent detail requested',
     );
-    expect(feed.detailRequests, [(first.id, 0), (parent.id, 0)]);
+    expect(feed.detailRequests, [(first.id, null), (parent.id, null)]);
     expect(find.text('exec · Completed'), findsNWidgets(2));
     expect(find.text('Original child result'), findsNWidgets(2));
     expect(lease.controller.messages, originalMessages);
@@ -970,11 +966,11 @@ void main() {
         () => feed.detailRequests.isNotEmpty,
         'single member detail requested',
       );
-      expect(feed.detailRequests, [('reasoning-2', 0)]);
+      expect(feed.detailRequests, [('reasoning-2', null)]);
       expect(feed.bodyRequests, isEmpty);
       await tester.tap(sealed);
       pendingDetail.complete(
-        const CompleteWorkMemberDetail(
+        const WorkMemberDetail(
           WorkGroupReasoning(
             id: 'reasoning-2',
             seq: 2,

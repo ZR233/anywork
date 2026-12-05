@@ -321,6 +321,8 @@
   "threadUnopenedTitle": "Session not opened yet",
   "threadUnopenedBody": "This session is only selected. Open it to load its current state and history; nothing resumes until you send a message.",
   "threadOpenAction": "Open session",
+  "timelineMemberData": "Structured data",
+  "timelineMemberContentDirectory": "Content directory",
   "timelineItemBodyLoad": "Load full content",
   "timelineItemBodyLoading": "Loading full content…",
   "timelineItemBodyPending": "Full content is not durable yet; retry shortly.",

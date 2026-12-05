@@ -9,6 +9,10 @@ struct PayloadValidationProbe {
     meta: Option<PayloadMetaProbe>,
     #[serde(default)]
     bodies: Vec<HistoryBodyManifestEntry>,
+    #[serde(default)]
+    data_ref: Option<HistoryEventBodyRef>,
+    #[serde(default)]
+    contents_ref: Option<HistoryEventBodyRef>,
 }
 
 #[derive(serde::Deserialize)]
@@ -220,6 +224,8 @@ pub(super) fn references(event: &HistoryEvent) -> (Vec<String>, Vec<HistoryEvent
         }
     }
     if let Ok(probe) = serde_json::from_str::<PayloadValidationProbe>(&event.payload_json) {
+        bodies.extend(probe.data_ref);
+        bodies.extend(probe.contents_ref);
         for entry in probe.bodies {
             if let Some(reference) = entry.reference {
                 bodies.push(reference);

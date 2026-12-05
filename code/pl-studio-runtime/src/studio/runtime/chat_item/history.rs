@@ -6,6 +6,126 @@ use crate::history::{
     milliseconds_from_seconds, pack_bodies,
 };
 use anyhow::Context as _;
+use serde_json::{Value, json};
+
+/// The existing chat presentation adapter prepares its own historical card
+/// input. The same adapter is applied once to supported legacy event material.
+pub(crate) fn history_display_head(
+    record: &crate::history::HistoryEventRecord,
+    envelope: &EventPayloadEnvelope,
+) -> Option<crate::history::EventDisplayHead> {
+    use crate::history::HistoryEntityKind as Kind;
+    use crate::timeline::member_decoder::{
+        agent_labels, agent_status, file_label, reasoning_outcome, skill_labels, tool_status,
+    };
+    let meta = &envelope.meta;
+    let data = &envelope.data;
+    let (status, preview) = match meta.entity_kind {
+        Kind::ToolCall | Kind::Interaction => {
+            let status = tool_status(&record.kind, &meta.state, data);
+            let output = &data["state"]["output"];
+            let mut preview = serde_json::Map::new();
+            if let Some(exit_code) = output["exitCode"].as_i64() {
+                preview.insert("exitCode".into(), json!(exit_code));
+            }
+            if let Some(ids) = output["forwardedCallIds"].as_array()
+                && ids.len() <= 64
+                && ids.iter().enumerate().all(|(index, value)| {
+                    value.as_str().is_some_and(|id| !id.trim().is_empty())
+                        && !ids[..index].contains(value)
+                })
+            {
+                preview.insert("forwardedCallIds".into(), Value::Array(ids.clone()));
+            }
+            if meta.presentation_contract.as_deref()
+                == Some(pl_tool::file_display::FILE_DISPLAY_PRESENTATION)
+                && envelope
+                    .bodies
+                    .iter()
+                    .any(|body| body.key == TOOL_OUTPUT_ARTIFACTS_FIELD)
+            {
+                preview.insert("hasOutputArtifacts".into(), Value::Bool(true));
+            }
+            let preview = output
+                .get("displayHead")
+                .cloned()
+                .or_else(|| (!preview.is_empty()).then_some(Value::Object(preview)));
+            (status, preview)
+        }
+        Kind::Reasoning => {
+            let summary = envelope
+                .bodies
+                .iter()
+                .find(|entry| entry.role == HistoryBodyRole::ReasoningSummary.as_str())
+                .and_then(|entry| entry.inline_text.as_deref());
+            let reason = json!({
+                "summary": summary.map(|text| text.chars().take(120).collect::<String>()),
+                "hasBody": envelope.bodies.iter().any(|entry| entry.role == "body"),
+            });
+            (
+                reasoning_outcome(&record.kind, &meta.state, data),
+                Some(reason),
+            )
+        }
+        Kind::Agent => {
+            let (id, name, summary) = agent_labels(record, data, &meta.entity_id);
+            let preview = json!({"agentId": id, "name": name, "summary": summary});
+            (agent_status(&record.kind, &meta.state, data), Some(preview))
+        }
+        Kind::FileChange => ("", Some(json!({"summary": file_label(data)}))),
+        Kind::Skill => {
+            let (name, summary) = skill_labels(data);
+            ("", Some(json!({"name": name, "summary": summary})))
+        }
+        _ => return None,
+    };
+    Some(crate::history::EventDisplayHead {
+        status: status.to_owned(),
+        preview,
+    })
+}
+
+pub(crate) fn prepare_product_history(
+    event: &mut HistoryEvent,
+    database_id: &str,
+    mut envelope: EventPayloadEnvelope,
+) -> crate::history::Result<()> {
+    if envelope.head.is_none() {
+        envelope.head = history_display_head(&event.to_record(), &envelope);
+    }
+    if envelope.meta.entity_id.is_empty() {
+        return Err(crate::history::HistoryError::InvalidEvent(
+            "product history requires an entity identity".into(),
+        ));
+    }
+    if event.entity_id.as_deref().is_none_or(str::is_empty) {
+        event.entity_id = Some(envelope.meta.entity_id.clone());
+    }
+    if event.call_id.as_deref().is_none_or(str::is_empty)
+        && matches!(
+            envelope.meta.entity_kind,
+            crate::history::HistoryEntityKind::ToolCall
+                | crate::history::HistoryEntityKind::Interaction
+        )
+    {
+        event.call_id = Some(
+            envelope
+                .meta
+                .tool
+                .as_ref()
+                .map(|tool| tool.call_id.as_str())
+                .filter(|call| !call.is_empty())
+                .unwrap_or(&envelope.meta.entity_id)
+                .to_owned(),
+        );
+    }
+    if let Some(tool) = &mut envelope.meta.tool
+        && let Some(call) = &event.call_id
+    {
+        tool.call_id.clone_from(call);
+    }
+    crate::history::prepare_event_envelope(event, database_id, envelope)
+}
 
 fn role(key: &str, presentation_contract: Option<&str>) -> HistoryBodyRole {
     match atom_content_role_by_key(key) {
@@ -134,6 +254,10 @@ pub(crate) fn build_event_from_draft(
         .or_else(|| atom.turn_id.clone());
 
     let envelope = EventPayloadEnvelope {
+        head: None,
+        data_ref: None,
+        contents_ref: None,
+        has_content_catalog: false,
         contract: "anywork.event/1".into(),
         item_type,
         meta: event_meta(atom, presentation_contract, single_visibility)?,
@@ -143,8 +267,7 @@ pub(crate) fn build_event_from_draft(
         turn_id,
         captured_at: None,
     };
-    event.payload_schema = "anywork.event/1".into();
-    event.payload_json = serde_json::to_string(&envelope)?;
+    prepare_product_history(event, database_id, envelope)?;
     Ok(())
 }
 
@@ -196,6 +319,10 @@ pub(crate) fn build_active_tool_event(
     }
     let manifest = pack_bodies(event, pending, database_id)?;
     let envelope = EventPayloadEnvelope {
+        head: None,
+        data_ref: None,
+        contents_ref: None,
+        has_content_catalog: false,
         contract: "anywork.event/1".into(),
         item_type,
         meta: event_meta(atom, presentation_contract, None)?,
@@ -205,8 +332,7 @@ pub(crate) fn build_active_tool_event(
         turn_id: atom.turn_id.clone(),
         captured_at: event.occurred_at,
     };
-    event.payload_schema = "anywork.event/1".into();
-    event.payload_json = serde_json::to_string(&envelope)?;
+    prepare_product_history(event, database_id, envelope)?;
     Ok(())
 }
 
@@ -215,8 +341,13 @@ pub(crate) fn build_active_state_event(
     atom: &crate::ChatAtom,
     item_type: &str,
     data: serde_json::Value,
+    database_id: &str,
 ) -> Result<()> {
     let envelope = EventPayloadEnvelope {
+        head: None,
+        data_ref: None,
+        contents_ref: None,
+        has_content_catalog: false,
         contract: "anywork.event/1".into(),
         item_type: item_type.to_owned(),
         meta: event_meta(atom, None, None)?,
@@ -226,16 +357,20 @@ pub(crate) fn build_active_state_event(
         turn_id: atom.turn_id.clone(),
         captured_at: event.occurred_at,
     };
-    event.payload_schema = "anywork.event/1".into();
-    event.payload_json = serde_json::to_string(&envelope)?;
+    prepare_product_history(event, database_id, envelope)?;
     Ok(())
 }
 
 pub(crate) fn build_connection_event(
     event: &mut HistoryEvent,
     data: serde_json::Value,
+    database_id: &str,
 ) -> Result<()> {
     let envelope = EventPayloadEnvelope {
+        head: None,
+        data_ref: None,
+        contents_ref: None,
+        has_content_catalog: false,
         contract: "anywork.event/1".into(),
         item_type: "connection".into(),
         meta: HistoryEventMeta {
@@ -263,7 +398,6 @@ pub(crate) fn build_connection_event(
         captured_at: None,
     };
     event.entity_id = Some(event.event_id.clone());
-    event.payload_schema = "anywork.event/1".into();
-    event.payload_json = serde_json::to_string(&envelope)?;
+    prepare_product_history(event, database_id, envelope)?;
     Ok(())
 }

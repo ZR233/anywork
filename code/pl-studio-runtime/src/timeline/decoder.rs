@@ -50,7 +50,10 @@ pub fn decode_boundary_item(record: &HistoryEventRecord) -> TimelineItem {
     let occurred_at_ms = record.occurred_at.or(Some(record.recorded_at));
     let turn_id = record.turn_id.clone();
 
-    if record.payload_schema != "anywork.event/1" {
+    if !matches!(
+        record.payload_schema.as_str(),
+        crate::history::EVENT_SCHEMA | "anywork.event/1"
+    ) {
         return fallback_boundary(
             record,
             format!("unsupported payload_schema {}", record.payload_schema),

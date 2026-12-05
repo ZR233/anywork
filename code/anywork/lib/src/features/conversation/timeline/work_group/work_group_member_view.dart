@@ -15,6 +15,7 @@ import 'items/tool_member_item.dart';
 import '../state/chat_item_presentation.dart';
 import 'work_group_member_adapter.dart';
 import 'work_group_member_registry.dart';
+import 'work_group_presentation.dart';
 
 /// 实时工作组与历史工作组唯一的统一成员条目视图。
 class WorkGroupMemberView extends StatelessWidget {
@@ -110,6 +111,7 @@ class HistoricalWorkMemberView extends StatefulWidget {
   const HistoricalWorkMemberView({
     required this.head,
     required this.read,
+    required this.readCatalog,
     required this.isDisplayActive,
     this.forwardedCalls = const [],
     this.initiallyExpanded = false,
@@ -121,7 +123,13 @@ class HistoricalWorkMemberView extends StatefulWidget {
   });
 
   final WorkMemberHead head;
-  final Future<WorkGroupMember> Function(WorkMemberHead, bool Function()) read;
+  final Future<WorkMemberDetail> Function(
+    WorkMemberHead,
+    bool Function(),
+    String?,
+  )
+  read;
+  final Future<WorkMemberContentPage> Function(String, String?) readCatalog;
   final bool Function() isDisplayActive;
   final List<WorkMemberHead> forwardedCalls;
   final bool initiallyExpanded;
@@ -135,7 +143,7 @@ class HistoricalWorkMemberView extends StatefulWidget {
 }
 
 class _HistoricalWorkMemberState extends State<HistoricalWorkMemberView> {
-  Future<AsyncSnapshot<WorkGroupMember>>? _detail;
+  Future<AsyncSnapshot<WorkMemberDetail>>? _detail;
   ScrollPosition? _scroll;
   int _request = 0;
   late bool _expanded = widget.initiallyExpanded;
@@ -197,7 +205,7 @@ class _HistoricalWorkMemberState extends State<HistoricalWorkMemberView> {
     _detail = null;
   }
 
-  void _load() {
+  void _load([String? cursor]) {
     final request = ++_request;
     final reference = widget.head.reference;
     bool isCurrent() =>
@@ -207,10 +215,10 @@ class _HistoricalWorkMemberState extends State<HistoricalWorkMemberView> {
         widget.isDisplayActive();
     _detail = () async {
       try {
-        final member = await widget.read(widget.head, isCurrent);
+        final member = await widget.read(widget.head, isCurrent, cursor);
         return AsyncSnapshot.withData(ConnectionState.done, member);
       } catch (error, stack) {
-        return AsyncSnapshot<WorkGroupMember>.withError(
+        return AsyncSnapshot<WorkMemberDetail>.withError(
           ConnectionState.done,
           error,
           stack,
@@ -259,50 +267,78 @@ class _HistoricalWorkMemberState extends State<HistoricalWorkMemberView> {
                   ),
                 );
               }
-              final member = detail.data!;
-              return TimelineBodyReadIntent(
-                child: WorkGroupMemberView(
-                  member: member,
-                  detailsOnly: true,
-                  bodyBuilder: widget.bodyBuilder,
-                  attachmentBuilder: widget.attachmentBuilder,
-                  isDisplayActive: widget.isDisplayActive,
-                  monotonicMicros: widget.monotonicMicros,
-                  onContentLayout: widget.onContentLayout,
-                  additionalContentBuilder: widget.forwardedCalls.isEmpty
-                      ? null
-                      : (_) => Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            for (final parent in widget.forwardedCalls)
-                              HistoricalWorkMemberView(
-                                key: ValueKey(parent.id),
-                                head: parent,
-                                read: widget.read,
-                                isDisplayActive: widget.isDisplayActive,
-                                initiallyExpanded: true,
-                                bodyBuilder: widget.bodyBuilder,
-                                attachmentBuilder: widget.attachmentBuilder,
-                                monotonicMicros: widget.monotonicMicros,
-                                onContentLayout: widget.onContentLayout,
-                              ),
-                          ],
-                        ),
-                ),
+              final page = detail.data!;
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  TimelineBodyReadIntent(
+                    child: WorkGroupMemberView(
+                      member: page.member,
+                      detailsOnly: true,
+                      bodyBuilder: widget.bodyBuilder,
+                      attachmentBuilder: widget.attachmentBuilder,
+                      isDisplayActive: widget.isDisplayActive,
+                      monotonicMicros: widget.monotonicMicros,
+                      onContentLayout: widget.onContentLayout,
+                      additionalContentBuilder: widget.forwardedCalls.isEmpty
+                          ? null
+                          : (_) => Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                for (final parent in widget.forwardedCalls)
+                                  HistoricalWorkMemberView(
+                                    key: ValueKey(parent.id),
+                                    head: parent,
+                                    read: widget.read,
+                                    readCatalog: widget.readCatalog,
+                                    isDisplayActive: widget.isDisplayActive,
+                                    initiallyExpanded: true,
+                                    bodyBuilder: widget.bodyBuilder,
+                                    attachmentBuilder: widget.attachmentBuilder,
+                                    monotonicMicros: widget.monotonicMicros,
+                                    onContentLayout: widget.onContentLayout,
+                                  ),
+                              ],
+                            ),
+                    ),
+                  ),
+                  for (final reference in page.contents)
+                    _memberContentWindow(
+                      head.id,
+                      reference,
+                      reference.bodyKey == 'history.event.contents'
+                          ? l10n.timelineMemberContentDirectory
+                          : l10n.timelineMemberData,
+                    ),
+                  for (final catalog in page.catalogs)
+                    _MemberCatalog(
+                      key: ValueKey(catalog),
+                      itemId: head.id,
+                      read: (cursor) => widget.readCatalog(catalog, cursor),
+                    ),
+                  if (page.next case final next?)
+                    TextButton(
+                      onPressed: () => setState(() => _load(next)),
+                      child: Text(
+                        MaterialLocalizations.of(context).nextPageTooltip,
+                      ),
+                    ),
+                ],
               );
             },
           );
     switch (head.kind) {
-      case ToolMemberHead(presentsFiles: true)
-          when widget.attachmentBuilder != null:
+      case final ToolMemberHead tool
+          when historicalToolPresentsFiles(tool) &&
+              widget.attachmentBuilder != null:
         return _detail == null ? const SizedBox(height: 28) : body;
       case ToolMemberHead(
-        :final callId,
-        :final toolName,
-        :final status,
-        :final presentationContract,
-        :final exitCode,
-      ):
+            :final callId,
+            :final toolName,
+            :final status,
+            :final presentationContract,
+          ) &&
+          final ToolMemberHead tool:
         return TimelineToolItemView(
           item: TimelineToolPresentation(
             id: head.id,
@@ -314,7 +350,7 @@ class _HistoricalWorkMemberState extends State<HistoricalWorkMemberView> {
             output: '',
             createdAt: _time(head.startedAtMs),
             completedAt: _time(head.finishedAtMs),
-            exitCode: exitCode,
+            exitCode: historicalToolExitCode(tool),
           ),
           workGroupMember: true,
           staticObservation: true,
@@ -382,4 +418,80 @@ class _HistoricalWorkMemberState extends State<HistoricalWorkMemberView> {
 
   DateTime? _time(int? value) =>
       value == null ? null : DateTime.fromMillisecondsSinceEpoch(value);
+}
+
+Widget _memberContentWindow(String item, BodyRef reference, String label) =>
+    TimelineBodyReadIntent(
+      key: ValueKey(reference.bodyId),
+      enabled: false,
+      child: TimelineFeedBodyConnector(
+        itemId: item,
+        reference: reference,
+        label: label,
+        witness: (_, child) => child,
+      ),
+    );
+
+class _MemberCatalog extends StatefulWidget {
+  const _MemberCatalog({required this.itemId, required this.read, super.key});
+
+  final String itemId;
+  final Future<WorkMemberContentPage> Function(String?) read;
+
+  @override
+  State<_MemberCatalog> createState() => _MemberCatalogState();
+}
+
+class _MemberCatalogState extends State<_MemberCatalog> {
+  Future<WorkMemberContentPage>? _load;
+  String? _cursor;
+
+  void _read(String? cursor) => setState(() {
+    _cursor = cursor;
+    _load = widget.read(cursor);
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    if (_load == null) {
+      return TextButton(
+        onPressed: () => _read(null),
+        child: Text(l10n.timelineMemberContentDirectory),
+      );
+    }
+    return FutureBuilder(
+      future: _load,
+      builder: (context, snapshot) {
+        if (snapshot.connectionState == ConnectionState.waiting) {
+          return const LinearProgressIndicator(minHeight: 1);
+        }
+        if (snapshot.hasError) {
+          return TextButton(
+            onPressed: () => _read(_cursor),
+            child: Text('${l10n.timelineItemBodyRetry} · ${snapshot.error}'),
+          );
+        }
+        final page = snapshot.data!;
+        final localizations = MaterialLocalizations.of(context);
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (final body in page.contents)
+              _memberContentWindow(widget.itemId, body, body.bodyKey),
+            if (_cursor != null)
+              TextButton(
+                onPressed: () => _read(null),
+                child: Text(localizations.firstPageTooltip),
+              ),
+            if (page.next case final next?)
+              TextButton(
+                onPressed: () => _read(next),
+                child: Text(localizations.nextPageTooltip),
+              ),
+          ],
+        );
+      },
+    );
+  }
 }

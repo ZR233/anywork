@@ -82,7 +82,11 @@ pub(super) async fn revision(db: &impl ConnectionTrait) -> Result<i64> {
         .ok_or_else(|| HistoryError::Integrity("history maintenance revision is missing".into()))?;
     let version: i64 = row.try_get("", "user_version")?;
     match version {
-        0 | MANIFEST_REVISION | CURRENT_REVISION | super::tool_results::REVISION => Ok(version),
+        0
+        | MANIFEST_REVISION
+        | CURRENT_REVISION
+        | super::tool_results::REVISION
+        | super::event_envelope::REVISION => Ok(version),
         _ => Err(HistoryError::Integrity(format!(
             "unsupported history maintenance revision {version}"
         ))),

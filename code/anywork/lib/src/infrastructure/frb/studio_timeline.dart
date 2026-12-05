@@ -58,13 +58,23 @@ final class FrbConversationFeedHandle
   @override
   Future<WorkMemberDetail> readWorkMemberDetail({
     required String reference,
-    int offset = 0,
+    String? cursor,
   }) => _raw._guardedCall(
-    () => _raw.handle.readWorkMemberDetail(
-      reference: reference,
-      offset: BigInt.from(offset),
-    ),
+    () =>
+        _raw.handle.readWorkMemberDetail(reference: reference, cursor: cursor),
     _workMemberDetailFromFrb,
+  );
+
+  @override
+  Future<WorkMemberContentPage> readWorkMemberContents({
+    required String catalog,
+    String? cursor,
+  }) => _raw._guardedCall(
+    () => _raw.handle.readWorkMemberContents(catalog: catalog, cursor: cursor),
+    (page) => WorkMemberContentPage(
+      page.contents.map(_bodyRefFromFrb).toList(growable: false),
+      next: page.next,
+    ),
   );
 
   @override

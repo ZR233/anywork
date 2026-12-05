@@ -905,8 +905,14 @@ class _SubmissionConversationFeed implements ConversationFeedHandle {
   @override
   Future<WorkMemberDetail> readWorkMemberDetail({
     required String reference,
-    int offset = 0,
-  }) => original.readWorkMemberDetail(reference: reference, offset: offset);
+    String? cursor,
+  }) => original.readWorkMemberDetail(reference: reference, cursor: cursor);
+
+  @override
+  Future<WorkMemberContentPage> readWorkMemberContents({
+    required String catalog,
+    String? cursor,
+  }) => original.readWorkMemberContents(catalog: catalog, cursor: cursor);
 
   @override
   Future<BodyWindow> readBodyWindow({

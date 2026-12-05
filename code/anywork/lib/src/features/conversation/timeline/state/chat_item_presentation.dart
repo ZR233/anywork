@@ -97,6 +97,7 @@ final class ChatItemPresentation {
   }) {
     if (payloadSchema != null &&
         payloadSchema != 'anywork.event/1' &&
+        payloadSchema != 'anywork.event/2' &&
         payloadSchema != 'anywork.chat/1') {
       return ChatItemPresentation(
         id: id,
@@ -115,7 +116,7 @@ final class ChatItemPresentation {
       }
       final contract = json['contract'];
       final type = json['type'];
-      final data = json['data'];
+      final rawData = json['data'];
       if (contract != 'anywork.chat/1' && contract != 'anywork.event/1') {
         return ChatItemPresentation(
           id: id,
@@ -127,9 +128,6 @@ final class ChatItemPresentation {
           diagnostic: contract is String ? '不支持的载荷契约: $contract' : null,
         );
       }
-      if (type is! String || data is! Map<String, dynamic>) {
-        throw const FormatException('Payload type/data is invalid');
-      }
       final rawMeta = json['meta'];
       if (contract == 'anywork.event/1' &&
           rawMeta != null &&
@@ -137,6 +135,33 @@ final class ChatItemPresentation {
         throw const FormatException('Payload meta must be an object');
       }
       final meta = rawMeta is Map<String, dynamic> ? rawMeta : null;
+      final Map<String, dynamic> data;
+      if (rawData is Map<String, dynamic>) {
+        data = rawData;
+      } else if (contract == 'anywork.event/1' && json['dataRef'] is Map) {
+        // Only public status and invocation identity are needed to open an
+        // existing tool card. The author's Data still has its own reader.
+        final head = json['head'];
+        final tool = meta?['tool'];
+        data = {
+          if (tool is Map)
+            'invocation': {
+              'toolCallId': tool['callId'],
+              'name': tool['name'],
+              'presentationContract': meta?['presentationContract'],
+            },
+          if (head is Map)
+            'state': {
+              'kind': head['status'],
+              if (head['preview'] case final Map preview) 'output': preview,
+            },
+        };
+      } else {
+        throw const FormatException('Payload data is invalid');
+      }
+      if (type is! String) {
+        throw const FormatException('Payload type is invalid');
+      }
       final encodedBodies = json['bodies'];
       if (encodedBodies != null && encodedBodies is! List<dynamic>) {
         throw const FormatException('Payload bodies must be an ordered list');

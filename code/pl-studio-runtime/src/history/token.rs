@@ -45,14 +45,20 @@ pub(super) enum Token {
         after_seq: Option<u64>,
         before_seq: Option<u64>,
         after_member: u64,
-        legacy: bool,
     },
     WorkMember {
         through: u64,
         lower: u64,
         upper: u64,
         first_seq: u64,
-        legacy: bool,
+    },
+    WorkMemberDetail {
+        reference: String,
+        after: u64,
+    },
+    MemberContents {
+        event_id: String,
+        through: u64,
     },
     Page {
         cut: HistoryCut,

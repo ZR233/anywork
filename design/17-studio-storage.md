@@ -824,7 +824,7 @@ schema 25 到 26 的升级同样在会话独占维护阶段完成，不启动模
    - `run_*`、`turn_*`、`source_*`、`usage_*`、`background_delivery_recorded` 与 `business_changed` 记为 `timeline_role = 'hidden'`，保留业务 `row_scope`/`row_key`/`is_anchor` 并将其元信息提升到 `payload_json`。
 3. **索引重建与校验提交**：替换旧 `history_events`，创建 `idx_events_dividers`、`idx_events_work`、`idx_events_call` 等全部 schema 26 索引与只追加触发器，更新 `history_store_meta.schema_version = 26` 并登记迁移版本；执行 `PRAGMA foreign_key_check` 确认无悬空引用后提交事务，失败则完整回滚并保留原库与备份。
 
-此阶段的正文清单收录账单 `accounting` 和旧工具任务 `native.tool-task.v1`。已落库的 schema 26 在相同的独占维护入口按 `seq` 分批补齐清单，保留事件、正文引用和块身份。该维护与只追加触发器的恢复在同一个 SQLite `IMMEDIATE` 事务提交。历史库用 `PRAGMA user_version` 记录维护修订：`0` 尚未补齐清单，`1` 已补齐清单，`2` 同时完成下述失败载荷迁移。旧库必须完成对应维护后才登记修订，不能只更新版本。当前新建库和工具结果格式按 §17.24 使用修订 `3`。
+此阶段的正文清单收录账单 `accounting` 和旧工具任务 `native.tool-task.v1`。已落库的 schema 26 在相同的独占维护入口按 `seq` 分批补齐清单，保留事件、正文引用和块身份。该维护与只追加触发器的恢复在同一个 SQLite `IMMEDIATE` 事务提交。历史库用 `PRAGMA user_version` 记录维护修订：`0` 尚未补齐清单，`1` 已补齐清单，`2` 同时完成下述失败载荷迁移。旧库必须完成对应维护后才登记修订，不能只更新版本。工具结果维护按 §17.24 使用修订 `3`，新建库按 §17.25 使用修订 `4`。
 
 ### 失败载荷的维护修订 2
 

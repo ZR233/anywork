@@ -52,13 +52,14 @@ HTTP Server 与 FRB 共用 `ConversationFeed` 和强类型 DTO。类型化工具
 | 回到最新窗口 | `reset_to_latest` | `POST /{feed_id}/reset` |
 | 读取历史成员页 | `load_work_group_members` | `POST /{feed_id}/work-group` |
 | 读取一个历史成员的详情 | `read_work_member_detail` | `POST /{feed_id}/work-member` |
+| 读取成员正文目录 | `read_work_member_contents` | `POST /{feed_id}/work-member-contents` |
 | 读取大正文窗口 | `read_body_window` | `POST /{feed_id}/body` |
 | 读取延迟详情字段 | `read_session_detail` | `POST /detail` |
 | 请求关闭与汇合 | `request_close` / `close` | `POST /{feed_id}/close` |
 
 工作组展开请求接受 `afterSeq`、`beforeSeq`、`cursor` 和 `limit`，默认返回 32 条成员摘要及可空的 `next`。摘要包含稳定成员身份、时间、状态和呈现所需的小字段。首次请求省略游标，续页复用原查询边界并提交 `next`。
 
-单成员详情请求接受摘要中的 `reference`，在对应切面交付类型化详情及内容引用。有额外实际条目时按成员事件或正文目录游标续读。大业务内容由同一 Feed 的正文窗口读取。正文及目录必须继续验证读者、owner 和许可范围。关闭 Feed 后，原有游标和成员引用失效。
+单成员详情请求接受摘要中的 `reference` 和可选 `cursor`，在对应切面交付类型化详情、内容引用及可延迟展开的目录签名。有额外事件时用详情续页游标读取。展开目录时通过 `work-member-contents` 提交签名 `catalog` 和可选游标。大业务内容由同一 Feed 的正文窗口读取。正文及目录必须继续验证读者、owner 和许可范围。关闭 Feed 后，原有游标和成员引用失效。
 
 CLI（`anywk`）、机器人与内部运行导出使用同一套 SQLite 历史查询（`events_page`、`turns_page`、`read_body`）。
 

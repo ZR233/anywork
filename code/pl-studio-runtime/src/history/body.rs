@@ -2,8 +2,10 @@
 
 use std::sync::Arc;
 
+use base64::Engine as _;
 use sea_orm::ConnectionTrait;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use super::{
     BODY_CHUNK_BYTES, HistoryBody, HistoryBodyManifestEntry, HistoryBodyRole,
@@ -102,7 +104,15 @@ pub struct EventPayloadEnvelope {
     #[serde(rename = "type")]
     pub item_type: String,
     pub meta: HistoryEventMeta,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<EventDisplayHead>,
     pub data: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_ref: Option<HistoryEventBodyRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contents_ref: Option<HistoryEventBodyRef>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_content_catalog: bool,
     #[serde(default)]
     pub bodies: Vec<HistoryBodyManifestEntry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -111,6 +121,177 @@ pub struct EventPayloadEnvelope {
     pub turn_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub captured_at: Option<i64>,
+}
+
+pub const EVENT_SCHEMA: &str = "anywork.event/2";
+pub const EVENT_PREVIEW_MAX_BYTES: usize = 4 * 1024;
+pub(crate) const EVENT_DATA: &str = "history.event.data";
+pub(crate) const EVENT_CONTENTS: &str = "history.event.contents";
+
+/// Prepared public status and opaque author-owned display data.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventDisplayHead {
+    pub status: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_preview"
+    )]
+    pub preview: Option<serde_json::Value>,
+}
+
+fn present_preview<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<serde_json::Value>, D::Error> {
+    serde_json::Value::deserialize(deserializer).map(Some)
+}
+
+/// Store a single immutable value through the same body/chunk writer used by
+/// attachments and ordinary text. IDs are stable when an event is retried.
+fn external_json(
+    event: &mut HistoryEvent,
+    database_id: &str,
+    name: &str,
+    bytes: Vec<u8>,
+) -> Result<HistoryEventBodyRef> {
+    external_value(
+        event,
+        database_id,
+        name,
+        HistoryBodyRole::Other { name: name.into() },
+        Some("application/json".into()),
+        bytes,
+    )
+}
+
+fn external_value(
+    event: &mut HistoryEvent,
+    database_id: &str,
+    name: &str,
+    role: HistoryBodyRole,
+    media_type: Option<String>,
+    bytes: Vec<u8>,
+) -> Result<HistoryEventBodyRef> {
+    let body_id = format!(
+        "event-content:{}",
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(
+            serde_json::to_vec(&[&event.event_id, name])?
+        ))
+    );
+    let byte_length = bytes.len() as u64;
+    event.bodies.push(HistoryBody {
+        body_id: body_id.clone(),
+        body_key: name.into(),
+        role,
+        media_type,
+        bytes: bytes.into(),
+    });
+    Ok(HistoryEventBodyRef {
+        database_id: database_id.into(),
+        owner_event_id: event.event_id.clone(),
+        body_key: name.into(),
+        body_id,
+        byte_start: 0,
+        byte_length,
+    })
+}
+
+pub(crate) fn prepare_event_envelope(
+    event: &mut HistoryEvent,
+    database_id: &str,
+    mut envelope: EventPayloadEnvelope,
+) -> Result<()> {
+    if let Some(head) = &mut envelope.head
+        && head
+            .preview
+            .as_ref()
+            .map(serde_json::to_vec)
+            .transpose()?
+            .is_some_and(|encoded| encoded.len() > EVENT_PREVIEW_MAX_BYTES)
+    {
+        head.preview = None;
+    }
+    let data = serde_json::to_vec(&envelope.data)?;
+    if !envelope.data.is_null() && data.len() > EVENT_PREVIEW_MAX_BYTES {
+        envelope.data_ref = Some(external_json(event, database_id, EVENT_DATA, data)?);
+        envelope.data = serde_json::Value::Null;
+    }
+    let mut encoded = serde_json::to_string(&envelope)?;
+    if encoded.len() > super::HEAD_MAX_BYTES && !envelope.bodies.is_empty() {
+        for entry in &mut envelope.bodies {
+            if is_public_body_key(&entry.key)
+                && let Some(text) = entry.inline_text.take()
+            {
+                entry.reference = Some(external_value(
+                    event,
+                    database_id,
+                    &entry.key,
+                    HistoryBodyRole::from_string(entry.role.clone()),
+                    entry.media_type.clone(),
+                    text.into_bytes(),
+                )?);
+            }
+        }
+        encoded = serde_json::to_string(&envelope)?;
+    }
+    if encoded.len() > super::HEAD_MAX_BYTES && !envelope.bodies.is_empty() {
+        let (public, retained): (Vec<_>, Vec<_>) = std::mem::take(&mut envelope.bodies)
+            .into_iter()
+            .partition(|entry| {
+                is_public_body_key(&entry.key)
+                    && entry
+                        .reference
+                        .as_ref()
+                        .is_none_or(|reference| is_public_body_key(&reference.body_key))
+            });
+        envelope.bodies = retained;
+        let mut prefix_size = 0;
+        let mut aliases = Vec::new();
+        for entry in public {
+            let bytes = serde_json::to_vec(&entry)?.len() + 1;
+            if prefix_size + bytes <= EVENT_PREVIEW_MAX_BYTES {
+                prefix_size += bytes;
+                envelope.bodies.push(entry);
+            } else if entry.reference.as_ref().is_some_and(|reference| {
+                reference.owner_event_id == event.event_id
+                    && reference.body_key == entry.key
+                    && reference.byte_start == 0
+                    && reference.byte_length == entry.byte_length
+            }) {
+                envelope.has_content_catalog = true;
+            } else {
+                aliases.push(entry);
+            }
+        }
+        if !aliases.is_empty() {
+            envelope.contents_ref = Some(external_json(
+                event,
+                database_id,
+                EVENT_CONTENTS,
+                serde_json::to_vec(&aliases)?,
+            )?);
+        }
+        encoded = serde_json::to_string(&envelope)?;
+    }
+    if encoded.len() > super::HEAD_MAX_BYTES && !envelope.data.is_null() {
+        envelope.data_ref = Some(external_json(
+            event,
+            database_id,
+            EVENT_DATA,
+            serde_json::to_vec(&envelope.data)?,
+        )?);
+        envelope.data = serde_json::Value::Null;
+        encoded = serde_json::to_string(&envelope)?;
+    }
+    if encoded.len() > super::HEAD_MAX_BYTES {
+        return Err(HistoryError::InvalidEvent(
+            "history event metadata exceeds the envelope budget".into(),
+        ));
+    }
+    event.payload_schema = EVENT_SCHEMA.into();
+    event.payload_json = encoded;
+    Ok(())
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -200,7 +381,10 @@ pub(super) async fn committed_manifest_body(
 }
 
 pub fn decode_event_envelope(record: &HistoryEventRecord) -> Result<EventPayloadEnvelope> {
-    if record.payload_schema != "anywork.event/1" {
+    if !matches!(
+        record.payload_schema.as_str(),
+        EVENT_SCHEMA | "anywork.event/1"
+    ) {
         return Err(HistoryError::Integrity(format!(
             "unsupported event payload schema {}",
             record.payload_schema

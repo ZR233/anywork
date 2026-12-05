@@ -251,9 +251,7 @@ pub enum BridgeMemberHeadKind {
         tool_name: String,
         status: String,
         presentation_contract: Option<String>,
-        exit_code: Option<i32>,
-        forwarded_call_ids: Vec<String>,
-        presents_files: bool,
+        preview_json: Option<String>,
     },
     Reasoning {
         outcome: String,
@@ -281,16 +279,17 @@ pub enum BridgeMemberHeadKind {
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
-pub enum BridgeWorkMemberDetail {
-    Complete {
-        member: Box<BridgeWorkGroupMember>,
-    },
-    Fragment {
-        offset: u64,
-        total_bytes: u64,
-        bytes_base64: String,
-        next_offset: Option<u64>,
-    },
+pub struct BridgeWorkMemberDetail {
+    pub member: BridgeWorkGroupMember,
+    pub contents: Vec<BridgeBodyRef>,
+    pub catalogs: Vec<String>,
+    pub next: Option<String>,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct BridgeWorkMemberContentPage {
+    pub contents: Vec<BridgeBodyRef>,
+    pub next: Option<String>,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]

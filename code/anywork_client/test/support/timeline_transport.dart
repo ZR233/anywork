@@ -151,8 +151,14 @@ class TestConversationFeed implements ConversationFeedHandle {
   @override
   Future<WorkMemberDetail> readWorkMemberDetail({
     required String reference,
-    int offset = 0,
+    String? cursor,
   }) async => throw UnsupportedError('No work member detail in this fixture');
+
+  @override
+  Future<WorkMemberContentPage> readWorkMemberContents({
+    required String catalog,
+    String? cursor,
+  }) async => throw UnsupportedError('No work member catalog in this fixture');
 
   @override
   Future<BodyWindow> readBodyWindow({

@@ -87,7 +87,7 @@ impl HistoryStore {
         }
         let reader = schema::connect(path, true, false).await?;
         let (database_id, head) = schema::identity(&reader, thread_id).await?;
-        upgrade::tool_results::require_current(&reader).await?;
+        upgrade::event_envelope::require_current(&reader).await?;
         let store = Self {
             inner: Arc::new(Inner {
                 thread_id: thread_id.to_owned(),
@@ -152,11 +152,7 @@ impl HistoryStore {
                 return Err(error);
             }
         };
-        if let Err(error) = upgrade::tool_results::require_current(&writer).await {
-            let _ = writer.close().await;
-            return Err(error);
-        }
-        if let Err(error) = db::ensure_work_legacy_index(&writer).await {
+        if let Err(error) = upgrade::event_envelope::require_current(&writer).await {
             let _ = writer.close().await;
             return Err(error);
         }
@@ -258,22 +254,44 @@ impl HistoryStore {
                     event.event_id
                 )));
             }
-            let size = validate::event(event)?;
-            let seq = if let Some(seq) = db::insert_event(&tx, event).await? {
+            // Non-display business records retain their own immutable codecs.
+            // Product facts are packed before reaching the atomic event writer.
+            let prepared = if event.payload_schema == "anywork.event/1" {
+                super::decode_event_envelope(&event.to_record())
+                    .ok()
+                    .map(|envelope| {
+                        let mut event = event.clone();
+                        crate::studio::runtime::chat_item::prepare_product_history(
+                            &mut event,
+                            &self.inner.database_id,
+                            envelope,
+                        )?;
+                        Ok::<_, HistoryError>(event)
+                    })
+                    .transpose()?
+            } else {
+                None
+            };
+            let event = match prepared {
+                Some(event) => std::borrow::Cow::Owned(event),
+                None => std::borrow::Cow::Borrowed(event),
+            };
+            let size = validate::event(&event)?;
+            let seq = if let Some(seq) = db::insert_event(&tx, &event).await? {
                 bytes = bytes.saturating_add(size);
                 if inserted.len() >= self.inner.limits.batch_events as usize
                     || bytes > self.inner.limits.batch_bytes as usize
                 {
                     return Err(HistoryError::Capacity);
                 }
-                db::insert_bodies(&tx, event).await?;
+                db::insert_bodies(&tx, &event).await?;
                 inserted.push(event);
                 seq
             } else {
                 let existing = db::event(&tx, &event.event_id).await?.ok_or_else(|| {
                     HistoryError::Integrity(format!("event {} was not inserted", event.event_id))
                 })?;
-                ensure_same_event(&tx, &existing, event).await?;
+                ensure_same_event(&tx, &existing, &event).await?;
                 existing.record.seq
             };
             head = head.max(seq);

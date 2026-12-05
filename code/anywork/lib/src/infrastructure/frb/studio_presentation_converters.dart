@@ -278,18 +278,14 @@ WorkMemberHead _workMemberHeadFromFrb(
       :final toolName,
       :final status,
       :final presentationContract,
-      :final exitCode,
-      :final forwardedCallIds,
-      :final presentsFiles,
+      :final previewJson,
     ) =>
       ToolMemberHead(
         callId: callId,
         toolName: toolName,
         status: status,
         presentationContract: presentationContract,
-        exitCode: exitCode,
-        forwardedCallIds: forwardedCallIds,
-        presentsFiles: presentsFiles,
+        preview: previewJson == null ? null : jsonDecode(previewJson),
       ),
     frb_presentation.BridgeMemberHeadKind_Reasoning(
       :final outcome,
@@ -332,22 +328,12 @@ WorkMemberHead _workMemberHeadFromFrb(
 
 WorkMemberDetail _workMemberDetailFromFrb(
   frb_presentation.BridgeWorkMemberDetail value,
-) => switch (value) {
-  frb_presentation.BridgeWorkMemberDetail_Complete(:final member) =>
-    CompleteWorkMemberDetail(_workGroupMemberFromFrb(member)),
-  frb_presentation.BridgeWorkMemberDetail_Fragment(
-    :final offset,
-    :final totalBytes,
-    :final bytesBase64,
-    :final nextOffset,
-  ) =>
-    WorkMemberDetailFragment(
-      offset: offset.toInt(),
-      totalBytes: totalBytes.toInt(),
-      bytesBase64: bytesBase64,
-      nextOffset: nextOffset?.toInt(),
-    ),
-};
+) => WorkMemberDetail(
+  _workGroupMemberFromFrb(value.member),
+  contents: value.contents.map(_bodyRefFromFrb).toList(growable: false),
+  catalogs: value.catalogs,
+  next: value.next,
+);
 
 WorkGroupMember _workGroupMemberFromFrb(
   frb_presentation.BridgeWorkGroupMember value,

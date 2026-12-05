@@ -28,7 +28,11 @@ abstract interface class ConversationFeedHandle {
   });
   Future<WorkMemberDetail> readWorkMemberDetail({
     required String reference,
-    int offset = 0,
+    String? cursor,
+  });
+  Future<WorkMemberContentPage> readWorkMemberContents({
+    required String catalog,
+    String? cursor,
   });
   Future<BodyWindow> readBodyWindow({
     required BodyRef reference,

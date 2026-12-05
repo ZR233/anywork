@@ -1816,9 +1816,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BridgeTurnFailureDto dco_decode_box_bridge_turn_failure_dto(dynamic raw);
 
   @protected
-  BridgeWorkGroupMember dco_decode_box_bridge_work_group_member(dynamic raw);
-
-  @protected
   StartNewThreadResponse dco_decode_box_start_new_thread_response(dynamic raw);
 
   @protected
@@ -4251,6 +4248,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeWorkGroupStatus dco_decode_bridge_work_group_status(dynamic raw);
+
+  @protected
+  BridgeWorkMemberContentPage dco_decode_bridge_work_member_content_page(
+    dynamic raw,
+  );
 
   @protected
   BridgeWorkMemberDetail dco_decode_bridge_work_member_detail(dynamic raw);
@@ -7739,11 +7741,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  BridgeWorkGroupMember sse_decode_box_bridge_work_group_member(
-    SseDeserializer deserializer,
-  );
-
-  @protected
   StartNewThreadResponse sse_decode_box_start_new_thread_response(
     SseDeserializer deserializer,
   );
@@ -10872,6 +10869,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeWorkGroupStatus sse_decode_bridge_work_group_status(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeWorkMemberContentPage sse_decode_bridge_work_member_content_page(
     SseDeserializer deserializer,
   );
 
@@ -14976,12 +14978,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  void sse_encode_box_bridge_work_group_member(
-    BridgeWorkGroupMember self,
-    SseSerializer serializer,
-  );
-
-  @protected
   void sse_encode_box_start_new_thread_response(
     StartNewThreadResponse self,
     SseSerializer serializer,
@@ -18800,6 +18796,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_bridge_work_group_status(
     BridgeWorkGroupStatus self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_bridge_work_member_content_page(
+    BridgeWorkMemberContentPage self,
     SseSerializer serializer,
   );
 

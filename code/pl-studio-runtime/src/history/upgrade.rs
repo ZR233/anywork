@@ -4,6 +4,7 @@
 //! transforming the database in an Immediate transaction. Legacy sources can also supply
 //! the initial standalone Current file.
 
+pub(super) mod event_envelope;
 mod input;
 mod provider_failure;
 pub(super) mod schema26_manifest;
@@ -215,7 +216,7 @@ pub(crate) async fn history_maintenance(
         }
         SourceFormat::Schema27 => {
             schema::identity(&read, thread_id).await?;
-            tool_results::upgrade_needed(&read).await?
+            event_envelope::upgrade_needed(&read).await?
         }
     };
     read.close().await?;
@@ -228,6 +229,7 @@ pub(crate) async fn history_maintenance(
         BACKUP_ROOT_V26_TO_V27,
         BACKUP_ROOT_SCHEMA27,
         tool_results::BACKUP_ROOT,
+        event_envelope::BACKUP_ROOT,
     ] {
         if session_dir
             .join(directory)
@@ -314,8 +316,16 @@ async fn upgrade_history_with_files(
         files,
     )
     .await?;
+    let envelope = event_envelope::upgrade(
+        history_path,
+        session_dir,
+        thread_id,
+        &previous.database_id,
+        files,
+    )
+    .await?;
     Ok(if previous.status == UpgradeStatus::AlreadyCurrent {
-        results.unwrap_or(previous)
+        results.or(envelope).unwrap_or(previous)
     } else {
         previous
     })
@@ -7948,6 +7958,10 @@ mod migration_tests {
             input_id: "in-1".into(),
         })?;
         let ev4_payload = serde_json::to_string(&crate::history::body::EventPayloadEnvelope {
+            head: None,
+            data_ref: None,
+            contents_ref: None,
+            has_content_catalog: false,
             contract: "anywork.event/1".into(),
             item_type: "text".into(),
             meta: crate::history::HistoryEventMeta {

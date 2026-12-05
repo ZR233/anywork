@@ -1247,6 +1247,18 @@ abstract class AppLocalizations {
   /// **'Open session'**
   String get threadOpenAction;
 
+  /// No description provided for @timelineMemberData.
+  ///
+  /// In en, this message translates to:
+  /// **'Structured data'**
+  String get timelineMemberData;
+
+  /// No description provided for @timelineMemberContentDirectory.
+  ///
+  /// In en, this message translates to:
+  /// **'Content directory'**
+  String get timelineMemberContentDirectory;
+
   /// No description provided for @timelineItemBodyLoad.
   ///
   /// In en, this message translates to:

@@ -32,7 +32,7 @@ use pl_studio_runtime::{
     timeline::{
         BodyRef, BodyWindow, ConversationFeed, LiveStatusSnapshot, SessionDetailKind,
         SessionDetailWindow, SessionMetaSnapshot, TimelinePatch, WorkGroupMemberPage,
-        WorkMemberDetail, WorkMemberRef,
+        WorkMemberContentPage, WorkMemberDetail, WorkMemberRef,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -1067,7 +1067,7 @@ pub(crate) struct FeedWorkMemberRequest {
     #[schema(value_type = String)]
     reference: WorkMemberRef,
     #[serde(default)]
-    offset: u64,
+    cursor: Option<String>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -1210,7 +1210,35 @@ pub(crate) async fn feed_work_member(
     Ok(Json(
         lease
             .feed()?
-            .read_work_member_detail(request.reference, request.offset)
+            .read_work_member_detail(request.reference, request.cursor)
+            .await?,
+    ))
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct FeedMemberContentsRequest {
+    catalog: String,
+    cursor: Option<String>,
+}
+
+#[utoipa::path(post, path = "/api/v1/threads/{thread_id}/feed/{feed_id}/work-member-contents",
+    operation_id = "thread.readFeedWorkMemberContents",
+    params(("thread_id" = String, Path), ("feed_id" = String, Path)),
+    request_body = FeedMemberContentsRequest,
+    responses(StudioApiErrors, (status = 200, body = Object)))]
+pub(crate) async fn feed_work_member_contents(
+    State(state): State<AppState>,
+    Path((thread_id, feed_id)): Path<(String, String)>,
+    ApiJson(request): ApiJson<FeedMemberContentsRequest>,
+) -> Result<Json<WorkMemberContentPage>, ApiError> {
+    let lease = state
+        .timelines
+        .borrow_by_id(&thread_id, &feed_id, &state.shutdown)?;
+    Ok(Json(
+        lease
+            .feed()?
+            .read_work_member_contents(request.catalog, request.cursor)
             .await?,
     ))
 }
@@ -1500,14 +1528,14 @@ mod tests {
                 Path(("http-page".into(), feed_id.clone())),
                 ApiJson(FeedWorkMemberRequest {
                     reference,
-                    offset: 0,
+                    cursor: None,
                 }),
             )
         };
         let Json(result) = detail(first.members[0].reference.clone())
             .await
             .map_err(|error| error.0)?;
-        assert!(matches!(result, WorkMemberDetail::Complete { member } if member.id() == "one"));
+        assert_eq!(result.member.id(), "one");
         assert!(
             detail(first.next.clone().expect("list cursor"))
                 .await

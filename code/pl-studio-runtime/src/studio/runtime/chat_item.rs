@@ -13,7 +13,7 @@ use any_agent::model::{ContentBlock, presentation::PresentationPart};
 use anyhow::{Result, ensure};
 pub(crate) use history::{
     build_active_state_event, build_active_tool_event, build_connection_event,
-    build_event_from_draft,
+    build_event_from_draft, prepare_product_history,
 };
 use std::{collections::BTreeMap, sync::Arc};
 

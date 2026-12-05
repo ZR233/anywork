@@ -139,11 +139,16 @@ impl HistoryEventStamp {
         occurred_at: Option<i64>,
         item_type: &str,
         state: serde_json::Value,
+        database_id: &str,
     ) -> Result<HistoryEvent, ProjectionError> {
         let mut event = HistoryEvent::new(id, kind, HistoryTimelineRole::Hidden, self.recorded_at);
         set_event_atom_columns(&mut event, atom, self.run, occurred_at, None)?;
         crate::studio::runtime::chat_item::build_active_state_event(
-            &mut event, atom, item_type, state,
+            &mut event,
+            atom,
+            item_type,
+            state,
+            database_id,
         )
         .map_err(|error| ProjectionError::History(error.to_string()))?;
         Ok(event)
@@ -460,7 +465,7 @@ impl ProvenanceLedger {
             placement,
             previews,
             current_owner_id,
-            ..
+            history_database_id,
         } = window;
         let recorded_at = history_millis(effect.committed_at)?;
         let audit_position = position(effect, 0)?;
@@ -664,6 +669,7 @@ impl ProvenanceLedger {
             crate::studio::runtime::chat_item::build_connection_event(
                 &mut history_event,
                 serde_json::Value::Object(data),
+                history_database_id.unwrap_or_default(),
             )
             .map_err(|error| ProjectionError::History(error.to_string()))?;
             staged.push((at, history_event));
@@ -1238,6 +1244,7 @@ impl ProvenanceLedger {
                 atom.finished_at,
                 active_item_type(atom.kind),
                 serde_json::json!({ "status": "cancelled" }),
+                &history_database_id,
             )?;
             staged.push((interrupted_pos, history_event));
         }

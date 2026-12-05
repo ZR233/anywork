@@ -34,7 +34,7 @@ final class _QueryFeed extends TestConversationFeed {
       kind: ReasoningMemberHead(outcome: 'completed', preview: 'summary'),
     ),
   ];
-  final detail = const CompleteWorkMemberDetail(
+  final detail = const WorkMemberDetail(
     WorkGroupReasoning(
       id: 'reasoning:1',
       seq: 3,
@@ -44,14 +44,14 @@ final class _QueryFeed extends TestConversationFeed {
       outcome: 'completed',
     ),
   );
-  (String, int)? detailArgs;
+  (String, String?)? detailArgs;
 
   @override
   Future<WorkMemberDetail> readWorkMemberDetail({
     required String reference,
-    int offset = 0,
+    String? cursor,
   }) async {
-    detailArgs = (reference, offset);
+    detailArgs = (reference, cursor);
     return detail;
   }
 
@@ -449,7 +449,7 @@ void main() {
       await handle.readWorkMemberDetail(reference: 'reasoning-ref'),
       same(raw.detail),
     );
-    expect(raw.detailArgs, ('reasoning-ref', 0));
+    expect(raw.detailArgs, ('reasoning-ref', null));
     expect(raw.olderArgs, ('opaque-before', 9));
     expect(raw.memberArgs, (3, 20, 'member-cursor', 4));
     expect(raw.bodyArgs, (body, 4, 2));

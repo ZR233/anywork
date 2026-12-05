@@ -503,7 +503,10 @@ pub struct ExecutionLifecycleExportV4 {
 
 impl ExecutionLifecycleExportV4 {
     pub fn from_history_event(event: &HistoryEvent) -> anyhow::Result<Option<Self>> {
-        if event.payload_schema != "anywork.event/1" {
+        if !matches!(
+            event.payload_schema.as_str(),
+            crate::history::EVENT_SCHEMA | "anywork.event/1"
+        ) {
             return Ok(None);
         }
         let envelope: EventPayloadEnvelope = serde_json::from_str(&event.payload_json)?;

@@ -22,10 +22,12 @@ mod reader_regression_tests;
 #[cfg(test)]
 mod scale;
 
-pub(crate) use body::public_event;
+pub(crate) use body::{
+    EVENT_CONTENTS, EVENT_DATA, EVENT_SCHEMA, prepare_event_envelope, public_event,
+};
 pub use body::{
-    EventPayloadEnvelope, PendingBody, decode_event_envelope, pack_bodies, read_event_body_bytes,
-    stream_body_reference,
+    EventDisplayHead, EventPayloadEnvelope, PendingBody, decode_event_envelope, pack_bodies,
+    read_event_body_bytes, stream_body_reference,
 };
 pub use reader::HistoryReader;
 pub use store::{HistoryStore, HistoryStoreShare};

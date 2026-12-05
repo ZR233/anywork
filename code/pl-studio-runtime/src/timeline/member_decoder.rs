@@ -12,13 +12,13 @@ use super::models::{BodyRef, MemberHeadKind, WorkGroupMember, WorkMemberHead};
 
 pub(super) fn manifest_to_body_ref(
     entry: &HistoryBodyManifestEntry,
-    owner_event_id: &str,
+    _owner_event_id: &str,
 ) -> Option<BodyRef> {
     if let Some(reference) = &entry.reference {
         return Some(BodyRef {
             database_id: reference.database_id.clone(),
             body_id: reference.body_id.clone(),
-            owner_event_id: owner_event_id.to_owned(),
+            owner_event_id: reference.owner_event_id.clone(),
             body_key: reference.body_key.clone(),
             role: entry.role.clone(),
             byte_length: entry.byte_length,
@@ -192,7 +192,10 @@ fn decode_tool_call_member(
             .get("execution")
             .and_then(decode_execution)
             .map(Box::new),
-        status: tool_status(&record.kind, &envelope.meta.state, &envelope.data).to_owned(),
+        status: envelope.head.as_ref().map_or_else(
+            || tool_status(&record.kind, &envelope.meta.state, &envelope.data).to_owned(),
+            |head| head.status.clone(),
+        ),
         summary: tool_name,
         arguments,
         result_preview,
@@ -224,7 +227,7 @@ fn decode_agent_member(
     }
 }
 
-fn agent_labels(
+pub(crate) fn agent_labels(
     record: &HistoryEventRecord,
     data: &serde_json::Value,
     entity_id: &str,
@@ -282,14 +285,20 @@ fn decode_file_change_member(
     WorkGroupMember::FileChange {
         id: entity_id,
         seq: record.seq,
-        summary: file_label(&envelope.data).to_owned(),
+        summary: envelope
+            .head
+            .as_ref()
+            .and_then(|head| head.preview.as_ref())
+            .and_then(|preview| non_empty_str(preview.get("summary")))
+            .unwrap_or_else(|| file_label(&envelope.data))
+            .to_owned(),
         payload_json: record.payload_json.clone(),
         bodies: manifest_bodies(envelope, &record.event_id),
         occurred_at_ms,
     }
 }
 
-fn file_label(data: &serde_json::Value) -> &str {
+pub(crate) fn file_label(data: &serde_json::Value) -> &str {
     non_empty_str(data.get("path"))
         .or_else(|| non_empty_str(data.get("summary")))
         .unwrap_or("File change")
@@ -312,7 +321,7 @@ fn decode_skill_member(
     }
 }
 
-fn skill_labels(data: &serde_json::Value) -> (String, String) {
+pub(crate) fn skill_labels(data: &serde_json::Value) -> (String, String) {
     let activation = data.get("activation");
     let name = non_empty_str(activation.and_then(|a| a.get("name")))
         .or_else(|| non_empty_str(data.get("name")))
@@ -344,7 +353,7 @@ fn tool_identity<'a>(
     (call, name)
 }
 
-fn reasoning_outcome<'a>(
+pub(crate) fn reasoning_outcome<'a>(
     kind: &HistoryEventKind,
     state: &HistoryEntityState,
     data: &'a serde_json::Value,
@@ -367,7 +376,7 @@ fn reasoning_outcome<'a>(
     }
 }
 
-fn tool_status<'a>(
+pub(crate) fn tool_status<'a>(
     kind: &HistoryEventKind,
     state: &HistoryEntityState,
     data: &'a serde_json::Value,
@@ -385,7 +394,7 @@ fn tool_status<'a>(
     }
 }
 
-fn agent_status(
+pub(crate) fn agent_status(
     kind: &HistoryEventKind,
     state: &HistoryEntityState,
     data: &serde_json::Value,
@@ -479,7 +488,7 @@ struct HeadEnvelope {
     #[serde(rename = "type")]
     _item_type: String,
     meta: HistoryEventMeta,
-    data: serde_json::Value,
+    head: Option<crate::history::EventDisplayHead>,
 }
 
 // Read display state without deserializing the body manifest or constructing detail DTOs.
@@ -497,10 +506,15 @@ pub(super) fn work_group_member_head(
             Head::Invalid,
         )
     };
-    if record.payload_schema != "anywork.event/1" {
+    if record.payload_schema != crate::history::EVENT_SCHEMA {
         return fallback();
     }
-    let Ok(HeadEnvelope { meta, data, .. }) = serde_json::from_str(&record.payload_json) else {
+    let Ok(HeadEnvelope {
+        meta,
+        head: Some(display),
+        ..
+    }) = serde_json::from_str(&record.payload_json)
+    else {
         return fallback();
     };
     if member_id.is_some() && !work_kind_matches(record, &meta.entity_kind) {
@@ -519,7 +533,7 @@ pub(super) fn work_group_member_head(
             {
                 return fallback();
             }
-            let status = tool_status(&record.kind, &meta.state, &data);
+            let status = display.status.as_str();
             (
                 format!("call:{call}"),
                 Head::Tool {
@@ -535,7 +549,7 @@ pub(super) fn work_group_member_head(
             )
         }
         HistoryEntityKind::Reasoning => {
-            let status = reasoning_outcome(&record.kind, &meta.state, &data);
+            let status = display.status.as_str();
             (
                 entity.to_owned(),
                 Head::Reasoning {
@@ -545,7 +559,7 @@ pub(super) fn work_group_member_head(
             )
         }
         HistoryEntityKind::Agent => {
-            let status = agent_status(&record.kind, &meta.state, &data);
+            let status = display.status.as_str();
             (
                 entity.to_owned(),
                 Head::Agent {
@@ -578,10 +592,15 @@ pub(crate) fn decode_work_member_list_head(
             reason: "Invalid or unsupported work event".into(),
         },
     };
-    if record.payload_schema != "anywork.event/1" {
+    if record.payload_schema != crate::history::EVENT_SCHEMA {
         return head;
     }
-    let Ok(HeadEnvelope { meta, data, .. }) = serde_json::from_str(&record.payload_json) else {
+    let Ok(HeadEnvelope {
+        meta,
+        head: Some(display),
+        ..
+    }) = serde_json::from_str(&record.payload_json)
+    else {
         return head;
     };
     if !work_kind_matches(record, &meta.entity_kind) {
@@ -589,69 +608,62 @@ pub(crate) fn decode_work_member_list_head(
     }
     head.started_at_ms = meta.started_at.or(occurred);
     head.finished_at_ms = meta.finished_at;
-    head.kind =
-        match meta.entity_kind {
-            HistoryEntityKind::ToolCall | HistoryEntityKind::Interaction => {
-                let (call, name) = tool_identity(record, &meta, &meta.entity_id);
-                if head.id.strip_prefix("call:") != Some(call) {
-                    return head;
-                }
-                let mut forwarded_call_ids: Vec<String> = data
-                    .get("forwardedCallIds")
-                    .and_then(|value| serde_json::from_value(value.clone()).ok())
-                    .unwrap_or_default();
-                if forwarded_call_ids.iter().enumerate().any(|(index, id)| {
-                    id.trim().is_empty() || forwarded_call_ids[..index].contains(id)
-                }) {
-                    forwarded_call_ids.clear();
-                }
-                let status = tool_status(&record.kind, &meta.state, &data);
-                let presents_files = meta.presentation_contract.as_deref()
-                    == Some("builtin.show_files@1")
-                    && (matches!(status, "succeeded" | "completed")
-                        || (status == "failed"
-                            && data
-                                .get("hasOutputArtifacts")
-                                .and_then(serde_json::Value::as_i64)
-                                == Some(1)));
-                MemberHeadKind::ToolCall {
-                    call_id: call.into(),
-                    tool_name: name.into(),
-                    status: status.into(),
-                    presentation_contract: meta.presentation_contract,
-                    exit_code: data
-                        .get("exitCode")
-                        .and_then(serde_json::Value::as_i64)
-                        .and_then(|value| i32::try_from(value).ok()),
-                    forwarded_call_ids,
-                    presents_files,
-                }
+    head.kind = match meta.entity_kind {
+        HistoryEntityKind::ToolCall | HistoryEntityKind::Interaction => {
+            let (call, name) = tool_identity(record, &meta, &meta.entity_id);
+            if head.id.strip_prefix("call:") != Some(call) {
+                return head;
             }
-            HistoryEntityKind::Reasoning => MemberHeadKind::Reasoning {
-                has_detail: data.get("hasBody").and_then(serde_json::Value::as_i64) == Some(1),
-                outcome: reasoning_outcome(&record.kind, &meta.state, &data).into(),
-                preview: non_empty_str(data.get("reasoningPreview"))
+            MemberHeadKind::ToolCall {
+                call_id: call.into(),
+                tool_name: name.into(),
+                status: display.status,
+                presentation_contract: meta.presentation_contract,
+                preview: display.preview,
+            }
+        }
+        HistoryEntityKind::Reasoning => {
+            let preview = display.preview.unwrap_or_default();
+            MemberHeadKind::Reasoning {
+                has_detail: preview["hasBody"].as_bool().unwrap_or(false),
+                outcome: display.status,
+                preview: non_empty_str(preview.get("summary"))
                     .unwrap_or_default()
                     .into(),
-            },
-            HistoryEntityKind::Agent => {
-                let (agent_id, name, preview) = agent_labels(record, &data, &head.id);
-                MemberHeadKind::Agent {
-                    agent_id,
-                    name,
-                    status: agent_status(&record.kind, &meta.state, &data).into(),
-                    preview,
-                }
             }
-            HistoryEntityKind::FileChange => MemberHeadKind::FileChange {
-                preview: file_label(&data).into(),
-            },
-            HistoryEntityKind::Skill => {
-                let (name, preview) = skill_labels(&data);
-                MemberHeadKind::Skill { name, preview }
+        }
+        HistoryEntityKind::Agent => {
+            let preview = display.preview.unwrap_or_default();
+            MemberHeadKind::Agent {
+                agent_id: non_empty_str(preview.get("agentId"))
+                    .unwrap_or(&head.id)
+                    .into(),
+                name: non_empty_str(preview.get("name")).unwrap_or("Agent").into(),
+                status: display.status,
+                preview: non_empty_str(preview.get("summary"))
+                    .unwrap_or("Agent")
+                    .into(),
             }
-            _ => return head,
-        };
+        }
+        HistoryEntityKind::FileChange => {
+            let preview = display.preview.unwrap_or_default();
+            MemberHeadKind::FileChange {
+                preview: non_empty_str(preview.get("summary"))
+                    .unwrap_or("File change")
+                    .into(),
+            }
+        }
+        HistoryEntityKind::Skill => {
+            let preview = display.preview.unwrap_or_default();
+            MemberHeadKind::Skill {
+                name: non_empty_str(preview.get("name")).unwrap_or("Skill").into(),
+                preview: non_empty_str(preview.get("summary"))
+                    .unwrap_or("Skill")
+                    .into(),
+            }
+        }
+        _ => return head,
+    };
     head
 }
 
@@ -664,17 +676,22 @@ pub(crate) fn merge_work_member_list_head(previous: &mut WorkMemberHead, mut nex
             MemberHeadKind::ToolCall {
                 tool_name,
                 presentation_contract,
+                preview,
                 ..
             },
             MemberHeadKind::ToolCall {
                 tool_name: next_name,
                 presentation_contract: next_contract,
+                preview: next_preview,
                 ..
             },
         ) => {
             next_name.clone_from(tool_name);
             if next_contract.is_none() {
                 next_contract.clone_from(presentation_contract);
+            }
+            if next_preview.is_none() {
+                next_preview.clone_from(preview);
             }
         }
         (

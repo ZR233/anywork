@@ -827,7 +827,10 @@ async fn search_text(
     reader: &crate::history::HistoryReader,
     detail: &crate::history::HistoryEventRecord,
 ) -> Result<Option<String>> {
-    if detail.payload_schema != "anywork.event/1" {
+    if !matches!(
+        detail.payload_schema.as_str(),
+        crate::history::EVENT_SCHEMA | "anywork.event/1"
+    ) {
         return Ok(None);
     }
     let Ok(envelope) = crate::history::decode_event_envelope(detail) else {

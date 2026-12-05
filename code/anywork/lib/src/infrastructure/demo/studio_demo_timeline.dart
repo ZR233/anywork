@@ -122,8 +122,14 @@ final class DemoConversationFeedHandle
   @override
   Future<WorkMemberDetail> readWorkMemberDetail({
     required String reference,
-    int offset = 0,
-  }) async => _resource.readMember(reference, offset);
+    String? cursor,
+  }) async => _resource.readMember(reference, cursor);
+
+  @override
+  Future<WorkMemberContentPage> readWorkMemberContents({
+    required String catalog,
+    String? cursor,
+  }) async => throw _demoQueryFailure('Invalid Demo work member catalog');
 
   @override
   Future<BodyWindow> readBodyWindow({
@@ -290,9 +296,9 @@ final class _DemoConversationFeedResource implements ClientResource {
 
   String get _memberReferencePrefix => '$resourceId:$_timelineRevision:';
 
-  WorkMemberDetail readMember(String reference, int offset) {
+  WorkMemberDetail readMember(String reference, String? cursor) {
     _checkOpen();
-    if (offset != 0 || !reference.startsWith(_memberReferencePrefix)) {
+    if (cursor != null || !reference.startsWith(_memberReferencePrefix)) {
       throw _demoQueryFailure('Invalid Demo work member reference');
     }
     final seq = int.tryParse(
@@ -301,9 +307,7 @@ final class _DemoConversationFeedResource implements ClientResource {
     for (final block in _history.displayBlocks.where((block) => block.work)) {
       for (final member in block.members) {
         if (member.seq == seq) {
-          return CompleteWorkMemberDetail(
-            _history.workMember(member.item, member.seq),
-          );
+          return WorkMemberDetail(_history.workMember(member.item, member.seq));
         }
       }
     }
@@ -888,11 +892,7 @@ WorkMemberHead demoWorkMemberHead(WorkGroupMember member, {String? reference}) {
           toolName: toolName,
           status: status,
           presentationContract: presentationContract,
-          exitCode: _demoToolOutput(payloadJson)['exitCode'] as int?,
-          forwardedCallIds:
-              (_demoToolOutput(payloadJson)['forwardedCallIds'] as List?)
-                  ?.whereType<String>() ??
-              const [],
+          preview: _demoToolOutput(payloadJson),
         ),
         startedAtMs,
         finishedAtMs,

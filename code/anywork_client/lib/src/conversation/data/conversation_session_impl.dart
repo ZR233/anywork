@@ -465,15 +465,29 @@ final class _ObservedFeed implements ConversationFeedHandle {
   @override
   Future<WorkMemberDetail> readWorkMemberDetail({
     required String reference,
-    int offset = 0,
+    String? cursor,
   }) async {
     if (owner._retired) throw const ClientResourceClosed();
     final detail = await native.readWorkMemberDetail(
       reference: reference,
-      offset: offset,
+      cursor: cursor,
     );
     if (owner._retired) throw const ClientResourceClosed();
     return detail;
+  }
+
+  @override
+  Future<WorkMemberContentPage> readWorkMemberContents({
+    required String catalog,
+    String? cursor,
+  }) async {
+    if (owner._retired) throw const ClientResourceClosed();
+    final page = await native.readWorkMemberContents(
+      catalog: catalog,
+      cursor: cursor,
+    );
+    if (owner._retired) throw const ClientResourceClosed();
+    return page;
   }
 
   @override

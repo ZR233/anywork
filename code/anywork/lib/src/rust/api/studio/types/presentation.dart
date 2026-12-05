@@ -15,7 +15,7 @@ import 'thread_stream.dart';
 import 'thread_stream/item.dart';
 part 'presentation.freezed.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 class BridgeBodyRef {
   final String databaseId;
@@ -255,9 +255,7 @@ sealed class BridgeMemberHeadKind with _$BridgeMemberHeadKind {
     required String toolName,
     required String status,
     String? presentationContract,
-    int? exitCode,
-    required List<String> forwardedCallIds,
-    required bool presentsFiles,
+    String? previewJson,
   }) = BridgeMemberHeadKind_ToolCall;
   const factory BridgeMemberHeadKind.reasoning({
     required String outcome,
@@ -1133,19 +1131,50 @@ class BridgeWorkGroupMemberPage {
 
 enum BridgeWorkGroupStatus { active, completed, failed, cancelled }
 
-@freezed
-sealed class BridgeWorkMemberDetail with _$BridgeWorkMemberDetail {
-  const BridgeWorkMemberDetail._();
+class BridgeWorkMemberContentPage {
+  final List<BridgeBodyRef> contents;
+  final String? next;
 
-  const factory BridgeWorkMemberDetail.complete({
-    required BridgeWorkGroupMember member,
-  }) = BridgeWorkMemberDetail_Complete;
-  const factory BridgeWorkMemberDetail.fragment({
-    required BigInt offset,
-    required BigInt totalBytes,
-    required String bytesBase64,
-    BigInt? nextOffset,
-  }) = BridgeWorkMemberDetail_Fragment;
+  const BridgeWorkMemberContentPage({required this.contents, this.next});
+
+  @override
+  int get hashCode => contents.hashCode ^ next.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BridgeWorkMemberContentPage &&
+          runtimeType == other.runtimeType &&
+          contents == other.contents &&
+          next == other.next;
+}
+
+class BridgeWorkMemberDetail {
+  final BridgeWorkGroupMember member;
+  final List<BridgeBodyRef> contents;
+  final List<String> catalogs;
+  final String? next;
+
+  const BridgeWorkMemberDetail({
+    required this.member,
+    required this.contents,
+    required this.catalogs,
+    this.next,
+  });
+
+  @override
+  int get hashCode =>
+      member.hashCode ^ contents.hashCode ^ catalogs.hashCode ^ next.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BridgeWorkMemberDetail &&
+          runtimeType == other.runtimeType &&
+          member == other.member &&
+          contents == other.contents &&
+          catalogs == other.catalogs &&
+          next == other.next;
 }
 
 class BridgeWorkMemberHead {

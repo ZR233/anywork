@@ -1003,6 +1003,10 @@ async fn load_and_lift_canonical_payload(
     }
 
     Ok(Some(EventPayloadEnvelope {
+        head: None,
+        data_ref: None,
+        contents_ref: None,
+        has_content_catalog: false,
         contract: "anywork.event/1".into(),
         item_type,
         meta: lifted_meta,
@@ -1112,6 +1116,10 @@ fn synthesize_envelope_from_head(
     };
 
     EventPayloadEnvelope {
+        head: None,
+        data_ref: None,
+        contents_ref: None,
+        has_content_catalog: false,
         contract: "anywork.event/1".into(),
         item_type,
         meta: meta.clone(),

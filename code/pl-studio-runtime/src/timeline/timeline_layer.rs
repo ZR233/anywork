@@ -129,9 +129,9 @@ impl TimelineDataLayer {
     pub async fn read_work_member_detail(
         reader: &HistoryReader,
         reference: WorkMemberRef,
-        offset: u64,
+        cursor: Option<String>,
     ) -> Result<WorkMemberDetail> {
-        Ok(reader.work_member_detail(reference, offset).await?)
+        Ok(reader.work_member_detail(reference, cursor).await?)
     }
 
     /// Reads one bounded 64 KiB body chunk window (seamlessly merging `Pending` + `history.sqlite`).

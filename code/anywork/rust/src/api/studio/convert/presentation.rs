@@ -365,17 +365,13 @@ pub(crate) fn work_member_head(value: protocol::WorkMemberHead) -> BridgeWorkMem
             tool_name,
             status,
             presentation_contract,
-            exit_code,
-            forwarded_call_ids,
-            presents_files,
+            preview,
         } => BridgeMemberHeadKind::ToolCall {
             call_id,
             tool_name,
             status,
             presentation_contract,
-            exit_code,
-            forwarded_call_ids,
-            presents_files,
+            preview_json: preview.map(|value| value.to_string()),
         },
         protocol::MemberHeadKind::Reasoning {
             outcome,
@@ -424,21 +420,20 @@ pub(crate) fn work_member_head(value: protocol::WorkMemberHead) -> BridgeWorkMem
 }
 
 pub(crate) fn work_member_detail(value: protocol::WorkMemberDetail) -> BridgeWorkMemberDetail {
-    match value {
-        protocol::WorkMemberDetail::Complete { member } => BridgeWorkMemberDetail::Complete {
-            member: Box::new(work_group_member(*member)),
-        },
-        protocol::WorkMemberDetail::Fragment {
-            offset,
-            total_bytes,
-            bytes_base64,
-            next_offset,
-        } => BridgeWorkMemberDetail::Fragment {
-            offset,
-            total_bytes,
-            bytes_base64,
-            next_offset,
-        },
+    BridgeWorkMemberDetail {
+        member: work_group_member(*value.member),
+        contents: value.contents.into_iter().map(body_ref).collect(),
+        catalogs: value.catalogs,
+        next: value.next,
+    }
+}
+
+pub(crate) fn work_member_content_page(
+    value: protocol::WorkMemberContentPage,
+) -> BridgeWorkMemberContentPage {
+    BridgeWorkMemberContentPage {
+        contents: value.contents.into_iter().map(body_ref).collect(),
+        next: value.next,
     }
 }
 
