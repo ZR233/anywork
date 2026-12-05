@@ -2385,7 +2385,7 @@ fn scoped_cost_prompt(id: u64, thread: &str, start: u64, end: u64) -> Result<Acp
         },
         interval: Some(AcpCostInterval { start, end }),
     });
-    if id % 4 == 0 {
+    if id.is_multiple_of(4) {
         terminal.costs = crate::test_support::estimated_usd("0.125");
         terminal.costs.actual = terminal.costs.standard.clone();
     }
@@ -2719,7 +2719,8 @@ async fn acp_scope_io_scales_with_changed_coverage_not_prompt_history() -> Resul
         eprintln!(
             "ACP seeded={size} prompt_us={:?} stable_report_us={:?} advancing_report_us={:?} three_queries_us={:?} reopen_us={resumed_us} oracle_us={oracle_us} selection_bytes={bytes:?} reselection={reselection:?} stable_reselection_rows=0 writes={writes:?}",
             p50_p95(prompt_us),
-            p50_p95(report_us),
+            p50_p95(stable_report_us),
+            p50_p95(advancing_report_us),
             p50_p95(query_us)
         );
     }
