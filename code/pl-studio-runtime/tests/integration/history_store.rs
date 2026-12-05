@@ -1218,7 +1218,7 @@ async fn schema26_index_derived_timeline_and_work_range_ascending_pagination() -
 }
 
 #[tokio::test]
-async fn schema26_hybrid_16k_inline_vs_blob_and_attachment_boundaries() -> Result<()> {
+async fn product_envelope_bounds_inline_content_and_preserves_body_bytes() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("hybrid16k.sqlite");
     let store = HistoryStore::open(&path, "hybrid16k", HistoryLimits::default()).await?;
@@ -1226,7 +1226,8 @@ async fn schema26_hybrid_16k_inline_vs_blob_and_attachment_boundaries() -> Resul
     let run = RuntimeEpoch::new();
     let db_id = store.database_id().to_owned();
 
-    // 1. Exact 16_384 UTF-8 bytes -> inlined with 0 history_bodies rows
+    // A body at the initial inline limit is packed externally when the
+    // complete encoded envelope exceeds the same budget.
     let exact_16k = vec![b'a'; INLINE_BODY_MAX_BYTES];
     let ev_inline = single("inline-16k", run, &db_id, &exact_16k);
     assert!(ev_inline.bodies.is_empty());
@@ -1328,12 +1329,14 @@ async fn schema26_hybrid_16k_inline_vs_blob_and_attachment_boundaries() -> Resul
         read_event_body_bytes(&reader, &rec_inline, "body", None).await?,
         Some(exact_16k)
     );
-    assert!(
-        reader
-            .list_bodies("inline-16k".into(), None, demand())
-            .await?
-            .entries
-            .is_empty()
+    let root_overflow = reader
+        .list_bodies("inline-16k".into(), None, demand())
+        .await?;
+    assert_eq!(root_overflow.entries.len(), 1);
+    assert_eq!(root_overflow.entries[0].body_key, "body");
+    assert_eq!(
+        root_overflow.entries[0].reference.byte_length,
+        INLINE_BODY_MAX_BYTES as u64
     );
 
     let rec_blob = reader

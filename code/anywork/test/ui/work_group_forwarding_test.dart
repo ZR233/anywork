@@ -8,6 +8,8 @@ import 'package:anywork/src/features/conversation/timeline/widgets/timeline_acti
 import 'package:anywork/src/features/conversation/timeline/work_group/work_group_member_view.dart';
 import 'package:anywork/src/features/conversation/timeline/work_group/work_group_members_view.dart';
 import 'package:anywork/src/features/conversation/timeline/work_group/work_group_presentation.dart';
+import 'package:anywork/src/infrastructure/demo/studio_demo_api.dart'
+    show demoWorkMemberHead;
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork_client/models.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -96,6 +98,33 @@ void main() {
       ]);
       expect(single.single.member, same(first));
       expect(single.single.forwardedCalls.single.callId, 'parent');
+
+      for (final count in [17, 31, 64]) {
+        final ids = List.generate(count, (index) => 'call-$index-${'x' * 32}');
+        final forwarder = demoWorkMemberHead(
+          forwardingExec(forwardedCallIds: ids),
+        );
+        final targetHeads = [
+          for (final (index, callId) in ids.indexed)
+            demoWorkMemberHead(
+              forwardingTool(
+                callId: callId,
+                seq: index + 2,
+                status: index == count - 1 ? 'failed' : 'succeeded',
+              ),
+            ),
+        ];
+        final expanded = historicalMemberRows([forwarder, ...targetHeads])
+            .toList();
+        expect(expanded.map((row) => row.$1), targetHeads);
+        expect(expanded.first.$2, [forwarder]);
+        if (count == 64) {
+          final firstPage = [forwarder, ...targetHeads.take(31)];
+          final partial = historicalMemberRows(firstPage).toList();
+          expect(partial.map((row) => row.$1), firstPage);
+          expect(partial.every((row) => row.$2.isEmpty), isTrue);
+        }
+      }
     },
   );
 
