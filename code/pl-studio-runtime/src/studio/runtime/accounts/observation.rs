@@ -20,6 +20,7 @@ pub struct AccountObservation {
 struct ObservationInner {
     runtime: StudioRuntime,
     target: AccountObservationTarget,
+    cancellation: CancellationToken,
     next: PullObservation<AccountSignal, AccountMemory>,
 }
 
@@ -110,11 +111,19 @@ pub(super) fn open(
             )
         }
     };
-    let cancellation = CancellationToken::new();
+    let cancellation = if matches!(&signal, AccountSignal::Configuration(_)) {
+        runtime
+            .observations
+            .configuration_cancellation()
+            .child_token()
+    } else {
+        CancellationToken::new()
+    };
     Ok(AccountObservation {
         inner: Arc::new(ObservationInner {
             runtime,
             target,
+            cancellation: cancellation.clone(),
             next: PullObservation::open(
                 signal,
                 AccountMemory {
@@ -144,6 +153,7 @@ impl AccountObservation {
                         &self.inner.runtime,
                         &self.inner.target,
                         memory.target_revision,
+                        &[&self.inner.cancellation],
                     )?
                     else {
                         return Ok(PullStep::WaitAgain);

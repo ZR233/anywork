@@ -215,6 +215,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn synchronous_read_discards_a_value_when_the_owner_closes_during_projection()
+    -> Result<()> {
+        let (updates, receiver) = watch::channel(1);
+        let owner = CancellationToken::new();
+        let observation = PullObservation::open(receiver, (), owner.child_token());
+        let frame = observation
+            .next(busy(), |_| {
+                owner.cancel();
+                Ok(PullStep::Deliver(*updates.borrow()))
+            })
+            .await?;
+        assert_eq!(frame, None);
+        observation.close().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn synchronous_read_retries_errors_and_keeps_a_commit_made_during_the_read() -> Result<()>
     {
         let (updates, receiver) = watch::channel(1);

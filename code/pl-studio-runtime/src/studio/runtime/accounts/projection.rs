@@ -2,15 +2,21 @@ use super::super::StudioRuntime;
 use crate::protocol::*;
 use anyhow::Result;
 use pl_model::config::AccountId;
+use tokio_util::sync::CancellationToken;
 use url::Url;
 
 use crate::account_usage::supports_account_usage;
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static TARGET_PROJECTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 pub(super) fn read(
     runtime: &StudioRuntime,
     target: &AccountObservationTarget,
 ) -> Result<AccountDomainFrame> {
-    read_changed(runtime, target, None).map(|frame| {
+    read_changed(runtime, target, None, &[]).map(|frame| {
         frame
             .expect("a query without a previous revision always returns a frame")
             .0
@@ -21,6 +27,7 @@ pub(super) fn read_changed(
     runtime: &StudioRuntime,
     target: &AccountObservationTarget,
     previous: Option<Option<u64>>,
+    cancellation: &[&CancellationToken],
 ) -> Result<Option<(AccountDomainFrame, Option<u64>)>> {
     // These topics have per-target change clocks, while the wire stamp still represents
     // the source revision used by existing command receipts and clients.
@@ -36,7 +43,7 @@ pub(super) fn read_changed(
         AccountObservationTarget::Summaries => {
             return runtime
                 .config_runtime
-                .with_consistent_snapshot(|config, _| {
+                .with_observed_snapshot(cancellation, |config, _| {
                     if previous == Some(Some(config.revision)) {
                         return Ok(None);
                     }
@@ -158,16 +165,19 @@ pub(super) fn read_changed(
                             .collect(),
                     };
                     Ok(Some((frame, Some(config.revision))))
-                })?;
+                });
         }
         AccountObservationTarget::Detail { identity } => {
             return runtime.config_runtime.with_account_projection(
                 identity,
+                cancellation,
                 |config, _, revisions| {
                     let revision = revisions.map(|(settings, _)| settings);
                     if previous == Some(revision) {
                         return Ok(None);
                     }
+                    #[cfg(test)]
+                    TARGET_PROJECTIONS.set(TARGET_PROJECTIONS.get() + 1);
                     let account = match identity {
                         AccountIdentity::Native { account_id } => {
                             let id = AccountId::new(account_id)?;
@@ -197,7 +207,7 @@ pub(super) fn read_changed(
                     };
                     Ok(Some((frame, revision)))
                 },
-            )?;
+            );
         }
         AccountObservationTarget::Models { account_id } => {
             let id = AccountId::new(account_id)?;
@@ -206,11 +216,14 @@ pub(super) fn read_changed(
             };
             return runtime.config_runtime.with_account_projection(
                 &identity,
+                cancellation,
                 |config, catalog, revisions| {
                     let revision = revisions.map(|(_, catalog)| catalog);
                     if previous == Some(revision) {
                         return Ok(None);
                     }
+                    #[cfg(test)]
+                    TARGET_PROJECTIONS.set(TARGET_PROJECTIONS.get() + 1);
                     let value = config
                         .config
                         .models
@@ -232,7 +245,7 @@ pub(super) fn read_changed(
                     };
                     Ok(Some((frame, revision)))
                 },
-            )?;
+            );
         }
         AccountObservationTarget::Usage => {
             let (revision, accounts) = runtime.account_usage.observations();

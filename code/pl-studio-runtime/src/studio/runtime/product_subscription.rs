@@ -53,7 +53,11 @@ struct ConfigurationObservation {
 }
 
 impl ConfigurationObservation {
-    async fn next(&self, topic: &StudioProductTopic) -> Result<Option<StudioProductBaseline>> {
+    async fn next(
+        &self,
+        topic: &StudioProductTopic,
+        transport: &CancellationToken,
+    ) -> Result<Option<StudioProductBaseline>> {
         tokio::select! {
             biased;
             () = self.runtime_closed.cancelled() => Ok(None),
@@ -64,7 +68,7 @@ impl ConfigurationObservation {
                     true,
                 ),
                 |last| {
-                    let Some(baseline) = Self::read(&self.config, &self.acp, topic, *last)? else {
+                    let Some(baseline) = Self::read(&self.config, &self.acp, topic, *last, &[&self.runtime_closed, transport])? else {
                         return Ok(PullStep::WaitAgain);
                     };
                     *last = Some(baseline.revision);
@@ -84,8 +88,9 @@ impl ConfigurationObservation {
         acp: &AcpAccountRuntime,
         topic: &StudioProductTopic,
         last: Option<u64>,
+        cancellation: &[&CancellationToken],
     ) -> Result<Option<StudioProductBaseline>> {
-        config.with_consistent_snapshot(|settings, catalog| {
+        config.with_observed_snapshot(cancellation, |settings, catalog| {
             // Test eligibility on the same owner cut used to assemble the frame.
             let state = match topic {
                 StudioProductTopic::SettingsConfig if last != Some(settings.revision) => {
@@ -105,7 +110,7 @@ impl ConfigurationObservation {
                 revision: state.revision(),
                 state,
             }))
-        })?
+        })
     }
 }
 
@@ -160,20 +165,23 @@ impl StudioProductTopicSubscription {
                 event = receiver.recv() => event,
             },
             TopicSource::Configuration(read) => {
-                return Ok(read.next(&self.topic).await?.map(|frame| {
-                    let kind = match frame.state {
-                        StudioProductBaselineState::SettingsConfig(state) => {
-                            StudioProductEventKind::SettingsConfigStateChanged(state)
-                        }
-                        StudioProductBaselineState::ModelCatalog(state) => {
-                            StudioProductEventKind::ModelCatalogStateChanged(state)
-                        }
-                        _ => unreachable!(
-                            "configuration observation only reads configuration topics"
-                        ),
-                    };
-                    StudioProductFrame::Event(Box::new(read.delivery.event_envelope(kind)))
-                }));
+                return Ok(read
+                    .next(&self.topic, &self.cancellation)
+                    .await?
+                    .map(|frame| {
+                        let kind = match frame.state {
+                            StudioProductBaselineState::SettingsConfig(state) => {
+                                StudioProductEventKind::SettingsConfigStateChanged(state)
+                            }
+                            StudioProductBaselineState::ModelCatalog(state) => {
+                                StudioProductEventKind::ModelCatalogStateChanged(state)
+                            }
+                            _ => unreachable!(
+                                "configuration observation only reads configuration topics"
+                            ),
+                        };
+                        StudioProductFrame::Event(Box::new(read.delivery.event_envelope(kind)))
+                    }));
             }
             TopicSource::SessionCosts { read, delivery } => {
                 return Ok(read.next().await?.map(|state| {
@@ -232,7 +240,7 @@ impl StudioRuntime {
                 pull: PullObservation::open(signal, None, cancellation.clone()),
             });
             let baseline = read
-                .next(&topic)
+                .next(&topic, &cancellation)
                 .await?
                 .ok_or_else(configuration_observation_closed)?;
             return Ok(StudioProductTopicSubscription {
@@ -318,6 +326,7 @@ impl StudioRuntime {
                     &self.acp_accounts,
                     topic,
                     None,
+                    &[],
                 )?
                 .expect("configuration topic without a previous revision always has a baseline"));
             }

@@ -340,6 +340,71 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn configuration_sse_reconnects_with_a_fresh_baseline_and_closes_with_runtime()
+    -> Result<()> {
+        use axum::response::IntoResponse;
+        use futures::StreamExt;
+        use pl_studio_runtime::{
+            ConfigPaths, ConfigStore, StudioConfig, StudioHostKind, StudioRuntime,
+            StudioRuntimeOptions,
+        };
+
+        let home = tempfile::tempdir()?;
+        let store = ConfigStore::new(ConfigPaths::from_config_dir(home.path()));
+        store.save(&StudioConfig::default_config()?)?;
+        let runtime = StudioRuntime::initialize_acp_cli(StudioRuntimeOptions {
+            studio_home: Some(home.path().to_owned()),
+            host: StudioHostKind::Cli,
+            ..StudioRuntimeOptions::desktop()
+        })
+        .await?;
+        let state = AppState::new(runtime.clone(), CancellationToken::new());
+        let open = |headers| async {
+            let query = ProductTopicQuery {
+                topic: "settingsConfig".into(),
+                workspace_id: None,
+                root_thread_id: None,
+                host_thread_id: None,
+                scope: None,
+                ssh_alias: None,
+                thread_id: None,
+            };
+            let stream = product_events(State(state.clone()), ApiQuery(query), headers)
+                .await
+                .map_err(|error| anyhow::anyhow!("configuration stream rejected: {}", error.0))?;
+            Ok::<_, anyhow::Error>(stream.into_response().into_body().into_data_stream())
+        };
+        let mut first = open(HeaderMap::new()).await?;
+        let baseline = first.next().await.context("first baseline")??;
+        assert!(std::str::from_utf8(&baseline)?.contains("event: baseline"));
+        let initial = runtime.read_settings()?;
+        let reloaded = runtime.reload_settings(initial.config.revision).await?;
+        let event = first.next().await.context("updated settings")??;
+        assert!(std::str::from_utf8(&event)?.contains("event: event"));
+        drop(first);
+
+        let mut headers = HeaderMap::new();
+        headers.insert("last-event-id", "previous-delivery".parse()?);
+        let mut reconnected = open(headers).await?;
+        let stale = reconnected
+            .next()
+            .await
+            .context("reconnect stale marker")??;
+        assert!(std::str::from_utf8(&stale)?.contains("event: stale"));
+        let baseline = reconnected.next().await.context("reconnect baseline")??;
+        let encoded = std::str::from_utf8(&baseline)?;
+        assert!(encoded.contains("event: baseline"));
+        assert!(encoded.contains(&format!("id: topic:{}", reloaded.config.revision)));
+        runtime.shutdown_runtime().await?;
+        let closed = tokio::time::timeout(Duration::from_secs(5), reconnected.next()).await?;
+        assert!(
+            std::str::from_utf8(&closed.context("terminal event")??)?.contains("event: closed")
+        );
+        assert!(reconnected.next().await.is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn product_resync_preserves_topic_and_encoded_scope() {
         use pl_studio_runtime::StudioProductTopic;
 

@@ -34,7 +34,160 @@ class _SettingsTransport extends RecordingDemoTransport {
   }
 }
 
+class _SettingsTopicTransport extends RecordingDemoTransport {
+  final baselines = <ProductTopic>{};
+  final ready = Completer<void>();
+  final updates = <ProductTopicEventPayload>[];
+
+  @override
+  TestTopicFrames testProductTopicFrames(
+    ProductTopic topic,
+    TestTopicFrames upstream,
+  ) {
+    if (topic is! SettingsConfigTopic && topic is! ModelCatalogTopic) {
+      return upstream;
+    }
+    return TestTopicFrames.stream(
+      upstream.frames.map((frame) {
+        if (frame is ProductTopicBaselineFrame) {
+          baselines.add(topic);
+          if (baselines.length == 2 && !ready.isCompleted) ready.complete();
+        } else if (frame is ProductTopicDataFrame) {
+          updates.add(frame.event.payload);
+        }
+        return frame;
+      }),
+    );
+  }
+}
+
 void main() {
+  test(
+    'demo settings and catalog topics advance independently through the SDK',
+    () async {
+      final transport = _SettingsTopicTransport();
+      final graph = testAppGraph(
+        transport: transport,
+        statisticsFeed: const TestStatisticsFeedPort(),
+      );
+      final client = graph.client;
+      await client.bootstrap();
+      final topics = client.channels.acquireTopics([
+        const SettingsConfigTopic(),
+        const ModelCatalogTopic(),
+      ]);
+      addTearDown(topics.release);
+      await transport.ready.future;
+      final initial = await transport.readSettingsState();
+      final setting = GeneralCompactTimelineCommand(
+        !initial.general.compactTimeline,
+      );
+      final changed = await transport.applySettingsField(
+        setting,
+        operationId: const OperationId('only-settings'),
+      );
+      final unchanged = await transport.applySettingsField(
+        setting,
+        operationId: const OperationId('settings-no-change'),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(changed.snapshot.revision, initial.revision + 1);
+      expect(unchanged.receipt.disposition, CommitDisposition.noChange);
+      expect(unchanged.snapshot.revision, changed.snapshot.revision);
+      expect(client.settings.state.settingsRevision, changed.snapshot.revision);
+      expect(client.modelCatalogRevision, initial.modelCatalogRevision);
+      expect(transport.updates.map((item) => item.topic), [
+        const SettingsConfigTopic(),
+      ]);
+
+      const missingCredential = NativeAccountIdentity(
+        'missing-demo-credential',
+      );
+      const usable = NativeAccountIdentity('ready-demo-credential');
+      Future<SettingsCommandReply> create(
+        int revision,
+        NativeAccountIdentity identity,
+        AccountSecretCommand secret,
+      ) => transport.createAccount(
+        revision,
+        CreateAccountCommand(
+          identity: identity,
+          name: identity.accountId,
+          protocol: 'open_ai_compatible',
+          baseUrl: 'https://fixture.example/v1',
+          secret: secret,
+          customModels: const [
+            AccountModelCommand(
+              modelId: 'manual-contract',
+              displayName: 'Model',
+              wireApi: 'chat_completions',
+              contextWindow: null,
+              maxOutputTokens: null,
+            ),
+          ],
+        ),
+        operationId: OperationId('create-${identity.accountId}'),
+      );
+      final missing = await create(
+        changed.snapshot.revision,
+        missingCredential,
+        const AccountSecretCommand.clear(),
+      );
+      final account = await create(
+        missing.snapshot.revision,
+        usable,
+        const AccountSecretCommand.replace('synthetic-fixture'),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(client.settings.state.settingsRevision, account.snapshot.revision);
+      expect(client.modelCatalogRevision, initial.modelCatalogRevision + 2);
+      expect(transport.updates.skip(1).map((item) => item.topic), [
+        const SettingsConfigTopic(),
+        const ModelCatalogTopic(),
+        const SettingsConfigTopic(),
+        const ModelCatalogTopic(),
+      ]);
+
+      await transport.syncAccountModels(
+        usable,
+        operationId: const OperationId('successful-probe'),
+      );
+      await Future<void>.delayed(Duration.zero);
+      await transport.syncAccountModels(
+        missingCredential,
+        operationId: const OperationId('failed-probe'),
+      );
+      await Future<void>.delayed(Duration.zero);
+      final latest = await transport.readSettingsState();
+      expect(client.settings.state.settingsRevision, account.snapshot.revision);
+      expect(client.modelCatalogRevision, latest.modelCatalogRevision);
+      expect(
+        latest.modelCatalogRevision,
+        account.snapshot.modelCatalogRevision + 4,
+      );
+      final probeUpdates = transport.updates
+          .skip(5)
+          .cast<ModelCatalogStateChangedPayload>()
+          .toList();
+      expect(probeUpdates, hasLength(4));
+      expect(
+        probeUpdates[1].state.accounts
+            .firstWhere((item) => item.id == usable.accountId)
+            .modelCatalog
+            .source,
+        ModelCatalogSource.online,
+      );
+      expect(
+        probeUpdates.last.state.accounts
+            .firstWhere((item) => item.id == missingCredential.accountId)
+            .modelCatalog
+            .error
+            ?.kind,
+        ModelCatalogFailure.configuration,
+      );
+    },
+  );
+
   test('created no-charge account clears to automatic without replaying an override', () async {
     final graph = testAppGraph(
       transport: RecordingDemoTransport(),

@@ -7,6 +7,7 @@ pub(crate) use mode_definitions::ModeDefinitionCommandOutcome;
 
 use std::sync::{Arc, Mutex, RwLock};
 use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
 
 use crate::studio::unix_seconds;
 use crate::{PureError, Result};
@@ -295,9 +296,14 @@ impl ConfigRuntime {
     pub(crate) fn with_account_projection<T>(
         &self,
         identity: &crate::AccountIdentity,
-        read: impl FnOnce(&ConfigRuntimeSnapshot, &ModelCatalogRuntimeSnapshot, Option<(u64, u64)>) -> T,
-    ) -> ConfigRuntimeResult<T> {
-        self.with_committed_state(|state| {
+        cancellation: &[&CancellationToken],
+        read: impl FnOnce(
+            &ConfigRuntimeSnapshot,
+            &ModelCatalogRuntimeSnapshot,
+            Option<(u64, u64)>,
+        ) -> anyhow::Result<Option<T>>,
+    ) -> anyhow::Result<Option<T>> {
+        self.with_configuration_observation(cancellation, |state| {
             read(
                 &state.snapshot,
                 &state.catalog,
@@ -365,6 +371,35 @@ impl ConfigRuntime {
         run: impl FnOnce(&ConfigRuntimeSnapshot, &ModelCatalogRuntimeSnapshot) -> T,
     ) -> ConfigRuntimeResult<T> {
         self.with_committed_state(|state| run(&state.snapshot, &state.catalog))
+    }
+
+    pub(crate) fn with_observed_snapshot<T>(
+        &self,
+        cancellation: &[&CancellationToken],
+        read: impl FnOnce(
+            &ConfigRuntimeSnapshot,
+            &ModelCatalogRuntimeSnapshot,
+        ) -> anyhow::Result<Option<T>>,
+    ) -> anyhow::Result<Option<T>> {
+        self.with_configuration_observation(cancellation, |state| {
+            read(&state.snapshot, &state.catalog)
+        })
+    }
+
+    fn with_configuration_observation<T>(
+        &self,
+        cancellation: &[&CancellationToken],
+        read: impl FnOnce(&RuntimeState) -> anyhow::Result<Option<T>>,
+    ) -> anyhow::Result<Option<T>> {
+        self.with_committed_state(|state| {
+            // The close command takes this same lock, after the runtime seals observations.
+            if !cancellation.is_empty()
+                && (state.closing || cancellation.iter().any(|token| token.is_cancelled()))
+            {
+                return Ok(None);
+            }
+            read(state)
+        })?
     }
 
     fn with_committed_state<T>(
@@ -1376,6 +1411,44 @@ mod tests {
         assert!(runtime.save_thread_mode_definition(saved, first).is_err());
         assert_eq!(std::fs::read(path)?, external);
         Ok(())
+    }
+
+    #[test]
+    fn closing_waits_for_an_admitted_configuration_read_and_rejects_later_projection()
+    -> anyhow::Result<()> {
+        let (_directory, runtime) = runtime();
+        let cancellation = CancellationToken::new();
+        let (entered, started) = std::sync::mpsc::sync_channel(0);
+        let (release, finish) = std::sync::mpsc::sync_channel(0);
+        std::thread::scope(|scope| -> anyhow::Result<()> {
+            let owner = &runtime;
+            let token = &cancellation;
+            let observation = scope.spawn(move || {
+                owner.with_observed_snapshot(&[token], |settings, _| {
+                    entered.send(())?;
+                    finish.recv()?;
+                    Ok(Some(settings.revision))
+                })
+            });
+            started.recv()?;
+            cancellation.cancel();
+            assert!(matches!(
+                runtime.command_lock.try_lock(),
+                Err(std::sync::TryLockError::WouldBlock)
+            ));
+            let closing = scope.spawn(|| runtime.close_model_catalogs());
+            release.send(())?;
+            assert_eq!(observation.join().unwrap()?, Some(1));
+            closing.join().unwrap()?;
+            assert_eq!(
+                runtime.with_observed_snapshot::<u64>(&[&cancellation], |_, _| {
+                    panic!("closed observation must not construct the DTO");
+                })?,
+                None
+            );
+            assert_eq!(runtime.read()?.revision, 1);
+            Ok(())
+        })
     }
 
     #[test]

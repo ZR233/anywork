@@ -152,6 +152,14 @@ impl CatalogSources {
 pub(super) struct ToolRefresh {
     task: background_task::BackgroundTaskSlot,
     stopping: tokio_util::sync::CancellationToken,
+    #[cfg(test)]
+    scans: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    #[cfg(test)]
+    prepared: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    #[cfg(test)]
+    configuration_checked: std::sync::Arc<tokio::sync::Notify>,
+    #[cfg(test)]
+    scanned: std::sync::Arc<tokio::sync::Notify>,
 }
 
 impl StudioRuntime {
@@ -183,8 +191,8 @@ impl StudioRuntime {
                 }
                 settings.borrow_and_update();
                 catalogs.borrow_and_update();
-                // Only execution inputs advance this revision. Probe progress and errors are display state.
-                if let Ok(revision) = runtime.config_runtime.native_runtime_revision() {
+                let native_revision = runtime.config_runtime.native_runtime_revision().ok();
+                if let Some(revision) = native_revision {
                     sources.0.insert("settings".into(), revision.to_string());
                 }
                 profiles.borrow_and_update();
@@ -200,6 +208,11 @@ impl StudioRuntime {
                         .0
                         .insert(format!("ssh-ready:{server}"), revision.to_string());
                 }
+                #[cfg(test)]
+                runtime
+                    .tool_refresh
+                    .scans
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let active = runtime
                     .sessions
                     .observed_threads()
@@ -308,6 +321,8 @@ impl StudioRuntime {
                         }
                     });
                 }
+                #[cfg(test)]
+                runtime.tool_refresh.scanned.notify_one();
                 tokio::select! {
                     () = stopping.cancelled() => break,
                     finished = tasks.join_next(), if !tasks.is_empty() => {
@@ -318,8 +333,25 @@ impl StudioRuntime {
                         let revision = sources.0.get("refresh").and_then(|value| value.parse::<u64>().ok()).unwrap_or_default().saturating_add(1);
                         sources.0.insert("refresh".into(), revision.to_string());
                     },
-                    changed = settings.changed() => if changed.is_err() { break; },
-                    changed = catalogs.changed() => if changed.is_err() { break; },
+                    open = async {
+                        loop {
+                            let changed = tokio::select! {
+                                changed = settings.changed() => changed,
+                                changed = catalogs.changed() => changed,
+                            };
+                            if changed.is_err() {
+                                break false;
+                            }
+                            // changed() marks the wake before reading the owner. A newer commit
+                            // can still wake us, even if it raced with this qualification read.
+                            let revision = runtime.config_runtime.native_runtime_revision().ok();
+                            #[cfg(test)]
+                            runtime.tool_refresh.configuration_checked.notify_one();
+                            if revision != native_revision {
+                                break true;
+                            }
+                        }
+                    } => if !open { break; },
                     changed = profiles.changed() => if changed.is_err() { break; },
                     changed = ssh_ready.changed() => if changed.is_err() { break; },
                     event = events.recv_catalog_change() => match event {
@@ -399,6 +431,10 @@ impl StudioRuntime {
         // The candidate and its fingerprint describe the same observed authorization.
         // Reading live bot configuration again could assemble a newer grant under this key.
         let bot_tools_enabled = sources.0.keys().any(|key| key.starts_with("bot-tools:"));
+        #[cfg(test)]
+        self.tool_refresh
+            .prepared
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         tracing::debug!(target: "thread_preparation", thread_id = %id, stage = "catalog_refresh", "starting");
         let attempt = cancellation.child_token();
         let result = {

@@ -451,6 +451,9 @@ List<AccountSettingsView> _accountsFromCreateCommands(
       bearerToken: '',
       hasBearerToken: hasToken,
       credentialRequired: template?.credentialEnv.isNotEmpty ?? true,
+      modelCatalog: ModelCatalogStatusView(
+        supported: template?.supportsModelDiscovery ?? true,
+      ),
       defaultModelId:
           models.any((model) => model.modelId == template?.suggestedModelId)
           ? template!.suggestedModelId

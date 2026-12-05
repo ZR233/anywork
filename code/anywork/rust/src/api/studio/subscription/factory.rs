@@ -273,6 +273,51 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn configuration_account_bridge_next_closes_when_runtime_retires() -> Result<()> {
+        use crate::api::studio::accounts::types::BridgeAccountIdentity;
+
+        let env = Environment::new().await?;
+        let result = async {
+            let scope = ScopeOwner::new("bridge", tokio::runtime::Handle::current());
+            let factory = BridgeObservationFactory::new(env.runtime.clone(), scope.handle());
+            let mut observations = Vec::new();
+            for target in [
+                BridgeAccountObservationTarget::Summaries,
+                BridgeAccountObservationTarget::Detail {
+                    identity: BridgeAccountIdentity::Native {
+                        account_id: ACCOUNT.into(),
+                    },
+                },
+                BridgeAccountObservationTarget::Models {
+                    account_id: ACCOUNT.into(),
+                },
+            ] {
+                let observation = factory.open_account(target).await?;
+                ensure!(observation.next().await?.is_some());
+                observations.push(observation);
+            }
+            let mut next = Box::pin(futures::future::try_join_all(
+                observations.iter().map(|item| item.next()),
+            ));
+            ensure!(poll!(&mut next).is_pending());
+            env.runtime.shutdown_runtime().await?;
+            ensure!(
+                tokio::time::timeout(Duration::from_secs(5), next)
+                    .await??
+                    .iter()
+                    .all(Option::is_none)
+            );
+            for observation in observations {
+                observation.close().await?;
+            }
+            ensure!(scope.wait_closed().await.is_clean());
+            Ok(())
+        }
+        .await;
+        env.finish(result).await
+    }
+
+    #[tokio::test]
     async fn real_factories_share_shutdown_without_stopping_business_runtime() -> Result<()> {
         let env = Environment::new().await?;
         let result = async {
