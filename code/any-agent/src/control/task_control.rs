@@ -51,7 +51,9 @@ impl TaskControl {
 
 impl pl_agent_tool::typed::TypedTool for TaskControl {
     const NAME: &'static str = "task";
-    const DESCRIPTION: &'static str = r#"Manage admitted Lua programs through this top-level tool. list and cancel apply only to top-level Programs. get and read accept a complete Program ID or a nested child task ID (task:nested:...) reported by a failed, cancelled, timed-out, or interrupted Program. Check child status before replaying side effects. If an event wakes you while a needed result is still pending, call {"op":"wait"} to wait for the next deliverable Thread event."#;
+    const DESCRIPTION: &'static str = r#"Inspect, wait for or cancel a Lua program.
+
+Call this tool directly. list and cancel apply only to top-level Programs. get and read accept a complete Program ID or a nested child task ID (task:nested:...) reported by a failed, cancelled, timed-out, or interrupted Program. Check child status before replaying side effects. If an event wakes you while a needed result is still pending, call {"op":"wait"} to wait for the next deliverable Thread event."#;
     type Args = TaskInput;
     type Context = CallContext;
     type Output = ToolOutput;
@@ -314,17 +316,11 @@ fn summary(task: &TaskRecord) -> Value {
     json!({"id": task.id, "status": task.status, "elapsedMs": task.elapsed_ms(), "wakeIntervalMs": wake, "cancelRequested": task.cancel_requested})
 }
 
-#[derive(Debug, serde::Serialize)]
-pub struct TaskFailure {
-    pub code: &'static str,
-    pub message: String,
-}
-
 /// The committed execution failure, shared by ordinary and protocol task queries.
 pub fn task_failure(
     task: &TaskRecord,
     delivery: Option<&crate::thread::ToolDelivery>,
-) -> Option<TaskFailure> {
+) -> Option<pl_agent_tool::ToolDiagnostic> {
     let error = match task.status {
         TaskStatus::Cancelled => ThreadError::Cancelled,
         TaskStatus::TimedOut => ThreadError::TaskTimedOut,
@@ -333,10 +329,7 @@ pub fn task_failure(
             let Some(ToolOutcome::Failed(error)) = delivery.map(|item| &item.outcome) else {
                 return None;
             };
-            return Some(TaskFailure {
-                code: error.control_error_code(),
-                message: error.to_string(),
-            });
+            return Some(error.diagnostic());
         }
         TaskStatus::Queued
         | TaskStatus::Running
@@ -345,10 +338,7 @@ pub fn task_failure(
             return None;
         }
     };
-    Some(TaskFailure {
-        code: error.control_error_code(),
-        message: error.to_string(),
-    })
+    Some(error.tool_diagnostic())
 }
 
 async fn program(

@@ -83,12 +83,27 @@ extern crate self as pl_agent_tool;
 
 pub use serde_json::Value as JsonValue;
 
+/// Input transport selected for a programmatic tool call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BindingKind {
+    /// Standard JSON-input tool exposed on `tools.<name>(args)` using Lua value <-> JSON conversion.
+    JsonValue,
+    /// Raw UTF-8 text-input tool exposed on `tools.<name>(text)` returning structured program values.
+    Text,
+    /// External MCP tool exposed via `mcp.call(name, json_text) -> json_text | nil` with raw UTF-8 JSON strings.
+    McpJson,
+}
+
 mod definition;
+mod diagnostic;
 mod handle;
 mod result;
 mod tool;
 
-pub use definition::{DefinitionError, InputFormat, ToolDefinition};
+pub use definition::{
+    DefinitionError, InputFormat, MAX_TOOL_SUMMARY_CHARS, ToolDefinition, checked_tool_description,
+};
+pub use diagnostic::ToolDiagnostic;
 pub use handle::ToolHandle;
 pub use result::{ToolData, ToolResult};
 pub use tool::Tool;

@@ -21,6 +21,7 @@ pub const FILE_DISPLAY_PRESENTATION: &str = "builtin.show_files@1";
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FileDisplayReceipt {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub caption: Option<String>,
     pub files: Vec<FileDisplayResult>,
 }
@@ -99,7 +100,7 @@ pub fn saved_file_display_receipt(
 pub fn thread_show_files_tool_definition() -> pl_agent_tool::ToolDefinition {
     pl_agent_tool::ToolDefinition::json(
         TOOL_SHOW_FILES,
-        pl_tool_media::show_files::DESCRIPTION,
+        const { pl_agent_tool::checked_tool_description(pl_tool_media::show_files::DESCRIPTION) },
         pl_agent_tool::typed::input_schema_for::<ShowFilesInput>(),
     )
     .expect("static tool definition")
@@ -111,7 +112,7 @@ fn file_display_output_schema() -> serde_json::Value {
     use serde_json::json;
     let filename = json!({"type":"string"});
     json!({"type":"object","properties":{
-        "caption":{"type":["string","null"]},
+        "caption":{"type":"string"},
         "files":{"type":"array","items":{"oneOf":[
             {"type":"object","properties":{
                 "status":{"const":"ready"},"filename":filename,"resource":crate::media::resource_reference_schema(),
@@ -124,7 +125,7 @@ fn file_display_output_schema() -> serde_json::Value {
                 "status":{"enum":["deferred","networkImage"]},"filename":filename
             },"required":["status","filename"],"additionalProperties":false}
         ]}},
-    },"required":["caption","files"],"additionalProperties":false})
+    },"required":["files"],"additionalProperties":false})
 }
 
 fn failure(message: &str) -> ToolError {

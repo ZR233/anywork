@@ -137,12 +137,7 @@ impl ThreadLspTool {
         cancellation: tokio_util::sync::CancellationToken,
         grant: any_agent::tool::execution_policy::ExecutionGrant,
     ) -> Result<ToolOutput, ToolError> {
-        if input.format() != "application/json" || input.version() != 1 {
-            return Err(ToolError::new(crate::tool_error(
-                "lsp",
-                "unsupported argument encoding",
-            )));
-        }
+        let input = any_agent::binding::json_input_text(&input).map_err(ToolError::new)?;
         if cancellation.is_cancelled() {
             return Err(ToolError::new(any_agent::thread::ThreadError::Cancelled));
         }
@@ -170,7 +165,7 @@ impl ThreadLspTool {
             LspToolKind::Status => {
                 let tool = pl_tool_lsp::status::LspStatusTool::new(self.definition.clone());
                 let result = tool
-                    .execute(input.content().to_owned(), domain_context)
+                    .execute(input.to_owned(), domain_context)
                     .await
                     .map_err(|error| match error {
                         pl_tool_lsp::status::StatusError::Cancelled => {
@@ -184,7 +179,7 @@ impl ThreadLspTool {
                 let tool =
                     pl_tool_lsp::capabilities::LspCapabilitiesTool::new(self.definition.clone());
                 let result = tool
-                    .execute(input.content().to_owned(), domain_context)
+                    .execute(input.to_owned(), domain_context)
                     .await
                     .map_err(|error| match error {
                         pl_tool_lsp::capabilities::CapabilitiesError::Cancelled => {
@@ -197,7 +192,7 @@ impl ThreadLspTool {
             LspToolKind::Query => {
                 let tool = pl_tool_lsp::query::LspQueryTool::new(self.definition.clone());
                 let result = tool
-                    .execute(input.content().to_owned(), domain_context)
+                    .execute(input.to_owned(), domain_context)
                     .await
                     .map_err(|error| match error {
                         pl_tool_lsp::query::QueryError::Cancelled => {

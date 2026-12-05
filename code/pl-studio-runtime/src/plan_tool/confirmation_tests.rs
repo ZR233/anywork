@@ -34,7 +34,7 @@ impl ModelSession for PlanningModel {
             (
                 "discover-plan",
                 "discover_tools",
-                json!({"ids":[TOOL_PLAN_TRANSITION]}),
+                json!({"op":"details","ids":[TOOL_PLAN_TRANSITION]}),
             )
         } else {
             assert!(request.context.records.iter().any(|record| {
@@ -396,7 +396,7 @@ async fn plan_confirmation_parks_deadline_and_background_until_user_decision() -
                 confirmation_call(
                     "discover-plan",
                     "discover_tools",
-                    json!({"ids":[TOOL_PLAN_TRANSITION]}),
+                    json!({"op":"details","ids":[TOOL_PLAN_TRANSITION]}),
                 ),
             ])
             .unwrap();

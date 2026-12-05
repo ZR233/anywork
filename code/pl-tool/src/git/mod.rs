@@ -180,16 +180,11 @@ where
         input: any_agent::context::OpaquePayload,
         context: crate::invocation::WorkspaceInvocation,
     ) -> Result<ToolOutput, ToolError> {
-        if input.format() != "application/json" || input.version() != 1 {
-            return Err(ToolError::new(crate::tool_error(
-                self.kind.name(),
-                "unsupported Git argument encoding",
-            )));
-        }
+        let input = any_agent::binding::json_input_text(&input).map_err(ToolError::new)?;
         if context.cancellation.is_cancelled() {
             return Err(ToolError::new(any_agent::thread::ThreadError::Cancelled));
         }
-        match self.invoke(input.content().to_owned()).await {
+        match self.invoke(input.to_owned()).await {
             Ok(output) => dynamic_output(&output),
             Err(source) => {
                 let observed = source.observed().as_ref().map(dynamic_output).transpose()?;

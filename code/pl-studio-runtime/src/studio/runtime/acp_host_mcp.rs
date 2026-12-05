@@ -875,8 +875,9 @@ pub(super) fn host_result(
             }
         }
     }
-    if let Err(error) = &result {
-        content.push(HostContent::Text(error.to_string()));
+    let diagnostic = result.as_ref().err().map(|error| error.diagnostic());
+    if let Some(diagnostic) = &diagnostic {
+        content.push(HostContent::Text(diagnostic.to_string()));
     }
     let data = observed.map_or(ToolData::Absent, |output| {
         output.result().tool_data().clone()
@@ -888,6 +889,7 @@ pub(super) fn host_result(
     HostResult {
         result,
         is_error,
+        diagnostic,
         interaction_id: None,
     }
 }
@@ -940,7 +942,7 @@ fn compact_workflow_transition_declaration(definition: &ToolDefinition) -> Resul
         .context("workflow transition output schema")?;
     Ok(ToolDefinition::json(
         definition.name(),
-        "Complete the current stage and follow an allowed next edge. Use the current run, revision and state from anywork_workflow_current. Call alone.",
+        const { pl_agent_tool::checked_tool_description("Complete the current workflow stage and follow an allowed next edge.\n\nRead the current run, revision and state from anywork_workflow_current. Call alone.") },
         compact_input_schema(definition)?.to_value(),
     )?
     .with_output_schema(output.clone())?)
@@ -1619,10 +1621,7 @@ impl Handler {
         let Value::Object(arguments) = arguments else {
             return Err(HostError::InvalidRequest);
         };
-        let input = binding
-            .projection
-            .decode(arguments)
-            .map_err(|_| HostError::InvalidRequest)?;
+        let input = binding.projection.decode(arguments)?;
         if let Err(error) = self.host.authorize_workspace_call(&context).await {
             return Ok(HostCallOutcome::Direct(control_result(error)));
         }
@@ -2502,7 +2501,7 @@ LSP_FIXTURE_HOVER = '{label}'
                     let discovered = peer
                         .tool(
                             "anywork_discover_tools",
-                            json!({"ids":["view_image","show_files"]}),
+                            json!({"op":"details","ids":["view_image","show_files"]}),
                         )
                         .await?;
                     let [show] = discovered["tools"]
@@ -2622,7 +2621,7 @@ return tools.transfer_file({
                 let discovery = peer
                     .tool(
                         "anywork_discover_tools",
-                        json!({"ids":["exec","git_status"],"toolSummary":"Find authorized workspace tools"}),
+                        json!({"op":"details","ids":["exec","git_status"],"toolSummary":"Find authorized workspace tools"}),
                     )
                     .await?;
                 assert_eq!(discovery["tools"][0]["id"], "exec");
@@ -2782,7 +2781,7 @@ return proc.wait(pid)"#;
                         TaskStatus::Succeeded => assert_eq!(result["result"]["isError"], false),
                         TaskStatus::Failed | TaskStatus::TimedOut => {
                             assert_eq!(result["error"]["data"]["taskStatus"], json!(status));
-                            assert_eq!(result["error"]["data"]["code"], task["error"]["code"]);
+                            assert_eq!(result["error"]["data"]["diagnostic"], task["error"]);
                             assert_eq!(
                                 result["_meta"]["io.anywork/partialResult"]["isError"],
                                 true
@@ -2936,7 +2935,7 @@ return proc.wait(pid)"#;
             let listed = peer
                 .tool(
                     "anywork_discover_tools",
-                    json!({"query":"request_user_input"}),
+                    json!({"op":"list","query":"request_user_input"}),
                 )
                 .await?;
             assert!(listed["tools"].as_array().unwrap().is_empty());
@@ -3409,7 +3408,7 @@ mod future_sizes {
         bounded(|(host, context): (&'static StudioAgentHost, AgentCallContext)| host.list(context));
         bounded(
             |(host, context): (&'static StudioAgentHost, AgentCallContext)| {
-                host.close(context, "child", AgentCloseOptions::default())
+                host.close(context, "child", AgentCloseOptions::skip_evaluation(false))
             },
         );
         bounded(

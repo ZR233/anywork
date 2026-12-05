@@ -6,10 +6,6 @@ const MAX_TOOL_NAME_BYTES: usize = 64;
 /// Dedicated model-visible prefix reserved strictly for external MCP tools.
 use any_agent::control::discover_tools::EXTERNAL_MCP_PREFIX;
 
-pub(crate) fn is_external_mcp_name(name: &str) -> bool {
-    name.starts_with(EXTERNAL_MCP_PREFIX)
-}
-
 pub(super) fn assign_exposed_tool_names<'a>(
     tools: impl IntoIterator<Item = (&'a str, &'a str)>,
 ) -> Vec<String> {

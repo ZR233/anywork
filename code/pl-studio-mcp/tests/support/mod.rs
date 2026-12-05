@@ -147,6 +147,10 @@ impl HostTools for Backend {
         let mut result = HostResult {
             is_error: request.arguments.get("error") == Some(&json!(true)),
             result: ToolResult::new(data, content),
+            diagnostic: request
+                .arguments
+                .get("diagnostic")
+                .and_then(|value| serde_json::from_value(value.clone()).ok()),
             interaction_id: None,
         };
         if let Some(details) = request.arguments.get("publicDetails") {

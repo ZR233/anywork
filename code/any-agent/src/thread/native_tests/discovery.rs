@@ -69,7 +69,7 @@ async fn discovery_cursor_follows_the_frozen_authorized_catalog_across_steps() {
             call(
                 "details",
                 "discover_tools",
-                json!({"ids":["hidden.lookup","missing.lookup"]}),
+                json!({"op":"details","ids":["hidden.lookup","missing.lookup"]}),
             ),
         ])
         .unwrap();

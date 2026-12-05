@@ -54,17 +54,6 @@ impl<H: ToolMediaHost> pl_tool_media_support::MediaHost for DomainMediaHost<H> {
     }
 }
 
-#[derive(Debug, thiserror::Error)]
-#[error("{0}")]
-struct DomainSource(#[source] Box<dyn std::error::Error + Send + Sync>);
-
-pub(crate) fn domain_error(source: Box<dyn std::error::Error + Send + Sync>) -> ToolError {
-    match source.downcast::<ToolError>() {
-        Ok(error) => *error,
-        Err(source) => ToolError::new(DomainSource(source)),
-    }
-}
-
 pub(crate) fn image_limits(
     projection: Option<&OpaquePayload>,
 ) -> Result<Option<crate::image::ImageOutputLimits>, ToolError> {

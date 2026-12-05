@@ -2849,7 +2849,7 @@ async fn rejected_program_and_hidden_tool_pair_errors_and_wake_the_next_step() {
             call(
                 "catalog",
                 "discover_tools",
-                json!({"ids":["probe_process"]}),
+                json!({"op":"details","ids":["probe_process"]}),
             ),
         ])
         .unwrap();

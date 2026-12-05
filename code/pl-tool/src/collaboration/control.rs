@@ -70,15 +70,19 @@ pub struct AgentInterruptResult {
     pub interrupted: bool,
 }
 
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentCloseOutcome {
     pub target: String,
     pub agents: Vec<AgentCloseResult>,
+    /// Committed evaluation receipt, including when execution or cleanup fails later.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub evaluation: Option<pl_protocol::EvaluateAgentReceipt>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<pl_protocol::StateError>,
 }
 
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AgentCloseResult {
     pub agent_id: String,
@@ -86,7 +90,7 @@ pub struct AgentCloseResult {
     pub worktree_cleanup: AgentWorktreeCleanup,
 }
 
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",

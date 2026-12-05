@@ -2,7 +2,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::Value;
 
-use pl_agent_tool::{ToolDefinition, typed::input_schema_for};
+use pl_agent_tool::{ToolDefinition, checked_tool_description, typed::input_schema_for};
 
 pub const TOOL_READ_SESSION_NOTE: &str = "read_session_note";
 pub const TOOL_SEARCH_SESSION_NOTE: &str = "search_session_note";
@@ -42,16 +42,32 @@ impl SessionNoteToolKind {
     pub const fn description(self) -> &'static str {
         match self {
             Self::Read => {
-                "Read a targeted line range from the persistent session note. Reading every page is not required."
+                const {
+                    checked_tool_description(
+                        "Read a targeted line range from the persistent session note.",
+                    )
+                }
             }
             Self::Search => {
-                "Search the persistent session note with a line-oriented literal or regular expression query before reading targeted ranges."
+                const {
+                    checked_tool_description(
+                        "Find matching lines in the persistent session note before reading targeted ranges.",
+                    )
+                }
             }
             Self::Write => {
-                "Create or replace the persistent session note when its revision still matches."
+                const {
+                    checked_tool_description(
+                        "Create or replace the persistent session note when its revision still matches.",
+                    )
+                }
             }
             Self::ApplyPatch => {
-                "Atomically apply a complete Codex-style patch to session-note.md at the expected revision. The `patch` string must begin with `*** Begin Patch` and end with `*** End Patch`, each on its own line."
+                const {
+                    checked_tool_description(
+                        "Atomically patch the persistent session note at the expected revision.",
+                    )
+                }
             }
         }
     }
@@ -184,7 +200,8 @@ impl WriteInput {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ApplyPatchWire {
-    /// Codex-style patch targeting session-note.md.
+    /// Codex-style patch targeting session-note.md. Begin with `*** Begin Patch` and end with
+    /// `*** End Patch`, each on its own line.
     patch: String,
     /// Revision that must still be current when the mutation is applied.
     expected_revision: u64,

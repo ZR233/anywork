@@ -1,6 +1,6 @@
 //! Frozen, transport-only projections of author-owned tool declarations.
 
-use pl_agent_tool::{InputFormat, ToolDefinition};
+use pl_agent_tool::{InputFormat, ToolDefinition, ToolDiagnostic};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
@@ -180,7 +180,10 @@ impl ToolProjection {
                 .remove("toolSummary")
                 .is_some_and(|value| !value.is_string())
         {
-            return Err(HostError::InvalidRequest);
+            return Err(invalid_input(
+                "toolSummary",
+                "Expected display text as a string.",
+            ));
         }
         match self.decode {
             Decode::Json(JsonInput::Object) => {
@@ -191,17 +194,33 @@ impl ToolProjection {
             }
             Decode::Text => match unwrap_input(arguments)? {
                 Value::String(input) => Ok(ProjectedInput::Text(input)),
-                _ => Err(HostError::InvalidRequest),
+                _ => Err(invalid_input(
+                    "input",
+                    "Expected the tool input as a string.",
+                )),
             },
         }
     }
 }
 
 fn unwrap_input(mut arguments: Map<String, Value>) -> Result<Value, HostError> {
-    if arguments.len() != 1 {
-        return Err(HostError::InvalidRequest);
+    let input = arguments
+        .remove("input")
+        .ok_or_else(|| invalid_input("input", "The required input is missing."))?;
+    if let Some(extra) = arguments.keys().next() {
+        return Err(invalid_input(
+            extra,
+            "Unexpected argument in the tool input envelope.",
+        ));
     }
-    arguments.remove("input").ok_or(HostError::InvalidRequest)
+    Ok(input)
+}
+
+fn invalid_input(path: &str, message: &str) -> HostError {
+    let mut diagnostic = ToolDiagnostic::new("invalid_argument", message);
+    diagnostic.path = Some(path.into());
+    diagnostic.suggestion = Some("Use the declared MCP tool input schema.".into());
+    HostError::InvalidToolInput(diagnostic)
 }
 
 fn input_envelope(input: Value) -> Map<String, Value> {
@@ -381,7 +400,8 @@ mod tests {
         );
         assert!(matches!(
             projection.decode(arguments(json!(123))),
-            Err(HostError::InvalidRequest)
+            Err(HostError::InvalidToolInput(diagnostic))
+                if diagnostic.path.as_deref() == Some("toolSummary")
         ));
     }
 

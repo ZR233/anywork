@@ -13,15 +13,15 @@ pub(super) const CAPABILITY_HEADER: &str = "x-anywork-host-capability";
 pub(super) struct Envelope {
     #[prost(bytes = "vec", tag = "1")]
     pub payload: Vec<u8>,
-    #[prost(uint32, tag = "2")]
-    pub error: u32,
+    #[prost(bool, tag = "2")]
+    pub failed: bool,
 }
 
 impl Envelope {
     pub fn json(value: &impl Serialize) -> Result<Self, HostError> {
         let envelope = Self {
             payload: serde_json::to_vec(value).map_err(|_| HostError::InvalidRequest)?,
-            error: 0,
+            failed: false,
         };
         if envelope.encoded_len() > MAX_MESSAGE_BYTES {
             return Err(HostError::TooLarge);
@@ -31,31 +31,16 @@ impl Envelope {
 
     pub fn failure(error: HostError) -> Self {
         Self {
-            payload: Vec::new(),
-            error: match error {
-                HostError::Closed => 1,
-                HostError::Transport => 2,
-                HostError::Unauthorized => 3,
-                HostError::InvalidRequest => 4,
-                HostError::TooLarge => 5,
-                HostError::ResultUnavailable => 6,
-                HostError::CallUnavailable => 7,
-            },
+            payload: serde_json::to_vec(&error).expect("HostError is JSON-serializable"),
+            failed: true,
         }
     }
 
     pub fn value<T: DeserializeOwned>(self) -> Result<T, HostError> {
-        match self.error {
-            0 => serde_json::from_slice(&self.payload).map_err(|_| HostError::InvalidRequest),
-            1 => Err(HostError::Closed),
-            2 => Err(HostError::Transport),
-            3 => Err(HostError::Unauthorized),
-            4 => Err(HostError::InvalidRequest),
-            5 => Err(HostError::TooLarge),
-            6 => Err(HostError::ResultUnavailable),
-            7 => Err(HostError::CallUnavailable),
-            _ => Err(HostError::InvalidRequest),
+        if self.failed {
+            return Err(serde_json::from_slice(&self.payload).unwrap_or(HostError::InvalidRequest));
         }
+        serde_json::from_slice(&self.payload).map_err(|_| HostError::InvalidRequest)
     }
 }
 
@@ -122,30 +107,24 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn error_status_codes_preserve_existing_assignments() {
-        for (status, error) in [
-            (1, HostError::Closed),
-            (2, HostError::Transport),
-            (3, HostError::Unauthorized),
-            (4, HostError::InvalidRequest),
-            (5, HostError::TooLarge),
-            (6, HostError::ResultUnavailable),
-            (7, HostError::CallUnavailable),
+    fn typed_ipc_failure_round_trips_without_error_code_mapping() {
+        let mut diagnostic =
+            pl_agent_tool::ToolDiagnostic::new("invalid_argument", "Expected a string.");
+        diagnostic.path = Some("input".into());
+        diagnostic.suggestion = Some("Pass the program as text.".into());
+        for error in [
+            HostError::Closed,
+            HostError::Transport,
+            HostError::Unauthorized,
+            HostError::InvalidRequest,
+            HostError::InvalidToolInput(diagnostic),
+            HostError::TooLarge,
+            HostError::ResultUnavailable,
+            HostError::CallUnavailable,
         ] {
-            let encoded = Envelope::failure(error.clone());
-            assert_eq!(encoded.error, status);
-            assert!(encoded.payload.is_empty());
-            let decoded = Envelope {
-                payload: Vec::new(),
-                error: status,
-            }
-            .value::<()>()
-            .unwrap_err();
-            assert_eq!(
-                std::mem::discriminant(&decoded),
-                std::mem::discriminant(&error),
-                "IPC status {status}"
-            );
+            let wire = Envelope::failure(error.clone()).encode_to_vec();
+            let decoded = Envelope::decode(wire.as_slice()).unwrap();
+            assert_eq!(decoded.value::<()>().unwrap_err(), error);
         }
     }
 

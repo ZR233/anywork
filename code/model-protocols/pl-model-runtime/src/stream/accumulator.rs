@@ -1402,7 +1402,8 @@ mod current_tests {
     #[test]
     fn native_block_metadata_does_not_spend_presentation_budget_twice() {
         let mut acc = StreamCompletionAccumulator::new(None);
-        let mut decoder = OPENAI_WIRE_CODEC.new_stream_decoder(WireApi::Responses);
+        let mut decoder =
+            OPENAI_WIRE_CODEC.new_stream_decoder(WireApi::Responses, &Default::default());
         // Native replay and completed presentation each already have their own 16 MiB ceiling.
         // Charging this raw item again as block metadata used to reject this valid response.
         let text = "s".repeat(MAX_OUTPUT_BYTES / 2 + 4096);
@@ -1508,7 +1509,8 @@ mod current_tests {
     #[test]
     fn producer_current_keeps_open_commentary_reasoning_and_inert_partial_input() {
         let mut acc = StreamCompletionAccumulator::new(None);
-        let mut decoder = OPENAI_WIRE_CODEC.new_stream_decoder(WireApi::Responses);
+        let mut decoder =
+            OPENAI_WIRE_CODEC.new_stream_decoder(WireApi::Responses, &Default::default());
         let commentary = "untrimmed commentary ".repeat(1024);
         feed(
             &mut acc,
@@ -1690,7 +1692,8 @@ mod current_tests {
     #[test]
     fn producer_current_preserves_late_tool_aliases_and_completed_native_replay() {
         let mut acc = StreamCompletionAccumulator::new(None);
-        let mut decoder = OPENAI_WIRE_CODEC.new_stream_decoder(WireApi::Responses);
+        let mut decoder =
+            OPENAI_WIRE_CODEC.new_stream_decoder(WireApi::Responses, &Default::default());
         feed(
             &mut acc,
             &mut decoder,

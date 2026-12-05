@@ -32,7 +32,11 @@ pub enum GitBranchAction {
 pub fn definition() -> ToolDefinition {
     ToolDefinition::json(
         NAME,
-        "List branches or create/switch the current branch.",
+        const {
+            pl_agent_tool::checked_tool_description(
+                "List branches or create/switch the current branch.",
+            )
+        },
         input_schema_for::<GitBranchInput>(),
     )
     .expect("valid Git tool definition")

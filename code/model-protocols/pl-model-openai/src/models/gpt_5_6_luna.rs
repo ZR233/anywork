@@ -16,19 +16,15 @@ pub(super) const MODEL: Definition = Definition {
         TokenPriceTier::flat(
             pl_model_wire::model::Decimal::from_parts(2, 0, 0, false, 1),
             pl_model_wire::model::Decimal::from_parts(12, 0, 0, false, 1),
-            Some(pl_model_wire::model::Decimal::from_parts(
-                3749838852, 4656612, 0, false, 18,
-            )),
+            Some(pl_model_wire::model::Decimal::from_parts(2, 0, 0, false, 2)),
             Some(pl_model_wire::model::Decimal::from_parts(
                 25, 0, 0, false, 2,
             )),
         ),
         TokenPriceTier::flat(
             pl_model_wire::model::Decimal::from_parts(4, 0, 0, false, 1),
-            pl_model_wire::model::Decimal::from_parts(2515861502, 4190951, 0, false, 16),
-            Some(pl_model_wire::model::Decimal::from_parts(
-                2467954689, 931322, 0, false, 17,
-            )),
+            pl_model_wire::model::Decimal::from_parts(18, 0, 0, false, 1),
+            Some(pl_model_wire::model::Decimal::from_parts(4, 0, 0, false, 2)),
             Some(pl_model_wire::model::Decimal::from_parts(5, 0, 0, false, 1)),
         ),
     ),

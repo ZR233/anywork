@@ -343,7 +343,7 @@ async fn typed_business_tools_are_discoverable_and_callable_only_through_lua() {
         "typed-add".into(),
         DynModelSession::new(host::Calls {
             calls: [
-                ("discover_tools".into(), json!({"ids":["example.add", "submit_report", "run_code"]}).to_string()),
+                ("discover_tools".into(), json!({"op":"details","ids":["example.add", "submit_report", "run_code"]}).to_string()),
                 ("example.add".into(), r#"{"left":2,"right":3}"#.into()),
                 ("run_code".into(), format!("--! wake_ms=-1\n{}", pl_provider_fixture::source_with_args(r#"
                     local sum = tools.add(args)
@@ -551,15 +551,10 @@ impl pl_tool::bots::BotSessionHost for UnreachableBotHost {
 }
 
 #[tokio::test]
-async fn dynamic_bot_adapter_rejects_arguments_before_entering_business_handler() {
-    use pl_tool::bots::{BotToolKind, ThreadBotTool};
-    let kind = BotToolKind::ListConversations;
-    let tool = ThreadBotTool::new(
-        Arc::new(UnreachableBotHost),
-        kind,
-        "workspace".into(),
-        kind.declaration(),
-    );
+async fn typed_bot_adapter_rejects_arguments_before_entering_business_handler() {
+    let (_, tool) = pl_tool::bots::BotToolKind::ListConversations
+        .prepare(Arc::new(UnreachableBotHost), "workspace".into())
+        .unwrap();
     for (raw, path) in [
         (r#"{"botId":7}"#, Some("botId")),
         (r#"{"botId":"bot"} true"#, None),

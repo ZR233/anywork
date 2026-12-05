@@ -7,6 +7,7 @@
 mod collaboration;
 pub mod credential;
 mod error;
+mod evaluation;
 mod first_output;
 mod id;
 mod labeled;
@@ -19,6 +20,10 @@ pub use collaboration::{
     NewThreadModelRoute, StateError,
 };
 pub use error::{PureError, Result};
+pub use evaluation::{
+    AGENT_EVALUATION_COMMENT_MAX_CHARS, AgentEvaluation, AgentEvaluationInput,
+    AgentEvaluationOutcome, AgentEvaluationWrite, AgentTaskCategory, EvaluateAgentReceipt,
+};
 pub use first_output::FirstOutputSource;
 pub use id::{AgentId, SessionId, ThreadId};
 pub use labeled::{LabeledEnum, UnknownLabelError};

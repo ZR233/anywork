@@ -46,6 +46,9 @@ impl<B: HostTools> HostMcpService<B> {
 
 fn protocol_error(error: HostError) -> ErrorData {
     match error {
+        HostError::InvalidToolInput(diagnostic) => {
+            ErrorData::invalid_params(diagnostic.message.clone(), Some(json!(diagnostic)))
+        }
         // SEP-2663 uses INVALID_PARAMS for an invalid or nonexistent task ID.
         HostError::InvalidRequest | HostError::TooLarge | HostError::CallUnavailable => {
             ErrorData::invalid_params(error.to_string(), None)
@@ -234,7 +237,12 @@ impl<B: HostTools> ServerHandler for HostMcpService<B> {
                 Ok(result.into_call_tool_result(Some(&call.call_id)).into())
             }
             HostCallState::Failed(error) => Err(call_protocol_error(error, &call.call_id)),
-            HostCallState::ExecutionFailed { original, .. } => {
+            HostCallState::ExecutionFailed {
+                mut original,
+                diagnostic,
+                ..
+            } => {
+                original.diagnostic = Some(diagnostic);
                 Ok(original.into_call_tool_result(Some(&call.call_id)).into())
             }
             HostCallState::Cancelled { partial_result } => {
@@ -265,8 +273,7 @@ impl<B: HostTools> ServerHandler for HostMcpService<B> {
             },
             HostCallState::ExecutionFailed {
                 status,
-                code,
-                message,
+                diagnostic,
                 original,
             } => {
                 let result = original.into_call_tool_result(Some(&call.call_id));
@@ -274,9 +281,12 @@ impl<B: HostTools> ServerHandler for HostMcpService<B> {
                     "io.anywork/partialResult".into(),
                     Value::Object(json_object(&result)?),
                 )])));
-                let mut error = ErrorData::internal_error(message, None);
-                error.data =
-                    Some(json!({"taskId":call.call_id, "taskStatus": status, "code":code}));
+                let mut error = ErrorData::internal_error(diagnostic.message.clone(), None);
+                error.data = Some(json!({
+                    "taskId": call.call_id,
+                    "taskStatus": status,
+                    "diagnostic": diagnostic,
+                }));
                 TaskPayload::Failed {
                     error: json_object(&error)?,
                 }

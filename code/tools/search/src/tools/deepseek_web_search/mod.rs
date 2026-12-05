@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use tokio_util::sync::CancellationToken;
 
 pub const MAX_QUERIES: usize = 4;
-pub const DESCRIPTION: &str = "Search the web with one to four merged queries and return ranked sources, executed by the DeepSeek search service; every request is billed. Prefer other configured web search tools and use this only when other web search is not configured, is unavailable, or has actually failed. Call discover_tools first to discover available MCP tools before choosing this fallback.";
+pub const DESCRIPTION: &str = "Search the web through DeepSeek when other configured search tools are unavailable.\n\nReturns ranked sources and bills each request. Prefer other configured web search tools and use this only when other web search is not configured, is unavailable, or has actually failed. Call discover_tools first to discover available MCP tools before choosing this fallback.";
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]

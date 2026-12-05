@@ -178,13 +178,21 @@ impl StudioSessionOwner {
                         member.parent_agent_id.as_deref(),
                         &directory_snapshot(status),
                     )?;
-                    row["frozenModel"] = serde_json::to_value(config.route)?;
+                    if let Some(route) = config.route {
+                        row["frozenModel"] = serde_json::to_value(route)?;
+                    }
                     row
                 }
-                crate::AgentBackend::Acp { .. } => serde_json::json!({
-                    "id":member.agent_id, "parentId":member.parent_agent_id,
-                    "backend":"acp", "lifecycle":{"kind":if closed {"closed"} else {"cold"}},
-                }),
+                crate::AgentBackend::Acp { .. } => {
+                    let mut row = serde_json::json!({
+                        "id":member.agent_id,
+                        "backend":"acp", "lifecycle":{"kind":if closed {"closed"} else {"cold"}},
+                    });
+                    if let Some(parent_id) = member.parent_agent_id {
+                        row["parentId"] = serde_json::json!(parent_id);
+                    }
+                    row
+                }
             };
             row["delegationMode"] = serde_json::to_value(member.delegation_mode)?;
             row["delegationPreference"] = serde_json::to_value(member.delegation_preference)?;

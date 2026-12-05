@@ -5,16 +5,16 @@ mod progress;
 use any_agent::{
     binding::{BindingError, ToolCallPolicy, prepare_registration},
     context::{ContextContent, OpaquePayload, ResourceAccess},
-    control::ProgramTiming,
-    model::{ModelToolDeclaration, ToolPresentationContract},
+    control::{ProgramTiming, discover_tools::binding_kind},
+    model::ToolPresentationContract,
     thread::{TaskAccess, ThreadError, ToolOutcome},
     tool::{
         ToolOutput,
         opaque::{CallContext, ExecutionMode, Registration, ToolError, ToolFailureKind},
     },
 };
-use pl_agent_tool::{InputFormat, Tool, ToolDefinition};
-use pl_tool_lua::{ProcessCall, ProcessError, ProcessOutput, ResultProjection};
+use pl_agent_tool::{Tool, ToolDefinition};
+use pl_tool_lua::{ProcessCall, ProcessError, ProcessOutput};
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
@@ -25,38 +25,6 @@ use tokio_util::sync::CancellationToken;
 pub use pl_tool_lua::{BindingKind, ExecInput, TOOL_RUN_CODE, ValidatedRunCodeInput};
 
 pub const PRESENTATION_CONTRACT: &str = "builtin.run_code@3";
-
-/// The same binding classification drives execution and discovery guidance.
-fn binding_kind(definition: &ToolDefinition) -> BindingKind {
-    match definition.input() {
-        InputFormat::JsonSchema(_) if crate::mcp::is_external_mcp_name(definition.name()) => {
-            BindingKind::McpJson
-        }
-        InputFormat::JsonSchema(_) => BindingKind::JsonValue,
-        InputFormat::Text | InputFormat::Grammar { .. } => BindingKind::Text,
-    }
-}
-
-fn result_projection(declaration: &ModelToolDeclaration) -> ResultProjection {
-    let contract = declaration
-        .presentation_contract
-        .as_ref()
-        .map(ToolPresentationContract::as_str);
-    match (declaration.tool_id.as_str(), contract) {
-        ("list_agents", Some("builtin.list_agents@1")) => ResultProjection::ListAgents,
-        ("wait_agent", Some("builtin.wait_agent@1")) => ResultProjection::WaitAgent,
-        ("spawn_agent", Some("builtin.spawn_agent@1")) => ResultProjection::SpawnAgent,
-        ("close_agent", Some("builtin.close_agent@1")) => ResultProjection::CloseAgent,
-        ("lsp_status", Some("builtin.lsp_status@1")) => ResultProjection::LspStatus,
-        ("lsp_query", Some("builtin.lsp_query@1")) => ResultProjection::LspQuery,
-        ("show_files", Some(crate::file_display::FILE_DISPLAY_PRESENTATION)) => {
-            ResultProjection::ShowFiles
-        }
-        ("web_search", Some("builtin.web_search@1")) => ResultProjection::WebSearch,
-        ("skill_view", Some(crate::skill::SKILL_VIEW_PRESENTATION)) => ResultProjection::SkillView,
-        _ => ResultProjection::Preserve,
-    }
-}
 
 /// Reads owner-assigned child identities from the details of a committed Lua result.
 pub fn saved_nested_call_ids(
@@ -143,7 +111,6 @@ impl Default for LuaTool {
 struct Binding {
     id: String,
     kind: BindingKind,
-    projection: ResultProjection,
     parallel: bool,
     execution: ExecutionMode,
 }
@@ -193,12 +160,6 @@ impl pl_tool_lua::ToolHost for Host {
             })
             .collect()
     }
-    fn result_projection(&self, name: &str) -> ResultProjection {
-        self.bindings
-            .get(name)
-            .map_or(ResultProjection::Preserve, |binding| binding.projection)
-    }
-
     fn output_preview(&self) -> Option<watch::Sender<Arc<str>>> {
         Some(self.preview.clone())
     }
@@ -240,40 +201,25 @@ impl pl_tool_lua::ToolHost for Host {
             .map_err(thread_failure)?;
         let observed = completion.output();
         let output = observed.and_then(ToolOutput::data).cloned();
-        let diagnostic = match completion.outcome() {
-            ToolOutcome::Succeeded => None,
-            ToolOutcome::Failed(error) if error.kind() == ToolFailureKind::Operation => None,
-            ToolOutcome::Failed(error) => Some((error.control_error_code(), error.to_string())),
-            outcome @ (ToolOutcome::Cancelled
-            | ToolOutcome::TimedOut
-            | ToolOutcome::Interrupted) => {
-                let (code, message) = match outcome {
-                    ToolOutcome::Cancelled => ("cancelled", "tool execution cancelled"),
-                    ToolOutcome::TimedOut => ("timed_out", "tool execution timed out"),
-                    ToolOutcome::Interrupted => ("interrupted", "tool execution interrupted"),
-                    _ => unreachable!("match limits the outcome to cancellation or interruption"),
-                };
-                let mut message = message.to_owned();
-                if let Some(cause) = completion.error() {
-                    message.push_str(&format!(": {cause}"));
-                }
-                Some((code, message))
-            }
-        };
-        let Some((code, mut message)) = diagnostic else {
+        let outcome = completion.outcome();
+        let operation_failed = matches!(
+            outcome,
+            ToolOutcome::Failed(error) if error.kind() == ToolFailureKind::Operation
+        );
+        let Some(mut diagnostic) = outcome.diagnostic().filter(|_| !operation_failed) else {
             if let Some(observed) = observed {
                 self.retain_resources(observed.content());
             }
             return Ok(output);
         };
-        if let Some(observed) = observed {
-            append_invocation_diagnostic(&mut message, observed);
+        if let ToolOutcome::Cancelled | ToolOutcome::TimedOut | ToolOutcome::Interrupted = outcome
+            && let Some(cause) = completion.error()
+        {
+            diagnostic
+                .message
+                .push_str(&format!(": {}", cause.diagnostic().message));
         }
-        Err(pl_tool_lua::CallFailure {
-            message,
-            code: Some(code),
-            output,
-        })
+        Err(pl_tool_lua::CallFailure { diagnostic, output })
     }
 
     async fn process(&self, call: ProcessCall) -> Result<ProcessOutput<'_>, ProcessError> {
@@ -286,40 +232,20 @@ impl pl_tool_lua::ToolHost for Host {
 
 fn thread_failure(error: ThreadError) -> pl_tool_lua::CallFailure {
     pl_tool_lua::CallFailure {
-        message: error.to_string(),
-        code: Some(error.control_error_code()),
+        diagnostic: error.tool_diagnostic(),
         output: None,
-    }
-}
-
-/// Authors can select explicit text blocks for failed invocations, without exposing unselected content.
-fn append_invocation_diagnostic(message: &mut String, output: &ToolOutput) {
-    let Some(selection) = output
-        .details()
-        .and_then(|details| details.get("invocationDiagnosticContent"))
-        .and_then(serde_json::Value::as_array)
-    else {
-        return;
-    };
-    for index in selection {
-        if let Some(index) = index.as_u64().and_then(|index| usize::try_from(index).ok())
-            && let Some(ContextContent::Text { text }) = output.content().get(index)
-        {
-            message.push('\n');
-            message.push_str(text);
-        }
     }
 }
 
 fn selected_text(result: &pl_tool_lua::ExecOutput, task_id: &str) -> (String, bool) {
     let maximum = result.model_output_bytes;
-    let mut text = result.output.clone();
-    if let Some(error) = &result.error {
-        if !text.is_empty() {
-            text.push('\n');
-        }
-        text.push_str(error);
-    }
+    let error = result.error.as_deref().unwrap_or_default();
+    let separator = if !error.is_empty() && !result.output.is_empty() {
+        "\n"
+    } else {
+        ""
+    };
+    let text = format!("{error}{separator}{}", result.output);
     if text.is_empty() {
         return (
             pl_output::bounded_text("Lua execution completed with no output.", maximum, 0).text,
@@ -340,32 +266,34 @@ fn selected_text(result: &pl_tool_lua::ExecOutput, task_id: &str) -> (String, bo
         text.len(),
         serde_json::to_string(task_id).expect("task identity encodes as JSON")
     );
-    // The completion event carries the task ID even when the preview has room only for output.
+    // The completion event still carries the task ID when there is no room for the notice.
     let mut selected = if notice.len() <= maximum {
         notice
     } else {
         String::new()
     };
-    let preview = pl_output::OutputExcerpt::from_parts(text.into_bytes(), Vec::new(), 0)
-        .project(maximum.saturating_sub(selected.len()));
+    // Keep the failure ahead of the ordinary output even in a truncated preview.
+    selected.push_str(&pl_output::bounded_text(error, maximum - selected.len(), 0).text);
+    if !error.is_empty() && !result.output.is_empty() && selected.len() < maximum {
+        selected.push('\n');
+    }
+    let preview =
+        pl_output::OutputExcerpt::from_parts(result.output.as_bytes().to_vec(), Vec::new(), 0)
+            .project(maximum - selected.len());
     selected.push_str(&preview.content);
     (selected, true)
 }
 
 fn validated_input(input: &OpaquePayload) -> Result<ValidatedRunCodeInput, ToolError> {
-    if input.format() != "text/plain" || input.version() != 1 {
-        let error = pl_agent_tool::typed::ArgumentError::UnsupportedPayload {
-            format: input.format().into(),
-            version: input.version(),
-        };
-        return Err(ToolError::new(
-            <serde_json::Error as serde::de::Error>::custom(format_args!(
-                "{error}; 0 child operations started."
-            )),
-        ));
-    }
-    ValidatedRunCodeInput::parse_source(input.content())
-        .map_err(|error| ToolError::new(<serde_json::Error as serde::de::Error>::custom(error)))
+    use pl_agent_tool::typed::ArgumentError;
+    let source =
+        any_agent::binding::tool_input_text(input, "text/plain").map_err(ToolError::new)?;
+    ValidatedRunCodeInput::parse_source(source).map_err(|source| {
+        ToolError::new(ArgumentError::Validation {
+            path: None,
+            source: Box::new(source),
+        })
+    })
 }
 
 impl Tool for LuaTool {
@@ -388,13 +316,11 @@ impl Tool for LuaTool {
         let mut bindings = BTreeMap::new();
         for tool in tasks.nested_tools() {
             let definition = &tool.declaration.definition;
-            let projection = result_projection(&tool.declaration);
             bindings.insert(
                 definition.name().to_owned(),
                 Binding {
                     id: tool.declaration.tool_id,
                     kind: binding_kind(definition),
-                    projection,
                     parallel: tool.parallel,
                     execution: tool.execution,
                 },
@@ -451,16 +377,18 @@ impl Tool for LuaTool {
             .collect();
         let mut content = vec![ContextContent::Text { text: text.into() }];
         content.extend(selected_resources);
-        let output = ToolOutput::from_data(
-            serde_json::json!({"output": result.output, "error": result.error}),
-            content,
-        )
-        .with_details(details);
+        let mut data = serde_json::json!({"output": result.output, "error": result.error});
+        if let Some(diagnostic) = &result.diagnostic {
+            data["diagnostic"] = serde_json::to_value(diagnostic).map_err(ToolError::new)?;
+        }
+        let output = ToolOutput::from_data(data, content).with_details(details);
         match result.error {
-            Some(_) => Err(ToolError::new(std::io::Error::other(
-                "Lua execution failed; original diagnostic retained in task result",
-            ))
-            .with_output(output)),
+            Some(error) => Err(match result.diagnostic {
+                Some(diagnostic) => ToolError::new(diagnostic.clone())
+                    .with_diagnostic(diagnostic.failure)
+                    .with_output(output),
+                None => ToolError::new(std::io::Error::other(error)).with_output(output),
+            }),
             None => Ok(output),
         }
     }
@@ -512,6 +440,7 @@ mod tests {
                     output: "中间".repeat(8192),
                     model_output_bytes: maximum,
                     error,
+                    diagnostic: None,
                     forwarded_nested_count: 0,
                 };
                 let (text, truncated) = super::selected_text(&result, "task:budget-test");
@@ -560,11 +489,20 @@ mod tests {
                 output: "中文🧭".repeat(4096),
                 model_output_bytes: 256,
                 error,
+                diagnostic: None,
                 forwarded_nested_count: 0,
             };
             let (text, truncated) = super::selected_text(&result, task_id);
             assert!(truncated);
             assert!(text.len() <= 256);
+            if let Some(error) = &result.error {
+                assert!(
+                    text.lines()
+                        .nth(1)
+                        .is_some_and(|line| line.starts_with(error)),
+                    "{text}"
+                );
+            }
             assert!(text.contains(&format!(
                 r#"use task with op=read, id="{task_id}", cursor=0"#
             )));
@@ -599,6 +537,7 @@ mod tests {
                 output: raw.clone(),
                 model_output_bytes: 32 * 1024,
                 error: None,
+                diagnostic: None,
                 forwarded_nested_count: 0,
             };
             assert_eq!(super::selected_text(&result, "task:outer"), (raw, false));

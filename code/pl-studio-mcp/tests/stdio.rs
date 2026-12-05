@@ -517,7 +517,11 @@ async fn production_stdio_quick_error_and_task_query_share_original_result_proje
     tokio::time::timeout(TIMEOUT, async {
         let mut quick = call(json!({
             "track":"quick", "content":"image", "error":true,
-            "returnValue":{"output":"partial"}, "publicDetails":{"reason":"fixture"}
+            "returnValue":{"output":"partial"}, "publicDetails":{"reason":"fixture"},
+            "diagnostic":{
+                "code":"invalid_argument","message":"expected a string","path":"value",
+                "suggestion":"Pass the value as a JSON string."
+            }
         }));
         quick.meta = Some(with_tasks_meta());
         let CallToolResponse::Complete(result) = service.call_tool_once(quick).await.unwrap()
@@ -534,6 +538,13 @@ async fn production_stdio_quick_error_and_task_query_share_original_result_proje
         assert_eq!(
             original["_meta"]["io.anywork/details"],
             json!({"reason":"fixture"})
+        );
+        assert_eq!(
+            original["_meta"]["io.anywork/error"],
+            json!({
+                "code":"invalid_argument","message":"expected a string","path":"value",
+                "suggestion":"Pass the value as a JSON string."
+            })
         );
         let task_id = original["_meta"]["io.anywork/taskId"].as_str().unwrap();
         assert_eq!(original["_meta"]["io.anywork/callId"], task_id);

@@ -342,7 +342,11 @@ fn successful_close(flow: &Flow<'_>, label: &str, child: &Child, parent: &Git) -
         },
         "close returned the wrong ownership cleanup result",
     )?;
-    let tool_output = flow.raw(label, "close_agent", json!({"target":spawn.agent_id}))?;
+    let tool_output = flow.raw(
+        label,
+        "close_agent",
+        json!({"target":spawn.agent_id,"skipEvaluation":true}),
+    )?;
     let git = git::capture(
         flow,
         &format!("{label}-git"),

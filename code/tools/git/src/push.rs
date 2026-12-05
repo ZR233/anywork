@@ -61,7 +61,11 @@ impl GitPushInput {
 pub fn definition() -> ToolDefinition {
     ToolDefinition::json(
         NAME,
-        "Push the current branch using host-injected credentials.",
+        const {
+            pl_agent_tool::checked_tool_description(
+                "Push the current branch using host-injected credentials.",
+            )
+        },
         input_schema_for::<GitPushInput>(),
     )
     .expect("valid Git tool definition")

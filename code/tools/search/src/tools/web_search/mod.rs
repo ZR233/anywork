@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::{error::Error, future::Future};
 use tokio_util::sync::CancellationToken;
 
-pub const DESCRIPTION: &str = "Search or open web pages, find text in pages, capture PDF pages, and query finance, weather, sports, or time data. Pass commands as arrays of objects, for example {\"search_query\":[{\"q\":\"latest Flutter release\"}]} or {\"open\":[{\"ref_id\":\"turn0search0\"}]}. Multiple commands may be combined in one call.";
+pub const DESCRIPTION: &str = "Search and read web sources, capture PDF pages, or query current data.\n\nPass commands as arrays of objects, for example {\"search_query\":[{\"q\":\"latest Flutter release\"}]} or {\"open\":[{\"ref_id\":\"turn0search0\"}]}. Multiple commands may be combined in one call.";
 
 #[derive(Debug)]
 pub struct Context {
@@ -42,6 +42,7 @@ pub struct Output {
 #[derive(Serialize, schemars::JsonSchema)]
 struct ProgramResult {
     output: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     results: Option<Vec<serde_json::Value>>,
 }
 

@@ -49,7 +49,7 @@ enum RefreshMcpError {
 
 impl TypedTool for RefreshMcpTool {
     const NAME: &'static str = "refresh_mcp";
-    const DESCRIPTION: &'static str = "Reload the calling Thread's fixed MCP configuration scope (including Host inheritance for SSH), apply server configuration differences, and re-list tools over available connections without restarting unchanged servers. Takes an empty object; cannot target another Thread or edit configuration. Reports catalog revision, runtime discovery outcomes and connection state separately from scheduled tool-catalog installation. Connecting, skipped or failed servers are not successful discoveries. Use discover_tools after catalog refresh to inspect available tools; use reconnect_mcp with a serverId for transport failures.";
+    const DESCRIPTION: &'static str = "Reload this thread's MCP configuration and rediscover tools without restarting unchanged servers.\n\nUses the calling thread's configuration scope, including host inheritance for SSH. Reports the catalog revision, connection state and discovery outcomes separately from scheduled catalog installation. Use discover_tools after the refresh to inspect available tools. Use reconnect_mcp for a transport failure.";
     type Args = RefreshMcpInput;
     type Context = CallContext;
     type Output = ThreadMcpRefreshReceipt;

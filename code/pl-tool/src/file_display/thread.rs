@@ -1,7 +1,7 @@
 //! Product binding: frozen grants, archive membership, and saved display receipts.
 use super::{FileDisplayOrigin, FileDisplayReceipt, FileDisplayResult, ShowFilesInput, failure};
 use crate::{
-    media::{DomainMediaHost, ToolMediaHost, domain_error},
+    media::{DomainMediaHost, ToolMediaHost},
     workspace_file::{
         WorkspaceFileBackend, WorkspaceFileReadBytesRequest, WorkspaceFileStatRequest,
     },
@@ -168,7 +168,7 @@ pub async fn execute_show_files<
         )
         .await
         .map_err(|error| match error.into_original() {
-            Ok(source) => domain_error(source),
+            Ok(source) => ToolError::from_boxed(source),
             Err(error) => failure(&error.to_string()),
         })?;
     let files: Vec<_> = output

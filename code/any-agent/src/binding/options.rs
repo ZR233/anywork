@@ -104,19 +104,8 @@ where
 {
     prepare_json_tool(
         |context| T::Context::from(ToolContext::from(context)),
-        author_error,
+        ToolError::new,
     )
-}
-
-fn author_error<E: std::error::Error + Send + Sync + 'static>(error: E) -> ToolError {
-    let error = ToolError::new(error);
-    if error.source.is::<ToolError>() {
-        // A native error already owns its observed output and failure classification.
-        // Preserve that owner instead of nesting it in an invocation failure.
-        *error.source.downcast::<ToolError>().expect("type checked")
-    } else {
-        error
-    }
 }
 
 #[derive(Debug)]

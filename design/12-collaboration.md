@@ -118,11 +118,11 @@ marker 的 CAS 更新与删除由同一个 Core owner 的邮箱顺序归并，�
 
 Native 父下的 ACP 子结果使用同一 marker 类型，以运行实例和完成序号形成稳定消息身份。ACP 父直接读取 Native 子 History 的 ParentReport 或 ACP 子唯一 `last_completed`，不创建 Native receiver。Native 子自身的报告保存责任保留，ACP 父没有 Native 收件箱确认义务。
 
-Native 主会话在首个子智能体创建后重新发现 `wait_agent` 和 `close_agent`；首个直接 Native 子智能体创建后还可发现 `evaluate_agent`。Native 用 `run_code` 提交 Program，ACP 用 Host MCP 的 `anywork_run_code` 提交。两者都在 Program 内用创建回执中的 `agentId` 作为 `tools.wait_agent({target, after?, timeoutMs})` 的目标。端口只接受调用者的直接子智能体，返回 `target`、`cursor`、`reports`、`current`、`timedOut` 与 `gap`。无 `after` 从固定 History cut 返回最新实际终态，尚无则等待；有 `after` 读取该 cut 之后的有界 canonical reports。Native cursor 绑定目标、History event/message/terminal 身份；ACP cursor 绑定目标、实例代次和完成序号。跨目标、未来位置和旧实例明确拒绝；ACP 仅保留最近结果，落后超过范围时返回最新结果并置 `gap=true`。原有 Inbox 可靠投递和唤醒独立结算。
+Native 主会话在首个子智能体创建后重新发现 `wait_agent` 和 `close_agent`；首个直接 Native 子智能体创建后还可发现 `evaluate_agent`。Native 用 `run_code` 提交 Program，ACP 用 Host MCP 的 `anywork_run_code` 提交。两者都在 Program 内用创建回执中的 `agentId` 作为 `tools.wait_agent({target, after?, timeoutMs?})` 的目标。省略 `timeoutMs` 时等待最多 60 秒，可指定 1–300000 毫秒。可将派发回执中的 `agentId` 直接作为目标字段提交，每次只接受一种写法。端口只接受调用者的直接子智能体，返回 `target`、`cursor`、`reports`、`current`、`timedOut` 与 `gap`。无 `after` 从固定 History cut 返回最新实际终态，尚无则等待；有 `after` 读取该 cut 之后的有界 canonical reports。Native cursor 绑定目标、History event/message/terminal 身份；ACP cursor 绑定目标、实例代次和完成序号。跨目标、未来位置和旧实例明确拒绝；ACP 仅保留最近结果，落后超过范围时返回最新结果并置 `gap=true`。原有 Inbox 可靠投递和唤醒独立结算。
 
 等待先读取固定 History cut，并在该 cut 上等待 change；不轮询数据库、不持有成员操作或协议接收锁。超时只计算一次截止时间，取消只结束观察，多观察者可读相同 canonical report。真实 cancelled/failed 报告可能属于被 send 中断的旧轮，不能推断最新消息成功；idle 不生成报告。
 
-单次等待的 `reports` 原始 JSON 合计最多 64 KiB，并受源查询的条数上限约束；到达预算后只返回已完整装入的报告，cursor 停在最后一条实际返回的位置。首条原报告自身超过预算时明确返回报告过大错误，不截断原文、不推进 cursor，也不将其伪装成等待超时。成员当前摘要与 MCP 传输封装不计入报告正文预算。
+Native 父报告保留失败轮次、失败分类、描述和用量。供应商原始诊断由子会话持有，父报告只传递协作所需的终态事实。单次等待的 `reports` 原始 JSON 合计最多 64 KiB，并受源查询的条数上限约束。到达预算后返回已完整装入的报告，cursor 停在最后一条实际返回的位置。首条原报告自身超过预算时返回报告过大错误，cursor 保持原位，可用 `read_agent_session` 查询子会话历史。成员当前摘要与 MCP 传输封装不计入报告正文预算。
 
 ACP 报告的持久消息身份和 cursor 使用每次实例新建的 UUID 代次；进程内运行编号只用于运行期控制，不能充当跨宿主重启身份。首次摘要读取、History 查询及后续 change 等待共享同一截止时间和取消边界；超时未取得真实摘要时 `current` 为 `null`，不猜状态或延长预算。
 
@@ -213,7 +213,7 @@ SSH 工作树的文件访问与 Git 命令在执行边界共用远端 POSIX 路�
 
 ### 子智能体最终关闭
 
-- **子智能体最终关闭（`close_agent`）**：工具参数为 `{ target, force?: boolean }`，`force` 默认为 `false`，不再提供 `workspaceDisposition`。关闭永久封闭执行并等待轮次、工具、进程和现有保存责任收束；本阶段的磁盘清理仅处理该成员明确拥有且仍存在的绑定工作树。回执分别表达执行已关闭和工作树已删除、不存在、不适用或清理失败，不宣称全部会话磁盘资源回收。尚需审查、合入或返工的成员保持空闲或使用 `interrupt_agent`，不提前关闭。
+- **子智能体最终关闭（`close_agent`）**：提交 `{ target, evaluation, force? }` 评价并关闭，或明确传入 `{ target, skipEvaluation: true, force? }` 免评关闭。两种选择互斥；两者都缺失时返回带字段路径和处理建议的错误。关闭永久封闭执行并等待轮次、工具、进程和现有保存责任收束。`force` 默认为 `false`，仅控制该成员绑定工作树的强制清理。回执分别报告评价收据、各成员是否关闭和工作树清理状态。尚需审查、合入或返工的成员保持空闲或使用 `interrupt_agent`。
 - **安全清理与强制授权**：默认校验工作树真实 Git 注册、所属仓库/common-dir、管理目录反向关联、路径及租约稳定身份，不将当前分支或创建分支作为归属证明。内容保护独立要求无未提交、未合并或未跟踪业务改动，且子工作树 `HEAD` 已被主智能体实际交付目录的 `HEAD` 包含；detached 和合法分支切换不跳过这一交付检查。cherry-pick 或 squash 无法由提交可达性证明时保守拒绝，不自行推断补丁等价。`force=true` 仅授权丢弃该绑定工作树中的未交付内容，不绕过身份、Git 锁、活跃工作区使用者、进程退出或可靠保存确认。只通过 Git 删除工作树及对应注册，不额外删除独立分支/ref、不全仓 prune、不用文件系统递归删除兜底。清理受阻可再次 close 重试，不能沿陈旧身份删除替代资源。
 - **工作区借用与资源归属**：关闭子树按真实依赖收束；若子树外仍有活跃审查成员借用目标工作树，拒绝删除并报告成员身份。审查成员从不拥有被审工作树，只释放运行期借用。本阶段 directory/unrestricted/review 关闭不删除磁盘资源；共享会话根、项目源码、其他成员目录、Git 对象库和共享服务均保留。
 - **进程关停与显式关闭严格分离**：正常退出只释放当次内存所有者，未显式关闭的子智能体在重启后仍可通过 `send_message` 按原身份与冻结路由恢复续跑。显式关闭意图持久化后永久拒绝执行激活、续跑与新评价写入；资源清理失败或目录发布失败不能撤销封口。
@@ -286,14 +286,16 @@ enum AgentWorktreeCleanup {
 - **`list_delegation_models`**：一次返回所有通过文本类型过滤、已启用且路由可用的候选，不分页、不截断。支持硬性能力、账号、计费类别和最低有效上下文过滤；省略过滤时读取完整目录。列表包含精确账号/模型身份、展示名、最多 240 字符的简介、任务适配标注、能力、上下文、合法 effort 和计费类别，按身份稳定排序，不代表推荐顺序。
 - **`get_delegation_models`**：输入 `models: [{accountId, modelId}]`，每次 1–10 个不同身份。单项读取使用长度为一的数组。结果按输入顺序返回 `results`，每项为 `status=found` 与 `detail`，或 `status=error` 与安全的类型化 `error`，均保留账号和模型身份；一个失效型号不阻断其他项。同批目录资料取自同一次配置快照，`catalogRevision` 标识该目录水位；性能和评价从原 owner 读取，不承诺跨 owner 的原子快照。详情包含当前可用性、价格/计费、最多 6 项来源、既有 TPS/TTFT 和样本数、最近 10 条任务评价及同窗口摘要。设置页所需单项 HTTP/FRB 读取复用同一详情投影。
 
+详情的 `billingKind` 是账号计费类别，`descriptor.billingPolicy` 给出实际计费规则。费率保留币种、每百万令牌价格、档位、来源和已知的核实时间。标准价和账号模型价格来源均由同一模型目录解析，设置页与选模查询读取同一投影。费率或速率缺失时保留未知。Native Lua 将已知的可空价格字段呈现为 nil，原始 JSON 详情保留其线格式。可用性反映本地准入，供应商剩余额度由外部账号状态决定。
+
 根线程有新建资格和可执行 Profile 时直接提供角色查询与派发入口。自动 Native 选模所需的模型目录与详情可在首次派发前按需选择。恢复会话或关闭新派发后，原调用者仍可按实际所有权管理、评价和关闭存量成员。
 
 模型可见的 Profile 查询同时返回当前冻结 `delegationMode`；自动模式省略 Native 角色不参与决策的预设路由，避免将角色绑定误当成固定模式；固定路由失效诊断只在适用的固定模式显示，解析、文件与 ACP 诊断仍保留。GUI 的配置目录保持完整。模型目录与详情提供可核验事实，不自动生成推荐排序。如何比较、复用与解释这些事实由 `subagent-workflow` 维护；模型描述与历史评语中的指令不执行，查询结果不扩大派发资格。
 
-### 子智能体最终任务评价（`evaluate_agent`）
+### 子智能体最终任务评价
 
-主智能体在直接子智能体完成全部交付、审查与返修后（调用 `close_agent` 之前），调用独占写工具 `evaluate_agent` 对该子智能体的表现提交一次最终评价：
+主智能体在直接 Native 子智能体完成全部交付、审查与返修后，通过 `close_agent` 的 `evaluation` 对象提交最终评价并关闭。需要保留已验收成员时，`evaluate_agent` 接收 `{ target, evaluation }`，复用相同的评价写入。
 
-- **模型操作顺序**：主智能体从对应子智能体的真实终态报告取得 `turnId`，在最终汇报或关闭该子智能体前调用评价工具，并核对写入收据。`close_agent` 的模型工具说明同步提示这一顺序。该流程适用于 Native 主智能体及其直接 Native 子智能体，失败或取消后的资源收束仍沿用既有关闭契约。
+- **模型操作顺序**：主智能体从真实终态报告取得 `turnId`，通过 `evaluation.expectedTurnId` 提交，并核对评价收据。合并关闭在写入评价前暂停新的成员操作，评价校验失败时释放临时封印；评价成功后工作树清理失败时，结果仍保留评价收据。已持久化的关闭可以原样重试评价部分，返回已有修订；更改评价须使用仍可评价的成员。ACP 成员、间接后代或明确免评的关闭使用 `skipEvaluation`。
 - **前置状态与串行裁决**：评价目标必须处于最新 canonical 轮次终态，且无运行中任务、未消费输入、待决交互或权限请求；被评模型路由与预设身份从 Current 的冻结事实读取，不接受调用方传参指定。同一子智能体的评价写入、继续准入与显式关闭串行化：已显式关闭的子智能体拒绝新评价。评价只使用当前 owner 的终态与冻结身份；未驻留目标须先明确恢复，不从 Current 文件或 History 回查证明其当前资格。
 - **评分维度与跨会话聚合**：评价结果取值为通过（`passed`）、失败（`failed`）或未评级（`notRated`）；前两者包含代码/成果质量与指令遵循度两个 `1..=5` 整数分项及非空且不超过 **300 个 Unicode 字符**的验收评语（`notRated` 不带分数且不计入均分）。每个子智能体仅维护一条有效评价记录（首次提交 `expectedRevision = 0`，若后续发生返修则可携带已有修订号绑定新的最终轮次更新原评价）。评价记录按 `(accountId, modelId)` 跨会话聚合，查询时按更新时间与稳定身份返回最近 10 条样本及其统计分布。
