@@ -2045,7 +2045,7 @@ async fn cost_state(
 }
 
 #[tokio::test]
-async fn acp_cost_state_tracks_reported_accumulation_per_currency() -> Result<()> {
+async fn acp_report_head_keeps_the_primary_total_and_quarantined_currency() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let store = CallsStore::open(&temp.path().join("calls.sqlite")).await?;
     let db = &store.writer.db;
@@ -2080,10 +2080,13 @@ async fn acp_cost_state_tracks_reported_accumulation_per_currency() -> Result<()
     );
     assert_eq!(store.admitted_ticket(), 4);
 
-    // A second currency is retained as a rejected report, not counted as another stream.
+    // A second currency retains its diagnostic head and rejection without contributing an amount.
     store.admit_acp_cost(cost(1.0, 1, fresh, "EUR", "remote-new")?)?;
     settle(&store).await?;
-    assert!(cost_state(db, "EUR", "remote-new").await?.is_none());
+    assert_eq!(
+        cost_state(db, "EUR", "remote-new").await?,
+        expected("0", "1", 1)
+    );
     let rejected = db.query_one_raw(statement(
         "SELECT rejection FROM acp_cost_reports WHERE currency='EUR' AND external_session_id='remote-new'",
         vec![],
@@ -2484,6 +2487,10 @@ async fn acp_incremental_selection_respects_coverage_blockers_and_thread_deletio
         "{events:?}"
     );
     assert_cold_cost_summary(db, &owner).await?;
+    store.admit_acp_terminal(scoped_cost_prompt(16, "keep", 0, 1)?)?;
+    assert!(flush_material(&store).await?.failures.is_empty());
+    assert!(trace.take("acp_cost_reselect").is_empty());
+    assert_cold_cost_summary(db, &owner).await?;
 
     store.admit_acp_terminal(scoped_cost_prompt(8, "blocker-one", 2, 5)?)?;
     assert!(flush_material(&store).await?.failures.is_empty());
@@ -2526,7 +2533,7 @@ async fn acp_incremental_selection_respects_coverage_blockers_and_thread_deletio
             .coverage
             .acp_prompts
             .covered_by_session_report,
-        2
+        3
     );
     assert_eq!(
         settled.costs.actual.amounts[0].known_amount.to_string(),
@@ -2538,7 +2545,7 @@ async fn acp_incremental_selection_respects_coverage_blockers_and_thread_deletio
     );
     assert_eq!(
         settled.costs.standard.amounts[0].known_amount.to_string(),
-        "0.25"
+        "0.375"
     );
     Ok(())
 }
