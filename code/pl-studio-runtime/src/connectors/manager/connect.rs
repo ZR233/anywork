@@ -3,7 +3,7 @@ use super::owner::{ConnectorManager, ManagedBot, RuntimeInboundHost};
 use crate::BotConnectionState;
 use crate::connectors::platforms::feishu::connection::FeishuConnector;
 use crate::connectors::platforms::feishu::protocol::error::{FeishuError, FeishuErrorKind};
-use crate::connectors::port::{InboundHost, PlatformConnector};
+use crate::connectors::port::{InboundHost, PlatformConnector, publish_connection_state};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::{Mutex, watch};
@@ -41,20 +41,14 @@ impl BotConnectionOwner {
         let _operation = self.operations.lock().await;
         self.sealed.store(true, Ordering::SeqCst);
         self.join_inner().await?;
-        let _ = self.state.send(BotConnectionState::Disabled);
+        publish_connection_state(&self.state, BotConnectionState::Disabled);
         Ok(())
     }
 
     pub async fn stop(&self) -> Result<(), FeishuError> {
         let _operation = self.operations.lock().await;
         self.join_inner().await?;
-        self.state.send_if_modified(|state| {
-            if *state == BotConnectionState::Disabled {
-                return false;
-            }
-            *state = BotConnectionState::Disabled;
-            true
-        });
+        publish_connection_state(&self.state, BotConnectionState::Disabled);
         Ok(())
     }
 
@@ -83,7 +77,7 @@ impl BotConnectionOwner {
         }
         let cancel = CancellationToken::new();
         *self.cancel.lock().await = cancel.clone();
-        let _ = self.state.send(BotConnectionState::Connecting);
+        publish_connection_state(&self.state, BotConnectionState::Connecting);
         {
             let mut slot = self.task.lock().await;
             let task = tokio::spawn(connector.run_connection(host, self.state.clone(), cancel));
@@ -109,6 +103,48 @@ impl BotConnectionOwner {
                 None,
             )
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::sync::oneshot;
+
+    #[tokio::test]
+    async fn cancelled_close_waiter_keeps_original_task_and_failed_join_keeps_state()
+    -> anyhow::Result<()> {
+        let owner = BotConnectionOwner::new();
+        let (cancelled, observed_cancel) = oneshot::channel();
+        let (fail, fail_now) = oneshot::channel();
+        let cancel = owner.cancel.lock().await.clone();
+        publish_connection_state(&owner.state, BotConnectionState::Connected);
+        *owner.task.lock().await = Some(tokio::spawn(async move {
+            cancel.cancelled().await;
+            cancelled.send(()).unwrap();
+            fail_now.await.unwrap();
+            panic!("injected connector failure");
+        }));
+        {
+            let close = owner.close();
+            tokio::pin!(close);
+            tokio::select! {
+                result = &mut close => anyhow::bail!("close returned before join: {result:?}"),
+                observed = observed_cancel => observed?,
+            }
+        }
+        assert!(owner.task.lock().await.is_some());
+        assert_eq!(owner.snapshot(), BotConnectionState::Connected);
+        fail.send(()).unwrap();
+        assert!(owner.close().await.is_err());
+        assert_eq!(owner.snapshot(), BotConnectionState::Connected);
+        owner.close().await?;
+        let observer = owner.subscribe();
+        assert_eq!(*observer.borrow(), BotConnectionState::Disabled);
+        owner.stop().await?;
+        owner.close().await?;
+        assert!(!observer.has_changed()?);
+        Ok(())
     }
 }
 
