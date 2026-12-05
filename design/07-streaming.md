@@ -34,7 +34,7 @@ Native 会话只使用上述单一 `ConversationFeed` 观察端口，不再拆�
 - **按需有界点查（复用同一句柄）**：
   - `load_older(cursor, page_size)`：向上翻页读取更早历史（读取初始 SQLite 切面），返回 `PrependOlder`；
   - `reset_to_latest(page_size)`：从历史浏览模式追平最新窗口；
-  - `load_work_group_members(after_seq, before_seq)`：在服务端完成同 `call_id` / `entity_id` 折叠及跨区间 `tool_called` 参数补拉；
+  - `load_work_group_members(after_seq, before_seq)`：读取同切面的小型成员头，必要时补充同调用的跨界起始头；
   - `read_body_window(body_ref, offset, max_bytes)`：按 64 KiB 窗口读取 `> 16 KiB` 大正文或二进制附件，正文引用必须属于当前历史与原事件，内部任务执行回执仅供运行时；
   - `read_session_detail(kind, offset, max_bytes)`：从 Feed 已应用的内存快照读取 Plan、待决交互、Todo、Workflow 或 Active Skills/MCP/LSP 的 JSON 字节窗口。窗口最多 64 KiB，按字节偏移读取。非 ASCII 字符可能跨窗，拼接时必须核对 `owner_epoch`、`revision`、偏移和总长度，再解码 UTF-8。超过末尾返回空窗口。
 
@@ -58,7 +58,7 @@ HTTP Server 与 FRB 共用 `ConversationFeed` 和强类型 DTO。类型化工具
 
 工作组展开请求接受 `afterSeq`、`beforeSeq`、`cursor` 和 `limit`，默认返回 32 条成员摘要及可空的 `next`。摘要包含稳定成员身份、时间、状态和呈现所需的小字段。首次请求省略游标，续页复用原查询边界并提交 `next`。
 
-单成员详情请求接受摘要中的 `reference` 与可选的 `offset`。普通详情返回 `complete` 和类型化的 `member`。超过 1 MiB 的同一成员详情按 `fragment` 交付 UTF-8 编码的成员数据，使用 `offset`、`totalBytes`、`bytesBase64` 和 `nextOffset` 连续读取。客户端以 `nextOffset` 推进，结束时校验总长度、解析同一个成员。正文引用继续交给 64 KiB 阅读窗口。关闭 Feed 后，原游标和成员引用均失效。
+单成员详情请求接受摘要中的 `reference`，在对应切面交付类型化详情及内容引用。有额外实际条目时按成员事件或正文目录游标续读。大业务内容由同一 Feed 的正文窗口读取。正文及目录必须继续验证读者、owner 和许可范围。关闭 Feed 后，原有游标和成员引用失效。
 
 CLI（`anywk`）、机器人与内部运行导出使用同一套 SQLite 历史查询（`events_page`、`turns_page`、`read_body`）。
 

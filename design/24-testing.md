@@ -79,6 +79,8 @@ Waiting 桌面集成场景（`wait_events`）通过隔离主目录与本地回�
 - **真实供应商 opt-in 集成（`acp_real_login`、`chatgpt_real_login`、`acp_agy_conversation`、`session_draft_native_live`）**：仅在明确提供实时环境与外部账号条件时执行真实登录、配额检查与真实 ACP 对话流程，以及 Native 草稿首次发送。本地 AGY CLI 用例打开生产统计页核对同一智能体的调用记录。需要核对私有日志实测时设置 `ANYWORK_AGY_REQUIRE_MEASUREMENT=1`，要求智能体快照和设置历史都显示 AGY 实测及实际内部调用。设置 `ANYWORK_AGY_STATISTICS_ONLY=1` 可在首轮统计与关闭验证结束后停止，工作区应为临时 Git 仓库根目录。
 - **首次发送工况**：`ANYWORK_AGY_DRAFT_ONLY=1` 运行已有登录的本地 agy，验证账号配置、同一草稿身份、发送时创建工作树以及首轮真实回复。Native 用例由 `ANYWORK_DRAFT_NATIVE_LIVE=1` 开启，验证首次发送与回复画面。
 
+History 分级读的扩展性以只存在于测试中的自定义契约证明。覆盖开放式预览及嵌套数据、数组和 null，改变契约版本后继续读第一版事实。复用迁移及工作组夹具验证旧信封的逻辑等价和大 Data 的实际可读范围。2,000 与 50,001 成员以 32 项分页，用 4 KiB 至合法最大值的 Data 比较结果和 SQL 返回行、字节、延迟及峰值。L3 分开度量 1、8、32 MiB 的结构化值及跨事件内容目录，累计查询以真实所读条目/窗口规模增长。通过运行时日志与界面实际布局分别核对三层触发次数，最后在隔离原生环境打开、续跑旧会话并核对 CI。旧 head 成功记录只描述对应版本。
+
 ### 24.1.4 官方无头工具与界面设计对齐
 
 人工实验的命令、载体选择和取证操作统一见 [Flutter 实验指南](../.agents/skills/flutter-studio-build/references/experiments.md)。官方 Widget Previewer 通过独立预览包依赖生产组件与合成呈现数据，不启动 Rust bridge 或模型服务；官方 `integration_test` 则在完整桌面应用观察跨层行为。
