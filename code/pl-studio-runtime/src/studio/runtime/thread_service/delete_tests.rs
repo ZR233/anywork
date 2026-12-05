@@ -3546,6 +3546,7 @@ async fn project_archive_settles_all_roots_once_without_new_call_material() -> R
     use crate::studio::storage::calls::{CallAgentKey, CallIdentity};
     use crate::{InferenceAccounting, InferenceBillingRecord, StudioProductTopic};
     use any_agent::thread::ApiCallEventSink;
+    use pl_model::completion::{InferenceAttemptMetadata, InferenceAttemptOutcome};
     use pl_model::model::{
         CostAssessment, CostEvidence, CostValue, Currency, Money, UsageCosts, parse_decimal,
     };
@@ -3591,6 +3592,14 @@ async fn project_archive_settles_all_roots_once_without_new_call_material() -> R
             "purpose": "turn",
             "accountId": "fixture",
             "modelId": "fixture",
+            "attempt": InferenceAttemptMetadata {
+                logical_request_id: id.into(),
+                core_attempt_id: id.into(),
+                generation: 0,
+                stage: pl_protocol::ProviderFailureStage::Stream,
+                outcome: InferenceAttemptOutcome::Succeeded,
+                usage_is_terminal: true,
+            },
             "accounting": InferenceAccounting {
                 usage: crate::UsageReport { output_tokens: Some(10), ..Default::default() },
                 costs: costs.clone(),
