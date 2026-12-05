@@ -206,7 +206,7 @@ void main() {
               rootThreadId: 'root-thread',
               costs: partialUsdCosts,
               purposeCosts: [
-                PurposeCostView(purpose: 'main', costs: partialUsdCosts),
+                PurposeCostView(purpose: 'turn', costs: partialUsdCosts),
               ],
             ),
           ),

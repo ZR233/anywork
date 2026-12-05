@@ -314,11 +314,7 @@ void main() {
         () =>
             threadRow.evaluate().length == 1 &&
             find
-                    .byKey(
-                      ValueKey(
-                        'thread-archived-workspace-${fixture.thread.id}',
-                      ),
-                    )
+                    .byKey(StudioDriverKeys.threadMenu(fixture.thread.id))
                     .evaluate()
                     .length ==
                 1,

@@ -281,7 +281,7 @@ class _SessionAccountCostGroups extends ConsumerWidget {
 
 String _purposeLabel(BuildContext context, String? purpose) =>
     switch (purpose) {
-      'main' => context.l10n.costPurposeMain,
+      'main' || 'turn' => context.l10n.costPurposeMain,
       'summary' => context.l10n.costPurposeSummary,
       'review' => context.l10n.costPurposeReview,
       'title' => context.l10n.costPurposeTitle,
