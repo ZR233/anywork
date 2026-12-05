@@ -649,9 +649,6 @@ impl ConfigRuntime {
                 .refresh_all_scopes(self.store.paths(), &next.config.models);
         }
         self.notify_settings_committed(&next);
-        if catalog_changed {
-            let _ = self.catalog_updates.send(());
-        }
         Ok(next)
     }
 }

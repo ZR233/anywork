@@ -661,7 +661,7 @@ impl StudioRuntime {
         self.archive_published(&mut archive).await?;
         self.statistics
             .global()
-            .hide_directory_costs(std::slice::from_ref(&thread.session.session_id), false)
+            .settle_directory_change(false)
             .await?;
         Ok(Some(ArchiveThreadCommandReply {
             result: StudioArchiveThreadResult {

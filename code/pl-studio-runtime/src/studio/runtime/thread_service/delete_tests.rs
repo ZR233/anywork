@@ -3581,6 +3581,11 @@ async fn project_archive_settles_all_roots_once_without_new_call_material() -> R
     let mut roots = Vec::new();
     for id in ["cost-root-a", "cost-root-b"] {
         let root = runtime.create_thread_with_id(id, &project.id, id).await?;
+        if id == "cost-root-a" {
+            runtime.ensure_thread_owner(&root.id).await?.flush().await?;
+            let child = cold_child(&runtime, &root.clone().into(), "cost-child").await?;
+            cold_child(&runtime, &child, "cost-grandchild").await?;
+        }
         let billing: InferenceBillingRecord = serde_json::from_value(serde_json::json!({
             "inferenceId": model_sub_attempt_id(id, 0),
             "purpose": "turn",
@@ -3716,104 +3721,45 @@ async fn project_archive_settles_all_roots_once_without_new_call_material() -> R
         assert_eq!(archive.counters["sql_summary_read"], 0);
         assert_eq!(archive.counters["materialized_refresh"], 0);
     }
-    for (id, prior, receiver) in &mut observed {
-        let hidden = projection.session_costs_snapshot(id).await;
-        assert!(
-            hidden.cost.is_none(),
-            "archived costs remain visible for {id}"
-        );
-        assert!(hidden.revision > prior.revision);
-        assert!(
-            !hidden.read_failed,
-            "archive should not have to decode cost rows"
-        );
-        assert!(matches!(
-            receiver.try_recv()?.kind,
-            crate::StudioProductEventKind::SessionCostsChanged(state) if state == hidden
-        ));
-        assert_eq!(
-            receiver.try_recv(),
-            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
-        );
-    }
+    let archive = runtime
+        .store
+        .thread_archive(
+            &crate::studio::store::thread_archive::ArchiveScope::Workspace(project.id.clone()),
+        )
+        .await?
+        .context("published project archive")?;
+    assert_eq!(archive.thread_ids().len(), 4);
 
     runtime.open_project(&workspace).await?;
     let [
-        (corrupt_id, corrupt_prior, corrupt_events),
-        (other_id, other_prior, other_events),
+        (first_id, first_prior, _),
+        (second_id, second_prior, second_events),
     ] = observed.as_mut_slice()
     else {
         anyhow::bail!("expected two root sessions");
     };
-    let mut statistics_events = events.subscribe_topic(&StudioProductTopic::ModelPerformance);
-    let global_before = projection.snapshot().await;
-    runtime.restore_thread((*other_id).clone()).await?;
-    let failed_global = projection.snapshot().await;
-    assert!(failed_global.read_failed);
-    assert_eq!(failed_global.summaries, global_before.summaries);
-    assert!(matches!(
-        statistics_events.try_recv()?.kind,
-        crate::StudioProductEventKind::ModelPerformanceStateChanged(state) if state == failed_global
-    ));
-    assert!(
-        projection
-            .session_costs_snapshot(other_id)
-            .await
-            .cost
-            .is_none()
-    );
-    runtime.restore_thread((*corrupt_id).clone()).await?;
-    runtime
-        .archive_thread(
-            "archive-after-failed-restoration".into(),
-            (*corrupt_id).clone(),
-        )
-        .await?
-        .context("restored root must be archived again")?;
-    assert!(
-        projection
-            .session_costs_snapshot(corrupt_id)
-            .await
-            .cost
-            .is_none()
+    runtime.restore_thread((*first_id).clone()).await?;
+    let failed = projection.snapshot().await;
+    assert!(failed.read_failed);
+    assert_eq!(
+        projection.session_costs_snapshot(first_id).await.cost,
+        first_prior.cost
     );
     calls_db.execute_raw(replace_rollup(original)).await?;
     calls_db.close().await?;
 
-    let recovered =
-        tokio::time::timeout(std::time::Duration::from_secs(5), statistics_events.recv()).await??;
-    assert!(matches!(
-        recovered.kind,
-        crate::StudioProductEventKind::ModelPerformanceStateChanged(state)
-            if !state.read_failed && state.summaries == global_before.summaries
-    ));
-    let recovered = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        loop {
-            if let crate::StudioProductEventKind::SessionCostsChanged(state) =
-                other_events.recv().await?.kind
-                && !state.read_failed
-            {
-                return Ok::<_, crate::studio::product_event_bus::ProductTopicRecvError>(state);
-            }
-        }
-    })
-    .await??;
-    assert_eq!(recovered.cost, other_prior.cost);
-    assert!(
-        projection
-            .session_costs_snapshot(corrupt_id)
-            .await
-            .cost
-            .is_none()
-    );
-    while corrupt_events.try_recv().is_ok() {}
+    // The original explicit refresh may be called again under the unchanged material revision.
     #[cfg(feature = "benchmarks")]
     let before_restore = calls.observation().snapshot();
-    runtime.restore_thread((*corrupt_id).clone()).await?;
-    assert!(matches!(
-        corrupt_events.try_recv()?.kind,
-        crate::StudioProductEventKind::SessionCostsChanged(state) if state.cost == corrupt_prior.cost
-    ));
+    projection.refresh_directory_visibility().await;
+    assert!(!projection.snapshot().await.read_failed);
+    let hidden = projection.session_costs_snapshot(second_id).await;
+    assert!(hidden.cost.is_none());
+    assert!(!hidden.read_failed);
+    assert_eq!(
+        projection.session_costs_snapshot(first_id).await.cost,
+        first_prior.cost
+    );
     #[cfg(feature = "benchmarks")]
     {
         let restore = calls.observation().snapshot().since(&before_restore);
@@ -3821,13 +3767,22 @@ async fn project_archive_settles_all_roots_once_without_new_call_material() -> R
         assert_eq!(restore.counters["sql_performance_summary_read"], 0);
         assert_eq!(restore.counters["recent_performance_read"], 0);
     }
-    projection
-        .hide_directory_costs(std::slice::from_ref(corrupt_id), false)
-        .await?;
+    let mut final_event = None;
+    while let Ok(event) = second_events.try_recv() {
+        final_event = Some(event.kind);
+    }
     assert_eq!(
-        projection.session_costs_snapshot(corrupt_id).await.cost,
-        corrupt_prior.cost
+        final_event,
+        Some(crate::StudioProductEventKind::SessionCostsChanged(hidden))
     );
+
+    runtime.restore_thread((*second_id).clone()).await?;
+    let restored = projection.session_costs_snapshot(second_id).await;
+    assert_eq!(restored.cost, second_prior.cost);
+    assert!(matches!(
+        second_events.try_recv()?.kind,
+        crate::StudioProductEventKind::SessionCostsChanged(state) if state == restored
+    ));
     assert_eq!(calls.subscribe_materials().borrow().versions, versions);
     runtime.shutdown_runtime().await?;
     Ok(())
