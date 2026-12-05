@@ -652,7 +652,6 @@ async fn install_close_retries_residue_without_republishing_the_failed_superviso
             generation: registry.mint_generation(),
             cancel: CancellationToken::new(),
             join: AcpTaskSlot::default(),
-            supervisor_joined: false.into(),
             resources: Mutex::new(OperationResources {
                 staging: Some(staging.clone()),
                 ..Default::default()
@@ -666,6 +665,7 @@ async fn install_close_retries_residue_without_republishing_the_failed_superviso
         slot.busy = true;
         operation
     };
+    assert!(!operation.join.was_observed());
     let held_stage =
         begin_stage(&operation, stage).expect("hold the stage while the first closer tries");
     let first = owner.cancel_and_join().await.unwrap_err();
@@ -674,6 +674,7 @@ async fn install_close_retries_residue_without_republishing_the_failed_superviso
         "{first:#}"
     );
     assert!(staging.is_dir());
+    assert!(operation.join.was_observed());
     assert!(Arc::ptr_eq(
         &operation,
         &owner

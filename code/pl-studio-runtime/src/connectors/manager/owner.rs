@@ -223,7 +223,6 @@ impl ConnectorManager {
             }
         }
         self.publish().await;
-        self.request_publish();
         Ok(())
     }
 
@@ -372,7 +371,12 @@ impl ConnectorManager {
             .as_ref()
             .map(Self::registration_snapshot);
         let pending_credential_operations = self.pending_projections().await;
-        let updated_at = unix_seconds();
+        if bots == previous.bots
+            && registration == previous.registration
+            && pending_credential_operations == previous.pending_credential_operations
+        {
+            return;
+        }
         let mut canonical = self.inner.publication.canonical.lock().await;
         let Some(revision) = canonical.revision.checked_add(1) else {
             // 水位耗尽：保留最后合法 canonical，不发射复用 revision 的新 frame。
@@ -390,7 +394,7 @@ impl ConnectorManager {
         };
         let snapshot = BotsStateSnapshot {
             revision,
-            updated_at,
+            updated_at: unix_seconds(),
             bots,
             registration,
             pending_credential_operations,

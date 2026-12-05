@@ -77,9 +77,6 @@ pub(super) struct Operation {
     pub(super) cancel: CancellationToken,
     /// supervisor 的真实任务完成结果；与资源收束分别确认。
     pub(super) join: AcpTaskSlot,
-    /// supervisor 的 JoinHandle 是否**真的被 await 到终止**。
-    /// 只有关闭 owner 在拿到真实句柄并观测到终态后才置位；supervisor 自己不能声明。
-    pub(super) supervisor_joined: std::sync::atomic::AtomicBool,
     /// 本操作的阶段任务/暂存/资产锁资源 owner。
     pub(super) resources: Mutex<OperationResources>,
 }
@@ -96,19 +93,6 @@ impl std::fmt::Debug for Operation {
 }
 
 impl Operation {
-    /// supervisor 是否已被观测到终止。
-    pub(super) fn supervisor_joined(&self) -> bool {
-        self.supervisor_joined
-            .load(std::sync::atomic::Ordering::SeqCst)
-    }
-
-    /// 关闭 owner 在读到真实 join 终态后，一次性认领收尾和首报。
-    pub(super) fn claim_supervisor_join(&self) -> bool {
-        !self
-            .supervisor_joined
-            .swap(true, std::sync::atomic::Ordering::SeqCst)
-    }
-
     /// 终态发布时释放重型资源（资产锁/暂存路径），但**保留** supervisor 句柄归属。
     pub(super) fn release_heavy_resources(&self) {
         let mut resources = self
@@ -371,7 +355,7 @@ impl Registry {
         // Release the asset lock and stage resources only after the terminal cut.
         // Shutdown may already have joined the supervisor while retrying cleanup.
         operation.release_heavy_resources();
-        if !operation.supervisor_joined() {
+        if !operation.join.was_observed() {
             self.retired
                 .insert(operation.operation_id.clone(), operation);
         }

@@ -633,6 +633,7 @@ impl AcpAccountInner {
             registry.snapshot()
         };
         self.emit(snapshot);
+        // The lifecycle driver alone schedules follow-up work after this operation.
         self.retirement_wake.notify_one();
     }
 }

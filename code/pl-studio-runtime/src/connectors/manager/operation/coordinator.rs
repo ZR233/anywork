@@ -183,7 +183,7 @@ impl BotOperationOwner {
         } = request;
         let bot_id = bot_id.unwrap_or_else(|| self.bot_id.clone());
         let published = self.published().await;
-        let previous = if let Some(managed) = published.clone() {
+        let previous = if let Some(managed) = &published {
             Some(managed.config.lock().await.clone())
         } else {
             None
@@ -202,19 +202,8 @@ impl BotOperationOwner {
         }
         // 未收束的清理/停连义务先拒绝，不进入占用查询、候选准备或任何外部 IO。
         self.runtime.reject_unsettled_obligation(&bot_id).await?;
-        if let Some(previous) = &previous
-            && let Some(managed) = &published
-            && previous.feishu().app_id != app_id
-            && (managed.store.has_app_identity().await?
-                || !previous.feishu().trusted_open_ids.is_empty()
-                || !previous.feishu().trusted_chat_ids.is_empty())
-        {
-            return Err(FeishuError::new(
-                FeishuErrorKind::Rejected,
-                "appId cannot change after platform conversations or durable records exist",
-                false,
-                None,
-            ));
+        if let Some((previous, managed)) = previous.as_ref().zip(published.as_deref()) {
+            ensure_app_change_allowed(managed, previous, &app_id).await?;
         }
         let mut candidate = match &previous {
             Some(previous) => previous.clone(),
@@ -345,7 +334,6 @@ impl BotOperationOwner {
                 },
             )
             .await?;
-        self.runtime.publish().await;
         match settlement.connection_error {
             Some(error) => Err(error),
             None => Ok(self
@@ -443,7 +431,6 @@ impl BotOperationOwner {
             },
         )
         .await?;
-        self.clear_submitting().await;
         Ok(transaction.settled.commit)
     }
 
@@ -608,28 +595,17 @@ impl BotOperationOwner {
             {
                 return Err(stale_revision_error());
             }
-            if current.feishu().app_id != target.feishu().app_id
-                && (managed.store.has_app_identity().await?
-                    || !current.feishu().trusted_open_ids.is_empty()
-                    || !current.feishu().trusted_chat_ids.is_empty())
-            {
-                return Err(FeishuError::new(
-                    FeishuErrorKind::Rejected,
-                    "appId cannot change after platform conversations or durable records exist",
-                    false,
-                    None,
-                ));
-            }
+            ensure_app_change_allowed(&managed, &current, &target.feishu().app_id).await?;
             self.runtime
                 .claim_app_target_or_error(&self.bot_id, &target.feishu().app_id)
                 .await?;
             managed.admission_closed.store(true, Ordering::Release);
             managed.submitting.store(true, Ordering::Release);
-            return Ok(());
+        } else {
+            self.runtime
+                .claim_app_target_or_error(&self.bot_id, &target.feishu().app_id)
+                .await?;
         }
-        self.runtime
-            .claim_app_target_or_error(&self.bot_id, &target.feishu().app_id)
-            .await?;
         Ok(())
     }
 
@@ -1352,6 +1328,29 @@ impl BotOperationOwner {
     }
 }
 
+// Recheck under the live admission gate after preparation, since a platform
+// conversation may have arrived after the initial save validation.
+async fn ensure_app_change_allowed(
+    managed: &ManagedBot,
+    current: &BotConfigFile,
+    app_id: &str,
+) -> Result<(), FeishuError> {
+    let current = current.feishu();
+    if current.app_id != app_id
+        && (managed.store.has_app_identity().await?
+            || !current.trusted_open_ids.is_empty()
+            || !current.trusted_chat_ids.is_empty())
+    {
+        return Err(FeishuError::new(
+            FeishuErrorKind::Rejected,
+            "appId cannot change after platform conversations or durable records exist",
+            false,
+            None,
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn load_config_for_recovery(dir: &Path) -> Result<Option<BotConfigFile>, FeishuError> {
     match try_load_config(&dir.join("config.toml")) {
         Ok(loaded) => Ok(loaded),
@@ -1446,4 +1445,189 @@ fn pending_diagnostics(diagnostic: Option<BotDiagnostic>) -> BotDiagnosticSet {
     let mut diagnostics = BotDiagnosticSet::default();
     diagnostics.set(DiagnosticSlot::Credential, diagnostic);
     diagnostics
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{sync::Arc, time::Duration};
+
+    use crate::connectors::manager::owner::ConnectorManager;
+    use crate::connectors::manager::test_support::Fixture;
+    use crate::connectors::platforms::feishu::protocol::{
+        download::LocalResourceFiles, endpoint::EndpointPolicy, http::FeishuHttp,
+    };
+    use crate::studio::ProductTopicReceiver;
+    use crate::{
+        BotConnectionState, BotSecretUpdate, BotsStateSnapshot, RetryBotConnectionRequest,
+        SaveBotRequest, StudioProductEventKind, StudioProductTopic,
+    };
+    use pl_provider_fixture::feishu::{DEFAULT_APP_ID, DEFAULT_APP_SECRET, FeishuPeer};
+
+    #[tokio::test]
+    async fn retry_without_state_change_keeps_the_authoritative_revision() -> anyhow::Result<()> {
+        let fixture = Fixture::new().await?;
+        let host = &fixture.host.runtime;
+        let connection = fixture.managed.connection.subscribe();
+        let before = host.read_bots().await?;
+        let reply = host
+            .retry_bot_connection(RetryBotConnectionRequest {
+                operation_id: "retry-settled".into(),
+                bot_id: before.bots[0].id.clone(),
+            })
+            .await?;
+        assert!(reply.receipt.effective && reply.receipt.durable);
+        assert!(!connection.has_changed()?);
+        assert_eq!(reply.snapshot, before);
+        assert_eq!(reply.stamp.unwrap().revision, before.revision);
+        assert_eq!(reply.receipt.targets[0].revision, before.revision);
+        assert_eq!(host.read_bots().await?, reply.snapshot);
+        fixture.shutdown().await
+    }
+
+    async fn next_snapshot(events: &mut ProductTopicReceiver) -> anyhow::Result<BotsStateSnapshot> {
+        let event = tokio::time::timeout(Duration::from_secs(10), events.recv()).await??;
+        match event.kind {
+            StudioProductEventKind::BotsStateChanged(snapshot) => Ok(snapshot),
+            other => anyhow::bail!("unexpected bot topic event: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn enabled_bot_publishes_connection_changes_and_keeps_final_shutdown_state()
+    -> anyhow::Result<()> {
+        let fixture = Fixture::new().await?;
+        let mut peer = FeishuPeer::start().await?;
+        let control = peer.control();
+        control.hang_token().await;
+        let paths = &fixture.bots.inner.paths;
+        let manifest = paths.home().join("feishu-fixture.json");
+        std::fs::write(
+            &manifest,
+            serde_json::to_vec(&serde_json::json!({
+                "schemaVersion": 1,
+                "studioHome": paths.home(),
+                "baseUrl": peer.origin(),
+            }))?,
+        )?;
+        let mut runtime = ConnectorManager::new(
+            paths.clone(),
+            fixture.bots.inner.config.clone(),
+            fixture.bots.inner.events.clone(),
+        )?;
+        Arc::get_mut(&mut runtime.inner).unwrap().http = FeishuHttp::with_transport(
+            EndpointPolicy::from_manifest(manifest, paths.home())?,
+            Duration::from_secs(10),
+            Arc::new(LocalResourceFiles),
+        )?;
+        let mut events = runtime
+            .inner
+            .events
+            .subscribe_topic(&StudioProductTopic::Bots);
+        runtime.ensure_publisher().await?;
+        let saved = runtime
+            .save_bot(
+                SaveBotRequest {
+                    operation_id: "save-enabled".into(),
+                    bot_id: Some("enabled-fixture".into()),
+                    expected_config_revision: 0,
+                    name: "Enabled fixture".into(),
+                    workspace_id: fixture.workspace_id.clone(),
+                    app_id: DEFAULT_APP_ID.into(),
+                    secret: BotSecretUpdate::Replace {
+                        value: DEFAULT_APP_SECRET.into(),
+                    },
+                    enabled: true,
+                    tools_enabled: false,
+                    model_route: None,
+                },
+                "fixture-owner",
+            )
+            .await?;
+        let preparing = next_snapshot(&mut events).await?;
+        assert_eq!(preparing.pending_credential_operations.len(), 1);
+        let connecting = next_snapshot(&mut events).await?;
+        assert_eq!(connecting.revision, preparing.revision + 1);
+        assert_eq!(
+            connecting.bots[0].connection,
+            BotConnectionState::Connecting
+        );
+        assert_eq!(saved.snapshot, connecting);
+        // A second publish after the command observes the same live facts.
+        runtime.publish().await;
+        assert_eq!(runtime.snapshot().await, connecting);
+        assert_eq!(
+            events.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+        );
+
+        control.release_token().await;
+        let connected = next_snapshot(&mut events).await?;
+        assert_eq!(connected.revision, connecting.revision + 1);
+        assert_eq!(connected.bots[0].connection, BotConnectionState::Connected);
+        let managed = runtime.managed("enabled-fixture").await?;
+
+        // The watcher publishes real platform changes without a management command.
+        control.close_socket(1000, "test reconnect").await?;
+        let reconnecting = next_snapshot(&mut events).await?;
+        assert_eq!(reconnecting.revision, connected.revision + 1);
+        assert!(matches!(
+            reconnecting.bots[0].connection,
+            BotConnectionState::Reconnecting { .. }
+        ));
+
+        let retried = runtime
+            .retry_connection(
+                "retry-enabled".into(),
+                "enabled-fixture".into(),
+                "fixture-owner",
+            )
+            .await?;
+        assert!(retried.receipt.effective && retried.receipt.durable);
+        assert_eq!(
+            retried.stamp.as_ref().unwrap().revision,
+            retried.snapshot.revision
+        );
+
+        let mut connection = managed.connection.subscribe();
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            connection.wait_for(|state| *state == BotConnectionState::Connected),
+        )
+        .await??;
+        drop(connection);
+        // Full shutdown removes the live watcher before joining the socket task.
+        runtime.shutdown().await?;
+        assert_eq!(managed.connection.snapshot(), BotConnectionState::Disabled);
+        assert_eq!(
+            *managed.connection.subscribe().borrow(),
+            BotConnectionState::Disabled
+        );
+        let terminal = runtime.snapshot().await;
+        assert_eq!(terminal.bots[0].connection, BotConnectionState::Disabled);
+        let mut last = reconnecting;
+        while let Ok(event) = events.try_recv() {
+            let StudioProductEventKind::BotsStateChanged(snapshot) = event.kind else {
+                anyhow::bail!("unexpected bot topic event");
+            };
+            assert_eq!(snapshot.revision, last.revision + 1);
+            assert_ne!(
+                (
+                    &snapshot.bots,
+                    &snapshot.registration,
+                    &snapshot.pending_credential_operations
+                ),
+                (
+                    &last.bots,
+                    &last.registration,
+                    &last.pending_credential_operations
+                ),
+            );
+            last = snapshot;
+        }
+        assert_eq!(last, terminal);
+        let report = peer.shutdown().await?;
+        assert!(report.sockets_joined && report.ws_connections >= 2);
+        report.verify()?;
+        fixture.shutdown().await
+    }
 }

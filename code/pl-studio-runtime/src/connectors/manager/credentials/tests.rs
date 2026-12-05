@@ -943,6 +943,8 @@ fn config_write_success_survives_journal_fault_and_reopens_applied() {
         Some(version.as_str())
     );
     assert_eq!(again.secret.as_deref(), Some("journal-fault-secret"));
+    assert_eq!(again.operation, BotCredentialOperation::Idle);
+    assert!(!directory.path().join(JOURNAL_FILE).exists());
     let reopened = recover_bot_directory(
         directory.path(),
         "botA1234",

@@ -16,7 +16,7 @@ use super::{
 use crate::{
     BotConnectionState,
     connectors::{
-        port::{InboundHost, PlatformConnector},
+        port::{InboundHost, PlatformConnector, publish_connection_state},
         types::InboundDecision,
     },
     studio::unix_seconds,
@@ -51,14 +51,17 @@ impl PlatformConnector for FeishuConnector {
             if cancel.is_cancelled() || !host.is_current() {
                 return;
             }
-            let _ = published.send(if attempt == 0 {
-                BotConnectionState::Connecting
-            } else {
-                BotConnectionState::Reconnecting {
-                    next_attempt_at: Some(unix_seconds()),
-                    attempt,
-                }
-            });
+            publish_connection_state(
+                &published,
+                if attempt == 0 {
+                    BotConnectionState::Connecting
+                } else {
+                    BotConnectionState::Reconnecting {
+                        next_attempt_at: Some(unix_seconds()),
+                        attempt,
+                    }
+                },
+            );
             match connect_once(
                 &ConnectionOnce {
                     bot_id: &bot_id,
@@ -81,10 +84,15 @@ impl PlatformConnector for FeishuConnector {
                     }
                     attempt = attempt.saturating_add(1);
                     let wait = reconnect_wait(attempt, None);
-                    let _ = published.send(BotConnectionState::Reconnecting {
-                        next_attempt_at: Some(unix_seconds().saturating_add(wait.as_secs() as i64)),
-                        attempt,
-                    });
+                    publish_connection_state(
+                        &published,
+                        BotConnectionState::Reconnecting {
+                            next_attempt_at: Some(
+                                unix_seconds().saturating_add(wait.as_secs() as i64),
+                            ),
+                            attempt,
+                        },
+                    );
                     tokio::select! {
                         _ = cancel.cancelled() => return,
                         _ = tokio::time::sleep(wait) => {}
@@ -96,19 +104,27 @@ impl PlatformConnector for FeishuConnector {
                     }
                     attempt = attempt.saturating_add(1);
                     if config.reconnect_count >= 0 && attempt as i32 > config.reconnect_count {
-                        let _ = published.send(BotConnectionState::Failed {
-                            code: "reconnectLimit".to_string(),
-                            message: "bot reconnect limit reached".to_string(),
-                            retryable: true,
-                            platform_code: None,
-                        });
+                        publish_connection_state(
+                            &published,
+                            BotConnectionState::Failed {
+                                code: "reconnectLimit".to_string(),
+                                message: "bot reconnect limit reached".to_string(),
+                                retryable: true,
+                                platform_code: None,
+                            },
+                        );
                         return;
                     }
                     let wait = reconnect_wait(attempt, Some(&config));
-                    let _ = published.send(BotConnectionState::Reconnecting {
-                        next_attempt_at: Some(unix_seconds().saturating_add(wait.as_secs() as i64)),
-                        attempt,
-                    });
+                    publish_connection_state(
+                        &published,
+                        BotConnectionState::Reconnecting {
+                            next_attempt_at: Some(
+                                unix_seconds().saturating_add(wait.as_secs() as i64),
+                            ),
+                            attempt,
+                        },
+                    );
                     tokio::select! {
                         _ = cancel.cancelled() => return,
                         _ = tokio::time::sleep(wait) => {}
@@ -121,10 +137,15 @@ impl PlatformConnector for FeishuConnector {
                     tracing::warn!(bot_id = %bot_id, "bot connection retrying");
                     attempt = attempt.saturating_add(1);
                     let wait = Duration::from_secs(u64::from(attempt.min(30)));
-                    let _ = published.send(BotConnectionState::Reconnecting {
-                        next_attempt_at: Some(unix_seconds().saturating_add(wait.as_secs() as i64)),
-                        attempt,
-                    });
+                    publish_connection_state(
+                        &published,
+                        BotConnectionState::Reconnecting {
+                            next_attempt_at: Some(
+                                unix_seconds().saturating_add(wait.as_secs() as i64),
+                            ),
+                            attempt,
+                        },
+                    );
                     tokio::select! {
                         _ = cancel.cancelled() => return,
                         _ = tokio::time::sleep(wait) => {}
@@ -135,12 +156,15 @@ impl PlatformConnector for FeishuConnector {
                         return;
                     }
                     let diagnostic = error.diagnostic();
-                    let _ = published.send(BotConnectionState::Failed {
-                        code: diagnostic.code,
-                        message: diagnostic.message,
-                        retryable: diagnostic.retryable,
-                        platform_code: diagnostic.platform_code,
-                    });
+                    publish_connection_state(
+                        &published,
+                        BotConnectionState::Failed {
+                            code: diagnostic.code,
+                            message: diagnostic.message,
+                            retryable: diagnostic.retryable,
+                            platform_code: diagnostic.platform_code,
+                        },
+                    );
                     return;
                 }
             }
@@ -191,7 +215,7 @@ async fn connect_once(
         session.close().await;
         return Ok(None);
     }
-    let _ = published.send(BotConnectionState::Connected);
+    publish_connection_state(published, BotConnectionState::Connected);
     let mut ping = tokio::time::interval(session.config.ping_interval);
     ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut ping_interval = session.config.ping_interval;
