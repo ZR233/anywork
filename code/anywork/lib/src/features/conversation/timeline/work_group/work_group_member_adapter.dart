@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:anywork_client/models.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -5,6 +7,7 @@ import '../../../../l10n/app_localizations.dart';
 import '../../../../l10n/studio_l10n.dart';
 import '../state/chat_item_presentation.dart';
 import '../state/timeline_feed_projection.dart';
+import '../tools/tool_item_registry.dart';
 
 /// 实时与历史工作组共享的成员分类。
 enum WorkGroupMemberKind {
@@ -41,21 +44,18 @@ class WorkGroupMemberMatchContext {
   factory WorkGroupMemberMatchContext.fromMember(
     WorkGroupMember member, {
     bool isLive = false,
+    ChatItemPresentation? toolPresentation,
   }) {
     final kind = workGroupMemberKindOf(member);
     if (member is WorkGroupToolCall) {
-      final raw = member.payloadJson.trim();
-      final presentsFiles =
-          raw.isNotEmpty &&
-          raw != '{}' &&
-          timelineFeedMember(member).presentsFiles;
       return WorkGroupMemberMatchContext(
         member: member,
         kind: kind,
         isLive: isLive,
         toolName: member.toolName,
         presentationContract: member.presentationContract,
-        presentsFiles: presentsFiles,
+        presentsFiles:
+            (toolPresentation ?? timelineFeedMember(member)).presentsFiles,
       );
     }
     return WorkGroupMemberMatchContext(
@@ -153,6 +153,9 @@ class WorkGroupMemberContext {
   const WorkGroupMemberContext({
     required this.buildContext,
     required this.member,
+    this.startData,
+    this.latestData,
+    this.toolPresentation,
     this.isLive = false,
     this.now,
     this.bodyBuilder,
@@ -160,6 +163,7 @@ class WorkGroupMemberContext {
     this.isDisplayActive,
     this.monotonicMicros,
     this.onContentLayout,
+    this.detailsOnly = false,
     this.initiallyExpanded = false,
     this.onExpansionChanged,
     this.additionalContentBuilder,
@@ -167,6 +171,9 @@ class WorkGroupMemberContext {
 
   final BuildContext buildContext;
   final WorkGroupMember member;
+  final EventContent? startData;
+  final EventContent? latestData;
+  final ChatItemPresentation? toolPresentation;
   final bool isLive;
   final DateTime Function()? now;
   final Widget Function(String id, String text)? bodyBuilder;
@@ -175,9 +182,70 @@ class WorkGroupMemberContext {
   final int Function()? monotonicMicros;
   final void Function(String itemId, int layoutCompletedMicros)?
   onContentLayout;
+  final bool detailsOnly;
   final bool initiallyExpanded;
   final ValueChanged<bool>? onExpansionChanged;
   final WidgetBuilder? additionalContentBuilder;
+
+  static ChatItemPresentation resolveTool(
+    WorkGroupToolCall member,
+    EventContent? latest,
+    EventContent? start,
+  ) {
+    final item = timelineFeedMember(member);
+    final known =
+        item.presentationContract == null ||
+        timelineToolItemRegistry.lookupExact(item.presentationContract) != null;
+    if ((latest ?? item.eventContent) case InlineEventContent(:final value)
+        when known && (latest != null || start != null)) {
+      final earlier = switch (start) {
+        InlineEventContent(value: final Map<String, Object?> value) => value,
+        _ => const <String, Object?>{},
+      };
+      return item.withResolvedData(
+        value,
+        defaults: {
+          for (final key in ['invocation', 'execution', 'wait'])
+            key: ?earlier[key],
+          'wait': ?item.data['wait'],
+        },
+      );
+    }
+    return item;
+  }
+
+  Map<String, Object?>? get startingData => switch (startData) {
+    InlineEventContent(value: final Map<String, Object?> value) => value,
+    _ => null,
+  };
+
+  ({Map<String, Object?>? data, String? formattedJson}) readPayload(
+    String livePayload,
+  ) {
+    final latest = latestData;
+    if (latest != null) {
+      if (latest case InlineEventContent(:final value)) {
+        return (
+          data: value is Map<String, Object?> ? value : null,
+          formattedJson: const JsonEncoder.withIndent('  ').convert(value),
+        );
+      }
+      return (data: null, formattedJson: null);
+    }
+    try {
+      final root = jsonDecode(livePayload);
+      if (root is Map<String, Object?>) {
+        final data = root.containsKey('data') ? root['data'] : root;
+        return (
+          data: data is Map<String, Object?> ? data : null,
+          formattedJson: const JsonEncoder.withIndent('  ').convert(root),
+        );
+      }
+    } on FormatException {
+      // Live observations can omit payload data during initial delivery.
+    }
+    return (data: null, formattedJson: null);
+  }
 
   AppLocalizations get l10n => buildContext.l10n;
 }

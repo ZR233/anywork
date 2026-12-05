@@ -261,10 +261,27 @@ TimelineDisplayFacts? _timelineFacts(
           },
           'loading': display.loading,
           'error': display.error?.toString(),
-          'items': StudioDriverState.timelineItemsJson([
+          'items': [
             for (final member in display.members)
-              _timelineItemFacts(timelineFeedMember(member)),
-          ]),
+              {
+                'id': member.id,
+                'seq': member.firstSeq,
+                'kind': switch (member.kind) {
+                  ToolMemberHead() => 'tool',
+                  ReasoningMemberHead() => 'reasoning',
+                  AgentMemberHead() => 'agent',
+                  FileChangeMemberHead() => 'file',
+                  SkillMemberHead() => 'skill',
+                  FallbackMemberHead() => 'fallback',
+                },
+                'status': switch (member.kind) {
+                  ToolMemberHead(:final status) ||
+                  AgentMemberHead(:final status) => status,
+                  ReasoningMemberHead(:final outcome) => outcome,
+                  _ => null,
+                },
+              },
+          ],
         },
     ],
     firstContentLayout: switch (lease?.firstContentLayout) {

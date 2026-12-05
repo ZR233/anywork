@@ -170,7 +170,7 @@ class _ContentLayoutRender extends RenderProxyBox {
       final image =
           render is RenderImage &&
           render.image != null &&
-          _visible(render, Offset.zero & render.size);
+          timelinePaintRectVisible(render, Offset.zero & render.size);
       if (text || image) {
         found = true;
         return;
@@ -195,45 +195,10 @@ class _ContentLayoutRender extends RenderProxyBox {
         TextSelection(baseOffset: run.start, extentOffset: run.end),
       );
       for (final box in boxes) {
-        if (_visible(paragraph, box.toRect())) return true;
+        if (timelinePaintRectVisible(paragraph, box.toRect())) return true;
       }
     }
     return false;
-  }
-
-  bool _visible(RenderBox content, Rect region) {
-    if (!content.attached || !content.hasSize || content.size.isEmpty) {
-      return false;
-    }
-    RenderObject childOnPath = content;
-    RenderObject? ancestor = content.parent;
-    var visible = region;
-    if (!visible.isFinite || visible.isEmpty) return false;
-    while (ancestor != null) {
-      if ((ancestor is RenderOffstage && ancestor.offstage) ||
-          (ancestor is RenderOpacity && ancestor.opacity <= 0) ||
-          (ancestor is RenderAnimatedOpacity && ancestor.opacity.value <= 0)) {
-        return false;
-      }
-      // Keep clipping in each ancestor's coordinates, including animated
-      // disclosures and nested viewports. Paint alone may still traverse clips.
-      visible = MatrixUtils.transformRect(
-        childOnPath.getTransformTo(ancestor),
-        visible,
-      );
-      if (!visible.isFinite || visible.isEmpty) return false;
-      final clip = ancestor.describeApproximatePaintClip(childOnPath);
-      if (clip != null) visible = visible.intersect(clip);
-      if (ancestor is RenderAbstractViewport && ancestor is RenderBox) {
-        visible = visible.intersect(Offset.zero & (ancestor as RenderBox).size);
-      } else if (ancestor is RenderView) {
-        visible = visible.intersect(ancestor.paintBounds);
-      }
-      if (visible.isEmpty) return false;
-      childOnPath = ancestor;
-      ancestor = ancestor.parent;
-    }
-    return true;
   }
 
   @override
@@ -268,4 +233,88 @@ class _LayoutCandidate {
   _LayoutCandidate(this.completedMicros);
   final int completedMicros;
   bool composited = false;
+}
+
+/// Applies the timeline viewport and every ancestor paint clip to a render box.
+bool timelinePaintRectVisible(RenderBox content, Rect region) {
+  if (!content.attached || !content.hasSize || content.size.isEmpty) {
+    return false;
+  }
+  RenderObject childOnPath = content;
+  RenderObject? ancestor = content.parent;
+  var visible = region;
+  if (!visible.isFinite || visible.isEmpty) return false;
+  while (ancestor != null) {
+    if ((ancestor is RenderOffstage && ancestor.offstage) ||
+        (ancestor is RenderOpacity && ancestor.opacity <= 0) ||
+        (ancestor is RenderAnimatedOpacity && ancestor.opacity.value <= 0)) {
+      return false;
+    }
+    // Keep clipping in each ancestor's coordinates, including animated
+    // disclosures and nested viewports. Paint alone may still traverse clips.
+    visible = MatrixUtils.transformRect(
+      childOnPath.getTransformTo(ancestor),
+      visible,
+    );
+    if (!visible.isFinite || visible.isEmpty) return false;
+    final clip = ancestor.describeApproximatePaintClip(childOnPath);
+    if (clip != null) visible = visible.intersect(clip);
+    if (ancestor is RenderAbstractViewport && ancestor is RenderBox) {
+      visible = visible.intersect(Offset.zero & (ancestor as RenderBox).size);
+    } else if (ancestor is RenderView) {
+      visible = visible.intersect(ancestor.paintBounds);
+    }
+    if (visible.isEmpty) return false;
+    childOnPath = ancestor;
+    ancestor = ancestor.parent;
+  }
+  return true;
+}
+
+/// Notifies a mounted row when an animated disclosure or a retained layer is
+/// composited. Consumers defer state changes until after the frame.
+class TimelinePaintObserver extends SingleChildRenderObjectWidget {
+  const TimelinePaintObserver({
+    required this.onComposition,
+    required super.child,
+    super.key,
+  });
+
+  final VoidCallback onComposition;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _TimelinePaintObserverRender(onComposition);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    covariant RenderObject renderObject,
+  ) {
+    (renderObject as _TimelinePaintObserverRender).onComposition =
+        onComposition;
+  }
+}
+
+class _TimelinePaintObserverRender extends RenderProxyBox {
+  _TimelinePaintObserverRender(this.onComposition);
+
+  VoidCallback onComposition;
+  VoidCallback? _unregister;
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    super.paint(context, offset);
+    _unregister?.call();
+    _unregister = context.addCompositionCallback((layer) {
+      if (attached && layer.attached) onComposition();
+    });
+  }
+
+  @override
+  void detach() {
+    _unregister?.call();
+    _unregister = null;
+    super.detach();
+  }
 }

@@ -14,7 +14,7 @@ use crate::history::HistoryReader;
 use super::meta_bus::MetaEventBus;
 use super::models::{
     BodyRef, BodyWindow, ConversationEvent, LiveStatusPhase, LiveStatusSnapshot,
-    SessionMetaSnapshot, TimelinePatch, WorkGroupMemberPage,
+    SessionMetaSnapshot, TimelinePatch, WorkGroupMemberPage, WorkMemberDetail, WorkMemberRef,
 };
 use super::session_detail::{SessionDetailKind, SessionDetailSnapshot, SessionDetailWindow};
 use super::timeline_layer::TimelineDataLayer;
@@ -360,6 +360,83 @@ impl ConversationFeed {
             TimelineDataLayer::read_body_window(&reader, reference, offset, max_bytes).await?;
         self.ensure_active()?;
         Ok(window)
+    }
+
+    pub async fn read_work_member_detail(
+        &self,
+        reference: WorkMemberRef,
+        cursor: Option<String>,
+    ) -> Result<WorkMemberDetail> {
+        let reader = self.history_reader()?;
+        let detail = TimelineDataLayer::read_work_member_detail(&reader, reference, cursor).await?;
+        self.ensure_active()?;
+        Ok(detail)
+    }
+
+    pub async fn read_event_contents(
+        &self,
+        catalog: String,
+        cursor: Option<String>,
+        keys: Vec<String>,
+    ) -> Result<super::TimelineContentPage> {
+        let reader = self.history_reader()?;
+        let page = reader
+            .timeline_event_contents(catalog, cursor, keys)
+            .await?;
+        self.ensure_active()?;
+        Ok(page)
+    }
+
+    pub async fn read_boundary_detail(&self, event_id: String) -> Result<super::TimelineItem> {
+        use crate::history::{
+            HistoryDemand, HistoryError, HistoryTimelineRole, decode_event_envelope,
+            resolve_event_data,
+        };
+        let reader = self.history_reader()?;
+        let record = reader
+            .read_event(
+                event_id,
+                HistoryDemand {
+                    max_rows: 1,
+                    max_bytes: 64 * 1024,
+                },
+            )
+            .await?;
+        if record.timeline_role != HistoryTimelineRole::Boundary {
+            return Err(HistoryError::InvalidCursor.into());
+        }
+        let mut envelope = decode_event_envelope(&record)?;
+        const DATA_BUDGET: usize = 512 * 1024;
+        if envelope
+            .data_ref
+            .as_ref()
+            .is_some_and(|reference| reference.byte_length <= DATA_BUDGET as u64)
+        {
+            envelope.data = resolve_event_data(&reader, &envelope, DATA_BUDGET).await?;
+            envelope.data_ref = None;
+        }
+        let catalog = if envelope.content_catalog.is_some() {
+            let through = reader.head().await?;
+            let keys: &[&str] = if record.kind == crate::history::HistoryEventKind::PlanResolved {
+                &["plan.document", "plan.feedback"]
+            } else if envelope.meta.tool.is_some() {
+                &["tool.arguments", "tool.result", "tool.output-artifacts"]
+            } else {
+                &["body"]
+            };
+            envelope.bodies.extend(
+                reader
+                    .named_catalog_contents(&record, through, keys)
+                    .await?,
+            );
+            Some(reader.content_catalog_ref(&record, through)?)
+        } else {
+            None
+        };
+        self.ensure_active()?;
+        Ok(super::decoder::decode_boundary_content(
+            &record, &envelope, catalog,
+        ))
     }
 
     pub async fn reset_to_latest(&self, limit: u32) -> Result<TimelinePatch> {

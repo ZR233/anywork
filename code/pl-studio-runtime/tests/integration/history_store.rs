@@ -72,6 +72,10 @@ fn single(id: &str, run: RuntimeEpoch, database_id: &str, body: &[u8]) -> Histor
     )
     .expect("pack test body");
     let envelope = EventPayloadEnvelope {
+        head: None,
+        data_ref: None,
+
+        content_catalog: None,
         contract: "anywork.event/1".into(),
         item_type: "text".into(),
         meta,
@@ -81,8 +85,8 @@ fn single(id: &str, run: RuntimeEpoch, database_id: &str, body: &[u8]) -> Histor
         turn_id: Some("turn-a".into()),
         captured_at: None,
     };
-    event.payload_schema = "anywork.event/1".into();
-    event.payload_json = serde_json::to_string(&envelope).expect("encode test envelope");
+    pl_studio_runtime::history::prepare_event_envelope(&mut event, database_id, envelope)
+        .expect("prepare test envelope");
     event
 }
 
@@ -113,6 +117,17 @@ fn work_tool_event(
     });
     let manifest = pack_bodies(&mut event, pending_bodies, database_id)?;
     let envelope = EventPayloadEnvelope {
+        head: Some(pl_studio_runtime::history::EventDisplayHead {
+            status: data
+                .pointer("/state/kind")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("running")
+                .into(),
+            preview: None,
+        }),
+        data_ref: None,
+
+        content_catalog: None,
         contract: "anywork.event/1".into(),
         item_type: "tool".into(),
         meta,
@@ -122,8 +137,7 @@ fn work_tool_event(
         turn_id: turn_id.map(str::to_owned),
         captured_at: None,
     };
-    event.payload_schema = "anywork.event/1".into();
-    event.payload_json = serde_json::to_string(&envelope)?;
+    pl_studio_runtime::history::prepare_event_envelope(&mut event, database_id, envelope)?;
     Ok(event)
 }
 async fn raw(path: &Path) -> Result<DatabaseConnection> {
@@ -397,7 +411,9 @@ async fn event_retries_are_exact_and_sql_enforces_immutable_facts() -> Result<()
         first
     );
     let mut inline_conflict = event.clone();
-    inline_conflict.payload_json = "{}".into();
+    let mut original: serde_json::Value = serde_json::from_str(&event.payload_json)?;
+    original["bodies"][0]["inlineText"] = "changed!".into();
+    inline_conflict.payload_json = original.to_string();
     assert!(matches!(
         store.accept_batch(&[inline_conflict.clone()]).await,
         Err(HistoryError::Conflict(_))
@@ -1122,7 +1138,8 @@ async fn schema26_index_derived_timeline_and_work_range_ascending_pagination() -
     let db_id = store.database_id().to_owned();
 
     let make_work = |id: &str, ts: i64, call_id: &str| -> Result<HistoryEvent> {
-        let mut meta = event_meta(id, false);
+        let entity_id = format!("tool:{call_id}");
+        let mut meta = event_meta(&entity_id, false);
         meta.entity_kind = HistoryEntityKind::ToolCall;
         meta.text_channel = None;
         meta.tool = Some(HistoryToolIdentity {
@@ -1137,7 +1154,7 @@ async fn schema26_index_derived_timeline_and_work_range_ascending_pagination() -
             Some("turn-1"),
             call_id,
             "exec",
-            &format!("tool:{call_id}"),
+            &entity_id,
             meta,
             serde_json::json!({
                 "invocation": { "toolCallId": call_id, "name": "exec" },
@@ -1210,7 +1227,7 @@ async fn schema26_index_derived_timeline_and_work_range_ascending_pagination() -
 }
 
 #[tokio::test]
-async fn schema26_hybrid_16k_inline_vs_blob_and_attachment_boundaries() -> Result<()> {
+async fn product_envelope_bounds_inline_content_and_preserves_body_bytes() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("hybrid16k.sqlite");
     let store = HistoryStore::open(&path, "hybrid16k", HistoryLimits::default()).await?;
@@ -1218,10 +1235,11 @@ async fn schema26_hybrid_16k_inline_vs_blob_and_attachment_boundaries() -> Resul
     let run = RuntimeEpoch::new();
     let db_id = store.database_id().to_owned();
 
-    // 1. Exact 16_384 UTF-8 bytes -> inlined with 0 history_bodies rows
+    // A body at the initial inline limit is packed externally when the
+    // complete encoded envelope exceeds the same budget.
     let exact_16k = vec![b'a'; INLINE_BODY_MAX_BYTES];
     let ev_inline = single("inline-16k", run, &db_id, &exact_16k);
-    assert!(ev_inline.bodies.is_empty());
+    assert_eq!(ev_inline.bodies.len(), 1);
 
     // 2. 16_385 UTF-8 bytes -> spilled to history_bodies
     let over_16k = vec![b'b'; INLINE_BODY_MAX_BYTES + 1];
@@ -1250,17 +1268,28 @@ async fn schema26_hybrid_16k_inline_vs_blob_and_attachment_boundaries() -> Resul
     assert!(manifest_overflow[0].reference.is_none());
     assert!(manifest_overflow[1].inline_text.is_none());
     assert!(manifest_overflow[1].reference.is_some());
-    ev_overflow.payload_schema = "anywork.event/1".into();
-    ev_overflow.payload_json = serde_json::to_string(&EventPayloadEnvelope {
-        contract: "anywork.event/1".into(),
-        item_type: "tool".into(),
-        meta: event_meta("overflow-tool", false),
-        data: serde_json::json!({}),
-        bodies: manifest_overflow,
-        source_order: None,
-        turn_id: None,
-        captured_at: None,
-    })?;
+    ev_overflow.entity_id = Some("overflow-tool".into());
+    pl_studio_runtime::history::prepare_event_envelope(
+        &mut ev_overflow,
+        &db_id,
+        EventPayloadEnvelope {
+            head: Some(pl_studio_runtime::history::EventDisplayHead {
+                status: "succeeded".into(),
+                preview: None,
+            }),
+            data_ref: None,
+
+            content_catalog: None,
+            contract: "anywork.event/1".into(),
+            item_type: "tool".into(),
+            meta: event_meta("overflow-tool", false),
+            data: serde_json::json!({}),
+            bodies: manifest_overflow,
+            source_order: None,
+            turn_id: None,
+            captured_at: None,
+        },
+    )?;
 
     // 4. Attachment & non-UTF-8 binary under 16 KiB -> NEVER inlined
     let mut ev_binary = HistoryEvent::new(
@@ -1290,17 +1319,28 @@ async fn schema26_hybrid_16k_inline_vs_blob_and_attachment_boundaries() -> Resul
             .iter()
             .all(|b| b.inline_text.is_none() && b.reference.is_some())
     );
-    ev_binary.payload_schema = "anywork.event/1".into();
-    ev_binary.payload_json = serde_json::to_string(&EventPayloadEnvelope {
-        contract: "anywork.event/1".into(),
-        item_type: "tool".into(),
-        meta: event_meta("binary-tool", false),
-        data: serde_json::json!({}),
-        bodies: manifest_bin,
-        source_order: None,
-        turn_id: None,
-        captured_at: None,
-    })?;
+    ev_binary.entity_id = Some("binary-tool".into());
+    pl_studio_runtime::history::prepare_event_envelope(
+        &mut ev_binary,
+        &db_id,
+        EventPayloadEnvelope {
+            head: Some(pl_studio_runtime::history::EventDisplayHead {
+                status: "succeeded".into(),
+                preview: None,
+            }),
+            data_ref: None,
+
+            content_catalog: None,
+            contract: "anywork.event/1".into(),
+            item_type: "tool".into(),
+            meta: event_meta("binary-tool", false),
+            data: serde_json::json!({}),
+            bodies: manifest_bin,
+            source_order: None,
+            turn_id: None,
+            captured_at: None,
+        },
+    )?;
 
     store
         .accept_batch(&[ev_inline, ev_blob, ev_overflow, ev_binary])
@@ -1312,12 +1352,14 @@ async fn schema26_hybrid_16k_inline_vs_blob_and_attachment_boundaries() -> Resul
         read_event_body_bytes(&reader, &rec_inline, "body", None).await?,
         Some(exact_16k)
     );
-    assert!(
-        reader
-            .list_bodies("inline-16k".into(), None, demand())
-            .await?
-            .entries
-            .is_empty()
+    let root_overflow = reader
+        .list_bodies("inline-16k".into(), None, demand())
+        .await?;
+    assert_eq!(root_overflow.entries.len(), 1);
+    assert_eq!(root_overflow.entries[0].body_key, "body");
+    assert_eq!(
+        root_overflow.entries[0].reference.byte_length,
+        INLINE_BODY_MAX_BYTES as u64
     );
 
     let rec_blob = reader

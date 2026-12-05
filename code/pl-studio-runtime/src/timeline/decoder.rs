@@ -12,7 +12,7 @@ use super::member_decoder::{
     WorkGroupMemberHead, find_inline_text, find_primary_body_ref, manifest_bodies, outcome_label,
     work_group_member_head,
 };
-use super::models::{TimelineItem, TimelineItemId, WorkGroupStatus};
+use super::models::{DeferredBoundaryContent, TimelineItem, TimelineItemId, WorkGroupStatus};
 #[cfg(test)]
 use super::{
     member_decoder::{
@@ -29,10 +29,15 @@ pub fn work_group_item_id(first_seq: u64) -> TimelineItemId {
     format!("work:{first_seq}")
 }
 
-fn fallback_boundary(record: &HistoryEventRecord, reason: String) -> TimelineItem {
+fn fallback_boundary(
+    record: &HistoryEventRecord,
+    reason: String,
+    deferred: Option<Box<DeferredBoundaryContent>>,
+) -> TimelineItem {
     TimelineItem::Fallback {
         id: boundary_item_id(record.seq),
         seq: record.seq,
+        deferred,
         event_id: record.event_id.clone(),
         event_kind: record.kind.as_str().to_owned(),
         reason,
@@ -46,21 +51,45 @@ fn fallback_boundary(record: &HistoryEventRecord, reason: String) -> TimelineIte
 /// Never fails the entire page on a single corrupt/unknown record: returns `TimelineItem::Fallback`.
 #[must_use]
 pub fn decode_boundary_item(record: &HistoryEventRecord) -> TimelineItem {
-    let id = boundary_item_id(record.seq);
-    let occurred_at_ms = record.occurred_at.or(Some(record.recorded_at));
-    let turn_id = record.turn_id.clone();
-
-    if record.payload_schema != "anywork.event/1" {
+    if !matches!(
+        record.payload_schema.as_str(),
+        crate::history::EVENT_SCHEMA | "anywork.event/1"
+    ) {
         return fallback_boundary(
             record,
             format!("unsupported payload_schema {}", record.payload_schema),
+            None,
         );
     }
 
     let envelope = match decode_event_envelope(record) {
         Ok(env) => env,
-        Err(error) => return fallback_boundary(record, format!("invalid event envelope: {error}")),
+        Err(error) => {
+            return fallback_boundary(record, format!("invalid event envelope: {error}"), None);
+        }
     };
+
+    decode_boundary_content(record, &envelope, None)
+}
+
+pub(crate) fn decode_boundary_content(
+    record: &HistoryEventRecord,
+    envelope: &crate::history::EventPayloadEnvelope,
+    catalog: Option<String>,
+) -> TimelineItem {
+    let id = boundary_item_id(record.seq);
+    let occurred_at_ms = record.occurred_at.or(Some(record.recorded_at));
+    let turn_id = record.turn_id.clone();
+    let deferred = (envelope.data_ref.is_some() || envelope.content_catalog.is_some()).then(|| {
+        Box::new(DeferredBoundaryContent {
+            event_id: record.event_id.clone(),
+            catalog,
+            data_ref: envelope
+                .data_ref
+                .as_ref()
+                .map(super::member_decoder::data_body_ref),
+        })
+    });
 
     if record.kind == HistoryEventKind::ConnectionDisconnected
         || record.kind == HistoryEventKind::ConnectionReconnected
@@ -103,6 +132,7 @@ pub fn decode_boundary_item(record: &HistoryEventRecord) -> TimelineItem {
         return TimelineItem::ConnectionNotice {
             id,
             seq: record.seq,
+            deferred,
             turn_id,
             scope,
             state,
@@ -133,6 +163,7 @@ pub fn decode_boundary_item(record: &HistoryEventRecord) -> TimelineItem {
         return TimelineItem::Compaction {
             id,
             seq: record.seq,
+            deferred,
             turn_id,
             summary,
             outcome: outcome_label(&envelope.meta.state).to_owned(),
@@ -152,12 +183,13 @@ pub fn decode_boundary_item(record: &HistoryEventRecord) -> TimelineItem {
             .and_then(|v| v.as_str())
             .unwrap_or("resolved")
             .to_owned();
-        let document = find_inline_text(&envelope, &[], &["plan.document"]);
-        let document_ref = find_primary_body_ref(&envelope, &record.event_id, &["plan.document"]);
-        let feedback = find_inline_text(&envelope, &[], &["plan.feedback"]);
+        let document = find_inline_text(envelope, &[], &["plan.document"]);
+        let document_ref = find_primary_body_ref(envelope, &record.event_id, &["plan.document"]);
+        let feedback = find_inline_text(envelope, &[], &["plan.feedback"]);
         return TimelineItem::PlanResolution {
             id,
             seq: record.seq,
+            deferred,
             turn_id,
             decision,
             document,
@@ -172,10 +204,15 @@ pub fn decode_boundary_item(record: &HistoryEventRecord) -> TimelineItem {
         || envelope.item_type == "turn"
     {
         let data = &envelope.data;
-        let input_id = data
-            .get("inputId")
-            .and_then(|v| v.as_str())
-            .map(str::to_owned);
+        let input_id = match &record.source {
+            Some(ChatSourceId::Input { input_id }) => Some(input_id.clone()),
+            _ => None,
+        }
+        .or_else(|| {
+            data.get("inputId")
+                .and_then(|v| v.as_str())
+                .map(str::to_owned)
+        });
         let outcome = data
             .get("outcome")
             .and_then(|o| o.get("kind"))
@@ -205,6 +242,7 @@ pub fn decode_boundary_item(record: &HistoryEventRecord) -> TimelineItem {
         return TimelineItem::TurnOutcome {
             id,
             seq: record.seq,
+            deferred,
             turn_id,
             input_id,
             outcome,
@@ -223,12 +261,10 @@ pub fn decode_boundary_item(record: &HistoryEventRecord) -> TimelineItem {
                 Some(ThreadTextChannel::User | ThreadTextChannel::ParentAgent)
             ))
     {
-        let text = find_inline_text(
-            &envelope,
-            &[HistoryBodyRole::Body.as_str()],
-            &["body", "accepted.payload"],
-        )
-        .unwrap_or_default();
+        let body = envelope.bodies.iter().find(|entry| entry.key == "body");
+        let text = body
+            .and_then(|entry| entry.inline_text.clone())
+            .unwrap_or_default();
         let input_id = match &record.source {
             Some(ChatSourceId::Input { input_id }) => Some(input_id.clone()),
             _ => None,
@@ -247,10 +283,14 @@ pub fn decode_boundary_item(record: &HistoryEventRecord) -> TimelineItem {
         return TimelineItem::UserMessage {
             id,
             seq: record.seq,
+            deferred,
             turn_id,
             input_id,
             channel,
             text,
+            body_ref: body.and_then(|entry| {
+                super::member_decoder::manifest_to_body_ref(entry, &record.event_id)
+            }),
             attachments,
             occurred_at_ms,
         };
@@ -297,14 +337,16 @@ pub fn decode_boundary_item(record: &HistoryEventRecord) -> TimelineItem {
         return TimelineItem::StandaloneTool {
             id,
             seq: record.seq,
+            deferred: deferred.filter(|_| envelope.content_catalog.is_some()),
             turn_id,
             call_id,
             tool_name: tool_name.clone(),
             presentation_contract: envelope.meta.presentation_contract.clone(),
             state,
             summary: tool_name,
-            payload_json: record.payload_json.clone(),
-            bodies: manifest_bodies(&envelope, &record.event_id),
+            payload_json: serde_json::to_string(envelope)
+                .unwrap_or_else(|_| record.payload_json.clone()),
+            bodies: manifest_bodies(envelope, &record.event_id),
             occurred_at_ms,
         };
     }
@@ -320,13 +362,14 @@ pub fn decode_boundary_item(record: &HistoryEventRecord) -> TimelineItem {
             Some(ThreadTextChannel::User) => "user",
             None => "final",
         };
-        let text = find_inline_text(&envelope, &[HistoryBodyRole::Body.as_str()], &["body"])
+        let text = find_inline_text(envelope, &[HistoryBodyRole::Body.as_str()], &["body"])
             .unwrap_or_default();
-        let body_ref = find_primary_body_ref(&envelope, &record.event_id, &["body"]);
+        let body_ref = find_primary_body_ref(envelope, &record.event_id, &["body"]);
         let outcome = outcome_label(&envelope.meta.state).to_owned();
         return TimelineItem::AssistantText {
             id,
             seq: record.seq,
+            deferred,
             turn_id,
             attempt_id: record.attempt_id.clone(),
             channel: channel.to_owned(),
@@ -342,6 +385,7 @@ pub fn decode_boundary_item(record: &HistoryEventRecord) -> TimelineItem {
     fallback_boundary(
         record,
         format!("unhandled timeline boundary kind {}", record.kind.as_str()),
+        deferred,
     )
 }
 

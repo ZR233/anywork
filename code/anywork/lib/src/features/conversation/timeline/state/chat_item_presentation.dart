@@ -33,7 +33,11 @@ final class ChatItemPresentation {
     this.recoveryNotice,
     this.toolCallId,
     this.turnId,
-  });
+    EventContent? eventContent,
+    this.publicToolName,
+    this.publicStatus,
+    this.contentCatalog,
+  }) : eventContent = eventContent ?? InlineEventContent(data);
 
   final String id;
   final ChatItemCompatibility compatibility;
@@ -50,6 +54,10 @@ final class ChatItemPresentation {
   final StudioModelRecoveryNotice? recoveryNotice;
   final String? toolCallId;
   final String? turnId;
+  final EventContent eventContent;
+  final String? publicToolName;
+  final String? publicStatus;
+  final String? contentCatalog;
 
   bool get showsTextCopy =>
       authorId == 'user' || authorId == 'parentAgent' || finalTurnDelivery;
@@ -97,6 +105,7 @@ final class ChatItemPresentation {
   }) {
     if (payloadSchema != null &&
         payloadSchema != 'anywork.event/1' &&
+        payloadSchema != 'anywork.event/2' &&
         payloadSchema != 'anywork.chat/1') {
       return ChatItemPresentation(
         id: id,
@@ -115,8 +124,15 @@ final class ChatItemPresentation {
       }
       final contract = json['contract'];
       final type = json['type'];
-      final data = json['data'];
-      if (contract != 'anywork.chat/1' && contract != 'anywork.event/1') {
+      final rawData = json['data'];
+      final rawMeta = json['meta'];
+      final productEnvelope =
+          rawMeta is Map<String, dynamic> &&
+          rawMeta['entityId'] is String &&
+          rawMeta['entityKind'] is String;
+      if (contract != 'anywork.chat/1' &&
+          contract != 'anywork.event/1' &&
+          !(productEnvelope && contract is String)) {
         return ChatItemPresentation(
           id: id,
           compatibility: ChatItemCompatibility.unknown,
@@ -127,16 +143,50 @@ final class ChatItemPresentation {
           diagnostic: contract is String ? '不支持的载荷契约: $contract' : null,
         );
       }
-      if (type is! String || data is! Map<String, dynamic>) {
-        throw const FormatException('Payload type/data is invalid');
-      }
-      final rawMeta = json['meta'];
       if (contract == 'anywork.event/1' &&
           rawMeta != null &&
           rawMeta is! Map<String, dynamic>) {
         throw const FormatException('Payload meta must be an object');
       }
       final meta = rawMeta is Map<String, dynamic> ? rawMeta : null;
+      if (!json.containsKey('data')) {
+        throw const FormatException('Payload data is required');
+      }
+      final stored = json['dataRef'];
+      final EventContent eventContent;
+      if (stored == null) {
+        eventContent = InlineEventContent(rawData);
+      } else if (stored
+          case {
+            'databaseId': final String databaseId,
+            'bodyId': final String bodyId,
+            'ownerEventId': final String owner,
+            'bodyKey': 'history.event.data',
+            'byteLength': final int length,
+          }
+          when rawData == null) {
+        eventContent = ReferencedEventContent(
+          BodyRef(
+            databaseId: databaseId,
+            bodyId: bodyId,
+            ownerEventId: owner,
+            bodyKey: 'history.event.data',
+            role: 'history.event.data',
+            byteLength: length,
+            mediaType: 'application/json',
+          ),
+        );
+      } else {
+        throw const FormatException('Invalid deferred Data reference');
+      }
+      final data = rawData is Map<String, Object?>
+          ? rawData
+          : const <String, Object?>{};
+      final head = json['head'];
+      final tool = meta?['tool'];
+      if (type is! String) {
+        throw const FormatException('Payload type is invalid');
+      }
       final encodedBodies = json['bodies'];
       if (encodedBodies != null && encodedBodies is! List<dynamic>) {
         throw const FormatException('Payload bodies must be an ordered list');
@@ -193,7 +243,8 @@ final class ChatItemPresentation {
           (invocation is Map<String, dynamic>
               ? invocation['presentationContract']
               : null) ??
-          meta?['presentationContract'];
+          meta?['presentationContract'] ??
+          (productEnvelope && contract != 'anywork.event/1' ? contract : null);
       if (marker != null && marker is! String) {
         throw const FormatException('Invalid presentation contract');
       }
@@ -237,6 +288,10 @@ final class ChatItemPresentation {
         createdAt: createdAt,
         authorId: author,
         presentationContract: marker as String?,
+        eventContent: eventContent,
+        toolCallId: tool is Map ? tool['callId'] as String? : null,
+        publicToolName: tool is Map ? tool['name'] as String? : null,
+        publicStatus: head is Map ? head['status'] as String? : null,
       );
     } on FormatException catch (error) {
       return _malformed(id, raw, error.message);
@@ -244,6 +299,33 @@ final class ChatItemPresentation {
       return _malformed(id, raw, error.toString());
     }
   }
+
+  ChatItemPresentation withResolvedData(
+    Object? value, {
+    Map<String, Object?> defaults = const {},
+  }) => ChatItemPresentation(
+    id: id,
+    compatibility: compatibility,
+    type: type,
+    data: value is Map<String, Object?>
+        ? Map.unmodifiable({...defaults, ...value})
+        : const {},
+    eventContent: InlineEventContent(value),
+    publicToolName: publicToolName,
+    publicStatus: publicStatus,
+    contentCatalog: contentCatalog,
+    bodies: bodies,
+    raw: raw,
+    createdAt: createdAt,
+    authorId: authorId,
+    presentationContract: presentationContract,
+    diagnostic: diagnostic,
+    displayUnit: displayUnit,
+    finalTurnDelivery: finalTurnDelivery,
+    recoveryNotice: recoveryNotice,
+    toolCallId: toolCallId,
+    turnId: turnId,
+  );
 
   static ChatItemPresentation _malformed(
     String id,
@@ -270,6 +352,17 @@ final class ChatBodyPresentation {
     this.feedReference,
     this.storedBodyIdentity,
   });
+  factory ChatBodyPresentation.fromReference(
+    BodyRef reference, {
+    String? key,
+  }) => ChatBodyPresentation(
+    key: key ?? reference.logicalKey ?? reference.bodyKey,
+    byteLength: reference.byteLength,
+    mediaType: reference.mediaType,
+    inlineText: reference.inlineText,
+    feedReference: reference,
+  );
+
   final String key;
   final int byteLength;
   final String? mediaType;

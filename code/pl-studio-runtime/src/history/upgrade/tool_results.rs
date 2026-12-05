@@ -43,7 +43,7 @@ pub(in crate::history) async fn mark_current(
 }
 
 pub(in crate::history) async fn upgrade_needed(db: &impl ConnectionTrait) -> Result<bool> {
-    Ok(schema26_manifest::revision(db).await? != REVISION)
+    Ok(schema26_manifest::revision(db).await? < REVISION)
 }
 
 pub(in crate::history) async fn require_current(db: &impl ConnectionTrait) -> Result<()> {

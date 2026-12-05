@@ -627,6 +627,15 @@ class AppLocalizationsZh extends AppLocalizations {
   String get threadOpenAction => '打开会话';
 
   @override
+  String get timelineMemberEarlierStages => '较早阶段的原始数据';
+
+  @override
+  String get timelineMemberData => '结构化数据';
+
+  @override
+  String get timelineMemberContentDirectory => '内容目录';
+
+  @override
   String get timelineItemBodyLoad => '加载完整内容';
 
   @override
@@ -7475,9 +7484,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get timelineToolCallFallback => '工具调用';
-
-  @override
-  String get timelineWorkDetailsLimited => '部分工作详情超出显示上限，仍可展开可读内容。';
 
   @override
   String get timelineToolArgumentsIncompleteTitle => '工具参数不完整';

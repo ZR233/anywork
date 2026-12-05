@@ -14,6 +14,7 @@ import 'package:anywork/src/features/conversation/composer/view_models/composer_
 import 'package:anywork/src/features/conversation/composer/views/composer_dock_view.dart';
 import 'package:anywork/src/features/conversation/composer/views/prompt_composer_view.dart';
 import 'package:anywork/src/features/conversation/interactions/views/user_input_view.dart';
+import 'package:anywork/src/features/conversation/timeline/connectors/timeline_feed_body_connector.dart';
 import 'package:anywork/src/features/conversation/timeline/state/chat_item_presentation.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/chat_item_view.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_content_range_view.dart';
@@ -27,6 +28,7 @@ import 'package:anywork_client/studio_client.dart';
 import 'package:flutter/foundation.dart' show debugPrintSynchronously;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
@@ -409,9 +411,6 @@ void main() {
     );
     expect(scoped(find.text('展示风格')), findsOneWidget);
     expect(scoped(find.textContaining(_styleAnswer)), findsWidgets);
-    expect(scoped(find.text('交付说明')), findsOneWidget);
-    expect(scoped(find.textContaining(_notesAnswer)), findsWidgets);
-    expect(scoped(find.textContaining(_labelAnswer)), findsWidgets);
     Finder answerText(String value) => scoped(
       find.byWidgetPredicate(
         (widget) =>
@@ -426,29 +425,74 @@ void main() {
     final captureRequested =
         Platform.environment['ANYWORK_PRESENTATION_SCREENSHOTS']?.isNotEmpty ??
         false;
-    for (final witness in [
-      (answerText(_styleAnswer), 'question-receipt-expanded-style.png'),
-      (answerText(_notesAnswer), 'question-receipt-expanded-notes.png'),
-      (answerText(_labelAnswer), 'question-receipt-expanded.png'),
-    ]) {
-      expect(witness.$1, findsOneWidget);
-      if (captureRequested) {
-        await Scrollable.ensureVisible(
-          tester.element(witness.$1),
-          alignment: 0.5,
+    final catalog = receipt.contentCatalog!;
+    Finder namedBody(String key) => scoped(
+      find.byWidgetPredicate(
+        (widget) =>
+            widget is TimelineFeedBodyConnector &&
+            (widget.reference.logicalKey ?? widget.reference.bodyKey) == key,
+      ),
+    );
+    final questions = [
+      (_styleAnswer, '展示风格', 'question-receipt-expanded-style.png'),
+      (_notesAnswer, '交付说明', 'question-receipt-expanded-notes.png'),
+      (_labelAnswer, '发布标签', 'question-receipt-expanded.png'),
+    ];
+    for (var index = 0; index < questions.length; index++) {
+      final (answer, header, screenshot) = questions[index];
+      final question = scoped(find.byKey(ValueKey((catalog, index))));
+      await Scrollable.ensureVisible(tester.element(question), alignment: 0.2);
+      await _until(
+        tester,
+        () => scoped(find.text(header)).evaluate().isNotEmpty,
+        'expanded question $header',
+      );
+      if (index == 2) {
+        final option = namedBody('tool.user-input.question.2.option.35.label');
+        expect(option, findsOneWidget);
+        await Scrollable.ensureVisible(tester.element(option), alignment: 0.2);
+        await _until(
+          tester,
+          () => scoped(find.text('扩展选项 36')).evaluate().isNotEmpty,
+          'last named option',
         );
+      }
+      final response = namedBody('tool.user-input.answer.$index.0');
+      expect(response, findsOneWidget);
+      await Scrollable.ensureVisible(tester.element(response), alignment: 0.5);
+      final witness = answerText(answer);
+      await _until(
+        tester,
+        () => witness.evaluate().length == 1,
+        'answer for $header',
+      );
+      if (captureRequested) {
+        await Scrollable.ensureVisible(tester.element(witness), alignment: 0.5);
         await tester.pump(const Duration(milliseconds: 300));
         expect(tester.takeException(), isNull);
-        _expectReceiptTextVisible(tester, receiptRoot, witness.$1);
+        _expectReceiptTextVisible(tester, receiptRoot, witness);
         await capture(
-          witness.$2,
+          screenshot,
           'completed question receipt; expanded',
-          'Real receipt shows the submitted answer.',
+          'Original answer read through the external question directory.',
           receiptId: receipt.id,
           receiptBlockId: receipt.id,
         );
       }
     }
+    final receiptLabels = AppLocalizations.of(tester.element(receiptRoot));
+    final copy = scoped(
+      find.byTooltip(receiptLabels.timelineUserInputCopyReceipt),
+    );
+    await _tap(tester, copy);
+    String? copied;
+    await _until(tester, () async {
+      copied = (await Clipboard.getData(Clipboard.kTextPlain))?.text;
+      return copied?.contains(_labelAnswer) ?? false;
+    }, 'complete copy through the external receipt directory');
+    expect(copied, contains(_notesAnswer));
+    expect(copied, contains('扩展选项 36'));
+    expect(copied, contains(_styleAnswer));
     expect(find.byType(ChatItemView), findsWidgets);
 
     report.addAll({
@@ -458,6 +502,7 @@ void main() {
       'receiptItemId': receipt.id,
       'receiptExpanded': true,
       'publicAnswersVisible': true,
+      'externalDirectoryAndCopy': true,
       'parentProgramInternalReceiptExcluded': true,
     });
     assertionsPassed = true;
@@ -678,7 +723,20 @@ Future<ChatItemPresentation> _questionReceipt(
     return true;
   }, 'canonical question receipt renderer');
   expect(receipt.id, status.id);
-  expect(receipt.raw == status.payloadJson, isTrue, reason: reason);
+  expect(status.deferred, isNotNull);
+  final catalog = receipt.contentCatalog;
+  expect(catalog, isNotNull, reason: reason);
+  expect(
+    receipt.bodies.where((body) => body.key.startsWith('tool.user-input.')),
+    isEmpty,
+  );
+  final directory = await lease.readEventContents(catalog!);
+  expect(directory.next, isNotNull);
+  final continued = await lease.readEventContents(
+    catalog,
+    cursor: directory.next,
+  );
+  expect(continued.contents, isNotEmpty);
   expect(observed.unit(receipt.id), same(status));
   expect(status.turnId, questionTurnId);
   expect(receipt.compatibility, ChatItemCompatibility.current, reason: reason);
@@ -703,10 +761,14 @@ Future<ChatItemPresentation> _questionReceipt(
     'label',
   ]);
   expect(answers.last['answerCount'], 1);
-  final answer = receipt.bodies.singleWhere(
-    (body) => body.key == 'tool.user-input.answer.2.0',
+  expect(questions.last['optionCount'], 36);
+  final answerPage = await lease.readEventContents(
+    catalog,
+    keys: const ['tool.user-input.answer.2.0'],
   );
-  expect(answer.inlineText, _labelAnswer);
+  final answer = answerPage.contents.single;
+  final window = await lease.readBodyWindow(answer, offset: 0, maxBytes: 64);
+  expect(window.text, _labelAnswer);
   await _until(tester, () {
     return find
         .byKey(StudioDriverKeys.timelineUserInput(receipt.id))
@@ -725,14 +787,21 @@ Future<void> _expectParentProgram(
   late List<WorkGroupToolCall> programRows;
   await _until(tester, () async {
     final groups = observed.main.whereType<TimelineWorkGroup>().toList();
-    programRows = [
-      for (final group in groups)
-        for (final member in (await lease.loadWorkGroupMembers(group)).members)
-          if (member is WorkGroupToolCall &&
-              member.turnId == turnId &&
-              member.toolName == 'run_code')
-            member,
-    ];
+    programRows = [];
+    for (final group in groups) {
+      for (final head in (await lease.loadWorkGroupMembers(group)).members) {
+        if (head.kind case ToolMemberHead(toolName: 'run_code')) {
+          final detail = await lease.readWorkMember(
+            head,
+            isCurrent: () => true,
+          );
+          final member = detail.member;
+          if (member is WorkGroupToolCall && member.turnId == turnId) {
+            programRows.add(member);
+          }
+        }
+      }
+    }
     return programRows.any((row) => row.finishedAtMs != null);
   }, 'parent Program terminal in the original question Turn');
 

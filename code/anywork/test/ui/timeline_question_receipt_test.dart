@@ -289,12 +289,16 @@ void main() {
           body: TimelineQuestionReceiptView(
             statusKind: 'resolved',
             questionCount: 1,
-            entriesBuilder: (_) {
+            entryBuilder: (_, index) {
               builds++;
-              return const [
-                TimelineQuestionReceiptEntry(bodies: [Text('ordinary answer')]),
-              ];
+              return TimelineQuestionReceiptEntryView(
+                index: index,
+                entry: const TimelineQuestionReceiptEntry(
+                  bodies: [Text('ordinary answer')],
+                ),
+              );
             },
+            copyText: (_) => 'ordinary answer',
           ),
         ),
       ),

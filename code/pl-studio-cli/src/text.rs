@@ -21,7 +21,7 @@ pub(super) async fn final_text(runtime: &StudioRuntime, turn: &Turn) -> Result<S
         .open_history_reader(&turn.thread_id, HISTORY_PROTOCOL_VERSION)
         .await?;
     let result = async {
-        let cut = reader.capture().await?;
+        let (cut, through) = reader.capture_position().await?;
         let mut parts = Vec::new();
         let mut cursor = None;
         loop {
@@ -36,7 +36,9 @@ pub(super) async fn final_text(runtime: &StudioRuntime, turn: &Turn) -> Result<S
                 )
                 .await?;
             for detail in &page.entries {
-                if detail.original.is_none() || detail.payload_schema != "anywork.event/1" {
+                if detail.original.is_none()
+                    || detail.payload_schema != pl_studio_runtime::history::EVENT_SCHEMA
+                {
                     continue;
                 }
                 let envelope = decode_event_envelope(detail)?;
@@ -47,28 +49,40 @@ pub(super) async fn final_text(runtime: &StudioRuntime, turn: &Turn) -> Result<S
                 {
                     continue;
                 }
-                let mut found = Vec::new();
-                for (index, body) in envelope.bodies.iter().enumerate() {
-                    if body.role != HistoryBodyRole::Body.as_str() {
-                        continue;
+                let mut bodies = envelope.bodies;
+                let mut found = 0u64;
+                let mut content_cursor = None;
+                let mut fetch_catalog = envelope.content_catalog.is_some();
+                loop {
+                    for body in &bodies {
+                        if body.role != HistoryBodyRole::Body.as_str() {
+                            continue;
+                        }
+                        let text = if let Some(inline) = &body.inline_text {
+                            inline.clone()
+                        } else if let Some(reference) = &body.reference {
+                            String::from_utf8(stream_body_reference(&reader, reference).await?)
+                                .context("canonical Final is not UTF-8")?
+                        } else if body.byte_length == 0 {
+                            String::new()
+                        } else {
+                            anyhow::bail!("canonical Final body omitted inlineText and reference");
+                        };
+                        parts.push((detail.seq, found, text));
+                        found += 1;
                     }
-                    let text = if let Some(inline) = &body.inline_text {
-                        inline.clone()
-                    } else if let Some(reference) = &body.reference {
-                        String::from_utf8(stream_body_reference(&reader, reference).await?)
-                            .context("canonical Final is not UTF-8")?
-                    } else if body.byte_length == 0 {
-                        String::new()
-                    } else {
-                        anyhow::bail!("canonical Final body omitted inlineText and reference");
-                    };
-                    found.push((index as u64, text));
+                    if !fetch_catalog {
+                        break;
+                    }
+                    let (entries, next) = reader
+                        .event_contents(detail, through, content_cursor)
+                        .await?;
+                    fetch_catalog = next.is_some();
+                    bodies = entries;
+                    content_cursor = next;
                 }
-                if found.is_empty() && head.content_present != Some(false) {
+                if found == 0 && head.content_present != Some(false) {
                     anyhow::bail!("canonical Final omitted its body");
-                }
-                for (ordinal, text) in found {
-                    parts.push((detail.seq, ordinal, text));
                 }
             }
             let Some(next) = page.next else {

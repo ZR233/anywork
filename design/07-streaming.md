@@ -34,7 +34,7 @@ Native 会话只使用上述单一 `ConversationFeed` 观察端口，不再拆�
 - **按需有界点查（复用同一句柄）**：
   - `load_older(cursor, page_size)`：向上翻页读取更早历史（读取初始 SQLite 切面），返回 `PrependOlder`；
   - `reset_to_latest(page_size)`：从历史浏览模式追平最新窗口；
-  - `load_work_group_members(after_seq, before_seq)`：在服务端完成同 `call_id` / `entity_id` 折叠及跨区间 `tool_called` 参数补拉；
+  - `load_work_group_members(after_seq, before_seq)`：读取同切面的小型成员头，必要时补充同调用的跨界起始头；
   - `read_body_window(body_ref, offset, max_bytes)`：按 64 KiB 窗口读取 `> 16 KiB` 大正文或二进制附件，正文引用必须属于当前历史与原事件，内部任务执行回执仅供运行时；
   - `read_session_detail(kind, offset, max_bytes)`：从 Feed 已应用的内存快照读取 Plan、待决交互、Todo、Workflow 或 Active Skills/MCP/LSP 的 JSON 字节窗口。窗口最多 64 KiB，按字节偏移读取。非 ASCII 字符可能跨窗，拼接时必须核对 `owner_epoch`、`revision`、偏移和总长度，再解码 UTF-8。超过末尾返回空窗口。
 
@@ -50,12 +50,16 @@ HTTP Server 与 FRB 共用 `ConversationFeed` 和强类型 DTO。类型化工具
 | 读取会话元数据 | `session_meta_snapshot` | `GET /{feed_id}/meta` |
 | 向上翻页 | `load_older` | `POST /{feed_id}/older` |
 | 回到最新窗口 | `reset_to_latest` | `POST /{feed_id}/reset` |
-| 展开历史工作组 | `load_work_group_members` | `POST /{feed_id}/work-group` |
+| 读取历史成员页 | `load_work_group_members` | `POST /{feed_id}/work-group` |
+| 读取一个历史成员的详情 | `read_work_member_detail` | `POST /{feed_id}/work-member` |
+| 读取事件正文目录 | `read_event_contents` | `POST /{feed_id}/event-contents` |
 | 读取大正文窗口 | `read_body_window` | `POST /{feed_id}/body` |
 | 读取延迟详情字段 | `read_session_detail` | `POST /detail` |
 | 请求关闭与汇合 | `request_close` / `close` | `POST /{feed_id}/close` |
 
-工作组展开请求接受 `afterSeq`、`beforeSeq`、`cursor` 和 `limit`，返回 `members` 以及可空的 `next`。首次请求省略游标，续页复用原查询边界并提交 `next`。关闭 Feed 会使它签发的游标失效。
+工作组展开请求接受 `afterSeq`、`beforeSeq`、`cursor` 和 `limit`，默认返回 32 条成员摘要及可空的 `next`。摘要包含稳定成员身份、时间、状态和呈现所需的小字段。首次请求省略游标，续页复用原查询边界并提交 `next`。
+
+单成员详情请求接受摘要中的 `reference` 和可选 `cursor`，在对应切面交付类型化详情、内容引用及可延迟展开的目录签名。有额外事件时用详情续页游标读取。直接事件详情也可交付同一种签名。通过 `event-contents` 提交签名 `catalog` 及可选续页游标，或提交最多八个逻辑键进行精确读取。精确读取按请求顺序返回存在的条目，使用原目录声明的可见范围。两种请求都返回正文引用，读取原字节继续使用同一 Feed 的正文窗口。关闭 Feed 后，原有游标和引用失效。
 
 CLI（`anywk`）、机器人与内部运行导出使用同一套 SQLite 历史查询（`events_page`、`turns_page`、`read_body`）。
 

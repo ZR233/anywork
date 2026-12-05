@@ -209,13 +209,15 @@ void main() {
         final matches = <WorkGroupToolCall>[];
         for (final work in groups) {
           final members = (await lease.loadWorkGroupMembers(work)).members;
-          matches.addAll(
-            members.whereType<WorkGroupToolCall>().where(
-              // Earlier work groups can still show this call as running.
-              (call) =>
-                  call.callId == process.callId && call.finishedAtMs != null,
-            ),
-          );
+          for (final head in members) {
+            if (head.kind case ToolMemberHead(callId: final id)
+                when id == process.callId && head.finishedAtMs != null) {
+              matches.add(
+                (await lease.readWorkMember(head, isCurrent: () => true)).member
+                    as WorkGroupToolCall,
+              );
+            }
+          }
         }
         if (matches.isEmpty) return false;
         original = matches.single;

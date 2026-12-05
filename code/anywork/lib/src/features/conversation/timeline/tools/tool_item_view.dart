@@ -146,6 +146,8 @@ class TimelineToolItemView extends StatefulWidget {
     this.initiallyExpanded = false,
     this.staticObservation,
     this.workGroupMember = false,
+    this.detailsOnly = false,
+    this.deferredBody,
     this.now,
     this.onExpansionChanged,
     this.markdownBuilder,
@@ -162,6 +164,8 @@ class TimelineToolItemView extends StatefulWidget {
   final bool initiallyExpanded;
   final bool? staticObservation;
   final bool workGroupMember;
+  final bool detailsOnly;
+  final Widget? deferredBody;
   final DateTime Function()? now;
   final ValueChanged<bool>? onExpansionChanged;
   final TimelineToolMarkdownBuilder? markdownBuilder;
@@ -285,6 +289,22 @@ class _TimelineToolItemViewState extends State<TimelineToolItemView> {
           final summary = _adapter.buildRowSummary(toolContext);
           final effectiveIcon = _controller.iconOverride ?? summary.icon;
 
+          if (widget.deferredBody case final body?) {
+            return TimelineExpandableItem(
+              disclosureKey: summary.disclosureKey,
+              initiallyExpanded: widget.initiallyExpanded,
+              onExpansionChanged: widget.onExpansionChanged,
+              titleBuilder: (context, expanded) => _buildRow(
+                context,
+                summary,
+                effectiveIcon,
+                expanded,
+                expandable: true,
+              ),
+              children: [body],
+            );
+          }
+
           final declaredContents = widget.declaredContentBuilder?.call(
             (window) {
               if (!mounted) return;
@@ -387,6 +407,12 @@ class _TimelineToolItemViewState extends State<TimelineToolItemView> {
             if (item.execution?.cwd case final cwd?)
               SelectableText(cwd, style: context.text.bodySmall),
           ];
+          if (widget.detailsOnly) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: expandedChildren,
+            );
+          }
           final expandable = expandedChildren.isNotEmpty;
 
           Widget body = TimelineExpandableItem(

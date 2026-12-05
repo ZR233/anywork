@@ -26,8 +26,16 @@ final class _QueryFeed extends TestConversationFeed {
     hasMoreOlder: true,
     olderCursor: 'opaque-next',
   );
-  final members = <WorkGroupMember>[
-    const WorkGroupReasoning(
+  final members = const [
+    WorkMemberHead(
+      reference: 'reasoning-ref',
+      id: 'reasoning:1',
+      firstSeq: 3,
+      kind: ReasoningMemberHead(outcome: 'completed', preview: 'summary'),
+    ),
+  ];
+  final detail = const WorkMemberDetail(
+    WorkGroupReasoning(
       id: 'reasoning:1',
       seq: 3,
       text: 'reason',
@@ -35,7 +43,18 @@ final class _QueryFeed extends TestConversationFeed {
       bodyRef: body,
       outcome: 'completed',
     ),
-  ];
+  );
+  (String, String?)? detailArgs;
+
+  @override
+  Future<WorkMemberDetail> readWorkMemberDetail({
+    required String reference,
+    String? cursor,
+  }) async {
+    detailArgs = (reference, cursor);
+    return detail;
+  }
+
   final window = const BodyWindow(
     offset: 4,
     bytesBase64: 'AQI=',
@@ -426,6 +445,11 @@ void main() {
       await handle.readBodyWindow(reference: body, offset: 4, maxBytes: 2),
       same(raw.window),
     );
+    expect(
+      await handle.readWorkMemberDetail(reference: 'reasoning-ref'),
+      same(raw.detail),
+    );
+    expect(raw.detailArgs, ('reasoning-ref', null));
     expect(raw.olderArgs, ('opaque-before', 9));
     expect(raw.memberArgs, (3, 20, 'member-cursor', 4));
     expect(raw.bodyArgs, (body, 4, 2));

@@ -149,6 +149,23 @@ class TestConversationFeed implements ConversationFeedHandle {
     int limit = 32,
   }) async => WorkGroupMemberPage(members: const []);
   @override
+  Future<WorkMemberDetail> readWorkMemberDetail({
+    required String reference,
+    String? cursor,
+  }) async => throw UnsupportedError('No work member detail in this fixture');
+
+  @override
+  Future<TimelineContentPage> readEventContents({
+    required String catalog,
+    String? cursor,
+    List<String> keys = const [],
+  }) async => throw UnsupportedError('No work member catalog in this fixture');
+
+  @override
+  Future<TimelineItem> readBoundaryDetail({required String eventId}) async =>
+      throw StateError('No deferred boundary fixture');
+
+  @override
   Future<BodyWindow> readBodyWindow({
     required BodyRef reference,
     required int offset,

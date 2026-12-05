@@ -1,7 +1,6 @@
 import 'package:anywork_client/models.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../state/timeline_feed_projection.dart';
 import '../../tools/tool_item_view.dart';
 import '../../widgets/timeline_activity_row.dart';
 import '../work_group_member_adapter.dart';
@@ -23,7 +22,7 @@ class MediaToolMemberItem extends WorkGroupMemberAdapter {
   Widget build(WorkGroupMemberContext context) {
     final builder = context.attachmentBuilder;
     if (builder != null) {
-      final item = timelineFeedMember(context.member);
+      final item = context.toolPresentation!;
       final additional = context.additionalContentBuilder;
       if (additional == null) return builder(item);
       final tool = workGroupToolPresentationFromMember(

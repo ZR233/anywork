@@ -13,7 +13,7 @@ use any_agent::model::{ContentBlock, presentation::PresentationPart};
 use anyhow::{Result, ensure};
 pub(crate) use history::{
     build_active_state_event, build_active_tool_event, build_connection_event,
-    build_event_from_draft,
+    build_event_from_draft, prepare_product_history,
 };
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -935,6 +935,133 @@ mod tests {
         );
         let payload: serde_json::Value = serde_json::from_slice(&draft.payload)?;
         assert_eq!(payload["data"]["wait"], serde_json::to_value(ready)?);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn show_files_producer_keeps_real_receipts_with_out_of_line_data() -> Result<()> {
+        use crate::history::{
+            EventData, HistoryDemand, HistoryEvent, HistoryEventKind, HistoryLimits, HistoryStore,
+            HistoryTimelineRole, decode_event_envelope, read_event_body_bytes, resolve_event_data,
+        };
+        use crate::protocol::{
+            FailedThreadTool, SucceededThreadTool, ThreadToolFailure, ThreadToolFailureKind,
+            ThreadToolOutput,
+        };
+        use crate::timeline::{EventContent, MemberHeadKind, TimelineDataLayer, WorkGroupMember};
+        use anyhow::Context as _;
+
+        let temp = tempfile::tempdir()?;
+        let store = HistoryStore::open(
+            &temp.path().join("history.sqlite"),
+            "thread",
+            HistoryLimits::default(),
+        )
+        .await?;
+        let artifact = serde_json::json!({
+            "fileDisplay": {"caption": "Published files", "files": [{
+                "status":"failed", "filename":"missing.pdf", "message":"file missing"
+            }]},
+            "displayHead": {"originalAuthorData": "x".repeat(24 * 1024)},
+        });
+        for (call, failed) in [("succeeded", false), ("failed", true)] {
+            let output =
+                ThreadToolOutput::new("published".into(), Vec::new(), vec![artifact.clone()], None);
+            let state = if failed {
+                ThreadToolState::Failed(FailedThreadTool::new(
+                    12,
+                    ThreadToolFailure::new(ThreadToolFailureKind::Execution, "failed".into()),
+                    Some(output),
+                ))
+            } else {
+                ThreadToolState::Succeeded(SucceededThreadTool::new(12, output))
+            };
+            let tool = ThreadToolItem::new(
+                ThreadToolInvocation::new(call.into(), "show_files".into(), "{}".into())
+                    .with_presentation_contract(Some("builtin.show_files@1".into())),
+                state,
+            );
+            let item = ExecutionItem::new(
+                format!("tool:{call}"),
+                crate::ItemStamp {
+                    thread_id: std::borrow::Cow::Borrowed("thread"),
+                    turn_id: std::borrow::Cow::Borrowed("turn"),
+                    ordinal: 7,
+                    revision: 1,
+                    created_at: 10,
+                    updated_at: 11,
+                },
+                ExecutionShape::Tool(tool),
+            );
+            let draft = completion_draft(&item, 8, store.database_id(), None)?;
+            let mut event = HistoryEvent::new(
+                call,
+                HistoryEventKind::ToolCompleted,
+                HistoryTimelineRole::Work,
+                11,
+            );
+            build_event_from_draft(
+                &mut event,
+                &draft.atom,
+                &draft,
+                store.database_id(),
+                Vec::new(),
+            )?;
+            store.accept_batch(&[event]).await?;
+        }
+
+        let reader = store.reader();
+        let list =
+            TimelineDataLayer::load_work_group_members(&reader, None, None, None, 32).await?;
+        assert_eq!(list.members.len(), 2);
+        for head in list.members {
+            let MemberHeadKind::ToolCall {
+                call_id,
+                status,
+                presentation_contract,
+                ..
+            } = head.kind
+            else {
+                anyhow::bail!("show_files lacks a tool summary")
+            };
+            assert_eq!(status, call_id);
+            assert_eq!(
+                presentation_contract.as_deref(),
+                Some("builtin.show_files@1")
+            );
+            let detail =
+                TimelineDataLayer::read_work_member_detail(&reader, head.reference, None).await?;
+            let Some(EventContent::Ref { .. }) = detail.latest.map(|stage| stage.data) else {
+                anyhow::bail!("show_files Data should remain externally backed");
+            };
+            let Some(WorkGroupMember::ToolCall { bodies, status, .. }) = detail.member.as_deref()
+            else {
+                anyhow::bail!("show_files lacks a detail");
+            };
+            assert_eq!(status, &call_id);
+            let event = reader.read_event(call_id, HistoryDemand::default()).await?;
+            let envelope = decode_event_envelope(&event)?;
+            assert!(matches!(envelope.data_content()?, EventData::Ref(_)));
+            let data = resolve_event_data(&reader, &envelope, 64 * 1024).await?;
+            assert_eq!(
+                data["state"]["output"]["displayHead"],
+                artifact["displayHead"]
+            );
+            let stored = bodies
+                .iter()
+                .find(|body| body.body_key == "tool.output-artifacts")
+                .context("published result remains on the media adapter")?;
+            let bytes = read_event_body_bytes(&reader, &event, "tool.output-artifacts", None)
+                .await?
+                .expect("original file receipt");
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&bytes)?,
+                serde_json::json!([artifact])
+            );
+            assert_eq!(stored.owner_event_id, event.event_id);
+        }
+        reader.close().await;
+        store.close().await?;
         Ok(())
     }
 

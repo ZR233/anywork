@@ -87,7 +87,7 @@ impl HistoryStore {
         }
         let reader = schema::connect(path, true, false).await?;
         let (database_id, head) = schema::identity(&reader, thread_id).await?;
-        upgrade::tool_results::require_current(&reader).await?;
+        upgrade::event_envelope::require_current(&reader).await?;
         let store = Self {
             inner: Arc::new(Inner {
                 thread_id: thread_id.to_owned(),
@@ -152,11 +152,7 @@ impl HistoryStore {
                 return Err(error);
             }
         };
-        if let Err(error) = upgrade::tool_results::require_current(&writer).await {
-            let _ = writer.close().await;
-            return Err(error);
-        }
-        if let Err(error) = db::ensure_work_legacy_index(&writer).await {
+        if let Err(error) = upgrade::event_envelope::require_current(&writer).await {
             let _ = writer.close().await;
             return Err(error);
         }
@@ -401,7 +397,7 @@ async fn check_references(
     event: &HistoryEvent,
     database_id: &str,
 ) -> Result<()> {
-    let (event_refs, body_refs) = validate::references(event);
+    let (event_refs, body_refs) = validate::references(event)?;
     for event_id in event_refs {
         if !db::event_exists(tx, &event_id).await? {
             return Err(HistoryError::InvalidEvent(format!(
@@ -418,6 +414,8 @@ async fn check_references(
                 body.owner == reference.owner_event_id
                     && body.key == reference.body_key
                     && reference.byte_length <= body.length
+                    && (reference.body_key != super::EVENT_DATA
+                        || reference.byte_length == body.length)
             })
         {
             return Err(HistoryError::InvalidEvent(format!(

@@ -19,6 +19,7 @@ import 'package:anywork/src/features/conversation/timeline/views/plan_detail_vie
 import 'package:anywork/src/features/conversation/timeline/widgets/chat_item_view.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_attachments_view.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_image_view.dart';
+import 'package:anywork/src/features/conversation/timeline/work_group/work_group_member_view.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/shared/studio_markdown.dart';
 import 'package:anywork_client/models.dart';
@@ -134,6 +135,9 @@ BodyRef fileReference(
   databaseId: 'db',
   ownerEventId: 'files-call',
   bodyKey: bodyKey,
+  logicalKey: bodyKey == 'tool.output-artifacts'
+      ? null
+      : 'tool.output-artifacts',
   bodyId: bodyId,
   role: 'attachment',
   byteLength: utf8.encode(receipt).length,
@@ -761,6 +765,175 @@ void main() {
       expect(opened!.filename, 'notes.md');
       expect(reads, 0, reason: 'opening emits a reading intent, not eager IO');
       expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'historical show_files opens its receipt after scoped Data resolution',
+    (tester) async {
+      final resources = TimelineImageResources(threadId: 'thread');
+      addTearDown(resources.release);
+      const original = '# Original archived Markdown';
+      final receipt = artifacts([
+        readyFile('a', 'notes.md', 'archive'),
+        {
+          'status': 'failed',
+          'filename': 'missing.pdf',
+          'message': 'file missing',
+        },
+      ]);
+      final fileBody = fileReference('receipt', receipt);
+
+      for (final (status, oversized) in [
+        ('succeeded', false),
+        ('failed', false),
+        ('failed', true),
+      ]) {
+        final data = {
+          'invocation': {
+            'toolCallId': 'files-call',
+            'name': 'show_files',
+            'presentationContract': 'builtin.show_files@1',
+          },
+          'state': {
+            'kind': status,
+            'output': {
+              'displayHead': {'original': 'a' * 5300},
+            },
+          },
+        };
+        final encoded = jsonEncode(data);
+        final dataBody = BodyRef(
+          databaseId: 'history',
+          bodyId: 'data',
+          ownerEventId: 'event',
+          bodyKey: 'history.event.data',
+          role: 'history.event.data',
+          byteLength: oversized
+              ? timelineEventDataBudget + 1
+              : utf8.encode(encoded).length,
+        );
+        final member = WorkGroupToolCall(
+          id: 'call:files-call',
+          seq: 5,
+          callId: 'files-call',
+          toolName: 'show_files',
+          presentationContract: 'builtin.show_files@1',
+          status: status,
+          summary: 'show_files',
+          payloadJson: jsonEncode({
+            'contract': 'anywork.event/1',
+            'type': 'tool',
+            'meta': {'entityId': 'tool:files-call', 'entityKind': 'toolCall'},
+            'data': null,
+            'dataRef': {
+              'databaseId': dataBody.databaseId,
+              'ownerEventId': dataBody.ownerEventId,
+              'bodyId': dataBody.bodyId,
+              'bodyKey': dataBody.bodyKey,
+              'byteLength': dataBody.byteLength,
+            },
+          }),
+          bodies: [fileBody],
+        );
+        FileReadingRequest? opened;
+        var dataReads = 0;
+        ChatItemPresentation? shown;
+        await tester.pumpWidget(
+          app(
+            TimelineFeedContent(
+              identity: member,
+              isActive: () => true,
+              readBodyWindow:
+                  (reference, {required offset, required maxBytes}) async {
+                    if (reference.bodyKey == dataBody.bodyKey) {
+                      expect(oversized, isFalse);
+                      dataReads++;
+                      return receiptWindow(encoded);
+                    }
+                    expect(reference, fileBody);
+                    return receiptWindow(receipt);
+                  },
+              child: FileReadingScope(
+                onOpen: (request) => opened = request,
+                child: SizedBox(
+                  width: 650,
+                  child: HistoricalWorkMemberView(
+                    head: WorkMemberHead(
+                      reference: 'member',
+                      id: member.id,
+                      firstSeq: 5,
+                      kind: ToolMemberHead(
+                        callId: member.callId,
+                        toolName: member.toolName,
+                        status: status,
+                        presentationContract: member.presentationContract,
+                        preview: const {'hasOutputArtifacts': true},
+                      ),
+                    ),
+                    read: (_, _, _) async => WorkMemberDetail(
+                      member,
+                      latest: WorkMemberStage(
+                        seq: 5,
+                        eventId: 'event',
+                        contract: 'anywork.event/1',
+                        data: ReferencedEventContent(dataBody),
+                        contents: [fileBody],
+                      ),
+                    ),
+                    readCatalog: (_, _) async => TimelineContentPage(const []),
+                    initiallyExpanded: true,
+                    isDisplayActive: () => true,
+                    attachmentBuilder: (item) {
+                      shown = item;
+                      return TimelineAttachmentsConnector(
+                        item: item,
+                        resources: resources,
+                        readAttachment: (attachmentId) async {
+                          expect(attachmentId, 'a');
+                          return Uint8List.fromList(utf8.encode(original));
+                        },
+                        isActive: () => true,
+                      );
+                    },
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await pumpClientUntil(
+          tester,
+          () => find.text('notes.md').evaluate().isNotEmpty,
+          'real show_files adapter and receipt for $status, oversized=$oversized',
+        );
+        expect(shown?.publicStatus, status);
+        expect(shown?.body('tool.output-artifacts')?.feedReference, fileBody);
+        expect(dataReads, oversized ? 0 : 1);
+        if (oversized) {
+          expect(shown?.eventContent, isA<ReferencedEventContent>());
+        } else {
+          expect(shown?.data, data);
+        }
+        expect(find.text('file missing'), findsOneWidget);
+        await tester.tap(
+          find.descendant(
+            of: find.byType(TimelineAttachmentsConnector),
+            matching: find.byIcon(Icons.article_outlined),
+          ),
+        );
+        expect(opened?.filename, 'notes.md');
+        await tester.pumpWidget(app(FileReadingPanel(request: opened!)));
+        await pumpClientUntil(
+          tester,
+          () => find
+              .textContaining('Original archived Markdown')
+              .evaluate()
+              .isNotEmpty,
+          'actual opened Markdown bytes',
+        );
+        expect(tester.takeException(), isNull);
+      }
     },
   );
 

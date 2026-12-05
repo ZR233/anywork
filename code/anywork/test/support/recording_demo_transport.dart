@@ -90,6 +90,9 @@ final class RecordingConversationFeed implements ConversationFeedHandle {
   final joined = Completer<void>();
   final olderRequests = <({String cursor, int limit})>[];
   final memberRequests = <({int? afterSeq, int? beforeSeq, String? cursor})>[];
+  final detailRequests = <(String, String?)>[];
+  Future<WorkMemberDetail> Function(String, String?)? onReadWorkMember;
+
   final bodyRequests = <({BodyRef reference, int offset, int maxBytes})>[];
   final sessionDetailRequests =
       <({SessionDetailKind kind, int offset, int maxBytes})>[];
@@ -221,6 +224,28 @@ final class RecordingConversationFeed implements ConversationFeedHandle {
       limit: limit,
     );
   }
+
+  @override
+  Future<WorkMemberDetail> readWorkMemberDetail({
+    required String reference,
+    String? cursor,
+  }) async {
+    _checkOpen();
+    detailRequests.add((reference, cursor));
+    return onReadWorkMember?.call(reference, cursor) ??
+        inner.readWorkMemberDetail(reference: reference, cursor: cursor);
+  }
+
+  @override
+  Future<TimelineContentPage> readEventContents({
+    required String catalog,
+    String? cursor,
+    List<String> keys = const [],
+  }) => inner.readEventContents(catalog: catalog, cursor: cursor);
+
+  @override
+  Future<TimelineItem> readBoundaryDetail({required String eventId}) =>
+      inner.readBoundaryDetail(eventId: eventId);
 
   @override
   Future<BodyWindow> readBodyWindow({

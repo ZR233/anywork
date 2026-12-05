@@ -33,12 +33,14 @@ class TimelineBodyReadQualification extends InheritedWidget {
 class TimelineBodyReadIntent extends InheritedWidget {
   const TimelineBodyReadIntent({
     required super.child,
+    this.enabled = true,
     this.summary = false,
     this.scrollable = false,
     this.bodyBuilder,
     this.onRead,
     super.key,
   });
+  final bool enabled;
   final bool summary;
   final bool scrollable;
   final Widget Function(String text)? bodyBuilder;
@@ -51,8 +53,10 @@ class TimelineBodyReadIntent extends InheritedWidget {
           .dependOnInheritedWidgetOfExactType<TimelineBodyReadIntent>()
           ?.bodyBuilder;
   static bool of(BuildContext context) =>
-      context.dependOnInheritedWidgetOfExactType<TimelineBodyReadIntent>() !=
-      null;
+      context
+          .dependOnInheritedWidgetOfExactType<TimelineBodyReadIntent>()
+          ?.enabled ??
+      false;
   static bool summaryOf(BuildContext context) =>
       context
           .dependOnInheritedWidgetOfExactType<TimelineBodyReadIntent>()
@@ -65,6 +69,7 @@ class TimelineBodyReadIntent extends InheritedWidget {
       false;
   @override
   bool updateShouldNotify(TimelineBodyReadIntent oldWidget) =>
+      enabled != oldWidget.enabled ||
       summary != oldWidget.summary ||
       scrollable != oldWidget.scrollable ||
       onRead != oldWidget.onRead ||

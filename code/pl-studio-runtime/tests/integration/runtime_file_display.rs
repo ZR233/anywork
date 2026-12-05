@@ -163,7 +163,7 @@ async fn public_artifact(
             .await?;
         ensure!(!originals.entries.is_empty(), "history has no originals");
         for event in originals.entries {
-            if event.payload_schema != "anywork.event/1" {
+            if event.payload_schema != pl_studio_runtime::history::EVENT_SCHEMA {
                 continue;
             }
             let value: serde_json::Value = serde_json::from_str(&event.payload_json)?;

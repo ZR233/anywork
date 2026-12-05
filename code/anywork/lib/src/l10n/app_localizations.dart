@@ -1247,6 +1247,24 @@ abstract class AppLocalizations {
   /// **'Open session'**
   String get threadOpenAction;
 
+  /// No description provided for @timelineMemberEarlierStages.
+  ///
+  /// In en, this message translates to:
+  /// **'Earlier recorded stages'**
+  String get timelineMemberEarlierStages;
+
+  /// No description provided for @timelineMemberData.
+  ///
+  /// In en, this message translates to:
+  /// **'Structured data'**
+  String get timelineMemberData;
+
+  /// No description provided for @timelineMemberContentDirectory.
+  ///
+  /// In en, this message translates to:
+  /// **'Content directory'**
+  String get timelineMemberContentDirectory;
+
   /// No description provided for @timelineItemBodyLoad.
   ///
   /// In en, this message translates to:
@@ -14108,12 +14126,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Tool call'**
   String get timelineToolCallFallback;
-
-  /// No description provided for @timelineWorkDetailsLimited.
-  ///
-  /// In en, this message translates to:
-  /// **'Some work details exceed the display limit. Available content can still be opened.'**
-  String get timelineWorkDetailsLimited;
 
   /// No description provided for @timelineToolArgumentsIncompleteTitle.
   ///
