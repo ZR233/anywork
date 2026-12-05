@@ -161,7 +161,7 @@ async fn public_history(reader: &HistoryReader) -> Result<PublicHistory> {
                 identities.insert(event.event_id.clone()),
                 "History repeated an original identity"
             );
-            if event.payload_schema != "anywork.event/1" {
+            if event.payload_schema != pl_studio_runtime::history::EVENT_SCHEMA {
                 continue;
             }
             let envelope = decode_event_envelope(&event)?;

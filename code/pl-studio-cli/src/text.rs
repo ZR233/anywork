@@ -36,7 +36,9 @@ pub(super) async fn final_text(runtime: &StudioRuntime, turn: &Turn) -> Result<S
                 )
                 .await?;
             for detail in &page.entries {
-                if detail.original.is_none() || detail.payload_schema != "anywork.event/1" {
+                if detail.original.is_none()
+                    || detail.payload_schema != pl_studio_runtime::history::EVENT_SCHEMA
+                {
                     continue;
                 }
                 let envelope = decode_event_envelope(detail)?;

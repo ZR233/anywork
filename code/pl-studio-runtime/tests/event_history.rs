@@ -1073,7 +1073,7 @@ async fn history_fault_fixture_records_the_process_and_program_on_the_original_t
             let mut seen = std::collections::BTreeSet::new();
             for event in &page.entries {
                 if event.turn_id.as_deref() != Some(turn.id.as_str())
-                    || event.payload_schema != "anywork.event/1"
+                    || event.payload_schema != pl_studio_runtime::history::EVENT_SCHEMA
                 {
                     continue;
                 }

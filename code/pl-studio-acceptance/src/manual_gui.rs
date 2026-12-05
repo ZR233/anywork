@@ -6206,7 +6206,7 @@ fn history_fault_originals(database: &Path) -> Result<HistoryFaultOriginals> {
             }
             for (seq, event_id, turn_id, payload_schema, payload_json) in rows {
                 after = seq;
-                if payload_schema != "anywork.event/1" {
+                if payload_schema != pl_studio_runtime::history::EVENT_SCHEMA {
                     continue;
                 }
                 let envelope: EventPayloadEnvelope = serde_json::from_str(&payload_json)?;
@@ -6288,7 +6288,7 @@ fn history_payload_count(database: &Path, needle: &str) -> Result<i64> {
             }
             for (seq, event_id, payload_schema, payload_json) in events {
                 after = seq;
-                if payload_schema != "anywork.event/1" {
+                if payload_schema != pl_studio_runtime::history::EVENT_SCHEMA {
                     continue;
                 }
                 let envelope: pl_studio_runtime::history::EventPayloadEnvelope =
