@@ -16,7 +16,7 @@ use pl_model::{
 pub(crate) struct DelegationModels {
     pub(crate) config: crate::config::ConfigRuntime,
     pub(crate) store: crate::studio::StudioStore,
-    pub(crate) performance: crate::studio::GlobalStatisticsProjection,
+    pub(crate) statistics: crate::studio::runtime::StatisticsService,
 }
 
 impl DelegationModels {
@@ -179,7 +179,7 @@ impl DelegationModels {
             unavailable_reason: availability.err().map(|error| error.to_string()),
             billing_kind: account.billing_kind()?,
             guide,
-            performance: performance_summary(&self.performance, &key).await,
+            performance: performance_summary(&self.statistics, &key).await,
             evaluations,
             recent_evaluations,
         })
@@ -233,10 +233,13 @@ fn supports(model: &ModelCapabilitiesDto, capability: Capability) -> bool {
 }
 
 async fn performance_summary(
-    owner: &crate::studio::GlobalStatisticsProjection,
+    owner: &crate::studio::runtime::StatisticsService,
     key: &AccountModelKey,
 ) -> LocalModelPerformanceSummary {
-    let Some((updated_at, summary)) = owner.model_summary(&key.account_id, &key.model_id).await
+    let Some((updated_at, summary)) = owner
+        .global()
+        .model_summary(&key.account_id, &key.model_id)
+        .await
     else {
         return Default::default();
     };

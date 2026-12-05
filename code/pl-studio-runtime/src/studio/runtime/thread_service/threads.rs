@@ -659,8 +659,9 @@ impl StudioRuntime {
             ]))
             .await?;
         self.archive_published(&mut archive).await?;
-        self.model_performance
-            .remove_session(&thread.session.session_id)
+        self.statistics
+            .global()
+            .settle_directory_change(false)
             .await?;
         Ok(Some(ArchiveThreadCommandReply {
             result: StudioArchiveThreadResult {
@@ -711,7 +712,10 @@ impl StudioRuntime {
             .product_events
             .commit_session_update(baseline, restored_session)
             .await?;
-        self.model_performance.refresh_directory_visibility().await;
+        self.statistics
+            .global()
+            .refresh_directory_visibility()
+            .await;
         let restored = self
             .agent_facility
             .product_events

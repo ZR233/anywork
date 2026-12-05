@@ -248,9 +248,11 @@ async fn changes_wait_for_the_next_period_and_idle_periods_do_not_publish() -> a
     owner.publish_locked_projection(true, true).await;
     receiver.try_recv()?;
     assert!(!owner.snapshot().await.statistics_gap);
+    #[cfg(feature = "benchmarks")]
+    let before_idle = store.calls().observation().snapshot();
 
     tokio::time::pause();
-    owner.emit_snapshot_after_flush();
+    owner.start_observer();
     store.calls().mark_statistics_gap();
     // A status-only material change needs no asynchronous SQL read. Let the real observer
     // consume its wakeups without advancing the clock: immediate publication is a failure.
@@ -276,6 +278,13 @@ async fn changes_wait_for_the_next_period_and_idle_periods_do_not_publish() -> a
         Err(tokio::sync::broadcast::error::TryRecvError::Empty)
     ));
     assert_eq!(owner.snapshot().await.revision, published.revision);
+    #[cfg(feature = "benchmarks")]
+    {
+        let idle = store.calls().observation().snapshot().since(&before_idle);
+        assert_eq!(idle.counters["sql_summary_read"], 0);
+        assert_eq!(idle.counters["sql_performance_summary_read"], 0);
+        assert_eq!(idle.counters["materialized_refresh"], 0);
+    }
     tokio::time::resume();
     owner.close().await?;
     assert!(

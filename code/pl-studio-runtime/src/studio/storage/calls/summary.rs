@@ -426,7 +426,6 @@ pub(super) async fn backfill_session_rollups(db: &impl ConnectionTrait) -> Resul
 /// Read one committed projection per session; never scan agent material on this path.
 pub(super) async fn read_rollups(
     db: &impl ConnectionTrait,
-    _acp_members: &[CallAgentKey],
     #[cfg(feature = "benchmarks")] observation: &observation::Observation,
 ) -> Result<Vec<SessionCostRollup>> {
     #[cfg(feature = "benchmarks")]
@@ -800,13 +799,10 @@ mod tests {
         let temp = tempfile::tempdir()?;
         let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
         let empty = store
-            .read_statistics(
-                StatisticsReadRequest {
-                    costs: true,
-                    performance: false,
-                },
-                &[],
-            )
+            .read_statistics(StatisticsReadRequest {
+                costs: true,
+                performance: false,
+            })
             .await?;
         assert!(empty.costs.expect("costs requested").is_empty());
         assert!(empty.history.is_none());
@@ -892,13 +888,10 @@ mod tests {
         assert!(!progress.borrow().statistics_gap);
 
         let read = store
-            .read_statistics(
-                StatisticsReadRequest {
-                    costs: true,
-                    performance: false,
-                },
-                &[],
-            )
+            .read_statistics(StatisticsReadRequest {
+                costs: true,
+                performance: false,
+            })
             .await?;
         let roots = read.costs.expect("costs requested");
         let by_root = |key| roots.iter().find(|row| row.root_thread_id == key).unwrap();

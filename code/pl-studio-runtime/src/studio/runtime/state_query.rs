@@ -52,7 +52,7 @@ impl StudioRuntime {
                 ));
             }
         }
-        let session_costs = self.model_performance.published_session_costs().await;
+        let session_costs = self.statistics.global().published_session_costs().await;
         Ok(StudioStateSnapshot {
             owner_epoch: self.owner_epoch.clone(),
             runtime,

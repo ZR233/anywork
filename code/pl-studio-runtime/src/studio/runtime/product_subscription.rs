@@ -156,11 +156,12 @@ impl StudioRuntime {
                 Box::new(self.read_acp_local_detection_state()),
             ),
             StudioProductTopic::ModelPerformance => StudioProductBaselineState::ModelPerformance(
-                Box::new(self.model_performance.snapshot().await),
+                Box::new(self.statistics.global().snapshot().await),
             ),
             StudioProductTopic::SessionCosts { root_thread_id } => {
                 StudioProductBaselineState::SessionCosts(Box::new(
-                    self.model_performance
+                    self.statistics
+                        .global()
                         .session_costs_snapshot(root_thread_id)
                         .await,
                 ))
