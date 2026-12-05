@@ -8,7 +8,7 @@ use crate::{
     PersistenceStateSnapshot, SkillsStateSnapshot, StudioAgentProfilesStateSnapshot,
     StudioLspStateSnapshot, StudioModelCatalogStateSnapshot, StudioPersistenceQueueStateSnapshot,
     StudioProductEventEnvelope, StudioProductEventKind, StudioRecoveryStateSnapshot,
-    StudioSessionCostsState, StudioSettingsConfigStateSnapshot, StudioUpdateStateSnapshot,
+    StudioSettingsConfigStateSnapshot, StudioUpdateStateSnapshot,
 };
 use pl_studio_statistics::StudioModelPerformanceSnapshot;
 
@@ -36,8 +36,6 @@ snapshot_emitters! {
     emit_model_performance_state(state: StudioModelPerformanceSnapshot) => StudioProductEventKind::ModelPerformanceStateChanged(state);
     emit_recovery_state(state: crate::ObservedResource<Vec<crate::StudioRecoveryIssue>>) =>
         StudioProductEventKind::RecoveryStateChanged(StudioRecoveryStateSnapshot { state });
-    /// 发布一个 root 会话的作用域费用事实；清除（`cost == None`）也是显式事件。
-    emit_session_costs(state: StudioSessionCostsState) => StudioProductEventKind::SessionCostsChanged(state);
     emit_settings_config_state(state: StudioSettingsConfigStateSnapshot) =>
         StudioProductEventKind::SettingsConfigStateChanged(Box::new(state));
     emit_skills_state(state: SkillsStateSnapshot) => StudioProductEventKind::SkillsStateChanged(state.into());

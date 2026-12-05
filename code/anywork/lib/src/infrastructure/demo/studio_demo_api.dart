@@ -1521,10 +1521,6 @@ class DemoStudioTransport extends StudioTransport
       persistenceState: _demoPersistenceState(),
       persistenceQueueState: _demoPersistenceQueueState(),
       agentProfilesState: readAgentProfilesStateSync(),
-      sessionCostsByRoot: {
-        for (final root in _sortedDirectoryRows().where((row) => row.isRootRow))
-          root.sessionId: _demoSessionCosts(root.sessionId),
-      },
       selectedProjectId: selectedProjectId,
       selectedThreadId: selectedThreadId,
     );

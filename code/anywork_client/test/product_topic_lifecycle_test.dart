@@ -301,6 +301,20 @@ ProductTopicDataFrame _threadLspEvent(ThreadLspStateSnapshot snapshot) =>
     );
 
 void main() {
+  test('retiring cost demand releases one hundred scoped mirrors', () async {
+    final transport = _TopicTransport();
+    final client = _client(transport, 'repeated-cost-demand');
+    for (var index = 0; index < 100; index++) {
+      final root = 'root-$index';
+      final lease = client.channels.acquireSessionCosts(root);
+      await transport.opened(index);
+      expect(client.existingSessionCosts(root), isNotNull);
+      await lease.release();
+      expect(client.existingSessionCosts(root), isNull);
+    }
+    expect((await client.close(budget: _budget())).complete, isTrue);
+  });
+
   test(
     'session cost topic updates saved usage completeness at the same amount',
     () async {
@@ -392,6 +406,7 @@ void main() {
         const SkillsTopic(workspaceId: 'project'),
         const SessionCostsTopic(rootThreadId: 'root'),
       ]);
+      final details = client.channels.acquireSessionCosts('root');
       final skills = client.existingSkills('project')!;
       final costs = client.existingSessionCosts('root')!;
       expect(skills.state.loaded, isFalse);
@@ -428,6 +443,23 @@ void main() {
       expect(skills.state.value?.skills, ['skill']);
       expect(costs.state.revision, 3);
       await leases.release();
+      expect(client.existingSessionCosts('root'), same(costs));
+      await details.release();
+      expect(client.existingSessionCosts('root'), isNull);
+      final reopened = client.channels.acquireSessionCosts('root');
+      final newSource = await transport.opened(2);
+      await newSource.emit(
+        const ProductTopicBaselineFrame(
+          topic: SessionCostsTopic(rootThreadId: 'root'),
+          revision: 1,
+          state: SessionCostsBaseline(
+            SessionCostsStateView(rootThreadId: 'root', revision: 1),
+          ),
+        ),
+      );
+      expect(client.existingSessionCosts('root'), isNot(same(costs)));
+      expect(client.existingSessionCosts('root')!.state.revision, 1);
+      await reopened.release();
       expect((await client.close(budget: _budget())).complete, isTrue);
     },
   );

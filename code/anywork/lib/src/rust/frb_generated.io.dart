@@ -1370,6 +1370,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeSessionCostsSource dco_decode_box_autoadd_bridge_session_costs_source(
+    dynamic raw,
+  );
+
+  @protected
   BridgeSessionDirectoryRow dco_decode_box_autoadd_bridge_session_directory_row(
     dynamic raw,
   );
@@ -3554,6 +3559,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeSessionCostsSource dco_decode_bridge_session_costs_source(dynamic raw);
+
+  @protected
   BridgeSessionCostsState dco_decode_bridge_session_costs_state(dynamic raw);
 
   @protected
@@ -4752,11 +4760,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  List<BridgeSessionCostsState> dco_decode_list_bridge_session_costs_state(
-    dynamic raw,
-  );
-
-  @protected
   List<BridgeSessionDirectoryRow> dco_decode_list_bridge_session_directory_row(
     dynamic raw,
   );
@@ -5398,6 +5401,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   BridgeSessionCostSnapshot?
   dco_decode_opt_box_autoadd_bridge_session_cost_snapshot(dynamic raw);
+
+  @protected
+  BridgeSessionCostsSource?
+  dco_decode_opt_box_autoadd_bridge_session_costs_source(dynamic raw);
 
   @protected
   BridgeSessionDirectoryRow?
@@ -7211,6 +7218,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeSessionCostSnapshot sse_decode_box_autoadd_bridge_session_cost_snapshot(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeSessionCostsSource sse_decode_box_autoadd_bridge_session_costs_source(
     SseDeserializer deserializer,
   );
 
@@ -10061,6 +10073,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeSessionCostsSource sse_decode_bridge_session_costs_source(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeSessionCostsState sse_decode_bridge_session_costs_state(
     SseDeserializer deserializer,
   );
@@ -11519,11 +11536,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  List<BridgeSessionCostsState> sse_decode_list_bridge_session_costs_state(
-    SseDeserializer deserializer,
-  );
-
-  @protected
   List<BridgeSessionDirectoryRow> sse_decode_list_bridge_session_directory_row(
     SseDeserializer deserializer,
   );
@@ -12339,6 +12351,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   BridgeSessionCostSnapshot?
   sse_decode_opt_box_autoadd_bridge_session_cost_snapshot(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeSessionCostsSource?
+  sse_decode_opt_box_autoadd_bridge_session_costs_source(
     SseDeserializer deserializer,
   );
 
@@ -14437,6 +14455,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_bridge_session_cost_snapshot(
     BridgeSessionCostSnapshot self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_bridge_session_costs_source(
+    BridgeSessionCostsSource self,
     SseSerializer serializer,
   );
 
@@ -17852,6 +17876,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_bridge_session_costs_source(
+    BridgeSessionCostsSource self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_bridge_session_costs_state(
     BridgeSessionCostsState self,
     SseSerializer serializer,
@@ -19616,12 +19646,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  void sse_encode_list_bridge_session_costs_state(
-    List<BridgeSessionCostsState> self,
-    SseSerializer serializer,
-  );
-
-  @protected
   void sse_encode_list_bridge_session_directory_row(
     List<BridgeSessionDirectoryRow> self,
     SseSerializer serializer,
@@ -20522,6 +20546,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_bridge_session_cost_snapshot(
     BridgeSessionCostSnapshot? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_bridge_session_costs_source(
+    BridgeSessionCostsSource? self,
     SseSerializer serializer,
   );
 

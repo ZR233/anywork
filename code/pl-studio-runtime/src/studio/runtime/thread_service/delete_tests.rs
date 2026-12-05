@@ -214,28 +214,62 @@ async fn permanent_delete_revokes_agent_statistics_before_removing_the_ledger() 
         Some(AgentStatisticsEvent::Snapshot(_))
     ));
 
-    let db = runtime.store.database();
-    db.execute_unprepared(
-        "CREATE TRIGGER reject_statistics_delete BEFORE INSERT ON studio_objects
-         WHEN NEW.object_kind='modelPerformance'
-         BEGIN SELECT RAISE(ABORT,'statistics cache write rejected'); END",
+    use crate::studio::paths::{SqliteFileMode, sqlite_file_options};
+    use crate::studio::storage::calls::SessionUsageProjection;
+    let calls = runtime.store.calls();
+    calls.seed_fixture_usage(SessionUsageProjection {
+        root_thread_id: root.id.clone(),
+        thread_id: root.id.clone(),
+        revision: 1,
+        has_unpriced_usage: true,
+        has_incomplete_usage: false,
+        purpose_costs: Vec::new(),
+    })?;
+    let ticket = calls.admitted_ticket();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        calls
+            .subscribe_processed_ticket()
+            .wait_for(|done| *done >= ticket),
+    )
+    .await??;
+    let calls_db = sea_orm::Database::connect(
+        sqlite_file_options(
+            &runtime.store.paths().calls_database(),
+            SqliteFileMode::ReadWrite,
+            |options| options,
+        )
+        .await?,
     )
     .await?;
-    let error = runtime
+    calls_db
+        .execute_unprepared(
+            "CREATE TRIGGER reject_cost_deletion BEFORE DELETE ON session_cost_rollups
+         BEGIN SELECT RAISE(ABORT, 'ledger cost deletion rejected'); END",
+        )
+        .await?;
+    let failed = runtime
         .delete_thread("delete-statistics-root".into(), root.id.clone())
         .await
-        .expect_err("strict delete must report persistence failure");
-    assert!(format!("{error:#}").contains("statistics cache write rejected"));
+        .expect_err("the ledger write failure must remain visible");
+    assert!(format!("{failed:#}").contains("ledger cost deletion rejected"));
     assert_eq!(
-        runtime.store.thread_delete(&root.id).await?.unwrap().phase,
-        DeletePhase::DataDeleted,
+        runtime
+            .store
+            .thread_delete(&root.id)
+            .await?
+            .context("durable deletion attempt")?
+            .phase,
+        DeletePhase::Removing,
     );
-    db.execute_unprepared("DROP TRIGGER reject_statistics_delete")
+    calls_db
+        .execute_unprepared("DROP TRIGGER reject_cost_deletion")
         .await?;
+    calls_db.close().await?;
     runtime
         .delete_thread("delete-statistics-root".into(), root.id.clone())
         .await?
-        .context("retry must finalize the original deletion")?;
+        .context("retry must finish the original ledger deletion")?;
 
     let revoked = runtime
         .query_agent_statistics(agent.clone())
@@ -3541,7 +3575,7 @@ mod recovery {
 }
 
 #[tokio::test]
-async fn project_archive_settles_all_roots_once_without_new_call_material() -> Result<()> {
+async fn session_cost_observation_reads_only_its_root_and_survives_failed_read() -> Result<()> {
     use crate::studio::paths::{SqliteFileMode, sqlite_file_options};
     use crate::studio::storage::calls::{CallAgentKey, CallIdentity};
     use crate::{InferenceAccounting, InferenceBillingRecord, StudioProductTopic};
@@ -3559,7 +3593,6 @@ async fn project_archive_settles_all_roots_once_without_new_call_material() -> R
     tokio::fs::create_dir_all(&workspace).await?;
     let runtime = StudioRuntime::initialize(options(&home)).await?;
     let project = runtime.open_project(&workspace).await?;
-    let events = &runtime.agent_facility.product_events;
     let calls = runtime.store.calls();
     let usd = Currency::new("USD")?;
     let known = |amount, evidence| -> Result<CostAssessment> {
@@ -3652,72 +3685,43 @@ async fn project_archive_settles_all_roots_once_without_new_call_material() -> R
         .await??;
         roots.push(root.id);
     }
-    let projection = runtime.statistics().global();
-    projection.initialize_projection().await;
-    let mut observed = Vec::new();
-    for id in &roots {
-        let prior = projection.session_costs_snapshot(id).await;
-        let amounts = &prior.cost.as_ref().context("materialized cost")?.costs;
-        assert_eq!(
-            amounts.standard.amounts[0].known_amount,
-            parse_decimal("0.25")?
-        );
-        assert_eq!(
-            amounts.actual.amounts[0].known_amount,
-            parse_decimal("0.10")?
-        );
-        let receiver = events.subscribe_topic(&StudioProductTopic::SessionCosts {
-            root_thread_id: id.clone(),
-        });
-        observed.push((id, prior, receiver));
-    }
-    let db = runtime.store.database();
-    db.execute_unprepared(
-        "CREATE TABLE statistics_cache_writes (revision INTEGER);
-         CREATE TRIGGER statistics_cache_insert AFTER INSERT ON studio_objects
-         WHEN NEW.object_kind='modelPerformance'
-         BEGIN INSERT INTO statistics_cache_writes VALUES (json_extract(NEW.payload_json,'$.revision')); END;
-         CREATE TRIGGER statistics_cache_update AFTER UPDATE ON studio_objects
-         WHEN NEW.object_kind='modelPerformance'
-         BEGIN INSERT INTO statistics_cache_writes VALUES (json_extract(NEW.payload_json,'$.revision')); END;",
-    ).await?;
-    let cache_writes = || async {
-        db.query_one_raw(Statement::from_string(
-            DatabaseBackend::Sqlite,
-            "SELECT count(*) AS writes FROM statistics_cache_writes",
-        ))
-        .await?
-        .context("statistics cache write count")?
-        .try_get::<i64>("", "writes")
-        .map_err(anyhow::Error::from)
+    runtime.statistics().global().initialize_projection().await;
+    let first_topic = StudioProductTopic::SessionCosts {
+        root_thread_id: roots[0].clone(),
     };
-    let empty_workspace = temp.path().join("empty-workspace");
-    tokio::fs::create_dir_all(&empty_workspace).await?;
-    let empty_project = runtime.open_project(&empty_workspace).await?;
-    let revision = projection.snapshot().await.revision;
-    runtime
-        .archive_project(&empty_project.id)
-        .await?
-        .context("archive accepted the empty project")?;
-    assert_eq!(cache_writes().await?, 0);
-    assert_eq!(projection.snapshot().await.revision, revision);
+    let mut first = runtime.subscribe_product_topic(first_topic).await?;
+    let Some(crate::StudioProductFrame::Baseline(frame)) = first.recv().await? else {
+        anyhow::bail!("first costs observation must start with a baseline");
+    };
+    let crate::StudioProductBaselineState::SessionCosts(prior) = frame.state else {
+        anyhow::bail!("expected the first root costs baseline");
+    };
+    let prior_source = prior.source.context("first cut must identify its owners")?;
+    let prior = prior.cost.context("first root must have committed costs")?;
+    assert_eq!(
+        prior.costs.standard.amounts[0].known_amount,
+        parse_decimal("0.25")?
+    );
+    assert_eq!(
+        prior.costs.actual.amounts[0].known_amount,
+        parse_decimal("0.10")?
+    );
 
     let versions = calls.subscribe_materials().borrow().versions;
     let calls_db = sea_orm::Database::connect(
         sqlite_file_options(
             &runtime.store.paths().calls_database(),
             SqliteFileMode::ReadWrite,
-            |options| options,
+            |it| it,
         )
         .await?,
     )
     .await?;
-    let corrupt_root = &roots[0];
     let original = calls_db
         .query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Sqlite,
             "SELECT rollup_json FROM session_cost_rollups WHERE session_id = ?",
-            [corrupt_root.as_str().into()],
+            [roots[0].as_str().into()],
         ))
         .await?
         .context("original root cost material")?
@@ -3726,24 +3730,50 @@ async fn project_archive_settles_all_roots_once_without_new_call_material() -> R
         Statement::from_sql_and_values(
             DatabaseBackend::Sqlite,
             "UPDATE session_cost_rollups SET rollup_json = ? WHERE session_id = ?",
-            [value.into(), corrupt_root.as_str().into()],
+            [value.into(), roots[0].as_str().into()],
         )
     };
     calls_db.execute_raw(replace_rollup("{".into())).await?;
+
+    #[cfg(feature = "benchmarks")]
+    let before_bootstrap = calls.observation().snapshot();
+    assert!(
+        runtime
+            .read_bootstrap_state()
+            .await?
+            .session_costs
+            .is_empty()
+    );
+    #[cfg(feature = "benchmarks")]
+    assert_eq!(
+        calls
+            .observation()
+            .snapshot()
+            .since(&before_bootstrap)
+            .counters["sql_summary_read"],
+        0
+    );
+
+    #[cfg(feature = "benchmarks")]
+    let before_other = calls.observation().snapshot();
+    let other = runtime
+        .read_session_costs(&roots[1])
+        .await?
+        .cost
+        .context("second root is readable")?;
+    assert_eq!(other.costs, prior.costs);
+    #[cfg(feature = "benchmarks")]
+    assert_eq!(
+        calls.observation().snapshot().since(&before_other).counters["sql_summary_read"],
+        1
+    );
+
     #[cfg(feature = "benchmarks")]
     let before_archive = calls.observation().snapshot();
     runtime
         .archive_project(&project.id)
         .await?
         .context("archive changed the project directory")?;
-    assert_eq!(calls.subscribe_materials().borrow().versions, versions);
-    assert_eq!(cache_writes().await?, 1);
-    #[cfg(feature = "benchmarks")]
-    {
-        let archive = calls.observation().snapshot().since(&before_archive);
-        assert_eq!(archive.counters["sql_summary_read"], 0);
-        assert_eq!(archive.counters["materialized_refresh"], 0);
-    }
     let archive = runtime
         .store
         .thread_archive(
@@ -3752,61 +3782,55 @@ async fn project_archive_settles_all_roots_once_without_new_call_material() -> R
         .await?
         .context("published project archive")?;
     assert_eq!(archive.thread_ids().len(), 4);
-
     runtime.open_project(&workspace).await?;
-    let [
-        (first_id, first_prior, _),
-        (second_id, second_prior, second_events),
-    ] = observed.as_mut_slice()
-    else {
-        anyhow::bail!("expected two root sessions");
-    };
-    runtime.restore_thread((*first_id).clone()).await?;
-    let failed = projection.snapshot().await;
-    assert!(failed.read_failed);
+    runtime.restore_thread(roots[1].clone()).await?;
+    #[cfg(feature = "benchmarks")]
     assert_eq!(
-        projection.session_costs_snapshot(first_id).await.cost,
-        first_prior.cost
+        calls
+            .observation()
+            .snapshot()
+            .since(&before_archive)
+            .counters["sql_summary_read"],
+        0
+    );
+    assert!(
+        runtime
+            .store
+            .database()
+            .query_one_raw(Statement::from_string(
+                DatabaseBackend::Sqlite,
+                "SELECT 1 FROM studio_objects WHERE object_kind='modelPerformance'",
+            ))
+            .await?
+            .is_none()
+    );
+
+    let failure = tokio::time::timeout(std::time::Duration::from_secs(5), first.recv())
+        .await?
+        .expect_err("the target costs read must report temporary SQLite failure");
+    assert_eq!(
+        failure.downcast_ref::<crate::StudioError>().unwrap().code,
+        crate::StudioErrorCode::Storage
     );
     calls_db.execute_raw(replace_rollup(original)).await?;
     calls_db.close().await?;
-
-    // The original explicit refresh may be called again under the unchanged material revision.
-    #[cfg(feature = "benchmarks")]
-    let before_restore = calls.observation().snapshot();
-    projection.refresh_directory_visibility().await;
-    assert!(!projection.snapshot().await.read_failed);
-    let hidden = projection.session_costs_snapshot(second_id).await;
-    assert!(hidden.cost.is_none());
-    assert!(!hidden.read_failed);
-    assert_eq!(
-        projection.session_costs_snapshot(first_id).await.cost,
-        first_prior.cost
-    );
-    #[cfg(feature = "benchmarks")]
-    {
-        let restore = calls.observation().snapshot().since(&before_restore);
-        assert_eq!(restore.counters["sql_summary_read"], 1);
-        assert_eq!(restore.counters["sql_performance_summary_read"], 0);
-        assert_eq!(restore.counters["recent_performance_read"], 0);
-    }
-    let mut final_event = None;
-    while let Ok(event) = second_events.try_recv() {
-        final_event = Some(event.kind);
-    }
-    assert_eq!(
-        final_event,
-        Some(crate::StudioProductEventKind::SessionCostsChanged(hidden))
-    );
-
-    runtime.restore_thread((*second_id).clone()).await?;
-    let restored = projection.session_costs_snapshot(second_id).await;
-    assert_eq!(restored.cost, second_prior.cost);
-    assert!(matches!(
-        second_events.try_recv()?.kind,
-        crate::StudioProductEventKind::SessionCostsChanged(state) if state == restored
-    ));
+    let recovered = tokio::time::timeout(std::time::Duration::from_secs(5), first.recv()).await??;
+    let Some(crate::StudioProductFrame::Event(event)) = recovered else {
+        anyhow::bail!("expected recovered costs frame");
+    };
+    let crate::StudioProductEventKind::SessionCostsChanged(state) = event.kind else {
+        anyhow::bail!("expected recovered costs state");
+    };
+    assert_eq!(state.cost, Some(prior));
+    let archived = state
+        .source
+        .context("archived costs retain source identity")?;
+    assert!(archived.archived);
+    assert_eq!(archived.owner_epoch, prior_source.owner_epoch);
+    assert_eq!(archived.ledger_revision, prior_source.ledger_revision);
+    assert!(archived.directory_revision > prior_source.directory_revision);
     assert_eq!(calls.subscribe_materials().borrow().versions, versions);
+    drop(first);
     runtime.shutdown_runtime().await?;
     Ok(())
 }

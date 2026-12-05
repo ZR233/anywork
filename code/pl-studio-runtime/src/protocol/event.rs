@@ -137,10 +137,9 @@ pub struct StudioModelCatalogStateSnapshot {
     pub state: ObservedResource<crate::ModelCatalogSnapshot>,
 }
 
-/// 一个根会话的作用域费用事实；revision 按 root 独立单调。
+/// 一个根会话的作用域费用事实，修订只在同一所有者纪元内比较。
 ///
-/// `cost == None` 是显式清除（例如该 root 已归档），不是零费用；清除断言该 root
-/// 不再向此 scope 的消费者提供费用事实。
+/// `cost == None` 表示没有费用材料。真实零值、未知和不完整账目由费用覆盖状态表达。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct StudioSessionCostsState {
@@ -154,6 +153,22 @@ pub struct StudioSessionCostsState {
     #[serde(default)]
     pub read_failed: bool,
     pub cost: Option<StudioSessionCostSnapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<StudioSessionCostsSource>,
+}
+
+/// Authoritative cuts underlying the compatible scalar costs revision.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioSessionCostsSource {
+    pub owner_epoch: String,
+    pub session_id: Option<String>,
+    pub archived: bool,
+    pub ledger_revision: u64,
+    pub directory_revision: u64,
+    pub admitted_ticket: u64,
+    pub processed_ticket: u64,
+    pub writer_status_revision: u64,
 }
 
 /// 进程级持久化队列快照：协调器真实观测值加上发布 revision 与时间戳基线。

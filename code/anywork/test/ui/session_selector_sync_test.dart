@@ -2227,7 +2227,6 @@ class _WorkflowScenarioTransport extends RecordingDemoTransport {
       persistenceState: snapshot.persistenceState,
       persistenceQueueState: snapshot.persistenceQueueState,
       agentProfilesState: snapshot.agentProfilesState,
-      sessionCostsByRoot: snapshot.sessionCostsByRoot,
       selectedProjectId: snapshot.selectedProjectId,
       selectedThreadId: snapshot.selectedThreadId,
     );

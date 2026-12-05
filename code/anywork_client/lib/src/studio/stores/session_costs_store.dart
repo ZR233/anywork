@@ -14,6 +14,15 @@ class SessionCostsStore
     state = state.applyRevision(next, next.revision);
   }
 
+  void retire() {
+    resetForOwner();
+    source.close();
+  }
+
+  void resetForOwner() {
+    state = const CanonicalClockState<SessionCostsStateView>();
+  }
+
   void applyTransport(DomainSyncStatus sync) {
     state = state.withSync(sync);
   }

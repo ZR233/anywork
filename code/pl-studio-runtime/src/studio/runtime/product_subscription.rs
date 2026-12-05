@@ -1,13 +1,16 @@
 //! typed 产品 topic 订阅：登记接收者、读取领域基线与帧交付。
 
 use anyhow::Result;
+use tokio_util::sync::CancellationToken;
 
 use crate::{
-    ProductTopicReceiver, ProductTopicRecvError, StudioProductBaseline, StudioProductBaselineState,
-    StudioProductFrame, StudioProductTopic,
+    ProductTopicReceiver, ProductTopicRecvError, StudioError, StudioErrorCode,
+    StudioProductBaseline, StudioProductBaselineState, StudioProductEventKind, StudioProductFrame,
+    StudioProductTopic,
 };
 
 use super::StudioRuntime;
+use super::statistics::SessionCostsObservation;
 use crate::studio::product_event_bus::ProductEventBus;
 
 const BASELINE_THREAD_PAGE_LIMIT: usize = 50;
@@ -20,8 +23,17 @@ const BASELINE_THREAD_PAGE_LIMIT: usize = 50;
 /// activation、不扫描、不 mutation；订阅本身不创建新的 owner。
 pub struct StudioProductTopicSubscription {
     topic: StudioProductTopic,
-    receiver: ProductTopicReceiver,
+    source: TopicSource,
     baseline: Option<StudioProductBaseline>,
+    cancellation: CancellationToken,
+}
+
+enum TopicSource {
+    Events(ProductTopicReceiver),
+    SessionCosts {
+        read: Box<SessionCostsObservation>,
+        delivery: Box<ProductEventBus>,
+    },
 }
 
 impl StudioProductTopicSubscription {
@@ -36,8 +48,9 @@ impl StudioProductTopicSubscription {
         let baseline = baseline.await?;
         Ok(Self {
             topic: topic.clone(),
-            receiver,
+            source: TopicSource::Events(receiver),
             baseline: Some(baseline),
+            cancellation: CancellationToken::new(),
         })
     }
 
@@ -48,10 +61,27 @@ impl StudioProductTopicSubscription {
 
     /// 交付下一帧：首帧为基线，其后为该领域事件；`None` 表示通道已关闭。
     pub async fn recv(&mut self) -> Result<Option<StudioProductFrame>> {
+        if self.cancellation.is_cancelled() {
+            return Ok(None);
+        }
         if let Some(baseline) = self.baseline.take() {
             return Ok(Some(StudioProductFrame::Baseline(Box::new(baseline))));
         }
-        match self.receiver.recv().await {
+        let result = match &mut self.source {
+            TopicSource::Events(receiver) => tokio::select! {
+                biased;
+                () = self.cancellation.cancelled() => return Ok(None),
+                event = receiver.recv() => event,
+            },
+            TopicSource::SessionCosts { read, delivery } => {
+                return Ok(read.next().await?.map(|state| {
+                    StudioProductFrame::Event(Box::new(
+                        delivery.event_envelope(StudioProductEventKind::SessionCostsChanged(state)),
+                    ))
+                }));
+            }
+        };
+        match result {
             Ok(event) => Ok(Some(StudioProductFrame::Event(Box::new(event)))),
             Err(ProductTopicRecvError::Lagged(dropped)) => Ok(Some(StudioProductFrame::Lagged {
                 topic: self.topic.clone(),
@@ -72,13 +102,50 @@ impl StudioRuntime {
         &self,
         topic: StudioProductTopic,
     ) -> Result<StudioProductTopicSubscription> {
+        self.subscribe_product_topic_until(topic, CancellationToken::new())
+            .await
+    }
+
+    /// Bind delivery to the transport lifetime. Cancellation wakes idle receivers and admitted
+    /// costs reads settle before the transport releases its observation.
+    pub async fn subscribe_product_topic_until(
+        &self,
+        topic: StudioProductTopic,
+        cancellation: CancellationToken,
+    ) -> Result<StudioProductTopicSubscription> {
         topic.validate()?;
-        StudioProductTopicSubscription::open(
+        if let StudioProductTopic::SessionCosts { root_thread_id } = &topic {
+            let read =
+                Box::new(self.observe_session_costs(root_thread_id.clone(), cancellation.clone()));
+            let state = read.next().await?.ok_or_else(|| {
+                StudioError::new(
+                    StudioErrorCode::Cancelled,
+                    "Session costs observation closed",
+                    false,
+                )
+            })?;
+            return Ok(StudioProductTopicSubscription {
+                baseline: Some(StudioProductBaseline {
+                    topic: topic.clone(),
+                    revision: state.revision,
+                    state: StudioProductBaselineState::SessionCosts(Box::new(state)),
+                }),
+                topic,
+                source: TopicSource::SessionCosts {
+                    read,
+                    delivery: Box::new(self.agent_facility.product_events.clone()),
+                },
+                cancellation,
+            });
+        }
+        let mut subscription = StudioProductTopicSubscription::open(
             &self.agent_facility.product_events,
             &topic,
             self.read_product_baseline(&topic),
         )
-        .await
+        .await?;
+        subscription.cancellation = cancellation;
+        Ok(subscription)
     }
 
     /// 读取一个 topic 的当前 canonical 基线；纯查询，不产生副作用。
@@ -160,10 +227,7 @@ impl StudioRuntime {
             ),
             StudioProductTopic::SessionCosts { root_thread_id } => {
                 StudioProductBaselineState::SessionCosts(Box::new(
-                    self.statistics
-                        .global()
-                        .session_costs_snapshot(root_thread_id)
-                        .await,
+                    self.read_session_costs(root_thread_id).await?,
                 ))
             }
             StudioProductTopic::Updater => {

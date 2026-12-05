@@ -21099,6 +21099,30 @@ impl SseDecode for crate::api::studio::types::response::BridgeSessionCostSnapsho
     }
 }
 
+impl SseDecode for crate::api::studio::types::response::BridgeSessionCostsSource {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_ownerEpoch = <String>::sse_decode(deserializer);
+        let mut var_sessionId = <Option<String>>::sse_decode(deserializer);
+        let mut var_archived = <bool>::sse_decode(deserializer);
+        let mut var_ledgerRevision = <u64>::sse_decode(deserializer);
+        let mut var_directoryRevision = <u64>::sse_decode(deserializer);
+        let mut var_admittedTicket = <u64>::sse_decode(deserializer);
+        let mut var_processedTicket = <u64>::sse_decode(deserializer);
+        let mut var_writerStatusRevision = <u64>::sse_decode(deserializer);
+        return crate::api::studio::types::response::BridgeSessionCostsSource {
+            owner_epoch: var_ownerEpoch,
+            session_id: var_sessionId,
+            archived: var_archived,
+            ledger_revision: var_ledgerRevision,
+            directory_revision: var_directoryRevision,
+            admitted_ticket: var_admittedTicket,
+            processed_ticket: var_processedTicket,
+            writer_status_revision: var_writerStatusRevision,
+        };
+    }
+}
+
 impl SseDecode for crate::api::studio::types::response::BridgeSessionCostsState {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -21112,6 +21136,10 @@ impl SseDecode for crate::api::studio::types::response::BridgeSessionCostsState 
             <Option<crate::api::studio::types::response::BridgeSessionCostSnapshot>>::sse_decode(
                 deserializer,
             );
+        let mut var_source =
+            <Option<crate::api::studio::types::response::BridgeSessionCostsSource>>::sse_decode(
+                deserializer,
+            );
         return crate::api::studio::types::response::BridgeSessionCostsState {
             root_thread_id: var_rootThreadId,
             revision: var_revision,
@@ -21120,6 +21148,7 @@ impl SseDecode for crate::api::studio::types::response::BridgeSessionCostsState 
             statistics_gap: var_statisticsGap,
             read_failed: var_readFailed,
             cost: var_cost,
+            source: var_source,
         };
     }
 }
@@ -22625,9 +22654,6 @@ impl SseDecode for crate::api::studio::types::response::BridgeStudioStateSnapsho
             <crate::api::studio::types::response::BridgeThreadModeCatalogSnapshot>::sse_decode(
                 deserializer,
             );
-        let mut var_sessionCosts = <Vec<
-            crate::api::studio::types::response::BridgeSessionCostsState,
-        >>::sse_decode(deserializer);
         let mut var_updater =
             <crate::api::studio::types::updater::BridgeUpdaterStateSnapshot>::sse_decode(
                 deserializer,
@@ -22657,7 +22683,6 @@ impl SseDecode for crate::api::studio::types::response::BridgeStudioStateSnapsho
             lsp: var_lsp,
             skills_by_project: var_skillsByProject,
             thread_mode_catalog: var_threadModeCatalog,
-            session_costs: var_sessionCosts,
             updater: var_updater,
             persistence: var_persistence,
             persistence_queue: var_persistenceQueue,
@@ -27759,22 +27784,6 @@ impl SseDecode for Vec<crate::api::studio::types::settings::BridgeRoleSettingsDt
     }
 }
 
-impl SseDecode for Vec<crate::api::studio::types::response::BridgeSessionCostsState> {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
-        let mut len_ = <i32>::sse_decode(deserializer);
-        let mut ans_ = Vec::with_capacity(len_ as usize);
-        for idx_ in 0..len_ {
-            ans_.push(
-                <crate::api::studio::types::response::BridgeSessionCostsState>::sse_decode(
-                    deserializer,
-                ),
-            );
-        }
-        return ans_;
-    }
-}
-
 impl SseDecode for Vec<crate::api::studio::types::session_directory::BridgeSessionDirectoryRow> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -29969,6 +29978,21 @@ impl SseDecode for Option<crate::api::studio::types::response::BridgeSessionCost
         if (<bool>::sse_decode(deserializer)) {
             return Some(
                 <crate::api::studio::types::response::BridgeSessionCostSnapshot>::sse_decode(
+                    deserializer,
+                ),
+            );
+        } else {
+            return None;
+        }
+    }
+}
+
+impl SseDecode for Option<crate::api::studio::types::response::BridgeSessionCostsSource> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(
+                <crate::api::studio::types::response::BridgeSessionCostsSource>::sse_decode(
                     deserializer,
                 ),
             );
@@ -45969,6 +45993,36 @@ impl
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart
+    for crate::api::studio::types::response::BridgeSessionCostsSource
+{
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.owner_epoch.into_into_dart().into_dart(),
+            self.session_id.into_into_dart().into_dart(),
+            self.archived.into_into_dart().into_dart(),
+            self.ledger_revision.into_into_dart().into_dart(),
+            self.directory_revision.into_into_dart().into_dart(),
+            self.admitted_ticket.into_into_dart().into_dart(),
+            self.processed_ticket.into_into_dart().into_dart(),
+            self.writer_status_revision.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::studio::types::response::BridgeSessionCostsSource
+{
+}
+impl
+    flutter_rust_bridge::IntoIntoDart<crate::api::studio::types::response::BridgeSessionCostsSource>
+    for crate::api::studio::types::response::BridgeSessionCostsSource
+{
+    fn into_into_dart(self) -> crate::api::studio::types::response::BridgeSessionCostsSource {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart
     for crate::api::studio::types::response::BridgeSessionCostsState
 {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
@@ -45980,6 +46034,7 @@ impl flutter_rust_bridge::IntoDart
             self.statistics_gap.into_into_dart().into_dart(),
             self.read_failed.into_into_dart().into_dart(),
             self.cost.into_into_dart().into_dart(),
+            self.source.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -47677,7 +47732,6 @@ impl flutter_rust_bridge::IntoDart
             self.lsp.into_into_dart().into_dart(),
             self.skills_by_project.into_into_dart().into_dart(),
             self.thread_mode_catalog.into_into_dart().into_dart(),
-            self.session_costs.into_into_dart().into_dart(),
             self.updater.into_into_dart().into_dart(),
             self.persistence.into_into_dart().into_dart(),
             self.persistence_queue.into_into_dart().into_dart(),
@@ -62577,6 +62631,20 @@ impl SseEncode for crate::api::studio::types::response::BridgeSessionCostSnapsho
     }
 }
 
+impl SseEncode for crate::api::studio::types::response::BridgeSessionCostsSource {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.owner_epoch, serializer);
+        <Option<String>>::sse_encode(self.session_id, serializer);
+        <bool>::sse_encode(self.archived, serializer);
+        <u64>::sse_encode(self.ledger_revision, serializer);
+        <u64>::sse_encode(self.directory_revision, serializer);
+        <u64>::sse_encode(self.admitted_ticket, serializer);
+        <u64>::sse_encode(self.processed_ticket, serializer);
+        <u64>::sse_encode(self.writer_status_revision, serializer);
+    }
+}
+
 impl SseEncode for crate::api::studio::types::response::BridgeSessionCostsState {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -62588,6 +62656,10 @@ impl SseEncode for crate::api::studio::types::response::BridgeSessionCostsState 
         <bool>::sse_encode(self.read_failed, serializer);
         <Option<crate::api::studio::types::response::BridgeSessionCostSnapshot>>::sse_encode(
             self.cost, serializer,
+        );
+        <Option<crate::api::studio::types::response::BridgeSessionCostsSource>>::sse_encode(
+            self.source,
+            serializer,
         );
     }
 }
@@ -63683,10 +63755,6 @@ impl SseEncode for crate::api::studio::types::response::BridgeStudioStateSnapsho
         );
         <crate::api::studio::types::response::BridgeThreadModeCatalogSnapshot>::sse_encode(
             self.thread_mode_catalog,
-            serializer,
-        );
-        <Vec<crate::api::studio::types::response::BridgeSessionCostsState>>::sse_encode(
-            self.session_costs,
             serializer,
         );
         <crate::api::studio::types::updater::BridgeUpdaterStateSnapshot>::sse_encode(
@@ -67629,18 +67697,6 @@ impl SseEncode for Vec<crate::api::studio::types::settings::BridgeRoleSettingsDt
     }
 }
 
-impl SseEncode for Vec<crate::api::studio::types::response::BridgeSessionCostsState> {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
-        <i32>::sse_encode(self.len() as _, serializer);
-        for item in self {
-            <crate::api::studio::types::response::BridgeSessionCostsState>::sse_encode(
-                item, serializer,
-            );
-        }
-    }
-}
-
 impl SseEncode for Vec<crate::api::studio::types::session_directory::BridgeSessionDirectoryRow> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -69455,6 +69511,18 @@ impl SseEncode for Option<crate::api::studio::types::response::BridgeSessionCost
         <bool>::sse_encode(self.is_some(), serializer);
         if let Some(value) = self {
             <crate::api::studio::types::response::BridgeSessionCostSnapshot>::sse_encode(
+                value, serializer,
+            );
+        }
+    }
+}
+
+impl SseEncode for Option<crate::api::studio::types::response::BridgeSessionCostsSource> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::api::studio::types::response::BridgeSessionCostsSource>::sse_encode(
                 value, serializer,
             );
         }

@@ -507,19 +507,14 @@ mod tests {
             record(&tx, &row).await?;
         }
         tx.commit().await?;
-        let read = store
-            .read_statistics(StatisticsReadRequest {
-                costs: false,
-                performance: true,
-            })
-            .await?;
-        let display = read.summary.unwrap();
+        let read = store.read_performance_statistics().await?;
+        let display = read.summary;
         let agy_display = display.iter().find(|row| row.account_id == "agy").unwrap();
         // ACP estimate with a configured model retains the pre-existing display rule.
         assert_eq!(agy_display.sample_count, 4);
         assert_eq!(agy_display.completion_tokens, 440);
         assert_eq!(agy_display.total_response_millis, 6_000);
-        let native = read.native_summary.unwrap();
+        let native = read.native_summary;
         let agy_native = native.iter().find(|row| row.account_id == "agy").unwrap();
         assert_eq!(agy_native.sample_count, 1);
         assert_eq!(agy_native.completion_tokens, 100);
@@ -530,7 +525,7 @@ mod tests {
             .unwrap();
         assert_eq!(legacy_native.sample_count, 1);
         assert_eq!(legacy_native.completion_tokens, 100);
-        let history = read.history.unwrap();
+        let history = read.history;
         let measured = history.iter().find(|row| row.call_id == "agy").unwrap();
         assert_eq!(measured.model_id, None);
         assert_eq!(measured.call_count, Some(3));
@@ -631,13 +626,9 @@ INSERT INTO performance_samples VALUES
         assert_eq!(known.completion_tokens, Some(100));
         assert!(
             store
-                .read_statistics(StatisticsReadRequest {
-                    costs: false,
-                    performance: true,
-                },)
+                .read_performance_statistics()
                 .await?
                 .summary
-                .expect("performance summary requested")
                 .is_empty()
         );
         store.close().await?;
@@ -645,13 +636,9 @@ INSERT INTO performance_samples VALUES
         assert_eq!(reopened.recent_performance_samples(100).await?.len(), 6);
         assert!(
             reopened
-                .read_statistics(StatisticsReadRequest {
-                    costs: false,
-                    performance: true,
-                },)
+                .read_performance_statistics()
                 .await?
                 .summary
-                .expect("performance summary requested")
                 .is_empty()
         );
         reopened.close().await?;
@@ -666,13 +653,9 @@ INSERT INTO performance_samples VALUES
         let store = CallsStore::open(&path).await?;
         assert!(
             store
-                .read_statistics(StatisticsReadRequest {
-                    costs: false,
-                    performance: true,
-                },)
+                .read_performance_statistics()
                 .await?
                 .summary
-                .expect("performance summary requested")
                 .is_empty(),
             "the previous statistics epoch is dropped, never converted"
         );
@@ -720,14 +703,7 @@ INSERT INTO performance_samples VALUES
              WHERE call_id IN ('a','b','c','d');",
             )
             .await?;
-        let summary = store
-            .read_statistics(StatisticsReadRequest {
-                costs: false,
-                performance: true,
-            })
-            .await?
-            .summary
-            .expect("performance summary requested");
+        let summary = store.read_performance_statistics().await?.summary;
         let flashes: Vec<_> = summary
             .iter()
             .filter(|row| row.account_id == "deepseek" && row.model_id == "deepseek-flash")
@@ -932,13 +908,9 @@ INSERT INTO performance_samples VALUES
         );
         assert!(
             upgraded
-                .read_statistics(StatisticsReadRequest {
-                    costs: false,
-                    performance: true,
-                },)
+                .read_performance_statistics()
                 .await?
                 .summary
-                .expect("performance summary requested")
                 .is_empty(),
             "previous-epoch log records never refill the bounded performance projection"
         );
@@ -1018,14 +990,7 @@ INSERT INTO performance_samples VALUES
         .await?;
         trim(&tx).await?;
         tx.commit().await?;
-        let summary = upgraded
-            .read_statistics(StatisticsReadRequest {
-                costs: false,
-                performance: true,
-            })
-            .await?
-            .summary
-            .expect("performance summary requested");
+        let summary = upgraded.read_performance_statistics().await?.summary;
         assert_eq!(summary.len(), 1, "new epoch samples are usable");
         assert_eq!(summary[0].completion_tokens, 200);
         assert_eq!(summary[0].total_response_millis, 1_000);

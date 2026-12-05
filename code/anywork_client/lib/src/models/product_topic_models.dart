@@ -617,9 +617,20 @@ final class ChildInteractionsChangedPayload extends ProductTopicEventPayload {
   final ChildInteractionsStateView state;
 }
 
+typedef SessionCostsSource = ({
+  String ownerEpoch,
+  String? sessionId,
+  bool archived,
+  BigInt ledgerRevision,
+  BigInt directoryRevision,
+  BigInt admittedTicket,
+  BigInt processedTicket,
+  BigInt writerStatusRevision,
+});
+
 /// 单个 root 会话的作用域费用状态。
 ///
-/// `cost == null` 是显式清除（例如归档后），调用方必须与“零费用”区分展示。
+/// `cost == null` 表示没有费用材料。相关会话是否存在可由源身份判断。
 class SessionCostsStateView {
   const SessionCostsStateView({
     required this.rootThreadId,
@@ -629,6 +640,7 @@ class SessionCostsStateView {
     this.statisticsGap = false,
     this.readFailed = false,
     this.cost,
+    this.source,
   });
 
   final String rootThreadId;
@@ -638,6 +650,7 @@ class SessionCostsStateView {
   final bool statisticsGap;
   final bool readFailed;
   final SessionCostView? cost;
+  final SessionCostsSource? source;
 
   @override
   bool operator ==(Object other) =>
@@ -649,6 +662,7 @@ class SessionCostsStateView {
           statisticsPending == other.statisticsPending &&
           statisticsGap == other.statisticsGap &&
           readFailed == other.readFailed &&
+          source == other.source &&
           cost == other.cost;
 
   @override
@@ -660,6 +674,7 @@ class SessionCostsStateView {
     statisticsGap,
     readFailed,
     cost,
+    source,
   );
 }
 

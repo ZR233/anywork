@@ -1085,25 +1085,12 @@ async fn statistics_reads_do_not_wait_for_the_jsonl_lease() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
     let lease = store.writer.log.lock().await;
-    let read = tokio::time::timeout(
-        Duration::from_secs(2),
-        store.read_statistics(StatisticsReadRequest {
-            costs: true,
-            performance: true,
-        }),
-    )
-    .await??;
-    assert!(read.costs.unwrap().is_empty());
-    assert!(read.history.unwrap().is_empty());
-    assert!(read.summary.unwrap().is_empty());
-    let read = store
-        .read_statistics(StatisticsReadRequest {
-            costs: true,
-            performance: false,
-        })
-        .await?;
-    assert!(read.history.is_none());
-    assert!(read.summary.is_none());
+    let read =
+        tokio::time::timeout(Duration::from_secs(2), store.read_performance_statistics()).await??;
+    assert!(read.history.is_empty());
+    assert!(read.summary.is_empty());
+    let (_, costs) = store.read_session_cost_rollup(Some("not-present")).await?;
+    assert!(costs.is_none());
     drop(lease);
     store.close().await?;
     Ok(())
@@ -1163,13 +1150,8 @@ async fn acp_text_performance_is_durable_and_stays_out_of_native_summary() -> Re
     );
     assert_eq!(ledger[0].try_get::<String>("", "session_id")?, "session-1");
     assert_eq!(ledger[0].try_get::<String>("", "agent_id")?, "agent-1");
-    let statistics = reopened
-        .read_statistics(StatisticsReadRequest {
-            costs: true,
-            performance: true,
-        })
-        .await?;
-    let history = statistics.history.unwrap();
+    let statistics = reopened.read_performance_statistics().await?;
+    let history = statistics.history;
     assert_eq!(history.len(), 1);
     assert_eq!(history[0].call_id, "acp:generation:1");
     assert_eq!(
@@ -1189,10 +1171,9 @@ async fn acp_text_performance_is_durable_and_stays_out_of_native_summary() -> Re
         (Some("session-1"), Some("agent-1"))
     );
     assert!(history[0].has_throughput_sample);
-    assert!(statistics.summary.unwrap().is_empty());
-    let rollups = statistics.costs.context("committed cost projection")?;
-    assert_eq!(rollups.len(), 1);
-    let rollup = &rollups[0];
+    assert!(statistics.summary.is_empty());
+    let (_, rollup) = reopened.read_session_cost_rollup(Some("session-1")).await?;
+    let rollup = rollup.context("committed cost projection")?;
     assert_eq!(rollup.root_thread_id, "session-1");
     for dimension in [&rollup.costs.standard, &rollup.costs.actual] {
         assert_eq!(

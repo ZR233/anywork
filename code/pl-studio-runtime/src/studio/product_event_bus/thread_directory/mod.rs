@@ -411,6 +411,23 @@ impl ProductEventBus {
             .map(|(session, agent)| (session.clone(), agent.clone()))
     }
 
+    /// Root eligibility and directory watermark from one committed cut.
+    pub(in crate::studio) fn session_cost_directory(
+        &self,
+        root_thread_id: &str,
+    ) -> (u64, Option<(String, bool)>) {
+        let index = self
+            .thread_index
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (revision, _) = self.revision(&self.revisions.thread);
+        let session = index
+            .directory_facts(root_thread_id)
+            .filter(|(session, agent)| session.root_agent_id == agent.agent_id)
+            .map(|(session, _)| (session.session_id.clone(), session.archived));
+        (revision, session)
+    }
+
     pub(in crate::studio) fn directory_member(
         &self,
         thread_id: &str,

@@ -2517,14 +2517,7 @@ mod storage_fault_tests {
                     "{id}"
                 );
             }
-            let summary = store
-                .read_statistics(StatisticsReadRequest {
-                    costs: false,
-                    performance: true,
-                })
-                .await?
-                .summary
-                .unwrap();
+            let summary = store.read_performance_statistics().await?.summary;
             assert_eq!(summary.len(), 1);
             assert_eq!(summary[0].requested_service_tier, None);
             assert_eq!(summary[0].sample_count, 2);
@@ -2827,15 +2820,7 @@ mod storage_fault_tests {
         )
         .await??;
         assert_eq!(
-            store
-                .read_statistics(StatisticsReadRequest {
-                    costs: false,
-                    performance: true,
-                },)
-                .await?
-                .summary
-                .expect("performance summary requested")[0]
-                .sample_count,
+            store.read_performance_statistics().await?.summary[0].sample_count,
             1
         );
         assert_legacy_costs_not_reclassified(&store, 3.0).await?;
@@ -2843,15 +2828,7 @@ mod storage_fault_tests {
         let reopened = CallsStore::open(&path).await?;
         assert!(!reopened.statistics_gap());
         assert_eq!(
-            reopened
-                .read_statistics(StatisticsReadRequest {
-                    costs: false,
-                    performance: true,
-                },)
-                .await?
-                .summary
-                .expect("performance summary requested")[0]
-                .sample_count,
+            reopened.read_performance_statistics().await?.summary[0].sample_count,
             1
         );
         assert_legacy_costs_not_reclassified(&reopened, 3.0).await?;

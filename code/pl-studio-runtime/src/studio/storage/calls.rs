@@ -239,18 +239,11 @@ pub(crate) struct CallAgentProgress {
     pub(crate) gap: bool,
 }
 
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct StatisticsReadRequest {
-    pub(crate) costs: bool,
-    pub(crate) performance: bool,
-}
-
-/// Requested materials come from one short SQLite read transaction, not the JSONL writer lock.
-pub(crate) struct CallsStatisticsRead {
-    pub(crate) costs: Option<Vec<SessionCostRollup>>,
-    pub(crate) history: Option<Vec<PerformanceSampleRow>>,
-    pub(crate) summary: Option<Vec<PerformanceSummaryRow>>,
-    pub(crate) native_summary: Option<Vec<PerformanceSummaryRow>>,
+/// Performance materials captured in one short SQLite read transaction.
+pub(crate) struct PerformanceStatisticsRead {
+    pub(crate) history: Vec<PerformanceSampleRow>,
+    pub(crate) summary: Vec<PerformanceSummaryRow>,
+    pub(crate) native_summary: Vec<PerformanceSummaryRow>,
 }
 
 mod batch;
@@ -352,7 +345,7 @@ impl CallsWriter {
         #[cfg(feature = "benchmarks")]
         self.observation.queue(queue.len(), queue.bytes);
         drop(queue);
-        if attributed {
+        if attributed || ticket.saturating_sub(1) <= *self.processed_ticket.borrow() {
             self.materials.send_modify(|_| {});
         }
         self.work_notify.notify_one();
@@ -1116,43 +1109,35 @@ impl CallsStore {
         Ok(projection)
     }
 
-    pub(crate) async fn read_statistics(
+    pub(crate) async fn read_session_cost_rollup(
         &self,
-        request: StatisticsReadRequest,
-    ) -> Result<CallsStatisticsRead> {
-        let tx = self.writer.db.begin().await?;
-        let costs = if request.costs {
-            Some(
-                summary::read_rollups(
-                    &tx,
-                    #[cfg(feature = "benchmarks")]
-                    &self.writer.observation,
-                )
-                .await?,
-            )
-        } else {
-            None
-        };
-        let (history, summary, native_summary) = if request.performance {
+        session_id: Option<&str>,
+    ) -> Result<(u64, Option<SessionCostRollup>)> {
+        summary::read_session_rollup(
+            &self.writer.db,
+            session_id,
             #[cfg(feature = "benchmarks")]
-            {
-                self.writer.observation.recent_read_started();
-                self.writer
-                    .observation
-                    .increment(observation::Metric::RecentIndexSql);
-                self.writer
-                    .observation
-                    .increment(observation::Metric::PerformanceSummarySql);
-            }
-            let history = performance::read_history(&tx, PERFORMANCE_SAMPLE_LIMIT as u32).await?;
-            let (summary, native_summary) = performance::read_summary(&tx).await?;
-            (Some(history), Some(summary), Some(native_summary))
-        } else {
-            (None, None, None)
-        };
+            &self.writer.observation,
+        )
+        .await
+    }
+
+    pub(crate) async fn read_performance_statistics(&self) -> Result<PerformanceStatisticsRead> {
+        let tx = self.writer.db.begin().await?;
+        #[cfg(feature = "benchmarks")]
+        {
+            self.writer.observation.recent_read_started();
+            self.writer
+                .observation
+                .increment(observation::Metric::RecentIndexSql);
+            self.writer
+                .observation
+                .increment(observation::Metric::PerformanceSummarySql);
+        }
+        let history = performance::read_history(&tx, PERFORMANCE_SAMPLE_LIMIT as u32).await?;
+        let (summary, native_summary) = performance::read_summary(&tx).await?;
         tx.commit().await?;
-        Ok(CallsStatisticsRead {
-            costs,
+        Ok(PerformanceStatisticsRead {
             history,
             summary,
             native_summary,

@@ -50,7 +50,7 @@ pub(in crate::studio::runtime) struct PullObservation<S, M> {
 
 pub(in crate::studio::runtime) struct PullGate<S, M> {
     pub(in crate::studio::runtime) signal: Option<S>,
-    initial: bool,
+    needs_read: bool,
     pub(in crate::studio::runtime) last: M,
 }
 
@@ -64,7 +64,7 @@ impl<S, M> PullObservation<S, M> {
             cancellation,
             gate: Mutex::new(PullGate {
                 signal: Some(signal),
-                initial: true,
+                needs_read: true,
                 last,
             }),
         }
@@ -117,7 +117,39 @@ impl<S: PullSignal, M: Send> PullObservation<S, M> {
             if !gate.ready(&self.cancellation).await {
                 return Ok(None);
             }
+            gate.needs_read = false;
             match step(&mut gate.last)? {
+                PullStep::Deliver(frame) => return Ok(Some(frame)),
+                PullStep::WaitAgain => continue,
+            }
+        }
+    }
+
+    /// The awaited read owns the single-flight gate. An error or a dropped future leaves the
+    /// next caller responsible for rereading the consumed notification.
+    pub(in crate::studio::runtime) async fn next_async<T, V, F>(
+        &self,
+        busy: StudioError,
+        mut read: impl FnMut(&M) -> F,
+        mut adopt: impl FnMut(&mut M, V) -> PullStep<T>,
+    ) -> Result<Option<T>>
+    where
+        F: Future<Output = Result<V>>,
+    {
+        if self.cancellation.is_cancelled() {
+            return Ok(None);
+        }
+        let mut gate = self.gate.try_lock().map_err(|_| busy)?;
+        loop {
+            if !gate.ready(&self.cancellation).await {
+                return Ok(None);
+            }
+            let value = read(&gate.last).await?;
+            if self.cancellation.is_cancelled() {
+                return Ok(None);
+            }
+            gate.needs_read = false;
+            match adopt(&mut gate.last, value) {
                 PullStep::Deliver(frame) => return Ok(Some(frame)),
                 PullStep::WaitAgain => continue,
             }
@@ -133,7 +165,7 @@ impl<S: PullSignal, M> PullGate<S, M> {
         if cancellation.is_cancelled() {
             return false;
         }
-        if !self.initial {
+        if !self.needs_read {
             let Some(signal) = self.signal.as_mut() else {
                 return false;
             };
@@ -143,11 +175,94 @@ impl<S: PullSignal, M> PullGate<S, M> {
                 changed = signal.changed() => if changed.is_err() { return false; },
             }
         }
-        self.initial = false;
+        self.needs_read = true;
         if let Some(signal) = self.signal.as_mut() {
             // Consume before the owner read so a mutation during that read stays pending.
             signal.mark_current();
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use tokio::sync::{Notify, oneshot};
+
+    struct TestSignal(watch::Receiver<()>);
+
+    impl PullSignal for TestSignal {
+        async fn changed(&mut self) -> Result<(), watch::error::RecvError> {
+            self.0.changed().await
+        }
+
+        fn mark_current(&mut self) {
+            self.0.borrow_and_update();
+        }
+    }
+
+    fn busy() -> StudioError {
+        StudioError::new(
+            crate::StudioErrorCode::Busy,
+            "read is already in progress",
+            true,
+        )
+    }
+
+    #[tokio::test]
+    async fn cancelled_read_keeps_the_consumed_signal_and_close_joins_an_admitted_read()
+    -> Result<()> {
+        let (_updates, receiver) = watch::channel(());
+        let observation = Arc::new(PullObservation::open(
+            TestSignal(receiver),
+            (),
+            CancellationToken::new(),
+        ));
+        let reached = Notify::new();
+        let observed = observation.clone();
+        let mut cancelled = Box::pin(observed.next_async(
+            busy(),
+            |_| async {
+                reached.notify_one();
+                std::future::pending::<Result<i32>>().await
+            },
+            |_, value| PullStep::Deliver(value),
+        ));
+        tokio::select! {
+            () = reached.notified() => {},
+            result = &mut cancelled => panic!("initial read completed early: {result:?}"),
+        }
+        drop(cancelled);
+
+        let (started_tx, started_rx) = oneshot::channel();
+        let started = Mutex::new(Some(started_tx));
+        let leave = Arc::new(Notify::new());
+        let read = tokio::spawn({
+            let leave = leave.clone();
+            let observation = observation.clone();
+            async move {
+                observation
+                    .next_async(
+                        busy(),
+                        |_| async {
+                            started.lock().await.take().unwrap().send(()).unwrap();
+                            leave.notified().await;
+                            Ok(42)
+                        },
+                        |_, value| PullStep::Deliver(value),
+                    )
+                    .await
+            }
+        });
+        // There was no new notification after dropping the first read.
+        tokio::time::timeout(std::time::Duration::from_secs(5), started_rx).await??;
+        observation.request_close();
+        let mut closing = Box::pin(observation.close());
+        assert!(futures::poll!(&mut closing).is_pending());
+        leave.notify_one();
+        assert_eq!(read.await??, None);
+        closing.await?;
+        Ok(())
     }
 }

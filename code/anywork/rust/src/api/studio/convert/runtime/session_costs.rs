@@ -1,5 +1,6 @@
 use crate::api::studio::types::{
-    BridgePurposeCostSnapshot, BridgeSessionCostSnapshot, BridgeSessionCostsState,
+    BridgePurposeCostSnapshot, BridgeSessionCostSnapshot, BridgeSessionCostsSource,
+    BridgeSessionCostsState,
 };
 
 pub(crate) fn bridge_session_costs_state(
@@ -12,6 +13,16 @@ pub(crate) fn bridge_session_costs_state(
         statistics_pending: value.statistics_pending,
         statistics_gap: value.statistics_gap,
         read_failed: value.read_failed,
+        source: value.source.map(|source| BridgeSessionCostsSource {
+            owner_epoch: source.owner_epoch,
+            session_id: source.session_id,
+            archived: source.archived,
+            ledger_revision: source.ledger_revision,
+            directory_revision: source.directory_revision,
+            admitted_ticket: source.admitted_ticket,
+            processed_ticket: source.processed_ticket,
+            writer_status_revision: source.writer_status_revision,
+        }),
         cost: value.cost.map(|cost| BridgeSessionCostSnapshot {
             root_thread_id: cost.root_thread_id,
             purpose_costs: cost
@@ -49,6 +60,7 @@ mod tests {
             statistics_gap: true,
             read_failed: false,
             cost: Some(cost),
+            source: None,
         });
         assert_eq!(bridge.revision, u64::MAX);
         assert!(bridge.statistics_gap);

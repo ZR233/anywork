@@ -22,7 +22,7 @@ import 'thread_stream.dart';
 import 'updater.dart';
 part 'response.freezed.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 class ArchiveThreadResult {
   final String archivedRootId;
@@ -637,6 +637,53 @@ class BridgeSessionCostSnapshot {
           costs == other.costs;
 }
 
+class BridgeSessionCostsSource {
+  final String ownerEpoch;
+  final String? sessionId;
+  final bool archived;
+  final BigInt ledgerRevision;
+  final BigInt directoryRevision;
+  final BigInt admittedTicket;
+  final BigInt processedTicket;
+  final BigInt writerStatusRevision;
+
+  const BridgeSessionCostsSource({
+    required this.ownerEpoch,
+    this.sessionId,
+    required this.archived,
+    required this.ledgerRevision,
+    required this.directoryRevision,
+    required this.admittedTicket,
+    required this.processedTicket,
+    required this.writerStatusRevision,
+  });
+
+  @override
+  int get hashCode =>
+      ownerEpoch.hashCode ^
+      sessionId.hashCode ^
+      archived.hashCode ^
+      ledgerRevision.hashCode ^
+      directoryRevision.hashCode ^
+      admittedTicket.hashCode ^
+      processedTicket.hashCode ^
+      writerStatusRevision.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BridgeSessionCostsSource &&
+          runtimeType == other.runtimeType &&
+          ownerEpoch == other.ownerEpoch &&
+          sessionId == other.sessionId &&
+          archived == other.archived &&
+          ledgerRevision == other.ledgerRevision &&
+          directoryRevision == other.directoryRevision &&
+          admittedTicket == other.admittedTicket &&
+          processedTicket == other.processedTicket &&
+          writerStatusRevision == other.writerStatusRevision;
+}
+
 /// 一个根会话的作用域费用事实；`cost == null` 是显式清除，不是零费用。
 class BridgeSessionCostsState {
   final String rootThreadId;
@@ -646,6 +693,7 @@ class BridgeSessionCostsState {
   final bool statisticsGap;
   final bool readFailed;
   final BridgeSessionCostSnapshot? cost;
+  final BridgeSessionCostsSource? source;
 
   const BridgeSessionCostsState({
     required this.rootThreadId,
@@ -655,6 +703,7 @@ class BridgeSessionCostsState {
     required this.statisticsGap,
     required this.readFailed,
     this.cost,
+    this.source,
   });
 
   @override
@@ -665,7 +714,8 @@ class BridgeSessionCostsState {
       statisticsPending.hashCode ^
       statisticsGap.hashCode ^
       readFailed.hashCode ^
-      cost.hashCode;
+      cost.hashCode ^
+      source.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -678,7 +728,8 @@ class BridgeSessionCostsState {
           statisticsPending == other.statisticsPending &&
           statisticsGap == other.statisticsGap &&
           readFailed == other.readFailed &&
-          cost == other.cost;
+          cost == other.cost &&
+          source == other.source;
 }
 
 class BridgeSettingsConfigSnapshotDto {
@@ -915,7 +966,6 @@ class BridgeStudioStateSnapshot {
   final BridgeLspStateSnapshot lsp;
   final List<BridgeSkillsStateSnapshot> skillsByProject;
   final BridgeThreadModeCatalogSnapshot threadModeCatalog;
-  final List<BridgeSessionCostsState> sessionCosts;
   final BridgeUpdaterStateSnapshot updater;
   final BridgePersistenceStateSnapshot persistence;
   final BridgePersistenceQueueStateSnapshot persistenceQueue;
@@ -934,7 +984,6 @@ class BridgeStudioStateSnapshot {
     required this.lsp,
     required this.skillsByProject,
     required this.threadModeCatalog,
-    required this.sessionCosts,
     required this.updater,
     required this.persistence,
     required this.persistenceQueue,
@@ -955,7 +1004,6 @@ class BridgeStudioStateSnapshot {
       lsp.hashCode ^
       skillsByProject.hashCode ^
       threadModeCatalog.hashCode ^
-      sessionCosts.hashCode ^
       updater.hashCode ^
       persistence.hashCode ^
       persistenceQueue.hashCode ^
@@ -978,7 +1026,6 @@ class BridgeStudioStateSnapshot {
           lsp == other.lsp &&
           skillsByProject == other.skillsByProject &&
           threadModeCatalog == other.threadModeCatalog &&
-          sessionCosts == other.sessionCosts &&
           updater == other.updater &&
           persistence == other.persistence &&
           persistenceQueue == other.persistenceQueue &&

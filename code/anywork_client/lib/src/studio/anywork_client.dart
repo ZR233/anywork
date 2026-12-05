@@ -534,8 +534,6 @@ class AnyworkClient {
   Iterable<ThreadLspStore> get ownedThreadLsp =>
       List.unmodifiable(_threadLsp.values);
   Iterable<SkillsStore> get ownedSkills => List.unmodifiable(_skills.values);
-  Iterable<SessionCostsStore> get ownedSessionCosts =>
-      List.unmodifiable(_sessionCosts.values);
   Iterable<ChildInteractionStore> get ownedChildInteractions =>
       List.unmodifiable(_childInteractions.values);
   List<ProductTopic> get applicationTopics =>
@@ -562,6 +560,23 @@ class AnyworkClient {
         rootThreadId,
         () => _mirror(() => SessionCostsStore(rootThreadId)),
       );
+
+  void applySessionCosts(SessionCostsStateView state) {
+    final epoch = state.source?.ownerEpoch;
+    if (epoch != null &&
+        _runtimeOwnerEpoch != null &&
+        epoch != _runtimeOwnerEpoch) {
+      return;
+    }
+    _sessionCosts[state.rootThreadId]?.apply(state);
+  }
+
+  void retireSessionCosts(String rootThreadId) {
+    final owner = _sessionCosts.remove(rootThreadId);
+    if (owner == null) return;
+    owner.retire();
+  }
+
   ChildInteractionStore childInteractions(String hostThreadId) =>
       _childInteractions.putIfAbsent(
         hostThreadId,
@@ -755,12 +770,10 @@ class AnyworkClient {
   void retryResource(ProductTopic topic) {
     _ensureOpen();
     final selected = selection.state;
-    final selectedSession = threadDirectory
-        .observedThread(selected.selectedThreadId ?? '')
-        ?.sessionId;
+    final selectedRoot = _rootForSelection(selected.selectedThreadId);
     if (topic is SkillsTopic &&
             topic.workspaceId == selected.selectedProjectId ||
-        topic is SessionCostsTopic && topic.rootThreadId == selectedSession) {
+        topic is SessionCostsTopic && topic.rootThreadId == selectedRoot) {
       // Admission may have failed before a topic owner existed. Retry logical
       // demand here rather than asking an observer to create that owner.
       _selectionChanged(selected);
@@ -878,6 +891,10 @@ class AnyworkClient {
         modelCatalogLoaded = false;
         modelCatalogRevision = 0;
         settings.resetForOwner();
+        for (final entry in List.of(_sessionCosts.entries)) {
+          entry.value.resetForOwner();
+          channels.retryTopic(SessionCostsTopic(rootThreadId: entry.key));
+        }
         settingsWrites.requireOwner(owner);
       }
     } finally {
@@ -904,9 +921,6 @@ class AnyworkClient {
     for (final entry in snapshot.skillsByProject.entries) {
       skills(entry.key).apply(entry.value);
     }
-    for (final entry in snapshot.sessionCostsByRoot.entries) {
-      sessionCosts(entry.key).apply(entry.value);
-    }
     if (selection.state.selectedProjectId == null &&
         selection.state.selectedThreadId == null) {
       selection.restoreStartup(
@@ -922,19 +936,21 @@ class AnyworkClient {
   StudioThread? findThread(String id) =>
       conversations.sessionState(id)?.workspace?.thread;
 
+  String? _rootForSelection(String? threadId) {
+    return AgentDirectoryQueries.rootThreadId(
+      threadId: threadId,
+      agents: project.state.agents?.values ?? const [],
+      rows: [
+        if (threadDirectory.observedThread(threadId ?? '') case final row?) row,
+      ],
+    );
+  }
+
   void _selectionChanged(SelectionStoreState next) {
     if (_closed) return;
     final workspaceId = next.selectedProjectId;
-    final sessionId = AgentDirectoryQueries.sessionId(
-      threadId: next.selectedThreadId,
-      agents: project.state.agents?.values ?? const [],
-      rows: [
-        if (threadDirectory.observedThread(next.selectedThreadId ?? '')
-            case final row?)
-          row,
-      ],
-    );
-    final topicKey = '$workspaceId/$sessionId';
+    final rootThreadId = _rootForSelection(next.selectedThreadId);
+    final topicKey = '$workspaceId/$rootThreadId';
     if (_selectionTopicKey != topicKey) {
       final previous = _selectionTopics;
       _selectionTopics = null;
@@ -954,7 +970,8 @@ class AnyworkClient {
           'selection-topics',
           () => channels.acquireTopics([
             if (workspaceId != null) SkillsTopic(workspaceId: workspaceId),
-            if (sessionId != null) SessionCostsTopic(rootThreadId: sessionId),
+            if (rootThreadId != null)
+              SessionCostsTopic(rootThreadId: rootThreadId),
           ]),
         );
         if (!identical(_selectionTopicResources, resources)) return;
@@ -1074,6 +1091,9 @@ class AnyworkClient {
         _joinOwner('bootstrap', boot, budget),
     ];
     await Future.wait(work);
+    for (final root in List.of(_sessionCosts.keys)) {
+      retireSessionCosts(root);
+    }
     _applicationTopics = null;
     _selectionTopics = null;
     _releaseMirrorsIfResolved();

@@ -28,7 +28,6 @@ pub struct BridgeStudioStateSnapshot {
     pub lsp: BridgeLspStateSnapshot,
     pub skills_by_project: Vec<BridgeSkillsStateSnapshot>,
     pub thread_mode_catalog: BridgeThreadModeCatalogSnapshot,
-    pub session_costs: Vec<BridgeSessionCostsState>,
     pub updater: BridgeUpdaterStateSnapshot,
     pub persistence: BridgePersistenceStateSnapshot,
     pub persistence_queue: BridgePersistenceQueueStateSnapshot,
@@ -46,6 +45,20 @@ pub struct BridgeSessionCostsState {
     pub statistics_gap: bool,
     pub read_failed: bool,
     pub cost: Option<BridgeSessionCostSnapshot>,
+    pub source: Option<BridgeSessionCostsSource>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BridgeSessionCostsSource {
+    pub owner_epoch: String,
+    pub session_id: Option<String>,
+    pub archived: bool,
+    pub ledger_revision: u64,
+    pub directory_revision: u64,
+    pub admitted_ticket: u64,
+    pub processed_ticket: u64,
+    pub writer_status_revision: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

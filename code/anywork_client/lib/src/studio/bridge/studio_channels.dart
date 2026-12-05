@@ -106,6 +106,10 @@ class StudioChannels {
     ProductTopicConnectionStateView? view,
   ) {
     if (_disposed) return;
+    if (view == null && topic is SessionCostsTopic) {
+      _client.retireSessionCosts(topic.rootThreadId);
+      return;
+    }
     _applyTransport(topic, DomainSyncStatus.fromConnection(view));
   }
 
@@ -244,7 +248,7 @@ class StudioChannels {
       case ThreadModeCatalogBaseline(:final state):
         _client.modeCatalog.apply(state);
       case SessionCostsBaseline(:final state):
-        _client.existingSessionCosts(state.rootThreadId)?.apply(state);
+        _client.applySessionCosts(state);
       case ChildInteractionsBaseline(:final state):
         _client.existingChildInteractions(state.hostThreadId)?.accept(state);
       case UpdaterBaseline(:final state):
@@ -298,7 +302,7 @@ class StudioChannels {
       case ThreadModeCatalogChangedPayload(:final state):
         _client.modeCatalog.apply(state);
       case SessionCostsChangedPayload(:final state):
-        _client.existingSessionCosts(state.rootThreadId)?.apply(state);
+        _client.applySessionCosts(state);
       case ChildInteractionsChangedPayload(:final state):
         _client.existingChildInteractions(state.hostThreadId)?.accept(state);
       case UpdaterStateChangedPayload(:final state):

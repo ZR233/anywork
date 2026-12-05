@@ -63,15 +63,23 @@ pub(crate) async fn product_events(
         .clone()
         .try_acquire_owned()
         .map_err(|_| ApiError::overloaded())?;
+    let shutdown = state.shutdown.child_token();
     let mut events = state
         .runtime
-        .subscribe_product_topic(topic)
+        .subscribe_product_topic_until(topic, shutdown.clone())
         .await
         .map_err(ApiError::from)?;
-    let shutdown = state.shutdown.clone();
     let has_cursor = headers.contains_key("last-event-id");
     let resync = topic_resync_path(events.topic());
-    let (sender, receiver) = mpsc::channel(64);
+    let capacity = if matches!(
+        events.topic(),
+        pl_studio_runtime::StudioProductTopic::SessionCosts { .. }
+    ) {
+        1
+    } else {
+        64
+    };
+    let (sender, receiver) = mpsc::channel(capacity);
     tokio::spawn(async move {
         let _permit = permit;
         if has_cursor
@@ -89,9 +97,14 @@ pub(crate) async fn product_events(
             return;
         }
         loop {
+            let mut next = std::pin::pin!(events.recv());
             let frame = tokio::select! {
-                _ = shutdown.cancelled() => break,
-                frame = events.recv() => match frame {
+                _ = sender.closed() => {
+                    shutdown.cancel();
+                    let _ = next.await;
+                    break;
+                }
+                frame = &mut next => match frame {
                     Ok(Some(frame)) => frame,
                     Ok(None) | Err(_) => break,
                 },

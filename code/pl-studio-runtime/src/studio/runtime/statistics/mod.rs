@@ -18,6 +18,7 @@ mod agent_projection;
 pub(crate) mod global_projection;
 mod ingress;
 mod native;
+mod session_costs;
 mod sink;
 #[cfg(test)]
 mod tests;
@@ -40,6 +41,7 @@ use crate::studio::storage::calls::{CallAgentKey, CallsStore, ThreadAgentMapping
 use crate::studio::{ProductEventBus, StudioStore};
 
 pub(crate) use global_projection::GlobalStatisticsProjection;
+pub(super) use session_costs::SessionCostsObservation;
 pub(crate) use sink::StatisticsSink;
 
 use agent_projection::{AgentProjection, Publication, cold_snapshot, fold_material, storage_key};

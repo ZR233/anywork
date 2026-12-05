@@ -659,10 +659,6 @@ impl StudioRuntime {
             ]))
             .await?;
         self.archive_published(&mut archive).await?;
-        self.statistics
-            .global()
-            .settle_directory_change(false)
-            .await?;
         Ok(Some(ArchiveThreadCommandReply {
             result: StudioArchiveThreadResult {
                 archived_root_id: thread.agent.thread_id,
@@ -712,10 +708,6 @@ impl StudioRuntime {
             .product_events
             .commit_session_update(baseline, restored_session)
             .await?;
-        self.statistics
-            .global()
-            .refresh_directory_visibility()
-            .await;
         let restored = self
             .agent_facility
             .product_events

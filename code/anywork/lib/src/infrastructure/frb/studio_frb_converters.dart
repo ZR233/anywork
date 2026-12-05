@@ -700,10 +700,6 @@ StudioBootstrap studioBootstrapFromFrbSnapshot(
       value.persistenceQueue,
     ),
     agentProfilesState: _agentProfilesStateFromFrb(value.agentProfiles),
-    sessionCostsByRoot: {
-      for (final session in value.sessionCosts)
-        session.rootThreadId: _sessionCostsStateFromFrb(session),
-    },
     selectedProjectId: null,
     selectedThreadId: null,
   );
@@ -873,7 +869,7 @@ ResourceStamp _resourceStampFromFrb(frb_command.BridgeResourceStamp value) =>
       revision: value.revision.toInt(),
     );
 
-/// A null cost clears the session projection; it does not mean known zero.
+/// A null cost carries no fee material.
 SessionCostsStateView _sessionCostsStateFromFrb(
   frb.BridgeSessionCostsState value,
 ) {
@@ -885,6 +881,19 @@ SessionCostsStateView _sessionCostsStateFromFrb(
     statisticsPending: value.statisticsPending,
     statisticsGap: value.statisticsGap,
     readFailed: value.readFailed,
+    source: switch (value.source) {
+      final source? => (
+        ownerEpoch: source.ownerEpoch,
+        sessionId: source.sessionId,
+        archived: source.archived,
+        ledgerRevision: source.ledgerRevision,
+        directoryRevision: source.directoryRevision,
+        admittedTicket: source.admittedTicket,
+        processedTicket: source.processedTicket,
+        writerStatusRevision: source.writerStatusRevision,
+      ),
+      null => null,
+    },
     cost: switch (value.cost) {
       final cost? => SessionCostView(
         rootThreadId: cost.rootThreadId,
