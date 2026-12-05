@@ -350,6 +350,10 @@ mod nested_cancel {
             encoded["cancellationCause"],
             serde_json::json!({
                 "kind": "invocation",
+                "diagnostic": {
+                    "code": "execution_failed",
+                    "message": "child stopped with observed output",
+                },
                 "source": ["child stopped with observed output"],
             })
         );
@@ -364,6 +368,10 @@ mod nested_cancel {
         let cause = restored.cancellation_cause.unwrap();
         assert_eq!(cause.kind(), any_agent::tool::ToolFailureKind::Invocation);
         assert_eq!(cause.to_string(), "child stopped with observed output");
+        assert_eq!(
+            cause.diagnostic().message,
+            "child stopped with observed output"
+        );
         assert!(cause.observed_output().is_none());
 
         let mut older = encoded;

@@ -11,10 +11,13 @@ use crate::{
         },
     },
 };
-use pl_agent_tool::{DefinitionError, InputFormat, ToolDefinition};
+use pl_agent_tool::{
+    BindingKind, DefinitionError, InputFormat, MAX_TOOL_SUMMARY_CHARS, ToolDefinition,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 
 const NAME: &str = "discover_tools";
@@ -23,7 +26,7 @@ const NAME: &str = "discover_tools";
 pub struct DiscoverTools;
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
-#[serde(untagged, deny_unknown_fields)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 #[schemars(transform = object_union)]
 pub enum DiscoveryInput {
     Details {
@@ -119,7 +122,7 @@ pub enum DiscoveryResult<'a> {
 pub struct ListedTool<'a> {
     pub id: &'a str,
     pub name: &'a str,
-    pub summary: &'a str,
+    pub summary: Cow<'a, str>,
 }
 
 #[derive(Serialize, schemars::JsonSchema)]
@@ -163,7 +166,9 @@ impl DiscoverTools {
 
 impl pl_agent_tool::typed::TypedTool for DiscoverTools {
     const NAME: &'static str = NAME;
-    const DESCRIPTION: &'static str = r#"Inspect authorized Program tools. For known IDs, request their exact Lua calls and schemas together, for example {"ids":["exec","apply_patch"]} (1–20 IDs). Use a short ID or name substring for unknown IDs; search returns summaries. Once you have the exact call form and schema, invoke it in run_code. In Lua, check optional result fields before use; for built-in tools with nullable projection contracts and proc.* results, absent optional fields are nil. Reuse that discovery until the needed tool or available catalog changes."#;
+    const DESCRIPTION: &'static str = r#"Find authorized tools and their Lua invocation.
+
+Call this tool directly before run_code. Browse with {"op":"list","query":"skill"}, or load exact calls and input schemas with {"op":"details","ids":["exec","apply_patch"]}. Copy the returned call into run_code. Awaited tools return their results directly."#;
     type Args = DiscoveryInput;
     type Context = CallContext;
     type Output = ToolOutput;
@@ -222,16 +227,29 @@ pub(crate) fn discover(
             });
             let start = super::page_start(cursor.as_deref(), &generation, catalog.len())?;
             let end = (start + limit).min(catalog.len());
-            let tools = catalog[start..end].iter().map(|entry| {
-                let definition = &entry.declaration.definition;
-                let line = definition.description().trim().lines().next().unwrap_or_default();
-                let summary = match line.char_indices().nth(120) {
-                    Some((end, _)) => format!("{}…", &line[..end]),
-                    None => line.to_owned(),
-                };
-                json!({"id": entry.declaration.tool_id, "name": definition.name(), "summary": summary})
-            }).collect::<Vec<_>>();
-            json!({"tools": tools, "nextCursor": (end < catalog.len()).then(|| format!("{generation}:{end}"))})
+            let tools = catalog[start..end]
+                .iter()
+                .map(|entry| {
+                    let definition = &entry.declaration.definition;
+                    let summary = definition.summary();
+                    let summary = match summary.char_indices().nth(MAX_TOOL_SUMMARY_CHARS) {
+                        Some((end, _)) => {
+                            let marker = summary.floor_char_boundary(end - 1);
+                            Cow::Owned(format!("{}…", &summary[..marker]))
+                        }
+                        None => Cow::Borrowed(summary),
+                    };
+                    ListedTool {
+                        id: &entry.declaration.tool_id,
+                        name: definition.name(),
+                        summary,
+                    }
+                })
+                .collect::<Vec<_>>();
+            DiscoveryResult::List {
+                tools,
+                next_cursor: (end < catalog.len()).then(|| format!("{generation}:{end}")),
+            }
         }
         DiscoveryInput::Details { ids } => {
             if ids.is_empty() || ids.len() > 20 || ids.iter().any(String::is_empty) {
@@ -245,13 +263,18 @@ pub(crate) fn discover(
                     .binary_search_by_key(&id.as_str(), |entry| entry.declaration.tool_id.as_str())
                 {
                     Ok(index) => tools.push(SelectedTool::from(catalog[index])),
-                    Err(_) => unavailable.push(id),
+                    Err(_) => unavailable.push(id.clone()),
                 }
             }
-            json!({"tools": tools, "unavailableIds": unavailable})
+            DiscoveryResult::Details {
+                tools,
+                unavailable_ids: unavailable,
+            }
         }
     };
-    Ok(ToolOutput::json(result))
+    serde_json::to_value(result)
+        .map(ToolOutput::json)
+        .map_err(ToolError::new)
 }
 
 impl<'a> From<&'a ToolCatalogEntry> for SelectedTool<'a> {
@@ -289,6 +312,17 @@ fn schema_object(schema: &Value) -> &Map<String, Value> {
 
 pub const EXTERNAL_MCP_PREFIX: &str = "mcp__";
 
+/// Determines the binding used by both discovery and Lua execution.
+pub fn binding_kind(definition: &ToolDefinition) -> BindingKind {
+    match definition.input() {
+        InputFormat::JsonSchema(_) if definition.name().starts_with(EXTERNAL_MCP_PREFIX) => {
+            BindingKind::McpJson
+        }
+        InputFormat::JsonSchema(_) => BindingKind::JsonValue,
+        InputFormat::Text | InputFormat::Grammar { .. } => BindingKind::Text,
+    }
+}
+
 /// Lua invocation text derived from the same input format as the execution binding.
 pub fn call_form(definition: &ToolDefinition) -> String {
     let name = definition.name();
@@ -302,12 +336,10 @@ pub fn call_form(definition: &ToolDefinition) -> String {
         }
     }
     key.push('"');
-    match definition.input() {
-        InputFormat::JsonSchema(_) if name.starts_with(EXTERNAL_MCP_PREFIX) => {
-            format!("mcp.call({key}, json_text)")
-        }
-        InputFormat::JsonSchema(_) => format!("tools[{key}](args)"),
-        InputFormat::Text | InputFormat::Grammar { .. } => format!("tools[{key}](text)"),
+    match binding_kind(definition) {
+        BindingKind::McpJson => format!("mcp.call({key}, json_text)"),
+        BindingKind::JsonValue => format!("tools[{key}](args)"),
+        BindingKind::Text => format!("tools[{key}](text)"),
     }
 }
 

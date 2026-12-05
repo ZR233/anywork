@@ -39,7 +39,7 @@ fn script() -> Vec<Step> {
         tool_reply(
             "discover_tools",
             "empty-discovery",
-            json!({"query":"refresh_mcp"}),
+            json!({"op":"list","query":"refresh_mcp"}),
         ),
     )];
     after(
@@ -272,7 +272,7 @@ fn reconnect_script() -> Vec<Step> {
         tool_reply(
             "discover_tools",
             "reconnect-discovery",
-            json!({"query":"reconnect_mcp"}),
+            json!({"op":"list","query":"reconnect_mcp"}),
         ),
     )];
     after(

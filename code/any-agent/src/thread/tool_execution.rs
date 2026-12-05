@@ -59,7 +59,7 @@ pub(super) fn model_delivery_context(
     }
     let mut content = output.content().to_vec();
     if let ToolOutcome::Failed(error) = outcome {
-        let diagnostic = error.to_string();
+        let diagnostic = error.diagnostic().to_string();
         if !content.iter().any(
             |item| matches!(item, ContextContent::Text { text } if text.as_ref() == diagnostic),
         ) {
@@ -85,7 +85,7 @@ pub(super) struct ToolCapacityUnavailable(#[source] pub(super) cold::ColdStoreEr
 
 pub(crate) fn control_error(error: &ToolError, not_started: bool) -> ToolOutput {
     ToolOutput::json(serde_json::json!({
-        "error": {"code": error.control_error_code(), "message": error.to_string()},
+        "error": error.diagnostic(),
         "notStarted": not_started,
     }))
 }

@@ -126,21 +126,28 @@ pub struct ModelDescriptor {
     #[serde(default = "enabled_by_default")]
     pub enabled: bool,
     pub display_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub max_context_window: Option<u64>,
     pub context: ModelContextResolution,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub max_output_tokens: Option<u64>,
     pub transport: ModelTransportDescriptor,
     pub capabilities: ModelCapabilitiesDto,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<ModelReasoningDescriptor>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service_tiers: Option<ModelServiceTierParameterDescriptor>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub standard_pricing: Option<ModelPricingDto>,
     #[schemars(with = "serde_json::Value")]
     #[schema(schema_with = billing_policy_schema)]
     pub billing_policy: crate::model::BillingPolicy,
     pub billing_policy_explicit: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub account_pricing: Option<ModelPricingDto>,
 }
 

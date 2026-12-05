@@ -41,8 +41,7 @@ fn bot_tool_error_preserves_the_typed_backend_cause_only_for_trusted_callers() {
 async fn independent_bot_tools_use_studio_authorization_and_reject_cross_project_access()
 -> Result<()> {
     use any_agent::{context::OpaquePayload, tool::opaque::CallContext};
-    use pl_agent_tool::Tool;
-    use pl_tool::bots::{BotToolKind, ThreadBotTool};
+    use pl_tool::bots::BotToolKind;
     let fixture = Fixture::new().await?;
     let host = Arc::new(crate::connectors::manager::StudioBotSessionHost {
         runtime: fixture.bots.clone(),
@@ -62,13 +61,8 @@ async fn independent_bot_tools_use_studio_authorization_and_reject_cross_project
         tasks: None,
     };
     let result = async {
-        let kind = BotToolKind::ListBots;
-        let list = ThreadBotTool::new(
-            host.clone(),
-            kind,
-            fixture.workspace_id.clone(),
-            kind.declaration(),
-        );
+        let (_, list) =
+            BotToolKind::ListBots.prepare(host.clone(), fixture.workspace_id.clone())?;
         let output = list
             .execute(OpaquePayload::new("application/json", 1, "{}")?, context())
             .await?;
@@ -111,12 +105,7 @@ async fn independent_bot_tools_use_studio_authorization_and_reject_cross_project
                 serde_json::json!({"botId":config.id,"chatId":"chat","text":"do not send"}),
             ),
         ] {
-            let tool = ThreadBotTool::new(
-                host.clone(),
-                kind,
-                "other-project".into(),
-                kind.declaration(),
-            );
+            let (_, tool) = kind.prepare(host.clone(), "other-project".into())?;
             let error = tool
                 .execute(
                     OpaquePayload::new("application/json", 1, arguments.to_string())?,

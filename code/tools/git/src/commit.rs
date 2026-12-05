@@ -23,7 +23,7 @@ pub struct GitCommitInput {
 pub fn definition() -> ToolDefinition {
     ToolDefinition::json(
         NAME,
-        "Create a git commit in this workspace.",
+        const { pl_agent_tool::checked_tool_description("Create a git commit in this workspace.") },
         input_schema_for::<GitCommitInput>(),
     )
     .expect("valid Git tool definition")

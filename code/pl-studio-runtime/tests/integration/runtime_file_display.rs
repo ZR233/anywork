@@ -243,7 +243,7 @@ async fn show_files_real_thread_cold_read_and_archive_reselection() -> Result<()
                 support::tool_reply(
                     "discover_tools",
                     "display-select",
-                    json!({"ids":["show_files"]}),
+                    json!({"op":"details","ids":["show_files"]}),
                 ),
             ),
             Step::tool_output(
@@ -276,7 +276,7 @@ async fn show_files_real_thread_cold_read_and_archive_reselection() -> Result<()
                 support::tool_reply(
                     "discover_tools",
                     "archive-select",
-                    json!({"ids":["show_files"]}),
+                    json!({"op":"details","ids":["show_files"]}),
                 ),
             ),
             Step::tool_output(

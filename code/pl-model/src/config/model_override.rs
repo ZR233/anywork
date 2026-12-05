@@ -4,7 +4,7 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     Result,
-    model::{ModelDefinition, ModelTransportProfile},
+    model::{ModelDefinition, ModelTransportProfile, TariffSource, TariffSourceKind},
     protocol::WireApi,
 };
 
@@ -128,13 +128,24 @@ impl AccountModelOverride {
             );
         }
         if self.extra.contains_key("pricing") {
-            extra.account_pricing_source = Some(crate::model::TariffSource {
-                kind: crate::model::TariffSourceKind::AccountConfiguration,
-                reference: "account model configuration".into(),
-                verified_at: 0,
-                service_tier: None,
-                version: None,
-            });
+            // A configured rate can carry its own persisted provenance. Never reuse
+            // the source of an inherited rate after replacing that rate.
+            let configured_source = self
+                .extra
+                .get("account_pricing_source")
+                .cloned()
+                .map(serde_json::from_value::<Option<TariffSource>>)
+                .transpose()?
+                .flatten()
+                .filter(|source| source.kind == TariffSourceKind::AccountConfiguration);
+            extra.account_pricing_source =
+                Some(configured_source.unwrap_or_else(|| TariffSource {
+                    kind: TariffSourceKind::AccountConfiguration,
+                    reference: "account model configuration".into(),
+                    verified_at: 0,
+                    service_tier: None,
+                    version: None,
+                }));
         }
         model.extra = extra;
         Ok(())

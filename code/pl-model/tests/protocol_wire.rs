@@ -1953,11 +1953,11 @@ async fn responses_function_call_has_stable_item_and_call_id() {
 }
 
 #[tokio::test]
-async fn zhipu_responses_decodes_stringified_discovery_selection_in_stream_and_terminal_replay() {
+async fn zhipu_responses_decodes_stringified_array_from_frozen_schema_on_stream_and_replay() {
     let model_id = "glm-5.3-flash";
-    let tool = "discover_tools";
-    let arguments = r#"{"ids":"[\"show_files\"]"}"#;
-    let repaired = r#"{"ids":["show_files"]}"#;
+    let tool = "choose_resources";
+    let arguments = r#"{"targets":"[\"show_files\"]"}"#;
+    let repaired = r#"{"targets":["show_files"]}"#;
     let item = json!({
         "id":"item-w", "call_id":"call-w", "type":"function_call",
         "name":tool, "arguments":arguments
@@ -1999,8 +1999,8 @@ async fn zhipu_responses_decodes_stringified_discovery_selection_in_stream_and_t
             "Select tools by ID",
             json!({
                 "type":"object",
-                "properties":{"ids":{"type":"array","items":{"type":"string"}}},
-                "required":["ids"]
+                "properties":{"targets":{"type":"array","items":{"type":"string"}}},
+                "required":["targets"]
             }),
         ),
         ("run_code", "Run a program", json!({"type":"object"})),
@@ -2240,10 +2240,10 @@ async fn apply_patch_falls_back_to_function_without_freeform_tool_type() {
         .find(|tool| tool["name"] == "apply_patch")
         .unwrap();
     assert_eq!(patch["type"], "function");
-    let description = patch["description"].as_str().unwrap().to_ascii_lowercase();
-    assert!(description.contains("required `input` string"));
-    assert!(!description.contains("freeform"));
-    assert!(!description.contains("do not wrap the patch in json"));
+    assert_eq!(
+        patch["description"],
+        "Apply one patch to create, update, move or delete files."
+    );
     assert_eq!(patch["parameters"]["required"], json!(["input"]));
     assert_eq!(patch["parameters"]["properties"]["input"]["type"], "string");
     assert!(
@@ -2297,12 +2297,18 @@ async fn apply_patch_falls_back_to_function_on_non_native_endpoint() {
     let patch = &records[0].body["tools"][0];
     assert_eq!(patch["name"], "apply_patch");
     assert_eq!(patch["type"], "function");
-    let description = patch["description"].as_str().unwrap().to_ascii_lowercase();
-    assert!(description.contains("required `input` string"));
-    assert!(!description.contains("freeform"));
-    assert!(!description.contains("do not wrap the patch in json"));
+    assert_eq!(
+        patch["description"],
+        "Apply one patch to create, update, move or delete files."
+    );
     assert_eq!(patch["parameters"]["required"], json!(["input"]));
     assert_eq!(patch["parameters"]["properties"]["input"]["type"], "string");
+    assert!(
+        patch["parameters"]["properties"]["input"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("*** Domain: <domain>")
+    );
 }
 
 #[tokio::test]

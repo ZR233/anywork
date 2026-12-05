@@ -67,36 +67,11 @@ pub(crate) fn account_model_catalog(
     account: &pl_model::config::AccountConfig,
     model_catalog: crate::StudioModelCatalogStatus,
 ) -> Result<StudioAccountModelCatalog> {
-    use pl_model::model::{TariffSource, TariffSourceKind};
-
-    let catalog = account.effective_catalog(None)?;
-    let mut effective_models = Vec::with_capacity(catalog.len());
-    for entry in &catalog {
-        let mut descriptor = pl_model::config::model_descriptor(entry);
-        // Stage 2 assigns a generic source while applying sparse account
-        // overrides. The persisted source is evidence about that same price,
-        // not an official tariff or a substitute for the resulting rate table.
-        let override_source = account
-            .model_overrides()
-            .iter()
-            .find(|model| {
-                model.base.slug == entry.model.base.slug && model.extra.contains_key("pricing")
-            })
-            .and_then(|model| model.extra.get("account_pricing_source"));
-        if let Some(source) = override_source {
-            let source: TariffSource = serde_json::from_value(source.clone())?;
-            if source.kind == TariffSourceKind::AccountConfiguration {
-                descriptor.account_pricing = entry
-                    .model
-                    .extra
-                    .pricing
-                    .catalog_pricing(&source)
-                    .ok()
-                    .flatten();
-            }
-        }
-        effective_models.push(descriptor);
-    }
+    let effective_models = account
+        .effective_catalog(None)?
+        .iter()
+        .map(pl_model::config::model_descriptor)
+        .collect();
     Ok(StudioAccountModelCatalog {
         account_id: account_id.to_owned(),
         effective_models,

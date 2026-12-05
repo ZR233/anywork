@@ -10,7 +10,7 @@ pub struct LspStatusInput {}
 pub fn lsp_status_definition() -> ToolDefinition {
     ToolDefinition::json(
         "lsp_status",
-        "Read current workspace language-server configuration sources, initialization phases, progress and failures. Available even when no server is ready. This only reads published state; it never starts, reloads or waits for a server. Configure one server per .anywork/lsp/<server-id>.toml; consult studio-config for instructions.",
+        const { pl_agent_tool::checked_tool_description("Inspect workspace language-server status, progress and failures.\n\nAvailable even when no server is ready. This only reads published state; it never starts, reloads or waits for a server. Configure one server per .anywork/lsp/<server-id>.toml; consult studio-config for instructions.") },
         pl_agent_tool::typed::input_schema_for::<LspStatusInput>(),
     )
     .expect("static tool definition")

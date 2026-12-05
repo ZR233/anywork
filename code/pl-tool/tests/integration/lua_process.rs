@@ -874,12 +874,9 @@ async fn cross_vm_pid_preserves_live_streams_and_verified_archive_pages() {
         .output
         .data()
         .expect("archived process data");
-    assert!(original.get("signal").is_some_and(Value::is_null));
-    let mut expected_receipt = read_result;
-    expected_receipt["signal"] = Value::Null;
     assert_eq!(
-        original, &expected_receipt,
-        "the host receipt still contains the original null"
+        original, &read_result,
+        "Lua preserves the producer's receipt"
     );
     assert_eq!(crate::program_evidence::program_receipts(&context).len(), 2);
     assert_eq!(crate::program_evidence::program_reports(&context).len(), 2);
@@ -1162,7 +1159,6 @@ async fn truncated_program_previews_link_to_the_original_task_read_without_reexe
             Value::String(format!("--! wake_ms=-1\n--! max_output_bytes=256\n{code}")),
         );
         let failed = ending != "return text";
-        let prints_or_returns = !ending.starts_with("error(");
         let model = Followup {
             model: calls([first]),
             steps: [
@@ -1198,13 +1194,11 @@ async fn truncated_program_previews_link_to_the_original_task_read_without_reexe
                             );
                         assert!(text.len() <= 256 && text.contains("Output truncated"));
                         assert!(text.contains(&format!("op=read, id={}", receipt["id"])));
-                        if prints_or_returns {
-                            assert!(text.contains("BEGIN"), "{text}");
-                        }
                         if failed {
                             assert!(text.starts_with("[Lua execution failed"), "{text}");
-                        }
-                        if !failed {
+                            assert!(text.contains("Lua runtime error"), "{text}");
+                        } else {
+                            assert!(text.contains("BEGIN"), "{text}");
                             assert!(text.contains("FINAL SUMMARY END"), "{text}");
                         }
                         json!({"op":"read","id":receipt["id"],"cursor":0})
@@ -1455,8 +1449,8 @@ async fn launch_failures_and_domain_rejections_have_distinct_process_identities(
         let launch = process_delivery(&effects, pid);
         assert!(matches!(launch.outcome, ToolOutcome::Failed(_)));
         let data = launch.output.data().unwrap();
-        assert!(data.get("code").is_some_and(Value::is_null));
-        assert!(data.get("signal").is_some_and(Value::is_null));
+        assert!(data.get("code").is_none());
+        assert!(data.get("signal").is_none());
         assert_eq!(
             launch.output.details().unwrap()["command"]["processStarted"],
             false

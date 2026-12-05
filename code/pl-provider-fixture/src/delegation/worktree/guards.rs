@@ -226,7 +226,7 @@ fn close(
         std::slice::from_ref(&child.git.path),
     )?;
     git::retained(parent, &child.git, &before)?;
-    let arguments = json!({"target":child.spawn.agent_id,"force":force});
+    let arguments = json!({"target":child.spawn.agent_id,"force":force,"skipEvaluation":true});
     let (tool_output, owner_error) = if matches!(expected, Expected::Removed) {
         let _: Closed = flow.read(label, "close_agent", arguments.clone())?;
         let call_id = format!("{}-{label}", flow.prefix);

@@ -1,7 +1,7 @@
 //! Anywork binding and historical receipts for the independent workspace image reader.
 use super::ViewImageInput;
 use crate::{
-    media::{DomainMediaHost, ToolMediaHost, domain_error, image_limits},
+    media::{DomainMediaHost, ToolMediaHost, image_limits},
     workspace_file::{WorkspaceFileBackend, read_regular_file},
 };
 use any_agent::tool::{
@@ -70,7 +70,7 @@ pub async fn prepare_workspace_image(
     )
     .await
     .map(|image| image.normalized)
-    .map_err(|error| domain_error(error.source))
+    .map_err(|error| ToolError::from_boxed(error.source))
 }
 
 #[derive(Debug)]
@@ -118,7 +118,7 @@ impl<B: WorkspaceFileBackend + 'static, H: ToolMediaHost> TypedTool for ThreadVi
                 },
             )
             .await
-            .map_err(|error| domain_error(error.source))?;
+            .map_err(|error| ToolError::from_boxed(error.source))?;
         let receipt = ViewImageReceipt {
             path: output.path,
             original: output.retained.reference,

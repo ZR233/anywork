@@ -1,7 +1,7 @@
 //! Anywork registrations for the three independent MCP resource tools.
 use super::{
     McpTurnLease,
-    thread::{json_text, map_error, map_output, mcp_context},
+    thread::{map_error, map_output, mcp_context},
 };
 use crate::media::{DomainMediaHost, ToolMediaHost};
 use any_agent::{
@@ -45,16 +45,18 @@ impl McpResourceToolKind {
     pub fn definition(self) -> pl_agent_tool::ToolDefinition {
         let (description, schema) = match self {
             Self::ListResources => (
-                List::DESCRIPTION,
+                const { pl_agent_tool::checked_tool_description(List::DESCRIPTION) },
                 pl_agent_tool::typed::input_schema_for::<pl_tool_mcp::list_resources::Input>(),
             ),
             Self::ListResourceTemplates => (
-                Templates::DESCRIPTION,
+                const { pl_agent_tool::checked_tool_description(Templates::DESCRIPTION) },
                 pl_agent_tool::typed::input_schema_for::<pl_tool_mcp::list_resource_templates::Input>(
                 ),
             ),
             Self::ReadResource => (
-                pl_tool_mcp::read_resource::DESCRIPTION,
+                const {
+                    pl_agent_tool::checked_tool_description(pl_tool_mcp::read_resource::DESCRIPTION)
+                },
                 pl_agent_tool::typed::input_schema_for::<pl_tool_mcp::read_resource::Input>(),
             ),
         };
@@ -167,25 +169,24 @@ impl<H: ToolMediaHost> pl_agent_tool::Tool for ThreadMcpResourceTool<H> {
         input: OpaquePayload,
         context: CallContext,
     ) -> Result<ToolOutput, ToolError> {
-        let text = json_text(&input)?;
         let context = mcp_context(&context)?;
         match &self.inner {
             ResourceTool::List(tool) => {
-                let input = pl_agent_tool::typed::decode_json(&text).map_err(ToolError::new)?;
+                let input = any_agent::binding::decode_tool_input(&input)?;
                 tool.execute(input, context)
                     .await
                     .map_err(|error| map_error(error, |()| Vec::new()))
                     .map(|output| map_output(output, |()| Vec::new()))
             }
             ResourceTool::Templates(tool) => {
-                let input = pl_agent_tool::typed::decode_json(&text).map_err(ToolError::new)?;
+                let input = any_agent::binding::decode_tool_input(&input)?;
                 tool.execute(input, context)
                     .await
                     .map_err(|error| map_error(error, |()| Vec::new()))
                     .map(|output| map_output(output, |()| Vec::new()))
             }
             ResourceTool::Read(tool) => {
-                let input = pl_agent_tool::typed::decode_json(&text).map_err(ToolError::new)?;
+                let input = any_agent::binding::decode_tool_input(&input)?;
                 tool.execute(input, context)
                     .await
                     .map_err(|error| map_error(error, |content| content))

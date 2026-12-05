@@ -129,14 +129,14 @@ impl pl_agent_tool::typed::TypedTool for AskUserTool {
 pub fn ask_user_tool_definition() -> pl_agent_tool::ToolDefinition {
     pl_agent_tool::ToolDefinition::json(
         ASK_USER_TOOL_NAME,
-        ASK_USER_TOOL_DESCRIPTION,
+        const { pl_agent_tool::checked_tool_description(ASK_USER_TOOL_DESCRIPTION) },
         pl_agent_tool::typed::input_schema_for::<AskUserInput>(),
     )
     .expect("static tool definition")
 }
 
 const ASK_USER_TOOL_NAME: &str = "request_user_input";
-const ASK_USER_TOOL_DESCRIPTION: &str = "Ask structured questions and suspend until the user answers or cancels. Each question accepts a written answer and can offer predefined choices. Call it in a standalone run_code invocation. The program timeout and periodic wakeups pause until the interaction settles.";
+const ASK_USER_TOOL_DESCRIPTION: &str = "Ask the user a question and wait for the answer.\n\nCall it in a standalone run_code invocation. The program timeout and periodic wakeups pause until the interaction settles.";
 
 /// Opts in to user interactions; authority comes from the registration.
 pub fn register() -> Result<crate::tool::opaque::Registration, crate::binding::BindingError> {

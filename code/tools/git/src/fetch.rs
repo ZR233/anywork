@@ -65,7 +65,11 @@ fn default_true() -> bool {
 pub fn definition() -> ToolDefinition {
     ToolDefinition::json(
         NAME,
-        "Fetch from the repository remote using host-injected credentials.",
+        const {
+            pl_agent_tool::checked_tool_description(
+                "Fetch from the repository remote using host-injected credentials.",
+            )
+        },
         input_schema_for::<GitFetchInput>(),
     )
     .expect("valid Git tool definition")

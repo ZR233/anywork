@@ -55,9 +55,12 @@ pub struct QueryRequest {
 pub struct QueryResult {
     pub success: bool,
     pub operation: Operation,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub server_id: Option<String>,
     pub result: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub result_count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub file_count: Option<usize>,
 }
 
@@ -104,14 +107,20 @@ pub struct ServerStatus {
     pub id: String,
     pub display_name: String,
     pub language_ids: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub configuration_path: Option<String>,
     pub phase: String,
     pub availability: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
     pub activity: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub activity_title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub activity_message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub activity_percentage: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
 }
 

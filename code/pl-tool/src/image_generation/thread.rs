@@ -1,5 +1,5 @@
 //! Selected ImagesClient capability and historical generation receipts for Anywork.
-use crate::media::{DomainMediaHost, ToolMediaHost, domain_error, image_limits};
+use crate::media::{DomainMediaHost, ToolMediaHost, image_limits};
 use any_agent::{
     context::ContextContent,
     tool::{
@@ -143,7 +143,7 @@ impl<H: ToolMediaHost> TypedTool for ThreadImageGenerationTool<H> {
 
 fn generation_error(error: pl_tool_media::generate_image::GenerationError) -> ToolError {
     use base64::{Engine, engine::general_purpose::STANDARD};
-    let source = domain_error(error.source);
+    let source = ToolError::from_boxed(error.source);
     let Some(image) = error.observed else {
         return source;
     };

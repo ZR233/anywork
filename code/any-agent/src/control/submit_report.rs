@@ -42,7 +42,11 @@ pub fn report_output(message: String) -> Result<ToolOutput, ToolError> {
 pub fn declaration() -> ToolDefinition {
     ToolDefinition::json(
         TOOL_SUBMIT_REPORT,
-        "Submit a complete Markdown collaboration report.",
+        const {
+            pl_agent_tool::checked_tool_description(
+                "Submit a complete Markdown collaboration report.",
+            )
+        },
         pl_agent_tool::typed::input_schema_for::<SubmitReportInput>(),
     )
     .expect("static finish declaration")

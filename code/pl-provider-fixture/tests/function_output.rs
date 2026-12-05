@@ -238,15 +238,9 @@ fn program_call(call: &str, task: &str) -> [serde_json::Value; 2] {
     ]
 }
 
-fn completion(
-    task: &str,
-    kind: &str,
-    status: &str,
-    preview: &str,
-    output: &str,
-) -> serde_json::Value {
+fn completion(task: &str, kind: &str, status: &str, output: &str) -> serde_json::Value {
     json!({"role":"user","content":[
-        {"type":"input_text","text":json!({"event":"task_completed","id":task,"kind":kind,"status":status,"resultRef":task,"preview":preview}).to_string()},
+        {"type":"input_text","text":json!({"event":"task_completed","id":task,"kind":kind,"status":status}).to_string()},
         {"type":"input_text","text":output}
     ]})
 }
@@ -269,25 +263,9 @@ async fn native_tool_output_requires_the_exact_successful_program_payload() {
         "opaque-attempt-9",
         "program",
         "succeeded",
-        "summary",
         "terminal marker",
     );
-    let unrelated = completion(
-        "other",
-        "program",
-        "succeeded",
-        "summary",
-        "terminal marker",
-    );
-    let mut wrong_ref = done.clone();
-    wrong_ref["content"][0]["text"] = done["content"][0]["text"]
-        .as_str()
-        .unwrap()
-        .replace(
-            "\"resultRef\":\"opaque-attempt-9\"",
-            "\"resultRef\":\"other\"",
-        )
-        .into();
+    let unrelated = completion("other", "program", "succeeded", "terminal marker");
     for (case, input) in [
         ("only receipt", json!([call, receipt])),
         ("missing receipt", json!([call, done])),
@@ -306,13 +284,7 @@ async fn native_tool_output_requires_the_exact_successful_program_payload() {
             json!([
                 call,
                 receipt,
-                completion(
-                    "opaque-attempt-9",
-                    "program",
-                    "failed",
-                    "summary",
-                    "terminal marker"
-                )
+                completion("opaque-attempt-9", "program", "failed", "terminal marker")
             ]),
         ),
         (
@@ -324,12 +296,10 @@ async fn native_tool_output_requires_the_exact_successful_program_payload() {
                     "opaque-attempt-9",
                     "process",
                     "succeeded",
-                    "summary",
                     "terminal marker"
                 )
             ]),
         ),
-        ("wrong result reference", json!([call, receipt, wrong_ref])),
         ("receipt repeated", json!([call, receipt, receipt, done])),
         (
             "later unrelated prompt",
@@ -337,17 +307,11 @@ async fn native_tool_output_requires_the_exact_successful_program_payload() {
         ),
         ("duplicate completion", json!([call, receipt, done, done])),
         (
-            "preview only",
+            "wrong result body",
             json!([
                 call,
                 receipt,
-                completion(
-                    "opaque-attempt-9",
-                    "program",
-                    "succeeded",
-                    "terminal marker",
-                    "wrong output"
-                )
+                completion("opaque-attempt-9", "program", "succeeded", "wrong output")
             ]),
         ),
     ] {
@@ -378,7 +342,6 @@ fn chat_native_program_reads_the_payload_after_the_header_line() {
         "real-attempt",
         "program",
         "succeeded",
-        "summary",
         "first line\nsecond line",
     );
     let body = json!({"stream":true,"messages":[
@@ -419,8 +382,8 @@ async fn tool_scroll_answers_after_both_exact_process_results() {
     let [first_call, first_receipt] = program_call("scroll-call-short", "exact-first");
     let [second_call, second_receipt] = program_call("scroll-call-read-second", "exact-second");
     let result = r#"{"status":"exited","code":0}"#;
-    let first = completion("exact-first", "program", "succeeded", "", result);
-    let second = completion("exact-second", "program", "succeeded", "", result);
+    let first = completion("exact-first", "program", "succeeded", result);
+    let second = completion("exact-second", "program", "succeeded", result);
     let receipts = json!([
         prompt,
         first_call,
@@ -432,7 +395,7 @@ async fn tool_scroll_answers_after_both_exact_process_results() {
     unrelated
         .as_array_mut()
         .unwrap()
-        .push(completion("other", "program", "succeeded", "", result));
+        .push(completion("other", "program", "succeeded", result));
     for input in [receipts.clone(), unrelated] {
         assert_eq!(
             post(input).await.unwrap().status(),
@@ -527,11 +490,16 @@ async fn websocket_program_continuation_binds_its_receipt_to_the_correlated_resp
             break;
         }
     }
-    socket.send(tokio_tungstenite::tungstenite::Message::Text(
-        json!({"stream":true,"previous_response_id":previous_response_id,"input":[
-            receipt, completion("opaque-task", "program", "succeeded", "summary", "terminal marker")
-        ]}).to_string().into()
-    )).await.unwrap();
+    socket
+        .send(tokio_tungstenite::tungstenite::Message::Text(
+            json!({"stream":true,"previous_response_id":previous_response_id,"input":[
+                receipt, completion("opaque-task", "program", "succeeded", "terminal marker")
+            ]})
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
     let mut frames = String::new();
     while let Some(frame) = socket.next().await {
         let frame = frame.unwrap();

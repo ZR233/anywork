@@ -14,12 +14,20 @@ use any_agent::{
 };
 use anyhow::{Context, Result, ensure};
 
+/// Standalone evaluations require open admission. Closing holds the tree's admission seal.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum EvaluationAdmission {
+    Standalone,
+    Closing,
+}
+
 impl StudioSessionOwner {
-    async fn evaluate_final(
+    pub(super) async fn evaluate_final(
         &self,
         owner: &SessionRuntime,
         caller: &str,
         request: EvaluateAgentRequest,
+        admission: EvaluationAdmission,
     ) -> Result<EvaluateAgentReceipt> {
         let _operation = owner.agent_operation(&request.target).await;
         let record = self.record(&request.target).await?;
@@ -43,7 +51,9 @@ impl StudioSessionOwner {
                 "only an active parent root may evaluate its direct child"
             );
             ensure!(
-                !state.close.sealed_agents.contains_key(&request.target) && !record.archived,
+                state.close.sealed_agents.contains_key(&request.target)
+                    == (admission == EvaluationAdmission::Closing)
+                    && !record.archived,
                 "evaluation target is closing or archived"
             );
             let target = state
@@ -65,7 +75,7 @@ impl StudioSessionOwner {
             .current_terminal_turn(&request.target)
             .context("child has no current terminal delivery")?;
         ensure!(
-            turn.id == request.expected_turn_id && turn.state.is_terminal(),
+            turn.id == request.evaluation.expected_turn_id && turn.state.is_terminal(),
             "expectedTurnId is not the current terminal delivery"
         );
         let (profile, _) = crate::studio::model_route::saved_profile(&snapshot)?
@@ -84,13 +94,13 @@ impl StudioSessionOwner {
             profile_id: profile.profile_id,
             mode: delegation.mode,
             preference: delegation.preference,
-            turn_id: request.expected_turn_id.clone(),
+            turn_id: request.evaluation.expected_turn_id.clone(),
             revision: 0,
-            task_category: request.task_category,
-            outcome: request.outcome,
-            quality: request.quality,
-            instruction_following: request.instruction_following,
-            comment: request.comment.clone(),
+            task_category: request.evaluation.task_category,
+            outcome: request.evaluation.outcome,
+            quality: request.evaluation.quality,
+            instruction_following: request.evaluation.instruction_following,
+            comment: request.evaluation.comment.clone(),
             created_at: now,
             updated_at: now,
         };
@@ -181,7 +191,7 @@ impl SessionRuntime {
         caller: String,
         request: EvaluateAgentRequest,
     ) -> Result<EvaluateAgentReceipt> {
-        request.validate()?;
+        request.evaluation.validate()?;
         let services = self
             .0
             .state()
@@ -214,7 +224,12 @@ impl SessionRuntime {
                 },
                 async move {
                     services
-                        .evaluate_final(&operation_owner, &caller, request)
+                        .evaluate_final(
+                            &operation_owner,
+                            &caller,
+                            request,
+                            EvaluationAdmission::Standalone,
+                        )
                         .await
                 },
             )

@@ -350,6 +350,114 @@ fn lua_tools(
 }
 
 #[tokio::test]
+async fn run_code_propagates_any_tools_typed_failure_to_the_program_receipt() {
+    #[derive(serde::Deserialize, schemars::JsonSchema)]
+    struct Input {
+        values: Vec<u32>,
+    }
+
+    struct CheckFixture(ToolDefinition);
+    impl Tool for CheckFixture {
+        type Input = OpaquePayload;
+        type Context = CallContext;
+        type Output = ToolOutput;
+        type Error = ToolError;
+        fn definition(&self) -> &ToolDefinition {
+            &self.0
+        }
+        async fn execute(
+            &self,
+            input: OpaquePayload,
+            _: CallContext,
+        ) -> Result<ToolOutput, ToolError> {
+            let input: Input =
+                pl_agent_tool::typed::decode_json(input.content()).map_err(ToolError::new)?;
+            Ok(ToolOutput::json(json!({"count":input.values.len()})))
+        }
+    }
+
+    let definition = ToolDefinition::json(
+        "check_fixture",
+        "Check the fixture values.",
+        pl_agent_tool::typed::input_schema_for::<Input>(),
+    )
+    .unwrap();
+    let tool = prepare_registration("check_fixture", &definition, ToolCallPolicy::DirectOnly)
+        .unwrap()
+        .attach(ToolHandle::new(CheckFixture(definition)));
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let thread = AgentHost::start(
+        "lua-error-propagation".into(),
+        DynModelSession::new(host::Calls {
+            calls: [(
+                "run_code".into(),
+                "print(string.rep('x', 40000))\nlocal values = {1, 'wrong type'}\nlocal result = tools.check_fixture{values=values}\nreturn result".into(),
+            )]
+            .into(),
+            requests,
+        }),
+    )
+    .unwrap();
+    thread.register_tools(lua_tools([tool])).await.unwrap();
+    thread
+        .run_turn(host::turn("check typed errors"))
+        .await
+        .unwrap();
+    let effects = thread.effects().await.unwrap();
+    let snapshot = thread.snapshot();
+    thread.close().await.unwrap();
+
+    let [report]: [_; 1] = crate::program_evidence::program_reports(&snapshot.context)
+        .try_into()
+        .unwrap();
+    assert_eq!(report.event["status"], "failed");
+    let output = report
+        .content
+        .iter()
+        .filter_map(|item| match item {
+            ContextContent::Text { text } => Some(text.as_ref()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    for expected in [
+        "check_fixture",
+        "values[1]",
+        "line 3",
+        "declared input schema",
+    ] {
+        assert!(output.contains(expected), "{output}");
+    }
+    let program = effects
+        .iter()
+        .flat_map(|effect| effect.deliveries.iter())
+        .find(|delivery| delivery.tool_id == "run_code")
+        .unwrap();
+    let diagnostic = &program.output.data().unwrap()["diagnostic"];
+    assert_eq!(diagnostic["tool"], "check_fixture");
+    assert_eq!(diagnostic["code"], "invalid_argument");
+    assert_eq!(diagnostic["path"], "values[1]");
+    assert_eq!(diagnostic["line"], 3);
+    assert!(
+        diagnostic["message"]
+            .as_str()
+            .unwrap()
+            .contains("invalid type")
+    );
+    assert!(
+        diagnostic["suggestion"]
+            .as_str()
+            .unwrap()
+            .contains("input schema")
+    );
+    let any_agent::thread::ToolOutcome::Failed(error) = &program.outcome else {
+        panic!("program did not fail");
+    };
+    assert!(error.to_string().contains("check_fixture"));
+    assert!(error.to_string().contains("values[1]"));
+}
+
+#[tokio::test]
 async fn run_code_validates_submission_before_admission_and_reports_compile_failure_afterward() {
     let mut calls = [
         " \n\t",
@@ -419,7 +527,6 @@ async fn run_code_validates_submission_before_admission_and_reports_compile_fail
         .try_into()
         .unwrap();
     assert_eq!(report.source_id, id);
-    assert_eq!(report.event["resultRef"], id);
     assert_eq!(report.event["status"], "failed");
     let delivery = effects
         .iter()
@@ -498,7 +605,7 @@ impl Tool for CatalogQuery {
 }
 
 #[tokio::test]
-async fn thread_forwards_projected_native_returns_but_preserves_the_original_delivery() {
+async fn presentation_metadata_never_rewrites_native_program_values() {
     for builtin in [false, true] {
         let original = json!([{"id":"waiting","lastTurn":null}, null]);
         let definition =
@@ -560,102 +667,11 @@ async fn thread_forwards_projected_native_returns_but_preserves_the_original_del
         assert_eq!(data["error"], Value::Null);
         let view: Value = serde_json::from_str(data["output"].as_str().expect("Lua JSON"))
             .expect("decoded Lua JSON");
-        assert_eq!(
-            view,
-            if builtin {
-                json!([{"id":"waiting"},null])
-            } else {
-                original
-            }
-        );
+        assert_eq!(view, original);
         assert_eq!(
             pl_tool::lua::saved_forwarded_call_ids(parent.output.details()).as_slice(),
             std::slice::from_ref(&child.call_id)
         );
-    }
-}
-
-#[tokio::test]
-async fn custom_skill_view_with_identical_definition_preserves_json_null_without_builtin_contract()
-{
-    for builtin in [false, true] {
-        let original = json!({
-            "skill": {
-                "name": "demo",
-                "category": null
-            },
-            "uncontracted": null
-        });
-        let definition = pl_tool::skill::ThreadSkillKind::View.declaration();
-        let mut registration =
-            prepare_registration("skill_view", &definition, ToolCallPolicy::DirectOnly)
-                .expect("test registration")
-                .attach(ToolHandle::new(CatalogQuery {
-                    definition,
-                    expected_input: json!({"name":"demo"}),
-                    result: original.clone(),
-                    search_barrier: None,
-                }))
-                .with_exposure(ToolExposure::Program { parallel: false });
-        if builtin {
-            registration = registration.with_presentation_contract(
-                any_agent::model::ToolPresentationContract::new(
-                    pl_tool::skill::SKILL_VIEW_PRESENTATION,
-                ),
-            );
-        }
-        let thread = AgentHost::start(
-            "lua-skill-view-contract".into(),
-            DynModelSession::new(host::Calls {
-                calls: [(
-                    "run_code".into(),
-                    "local r = tools.skill_view{name=\"demo\"}; return {cat_is_nil = r.skill.category == nil, cat_is_null = r.skill.category == json.null, extra_is_nil = r.uncontracted == nil, extra_is_null = r.uncontracted == json.null}".into(),
-                )]
-                .into(),
-                requests: Default::default(),
-            }),
-        )
-        .expect("test Thread");
-        thread
-            .register_tools(lua_tools([registration]))
-            .await
-            .expect("tool catalog");
-        let turn = tokio::time::timeout(
-            Duration::from_secs(10),
-            thread.run_turn(host::turn("skill_view")),
-        )
-        .await;
-        let effects = thread.effects().await.expect("Thread effects");
-        thread.close().await.expect("Thread stopped");
-        turn.expect("turn settled").expect("successful program");
-        let deliveries: Vec<_> = effects
-            .iter()
-            .flat_map(|effect| effect.deliveries.iter())
-            .collect();
-        let child = deliveries
-            .iter()
-            .find(|delivery| delivery.tool_id == "skill_view")
-            .expect("child result");
-        let parent = deliveries
-            .iter()
-            .find(|delivery| delivery.tool_id == "run_code")
-            .expect("Program result");
-        assert_eq!(child.output.data(), Some(&original));
-        let data = parent.output.data().expect("program data");
-        assert_eq!(data["error"], Value::Null);
-        let view: Value = serde_json::from_str(data["output"].as_str().expect("Lua JSON"))
-            .expect("decoded Lua JSON");
-        if builtin {
-            assert_eq!(
-                view,
-                json!({"cat_is_nil":true,"cat_is_null":false,"extra_is_nil":false,"extra_is_null":true})
-            );
-        } else {
-            assert_eq!(
-                view,
-                json!({"cat_is_nil":false,"cat_is_null":true,"extra_is_nil":false,"extra_is_null":true})
-            );
-        }
     }
 }
 
@@ -771,7 +787,6 @@ async fn one_exec_overlaps_catalog_searches_and_queries_the_selected_ids() {
         .unwrap();
     assert_eq!(report.source_id, id);
     assert_eq!(report.event["id"], id);
-    assert_eq!(report.event["resultRef"], id);
     assert_eq!(report.event["kind"], "program");
     assert_eq!(report.event["status"], "succeeded");
     let [ContextContent::Text { text }] = report.content else {
@@ -915,7 +930,6 @@ fn assert_program_wire_delivery(body: &Value, provider_call_id: &str, expected: 
         panic!("expected one terminal user message for {id}: {completions:?}");
     };
     let event: Value = serde_json::from_str(parts[0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!(event["resultRef"], id);
     assert_eq!(event["status"], "succeeded");
     assert_eq!(parts[1]["text"], expected);
 }
@@ -1135,7 +1149,7 @@ async fn discovery_delivers_only_selected_guides_and_keeps_the_wire_declaration_
             response_call(
                 "search",
                 "discover_tools",
-                json!({"query":"  MCP__FIXTURE__  "}),
+                json!({"op":"list","query":"  MCP__FIXTURE__  "}),
             )
         } else {
             done()
@@ -1164,7 +1178,7 @@ async fn discovery_delivers_only_selected_guides_and_keeps_the_wire_declaration_
                 response_call(
                     "select",
                     "discover_tools",
-                    json!({"ids":[
+                    json!({"op":"details","ids":[
                         "fixture.write", "fixture.read", "fixture.write", "Fixture.read", "discover_tools"
                     ]}),
                 ),
@@ -1258,7 +1272,7 @@ async fn discovery_delivers_only_selected_guides_and_keeps_the_wire_declaration_
         assert_eq!(candidates.len(), 20);
         assert_eq!(
             candidates[0],
-            json!({"id":"fixture.read","name":"mcp__fixture__read","summary":format!("{}…", "读".repeat(120))})
+            json!({"id":"fixture.read","name":"mcp__fixture__read","summary":format!("{}…", "读".repeat(119))})
         );
         assert_eq!(
             selection["unavailableIds"],
@@ -1321,7 +1335,7 @@ async fn discovery_can_repeat_after_compaction_and_revoked_guidance_cannot_be_us
     use any_agent::thread::{ContextReplacementReason, ReplaceContext};
     use any_agent::tool::opaque::ToolAuthorization;
 
-    let select = |id| response_call(id, "discover_tools", json!({"ids":["edit"]}));
+    let select = |id| response_call(id, "discover_tools", json!({"op":"details","ids":["edit"]}));
     let done = |id| Reply::Sse(responses_text("checked", id, FIXTURE_MODEL));
     let fixture = FixtureServer::start(vec![
         Step::prompt(RESPONSES, "Run the registered tool", 0, select("first")),
@@ -1463,11 +1477,11 @@ async fn discovery_uses_the_originating_requests_exclusions_and_catalog() {
                 calls: [
                     (
                         "discover_tools".into(),
-                        json!({"ids":["scope_added_later","scope_revoked","scope_visible"]}).to_string(),
+                        json!({"op":"details","ids":["scope_added_later","scope_revoked","scope_visible"]}).to_string(),
                     ),
                     (
                         "discover_tools".into(),
-                        json!({"ids":["scope_private","scope_excluded","scope_revoked","scope_visible"]})
+                        json!({"op":"details","ids":["scope_private","scope_excluded","scope_revoked","scope_visible"]})
                             .to_string(),
                     ),
                     (

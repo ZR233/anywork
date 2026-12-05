@@ -5397,9 +5397,6 @@ struct CompletionEvent {
     id: String,
     kind: String,
     status: String,
-    result_ref: String,
-    #[serde(rename = "preview")]
-    _preview: String,
 }
 
 fn completion_event(item: &Value) -> Option<CompletionEvent> {
@@ -5409,7 +5406,6 @@ fn completion_event(item: &Value) -> Option<CompletionEvent> {
     }
     let event: CompletionEvent = serde_json::from_value(header).ok()?;
     (!event.id.is_empty()
-        && event.result_ref == event.id
         && matches!(event.kind.as_str(), "program" | "process")
         && matches!(
             event.status.as_str(),
@@ -5534,7 +5530,7 @@ fn tool_delivery_contains(body: &Value, call_id: &str, _tool_id: &str, marker: &
 
 #[cfg(test)]
 fn test_completion(id: &str, status: &str, result: &str) -> Value {
-    let header = json!({"event":"task_completed","id":id,"kind":"program","status":status,"resultRef":id,"preview":result});
+    let header = json!({"event":"task_completed","id":id,"kind":"program","status":status});
     json!({"role":"user","content":[{"type":"input_text","text":header.to_string()},{"type":"input_text","text":result}]})
 }
 

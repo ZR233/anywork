@@ -25,7 +25,9 @@ pub struct ProcessInfo {
     pub status: ProcessStatus,
     pub elapsed_ms: u64,
     pub cancel_requested: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub code: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub signal: Option<i32>,
 }
 

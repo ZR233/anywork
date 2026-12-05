@@ -1254,7 +1254,7 @@ async fn worktree_child_can_be_evaluated_after_shorter_followup_turn() -> Result
                 support::tool_reply(
                     "discover_tools",
                     "child-disc-1",
-                    serde_json::json!({"query": "exec"}),
+                    serde_json::json!({"op":"list","query": "exec"}),
                 ),
             ),
             Step::tool_output(
@@ -1265,7 +1265,7 @@ async fn worktree_child_can_be_evaluated_after_shorter_followup_turn() -> Result
                 support::tool_reply(
                     "discover_tools",
                     "child-disc-2",
-                    serde_json::json!({"ids": ["apply_patch"]}),
+                    serde_json::json!({"op":"details","ids": ["apply_patch"]}),
                 ),
             ),
             Step::tool_output(
@@ -1345,6 +1345,7 @@ async fn worktree_child_can_be_evaluated_after_shorter_followup_turn() -> Result
                     "eval-call-4",
                     serde_json::json!({
                         "target": child_id,
+                        "evaluation": {
                         "expectedTurnId": turn2.id,
                         "expectedRevision": 0,
                         "taskCategory": "coding",
@@ -1352,6 +1353,7 @@ async fn worktree_child_can_be_evaluated_after_shorter_followup_turn() -> Result
                         "quality": 5,
                         "instructionFollowing": 5,
                         "comment": "Shorter follow-up turn completed cleanly."
+                        }
                     }),
                 ),
             ),
@@ -1417,13 +1419,36 @@ async fn worktree_child_can_be_evaluated_after_shorter_followup_turn() -> Result
     env.finish(result).await
 }
 
-fn dirty_close_reply(call: &str, child_id: &str) -> pl_provider_fixture::Reply {
+fn dirty_close_reply(
+    call: &str,
+    child_id: &str,
+    evaluation: Option<&serde_json::Value>,
+) -> pl_provider_fixture::Reply {
+    let (probe, payload, assert_receipt) = match evaluation {
+        Some(evaluation) => (
+            r#"local missing, why = pcall(tools.close_agent, {target=args.target, force=true})
+assert(not missing and why.code == "missing_evaluation" and why.path == "evaluation")"#,
+            serde_json::json!({"target": child_id, "evaluation": evaluation}),
+            r#"assert(err.output.evaluation.write == "created")"#,
+        ),
+        None => (
+            "",
+            serde_json::json!({"target": child_id, "skipEvaluation": true}),
+            "",
+        ),
+    };
     support::tool_reply(
         "run_code",
         call,
         serde_json::json!({"input": format!(
-            "--! wake_ms=-1\nlocal ok, err = pcall(tools.close_agent, {{target={}, force=false}}); assert(not ok); return err.output",
-            pl_provider_fixture::lua_string(child_id)
+            r#"--! wake_ms=-1
+local args = json.decode({})
+{probe}
+local ok, err = pcall(tools.close_agent, args)
+assert(not ok and err.output)
+{assert_receipt}
+return err.output"#,
+            pl_provider_fixture::lua_string(&payload.to_string()),
         )}),
     )
 }
@@ -1471,7 +1496,16 @@ async fn dirty_worktree_close_publishes_close_failed_then_force_retry_cleans_wor
         let child_path = support::child_path(&receipt)?.to_owned();
         spawned.release();
         support::completed(&env, &root.thread.id, "dirty-close-root-1").await?;
-        completed_turns(&env.runtime, &child_id, 1).await?;
+        let turns = completed_turns(&env.runtime, &child_id, 1).await?;
+        let evaluation = serde_json::json!({
+            "expectedTurnId": turns.last().context("child terminal Turn")?.id,
+            "expectedRevision": 0,
+            "taskCategory": "coding",
+            "outcome": "passed",
+            "quality": 4,
+            "instructionFollowing": 5,
+            "comment": "The child delivered the expected result."
+        });
         completed_turns(&env.runtime, &root.thread.id, 2).await?;
 
         std::fs::write(child_path.join("untracked-dirty.txt"), "dirty change\n")?;
@@ -1479,7 +1513,7 @@ async fn dirty_worktree_close_publishes_close_failed_then_force_retry_cleans_wor
             prompt_step(
                 "close-non-force",
                 3,
-                dirty_close_reply("close-call-1", &child_id),
+                dirty_close_reply("close-call-1", &child_id, Some(&evaluation)),
             ),
             Step::tool_output(
                 Protocol::ResponsesHttp,
@@ -1537,10 +1571,16 @@ async fn dirty_worktree_close_publishes_close_failed_then_force_retry_cleans_wor
             prompt_step(
                 "close-force",
                 5,
-                support::program_reply(
-                    "close_agent",
+                support::tool_reply(
+                    "run_code",
                     "close-call-2",
-                    serde_json::json!({ "target": child_id, "force": true }),
+                    serde_json::json!({"input": format!(
+                        r#"local closed = tools.close_agent{{target={}, force=true, evaluation=json.decode({})}}
+assert(closed.evaluation.write == "unchanged" and closed.evaluation.evaluation.revision == 1)
+return closed"#,
+                        pl_provider_fixture::lua_string(&child_id),
+                        pl_provider_fixture::lua_string(&evaluation.to_string()),
+                    )}),
                 ),
             ),
             Step::tool_output(
@@ -1660,7 +1700,7 @@ async fn cold_startup_resumes_unfinished_agent_close_without_resident_session() 
             prompt_step(
                 "cold-close-attempt",
                 3,
-                dirty_close_reply("cold-close-call-1", &child_id),
+                dirty_close_reply("cold-close-call-1", &child_id, None),
             ),
             Step::tool_output(
                 Protocol::ResponsesHttp,

@@ -437,7 +437,7 @@ fn rebuild_native_parent_and_restore_child<'a>(
                 .close(
                     call(&host, caller, "close-rebuilt-child"),
                     child.agent_id.as_str(),
-                    Default::default(),
+                    pl_tool::collaboration::thread::AgentCloseOptions::skip_evaluation(false),
                 )
                 .await?;
             assert!(closed.error.is_none(), "{closed:?}");
@@ -884,7 +884,7 @@ async fn native_and_acp_roots_restore_cold_children_with_new_report_generation()
                 .close(
                     call(&host, &caller, "close"),
                     agent.as_str(),
-                    Default::default(),
+                    pl_tool::collaboration::thread::AgentCloseOptions::skip_evaluation(false),
                 )
                 .await?;
             assert!(result.error.is_none(), "{result:?}");
@@ -1087,7 +1087,7 @@ async fn acp_root_reads_native_failed_report_from_child_history_and_closes_witho
     assert_eq!(owner.resident_acp(caller.thread_id.as_str())?.unwrap().instance, parent_instance);
     assert_eq!(provider.live_status().accepted, 1);
     assert_eq!(provider.live_status().rejected, 0);
-    let closed = host.close(call(&host, &caller, "close-native"), agent.as_str(), Default::default()).await?;
+    let closed = host.close(call(&host, &caller, "close-native"), agent.as_str(), pl_tool::collaboration::thread::AgentCloseOptions::skip_evaluation(false)).await?;
     assert!(closed.error.is_none(), "{closed:?}");
     assert!(closed.agents[0].execution_closed);
     assert!(closed.agents[0].worktree_cleanup.is_terminal());

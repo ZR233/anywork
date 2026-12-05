@@ -228,6 +228,7 @@ pub struct ModelPricingDto {
 #[serde(rename_all = "camelCase")]
 pub struct ModelPriceTierDto {
     pub label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub service_tier: Option<String>,
     #[serde(with = "decimal_string")]
     #[schemars(with = "String")]
@@ -240,10 +241,12 @@ pub struct ModelPriceTierDto {
     #[serde(default, with = "decimal_string::option")]
     #[schemars(with = "Option<String>")]
     #[schema(value_type = Option<String>)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub cache_read_per_mtok: Option<Decimal>,
     #[serde(default, with = "decimal_string::option")]
     #[schemars(with = "Option<String>")]
     #[schema(value_type = Option<String>)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub cache_write_per_mtok: Option<Decimal>,
 }
 

@@ -5,7 +5,7 @@ use crate::{
     model::{ModelToolDeclaration, ToolPresentationContract},
     thread::ThreadError,
 };
-use pl_agent_tool::ToolDefinition;
+use pl_agent_tool::{ToolDefinition, ToolDiagnostic, typed::ArgumentError};
 use std::{collections::BTreeMap, sync::Arc};
 use tokio_util::sync::CancellationToken;
 mod process_admission;
@@ -101,6 +101,8 @@ pub enum ToolFailureKind {
 pub struct ToolError {
     #[serde(default)]
     kind: ToolFailureKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    diagnostic: Option<Box<ToolDiagnostic>>,
     // The canonical output is serialized once by ToolDelivery; this copy is an execution lease.
     #[serde(skip)]
     observed_output: Option<Box<ToolOutput>>,
@@ -111,34 +113,43 @@ pub struct ToolError {
 
 impl ToolError {
     /// Stable error code used by the Native control envelopes.
-    pub fn control_error_code(&self) -> &'static str {
-        if let Some(error) = self.source.downcast_ref::<ThreadError>() {
-            return error.control_error_code();
-        }
-        if let Some(error) = self
-            .source
-            .downcast_ref::<crate::control::ControlInputError>()
-        {
-            return match error {
-                crate::control::ControlInputError::InvalidArgument => "invalid_argument",
-                crate::control::ControlInputError::StaleCursor => "stale_cursor",
-            };
-        }
-        if self.source.is::<pl_agent_tool::typed::ArgumentError>()
-            || self.source.is::<pl_agent_tool::typed::JsonError>()
-        {
-            return "invalid_argument";
-        }
-        "execution_failed"
+    pub fn control_error_code(&self) -> &str {
+        self.diagnostic
+            .as_ref()
+            .map_or("execution_failed", |diagnostic| diagnostic.code.as_str())
+    }
+
+    /// The same diagnostic is projected for every caller and retained with the receipt.
+    pub fn diagnostic(&self) -> ToolDiagnostic {
+        self.diagnostic
+            .as_deref()
+            .cloned()
+            .unwrap_or_else(|| ToolDiagnostic::new("execution_failed", self.to_string()))
     }
 
     /// Preserves the producer's typed error at the dynamic tool boundary.
     pub fn new(source: impl std::error::Error + Send + Sync + 'static) -> Self {
+        Self::from_boxed(Box::new(source))
+    }
+
+    /// Imports an erased domain error, preserving an existing ToolError and its observations.
+    pub fn from_boxed(source: Box<dyn std::error::Error + Send + Sync>) -> Self {
+        let source = match source.downcast::<Self>() {
+            Ok(error) => return *error,
+            Err(source) => source,
+        };
         Self {
             kind: ToolFailureKind::Invocation,
-            source: Box::new(source),
+            diagnostic: Some(Box::new(classify_failure(source.as_ref()))),
             observed_output: None,
+            source,
         }
+    }
+
+    /// Records domain-owned public metadata while retaining the original error internally.
+    pub fn with_diagnostic(mut self, diagnostic: ToolDiagnostic) -> Self {
+        self.diagnostic = Some(Box::new(diagnostic));
+        self
     }
 
     /// Retains a failed business outcome and its program data.
@@ -146,11 +157,9 @@ impl ToolError {
         source: impl std::error::Error + Send + Sync + 'static,
         output: ToolOutput,
     ) -> Self {
-        Self {
-            kind: ToolFailureKind::Operation,
-            source: Box::new(source),
-            observed_output: Some(Box::new(output)),
-        }
+        let mut error = Self::new(source).with_output(output);
+        error.kind = ToolFailureKind::Operation;
+        error
     }
 
     pub fn kind(&self) -> ToolFailureKind {
@@ -167,6 +176,57 @@ impl ToolError {
     pub fn observed_output(&self) -> Option<&ToolOutput> {
         self.observed_output.as_deref()
     }
+}
+
+fn classify_failure(source: &(dyn std::error::Error + 'static)) -> ToolDiagnostic {
+    let message = source.to_string();
+    let mut cause = Some(source);
+    while let Some(error) = cause {
+        if let Some(diagnostic) = error.downcast_ref::<ToolDiagnostic>() {
+            return diagnostic.clone();
+        }
+        if let Some(error) = error.downcast_ref::<ToolError>() {
+            return ToolDiagnostic {
+                message,
+                ..error.diagnostic()
+            };
+        }
+        if let Some(error) = error.downcast_ref::<ThreadError>() {
+            return ToolDiagnostic {
+                message,
+                ..error.tool_diagnostic()
+            };
+        }
+        if let Some(error) = error.downcast_ref::<ArgumentError>() {
+            let mut diagnostic = ToolDiagnostic::new("invalid_argument", message);
+            diagnostic.path = match error {
+                ArgumentError::Decode { path, .. } => Some(path.clone()),
+                ArgumentError::Validation { path, .. } => path.clone(),
+                _ => None,
+            };
+            diagnostic.suggestion = Some(
+                match error {
+                    ArgumentError::UnsupportedPayload { .. } => {
+                        "Send the input using the reported format and version."
+                    }
+                    _ => {
+                        "Check the tool's declared input schema and correct the rejected arguments."
+                    }
+                }
+                .into(),
+            );
+            return diagnostic;
+        }
+        if let Some(error) = error.downcast_ref::<crate::control::ControlInputError>() {
+            let code = match error {
+                crate::control::ControlInputError::InvalidArgument => "invalid_argument",
+                crate::control::ControlInputError::StaleCursor => "stale_cursor",
+            };
+            return ToolDiagnostic::new(code, message);
+        }
+        cause = error.source();
+    }
+    ToolDiagnostic::new("execution_failed", message)
 }
 
 /// Validated registration materials that do not own a tool instance.
