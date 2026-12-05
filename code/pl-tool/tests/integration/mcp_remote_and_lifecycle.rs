@@ -530,6 +530,8 @@ async fn t12_t13_remote_streamable_http_and_cleanup() -> anyhow::Result<()> {
     let remote_binding = helper_instance.commands()?.binding();
 
     let state = MockMcpHttpState::default();
+    let abort_after_prefix = Arc::new(tokio::sync::Notify::new());
+    let abort = abort_after_prefix.clone();
     let app = Router::new()
         .route(
             "/mcp",
@@ -565,34 +567,23 @@ async fn t12_t13_remote_streamable_http_and_cleanup() -> anyhow::Result<()> {
         )
         .route(
             "/mid-body-abort",
-            get(|| async {
-                let first_chunk_emitted = Arc::new(tokio::sync::Notify::new());
-                let notify_sender = Arc::clone(&first_chunk_emitted);
-                let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(4);
-                let _ = tx.send(Ok(Bytes::from_static(b"partial-chunk"))).await;
-                tokio::spawn(async move {
-                    notify_sender.notified().await;
-                    let _ = tx
-                        .send(Err(std::io::Error::new(
+            get(move || {
+                let abort = abort.clone();
+                async move {
+                    let prefix =
+                        futures::stream::once(async { Ok(Bytes::from_static(b"partial-chunk")) });
+                    let failure = futures::stream::once(async move {
+                        abort.notified().await;
+                        Err(std::io::Error::new(
                             std::io::ErrorKind::ConnectionReset,
                             "upstream died mid-body",
-                        )))
-                        .await;
-                });
-                let stream = futures::stream::unfold(
-                    (rx, Some(first_chunk_emitted)),
-                    |(mut rx, notify)| async move {
-                        let item = rx.recv().await?;
-                        if let Some(notify) = notify.as_ref() {
-                            notify.notify_one();
-                        }
-                        Some((item, (rx, None)))
-                    },
-                );
-                Response::builder()
-                    .status(StatusCode::OK)
-                    .body(Body::from_stream(stream))
-                    .unwrap()
+                        ))
+                    });
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .body(Body::from_stream(prefix.chain(failure)))
+                        .unwrap()
+                }
             }),
         )
         .with_state(state.clone());
@@ -667,6 +658,12 @@ async fn t12_t13_remote_streamable_http_and_cleanup() -> anyhow::Result<()> {
             Box::pin(tokio::io::empty()),
         )
         .await?;
+    // A first server-side body poll can precede delivery of the response headers.
+    // Inject the fault only after the downstream caller has received real body bytes.
+    let mut prefix = [0; b"partial-chunk".len()];
+    tokio::io::AsyncReadExt::read_exact(&mut abort_resp.body, &mut prefix).await?;
+    assert_eq!(&prefix, b"partial-chunk");
+    abort_after_prefix.notify_one();
     let mut aborted = Vec::new();
     let abort_collect =
         tokio::io::AsyncReadExt::read_to_end(&mut abort_resp.body, &mut aborted).await;
