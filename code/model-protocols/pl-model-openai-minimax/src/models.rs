@@ -23,12 +23,12 @@ pub fn models(region: Region) -> Vec<ModelDefinition> {
         Region::Global => (
             "USD",
             "https://platform.minimax.io/docs/pricing/overview.md",
-            [(0.80, 3.10, 0.05), (0.15, 0.60, 0.015)],
+            [("0.80", "3.10", "0.05"), ("0.15", "0.60", "0.015")],
         ),
         Region::China => (
             "CNY",
             "https://platform.minimax.cn/docs/pricing/overview.md",
-            [(5.00, 20.00, 0.30), (1.00, 4.00, 0.10)],
+            [("5.00", "20.00", "0.30"), ("1.00", "4.00", "0.10")],
         ),
     };
     let family = family();
@@ -51,12 +51,26 @@ pub fn models(region: Region) -> Vec<ModelDefinition> {
                     context_window: 1_000_000,
                     max_context_window: 1_000_000,
                     max_output_tokens: Some(max_output_tokens),
-                    pricing: ModelPricing::published_at(
-                        currency,
-                        vec![TokenPriceTier::flat(input, output, Some(read), None)],
-                        source,
-                        VERIFIED_AT,
-                    ),
+                    pricing: Some(StandardTariff {
+                        model_identity: CanonicalModelId::new("minimax", model_id)
+                            .expect("catalog identity"),
+                        pricing: ModelPricing::rates(
+                            Currency::new(currency).expect("catalog currency"),
+                            vec![TokenPriceTier::flat(
+                                parse_decimal(input).expect("catalog input rate"),
+                                parse_decimal(output).expect("catalog output rate"),
+                                Some(parse_decimal(read).expect("catalog cache read rate")),
+                                None,
+                            )],
+                        ),
+                        source: TariffSource {
+                            kind: TariffSourceKind::Official,
+                            reference: source.into(),
+                            verified_at: VERIFIED_AT,
+                            service_tier: None,
+                            version: None,
+                        },
+                    }),
                 })
             },
         )

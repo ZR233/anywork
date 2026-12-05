@@ -51,8 +51,7 @@ async fn live_schema_tool_output_continues() -> Result<()> {
     );
     let connection_mode = model.extra.binding.transport.default_connection_mode;
     let runtime =
-        pl_model::runtime::new_with_account_id(&account_id, account.to_endpoint()?, model)?
-            .with_pricing_mode(account.billing_kind()?.into());
+        pl_model::runtime::new_with_account_id(&account_id, account.to_endpoint()?, model)?;
 
     let definition = pl_agent_tool::ToolDefinition::json(
         "schema_probe",

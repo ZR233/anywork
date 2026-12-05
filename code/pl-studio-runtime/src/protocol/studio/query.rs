@@ -123,11 +123,11 @@ impl ThreadDirectoryQuery {
             && match self.filter {
                 ThreadDirectoryFilter::All => true,
                 ThreadDirectoryFilter::Running => matches!(
-                    row.native_status(),
+                    row.projected_status(),
                     Some(ThreadStatus::Queued | ThreadStatus::Running | ThreadStatus::Cancelling)
                 ),
                 ThreadDirectoryFilter::Attention => matches!(
-                    row.native_status(),
+                    row.projected_status(),
                     Some(
                         ThreadStatus::WaitingInteraction
                             | ThreadStatus::Faulted
@@ -135,5 +135,21 @@ impl ThreadDirectoryQuery {
                     )
                 ),
             }
+    }
+}
+
+impl crate::SessionDirectoryRow {
+    /// ACP reports activity only while a resident instance is active. Absence
+    /// is unknown (idle or not resident), so do not infer an idle status here.
+    pub(crate) fn projected_status(&self) -> Option<crate::ThreadStatus> {
+        use crate::{AcpDirectoryActivity, AgentBackend, ThreadStatus};
+        match &self.backend {
+            AgentBackend::Native { status, .. } => Some(*status),
+            AgentBackend::Acp { .. } => self.acp_activity.map(|activity| match activity {
+                AcpDirectoryActivity::Running => ThreadStatus::Running,
+                AcpDirectoryActivity::WaitingInteraction => ThreadStatus::WaitingInteraction,
+                AcpDirectoryActivity::Cancelling => ThreadStatus::Cancelling,
+            }),
+        }
     }
 }

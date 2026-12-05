@@ -707,7 +707,7 @@ async fn known_configuration_migration_and_cold_sessions_survive_initialization(
     let temp = tempfile::tempdir()?;
     let home = temp.path();
     let paths = seed(home).await?;
-    let frozen_cost = crate::RuntimeCostAmount {
+    let frozen_cost = crate::LegacyCostAmount {
         currency: "USD".into(),
         amount: 3.25,
     };
@@ -824,9 +824,17 @@ async fn known_configuration_migration_and_cold_sessions_survive_initialization(
         let rollups = calls.session_cost_rollups().await?;
         assert_eq!(rollups.len(), 1);
         assert_eq!(rollups[0].root_thread_id, "cold");
+        assert!(rollups[0].costs.actual.amounts.is_empty());
         assert_eq!(
-            rollups[0].estimated_costs.as_slice(),
-            std::slice::from_ref(&frozen_cost)
+            rollups[0].costs.standard.amounts[0].currency.as_str(),
+            frozen_cost.currency
+        );
+        assert_eq!(
+            rollups[0].costs.standard.amounts[0]
+                .known_amount
+                .normalize()
+                .to_string(),
+            "3.25"
         );
         calls.close().await?;
         let reopened = StudioRuntime::initialize(options(home)).await?;

@@ -1,7 +1,8 @@
+import '../../statistics/agent/domain/agent_statistics_models.dart'
+    show BillingKind, BillingPolicy;
 import '../../contracts/stamps.dart';
 import '../../models/account_models.dart';
 import '../../models/acp_models.dart';
-import '../../models/delegation_models.dart';
 import '../../models/failure_models.dart';
 import '../../models/studio_commands.dart';
 import 'account_identity.dart';
@@ -35,7 +36,8 @@ final class AccountSummary {
     this.chatgptAccount,
     required this.isDefault,
     this.billingKind,
-    this.billingKindOverride,
+    this.billingPolicy,
+    this.billingPolicyOverride,
     this.credentialReady,
     this.usageQueryRevision,
     this.acpEnabled,
@@ -52,7 +54,8 @@ final class AccountSummary {
   final ChatGptAccountInfo? chatgptAccount;
   final bool isDefault;
   final BillingKind? billingKind;
-  final BillingKind? billingKindOverride;
+  final BillingPolicy? billingPolicy;
+  final BillingPolicy? billingPolicyOverride;
   final bool? credentialReady;
   final int? usageQueryRevision;
 

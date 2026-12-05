@@ -85,6 +85,9 @@ pub(super) struct InteractionRecord {
     pub plan_version: Option<PlanVersion>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     resolution: Option<Resolution>,
+    /// Session tools only replay decisions made by this resident owner.
+    #[serde(skip)]
+    terminal_in_residence: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     wake_pending: bool,
 }
@@ -216,6 +219,7 @@ impl InteractionRecord {
             origin_run: None,
             plan_version: None,
             resolution: None,
+            terminal_in_residence: false,
             wake_pending: false,
         }
     }
@@ -299,6 +303,7 @@ impl InteractionRecord {
         self.resolution = Some(Resolution::Cancelled {
             plan_revision: Some(plan_revision),
         });
+        self.terminal_in_residence = true;
     }
 
     fn matches_answer(&self, answer: &AcpHostInteractionAnswer) -> bool {
@@ -677,6 +682,38 @@ impl AcpWorkflowPlanOwner {
         test();
     }
 
+    /// Check the same terminal record committed by `answer_interaction`; `None`
+    /// means it is still pending and must go through the serialized write path.
+    pub(in crate::studio::runtime::acp_business) fn replay_interaction(
+        &self,
+        id: &str,
+        answer: Option<&AcpHostInteractionAnswer>,
+    ) -> Result<Option<crate::InteractionStatus>> {
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let record = guard
+            .interactions
+            .iter()
+            .find(|record| {
+                record.id() == id && (record.is_pending() || record.terminal_in_residence)
+            })
+            .context("interaction is not pending")?;
+        match record.status() {
+            InteractionStatus::Pending => Ok(None),
+            InteractionStatus::Resolved
+                if answer.is_some_and(|answer| record.matches_answer(answer)) =>
+            {
+                Ok(Some(crate::InteractionStatus::Resolved))
+            }
+            InteractionStatus::Cancelled => {
+                anyhow::bail!("interaction conflict: already cancelled")
+            }
+            _ => anyhow::bail!("interaction conflict: already resolved with a different decision"),
+        }
+    }
+
     pub(in crate::studio::runtime::acp_business) async fn answer_interaction(
         &self,
         id: &str,
@@ -689,11 +726,11 @@ impl AcpWorkflowPlanOwner {
             let record = interactions
                 .iter_mut()
                 .find(|record| record.id() == id)
-                .context("ACP interaction is no longer active")?;
+                .context("interaction is not pending")?;
             if !record.is_pending() {
                 ensure!(
                     record.matches_answer(&answer),
-                    "ACP interaction already has a different decision"
+                    "interaction conflict: already resolved with a different decision or cancelled"
                 );
                 return Ok(PreparedRecord::Ready(()));
             }
@@ -773,6 +810,7 @@ impl AcpWorkflowPlanOwner {
                 }
                 _ => anyhow::bail!("Answer does not match the ACP interaction"),
             });
+            record.terminal_in_residence = true;
             record.wake_pending = true;
             write_plan(
                 guard.workflow.as_ref(),

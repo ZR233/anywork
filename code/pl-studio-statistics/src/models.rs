@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Evidence, ObservationUnit, Source};
+use crate::{CostSummary, Evidence, ObservationUnit, Source};
 
 /// Global performance projection retained for the existing HTTP product API.
 ///
@@ -18,6 +18,8 @@ pub struct StudioModelPerformanceSnapshot {
     pub statistics_gap: bool,
     #[serde(default)]
     pub read_failed: bool,
+    /// Global effective costs from the same committed publication.
+    pub costs: Arc<CostSummary>,
     /// Frozen by the owner and shared with product events and feed read scopes.
     /// Serde still encodes the inner array; pointer identity is process-local only.
     pub summaries: Arc<Vec<StudioModelPerformanceSummary>>,

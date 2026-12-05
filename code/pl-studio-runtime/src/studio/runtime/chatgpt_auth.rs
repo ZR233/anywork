@@ -728,7 +728,7 @@ mod tests {
             name: "ChatGPT Fixture".into(),
             base_url: pl_model_auth::chatgpt::CODEX_RESOURCE.into(),
             secret: AccountSecretUpdate::Preserve,
-            initial_billing_kind: Some(crate::BillingKind::NoCharge),
+            initial_billing_policy: Some(crate::BillingPolicy::NoCharge),
             custom_models: Vec::new(),
             model_connection_modes: Vec::new(),
             model_auto_compact_limits: Vec::new(),

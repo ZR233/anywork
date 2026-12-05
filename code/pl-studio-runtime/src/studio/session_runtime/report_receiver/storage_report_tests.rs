@@ -116,11 +116,15 @@ impl StudioActivationFactory for ReactivationFactory {
             .await
             .map_err(storage_error)?;
         let model_info = pl_model::model::ModelDefinition::compatible("reactivated-model");
+        let account_id =
+            pl_model::config::AccountId::new("reactivation-account").map_err(storage_error)?;
         let route = pl_model::config::ResolvedModelRoute {
-            pricing_mode: Default::default(),
+            billing_context: crate::test_support::unknown_billing_context(
+                &account_id,
+                &model_info.base.slug,
+            ),
             role: crate::config::root_agent_route_id(),
-            account_id: pl_model::config::AccountId::new("reactivation-account")
-                .map_err(storage_error)?,
+            account_id,
             endpoint: pl_model::protocol::providers::openai::compatible_endpoint(
                 "storage fixture",
                 "http://127.0.0.1:0",

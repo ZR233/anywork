@@ -16,12 +16,7 @@ struct ReviewBinding {
 }
 
 pub(crate) fn reviewer(route: &ResolvedModelRoute) -> crate::Result<ToolReviewCallback> {
-    let runtime = pl_model::runtime::new_with_account_id(
-        route.account_id.as_str(),
-        route.endpoint.clone(),
-        route.model.clone(),
-    )?
-    .with_pricing_mode(route.pricing_mode);
+    let runtime = pl_model::runtime::from_route(route)?;
     let reasoning = route.effort.as_ref().map(|effort| ReasoningConfig {
         effort: Some(effort.as_str().into()),
         summary: Some(ReasoningSummary::Enabled),

@@ -210,15 +210,44 @@ final class _JsonReader {
   double? optionalReal(String key) =>
       _optional(key, (value) => _real(value, at(key)));
 
-  /// An optional finite non-negative amount; a negative value is a contract
-  /// violation, not a credit.
-  double? optionalNonNegativeReal(String key) {
-    final location = at(key);
-    final amount = _optional(key, (value) => _real(value, location));
-    if (amount != null && amount < 0) {
-      throw _error(location, 'must not be negative');
+  // Matches canonical normalized Decimal text, without binary conversion.
+  static final _moneyPattern = RegExp(r'^(0|[1-9][0-9]*)([.][0-9]*[1-9])?$');
+
+  String _money(Object? value, String location) {
+    if (value is String && _moneyPattern.stringMatch(value) == value) {
+      return value;
     }
-    return amount;
+    throw _error(location, 'must be a canonical non-negative decimal string');
+  }
+
+  String moneyDecimal(String key) =>
+      _require(key, (value) => _money(value, at(key)));
+
+  String? optionalMoneyDecimal(String key) =>
+      _optional(key, (value) => _money(value, at(key)));
+
+  String signedDecimal(String key) => _require(key, (value) {
+    if (value is String && value.startsWith('-') && value != '-0') {
+      _money(value.substring(1), at(key));
+      return value;
+    }
+    return _money(value, at(key));
+  });
+
+  String? optionalSignedDecimal(String key) {
+    if (_object[key] != null) return signedDecimal(key);
+    _consumed.add(key);
+    return null;
+  }
+
+  List<T> array<T>(String key, T Function(Object?, String) parse) {
+    final location = at(key);
+    return _require(key, (value) {
+      if (value is! List) throw _error(location, 'must be a JSON array');
+      return List.unmodifiable([
+        for (var i = 0; i < value.length; i++) parse(value[i], '$location[$i]'),
+      ]);
+    });
   }
 
   /// A required boolean.

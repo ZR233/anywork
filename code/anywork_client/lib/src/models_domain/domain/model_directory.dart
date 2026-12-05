@@ -1,3 +1,5 @@
+import '../../statistics/agent/domain/agent_statistics_models.dart'
+    show BillingKind;
 import '../../accounts/domain/account_identity.dart';
 import '../../accounts/domain/account_intents.dart';
 import '../../accounts/domain/account_values.dart';

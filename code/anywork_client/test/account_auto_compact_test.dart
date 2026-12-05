@@ -469,8 +469,8 @@ void main() {
         .copyWith(
           name: 'External name',
           baseUrl: 'http://changed.invalid',
-          billingKind: BillingKind.noCharge,
-          billingKindOverride: BillingKind.noCharge,
+          billingPolicy: const BillingPolicy.noCharge(),
+          billingPolicyOverride: const BillingPolicy.noCharge(),
         )
         .withAutoCompactLimit(
           const AccountModelAutoCompactView(

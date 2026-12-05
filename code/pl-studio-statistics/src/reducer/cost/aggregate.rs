@@ -1,0 +1,638 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
+
+use pl_model_types::model::{CostKind, CostValue, Currency, Decimal, checked_add_decimal};
+
+use super::{CostReducer, StreamKey, Terminal};
+use crate::input::{ObservationUnit, cost_evidence_rank, cost_rank};
+use crate::{
+    AcpCostGap, AcpCostInterval, AcpCostScopeCoverage, AgentCostSnapshot, AgentKey,
+    CostCompleteness, CostCoverage, CostGroup, CostGroupKey, CostProjection, CostSummary,
+    CostTotals, CurrencyTotal, SessionId, StatisticsGapKind, StatisticsHealth, TerminalObservation,
+};
+
+const KINDS: [CostKind; 2] = [CostKind::Standard, CostKind::Actual];
+
+/// Selects committed effective contributions of one Agent, session, account or all Agents.
+#[derive(Debug, Clone, Copy, Default)]
+pub enum CostScope<'a> {
+    #[default]
+    Global,
+    Agent(&'a AgentKey),
+    Session(&'a SessionId),
+    Account(&'a str),
+}
+
+impl CostScope<'_> {
+    fn includes(self, agent: &AgentKey, account: Option<&str>) -> bool {
+        match self {
+            Self::Global => true,
+            Self::Agent(id) => id == agent,
+            Self::Session(id) => id == &agent.session_id,
+            Self::Account(id) => Some(id) == account,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CostGroupBy {
+    Agent,
+    Account,
+    Model,
+    Purpose,
+    UtcDay,
+}
+
+/// The range is half-open UTC seconds. Prompts/attempts use completion time; cumulative
+/// movements use report time. Source selection uses the whole effective coverage domain
+/// before filtering, never just the evidence in the displayed time window.
+#[derive(Debug, Clone, Default)]
+pub struct CostQuery<'a> {
+    pub scope: CostScope<'a>,
+    pub time_range: Option<Range<i64>>,
+    pub group_by: Option<CostGroupBy>,
+}
+
+impl CostQuery<'_> {
+    fn includes_time(&self, time: i64) -> bool {
+        self.time_range
+            .as_ref()
+            .is_none_or(|range| range.contains(&time))
+    }
+
+    fn group(
+        &self,
+        agent: &AgentKey,
+        account: Option<&str>,
+        terminal: Option<&TerminalObservation>,
+        at: i64,
+    ) -> Option<CostGroupKey> {
+        let key = match self.group_by? {
+            CostGroupBy::Agent => CostGroupKey::Agent(agent.clone()),
+            CostGroupBy::Account => account
+                .map(|id| CostGroupKey::Account(id.to_owned()))
+                .unwrap_or(CostGroupKey::Unattributed),
+            CostGroupBy::Model => terminal
+                .and_then(|record| {
+                    record.reported_model.as_ref().or_else(|| {
+                        (record.unit == ObservationUnit::ApiAttempt)
+                            .then(|| {
+                                record
+                                    .sent_model
+                                    .as_ref()
+                                    .or(record.configured_model.as_ref())
+                            })
+                            .flatten()
+                    })
+                })
+                .map(|model| CostGroupKey::Model(model.clone()))
+                .unwrap_or(CostGroupKey::Unattributed),
+            CostGroupBy::Purpose => terminal
+                .and_then(|record| record.purpose.as_ref())
+                .map(|purpose| CostGroupKey::Purpose(purpose.clone()))
+                .unwrap_or(CostGroupKey::Unattributed),
+            CostGroupBy::UtcDay => CostGroupKey::Day(at.div_euclid(86_400)),
+        };
+        Some(key)
+    }
+}
+
+impl CostReducer {
+    pub fn agent_snapshot(&self, agent: &AgentKey) -> AgentCostSnapshot {
+        let result = self.query(&CostQuery {
+            scope: CostScope::Agent(agent),
+            ..Default::default()
+        });
+        AgentCostSnapshot {
+            agent: agent.clone(),
+            revision: result.revision,
+            costs: result.costs,
+            health: result.health,
+        }
+    }
+
+    /// Folds the selected Agent/Session/Account/Global totals and optional groups from one
+    /// effective-source selection at one revision.
+    pub fn query(&self, query: &CostQuery<'_>) -> CostProjection {
+        let mut projection = Projection::default();
+        for agent in &self.record_gaps {
+            if query.scope.includes(agent, None) {
+                projection.health.mark(StatisticsGapKind::Conflict);
+                for kind in KINDS {
+                    projection.each(kind, None, |fold| {
+                        fold.coverage.record_conflict = true;
+                    });
+                }
+            }
+        }
+
+        let mut covered = BTreeSet::new();
+        let mut scoped = BTreeMap::<_, Vec<&Terminal>>::new();
+        let mut unbound = BTreeMap::<_, Vec<&Terminal>>::new();
+        for record in self.terminals.values() {
+            let terminal = record.effective();
+            if terminal.unit != ObservationUnit::AcpPrompt {
+                continue;
+            }
+            if let Some(scope) = &terminal.acp_cost_scope {
+                scoped.entry(&scope.session).or_default().push(record);
+            } else {
+                unbound
+                    .entry(&record.execution.agent)
+                    .or_default()
+                    .push(record);
+            }
+        }
+        for (key, stream) in &self.streams {
+            let Some(agent) = self.owners.get(&key.session) else {
+                continue;
+            };
+            let account = key.session.account_id.as_str();
+            if !query.scope.includes(agent, Some(account)) {
+                continue;
+            }
+            let mut gaps = self
+                .stream_gaps
+                .get(&(agent.clone(), key.clone()))
+                .cloned()
+                .unwrap_or_default();
+            let currency_matches =
+                self.primary_currency.get(&(key.session.clone(), key.kind)) == Some(&key.currency);
+            let mut effective_scope = stream.covered.filter(|_| currency_matches);
+            if stream.adopted {
+                gaps.insert(AcpCostGap::AdoptedPrefix);
+            }
+            if key.kind.classified().is_none() {
+                gaps.insert(AcpCostGap::Unclassified);
+            } else if effective_scope.is_none()
+                && (!stream.adopted || stream.report.reported_amount != stream.baseline)
+            {
+                gaps.insert(AcpCostGap::UnspecifiedCoverage);
+            }
+
+            let mut prompt_selected = false;
+            if let Some((interval, kind)) = effective_scope.zip(key.kind.classified()) {
+                let mut covered_records = Vec::new();
+                let relevant = |record: &&Terminal| {
+                    matches_currency(
+                        record.effective().costs.get(kind).value.amount_currency(),
+                        &key.currency,
+                    )
+                };
+                let mut overlap = false;
+                for record in unbound
+                    .get(agent)
+                    .into_iter()
+                    .flatten()
+                    .copied()
+                    .filter(relevant)
+                {
+                    if record
+                        .effective()
+                        .account_id
+                        .as_deref()
+                        .is_none_or(|id| id == account)
+                    {
+                        overlap = true;
+                        prompt_selected |= query.includes_time(record.original.completed_at);
+                    }
+                }
+                let matched = scoped
+                    .get(&key.session)
+                    .into_iter()
+                    .flatten()
+                    .copied()
+                    .filter(relevant);
+                for record in matched {
+                    match record
+                        .effective()
+                        .acp_cost_scope
+                        .as_ref()
+                        .and_then(|scope| scope.interval)
+                    {
+                        Some(prompt) if contains(interval, prompt) => {
+                            covered_records.push(record);
+                            prompt_selected |= query.includes_time(record.original.completed_at);
+                        }
+                        Some(prompt) if disjoint(interval, prompt) => {}
+                        _ => {
+                            overlap = true;
+                            prompt_selected |= query.includes_time(record.original.completed_at);
+                        }
+                    }
+                }
+                if overlap {
+                    effective_scope = None;
+                    gaps.insert(AcpCostGap::AmbiguousOverlap);
+                } else {
+                    covered.extend(
+                        covered_records
+                            .iter()
+                            .map(|record| (record.original.record_id.as_str(), kind)),
+                    );
+                }
+            }
+
+            // Register the coverage context for selected report/delta material or covered prompts.
+            // Authority itself was selected before time filtering.
+            let report_selected = query.includes_time(stream.report.observed_at);
+            let delta_selected = stream
+                .deltas
+                .iter()
+                .any(|delta| query.includes_time(delta.observed_at));
+            let zero_selected = stream.zero_at.is_some_and(|at| query.includes_time(at));
+            if report_selected || delta_selected || prompt_selected || zero_selected {
+                for kind in KINDS.into_iter().filter(|kind| affects(key, *kind)) {
+                    projection.each(
+                        kind,
+                        report_selected
+                            .then(|| {
+                                query.group(agent, Some(account), None, stream.report.observed_at)
+                            })
+                            .flatten(),
+                        |fold| {
+                            fold.scope(key, effective_scope, &gaps);
+                        },
+                    );
+                }
+            }
+            if gaps.iter().copied().any(permanent_gap) {
+                projection.health.mark(StatisticsGapKind::StatisticsGap);
+            }
+            let Some((interval, kind)) = effective_scope.zip(key.kind.classified()) else {
+                continue;
+            };
+            let confirmed = cost_evidence_rank(stream.report.classification.evidence) == 2;
+            let mut contribution = |amount, observed_at| {
+                if query.includes_time(observed_at) {
+                    projection.each(
+                        kind,
+                        query.group(agent, Some(account), None, observed_at),
+                        |fold| {
+                            fold.report(key, interval, &gaps, amount, confirmed);
+                        },
+                    );
+                }
+            };
+            if let Some(at) = stream.zero_at {
+                contribution(Decimal::ZERO, at);
+            }
+            for delta in &stream.deltas {
+                contribution(delta.amount, delta.observed_at);
+            }
+        }
+        // Rejected leases and second owners without an accepted stream carry no amount.
+        for ((agent, key), gaps) in &self.stream_gaps {
+            if self.owners.get(&key.session) == Some(agent) && self.streams.contains_key(key) {
+                continue;
+            }
+            let account = Some(key.session.account_id.as_str());
+            if query.scope.includes(agent, account) {
+                projection.health.mark(StatisticsGapKind::StatisticsGap);
+                for kind in KINDS.into_iter().filter(|kind| affects(key, *kind)) {
+                    // A rejected report is not a dated contribution; do not invent a Day.
+                    projection.each(
+                        kind,
+                        query
+                            .group(agent, account, None, 0)
+                            .filter(|key| !matches!(key, CostGroupKey::Day(_))),
+                        |fold| {
+                            fold.scope(key, None, gaps);
+                        },
+                    );
+                }
+            }
+        }
+
+        for record in self.terminals.values() {
+            let terminal = record.effective();
+            let agent = &record.execution.agent;
+            let account = terminal.account_id.as_deref().or_else(|| {
+                terminal
+                    .acp_cost_scope
+                    .as_ref()
+                    .map(|scope| scope.session.account_id.as_str())
+            });
+            if !query.scope.includes(agent, account) || !query.includes_time(terminal.completed_at)
+            {
+                continue;
+            }
+            for kind in KINDS {
+                let suppressed = covered.contains(&(terminal.record_id.as_str(), kind));
+                let conflict = record.conflicts.contains(&kind);
+                if conflict {
+                    projection.health.mark(StatisticsGapKind::Conflict);
+                }
+                projection.each(
+                    kind,
+                    query.group(agent, account, Some(terminal), terminal.completed_at),
+                    |fold| {
+                        fold.coverage.record_conflict |= conflict;
+                        fold.terminal(terminal, kind, suppressed);
+                    },
+                );
+            }
+        }
+        projection.finish(self.revision)
+    }
+}
+
+impl CostSummary {
+    /// The two assessments carried by a single history item. This is the terminal's evidence,
+    /// not its selected contribution to a wider aggregate.
+    pub fn from_terminal(terminal: &TerminalObservation) -> Self {
+        let mut summary = SummaryFold::default();
+        for kind in KINDS {
+            summary.dimension(kind).terminal(terminal, kind, false);
+        }
+        summary.finish()
+    }
+}
+
+trait CurrencyOfCost {
+    fn amount_currency(&self) -> Option<&Currency>;
+}
+
+impl CurrencyOfCost for CostValue {
+    fn amount_currency(&self) -> Option<&Currency> {
+        match self {
+            Self::Known { amount, .. } => Some(&amount.currency),
+            Self::Zero { currency, .. } => currency.as_ref(),
+            Self::Unknown { .. } => None,
+        }
+    }
+}
+
+fn matches_currency(value: Option<&Currency>, currency: &Currency) -> bool {
+    value.is_none_or(|value| value == currency)
+}
+
+fn contains(outer: AcpCostInterval, inner: AcpCostInterval) -> bool {
+    outer.start <= inner.start && inner.end <= outer.end
+}
+
+fn disjoint(left: AcpCostInterval, right: AcpCostInterval) -> bool {
+    left.end <= right.start || right.end <= left.start
+}
+
+fn affects(key: &StreamKey, kind: CostKind) -> bool {
+    key.kind
+        .classified()
+        .is_none_or(|reported| reported == kind)
+}
+
+fn permanent_gap(gap: AcpCostGap) -> bool {
+    !matches!(
+        gap,
+        AcpCostGap::AdoptedPrefix
+            | AcpCostGap::Unclassified
+            | AcpCostGap::AmbiguousOverlap
+            | AcpCostGap::UnspecifiedCoverage
+    )
+}
+
+#[derive(Default)]
+struct Projection {
+    overall: SummaryFold,
+    groups: BTreeMap<CostGroupKey, SummaryFold>,
+    health: StatisticsHealth,
+}
+
+impl Projection {
+    fn each(
+        &mut self,
+        kind: CostKind,
+        group: Option<CostGroupKey>,
+        mut f: impl FnMut(&mut TotalsFold),
+    ) {
+        f(self.overall.dimension(kind));
+        if let Some(group) = group {
+            f(self.groups.entry(group).or_default().dimension(kind));
+        }
+    }
+
+    fn finish(mut self, revision: u64) -> CostProjection {
+        if self.overall.arithmetic_gap() || self.groups.values().any(SummaryFold::arithmetic_gap) {
+            self.health.mark(StatisticsGapKind::Overflow);
+        }
+        CostProjection {
+            revision,
+            costs: self.overall.finish(),
+            groups: self
+                .groups
+                .into_iter()
+                .map(|(key, summary)| CostGroup {
+                    key,
+                    costs: summary.finish(),
+                })
+                .collect(),
+            health: self.health,
+        }
+    }
+}
+
+#[derive(Default)]
+struct SummaryFold {
+    standard: TotalsFold,
+    actual: TotalsFold,
+}
+
+impl SummaryFold {
+    fn dimension(&mut self, kind: CostKind) -> &mut TotalsFold {
+        match kind {
+            CostKind::Standard => &mut self.standard,
+            CostKind::Actual => &mut self.actual,
+        }
+    }
+
+    fn arithmetic_gap(&self) -> bool {
+        self.standard.coverage.arithmetic_gap || self.actual.coverage.arithmetic_gap
+    }
+
+    fn finish(self) -> CostSummary {
+        CostSummary {
+            standard: self.standard.finish(),
+            actual: self.actual.finish(),
+        }
+    }
+}
+
+#[derive(Default)]
+struct TotalsFold {
+    amounts: BTreeMap<Currency, CurrencyTotal>,
+    coverage: CostCoverage,
+    sessions: BTreeMap<StreamKey, AcpCostScopeCoverage>,
+    session_nonzero: bool,
+    session_zero: bool,
+}
+
+impl TotalsFold {
+    fn terminal(&mut self, terminal: &TerminalObservation, kind: CostKind, suppressed: bool) {
+        let unit = match terminal.unit {
+            ObservationUnit::ApiAttempt => &mut self.coverage.native_attempts,
+            ObservationUnit::AcpPrompt => &mut self.coverage.acp_prompts,
+        };
+        let gap = &mut self.coverage.arithmetic_gap;
+        if suppressed {
+            bump(&mut unit.covered_by_session_report, gap);
+            return;
+        }
+        let value = &terminal.costs.get(kind).value;
+        let confirmed = cost_rank(value) == 2;
+        let (currency, amount) = match value {
+            CostValue::Known { amount, .. } if amount.amount >= Decimal::ZERO => {
+                (Some(&amount.currency), amount.amount)
+            }
+            CostValue::Zero { currency, .. } => (currency.as_ref(), Decimal::ZERO),
+            CostValue::Known { .. } | CostValue::Unknown { .. } => {
+                bump(&mut unit.unknown_records, gap);
+                bump(&mut self.coverage.unknown_records, gap);
+                return;
+            }
+        };
+        if let Some(currency) = currency
+            && !add_amount(&mut self.amounts, currency, amount, confirmed)
+        {
+            *gap = true;
+            bump(&mut unit.unknown_records, gap);
+            bump(&mut self.coverage.unknown_records, gap);
+            return;
+        }
+        if amount.is_zero() {
+            bump(&mut unit.zero_cost_records, gap);
+            bump(&mut self.coverage.zero_cost_records, gap);
+        } else {
+            bump(&mut unit.known_nonzero_records, gap);
+            bump(&mut self.coverage.known_nonzero_records, gap);
+        }
+        if confirmed {
+            bump(&mut unit.confirmed_records, gap);
+        } else {
+            bump(&mut unit.estimated_records, gap);
+        }
+    }
+
+    fn scope(
+        &mut self,
+        key: &StreamKey,
+        covered_scope: Option<AcpCostInterval>,
+        gaps: &BTreeSet<AcpCostGap>,
+    ) {
+        let scope = self
+            .sessions
+            .entry(key.clone())
+            .or_insert_with(|| AcpCostScopeCoverage {
+                session: key.session.clone(),
+                currency: key.currency.clone(),
+                kind: key.kind,
+                covered_scope,
+                unresolved_scope: Vec::new(),
+                estimated_reports: 0,
+                confirmed_reports: 0,
+            });
+        // A rejected second owner can add a gap to a globally selected stream without
+        // erasing the first owner's coverage or adding an amount.
+        for &gap in gaps {
+            if let Err(index) = scope.unresolved_scope.binary_search(&gap) {
+                scope.unresolved_scope.insert(index, gap);
+            }
+        }
+    }
+
+    fn report(
+        &mut self,
+        key: &StreamKey,
+        interval: AcpCostInterval,
+        gaps: &BTreeSet<AcpCostGap>,
+        amount: Decimal,
+        confirmed: bool,
+    ) {
+        self.scope(key, Some(interval), gaps);
+        if !add_amount(&mut self.amounts, &key.currency, amount, confirmed) {
+            self.coverage.arithmetic_gap = true;
+            return;
+        }
+        self.session_zero |= amount.is_zero();
+        self.session_nonzero |= !amount.is_zero();
+        if let Some(entry) = self.sessions.get_mut(key) {
+            bump(
+                if confirmed {
+                    &mut entry.confirmed_reports
+                } else {
+                    &mut entry.estimated_reports
+                },
+                &mut self.coverage.arithmetic_gap,
+            );
+        }
+    }
+
+    fn finish(mut self) -> CostTotals {
+        let nonzero = self.coverage.known_nonzero_records != 0 || self.session_nonzero;
+        let zero = self.coverage.zero_cost_records != 0 || self.session_zero;
+        let incomplete = self.coverage.unknown_records != 0
+            || self.coverage.arithmetic_gap
+            || self.coverage.record_conflict
+            || self
+                .sessions
+                .values()
+                .any(|scope| !scope.unresolved_scope.is_empty());
+        self.coverage.session_reports = self.sessions.into_values().collect();
+        let completeness = match (nonzero, zero, incomplete) {
+            (false, false, false) => CostCompleteness::Empty,
+            (false, false, true) => CostCompleteness::Unknown,
+            (_, _, true) => CostCompleteness::Partial,
+            (true, _, false) => CostCompleteness::Complete,
+            (false, true, false) => CostCompleteness::CompleteZero,
+        };
+        CostTotals {
+            amounts: self.amounts.into_values().collect(),
+            coverage: self.coverage,
+            completeness,
+        }
+    }
+}
+
+fn bump(counter: &mut u64, arithmetic_gap: &mut bool) {
+    if let Some(value) = counter.checked_add(1) {
+        *counter = value;
+    } else {
+        *arithmetic_gap = true;
+    }
+}
+
+/// Replaces all three amounts together, or leaves the previous exact result untouched.
+fn add_amount(
+    amounts: &mut BTreeMap<Currency, CurrencyTotal>,
+    currency: &Currency,
+    amount: Decimal,
+    confirmed: bool,
+) -> bool {
+    let previous = amounts.get(currency);
+    let mut estimated_amount = previous.and_then(|total| total.estimated_amount);
+    let mut confirmed_amount = previous.and_then(|total| total.confirmed_amount);
+    let bucket = if confirmed {
+        &mut confirmed_amount
+    } else {
+        &mut estimated_amount
+    };
+    let Some(part) = checked_add_decimal(bucket.unwrap_or_default(), amount) else {
+        return false;
+    };
+    *bucket = Some(part);
+    let Some(known_amount) = checked_add_decimal(
+        estimated_amount.unwrap_or_default(),
+        confirmed_amount.unwrap_or_default(),
+    ) else {
+        return false;
+    };
+    amounts.insert(
+        currency.clone(),
+        CurrencyTotal {
+            currency: currency.clone(),
+            known_amount,
+            estimated_amount,
+            confirmed_amount,
+        },
+    );
+    true
+}

@@ -212,11 +212,19 @@ void main() {
       threadId: 'thread',
       instance: BigInt.from(20),
     );
+    final recoveredRun = AcpRunIdView(
+      instance: BigInt.two,
+      sequence: BigInt.one,
+    );
     final replacement = ControlledAcpObservation([
-      AcpAcceptedFrameView(target: nextTarget, hasObservation: true),
+      AcpAcceptedFrameView(
+        target: nextTarget,
+        hasObservation: true,
+        activeRun: recoveredRun,
+      ),
     ]);
     h.port.sources.add(replacement);
-    h.port.run = AcpRunIdView(instance: BigInt.two, sequence: BigInt.one);
+    h.port.run = AcpRunIdView(instance: BigInt.two, sequence: BigInt.two);
     final changed = h.client.acpSessions.conversationOwners.waitFor(
       (owners) => owners['thread'] != h.owner,
     );
@@ -225,14 +233,14 @@ void main() {
     );
     await pumpClientFuture(tester, changed, 'replacement owner Accepted');
     await tester.pump();
-    expect(button().onPressed, isNotNull);
+    expect(button().onPressed, isNull);
     expect(
       container.read(acpStatusBarViewModelProvider('thread')).phase,
       AcpSessionStatusPhase.connecting,
     );
     await tester.enterText(find.byType(TextField), 'later edit');
     await tester.pump();
-    expect(button().onPressed, isNotNull);
+    expect(button().onPressed, isNull);
     expect(h.port.calls.where((call) => call.$1 == 'open'), hasLength(2));
     expect(h.port.calls.where((call) => call.$1 == 'prompt'), hasLength(1));
 
@@ -261,6 +269,7 @@ void main() {
     expect(prompts, hasLength(1));
     final request = prompts.last.$2 as AcpComposerRequest;
     expect(request.target, nextTarget);
+    expect(request.expectedActiveRun, recoveredRun);
     expect(request.text, 'frozen recovery prompt');
     expect(draft.state.draft, 'later edit');
     expect(

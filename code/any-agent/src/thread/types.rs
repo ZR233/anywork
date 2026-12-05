@@ -527,13 +527,6 @@ pub struct ThreadSnapshot {
 }
 
 /// One frozen monetary contribution in a [`UsageSummary`].
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct UsageCost {
-    pub currency: String,
-    pub amount: f64,
-}
-
 /// Constant-size, idempotently-updated cumulative model accounting for one Thread.
 ///
 /// Every field is an absolute total, never a delta, and `applied_sequence` records the highest
@@ -555,13 +548,69 @@ pub struct UsageSummary {
     pub pricing: UsagePricingSummary,
 }
 
-/// Products may enrich the common token reducer with frozen monetary contributions.
-#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+/// Independent exact monetary projections. Values from different dimensions are never added.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsagePricingSummary {
+    /// Old single-dimensional summary bytes; never folded into either dimension.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legacy_unclassified: Option<String>,
+    pub standard: UsageCostSummary,
+    pub actual: UsageCostSummary,
+}
+
+/// Known contributions remain available even when some calls have unknown costs.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageCostSummary {
     pub incomplete: bool,
-    pub estimated_costs: Vec<UsageCost>,
-    pub estimated_cache_savings: Vec<UsageCost>,
+    pub known_calls: u64,
+    pub unknown_calls: u64,
+    pub zero_calls: u64,
+    pub estimated_costs: Vec<pl_model_types::model::Money>,
+    pub confirmed_costs: Vec<pl_model_types::model::Money>,
+    pub cache_savings: Vec<pl_model_types::model::Money>,
+}
+
+impl<'de> serde::Deserialize<'de> for UsagePricingSummary {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = Box::<serde_json::value::RawValue>::deserialize(deserializer)?;
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Current {
+            standard: UsageCostSummary,
+            actual: UsageCostSummary,
+            #[serde(default)]
+            legacy_unclassified: Option<String>,
+        }
+        if let Ok(current) = serde_json::from_str::<Current>(raw.get()) {
+            return Ok(Self {
+                standard: current.standard,
+                actual: current.actual,
+                legacy_unclassified: current.legacy_unclassified,
+            });
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Legacy {
+            incomplete: bool,
+            estimated_costs: Vec<serde_json::Value>,
+            estimated_cache_savings: Vec<serde_json::Value>,
+        }
+        let legacy: Legacy = serde_json::from_str(raw.get()).map_err(serde::de::Error::custom)?;
+        let mut summary = Self {
+            legacy_unclassified: Some(raw.get().to_owned()),
+            ..Self::default()
+        };
+        if legacy.incomplete
+            || !legacy.estimated_costs.is_empty()
+            || !legacy.estimated_cache_savings.is_empty()
+        {
+            summary.standard.incomplete = true;
+            summary.actual.incomplete = true;
+        }
+        Ok(summary)
+    }
 }
 
 impl ThreadSnapshot {

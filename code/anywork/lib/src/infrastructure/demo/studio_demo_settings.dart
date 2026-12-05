@@ -265,7 +265,7 @@ const demoAccountCatalogFixture = AccountCatalogView(
       modelCatalogId: 'future-catalog',
       protocol: 'open_ai_compatible',
       suggestedModelId: 'future-model',
-      defaultBillingKind: BillingKind.unknown,
+      defaultBillingPolicy: BillingPolicy.unknown(),
       supportsModelDiscovery: false,
       supportsUsageQuery: false,
       hostedWebSearch: true,
@@ -284,7 +284,7 @@ const demoAccountCatalogFixture = AccountCatalogView(
       modelCatalogId: 'openai-compatible',
       protocol: 'open_ai_compatible',
       suggestedModelId: '',
-      defaultBillingKind: BillingKind.unknown,
+      defaultBillingPolicy: BillingPolicy.unknown(),
       supportsModelDiscovery: false,
       supportsUsageQuery: false,
     ),
@@ -413,7 +413,7 @@ List<AccountSettingsView> _accountsFromCreateCommands(
           connectionMode:
               connectionModes[model.modelId] ?? model.defaultConnectionMode,
         );
-    final billingOverride = account.initialBillingKind;
+    final billingOverride = account.initialBillingPolicy;
     final catalogModels = template == null
         ? const <AccountModelView>[]
         : catalog.modelsFor(template.modelCatalogId);
@@ -468,8 +468,8 @@ List<AccountSettingsView> _accountsFromCreateCommands(
       credentialEnv: template?.credentialEnv ?? '',
       // Synthetic Demo templates supply no native canonical billing classification.
       // Automatic is Unknown, never a memo of the current effective override.
-      billingKind: billingOverride ?? BillingKind.unknown,
-      billingKindOverride: billingOverride,
+      billingPolicy: billingOverride ?? const BillingPolicy.unknown(),
+      billingPolicyOverride: billingOverride,
       capabilitySource: 'template_defaults',
       hostedWebSearch: template?.hostedWebSearch ?? false,
       hostedWebSearchDialect:

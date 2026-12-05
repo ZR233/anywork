@@ -17,7 +17,7 @@ const _nativeTemplate = AccountTemplateView(
   modelCatalogId: 'openai-compatible',
   protocol: 'open_ai_compatible',
   suggestedModelId: 'gpt',
-  defaultBillingKind: BillingKind.unknown,
+  defaultBillingPolicy: BillingPolicy.unknown(),
   supportsModelDiscovery: false,
   supportsUsageQuery: null,
 );

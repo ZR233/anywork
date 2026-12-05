@@ -43,7 +43,6 @@ const _contextProjection = StudioContextProjection(
   maxContextWindow: 128000,
   autoCompactLimit: 96000,
   totalTokens: 9200,
-  costLabel: '',
   promptTokens: 5800,
   completionTokens: 3400,
   cachedPromptTokens: 0,
@@ -51,9 +50,6 @@ const _contextProjection = StudioContextProjection(
   reasoningTokens: 0,
   inferenceCount: 2,
   cacheUsage: CacheUsageView(),
-  estimatedCosts: [],
-  estimatedCacheSavings: [],
-  hasUnpricedUsage: false,
   hasIncompleteUsage: false,
 );
 

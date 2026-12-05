@@ -37,12 +37,6 @@ impl SessionDirectoryEntry {
         let agent_id = self.agents_by_thread.get(thread_id)?;
         self.agents.get(agent_id)
     }
-
-    /// 主成员行投影；会话没有已注册主成员时返回 `None`。
-    pub(super) fn root_row(&self) -> Option<SessionDirectoryRow> {
-        self.root_agent()
-            .map(|agent| row_projection(&self.session, agent))
-    }
 }
 
 pub(in crate::studio::product_event_bus) struct ThreadDirectoryIndex {
@@ -533,13 +527,26 @@ impl ThreadDirectoryIndex {
         changed
     }
 
+    pub(super) fn projected_row(
+        &self,
+        session: &SessionDirectoryRecord,
+        agent: &AgentDirectoryRecord,
+    ) -> SessionDirectoryRow {
+        let mut row = row_projection(session, agent);
+        row.acp_activity = self
+            .acp_activity
+            .get(&agent.thread_id)
+            .and_then(|projection| projection.activity);
+        row
+    }
+
     pub(super) fn sorted_active_root_rows(&self) -> Vec<SessionDirectoryRow> {
         self.order
             .iter()
             .rev()
             .filter_map(|(_, id)| self.sessions.get(id))
             .filter(|entry| !entry.session.archived)
-            .filter_map(|entry| entry.root_row())
+            .filter_map(|entry| Some(self.projected_row(&entry.session, entry.root_agent()?)))
             .filter(|row| row.is_root_row())
             .collect()
     }
@@ -568,9 +575,10 @@ impl ThreadDirectoryIndex {
                 return true;
             };
             scanned += 1;
-            let Some(row) = entry.root_row() else {
+            let Some(agent) = entry.root_agent() else {
                 return true;
             };
+            let row = self.projected_row(&entry.session, agent);
             let project_matches = query.search.is_some()
                 && self
                     .projects

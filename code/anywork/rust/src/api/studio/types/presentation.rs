@@ -1,14 +1,15 @@
 //! FRB DTOs for the Native conversation feed and shared thread snapshot references.
 
+use super::cost::BridgeMoney;
 use serde::Deserialize;
 
 use super::{
-    BridgeInteractionRequest, BridgePlanRuntimeSnapshot, BridgeRuntimeCostAmount,
-    BridgeThreadActivity, BridgeThreadModelRouteSnapshot, BridgeThreadRuntimeSnapshot,
-    BridgeThreadRuntimeUsage, BridgeThreadStatus, BridgeThreadStorageState, BridgeTurn,
-    BridgeTurnFailureDto, BridgeUsageGapIssue, BridgeUsageIssueCountSnapshot,
-    BridgeUsageOutcomeCountSnapshot, BridgeUsagePurposeCountSnapshot, BridgeUsageReport,
-    BridgeUsageReportStatus, BridgeUsageTerminalStatus,
+    BridgeInteractionRequest, BridgePlanRuntimeSnapshot, BridgeThreadActivity,
+    BridgeThreadModelRouteSnapshot, BridgeThreadRuntimeSnapshot, BridgeThreadRuntimeUsage,
+    BridgeThreadStatus, BridgeThreadStorageState, BridgeTurn, BridgeTurnFailureDto,
+    BridgeUsageGapIssue, BridgeUsageIssueCountSnapshot, BridgeUsageOutcomeCountSnapshot,
+    BridgeUsagePurposeCountSnapshot, BridgeUsageReport, BridgeUsageReportStatus,
+    BridgeUsageTerminalStatus,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -513,9 +514,19 @@ pub struct BridgeUsageSource {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct BridgeUsagePricingSummary {
+    pub standard: BridgeUsageCostSummary,
+    pub actual: BridgeUsageCostSummary,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BridgeUsageCostSummary {
     pub incomplete: bool,
-    pub estimated_costs: Vec<BridgeRuntimeCostAmount>,
-    pub estimated_cache_savings: Vec<BridgeRuntimeCostAmount>,
+    pub known_calls: u64,
+    pub unknown_calls: u64,
+    pub zero_calls: u64,
+    pub estimates: Vec<BridgeMoney>,
+    pub confirmations: Vec<BridgeMoney>,
+    pub cache_savings: Vec<BridgeMoney>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

@@ -120,6 +120,7 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
     AcpSessionTargetView target,
     AcpConversationSession owner,
     AcpCompletedRunView? completionBeforeSend,
+    AcpRunIdView? runBeforeSend,
     DraftStamp stamp,
     String text,
     List<AttachmentRef> attachments,
@@ -510,10 +511,17 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
     final unknown = _acpUnknown;
     if (unknown == null) return false;
     final before = unknown.completionBeforeSend;
+    final runBefore = unknown.runBeforeSend;
     bool completedOn(AcpConversationSession? owner) {
       if (owner?.state.target != unknown.target) return false;
       final completed = owner!.state.lastCompleted;
       if (completed == null || identical(completed, before)) return false;
+      // Stopping the old run is not evidence that the replacement was sent.
+      if (runBefore != null &&
+          (completed.run.instance != runBefore.instance ||
+              completed.run.sequence <= runBefore.sequence)) {
+        return false;
+      }
       // Same-target reattachment changes the Dart owner, not run eligibility.
       // Accepted snapshots do not hydrate lastCompleted; this is a real event.
       return before == null ||
@@ -625,13 +633,10 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
     if (_acpUnknown?.target == target && !_unknownAcpCompleted) {
       throw StateError('The previous ACP submission outcome is unknown');
     }
-    if (value.configPending ||
-        value.configError != null ||
-        value.sendPending ||
-        value.activeRun != null) {
+    if (value.configPending || value.configError != null || value.sendPending) {
       throw AcpBusinessFailureView(
         kind: AcpBusinessFailureKindView.busy,
-        message: 'Resolve ACP configuration or the current prompt first',
+        message: 'Resolve ACP configuration or the pending submission first',
       );
     }
   }
@@ -644,6 +649,7 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
     AcpSessionTargetView? dispatchedTarget;
     AcpConversationSession? dispatchedOwner;
     AcpCompletedRunView? completionBeforeSend;
+    AcpRunIdView? runBeforeSend;
     final frozenStamp = stamp;
     final generation = _generation;
     final text = state.draft;
@@ -696,6 +702,7 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
       dispatchedOwner = owner;
       _acpDispatchOwner = owner;
       completionBeforeSend = owner.state.lastCompleted;
+      runBeforeSend = owner.state.activeRun;
       await owner.submitComposer(operationId.value, text, attachments);
       accepted = true;
       clear = !_closed && stamp == frozenStamp && _generation == generation;
@@ -716,6 +723,7 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
           target: dispatchedTarget!,
           owner: dispatchedOwner!,
           completionBeforeSend: completionBeforeSend,
+          runBeforeSend: runBeforeSend,
           stamp: frozenStamp,
           text: text,
           attachments: attachments,

@@ -7,9 +7,11 @@ import math
 import random
 import statistics
 from collections import defaultdict
+from decimal import localcontext
 from pathlib import Path
 
 from .artifacts import read_and_validate_run_artifacts, read_json
+from .costs import aggregate_costs, decimal_text, decimal_value, summarize_costs
 
 
 def _duration(value):
@@ -35,6 +37,7 @@ def purpose_usage(artifacts):
                 "accountId": bill.get("accountId"),
                 "modelId": bill.get("modelId"),
                 "accounting": accounting,
+                "billingContext": bill.get("billingContext"),
             }
         )
     for group in groups.values():
@@ -76,6 +79,11 @@ def read_trial(path: Path, plan: dict, slot: dict) -> dict:
             "costComplete": False,
             "costUsd": None,
             "knownCostUsd": None,
+            "actualCostUsd": None,
+            "actualCostComplete": False,
+            "knownActualCostUsd": None,
+            "costMetric": "standard",
+            "costs": summarize_costs(None),
             "usageComplete": False,
             "traceComplete": False,
         }
@@ -134,16 +142,11 @@ def _read_trial(path: Path, plan: dict, slot: dict) -> dict:
         reasons.append("missingOrInvalidSelectedReward")
         reward = None
     usage = native.get("usage") or {}
-    totals, known = usage.get("totals", {}), usage.get("knownTotals", {})
     baseline = slot["variant"] == "A"
-    cost = context.cost_usd if baseline and context else totals.get("estimatedCostUsd")
-    complete_cost = not native_invalid and (
-        cost is not None
-        and math.isfinite(cost)
-        and (baseline or native.get("costComplete") is True)
-    )
-    if not complete_cost:
-        cost = None
+    costs = summarize_costs(usage.get("costs") if not native_invalid else None)
+    standard, actual = costs["standard"], costs["actual"]
+    cost = standard["costUsd"]
+    complete_cost = cost is not None
     result = {
         "reward": reward,
         "rewardValid": not reasons,
@@ -157,14 +160,30 @@ def _read_trial(path: Path, plan: dict, slot: dict) -> dict:
         "usageComplete": native.get("usageComplete"),
         "costComplete": complete_cost,
         "costUsd": cost,
-        "knownCostUsd": cost if baseline and complete_cost else known.get("estimatedCostUsd"),
+        "knownCostUsd": standard["knownCostUsd"],
+        "actualCostUsd": actual["costUsd"],
+        "actualCostComplete": actual["costUsd"] is not None,
+        "knownActualCostUsd": actual["knownCostUsd"],
+        "costMetric": "standard",
+        "costs": costs,
+        # 外部基线的单费用不证明 standard/actual 类别，只保留原始诊断，不重定价。
+        "baselineReportedCostUsd": str(context.cost_usd)
+        if baseline and context and context.cost_usd is not None
+        else None,
+        "exportCostComplete": native.get("costComplete"),
         "runId": native.get("runId"),
         "nativeOutcome": native.get("outcome"),
         "nativeExitCode": native.get("exitCode"),
         "usage": usage,
         "purposeUsage": purposes,
-        "pricingComparability": "baselineNotRepriced" if baseline else "nativeFrozenCatalog",
-        "modelUsage": context.model_usage if baseline and context else None,
+        "pricingComparability": "baselineUnclassified"
+        if baseline
+        else "nativeFrozenStandardTariff",
+        "modelUsage": {
+            key: value.model_dump(mode="json") for key, value in (context.model_usage or {}).items()
+        }
+        if baseline and context
+        else None,
         "timing": {
             "harborAgentMs": _duration(trial.agent_execution),
             "environmentSetupMs": _duration(trial.environment_setup),
@@ -235,12 +254,17 @@ def aggregate(plan: dict, records: list[dict]) -> dict:
     scheduled = len(records)
     valid = [record for record in records if record.get("rewardValid")]
     successes = [record for record in valid if record["reward"] >= plan["passThreshold"]]
-    known_cost = sum(
-        record["knownCostUsd"] for record in records if record.get("knownCostUsd") is not None
-    )
-    unknown_costs = sum(not record.get("costComplete") for record in records)
-    complete_cost = scheduled > 0 and unknown_costs == 0
-    total = sum(record["costUsd"] for record in records) if complete_cost else None
+    costs = aggregate_costs(records)
+    standard, actual = costs["standard"], costs["actual"]
+    total = standard["costUsd"]
+    complete_cost = total is not None
+    unknown_costs = standard["completeness"]["unknownUsdTrials"]
+    cost_per_success = None
+    if successes and complete_cost:
+        with localcontext() as context:
+            # 报告均值而非重新计价；循环小数最多保留 50 位有效数字。
+            context.prec = max(50, len(total.replace(".", "").lstrip("-")))
+            cost_per_success = decimal_text(decimal_value(total) / len(successes))
     latencies = {}
     for key in ("harborAgentMs", "agentWallMs"):
         values = [
@@ -266,9 +290,15 @@ def aggregate(plan: dict, records: list[dict]) -> dict:
         if scheduled
         else None,
         "costUsd": total,
-        "knownCostUsdLowerBound": known_cost,
+        "costComplete": complete_cost,
+        "knownCostUsd": standard["knownCostUsd"],
+        "actualCostUsd": actual["costUsd"],
+        "knownActualCostUsd": actual["knownCostUsd"],
+        "actualCostComplete": actual["costUsd"] is not None,
+        "costMetric": "standard",
+        "costs": costs,
         "unknownCostRate": unknown_costs / scheduled if scheduled else None,
-        "costPerSuccess": total / len(successes) if successes and complete_cost else None,
+        "costPerSuccess": cost_per_success,
         "costPerSuccessStatus": "notApplicable"
         if not successes
         else ("known" if complete_cost else "unknown"),
@@ -303,7 +333,7 @@ def summarize(source: Path, output: Path):
         for variant in plan["variants"]
     }
     summary = {
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "planHash": plan["hash"],
         "suite": plan["suite"],
         **aggregate(plan, records),
@@ -334,19 +364,19 @@ def summarize(source: Path, output: Path):
         "",
         f"计划摘要：`{plan['hash']}`。已投放 {len(records)} / {len(plan['slots'])}。",
         "",
-        "| 组 | 有效样本平均分 | 全投放成功交付率 | 有效 / 无效 | 完整费用 USD | 已知费用下界 USD |",
-        "| --- | ---: | ---: | --- | ---: | ---: |",
+        "| 组 | 有效样本平均分 | 全投放成功交付率 | 有效 / 无效 | 标准费用 USD | 已知标准费用 USD | 实际费用 USD |",
+        "| --- | ---: | ---: | --- | ---: | ---: | ---: |",
     ]
     for variant, result in grouped.items():
         text.append(
             f"| {variant} | {result['validRewardMean']} | {result['deliveryRate']} | "
             f"{result['valid']} / {result['invalid']} | {result['costUsd']} | "
-            f"{result['knownCostUsdLowerBound']} |"
+            f"{result['knownCostUsd']} | {result['actualCostUsd']} |"
         )
     text.extend(
         [
             "",
-            "未知值显示为 null，不作为零费用。无成功样本时，成功一次的费用不适用。",
+            "主费用指标使用 Standard；Actual 独立列出，不回退、不相加。未知值显示为 null，不作为零费用。无成功样本时，成功一次的费用不适用。",
             "延迟仅统计有效成功样本；超时按截尾单列。导出封口耗时属于关闭区间，不重复相加。",
             "A/B 为执行框架比较，B/C/D 为策略比较；少于十个独立任务不作稳定性结论。",
             "全部逐次结果、模型/用途用量、阶段耗时、失败原因和复现身份见 summary.json 与 trials.csv。",

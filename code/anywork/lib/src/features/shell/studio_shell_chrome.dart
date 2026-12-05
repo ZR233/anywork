@@ -9,6 +9,9 @@ class SessionHeader extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final thread = state.selectedRootRow;
     final project = state.selectedProject;
+    final costState = thread == null
+        ? null
+        : ref.watch(sessionCostsStoreProvider(thread.sessionId)).value;
     final recoveryIssues =
         ref.watch(recoveryStoreProvider).value?.values ??
         const <StudioRecoveryIssue>[];
@@ -80,8 +83,7 @@ class SessionHeader extends ConsumerWidget {
           // window is too narrow, so the open-workspace menu never overflows.
           final hasWorkspaceTarget =
               state.selectedProject != null && state.selectedRootRow != null;
-          final hasHeaderActions =
-              state.agents.isNotEmpty || hasWorkspaceTarget;
+          final hasHeaderActions = state.agents.isNotEmpty || thread != null;
           final actions = OverflowBar(
             spacing: 8,
             overflowSpacing: 4,
@@ -98,12 +100,9 @@ class SessionHeader extends ConsumerWidget {
                       interaction.threadId,
                   },
                 ),
-                if (thread?.backend is NativeAgentBackendView &&
-                    state.agents.every(
-                      (agent) => agent.activity is NativeStudioAgentActivity,
-                    ))
-                  _SessionCostChip(cost: state.sessionCost),
               ],
+              if (thread != null)
+                _SessionCostChip(cost: state.sessionCost, state: costState),
               if (hasWorkspaceTarget) _SessionOpenWorkspaceMenu(state: state),
             ],
           );
@@ -139,34 +138,57 @@ class SessionHeader extends ConsumerWidget {
 }
 
 class _SessionCostChip extends StatelessWidget {
-  const _SessionCostChip({required this.cost});
+  const _SessionCostChip({required this.cost, required this.state});
 
   final SessionCostView? cost;
+  final SessionCostsStateView? state;
 
   @override
-  Widget build(BuildContext context) {
-    final labelStyle = context.text.labelMedium;
-    return Tooltip(
-      message: [
-        context.l10n.sessionAllAgentsCostTooltip,
-        for (final item in cost?.purposeCosts ?? const <PurposeCostView>[])
-          '${_purposeLabel(context, item.purpose)}: ${item.label}${item.hasUnpricedUsage ? ' (${context.l10n.statusUnpricedUsageLabel})' : ''}',
-      ].join('\n'),
-      child: Padding(
-        key: StudioDriverKeys.sessionCost,
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-        child: Wrap(
-          spacing: 8,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            Text(cost?.label ?? '-', style: labelStyle),
-            if (cost?.hasIncompleteUsage == true)
-              Text(context.l10n.sessionCostIncompleteUsage, style: labelStyle),
-          ],
+  Widget build(BuildContext context) => TextButton(
+    key: StudioDriverKeys.sessionCost,
+    onPressed: () => showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(context.l10n.sessionAllAgentsCostTooltip),
+        scrollable: true,
+        content: SizedBox(
+          width: 460,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              CostOverview(
+                costs: cost?.costs ?? CostSummary.empty,
+                layout: CostOverviewLayout.detailed,
+              ),
+              if (state case final status?)
+                for (final label in ledgerHealthLabels(
+                  context,
+                  pending: status.statisticsPending,
+                  gap: status.statisticsGap,
+                  readFailed: status.readFailed,
+                ))
+                  Text(label),
+              for (final group
+                  in cost?.purposeCosts ?? const <PurposeCostView>[])
+                ExpansionTile(
+                  title: Text(_purposeLabel(context, group.purpose)),
+                  children: [
+                    CostOverview(
+                      costs: group.costs,
+                      layout: CostOverviewLayout.compact,
+                    ),
+                  ],
+                ),
+            ],
+          ),
         ),
       ),
-    );
-  }
+    ),
+    child: CostOverview(
+      costs: cost?.costs ?? CostSummary.empty,
+      layout: CostOverviewLayout.inline,
+    ),
+  );
 }
 
 String _purposeLabel(BuildContext context, String? purpose) =>

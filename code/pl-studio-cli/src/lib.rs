@@ -19,11 +19,11 @@ use pl_studio_runtime::history::{
     HistoryTurnState, read_event_body_bytes,
 };
 use pl_studio_runtime::{
-    BuildInfoV3, ExecutionErrorStage, ExecutionErrorV3, ExecutionOutcome, RESULT_SCHEMA_VERSION,
-    ResultOutcome, ResultV3, RunExportOptions, RunExportReport, RunExporter,
+    BuildInfoV4, ExecutionErrorStage, ExecutionErrorV4, ExecutionOutcome, RESULT_SCHEMA_VERSION,
+    ResultOutcome, ResultV4, RunExportOptions, RunExportReport, RunExporter,
     StudioPendingPersistence, StudioRuntime, StudioShutdownOutcome, StudioShutdownReport,
     StudioStartNewThreadRequest, StudioStartupError, StudioStartupErrorKind,
-    StudioSubmitPromptOptions, TimingReportV3, format_export_utc_rfc3339,
+    StudioSubmitPromptOptions, TimingReportV4, format_export_utc_rfc3339,
 };
 use pl_studio_runtime::{
     StudioPromptInput, ThreadStatus, ThreadWorkspaceMode, Turn, TurnCompletion, TurnState,
@@ -76,7 +76,7 @@ pub struct ExecutionReport {
     pub error: Option<ExecutionError>,
     pub shutdown: StudioShutdownReport,
     pub export: Option<RunExportReport>,
-    pub export_error: Option<ExecutionErrorV3>,
+    pub export_error: Option<ExecutionErrorV4>,
 }
 
 impl ExecutionReport {
@@ -218,22 +218,22 @@ impl ExecutionReport {
         None
     }
 
-    fn native_execution_error(&self) -> Option<ExecutionErrorV3> {
+    fn native_execution_error(&self) -> Option<ExecutionErrorV4> {
         if let Some(error) = &self.error {
             return Some(match error {
-                ExecutionError::Input(err) => ExecutionErrorV3 {
+                ExecutionError::Input(err) => ExecutionErrorV4 {
                     stage: ExecutionErrorStage::Startup,
                     code: "invalidInput".to_string(),
                     message: format!("{err:#}"),
                     turn_failure: None,
                 },
-                ExecutionError::Startup(err) => ExecutionErrorV3 {
+                ExecutionError::Startup(err) => ExecutionErrorV4 {
                     stage: ExecutionErrorStage::Startup,
                     code: format!("{:?}", err.kind),
                     message: err.to_string(),
                     turn_failure: None,
                 },
-                ExecutionError::Runtime(err) => ExecutionErrorV3 {
+                ExecutionError::Runtime(err) => ExecutionErrorV4 {
                     stage: ExecutionErrorStage::Turn,
                     code: "runtimeError".to_string(),
                     message: format!("{err:#}"),
@@ -245,7 +245,7 @@ impl ExecutionReport {
             && let TurnState::Failed(failed) = &turn.state
         {
             let failure = failed.failure();
-            return Some(ExecutionErrorV3 {
+            return Some(ExecutionErrorV4 {
                 stage: ExecutionErrorStage::Turn,
                 code: failure
                     .code
@@ -330,7 +330,7 @@ async fn execute_observed(
                     Some(exp)
                 }
                 Err(error) => {
-                    report.export_error = Some(ExecutionErrorV3 {
+                    report.export_error = Some(ExecutionErrorV4 {
                         stage: ExecutionErrorStage::Export,
                         code: "exportStartFailed".to_string(),
                         message: format!("{error:#}"),
@@ -502,7 +502,7 @@ async fn finalize_and_write_export_result(
     shutdown_wall_ms: Option<u64>,
 ) {
     let export_report = exporter.finish_report().await;
-    let timing = TimingReportV3 {
+    let timing = TimingReportV4 {
         total_wall_ms: run_start.elapsed().as_millis() as u64,
         initialize_wall_ms,
         agent_wall_ms,
@@ -518,7 +518,7 @@ async fn finalize_and_write_export_result(
         finished_at,
     );
     if let Err(err) = exporter.write_result(&result_v1) {
-        report.export_error = Some(ExecutionErrorV3 {
+        report.export_error = Some(ExecutionErrorV4 {
             stage: ExecutionErrorStage::Export,
             code: "resultWriteFailed".to_string(),
             message: format!("{err:#}"),
@@ -527,9 +527,9 @@ async fn finalize_and_write_export_result(
     }
 }
 
-fn shutdown_error_v3(shutdown: &StudioShutdownReport) -> ExecutionErrorV3 {
+fn shutdown_error_v4(shutdown: &StudioShutdownReport) -> ExecutionErrorV4 {
     if let Some(issue) = shutdown.issues.first() {
-        ExecutionErrorV3 {
+        ExecutionErrorV4 {
             stage: ExecutionErrorStage::Shutdown,
             code: issue.code.clone(),
             message: format!(
@@ -539,7 +539,7 @@ fn shutdown_error_v3(shutdown: &StudioShutdownReport) -> ExecutionErrorV3 {
             turn_failure: None,
         }
     } else {
-        ExecutionErrorV3 {
+        ExecutionErrorV4 {
             stage: ExecutionErrorStage::Shutdown,
             code: "pendingPersistenceNotDrained".to_string(),
             message: format!(
@@ -554,17 +554,17 @@ fn shutdown_error_v3(shutdown: &StudioShutdownReport) -> ExecutionErrorV3 {
 fn build_result_v1(
     report: &ExecutionReport,
     export_report: &RunExportReport,
-    timing: TimingReportV3,
+    timing: TimingReportV4,
     finished_at: String,
-) -> ResultV3 {
+) -> ResultV4 {
     let outcome = report.result_outcome();
     let execution_outcome = report.execution_outcome();
     let exit_code = i32::from(report.exit_code());
     let execution_error = report.native_execution_error();
     let error = match outcome {
-        ResultOutcome::ShutdownFailed => Some(shutdown_error_v3(&report.shutdown)),
+        ResultOutcome::ShutdownFailed => Some(shutdown_error_v4(&report.shutdown)),
         ResultOutcome::ExportFailed => export_report.failure.clone().or_else(|| {
-            Some(ExecutionErrorV3 {
+            Some(ExecutionErrorV4 {
                 stage: ExecutionErrorStage::Export,
                 code: "exportFailed".to_string(),
                 message: export_report
@@ -587,7 +587,7 @@ fn build_result_v1(
     } else {
         None
     };
-    ResultV3 {
+    ResultV4 {
         schema_version: RESULT_SCHEMA_VERSION,
         run_id: export_report.run_id.clone(),
         root_thread_id: report
@@ -600,7 +600,7 @@ fn build_result_v1(
         exit_code,
         started_at: export_report.started_at.clone(),
         finished_at,
-        build: BuildInfoV3::current(),
+        build: BuildInfoV4::current(),
         timing,
         final_text,
         trace_complete: export_report.trace_complete,
@@ -915,7 +915,7 @@ mod tests {
             persistence: StudioPendingPersistence::Drained,
         };
         let sample_export =
-            |sealed: bool, failure: Option<ExecutionErrorV3>, usage_complete: bool| {
+            |sealed: bool, failure: Option<ExecutionErrorV4>, usage_complete: bool| {
                 RunExportReport {
                     run_id: "run-1".into(),
                     started_at: "2026-11-13T15:00:00.000Z".into(),
@@ -924,7 +924,7 @@ mod tests {
                     trace_complete: sealed && failure.is_none(),
                     usage_complete,
                     cost_complete: usage_complete,
-                    trace: pl_studio_runtime::TraceSummaryV3 {
+                    trace: pl_studio_runtime::TraceSummaryV4 {
                         events_path: "events.jsonl".into(),
                         events_sha256: Some("b".repeat(64)),
                         event_count: 5,
@@ -965,7 +965,7 @@ mod tests {
         report.signal = Some(CancellationSignal::Terminate);
         report.export = Some(sample_export(
             false,
-            Some(ExecutionErrorV3 {
+            Some(ExecutionErrorV4 {
                 stage: ExecutionErrorStage::Export,
                 code: "writeFailed".into(),
                 message: "disk full".into(),
@@ -990,7 +990,7 @@ mod tests {
             error: None,
             shutdown: StudioShutdownReport::not_started(),
             export: None,
-            export_error: Some(ExecutionErrorV3 {
+            export_error: Some(ExecutionErrorV4 {
                 stage: ExecutionErrorStage::Export,
                 code: "exportStartFailed".into(),
                 message: "cannot write run.json".into(),

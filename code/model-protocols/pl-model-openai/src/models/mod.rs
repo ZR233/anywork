@@ -32,22 +32,32 @@ const COMMON_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 const OPTIONAL_EFFORTS: &[&str] = &["none", "low", "medium", "high", "xhigh", "max"];
 const PRICING_SOURCE: &str = "https://developers.openai.com/api/docs/pricing";
 const SOL_TIERS: [TokenPriceTier; 2] = context_tiers(
-    TokenPriceTier::flat(2.0, 10.0, Some(0.1), Some(2.5)),
-    TokenPriceTier::flat(4.0, 15.0, Some(0.2), Some(5.0)),
+    TokenPriceTier::flat(
+        pl_model_wire::model::Decimal::from_parts(20, 0, 0, false, 1),
+        pl_model_wire::model::Decimal::from_parts(100, 0, 0, false, 1),
+        Some(pl_model_wire::model::Decimal::from_parts(1, 0, 0, false, 1)),
+        Some(pl_model_wire::model::Decimal::from_parts(
+            25, 0, 0, false, 1,
+        )),
+    ),
+    TokenPriceTier::flat(
+        pl_model_wire::model::Decimal::from_parts(40, 0, 0, false, 1),
+        pl_model_wire::model::Decimal::from_parts(150, 0, 0, false, 1),
+        Some(pl_model_wire::model::Decimal::from_parts(2, 0, 0, false, 1)),
+        Some(pl_model_wire::model::Decimal::from_parts(
+            50, 0, 0, false, 1,
+        )),
+    ),
 );
 
-const fn context_tiers(standard: TokenPriceTier, extended: TokenPriceTier) -> [TokenPriceTier; 2] {
+const fn context_tiers(
+    mut standard: TokenPriceTier,
+    mut extended: TokenPriceTier,
+) -> [TokenPriceTier; 2] {
     let threshold = STANDARD_CONTEXT + 1;
-    [
-        TokenPriceTier {
-            input_until: Some(threshold),
-            ..standard
-        },
-        TokenPriceTier {
-            input_from: threshold,
-            ..extended
-        },
-    ]
+    standard.input_until = Some(threshold);
+    extended.input_from = threshold;
+    [standard, extended]
 }
 
 struct Definition {
@@ -74,13 +84,22 @@ impl Definition {
             context_window: self.context,
             max_context_window: self.context,
             max_output_tokens: self.max_output_tokens,
-            pricing: ModelPricing::Rates {
-                currency: "USD".into(),
-                tiers: self.tiers.to_vec(),
-                weekly_adjustment: None,
-                source: self.pricing_source.into(),
-                verified_at: self.verified_at,
-            },
+            pricing: Some(pl_model_wire::model::StandardTariff {
+                model_identity: pl_model_wire::model::CanonicalModelId::new("openai", self.id)
+                    .expect("catalog identity"),
+                pricing: ModelPricing::Rates {
+                    currency: pl_model_wire::model::Currency::new("USD").expect("catalog currency"),
+                    tiers: self.tiers.to_vec(),
+                    weekly_adjustment: None,
+                },
+                source: pl_model_wire::model::TariffSource {
+                    kind: pl_model_wire::model::TariffSourceKind::Official,
+                    reference: self.pricing_source.into(),
+                    verified_at: self.verified_at,
+                    service_tier: None,
+                    version: None,
+                },
+            }),
         });
         model.base.auto_compact_token_limit = self.auto_compact_token_limit;
         model.extra.capabilities.prompt_cache.cache_write_tokens = self.cache_write_tokens;

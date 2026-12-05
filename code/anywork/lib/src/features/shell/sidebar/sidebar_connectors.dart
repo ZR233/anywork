@@ -1,3 +1,6 @@
+import '../../../presentation/providers/session_costs_store.dart';
+import '../../../presentation/providers/use_client_resource.dart';
+
 import 'dart:async';
 
 import 'package:anywork_client/studio_client.dart';
@@ -158,9 +161,13 @@ class SidebarThreadConnector extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final view = ref.watch(sidebarThreadViewProvider(threadId));
     final removalPending = ref.watch(_threadRemovalPendingProvider(threadId));
+    final row = view.metadata.frame?.row;
+    final costs = row == null || row.parentAgentId != null
+        ? null
+        : ref.watch(_visibleSessionCostsProvider(row.sessionId));
     return SidebarThreadContent(
       threadId: threadId,
-      row: view.metadata.frame?.row,
+      row: row,
       loading: view.metadata.isLoading,
       loaded: view.metadata.frame != null,
       error: view.metadata.error?.toString(),
@@ -178,9 +185,23 @@ class SidebarThreadConnector extends ConsumerWidget {
         touchMode: touchMode,
         archived: archived,
         removalPending: removalPending,
+        sessionCosts: costs,
         onSelect: () => onSelect(row),
         onAction: (action) => onAction(row, action),
       ),
     );
   }
 }
+
+// A rendered root row borrows the existing Client topic lease; selected rows
+// share its subscription with selection. No independent aggregation or poll.
+final _visibleSessionCostsProvider = Provider.autoDispose
+    .family<SessionCostsStateView?, String>((ref, sessionId) {
+      final client = ref.watch(anyworkClientProvider);
+      useClientResource(
+        ref,
+        () => client.channels.acquireSessionCosts(sessionId),
+        owner: 'sidebar-session-costs:$sessionId',
+      );
+      return ref.watch(sessionCostsStoreProvider(sessionId)).value;
+    });

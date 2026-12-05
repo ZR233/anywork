@@ -1,10 +1,9 @@
+import '../statistics/agent/domain/agent_statistics_models.dart';
 import 'account_models.dart';
 
 enum DelegationMode { profile, automatic }
 
 enum DelegationPreference { economy, balanced, fast }
-
-enum BillingKind { metered, subscription, noCharge, unknown }
 
 class DelegationSettingsView {
   const DelegationSettingsView({
@@ -66,19 +65,6 @@ enum AgentTaskCategory {
   longContext,
   multimodal,
   general,
-}
-
-class ModelPricingView {
-  const ModelPricingView({
-    required this.currency,
-    required this.source,
-    required this.verifiedAt,
-    required this.tiers,
-  });
-  final String currency;
-  final String source;
-  final int verifiedAt;
-  final List<ModelPriceTierView> tiers;
 }
 
 class DelegationModelDetail {

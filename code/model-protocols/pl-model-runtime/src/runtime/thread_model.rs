@@ -410,7 +410,7 @@ mod contract_tests {
         )
         .remove(0);
         let mut route = ResolvedModelRoute {
-            pricing_mode: runtime.pricing_mode,
+            billing_context: runtime.billing_context.clone(),
             account_id: AccountId::new("wire").unwrap(),
             role: AgentRoleId::new("main").unwrap(),
             endpoint: runtime.endpoint.clone(),
@@ -475,7 +475,7 @@ mod contract_tests {
         };
         let (_temp, legacy) = fixture_for(false);
         let unsupported = ResolvedModelRoute {
-            pricing_mode: legacy.pricing_mode,
+            billing_context: legacy.billing_context.clone(),
             account_id: AccountId::new("wire").unwrap(),
             role: AgentRoleId::new("main").unwrap(),
             endpoint: legacy.endpoint.clone(),

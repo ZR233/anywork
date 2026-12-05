@@ -617,7 +617,7 @@ pub(crate) struct CompactionReceipt {
 
 impl CompactionReceipt {
     /// v5 is a context outcome. Its costs are owned by the original settlement effects.
-    pub(crate) const VERSION: u32 = 5;
+    pub(crate) const VERSION: u32 = 6;
 
     pub(crate) fn into_payload(
         self,

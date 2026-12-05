@@ -1,10 +1,11 @@
 import 'package:anywork_client/models.dart'
-    show formatRuntimeCostAmount, formatTokenCount, tokenCountUnknown;
+    show CostSummary, formatTokenCount, tokenCountUnknown;
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../app/theme/studio_tokens.dart';
 import '../../../../l10n/app_localizations.dart';
 import '../../../../l10n/studio_l10n.dart';
+import '../../../../shared/billing/cost_overview.dart';
 import '../../../../shared/status_detail_panel.dart';
 import '../../../../shared/studio_chrome.dart';
 import '../../../../shared/studio_context_usage_ring.dart';
@@ -457,42 +458,10 @@ class AcpThroughputReadoutView extends StatelessWidget {
 
 class AcpCostDetailView extends StatelessWidget {
   const AcpCostDetailView({super.key, required this.state});
-
-  final AcpCostViewState state;
-
+  final CostSummary state;
   @override
-  Widget build(BuildContext context) {
-    final l10n = context.l10n;
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        _DetailHeaderRow(
-          title: l10n.acpMetricCostTitle,
-          badgeLabel: state.incomplete ? l10n.sessionCostIncompleteUsage : null,
-        ),
-        for (final cost in state.currencies) ...[
-          const StatusDetailDivider(),
-          StatusDetailPanel(
-            title: cost.currency,
-            children: [
-              StatusDetailRow(
-                label: l10n.acpCostAttributedLabel,
-                value: cost.attributed == null
-                    ? l10n.statisticsMetricNotCollected
-                    : '${cost.attributed} ${cost.currency}',
-              ),
-              if (cost.reported case final amount?)
-                StatusDetailRow(
-                  label: l10n.acpMetricCostSubtitle,
-                  value: '$amount ${cost.currency}',
-                ),
-            ],
-          ),
-        ],
-      ],
-    );
-  }
+  Widget build(BuildContext context) =>
+      CostOverview(costs: state, layout: CostOverviewLayout.detailed);
 }
 
 class AcpSessionDetailView extends StatelessWidget {
@@ -922,39 +891,39 @@ String _capabilityLabel(AppLocalizations l10n, AcpCapabilityKind capability) {
 class AcpCostReadoutView extends StatelessWidget {
   const AcpCostReadoutView({super.key, required this.state, this.threadId});
 
-  final AcpCostViewState? state;
+  final CostSummary? state;
   final String? threadId;
 
   @override
   Widget build(BuildContext context) {
     final cost = state;
-    if (cost == null) {
+    if (cost == null || cost == CostSummary.empty) {
       return const SizedBox.shrink();
     }
-    final l10n = context.l10n;
-    final amounts = [
-      for (final entry in cost.currencies)
-        if (entry.attributed case final amount?)
-          formatRuntimeCostAmount(entry.currency, amount),
-    ];
-    final text = amounts.isEmpty
-        ? l10n.statisticsMetricNotCollected
-        : amounts.join(' + ');
-    final label = cost.incomplete && amounts.isNotEmpty
-        ? l10n.acpCostKnownPart(text)
-        : text;
-    return StatusBarItem(
-      icon: Icons.payments_outlined,
-      label: '${l10n.statusCost}: $label',
-      text: label,
-      triggerKey: threadId == null
-          ? null
-          : ValueKey(AcpViewKeyValues.cost(threadId!)),
-      detailKey: threadId == null
-          ? null
-          : ValueKey(AcpViewKeyValues.costDetail(threadId!)),
-      detailMaxWidth: 320,
-      detailBuilder: (_) => AcpCostDetailView(state: cost),
+    return StudioHoverDetail(
+      key: threadId == null ? null : ValueKey(AcpViewKeyValues.cost(threadId!)),
+      semanticsLabel: context.l10n.statusCost,
+      maxWidth: 360,
+      detailBuilder: (_) => AcpCostDetailView(
+        key: threadId == null
+            ? null
+            : ValueKey(AcpViewKeyValues.costDetail(threadId!)),
+        state: cost,
+      ),
+      // The shared conversation footer remains 38 dp tall. The popover
+      // exposes the complete amounts at normal type size.
+      child: SizedBox(
+        width: 260,
+        height: 34,
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: AlignmentDirectional.centerStart,
+          child: SizedBox(
+            width: 260,
+            child: CostOverview(costs: cost, layout: CostOverviewLayout.inline),
+          ),
+        ),
+      ),
     );
   }
 }

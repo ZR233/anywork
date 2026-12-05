@@ -8,7 +8,7 @@ use pl_model_types::model::{ApiCallEvent, ModelError, ModelFailureKind, ModelSte
 use serde::{Deserialize, Serialize};
 
 const SETTLEMENT_FORMAT: &str = "pl.model.sub-attempt-settlement";
-const SETTLEMENT_VERSION: u32 = 2;
+pub const SETTLEMENT_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -95,8 +95,7 @@ impl ModelSubAttemptReceipt {
 pub fn model_sub_attempt_receipt(
     settlement: &ApiCallEvent,
 ) -> Result<ModelSubAttemptReceipt, ModelError> {
-    let receipt: ModelSubAttemptReceipt =
-        decode_sub_attempt(&settlement.payload, SETTLEMENT_VERSION)?;
+    let receipt: ModelSubAttemptReceipt = decode_sub_attempt(&settlement.payload)?;
     if receipt.attempt_id != settlement.attempt_id
         || receipt.turn_id != settlement.turn_id
         || receipt.generation != settlement.generation
@@ -108,23 +107,17 @@ pub fn model_sub_attempt_receipt(
     Ok(receipt)
 }
 
-/// Opens a saved original at the History or Current read boundary. Legacy v1 records retain
-/// their as-recorded source and frozen accounting. They never enter current admission.
+/// Opens an already-current saved original without repricing.
+/// Old v1/v2 settlements must use `decode_legacy_sub_attempt_receipt` at the storage migration
+/// boundary; they are never silently admitted as dual-dimensional receipts.
 pub fn model_saved_sub_attempt_receipt(
     payload: &OpaquePayload,
 ) -> Result<ModelSubAttemptReceipt, ModelError> {
-    let version = match payload.version() {
-        1 => 1,
-        _ => SETTLEMENT_VERSION,
-    };
-    decode_sub_attempt(payload, version)
+    decode_sub_attempt(payload)
 }
 
-fn decode_sub_attempt(
-    payload: &OpaquePayload,
-    version: u32,
-) -> Result<ModelSubAttemptReceipt, ModelError> {
-    let receipt: ModelSubAttemptReceipt = decode(payload, SETTLEMENT_FORMAT, version)?;
+fn decode_sub_attempt(payload: &OpaquePayload) -> Result<ModelSubAttemptReceipt, ModelError> {
+    let receipt: ModelSubAttemptReceipt = decode(payload, SETTLEMENT_FORMAT, SETTLEMENT_VERSION)?;
     let matches_billing_identity = receipt.billing.attempt.as_ref().is_some_and(|attempt| {
         attempt.core_attempt_id == receipt.attempt_id
             && attempt.generation == receipt.generation
@@ -132,7 +125,6 @@ fn decode_sub_attempt(
     });
     if receipt.attempt_id.is_empty()
         || receipt.turn_id.as_ref().is_some_and(String::is_empty)
-        || (version == 1 && receipt.turn_id.is_none())
         || receipt.logical_request_id.is_empty()
         || !matches_billing_identity
         || receipt.billing.inference_id
@@ -339,5 +331,219 @@ mod tests {
         unknown.merge(&historical);
         assert_eq!(unknown.actual_parallel_calls, None);
         assert_eq!(unknown.parallel_saved_millis(), None);
+    }
+}
+
+/// An old financial receipt is never silently admitted as a current dual-dimensional record.
+/// Its original opaque bytes and raw decimal number tokens remain available to the storage owner.
+#[derive(Debug, Clone)]
+pub struct LegacyModelReceipt {
+    pub original: OpaquePayload,
+    pub accounting: crate::completion::legacy_billing::LegacyInferenceAccountingV1,
+}
+
+/// Decodes only the explicitly enumerated old producer versions; future/current versions fail.
+pub fn decode_legacy_model_receipt(
+    payload: &OpaquePayload,
+) -> Result<LegacyModelReceipt, ModelError> {
+    use serde_json::value::RawValue;
+    use std::collections::BTreeMap;
+    type Object = BTreeMap<String, Box<RawValue>>;
+    fn object(raw: &str) -> Result<Object, serde_json::Error> {
+        serde_json::from_str(raw)
+    }
+    let mut value = object(payload.content()).map_err(invalid)?;
+    let path: &[&str] = match (payload.format(), payload.version()) {
+        ("pl.model.sub-attempt-settlement", 1..=2) => &["billing"],
+        ("pl.model.failure", 1..=7) => &[],
+        ("pl.model.assistant", 2..=7) => &["receipt", "response"],
+        ("pl.model.compaction", 2..=4) => &[],
+        _ => {
+            return Err(invalid(std::io::Error::other(
+                "unsupported legacy financial receipt version",
+            )));
+        }
+    };
+    for key in path {
+        let raw = value
+            .get(*key)
+            .ok_or_else(|| invalid(std::io::Error::other("missing legacy receipt object")))?;
+        value = object(raw.get()).map_err(invalid)?;
+    }
+    let raw = value
+        .get("accounting")
+        .ok_or_else(|| invalid(std::io::Error::other("missing legacy accounting")))?;
+    let accounting: crate::completion::legacy_billing::LegacyInferenceAccountingV1 =
+        serde_json::from_str(raw.get()).map_err(invalid)?;
+    if matches!(payload.format(), "pl.model.failure" | "pl.model.assistant")
+        && payload.version() < 4
+        && matches!(
+            accounting.pricing,
+            crate::completion::legacy_billing::LegacyPricingOutcomeV1::NoCharge
+        )
+    {
+        return Err(invalid(std::io::Error::other(
+            "no-charge accounting requires legacy receipt version 4",
+        )));
+    }
+    Ok(LegacyModelReceipt {
+        original: payload.clone(),
+        accounting,
+    })
+}
+
+#[derive(Debug, Clone)]
+pub struct LegacySubAttemptReceiptV1 {
+    pub turn_id: Option<String>,
+    pub attempt_id: String,
+    pub logical_request_id: String,
+    pub generation: u32,
+    pub retry: u32,
+    pub billing: crate::completion::legacy_billing::LegacyInferenceBillingRecordV1,
+    pub metadata: std::collections::BTreeMap<String, Box<serde_json::value::RawValue>>,
+}
+
+/// Opens settlement v1/v2 without assigning its old amount to a new dimension.
+pub fn decode_legacy_sub_attempt_receipt(
+    payload: &OpaquePayload,
+) -> Result<LegacySubAttemptReceiptV1, ModelError> {
+    decode_legacy_model_receipt(payload)?;
+    if payload.format() != SETTLEMENT_FORMAT || !matches!(payload.version(), 1..=2) {
+        return Err(invalid(std::io::Error::other(
+            "unsupported legacy settlement",
+        )));
+    }
+    let receipt: LegacySubAttemptReceiptV1 =
+        serde_json::from_str(payload.content()).map_err(invalid)?;
+    let attempt: crate::completion::InferenceAttemptMetadata = serde_json::from_str(
+        receipt
+            .billing
+            .metadata
+            .get("attempt")
+            .ok_or_else(|| invalid(std::io::Error::other("missing legacy attempt")))?
+            .get(),
+    )
+    .map_err(invalid)?;
+    if receipt.attempt_id.is_empty()
+        || receipt.logical_request_id.is_empty()
+        || (payload.version() == 1 && receipt.turn_id.is_none())
+        || attempt.core_attempt_id != receipt.attempt_id
+        || attempt.generation != receipt.generation
+        || attempt.logical_request_id != receipt.logical_request_id
+        || receipt.billing.inference_id
+            != model_sub_attempt_id(&receipt.attempt_id, receipt.generation)
+    {
+        return Err(invalid(std::io::Error::other(
+            "legacy settlement identity mismatch",
+        )));
+    }
+    Ok(receipt)
+}
+
+#[cfg(test)]
+mod dual_receipt_tests {
+    use super::*;
+    use crate::completion::legacy_billing::LegacyPricingOutcomeV1;
+    #[test]
+    fn old_receipts_retain_lexical_money_and_cannot_enter_current_admission() {
+        for (outcome, label) in [
+            (
+                r#"{"kind":"estimated","cost":{"currency":"USD","amount":0.1234567890123456789012345678},"cacheSavings":{"currency":"USD","amount":1.2300e-9}}"#,
+                "estimated",
+            ),
+            (r#"{"kind":"noCharge"}"#, "noCharge"),
+            (r#"{"kind":"disabled"}"#, "disabled"),
+            (
+                r#"{"kind":"unpriced","reason":"missingCacheUsage"}"#,
+                "unpriced",
+            ),
+        ] {
+            let content = format!(
+                r#"{{"turnId":"turn","attemptId":"attempt","logicalRequestId":"logical","generation":0,"retry":0,"billing":{{"inferenceId":"sub-attempt:7:attempt:0","attempt":{{"logicalRequestId":"logical","coreAttemptId":"attempt","generation":0,"stage":"stream","outcome":"failed","usageIsTerminal":false}},"accountId":"account","modelId":"sent","modelObservation":{{"configuredModel":"alias","sentModel":"sent","reportedModel":"reported"}},"recordedAt":12,"accounting":{{"usage":{{"inputTokens":10,"outputTokens":2,"cacheReadTokens":null,"cacheWriteTokens":null,"reasoningTokens":null,"totalTokens":12}},"pricing":{outcome},"priceSnapshot":{{"currency":"USD","inputPerMtok":0.0000001234567890123456789}},"requestStartedAt":11}}}}}}"#
+            );
+            for version in [1, 2] {
+                let payload =
+                    OpaquePayload::new(SETTLEMENT_FORMAT, version, content.clone()).unwrap();
+                let decoded = decode_legacy_model_receipt(&payload).unwrap();
+                assert_eq!(decoded.original, payload);
+                let settlement = decode_legacy_sub_attempt_receipt(&payload).unwrap();
+                assert_eq!(settlement.billing.inference_id, "sub-attempt:7:attempt:0");
+                assert_eq!(
+                    settlement.billing.metadata["accountId"].get(),
+                    r#""account""#
+                );
+                assert!(
+                    settlement.billing.metadata["modelObservation"]
+                        .get()
+                        .contains("reported")
+                );
+                assert_eq!(decoded.accounting.request_started_at, Some(11));
+                assert_eq!(decoded.accounting.usage.total_tokens, Some(12));
+                match (label, &decoded.accounting.pricing) {
+                    (
+                        "estimated",
+                        LegacyPricingOutcomeV1::Estimated {
+                            cost,
+                            cache_savings,
+                        },
+                    ) => {
+                        assert_eq!(cost.amount.get(), "0.1234567890123456789012345678");
+                        assert_eq!(cache_savings.as_ref().unwrap().amount.get(), "1.2300e-9");
+                    }
+                    ("noCharge", LegacyPricingOutcomeV1::NoCharge)
+                    | ("disabled", LegacyPricingOutcomeV1::Disabled)
+                    | ("unpriced", LegacyPricingOutcomeV1::Unpriced { .. }) => {}
+                    _ => panic!("changed historical outcome"),
+                }
+                assert!(model_saved_sub_attempt_receipt(&payload).is_err());
+                assert!(
+                    decoded
+                        .accounting
+                        .price_snapshot
+                        .unwrap()
+                        .get()
+                        .contains("0.0000001234567890123456789")
+                );
+            }
+        }
+        assert!(OpaquePayload::new(SETTLEMENT_FORMAT, 0, "{}").is_err());
+        for version in [SETTLEMENT_VERSION, SETTLEMENT_VERSION + 1] {
+            let payload = OpaquePayload::new(SETTLEMENT_FORMAT, version, "{}").unwrap();
+            assert!(decode_legacy_model_receipt(&payload).is_err());
+        }
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for LegacySubAttemptReceiptV1 {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut fields =
+            std::collections::BTreeMap::<String, Box<serde_json::value::RawValue>>::deserialize(
+                deserializer,
+            )?;
+        macro_rules! take {
+            ($key:literal) => {
+                serde_json::from_str(
+                    fields
+                        .remove($key)
+                        .ok_or_else(|| serde::de::Error::missing_field($key))?
+                        .get(),
+                )
+                .map_err(serde::de::Error::custom)?
+            };
+        }
+        let turn_id = fields
+            .remove("turnId")
+            .map(|raw| serde_json::from_str(raw.get()).map_err(serde::de::Error::custom))
+            .transpose()?
+            .flatten();
+        Ok(Self {
+            turn_id,
+            attempt_id: take!("attemptId"),
+            logical_request_id: take!("logicalRequestId"),
+            generation: take!("generation"),
+            retry: take!("retry"),
+            billing: take!("billing"),
+            metadata: fields,
+        })
     }
 }

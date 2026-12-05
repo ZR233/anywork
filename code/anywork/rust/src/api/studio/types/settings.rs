@@ -1,3 +1,6 @@
+use super::billing::BridgeBillingPolicy;
+use crate::api::studio::convert::cost::format_decimal;
+
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
@@ -35,7 +38,7 @@ pub struct AccountInput {
     pub base_url: String,
     pub secret: AccountSecretInput,
     /// Initial override for account creation only; existing accounts use the narrow command.
-    pub initial_billing_kind: Option<BridgeBillingKind>,
+    pub initial_billing_policy: Option<BridgeBillingPolicy>,
     pub custom_models: Vec<AccountModelInput>,
     pub model_connection_modes: Vec<AccountModelConnectionInput>,
     pub model_auto_compact_limits: Vec<AccountModelAutoCompactInput>,
@@ -363,7 +366,9 @@ pub struct BridgeAccountSettingsDto {
     pub authentication: super::BridgeAccountAuthenticationMethod,
     pub chatgpt_account: Option<super::BridgeChatGptAccountInfo>,
     pub billing_kind: BridgeBillingKind,
-    pub billing_kind_override: Option<BridgeBillingKind>,
+    pub billing_policy: BridgeBillingPolicy,
+    pub inferred_billing_policy: BridgeBillingPolicy,
+    pub billing_policy_override: Option<BridgeBillingPolicy>,
     pub model_enabled_overrides: HashMap<String, bool>,
     pub account_id: String,
     /// 可选的内置账号模板引用；完全自定义账号为 `None`。
@@ -660,7 +665,7 @@ pub struct BridgeAccountTemplateDescriptor {
     pub model_catalog_id: String,
     /// 模板默认的厂商协议；与 ProtocolKind 的 wire 值一致。
     pub protocol: String,
-    pub default_billing_kind: BridgeBillingKind,
+    pub default_billing_policy: BridgeBillingPolicy,
     pub supports_model_discovery: bool,
     pub supports_usage_query: Option<bool>,
     pub suggested_model_id: String,
@@ -720,7 +725,10 @@ pub struct BridgeModelDescriptor {
     pub capabilities: BridgeModelCapabilities,
     pub reasoning: Option<BridgeModelReasoningDescriptor>,
     pub service_tiers: Option<BridgeModelServiceTierParameterDescriptor>,
-    pub pricing: Option<BridgeModelPricing>,
+    pub standard_pricing: Option<BridgeModelPricing>,
+    pub account_pricing: Option<BridgeModelPricing>,
+    pub billing_policy: BridgeBillingPolicy,
+    pub billing_policy_explicit: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -846,10 +854,11 @@ pub struct BridgeModelPricing {
 #[serde(rename_all = "camelCase")]
 pub struct BridgeModelPriceTier {
     pub label: String,
-    pub input_per_mtok: f64,
-    pub output_per_mtok: f64,
-    pub cache_read_per_mtok: Option<f64>,
-    pub cache_write_per_mtok: Option<f64>,
+    pub service_tier: Option<String>,
+    pub input_per_mtok: String,
+    pub output_per_mtok: String,
+    pub cache_read_per_mtok: Option<String>,
+    pub cache_write_per_mtok: Option<String>,
 }
 
 impl From<pl_studio_runtime::AccountCatalogSnapshot> for BridgeAccountCatalogSnapshot {
@@ -869,7 +878,7 @@ impl From<pl_studio_runtime::AccountCatalogSnapshot> for BridgeAccountCatalogSna
                     credential_env: preset.credential.env_var,
                     model_catalog_id: preset.model_catalog_id,
                     protocol: preset.protocol,
-                    default_billing_kind: preset.default_billing_kind.into(),
+                    default_billing_policy: preset.default_billing_policy.into(),
                     supports_model_discovery: preset.supports_model_discovery,
                     supports_usage_query: preset.supports_usage_query,
                     suggested_model_id: preset.suggested_model_id,
@@ -990,7 +999,10 @@ impl From<pl_studio_runtime::ModelDescriptor> for BridgeModelDescriptor {
                         .collect(),
                 }
             }),
-            pricing: model.pricing.map(Into::into),
+            standard_pricing: model.standard_pricing.map(Into::into),
+            account_pricing: model.account_pricing.map(Into::into),
+            billing_policy: model.billing_policy.into(),
+            billing_policy_explicit: model.billing_policy_explicit,
         }
     }
 }
@@ -1017,7 +1029,7 @@ impl From<pl_studio_runtime::ModelCapabilitiesDto> for BridgeModelCapabilities {
 impl From<pl_studio_runtime::ModelPricingDto> for BridgeModelPricing {
     fn from(value: pl_studio_runtime::ModelPricingDto) -> Self {
         Self {
-            currency: value.currency,
+            currency: value.currency.to_string(),
             source: value.source,
             verified_at: value.verified_at,
             tiers: value
@@ -1025,10 +1037,11 @@ impl From<pl_studio_runtime::ModelPricingDto> for BridgeModelPricing {
                 .into_iter()
                 .map(|tier| BridgeModelPriceTier {
                     label: tier.label,
-                    input_per_mtok: tier.input_per_mtok,
-                    output_per_mtok: tier.output_per_mtok,
-                    cache_read_per_mtok: tier.cache_read_per_mtok,
-                    cache_write_per_mtok: tier.cache_write_per_mtok,
+                    service_tier: tier.service_tier,
+                    input_per_mtok: format_decimal(tier.input_per_mtok),
+                    output_per_mtok: format_decimal(tier.output_per_mtok),
+                    cache_read_per_mtok: tier.cache_read_per_mtok.map(format_decimal),
+                    cache_write_per_mtok: tier.cache_write_per_mtok.map(format_decimal),
                 })
                 .collect(),
         }

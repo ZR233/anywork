@@ -8,20 +8,20 @@ use std::time::Duration;
 use anyhow::{Result, bail};
 use pl_protocol::{AgentId, FirstOutputSource, SessionId, ThreadId};
 use pl_studio_statistics::{
-    AcpCostObservation, AcpMeasurement, AgentExecutionKey, AgentKey, AgentStatisticsSnapshot,
-    AgentUsageTotals, Completeness, Evidence, HistoryQuery, LiveIgnoredReason, LiveObservation,
-    LiveSampleOutcome, MeasurementWindow, ObservationUnit, Outcome, RunCorrelation, Source,
-    StatisticsAdmissionError, StatisticsError, StatisticsGapKind, StatisticsInput, StatisticsPhase,
-    TerminalObservation, TimingObservation, UsageCounters, UsageReportStatus,
+    AcpCostClassification, AcpCostCoverageScope, AcpCostInterval, AcpCostObservation,
+    AcpCostSessionOrigin, AcpMeasurement, AcpRemoteSession, AgentExecutionKey, AgentKey,
+    AgentStatisticsSnapshot, AgentUsageTotals, Completeness, CostCompleteness, CostEvidence,
+    Currency, Decimal, Evidence, HistoryQuery, LiveIgnoredReason, LiveObservation,
+    LiveSampleOutcome, MeasurementWindow, ObservationUnit, Outcome, ReportedCostKind,
+    RunCorrelation, Source, StatisticsAdmissionError, StatisticsError, StatisticsGapKind,
+    StatisticsInput, StatisticsPhase, TerminalObservation, TimingObservation, UsageCosts,
+    UsageCounters, UsageReportStatus,
 };
 
 use super::*;
 use crate::studio::storage::calls::CallAgentKey;
 use crate::studio::storage::write_behind::ThreadWriteBehindWriter;
-use crate::{
-    InferenceAccounting, InferenceBillingRecord, InferenceTiming, PricingOutcome,
-    RuntimeCostAmount, UsageReport,
-};
+use crate::{InferenceAccounting, InferenceBillingRecord, InferenceTiming, UsageReport};
 
 /// 目录 owner 的确定性替身：按 thread 解析成员身份，不激活任何资源。
 #[derive(Default)]
@@ -250,7 +250,8 @@ fn terminal(record: &str, output_tokens: u64, response_millis: u64) -> TerminalO
         },
         usage_status: UsageReportStatus::Partial,
         evidence: Evidence::Estimated,
-        cost: None,
+        costs: UsageCosts::default(),
+        acp_cost_scope: None,
     }
 }
 
@@ -278,13 +279,25 @@ fn live_at(
     }
 }
 
-fn cost(instance: &str, sequence: u64, amount: f64, first_report: bool) -> AcpCostObservation {
+fn cost(instance: &str, sequence: u64, amount: &str, first_report: bool) -> AcpCostObservation {
     AcpCostObservation {
-        account_id: "agy".into(),
-        external_session_id: "remote-1".into(),
-        currency: "USD".into(),
-        reported_amount: amount,
-        first_report,
+        session: AcpRemoteSession {
+            account_id: "agy".into(),
+            external_session_id: "remote-1".into(),
+        },
+        currency: Currency::new("USD").unwrap(),
+        reported_amount: Decimal::from_str_exact(amount).unwrap(),
+        kind: ReportedCostKind::Actual,
+        classification: AcpCostClassification {
+            source: "verified fixture billing report".into(),
+            basis: Some("account usage statement".into()),
+            evidence: CostEvidence::ProviderConfirmed,
+        },
+        coverage_scope: AcpCostCoverageScope::LocalInterval(AcpCostInterval {
+            start: 1,
+            end: if first_report { 1 } else { 2 },
+        }),
+        origin: AcpCostSessionOrigin::Adopted,
         instance_id: instance.into(),
         source_sequence: sequence,
         observed_at: 1_700_000_000 + i64::try_from(sequence).unwrap(),
@@ -307,6 +320,7 @@ fn measurement(agent: &AgentKey, record: &str, output_tokens: u64) -> AcpMeasure
         response_millis: 1_000,
         calls: 3,
         reported_model: Some("gemini-4-neon".into()),
+        costs: None,
     }
 }
 
@@ -675,16 +689,20 @@ async fn terminal_facts_commit_before_they_publish_and_replays_change_no_amount(
         empty.totals.estimated.output_tokens.completeness,
         Completeness::Unknown
     );
-    assert!(empty.cost.currencies.is_empty());
-    assert_eq!(empty.cost.observations_without_cost, 0);
+    assert!(empty.costs.actual.amounts.is_empty());
+    assert_eq!(empty.costs.actual.coverage.unknown_records, 0);
     assert!(empty.last_completed.is_none());
 
     // 受理只入队：提交由唯一 writer 完成，读端在提交后看到材料。
-    sink.try_submit(StatisticsInput::Terminal(Box::new(terminal(
-        "acp:gen:1",
-        80,
-        2_000,
-    ))))?;
+    let mut settled_prompt = terminal("acp:gen:1", 80, 2_000);
+    settled_prompt.acp_cost_scope = Some(pl_studio_statistics::AcpPromptCostScope {
+        session: AcpRemoteSession {
+            account_id: "agy".into(),
+            external_session_id: "remote-1".into(),
+        },
+        interval: Some(AcpCostInterval { start: 1, end: 2 }),
+    });
+    sink.try_submit(StatisticsInput::Terminal(Box::new(settled_prompt.clone())))?;
     settle(&fixture.store).await?;
     let snapshot = fixture.service.query_agent(member.agent.clone()).await?;
     assert!(!snapshot.health.statistics_pending);
@@ -705,10 +723,10 @@ async fn terminal_facts_commit_before_they_publish_and_replays_change_no_amount(
         Completeness::Unknown
     );
     assert_eq!(
-        snapshot.cost.observations_without_cost, 1,
+        snapshot.costs.actual.coverage.unknown_records, 1,
         "an ACP prompt without a session report has no cost"
     );
-    assert!(snapshot.cost.currencies.is_empty());
+    assert!(snapshot.costs.actual.amounts.is_empty());
     let completed = snapshot.last_completed.as_ref().expect("last completed");
     assert_eq!(completed.record_id, "acp:gen:1");
     assert_eq!(completed.response_millis, Some(2_000));
@@ -717,43 +735,60 @@ async fn terminal_facts_commit_before_they_publish_and_replays_change_no_amount(
     let committed_revision = snapshot.revision;
 
     // 对端累计费用：接管会话的首个报告是 baseline，之后的报告按累计差归属。
-    sink.try_submit(StatisticsInput::AcpCost(cost("instance-1", 1, 1.5, true)))?;
+    sink.try_submit(StatisticsInput::AcpCost(cost("instance-1", 1, "1.5", true)))?;
     settle(&fixture.store).await?;
     let snapshot = fixture.service.query_agent(member.agent.clone()).await?;
     assert!(
         snapshot.revision > committed_revision,
         "committed cost advances the revision"
     );
-    assert_eq!(snapshot.cost.currencies.len(), 1);
-    let usd = &snapshot.cost.currencies[0];
-    assert_eq!(usd.currency, "USD");
-    assert_eq!(usd.reported_acp_attributed, Some(0.0));
-    assert_eq!(usd.reported_acp_lifetime, Some(1.5));
-    assert_eq!(usd.completeness, Completeness::Partial);
+    assert!(snapshot.costs.standard.amounts.is_empty());
+    let actual = &snapshot.costs.actual;
+    assert!(
+        actual
+            .amounts
+            .iter()
+            .all(|amount| amount.known_amount.is_zero())
+    );
+    assert!(
+        actual.coverage.session_reports[0]
+            .unresolved_scope
+            .contains(&pl_studio_statistics::AcpCostGap::AdoptedPrefix)
+    );
     assert_eq!(
         fixture.service.query_cost(member.agent.clone()).await?,
-        snapshot.cost
+        snapshot.costs
     );
-    sink.try_submit(StatisticsInput::AcpCost(cost("instance-1", 2, 2.5, false)))?;
+    sink.try_submit(StatisticsInput::AcpCost(cost(
+        "instance-1",
+        2,
+        "2.5",
+        false,
+    )))?;
     settle(&fixture.store).await?;
     let snapshot = fixture.service.query_agent(member.agent.clone()).await?;
-    let usd = &snapshot.cost.currencies[0];
-    assert_eq!(usd.reported_acp_attributed, Some(1.0));
-    assert_eq!(usd.reported_acp_lifetime, Some(2.5));
-    assert_eq!(usd.known_attributed_total, Some(1.0));
+    let usd = &snapshot.costs.actual.amounts[0];
+    assert_eq!(usd.currency.as_str(), "USD");
+    assert_eq!(usd.confirmed_amount, Some(Decimal::ONE));
+    assert_eq!(usd.known_amount, Decimal::ONE);
+    assert_eq!(
+        snapshot.costs.actual.completeness,
+        CostCompleteness::Partial
+    );
     let before_replay = snapshot.clone();
 
     // 同一事实重放：金额与材料不变，revision 只随可见状态（pending 往返）前进。
-    sink.try_submit(StatisticsInput::Terminal(Box::new(terminal(
-        "acp:gen:1",
-        80,
-        2_000,
-    ))))?;
-    sink.try_submit(StatisticsInput::AcpCost(cost("instance-1", 3, 2.5, false)))?;
+    sink.try_submit(StatisticsInput::Terminal(Box::new(settled_prompt)))?;
+    sink.try_submit(StatisticsInput::AcpCost(cost(
+        "instance-1",
+        3,
+        "2.5",
+        false,
+    )))?;
     settle(&fixture.store).await?;
     let replayed = fixture.service.query_agent(member.agent.clone()).await?;
     assert_eq!(replayed.totals, before_replay.totals);
-    assert_eq!(replayed.cost, before_replay.cost);
+    assert_eq!(replayed.costs, before_replay.costs);
     assert_eq!(replayed.last_completed, before_replay.last_completed);
     assert_eq!(replayed.health, before_replay.health);
     assert!(replayed.revision > before_replay.revision);
@@ -1026,7 +1061,12 @@ async fn agy_measurement_upgrades_the_estimated_terminal_in_place() -> Result<()
         Err(StatisticsAdmissionError::Invalid { .. })
     ));
     assert!(matches!(
-        sink.try_submit(StatisticsInput::AcpCost(cost("instance-2", 9, 1.0, false))),
+        sink.try_submit(StatisticsInput::AcpCost(cost(
+            "instance-2",
+            9,
+            "1.0",
+            false
+        ))),
         Err(StatisticsAdmissionError::Invalid { .. })
     ));
     // Native 终态不能伪装成 ACP prompt 行。
@@ -1271,12 +1311,12 @@ async fn ended_deleted_and_closed_executions_reject_every_input() -> Result<()> 
         .await?;
     settle(&fixture.store).await?;
     let admitted = fixture.store.calls().admitted_ticket();
-    native.publish(native_event("attempt-late", 5, 0.5)?);
+    native.publish(native_event("attempt-late", 5, "0.5")?);
     assert_eq!(fixture.store.calls().admitted_ticket(), admitted);
     for input in [
         StatisticsInput::Terminal(Box::new(terminal("acp:gen:2", 1, 1))),
         StatisticsInput::Live(live_at("instance-1", 1, 1, 1, 1)),
-        StatisticsInput::AcpCost(cost("instance-1", 1, 1.0, false)),
+        StatisticsInput::AcpCost(cost("instance-1", 1, "1.0", false)),
     ] {
         assert_eq!(
             sink.try_submit(input),
@@ -1567,7 +1607,11 @@ async fn subscribers_register_before_the_baseline_and_merge_live_samples() -> Re
 }
 
 /// 与存储层测试相同的原生回执：`OpaquePayload` 信封内是一条成功子尝试的结算。
-fn native_event(attempt: &str, output: u64, amount: f64) -> Result<any_agent::model::ApiCallEvent> {
+fn native_event(
+    attempt: &str,
+    output: u64,
+    amount: &str,
+) -> Result<any_agent::model::ApiCallEvent> {
     native_generation_event(attempt, 0, output, amount)
 }
 
@@ -1576,7 +1620,7 @@ fn native_generation_event(
     attempt: &str,
     generation: u32,
     output: u64,
-    amount: f64,
+    amount: &str,
 ) -> Result<any_agent::model::ApiCallEvent> {
     use pl_model::completion::{InferenceAttemptMetadata, InferenceAttemptOutcome};
     let receipt = pl_model::runtime::ModelSubAttemptReceipt {
@@ -1605,6 +1649,8 @@ fn native_generation_event(
             effort: None,
             requested_service_tier: None,
             context_window: None,
+            billing_context: None,
+            legacy_accounting: None,
             accounting: InferenceAccounting {
                 usage: UsageReport {
                     input_tokens: Some(2),
@@ -1614,13 +1660,7 @@ fn native_generation_event(
                     reasoning_tokens: Some(0),
                     total_tokens: Some(output + 2),
                 },
-                pricing: PricingOutcome::Estimated {
-                    cost: RuntimeCostAmount {
-                        currency: "USD".into(),
-                        amount,
-                    },
-                    cache_savings: None,
-                },
+                costs: crate::test_support::estimated_usd(amount),
                 ..Default::default()
             },
             prompt_generation: None,
@@ -1642,7 +1682,7 @@ fn native_generation_event(
         generation,
         payload: any_agent::context::OpaquePayload::new(
             "pl.model.sub-attempt-settlement",
-            2,
+            pl_model::runtime::SETTLEMENT_VERSION,
             serde_json::to_string(&receipt)?,
         )?,
     })
@@ -1660,7 +1700,7 @@ async fn native_receipts_carry_the_bound_identity_into_the_agent_material() -> R
     assert_eq!(sink.execution(), &execution);
     let native = sink.native_call_sink(Some("run-1".into()))?;
     let admitted_before = fixture.store.calls().admitted_ticket();
-    native.publish(native_event("attempt-1", 40, 0.4)?);
+    native.publish(native_event("attempt-1", 40, "0.4")?);
     tokio::time::timeout(Duration::from_secs(60), async {
         while fixture.store.calls().admitted_ticket() <= admitted_before {
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -1696,12 +1736,15 @@ async fn native_receipts_carry_the_bound_identity_into_the_agent_material() -> R
     );
     assert_eq!(samples[0].session_id.as_deref(), Some("session-a"));
     assert_eq!(samples[0].agent_id.as_deref(), Some("agent-1"));
-    let usd = &snapshot.cost.currencies[0];
-    assert_eq!(usd.currency, "USD");
-    assert_eq!(usd.native_estimated, Some(0.4));
-    assert_eq!(usd.known_attributed_total, Some(0.4));
-    assert_eq!(usd.completeness, Completeness::Complete);
-    assert_eq!(snapshot.cost.observations_without_cost, 0);
+    let usd = &snapshot.costs.standard.amounts[0];
+    assert_eq!(usd.currency.as_str(), "USD");
+    assert_eq!(usd.estimated_amount, Some(Decimal::from_str_exact("0.4")?));
+    assert_eq!(usd.known_amount, Decimal::from_str_exact("0.4")?);
+    assert_eq!(
+        snapshot.costs.standard.completeness,
+        CostCompleteness::Complete
+    );
+    assert_eq!(snapshot.costs.standard.coverage.unknown_records, 0);
     assert!(!snapshot.health.statistics_pending);
     let page = fixture
         .service
@@ -1713,12 +1756,8 @@ async fn native_receipts_carry_the_bound_identity_into_the_agent_material() -> R
         pl_studio_statistics::StatisticsRecordKind::Native
     );
     assert_eq!(
-        page.items[0]
-            .observation
-            .cost
-            .as_ref()
-            .map(|cost| cost.amount),
-        Some(Some(0.4))
+        page.items[0].observation.costs.standard,
+        crate::test_support::estimated_usd("0.4").standard
     );
     assert_eq!(
         page.items[0].observation.correlation.run_id.as_deref(),
@@ -1747,12 +1786,12 @@ async fn native_transport_attempts_have_independent_rows_and_settle_once() -> Re
     let sink = fixture.service.bind(member.execution("instance-1"));
     let native = sink.native_call_sink(Some("run-1".into()))?;
     let admitted = fixture.store.calls().admitted_ticket();
-    native.publish(native_generation_event("attempt-1", 0, 40, 0.4)?);
-    native.publish(native_generation_event("attempt-1", 1, 48, 0.5)?);
+    native.publish(native_generation_event("attempt-1", 0, 40, "0.4")?);
+    native.publish(native_generation_event("attempt-1", 1, 48, "0.5")?);
     for _ in 0..100 {
-        native.publish(native_generation_event("attempt-1", 0, 40, 0.4)?);
+        native.publish(native_generation_event("attempt-1", 0, 40, "0.4")?);
     }
-    native.publish(native_generation_event("attempt-1", 1, 48, 9.9)?);
+    native.publish(native_generation_event("attempt-1", 1, 48, "9.9")?);
     settle_native(&fixture.store, admitted, 103).await?;
     assert_eq!(
         fixture.store.calls().admitted_ticket(),
@@ -1767,10 +1806,13 @@ async fn native_transport_attempts_have_independent_rows_and_settle_once() -> Re
         snapshot.totals.measured.output_tokens.completeness,
         Completeness::Complete
     );
-    let usd = &snapshot.cost.currencies[0];
-    assert_eq!(usd.native_estimated, Some(0.9));
-    assert_eq!(usd.known_attributed_total, Some(0.9));
-    assert_eq!(usd.completeness, Completeness::Complete);
+    let usd = &snapshot.costs.standard.amounts[0];
+    assert_eq!(usd.estimated_amount, Some(Decimal::from_str_exact("0.9")?));
+    assert_eq!(usd.known_amount, Decimal::from_str_exact("0.9")?);
+    assert_eq!(
+        snapshot.costs.standard.completeness,
+        CostCompleteness::Complete
+    );
     // 账本级缺口也归属发生冲突的 Agent，并保留原先结算的金额。
     assert!(
         fixture.store.calls().statistics_gap(),
@@ -2328,9 +2370,9 @@ async fn isolated_executions_have_typed_distinct_identities_and_never_share_mate
         .bind(second.clone())
         .native_call_sink(Some("run-b".into()))?;
     let admitted = fixture.store.calls().admitted_ticket();
-    native_first.publish(native_event("attempt-a", 10, 0.1)?);
-    native_second.publish(native_event("attempt-b-1", 20, 0.2)?);
-    native_second.publish(native_event("attempt-b-2", 30, 0.3)?);
+    native_first.publish(native_event("attempt-a", 10, "0.1")?);
+    native_second.publish(native_event("attempt-b-1", 20, "0.2")?);
+    native_second.publish(native_event("attempt-b-2", 30, "0.3")?);
     settle_native(&fixture.store, admitted, 3).await?;
 
     let first_key = CallAgentKey::new(
@@ -2344,11 +2386,17 @@ async fn isolated_executions_have_typed_distinct_identities_and_never_share_mate
     let snapshot = fixture.service.query_agent(first.agent.clone()).await?;
     assert_eq!(snapshot.totals.native_api_attempts.succeeded, 1);
     assert_eq!(snapshot.totals.measured.output_tokens.known, 10);
-    assert_eq!(snapshot.cost.currencies[0].native_estimated, Some(0.1));
+    assert_eq!(
+        snapshot.costs.standard.amounts[0].estimated_amount,
+        Some(Decimal::from_str_exact("0.1")?)
+    );
     let snapshot = fixture.service.query_agent(second.agent.clone()).await?;
     assert_eq!(snapshot.totals.native_api_attempts.succeeded, 2);
     assert_eq!(snapshot.totals.measured.output_tokens.known, 50);
-    assert_eq!(snapshot.cost.currencies[0].native_estimated, Some(0.5));
+    assert_eq!(
+        snapshot.costs.standard.amounts[0].estimated_amount,
+        Some(Decimal::from_str_exact("0.5")?)
+    );
     let calls = fixture.store.calls();
     assert_eq!(
         calls

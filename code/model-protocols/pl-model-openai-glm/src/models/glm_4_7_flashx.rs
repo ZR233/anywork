@@ -6,5 +6,10 @@ pub(super) const MODEL: Definition = Definition {
     description: "Zhipu lightweight high-speed model for general text tasks.",
     context: 200_000,
     max_output_tokens: Some(128_000),
-    tiers: &[TokenPriceTier::flat(0.5, 3.0, Some(0.1), None)],
+    tiers: &[TokenPriceTier::flat(
+        pl_model_wire::model::Decimal::from_parts(5, 0, 0, false, 1),
+        pl_model_wire::model::Decimal::from_parts(30, 0, 0, false, 1),
+        Some(pl_model_wire::model::Decimal::from_parts(1, 0, 0, false, 1)),
+        None,
+    )],
 };

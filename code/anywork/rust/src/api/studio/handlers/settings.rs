@@ -1,10 +1,11 @@
 use crate::api::studio::bridge_runtime::{active_bridge, installed_bridge};
+use crate::api::studio::convert::billing::policy_intent;
 use crate::api::studio::convert::commands::settings_command_reply;
 use crate::api::studio::convert::settings::{account_settings_request, bridge_settings_snapshot};
+use crate::api::studio::types::billing::BridgeBillingPolicy;
 use crate::api::studio::types::{
-    AccountSettingsInput, BridgeAccountCatalogSnapshot, BridgeBillingKind, BridgeError,
-    BridgeSettingsCommandReply, BridgeSettingsStateResponse, RemoveAccountInput,
-    SettingsFieldInput,
+    AccountSettingsInput, BridgeAccountCatalogSnapshot, BridgeError, BridgeSettingsCommandReply,
+    BridgeSettingsStateResponse, RemoveAccountInput, SettingsFieldInput,
 };
 // ── Settings ──
 
@@ -72,21 +73,18 @@ pub async fn set_account_model_enabled(
 }
 
 /// `None` explicitly clears the override; explicit Unknown is a distinct intent.
-pub async fn set_account_billing_kind(
+pub async fn set_account_billing_policy(
     operation_id: String,
     account_id: String,
-    billing_kind: Option<BridgeBillingKind>,
+    billing_policy: Option<BridgeBillingPolicy>,
 ) -> Result<BridgeSettingsCommandReply, BridgeError> {
-    let billing_kind = match billing_kind {
-        Some(kind) => pl_studio_runtime::BillingKindIntent::set(kind.into()),
-        None => pl_studio_runtime::BillingKindIntent::clear(),
-    };
+    let billing_policy = policy_intent(billing_policy)?;
     Ok(settings_command_reply(
-        active_bridge().await?.studio.set_account_billing_kind(
-            pl_studio_runtime::SetAccountBillingKindRequest {
+        active_bridge().await?.studio.set_account_billing_policy(
+            pl_studio_runtime::SetAccountBillingPolicyRequest {
                 operation_id,
                 account_id,
-                billing_kind,
+                billing_policy,
             },
         )?,
     ))
@@ -117,7 +115,7 @@ pub async fn create_account(
                 operation_id,
                 expected_settings_revision,
                 input,
-            ))
+            )?)
             .await?,
     ))
 }

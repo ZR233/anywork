@@ -8,6 +8,7 @@ from harbor.models.trajectories import Trajectory
 from harbor.utils.trajectory_validator import TrajectoryValidator
 
 from .artifacts import RunArtifacts, decode_json
+from .costs import assessment_usd, decimal_text, harbor_number, sum_decimal, summarize_costs
 from .errors import AnywkArtifactError
 
 
@@ -41,17 +42,19 @@ def _valid_tokens(usage: dict) -> dict:
 
 def _metrics(billing: dict) -> dict:
     accounting = billing["accounting"]
-    usage, pricing = _valid_tokens(accounting["usage"]), accounting["pricing"]
-    cost = None
-    if pricing["kind"] == "noCharge":
-        cost = 0.0
-    elif pricing["kind"] == "estimated" and pricing["cost"]["currency"] == "USD":
-        cost = pricing["cost"]["amount"]
+    usage = _valid_tokens(accounting["usage"])
+    cost = assessment_usd(accounting["costs"].get("standard"))
     return {
         "prompt_tokens": usage.get("inputTokens"),
         "completion_tokens": usage.get("outputTokens"),
         "cached_tokens": usage.get("cacheReadTokens"),
-        "cost_usd": cost,
+        "cost_usd": harbor_number(cost),
+        "extra": {
+            "costMetric": "standard",
+            "standardCostUsd": cost,
+            "actualCostUsd": assessment_usd(accounting["costs"].get("actual")),
+            "nativeCosts": accounting["costs"],
+        },
     }
 
 
@@ -284,8 +287,10 @@ def _convert_run_to_atif(artifacts: RunArtifacts) -> Trajectory:
             "total_prompt_tokens": totals["inputTokens"],
             "total_completion_tokens": totals["outputTokens"],
             "total_cached_tokens": totals["cacheReadTokens"],
-            "total_cost_usd": totals["estimatedCostUsd"],
-            "extra": {"nativeUsage": usage},
+            "total_cost_usd": harbor_number(
+                summarize_costs(usage.get("costs"))["standard"]["costUsd"]
+            ),
+            "extra": {"nativeUsage": usage, "costs": summarize_costs(usage.get("costs"))},
         }
     validator = TrajectoryValidator()
     if not validator.validate(root):
@@ -296,23 +301,30 @@ def _convert_run_to_atif(artifacts: RunArtifacts) -> Trajectory:
 def populate_context(
     context: AgentContext, artifacts: RunArtifacts, trajectory: Trajectory, metadata: dict
 ) -> None:
-    totals = ((artifacts.result or {}).get("usage") or {}).get("totals", {})
+    usage = (artifacts.result or {}).get("usage") or {}
+    totals = usage.get("totals", {})
+    costs = summarize_costs(usage.get("costs"))
     context.n_input_tokens = totals.get("inputTokens")
     context.n_output_tokens = totals.get("outputTokens")
     context.n_cache_tokens = totals.get("cacheReadTokens")
-    context.cost_usd = totals.get("estimatedCostUsd")
+    context.cost_usd = harbor_number(costs["standard"]["costUsd"])
     groups = defaultdict(list)
 
     def visit(current):
         for step in current.steps:
             if step.llm_call_count and step.model_name:
-                groups[step.model_name].append(step.metrics)
+                groups[step.model_name].append(step)
         for child in current.subagent_trajectories or []:
             visit(child)
 
     visit(trajectory)
     context.model_usage = {}
-    for model, metrics in groups.items():
+    for model, steps in groups.items():
+        metrics = [step.metrics for step in steps]
+        exact_costs = [
+            assessment_usd(step.extra["billing"]["accounting"]["costs"].get("standard"))
+            for step in steps
+        ]
         if all(
             m is not None
             and all(
@@ -325,12 +337,14 @@ def populate_context(
                 n_input_tokens=sum(m.prompt_tokens for m in metrics),
                 n_output_tokens=sum(m.completion_tokens for m in metrics),
                 n_cache_tokens=sum(m.cached_tokens for m in metrics),
-                cost_usd=sum(m.cost_usd for m in metrics)
-                if all(m.cost_usd is not None for m in metrics)
+                cost_usd=harbor_number(decimal_text(sum_decimal(exact_costs)))
+                if all(cost is not None for cost in exact_costs)
                 else None,
             )
     context.metadata = {
         **metadata,
+        "costMetric": "standard",
+        "costs": costs,
         "nativeResult": artifacts.result,
         "nativeRunId": artifacts.manifest["runId"],
     }

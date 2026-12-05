@@ -642,7 +642,7 @@ mod tests {
                 .into_iter()
                 .collect(),
         );
-        account.billing_kind = Some(crate::BillingKind::NoCharge);
+        account.billing_policy = Some(crate::BillingPolicy::NoCharge);
         store.save(&expected).unwrap();
         let mut historical: toml::Value =
             toml::from_str(&std::fs::read_to_string(store.paths.config_file()).unwrap()).unwrap();
@@ -654,6 +654,11 @@ mod tests {
         {
             account.as_table_mut().unwrap().remove("authentication");
         }
+        let legacy_account = historical["models"]["accounts"][&id]
+            .as_table_mut()
+            .unwrap();
+        assert!(legacy_account.remove("billing_policy").is_some());
+        legacy_account.insert("billing_kind".into(), "noCharge".into());
         let original = toml::to_string(&historical).unwrap();
         std::fs::write(store.paths.config_file(), &original).unwrap();
         let migrated = store.load_for_startup().unwrap();
@@ -1034,7 +1039,7 @@ mod tests {
                 .accounts
                 .values()
                 .all(|account| account.model_enabled_overrides().is_empty()
-                    && account.billing_kind.is_none())
+                    && account.billing_policy.is_none())
         );
         assert_eq!(
             store.credentials.load("deepseek").unwrap().as_deref(),
@@ -1581,6 +1586,51 @@ mod tests {
     }
 
     #[test]
+    fn schema_35_upgrades_explicit_subscription_without_inventing_inclusion() {
+        let (_directory, store) = isolated_store();
+        let config = StudioConfig::default_config().unwrap();
+        store.save(&config).unwrap();
+        let path = store.paths.config_file();
+        let mut old = read_table(path);
+        old.insert("schema_version".into(), 35.into());
+        let accounts = old["models"]["accounts"].as_table_mut().unwrap();
+        let mut explicit = accounts["deepseek"].clone();
+        explicit
+            .as_table_mut()
+            .unwrap()
+            .insert("billing_kind".into(), "subscription".into());
+        accounts.insert("explicit".into(), explicit);
+        write_table(path, &old);
+        let original = fs::read(path).unwrap();
+
+        let upgraded = store.load_for_startup().unwrap();
+        assert_eq!(upgraded.schema_version, 36);
+        let account = |id| &upgraded.models.accounts[&AccountId::new(id).unwrap()];
+        assert_eq!(
+            account("explicit").billing_policy,
+            Some(crate::BillingPolicy::Subscription {
+                overage: crate::OveragePolicy::Unknown,
+            })
+        );
+        assert_eq!(account("deepseek").billing_policy, None);
+        assert_eq!(
+            account("deepseek").billing_policy().unwrap(),
+            crate::BillingPolicy::Metered {
+                tariff: crate::AccountTariff::Standard,
+            },
+        );
+        let persisted = fs::read_to_string(path).unwrap();
+        assert!(persisted.contains("schema_version = 36"));
+        assert!(persisted.contains("billing_policy.overage"));
+        assert!(!persisted.contains("billing_kind"));
+        let backups = migrated_backups(path);
+        assert_eq!(backups.len(), 1);
+        assert_eq!(fs::read(&backups[0]).unwrap(), original);
+        assert_eq!(store.load_for_startup().unwrap(), upgraded);
+        assert_eq!(migrated_backups(path), backups);
+    }
+
+    #[test]
     fn unknown_future_schema_fails_closed_without_rewrite() {
         let (_directory, store) = isolated_store();
         let config = StudioConfig::default_config().expect("bundled defaults");
@@ -1656,7 +1706,7 @@ mod tests {
     #[test]
     fn user_loader_accepts_gemini_protocol_account_in_current_schema() {
         let directory = tempfile::tempdir().unwrap();
-        let toml = r#"schema_version = 35
+        let toml = r#"schema_version = 36
 
 [models.accounts.vertex]
 template = "vertex-ai"
@@ -1683,7 +1733,7 @@ effort = "high"
         fs::write(cli.paths.config_file(), toml).unwrap();
         let loaded = cli
             .load_for_startup()
-            .expect("schema 35 gemini config loads");
+            .expect("schema 36 gemini config loads");
         assert_eq!(
             loaded.models.accounts[&AccountId::new("vertex").unwrap()]
                 .protocol

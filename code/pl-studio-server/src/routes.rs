@@ -21,7 +21,7 @@ use pl_studio_runtime::{
     McpCatalogSnapshot, McpDocumentCommitReceipt, McpDocumentContent, McpDocumentRef, McpScope,
     NativeAgentInfoSnapshot, OpenProjectRequest, PatchAccountRequest, ReconnectThreadMcpRequest,
     RemoveAccountModelRequest, RemoveAccountRequest, RemoveAcpAccountRequest,
-    ResolveInteractionRequest, SessionDraft, SessionDraftContent, SetAccountBillingKindRequest,
+    ResolveInteractionRequest, SessionDraft, SessionDraftContent, SetAccountBillingPolicyRequest,
     SetAccountModelAutoCompactRequest, SetAccountModelConnectionRequest,
     SetAccountModelEnabledRequest, SetDefaultAccountRequest, SetThreadModeRequest,
     SetThreadModelRouteRequest, SettingsCommandReply, SettingsStateResponse, StagedAttachmentRef,
@@ -49,7 +49,11 @@ use pl_studio_runtime::{
         version = "0.1.0",
         description = "Loopback adapter over the canonical StudioRuntime"
     ),
-    components(schemas(StudioError, pl_studio_runtime::ChatScope))
+    components(schemas(
+        StudioError,
+        pl_studio_runtime::ChatScope,
+        pl_studio_runtime::ModelDescriptor
+    ))
 )]
 struct StudioApi;
 
@@ -343,7 +347,7 @@ pub(crate) fn api_router() -> OpenApiRouter<AppState> {
     let attachment_upload = OpenApiRouter::new()
         .routes(routes!(stage_composer_attachment))
         .layer(DefaultBodyLimit::max(MAX_COMPOSER_UPLOAD_BYTES));
-    OpenApiRouter::with_openapi(StudioApi::openapi())
+    let mut router = OpenApiRouter::with_openapi(StudioApi::openapi())
         .routes(routes!(health))
         .routes(routes!(read_state))
         .routes(routes!(read_product_baseline))
@@ -392,7 +396,6 @@ pub(crate) fn api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(timeline::event))
         .routes(routes!(timeline::bodies))
         .routes(routes!(timeline::body))
-        .routes(routes!(timeline::costs))
         .routes(routes!(timeline::accounting))
         .routes(routes!(timeline::changed))
         .routes(routes!(timeline::close_history))
@@ -423,7 +426,7 @@ pub(crate) fn api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(reload_settings))
         .routes(routes!(remove_account_model))
         .routes(routes!(set_account_model_enabled))
-        .routes(routes!(set_account_billing_kind))
+        .routes(routes!(set_account_billing_policy))
         .routes(routes!(save_permission_settings))
         .routes(routes!(create_account))
         .routes(routes!(patch_account))
@@ -478,7 +481,9 @@ pub(crate) fn api_router() -> OpenApiRouter<AppState> {
         .merge(crate::bots::bot_routes())
         .merge(crate::acp_business::routes())
         .merge(crate::statistics::routes())
-        .merge(attachment_upload)
+        .merge(attachment_upload);
+    crate::billing_schema::complete(router.get_openapi_mut());
+    router
 }
 
 #[utoipa::path(get, path = "/health", operation_id = "health", responses(StudioApiErrors, (status = 200, body = HealthResponse)))]
@@ -1333,15 +1338,15 @@ async fn set_account_model_enabled(
     ))
 }
 
-#[utoipa::path(put, path = "/api/v1/settings/account-billing-kind", operation_id = "settings.setAccountBillingKind", request_body = SetAccountBillingKindRequest, responses(StudioApiErrors, (status = 200, body = SettingsCommandReply)))]
-async fn set_account_billing_kind(
+#[utoipa::path(put, path = "/api/v1/settings/account-billing-policy", operation_id = "settings.setAccountBillingPolicy", request_body = SetAccountBillingPolicyRequest, responses(StudioApiErrors, (status = 200, body = SettingsCommandReply)))]
+async fn set_account_billing_policy(
     State(state): State<AppState>,
-    ApiJson(request): ApiJson<SetAccountBillingKindRequest>,
+    ApiJson(request): ApiJson<SetAccountBillingPolicyRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
     Ok(Json(
         state
             .runtime
-            .set_account_billing_kind(request)
+            .set_account_billing_policy(request)
             .map_err(ApiError::from)?,
     ))
 }
@@ -2086,6 +2091,123 @@ mod tests {
         ApiJson::<T>::from_request(request, &())
             .await
             .map(|ApiJson(value)| value)
+    }
+
+    #[tokio::test]
+    async fn billing_policy_http_intent_distinguishes_missing_null_and_unknown() {
+        use pl_studio_runtime::BillingPolicy;
+        use serde_json::json;
+
+        let mut request = json!({"operationId": "billing", "accountId": "account-a"});
+        assert!(
+            extract::<SetAccountBillingPolicyRequest>(request.clone())
+                .await
+                .is_err()
+        );
+        request["billingPolicy"] = json!({"kind": "unknown"});
+        let set = extract::<SetAccountBillingPolicyRequest>(request.clone())
+            .await
+            .unwrap_or_else(|error| panic!("{:?}", error.0));
+        assert_eq!(set.billing_policy.value(), Some(BillingPolicy::Unknown));
+        request["billingPolicy"] = serde_json::Value::Null;
+        let clear = extract::<SetAccountBillingPolicyRequest>(request)
+            .await
+            .unwrap_or_else(|error| panic!("{:?}", error.0));
+        assert_eq!(clear.billing_policy.value(), None);
+    }
+
+    #[tokio::test]
+    async fn billing_policy_clear_restores_runtime_inference() -> anyhow::Result<()> {
+        use anyhow::Context as _;
+        use pl_studio_runtime::{
+            BillingPolicy, StudioHostKind, StudioRuntime, StudioRuntimeOptions,
+        };
+        use tower::ServiceExt;
+
+        let home = tempfile::tempdir()?;
+        let runtime = StudioRuntime::initialize(StudioRuntimeOptions {
+            host: StudioHostKind::Test,
+            ..StudioRuntimeOptions::http_server(Some(home.path().to_path_buf()))
+        })
+        .await?;
+        let result: anyhow::Result<()> = async {
+            let account = runtime
+                .read_settings()?
+                .config
+                .settings
+                .accounts
+                .into_iter()
+                .next()
+                .context("the test runtime needs its bundled account")?;
+            assert!(account.billing_policy_override.is_none());
+            assert_ne!(account.inferred_billing_policy, BillingPolicy::Unknown);
+            let (router, _) = api_router()
+                .with_state(AppState::new(
+                    runtime.clone(),
+                    tokio_util::sync::CancellationToken::new(),
+                ))
+                .split_for_parts();
+            for (operation, policy, expected_override) in [
+                (
+                    "override",
+                    serde_json::json!({"kind": "unknown"}),
+                    Some(BillingPolicy::Unknown),
+                ),
+                ("restore", serde_json::Value::Null, None),
+            ] {
+                let response = router
+                    .clone()
+                    .oneshot(
+                        Request::builder()
+                            .method("PUT")
+                            .uri("/api/v1/settings/account-billing-policy")
+                            .header(header::CONTENT_TYPE, "application/json")
+                            .body(Body::from(
+                                serde_json::json!({
+                                    "operationId": operation,
+                                    "accountId": account.account_id,
+                                    "billingPolicy": policy,
+                                })
+                                .to_string(),
+                            ))?,
+                    )
+                    .await?;
+                let status = response.status();
+                let bytes = to_bytes(response.into_body(), 2_097_152).await?;
+                assert_eq!(
+                    status,
+                    StatusCode::OK,
+                    "{}",
+                    String::from_utf8_lossy(&bytes)
+                );
+                let reply: SettingsCommandReply = serde_json::from_slice(&bytes)?;
+                let saved = reply
+                    .snapshot
+                    .config
+                    .settings
+                    .accounts
+                    .into_iter()
+                    .find(|item| item.account_id == account.account_id)
+                    .context("missing saved account")?;
+                assert_eq!(
+                    saved.inferred_billing_policy,
+                    account.inferred_billing_policy
+                );
+                assert_eq!(
+                    saved.billing_policy,
+                    expected_override
+                        .clone()
+                        .unwrap_or_else(|| account.inferred_billing_policy.clone())
+                );
+                assert_eq!(saved.billing_policy_override, expected_override);
+            }
+            Ok(())
+        }
+        .await;
+        let shutdown = runtime.shutdown_runtime().await;
+        result?;
+        shutdown?;
+        Ok(())
     }
 
     #[tokio::test]

@@ -175,14 +175,9 @@ impl ProductEventBus {
             ThreadMetadataFrame {
                 thread_id: thread_id.to_owned(),
                 stamp: self.thread_stamp(owner_epoch),
-                row: index.directory_facts(thread_id).map(|(session, agent)| {
-                    let mut row = row_projection(session, agent);
-                    row.acp_activity = index
-                        .acp_activity
-                        .get(thread_id)
-                        .and_then(|projection| projection.activity);
-                    row
-                }),
+                row: index
+                    .directory_facts(thread_id)
+                    .map(|(session, agent)| index.projected_row(session, agent)),
             }
         };
         Self::check_frame_size(&frame)?;

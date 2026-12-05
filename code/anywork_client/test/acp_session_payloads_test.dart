@@ -332,7 +332,7 @@ void main() {
       AcpUsageUpdateView(
         used: BigInt.from(12),
         size: BigInt.from(100),
-        cost: AcpCostView(amount: 0.125, currency: 'USD', meta: _meta),
+        cost: AcpCostView(amount: '0.125', currency: 'USD', meta: _meta),
         meta: _meta,
       ),
       AcpNoticeView(

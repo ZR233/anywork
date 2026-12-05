@@ -6,5 +6,10 @@ pub(super) const MODEL: Definition = Definition {
     description: "Zhipu free visual reasoning model with tool calling.",
     context: 128_000,
     max_output_tokens: Some(32_000),
-    tiers: &[TokenPriceTier::flat(0.0, 0.0, Some(0.0), None)],
+    tiers: &[TokenPriceTier::flat(
+        pl_model_wire::model::Decimal::from_parts(0, 0, 0, false, 1),
+        pl_model_wire::model::Decimal::from_parts(0, 0, 0, false, 1),
+        Some(pl_model_wire::model::Decimal::from_parts(0, 0, 0, false, 1)),
+        None,
+    )],
 };

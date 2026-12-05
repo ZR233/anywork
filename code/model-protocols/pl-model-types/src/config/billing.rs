@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-/// 账号计费意图的唯一事实源；请求由此冻结 [`crate::model::PricingMode`]。
+/// 账号计费的展示类别及旧配置迁移输入；实际计费由 [`crate::model::BillingPolicy`] 决定。
 ///
 /// `subscription` 只表示账号走订阅计量，不证明订阅有效、额度充足或实际零费用；
 /// 未知价格也不能被解释为免费。

@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 
 fn response(parts: Vec<Value>, tool_calls: Vec<ToolCall>) -> CompletionResponse {
     CompletionResponse {
+        legacy_accounting: None,
         response_id: None,
         content: None,
         replay: Some(AssistantReplay::Gemini { parts }),

@@ -56,14 +56,22 @@ impl StudioRuntime {
                 ));
             }
         };
+        let previous = self.config_runtime.read_acp_definitions();
+        let billing_policy = match request.account.billing_policy {
+            Some(intent) => intent.value(),
+            None => previous
+                .definitions
+                .get(&account_id)
+                .and_then(|entry| entry.definition.billing_policy.clone()),
+        };
         let account = AcpServiceDefinition {
+            billing_policy,
             id: account_id,
             display_name: request.account.name,
             enabled: request.account.enabled,
             launch,
             env: request.account.env,
         };
-        let previous = self.config_runtime.read_acp_definitions();
         let state = self
             .config_runtime
             .save_acp_definition(&account, request.expected_document_revision)?;

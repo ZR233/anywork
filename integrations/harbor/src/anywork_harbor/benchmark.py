@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import time
 import urllib.request
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from uuid import uuid4
 
@@ -21,6 +22,7 @@ from harbor.models.task.task import Task
 from harbor.models.trial.config import TaskConfig
 
 from .artifacts import read_json, sha256
+from .costs import decimal_text, decimal_value, sum_decimal
 from .errors import ERROR_POLICY
 from .history_seed import catalog_identity, tree_hashes, validate_seed
 from .render_profile import load_profile, render_profile
@@ -307,7 +309,7 @@ async def prepare(args) -> Path:
         "rewardKey": args.reward_key or (reward_keys[0] if len(reward_keys) == 1 else "reward"),
         "rewardKeyExplicit": args.reward_key is not None,
         "passThreshold": args.pass_threshold,
-        "costStopUsd": args.cost_stop_usd,
+        "costStopUsd": decimal_text(decimal_value(str(args.cost_stop_usd))),
         "concurrency": 1,
         "retry": 0,
     }
@@ -442,7 +444,7 @@ async def run_plan(args):
             }
             atomic_json(output / "plan.json", plan)
         threshold = args.cost_stop_usd if args.cost_stop_usd is not None else plan["costStopUsd"]
-        if threshold != plan["costStopUsd"]:
+        if decimal_value(str(threshold)) != decimal_value(str(plan["costStopUsd"])):
             raise ValueError("费用停止阈值属于冻结计划，修改须 prepare 新计划")
         if any(value["status"] == "started" for value in state["slots"].values()):
             state["stopReason"] = "interruptedTrialRequiresCleanupAndCostReconciliation"
@@ -464,7 +466,7 @@ async def run_plan(args):
             ):
                 state["stopReason"] = "unknownCostOrUncleanInfrastructure"
                 break
-            if sum(r["costUsd"] for r in records) >= threshold:
+            if sum_decimal(r["costUsd"] for r in records) >= decimal_value(str(threshold)):
                 state["stopReason"] = "costStopReached"
                 break
             task = next(t for t in plan["tasks"] if t["id"] == slot["taskId"])
@@ -514,6 +516,18 @@ def positive(value):
     return parsed
 
 
+def positive_cost(value):
+    try:
+        amount = Decimal(value)
+        if not amount.is_finite():
+            raise ValueError("费用停止阈值必须是有限数值")
+    except (ValueError, InvalidOperation) as error:
+        raise argparse.ArgumentTypeError(str(error)) from error
+    if amount <= 0:
+        raise argparse.ArgumentTypeError("费用停止阈值必须大于零")
+    return decimal_text(amount)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -542,12 +556,12 @@ def main(argv=None):
     prep.add_argument("--lock-hash")
     prep.add_argument("--reward-key")
     prep.add_argument("--pass-threshold", type=float, default=1.0)
-    prep.add_argument("--cost-stop-usd", type=positive, required=True)
+    prep.add_argument("--cost-stop-usd", type=positive_cost, required=True)
     prep.add_argument("--output", type=Path, required=True)
     run = sub.add_parser("run", help="按计划显式调用 Harbor")
     run.add_argument("--plan", type=Path, required=True)
     run.add_argument("--output", type=Path, required=True)
-    run.add_argument("--cost-stop-usd", type=positive)
+    run.add_argument("--cost-stop-usd", type=positive_cost)
     run.add_argument("--wall-budget-sec", type=positive)
     args = parser.parse_args(argv)
     if args.command == "prepare":

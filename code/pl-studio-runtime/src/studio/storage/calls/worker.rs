@@ -37,6 +37,7 @@ async fn run_writer(
     diagnostics: tokio::sync::mpsc::Sender<Vec<PreparedRecord>>,
 ) {
     let mut retries = 0usize;
+    let mut cost_cache = AgentCostCache::default();
     loop {
         let stopping = shared.stopping.load(Ordering::Acquire);
         let pressure = queue_pressure(&shared);
@@ -61,7 +62,7 @@ async fn run_writer(
         if pending.is_empty() {
             continue;
         }
-        let deferred = match apply_material_batch(&shared, &pending).await {
+        let deferred = match apply_material_batch(&shared, &pending, &mut cost_cache).await {
             Ok(AppliedBatch {
                 completed,
                 failures,

@@ -476,13 +476,13 @@ void main() {
       n.BridgeAcpSessionUpdate.usage(
         used: maxU64,
         size: maxU64 - BigInt.one,
-        cost: const n.BridgeAcpCost(amount: 1.5, currency: 'USD', meta: meta),
+        cost: const n.BridgeAcpCost(amount: '1.5', currency: 'USD', meta: meta),
         meta: meta,
       ),
     ) as AcpUsageUpdateView;
     expect(usage.used, maxU64);
     expect(usage.size, maxU64 - BigInt.one);
-    expect(usage.cost!.amount, 1.5);
+    expect(usage.cost!.amount, '1.5');
     expect(usage.cost!.currency, 'USD');
     expectMeta(usage.cost!.meta);
     expectMeta(usage.meta);
@@ -1126,7 +1126,7 @@ void main() {
         updatedAt: PlatformInt64Util.from(1700000010),
       ),
       cost: b.BridgeAcpCostSnapshot(
-        amount: 0.42,
+        amount: '0.42',
         currency: 'USD',
         updatedAt: PlatformInt64Util.from(1700000012),
       ),
@@ -1171,7 +1171,7 @@ void main() {
     expect(info.usage!.used, BigInt.from(12000));
     expect(info.usage!.size, BigInt.from(200000));
     expect(info.usage!.updatedAt, 1700000010);
-    expect(info.cost!.amount, 0.42);
+    expect(info.cost!.amount, '0.42');
     expect(info.cost!.currency, 'USD');
     expect(info.cost!.updatedAt, 1700000012);
     expect(info.textPerformance!.estimatedOutputTokens, 320);

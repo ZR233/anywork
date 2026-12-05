@@ -1,4 +1,5 @@
 //! Startup/import-only frozen formats and forward conversions. Current codecs live in `current_document`.
+mod billing;
 mod main;
 mod profile;
 pub(super) mod wire;
@@ -40,6 +41,10 @@ pub(super) fn migrate_cached_model(value: serde_json::Value) -> anyhow::Result<s
         legacy,
     ))?;
     next["extra"]["binding"] = binding;
+    billing::migrate_model_price(
+        next["extra"].as_object_mut().expect("model extra map"),
+        pl_model::model::TariffSourceKind::ProviderDiscovery,
+    )?;
     if let Some(observation) = observation {
         next["observation"] = serde_json::to_value(observation)?;
     }

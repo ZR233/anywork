@@ -584,8 +584,8 @@ pub(super) enum Capabilities {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct MainWire<M> {
-    pub(super) models: Models<Account<M>>,
+pub(super) struct MainWire<A> {
+    pub(super) models: Models<A>,
     #[serde(default)]
     pub(super) delegation: DelegationSettings,
     #[serde(default)]

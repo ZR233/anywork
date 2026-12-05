@@ -85,54 +85,25 @@ impl FrozenV24Store {
                     .live_calls
                     .insert(task.call_id, task.turn_id);
             }
-            // Older checkpoints excluded title/review generation; other usage already belongs to
-            // the checkpoint. Reconcile by purpose/currency, never add two overlapping totals.
-            let mut remaining: std::collections::BTreeMap<String, f64> = checkpoint
-                .state
-                .usage_summary
-                .pricing
-                .estimated_costs
-                .iter()
-                .map(|cost| (cost.currency.clone(), cost.amount))
-                .collect();
-            for purpose in legacy_costs {
-                for cost in &purpose.estimated_costs {
-                    ensure!(
-                        cost.amount.is_finite() && cost.amount >= 0.0,
-                        "invalid legacy cost"
-                    );
-                    if matches!(purpose.purpose.as_deref(), Some("title" | "review")) {
-                        if let Some(total) = checkpoint
-                            .state
-                            .usage_summary
-                            .pricing
-                            .estimated_costs
-                            .iter_mut()
-                            .find(|total| total.currency == cost.currency)
-                        {
-                            total.amount += cost.amount;
-                        } else {
-                            checkpoint.state.usage_summary.pricing.estimated_costs.push(
-                                any_agent::thread::UsageCost {
-                                    currency: cost.currency.clone(),
-                                    amount: cost.amount,
-                                },
-                            );
-                        }
-                    } else {
-                        let total = remaining.entry(cost.currency.clone()).or_default();
+            // These sources have no standard/actual classification or proof of
+            // disjoint coverage. Preserve both source documents without summing them.
+            if !legacy_costs.is_empty() {
+                let pricing = &mut checkpoint.state.usage_summary.pricing;
+                pricing.legacy_unclassified = Some(serde_json::to_string(&serde_json::json!({
+                    "checkpoint": pricing.legacy_unclassified,
+                    "purposeSummaries": legacy_costs,
+                }))?);
+                pricing.standard.incomplete = true;
+                pricing.actual.incomplete = true;
+                for purpose in legacy_costs {
+                    for cost in &purpose.estimated_costs {
                         ensure!(
-                            *total + 1e-9 >= cost.amount,
-                            "legacy cost exceeds reliable checkpoint total"
+                            cost.amount.is_finite() && cost.amount >= 0.0,
+                            "invalid legacy cost"
                         );
-                        *total = (*total - cost.amount).max(0.0);
+                        add_cost(&tx, purpose.purpose.as_deref(), &cost.currency, cost.amount)
+                            .await?;
                     }
-                    add_cost(&tx, purpose.purpose.as_deref(), &cost.currency, cost.amount).await?;
-                }
-            }
-            for (currency, amount) in remaining {
-                if amount > 0.0 {
-                    add_cost(&tx, None, &currency, amount).await?;
                 }
             }
             // read() proved that no checkpoint exists while this write transaction is held.

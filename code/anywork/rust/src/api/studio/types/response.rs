@@ -1,3 +1,4 @@
+use super::cost::BridgeCostSummary;
 use super::mcp::BridgeMcpCatalogSnapshot;
 use super::runtime::{
     BridgeAgentDirectoryEntryDto, BridgeDegradedResource, BridgeFailedResource,
@@ -6,7 +7,7 @@ use super::runtime::{
     BridgeUninitializedResource, RuntimeSnapshot,
 };
 use super::settings::{BridgeModelCatalogAccountDto, BridgeStudioSettingsDto};
-use super::thread_stream::{BridgeRuntimeCostAmount, BridgeThread};
+use super::thread_stream::BridgeThread;
 use super::updater::BridgeUpdaterStateSnapshot;
 use serde::{Deserialize, Serialize};
 // ── Response types ──
@@ -52,19 +53,14 @@ pub struct BridgeSessionCostsState {
 pub struct BridgeSessionCostSnapshot {
     pub root_thread_id: String,
     pub purpose_costs: Vec<BridgePurposeCostSnapshot>,
-    pub estimated_costs: Vec<BridgeRuntimeCostAmount>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub known_attributed_costs: Vec<BridgeRuntimeCostAmount>,
-    pub has_unpriced_usage: bool,
-    pub has_incomplete_usage: bool,
+    pub costs: BridgeCostSummary,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct BridgePurposeCostSnapshot {
     pub purpose: Option<String>,
-    pub estimated_costs: Vec<BridgeRuntimeCostAmount>,
-    pub has_unpriced_usage: bool,
+    pub costs: BridgeCostSummary,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

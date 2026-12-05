@@ -275,13 +275,13 @@ void main() {
       hasLength(3),
     );
 
-    // Keep admission in flight across a second actual tap.
+    // Keep admission in flight across a second explicit send intent.
     final admission = Completer<AcpRunIdView>();
     harness.port.promptResult = admission;
     await tester.tap(primaryAction());
     await flushUi();
-    expect(sendButton().onPressed, isNotNull);
-    expect(sendButton().tooltip, '取消发送准备');
+    expect(sendButton().onPressed, isNull);
+    expect(sendButton().tooltip, '正在发送…');
     await tester.showKeyboard(find.byType(TextField));
     await tester.testTextInput.receiveAction(TextInputAction.send);
     await flushUi();
@@ -493,6 +493,9 @@ void main() {
     expect(prompts, hasLength(1));
 
     expect(find.text('中断'), findsNothing);
+    expect(find.byTooltip('发送并继续'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), '');
+    await flushUi();
     expect(find.byTooltip('中断'), findsOneWidget);
     await tester.tap(primaryAction());
     await flushUi();
@@ -500,6 +503,7 @@ void main() {
     expect(interrupt.target, same(harness.owner.state.target));
     expect(interrupt.run, run);
     expect(harness.owner.state.activeRun, run);
+    await tester.enterText(find.byType(TextField), '下一条草稿');
     harness.emit(
       AcpCompletedEventView(
         AcpCompletedRunView(

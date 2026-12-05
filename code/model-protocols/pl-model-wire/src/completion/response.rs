@@ -12,6 +12,10 @@ use pl_protocol::PureError;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CompletionResponse {
+    /// Preserved v1 single-dimensional facts, never assigned to either current dimension.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legacy_accounting: Option<crate::completion::legacy_billing::LegacyInferenceAccountingV1>,
+
     /// Versioned runtime receipts for every settled transport attempt of this invocation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub settlements: Vec<pl_model_types::context::OpaquePayload>,

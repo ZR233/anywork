@@ -29,7 +29,8 @@ const DROP_GATE: &str = "DROP TRIGGER IF EXISTS hold_original_exec_terminal";
 const MODEL: &str = "standalone-model";
 const START_COMMAND: &str = r#"
     local pid = tools.exec({command="printf stdout; printf stderr >&2"})
-    assert(proc.wait(pid).code == 0)
+    local waited = proc.wait(pid)
+    assert(waited.code == 0, "process wait receipt: " .. json.encode(waited))
     return 'original command observed'
 "#;
 
@@ -101,6 +102,7 @@ async fn submit_read_program(
 ) -> Result<TaskRecord> {
     let mut events = owner.subscribe_events().receiver;
     let mut programs = Vec::new();
+    let mut program_deliveries = Vec::new();
     runtime
         .submit_prompt(StudioSubmitPromptRequest {
             thread_id: thread_id.into(),
@@ -120,6 +122,13 @@ async fn submit_read_program(
                 continue;
             };
             let effect = &commit.export.effect;
+            program_deliveries.extend(
+                effect
+                    .deliveries
+                    .iter()
+                    .filter(|delivery| delivery.tool_id == "run_code")
+                    .cloned(),
+            );
             programs.extend(
                 effect
                     .tasks
@@ -142,8 +151,8 @@ async fn submit_read_program(
             };
             ensure!(
                 turn.state == TurnState::Finished(TurnOutcome::Completed),
-                "explicit PID query {input_id} did not finish: {:?}",
-                turn.state
+                "explicit PID query {input_id} did not finish: {:?}; Program deliveries: {program_deliveries:?}",
+                turn.state,
             );
             let mut matching = programs
                 .into_iter()
@@ -360,11 +369,13 @@ async fn preserve_close_keeps_original_process_until_sqlite_retries_its_terminal
             r#"
             local pid = args.pid
             assert(proc.ps({pid=pid}).pid == pid)
-            assert(proc.wait(pid).code == 0)
+            local waited = proc.wait(pid)
+            assert(waited.code == 0, "process wait receipt: " .. json.encode(waited))
             for fd, expected in ipairs({'stdout', 'stderr'}) do
                 local first = proc.read(pid, fd, {limit=2})
                 local rest = proc.read(pid, fd, {cursor=first.nextCursor})
-                assert(first.data .. rest.data == expected and rest.eof)
+                assert(first.data .. rest.data == expected and rest.eof,
+                       "fd " .. fd .. ": " .. json.encode({first, rest}))
             end
             return 'original dual streams'
         "#,
@@ -606,7 +617,8 @@ async fn single_capture_repair_waits_for_sqlite_and_reads_by_the_original_fd() -
             for fd, expected in ipairs({'stdout', 'stderr'}) do
                 local first = proc.read(pid, fd, {limit=2})
                 local rest = proc.read(pid, fd, {cursor=first.nextCursor})
-                assert(first.data .. rest.data == expected and rest.eof)
+                assert(first.data .. rest.data == expected and rest.eof,
+                       "fd " .. fd .. ": " .. json.encode({first, rest}))
             end
             return 'repaired dual streams'
         "#;

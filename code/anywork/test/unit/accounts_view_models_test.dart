@@ -54,7 +54,7 @@ const nativeTemplate = AccountTemplateView(
   modelCatalogId: 'bundled',
   protocol: 'open_ai',
   suggestedModelId: 'suggested',
-  defaultBillingKind: BillingKind.subscription,
+  defaultBillingPolicy: BillingPolicy.subscription(OveragePolicy.unknown()),
   supportsModelDiscovery: false,
   supportsUsageQuery: null,
 );
@@ -68,7 +68,7 @@ const customTemplate = AccountTemplateView(
   modelCatalogId: '',
   protocol: 'open_ai',
   suggestedModelId: '',
-  defaultBillingKind: BillingKind.noCharge,
+  defaultBillingPolicy: BillingPolicy.noCharge(),
   supportsModelDiscovery: true,
   supportsUsageQuery: false,
 );
@@ -82,7 +82,7 @@ const openaiTemplate = AccountTemplateView(
   modelCatalogId: 'openai',
   protocol: 'open_ai',
   suggestedModelId: 'gpt-4o',
-  defaultBillingKind: BillingKind.subscription,
+  defaultBillingPolicy: BillingPolicy.subscription(OveragePolicy.unknown()),
   supportsModelDiscovery: true,
   supportsUsageQuery: false,
 );
@@ -158,6 +158,9 @@ AccountSummary vmSummary(
   displayEndpoint: displayEndpoint,
   isDefault: false,
   billingKind: identity is NativeAccountIdentity ? BillingKind.metered : null,
+  billingPolicy: identity is NativeAccountIdentity
+      ? const BillingPolicy.metered(AccountTariff.standard())
+      : null,
   usageQueryRevision: 1,
   acpConnectionRevision: identity is AcpAccountIdentity ? acpRevision : null,
   acpEnabled: identity is AcpAccountIdentity ? acpEnabled : null,
@@ -238,7 +241,7 @@ class VmAccounts implements AccountsRepository {
   final summaryDemands = <VmDemand>[];
   final patches = <PatchAccountCommand>[];
   final creates = <CreateAccountCommand>[];
-  final billing = <BillingKind?>[];
+  final billing = <BillingPolicy?>[];
   final defaultCalls = <NativeAccountIdentity>[];
   final chatGptLoginDemands = <VmDemand>[];
   final chatGptLoginIntentDemands = <VmDemand>[];
@@ -392,9 +395,9 @@ class VmAccounts implements AccountsRepository {
   }
 
   @override
-  Future<OperationState> setBillingKind(
+  Future<OperationState> setBillingPolicy(
     NativeAccountIdentity id,
-    BillingKind? kind,
+    BillingPolicy? kind,
   ) async {
     billing.add(kind);
     return savedVmOperation();
@@ -2695,7 +2698,7 @@ void main() {
         ),
         ('', null, null),
       );
-      expect(projected.priceTiers, isEmpty);
+      expect(projected.standardPricing, isNull);
       expect(projected.performance, isNull);
       expect(projected.evaluations, isEmpty);
     }
@@ -3098,46 +3101,46 @@ void main() {
     expect(h.editorState(key).dirty, isFalse);
     AccountBillingPresentation billing() => h.editorState(key).native!.billing;
     expect(
-      (billing().billingKindOverride, billing().effective),
-      (null, AccountBilling.subscription),
+      (billing().billingPolicyOverride?.kind, billing().effective.kind),
+      (null, BillingKind.subscription),
     );
     const changedEndpoint = 'https://different-endpoint.example/v2';
     owner.changeField(NativeAccountField.endpoint, changedEndpoint);
     expect(h.editorState(key).dirty, isTrue);
     expect(
-      (billing().billingKindOverride, billing().effective),
-      (null, AccountBilling.unknown),
+      (billing().billingPolicyOverride?.kind, billing().effective.kind),
+      (null, BillingKind.unknown),
     );
-    owner.changeBilling(AccountBilling.noCharge);
+    owner.changeBilling(const BillingPolicy.noCharge());
     expect(
-      (billing().billingKindOverride, billing().effective),
-      (AccountBilling.noCharge, AccountBilling.noCharge),
+      (billing().billingPolicyOverride?.kind, billing().effective.kind),
+      (BillingKind.noCharge, BillingKind.noCharge),
     );
     owner.changeField(NativeAccountField.endpoint, nativeTemplate.baseUrl);
-    expect(billing().effective, AccountBilling.noCharge);
-    owner.changeBilling(AccountBilling.unknown);
+    expect(billing().effective.kind, BillingKind.noCharge);
+    owner.changeBilling(const BillingPolicy.unknown());
     expect(
-      (billing().billingKindOverride, billing().effective),
-      (AccountBilling.unknown, AccountBilling.unknown),
+      (billing().billingPolicyOverride?.kind, billing().effective.kind),
+      (BillingKind.unknown, BillingKind.unknown),
     );
     owner.changeField(NativeAccountField.endpoint, changedEndpoint);
     owner.changeBilling(null);
     expect(
-      (billing().billingKindOverride, billing().effective),
-      (null, AccountBilling.unknown),
+      (billing().billingPolicyOverride?.kind, billing().effective.kind),
+      (null, BillingKind.unknown),
     );
     owner.changeField(
       NativeAccountField.endpoint,
       '${nativeTemplate.baseUrl}/',
     );
     expect(
-      (billing().billingKindOverride, billing().effective),
-      (null, AccountBilling.unknown),
+      (billing().billingPolicyOverride?.kind, billing().effective.kind),
+      (null, BillingKind.unknown),
     );
     owner.changeField(NativeAccountField.endpoint, nativeTemplate.baseUrl);
     expect(
-      (billing().billingKindOverride, billing().effective),
-      (null, AccountBilling.subscription),
+      (billing().billingPolicyOverride?.kind, billing().effective.kind),
+      (null, BillingKind.subscription),
     );
     expect(h.accounts.mutationCalls, isEmpty);
     expect(
@@ -3168,7 +3171,7 @@ void main() {
     );
     expect(created.secret.action, AccountSecretAction.preserve);
     expect(created.customModels, isEmpty);
-    expect(created.initialBillingKind, isNull);
+    expect(created.initialBillingPolicy, isNull);
     expect(
       (h.editorState(key).dirty, h.editorState(key).canSave),
       (false, false),
@@ -3176,8 +3179,8 @@ void main() {
     expect(await owner.save(), isFalse);
     expect(h.accounts.creates, hasLength(1));
     expect(
-      (billing().billingKindOverride, billing().effective),
-      (null, AccountBilling.unknown),
+      (billing().billingPolicyOverride?.kind, billing().effective.kind),
+      (null, BillingKind.unknown),
     );
   });
   test('creating Native with default waits for durable creation and retries only the remaining default or field diff', () async {
@@ -3239,10 +3242,10 @@ void main() {
     expect(h.editorState(key).saving, isTrue);
     expect(
       (
-        h.editorState(key).native!.billing.billingKindOverride,
-        h.editorState(key).native!.billing.effective,
+        h.editorState(key).native!.billing.billingPolicyOverride?.kind,
+        h.editorState(key).native!.billing.effective.kind,
       ),
-      (null, AccountBilling.metered),
+      (null, BillingKind.metered),
     );
     creation.markDurable();
     expect(await creating, isFalse);
@@ -3253,10 +3256,10 @@ void main() {
     expect(session.isEditorCurrent(key), isTrue);
     expect(
       (
-        h.editorState(key).native!.billing.billingKindOverride,
-        h.editorState(key).native!.billing.effective,
+        h.editorState(key).native!.billing.billingPolicyOverride?.kind,
+        h.editorState(key).native!.billing.effective.kind,
       ),
-      (null, AccountBilling.metered),
+      (null, BillingKind.metered),
     );
     expect(h.editorState(key).dirty, isTrue);
     expect(h.editorState(key).error, isNotNull);
@@ -3352,10 +3355,10 @@ void main() {
       expect((owner.leaveBlocked(), owner.hasUnconfirmedSave()), (false, true));
       expect(
         (
-          h.editorState(key).native!.billing.billingKindOverride,
-          h.editorState(key).native!.billing.effective,
+          h.editorState(key).native!.billing.billingPolicyOverride?.kind,
+          h.editorState(key).native!.billing.effective.kind,
         ),
-        (null, AccountBilling.unknown),
+        (null, BillingKind.unknown),
       );
       owner.changeSetDefaultOnCreate(false);
       expect(h.editorState(key).native!.setDefaultOnCreate, isTrue);
@@ -3572,8 +3575,8 @@ void main() {
       (model().performance!.sampleCount, model().performance!.ttftSampleCount),
       (2, 2),
     );
-    expect(model().priceTiers, isEmpty);
-    expect(model().currency, isNull);
+    expect(model().standardPricing, isNull);
+    expect(model().accountPricing, isNull);
     expect(model().evaluationSummary.count, 10);
     expect(model().evaluationSummary.quality, closeTo(28 / 9, .000001));
     expect(model().evaluationSummary.instructionFollowing, 5);
@@ -3777,7 +3780,9 @@ void main() {
               modelCatalogId: '',
               protocol: 'open_ai',
               suggestedModelId: '',
-              defaultBillingKind: BillingKind.metered,
+              defaultBillingPolicy: BillingPolicy.metered(
+                AccountTariff.unknown(),
+              ),
               supportsModelDiscovery: false,
               supportsUsageQuery: true,
             ),

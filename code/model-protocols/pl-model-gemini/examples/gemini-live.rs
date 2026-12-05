@@ -134,7 +134,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("usage: {}", serde_json::to_string(&resp.accounting.usage)?);
             println!(
                 "pricing: {}",
-                serde_json::to_string(&resp.accounting.pricing)?
+                serde_json::to_string(&resp.accounting.costs)?
             );
         }
         Command::ToolRoundtrip => {
@@ -177,7 +177,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             );
             println!(
                 "turn1 pricing: {}",
-                serde_json::to_string(&resp1.accounting.pricing)?
+                serde_json::to_string(&resp1.accounting.costs)?
             );
             assert!(
                 !resp1.tool_calls.is_empty(),
@@ -223,7 +223,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             );
             println!(
                 "turn2 pricing: {}",
-                serde_json::to_string(&resp2.accounting.pricing)?
+                serde_json::to_string(&resp2.accounting.costs)?
             );
         }
         Command::Multimodal => {
@@ -287,7 +287,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             );
             println!(
                 "multimodal pricing: {}",
-                serde_json::to_string(&resp.accounting.pricing)?
+                serde_json::to_string(&resp.accounting.costs)?
             );
         }
     }

@@ -11,8 +11,22 @@ pub(super) const MODEL: Definition = Definition {
     default_effort: Some("medium"),
     cache_write_tokens: true,
     tiers: context_tiers(
-        TokenPriceTier::flat(1.0, 5.0, Some(0.05), Some(1.25)),
-        TokenPriceTier::flat(2.0, 7.5, Some(0.1), Some(2.5)),
+        TokenPriceTier::flat(
+            pl_model_wire::model::Decimal::from_parts(10, 0, 0, false, 1),
+            pl_model_wire::model::Decimal::from_parts(50, 0, 0, false, 1),
+            Some(pl_model_wire::model::Decimal::from_parts(5, 0, 0, false, 2)),
+            Some(pl_model_wire::model::Decimal::from_parts(
+                125, 0, 0, false, 2,
+            )),
+        ),
+        TokenPriceTier::flat(
+            pl_model_wire::model::Decimal::from_parts(20, 0, 0, false, 1),
+            pl_model_wire::model::Decimal::from_parts(75, 0, 0, false, 1),
+            Some(pl_model_wire::model::Decimal::from_parts(1, 0, 0, false, 1)),
+            Some(pl_model_wire::model::Decimal::from_parts(
+                25, 0, 0, false, 1,
+            )),
+        ),
     ),
     pricing_source: "https://developers.openai.com/api/docs/models/gpt-6.1-terra",
     verified_at: 1_793_059_200,

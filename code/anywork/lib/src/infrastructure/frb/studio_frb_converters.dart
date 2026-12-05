@@ -866,10 +866,6 @@ ChildInteractionSummary _childInteractionFromFrb(
   );
 }
 
-/// 单个 root 会话的作用域费用状态；`cost == null` 是显式清除。
-RuntimeCostView _runtimeCostFromFrb(frb.BridgeRuntimeCostAmount value) =>
-    RuntimeCostView(currency: value.currency, amount: value.amount);
-
 ResourceStamp _resourceStampFromFrb(frb_command.BridgeResourceStamp value) =>
     ResourceStamp(
       resourceKey: value.resourceKey,
@@ -877,6 +873,7 @@ ResourceStamp _resourceStampFromFrb(frb_command.BridgeResourceStamp value) =>
       revision: value.revision.toInt(),
     );
 
+/// A null cost clears the session projection; it does not mean known zero.
 SessionCostsStateView _sessionCostsStateFromFrb(
   frb.BridgeSessionCostsState value,
 ) {
@@ -888,32 +885,20 @@ SessionCostsStateView _sessionCostsStateFromFrb(
     statisticsPending: value.statisticsPending,
     statisticsGap: value.statisticsGap,
     readFailed: value.readFailed,
-    cost: value.cost == null
-        ? null
-        : SessionCostView(
-            rootThreadId: value.cost!.rootThreadId,
-            purposeCosts: [
-              for (final cost in value.cost!.purposeCosts)
-                PurposeCostView(
-                  purpose: cost.purpose,
-                  estimatedCosts: [
-                    for (final estimate in cost.estimatedCosts)
-                      _runtimeCostFromFrb(estimate),
-                  ],
-                  hasUnpricedUsage: cost.hasUnpricedUsage,
-                ),
-            ],
-            estimatedCosts: [
-              for (final cost in value.cost!.estimatedCosts)
-                _runtimeCostFromFrb(cost),
-            ],
-            knownAttributedCosts: [
-              for (final cost in value.cost!.knownAttributedCosts)
-                _runtimeCostFromFrb(cost),
-            ],
-            hasUnpricedUsage: value.cost!.hasUnpricedUsage,
-            hasIncompleteUsage: value.cost!.hasIncompleteUsage,
-          ),
+    cost: switch (value.cost) {
+      final cost? => SessionCostView(
+        rootThreadId: cost.rootThreadId,
+        purposeCosts: [
+          for (final purpose in cost.purposeCosts)
+            PurposeCostView(
+              purpose: purpose.purpose,
+              costs: costSummaryFromFrb(purpose.costs),
+            ),
+        ],
+        costs: costSummaryFromFrb(cost.costs),
+      ),
+      null => null,
+    },
   );
 }
 

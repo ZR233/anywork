@@ -104,7 +104,7 @@ class AccountDetailsViewModel extends _$AccountDetailsViewModel {
             value.copyWith(catalog: catalog ?? value.catalog),
           ),
         AcpAccountDetailsContent(:final value) => AccountDetailsContent.acp(
-          acp ?? value,
+          acp?.copyWith(billingPolicy: value.billingPolicy) ?? value,
         ),
       },
     );
@@ -151,7 +151,7 @@ class AccountDetailsViewModel extends _$AccountDetailsViewModel {
     unawaited(refreshUsage());
   }
 
-  Future<void> setBilling(AccountBilling? billing) async {
+  Future<void> setBilling(BillingPolicy? billing) async {
     if (_billingSaving ||
         !_details.value.loaded ||
         _key.kind != AccountKind.native) {
@@ -165,9 +165,9 @@ class AccountDetailsViewModel extends _$AccountDetailsViewModel {
     _publish();
     try {
       if (!_ownsBilling(owner, attempt)) return;
-      final result = await _accounts.setBillingKind(
+      final result = await _accounts.setBillingPolicy(
         NativeAccountIdentity(_key.id),
-        billing == null ? null : domainBilling(billing),
+        billing,
       );
       if (!_ownsBilling(owner, attempt)) return;
       void apply(operation) {
@@ -282,10 +282,12 @@ class AccountDetailsViewModel extends _$AccountDetailsViewModel {
                       ? summary?.credentialReady == true
                       : native?.hasBearerToken == true,
                   billing: AccountBillingPresentation(
-                    effective: displayBilling(summary?.billingKind),
-                    billingKindOverride: summary?.billingKindOverride == null
-                        ? null
-                        : displayBilling(summary?.billingKindOverride),
+                    effective:
+                        summary?.billingPolicy ?? const BillingPolicy.unknown(),
+                    inferred: summary?.billingPolicyOverride == null
+                        ? summary?.billingPolicy
+                        : null,
+                    billingPolicyOverride: summary?.billingPolicyOverride,
                     allowedOverrides: resource.loaded && !stale
                         ? AccountBilling.values
                         : const [],
@@ -318,6 +320,7 @@ class AccountDetailsViewModel extends _$AccountDetailsViewModel {
                 AcpAccountPresentation(
                   phase: AcpPresentationPhase.idle,
                   status: _strings['acp.idle'],
+                  billingPolicy: acp?.account.billingPolicy,
                 ),
               ),
       ),

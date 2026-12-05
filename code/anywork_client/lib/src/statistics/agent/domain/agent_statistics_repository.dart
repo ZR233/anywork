@@ -150,9 +150,7 @@ abstract interface class AgentStatisticsRepository {
 
   /// Saved cost facts only; the runtime never contacts a provider, reruns a
   /// model or re-prices history.
-  Future<AgentStatisticsQueryResult<AgentCostSummary>> queryCost(
-    AgentKey agent,
-  );
+  Future<AgentStatisticsQueryResult<CostSummary>> queryCost(AgentKey agent);
 
   /// One keyset page of persisted history, newest first.
   Future<AgentStatisticsQueryResult<AgentStatisticsPage>> queryHistory(

@@ -3,16 +3,18 @@
 
 use std::fmt;
 
+mod cost;
+pub use cost::{CostGroupBy, CostQuery, CostReducer, CostScope};
+
 use serde::{Deserialize, Serialize};
 
 use crate::input::{
-    CostObservation, Evidence, LiveObservation, ObservationUnit, Outcome, Source,
-    TerminalObservation, UsageCounters,
+    Evidence, LiveObservation, ObservationUnit, Outcome, Source, TerminalObservation, UsageCounters,
 };
 use crate::models::UsageReportStatus;
 use crate::snapshot::{
-    ActiveStatistics, AgentCostSummary, AgentUsageTotals, CompletedStatistics, Completeness,
-    CurrencyCost, KnownCounter, OutcomeCounts, StatisticsGapKind, StatisticsHealth, TokenCounters,
+    ActiveStatistics, AgentUsageTotals, CompletedStatistics, Completeness, KnownCounter,
+    OutcomeCounts, StatisticsGapKind, StatisticsHealth, TokenCounters,
 };
 
 /// A checked statistics counter that may overflow.
@@ -31,8 +33,6 @@ pub enum StatisticsCounter {
     FirstTokenMillis,
     ThroughputSamples,
     FirstTokenSamples,
-    CostObservations,
-    CostAmount,
 }
 
 impl fmt::Display for StatisticsCounter {
@@ -51,8 +51,6 @@ impl fmt::Display for StatisticsCounter {
             Self::FirstTokenMillis => "first token millis",
             Self::ThroughputSamples => "throughput samples",
             Self::FirstTokenSamples => "first token samples",
-            Self::CostObservations => "cost observations",
-            Self::CostAmount => "cost amount",
         })
     }
 }
@@ -565,121 +563,6 @@ impl AgentUsageTotals {
     }
 }
 
-impl AgentCostSummary {
-    /// Folds one terminal's Native cost. A terminal without cost information (every ACP prompt
-    /// and every unpriced Native call) counts as unknown; a cost with a currency but no amount
-    /// makes that currency partial.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`StatisticsArithmeticError::Overflow`] when a count or sum would not fit; on
-    /// error nothing changes.
-    pub fn record_terminal(
-        &mut self,
-        cost: Option<&CostObservation>,
-    ) -> Result<(), StatisticsArithmeticError> {
-        let Some(cost) = cost else {
-            self.observations_without_cost = self
-                .observations_without_cost
-                .checked_add(1)
-                .ok_or_else(|| overflow(StatisticsCounter::CostObservations))?;
-            return Ok(());
-        };
-        let mut next = self.clone();
-        let entry = next.entry(&cost.currency);
-        match cost.amount {
-            Some(amount) => {
-                let total = entry.native_estimated.unwrap_or(0.0) + amount;
-                if !total.is_finite() {
-                    return Err(overflow(StatisticsCounter::CostAmount));
-                }
-                entry.native_estimated = Some(total);
-                if entry.completeness == Completeness::Unknown {
-                    entry.completeness = Completeness::Complete;
-                }
-            }
-            None => entry.completeness = Completeness::Partial,
-        }
-        entry.refresh_known_total()?;
-        *self = next;
-        Ok(())
-    }
-
-    /// Adds the attributed and lifetime amounts of one ACP remote-session cost state in
-    /// `currency`. Both are cumulative snapshots that were already baselined per session, so
-    /// they are summed over sessions and never over repeated notifications.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`StatisticsArithmeticError::Overflow`] when a sum is not finite; on error
-    /// nothing changes.
-    pub fn record_acp_attributed(
-        &mut self,
-        currency: &str,
-        attributed_amount: f64,
-        lifetime_amount: f64,
-    ) -> Result<(), StatisticsArithmeticError> {
-        let mut next = self.clone();
-        let entry = next.entry(currency);
-        let attributed = entry.reported_acp_attributed.unwrap_or(0.0) + attributed_amount;
-        let lifetime = entry.reported_acp_lifetime.unwrap_or(0.0) + lifetime_amount;
-        if !attributed.is_finite() || !lifetime.is_finite() {
-            return Err(overflow(StatisticsCounter::CostAmount));
-        }
-        entry.reported_acp_attributed = Some(attributed);
-        entry.reported_acp_lifetime = Some(lifetime);
-        if entry.completeness == Completeness::Unknown {
-            entry.completeness = Completeness::Complete;
-        }
-        entry.refresh_known_total()?;
-        *self = next;
-        Ok(())
-    }
-
-    /// Marks `currency` partial, e.g. because an ACP cost state kept a regressed amount.
-    pub fn mark_partial(&mut self, currency: &str) {
-        self.entry(currency).completeness = Completeness::Partial;
-    }
-
-    fn entry(&mut self, currency: &str) -> &mut CurrencyCost {
-        match self
-            .currencies
-            .binary_search_by(|entry| entry.currency.as_str().cmp(currency))
-        {
-            Ok(index) => &mut self.currencies[index],
-            Err(index) => {
-                self.currencies.insert(
-                    index,
-                    CurrencyCost {
-                        currency: currency.to_owned(),
-                        native_estimated: None,
-                        reported_acp_attributed: None,
-                        reported_acp_lifetime: None,
-                        known_attributed_total: None,
-                        completeness: Completeness::Unknown,
-                    },
-                );
-                &mut self.currencies[index]
-            }
-        }
-    }
-}
-
-impl CurrencyCost {
-    fn refresh_known_total(&mut self) -> Result<(), StatisticsArithmeticError> {
-        let total = match (self.native_estimated, self.reported_acp_attributed) {
-            (Some(native), Some(acp)) => Some(native + acp),
-            (Some(only), None) | (None, Some(only)) => Some(only),
-            (None, None) => None,
-        };
-        if total.is_some_and(|total| !total.is_finite()) {
-            return Err(overflow(StatisticsCounter::CostAmount));
-        }
-        self.known_attributed_total = total;
-        Ok(())
-    }
-}
-
 impl CompletedStatistics {
     /// Projects one terminal; the throughput follows the same validity gate as the aggregates.
     pub fn from_terminal(observation: &TerminalObservation) -> Self {
@@ -694,6 +577,7 @@ impl CompletedStatistics {
             ttft_millis: observation.timing.ttft_sample(),
             response_millis: observation.timing.response_millis,
             usage: observation.usage,
+            costs: observation.costs.clone(),
             usage_status: observation.usage_status,
             evidence: observation.evidence,
         }

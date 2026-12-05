@@ -195,7 +195,16 @@ async fn cache_scopes_isolate_agents_accounts_models_and_auxiliary_work_on_the_w
             ),
             model: info,
             endpoint,
-            pricing_mode: pl_model::model::PricingMode::NoCharge,
+            billing_context: pl_model::model::BillingContext {
+                account_id: AccountId::new("account").unwrap(),
+                account_model_id: None,
+                model_identity: pl_model::model::CanonicalModelId::new("unresolved", "model")
+                    .unwrap(),
+                started_at: 0,
+                service_tier: None,
+                standard_tariff: None,
+                billing_policy: pl_model::model::BillingPolicy::NoCharge,
+            },
             effort: None,
         };
         let runtime = pl_model::runtime::from_route(&route).unwrap();

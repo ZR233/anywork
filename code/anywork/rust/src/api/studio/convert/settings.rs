@@ -201,9 +201,9 @@ pub(crate) fn account_settings_request(
     operation_id: String,
     expected_revision: u64,
     input: AccountSettingsInput,
-) -> pl_studio_runtime::CreateAccountRequest {
+) -> Result<pl_studio_runtime::CreateAccountRequest, crate::api::studio::types::BridgeError> {
     let account = input.account;
-    pl_studio_runtime::CreateAccountRequest {
+    Ok(pl_studio_runtime::CreateAccountRequest {
         operation_id,
         expected_revision,
         account: pl_studio_runtime::AccountSettingsUpdate {
@@ -214,7 +214,10 @@ pub(crate) fn account_settings_request(
             name: account.name,
             base_url: account.base_url,
             secret: account.secret.into(),
-            initial_billing_kind: account.initial_billing_kind.map(Into::into),
+            initial_billing_policy: account
+                .initial_billing_policy
+                .map(TryInto::try_into)
+                .transpose()?,
             custom_models: account.custom_models.into_iter().map(Into::into).collect(),
             model_connection_modes: account
                 .model_connection_modes
@@ -233,7 +236,7 @@ pub(crate) fn account_settings_request(
                 })
                 .collect(),
         },
-    }
+    })
 }
 
 pub(crate) fn bridge_account_settings(
@@ -243,7 +246,9 @@ pub(crate) fn bridge_account_settings(
         authentication: account.authentication.into(),
         chatgpt_account: account.chatgpt_account.map(Into::into),
         billing_kind: account.billing_kind.into(),
-        billing_kind_override: account.billing_kind_override.map(Into::into),
+        billing_policy: account.billing_policy.into(),
+        inferred_billing_policy: account.inferred_billing_policy.into(),
+        billing_policy_override: account.billing_policy_override.map(Into::into),
         model_enabled_overrides: account.model_enabled_overrides.into_iter().collect(),
         account_id: account.account_id,
         template_id: account.template_id,

@@ -152,6 +152,13 @@ for line in sys.stdin:
         sid=msg['params'].get('sessionId', 'remote-one' if next_session == 1 else 'remote-' + str(next_session))
         with (root / 'sessions').open('a') as log:
             log.write(json.dumps({'id':sid, 'cwd':msg['params']['cwd'], 'mcp':bool(msg['params'].get('mcpServers', []))}) + '\n')
+        if mode == 'session-tools-recovery-rejected' and method != 'session/new':
+            emit({'jsonrpc':'2.0','id':rid,'error':{'code':-32602,'message':'existing remote session missing'}})
+            continue
+        if mode == 'session-tools-history' and method == 'session/load':
+            emit({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':sid,
+                'update':{'sessionUpdate':'user_message_chunk','content':{'type':'text','text':'older input'}}}})
+            update(sid, 'a' * (32 * 1024 - 3) + '跨项目文本')
         if mode == 'first-open-reply-lost':
             os._exit(88)
         if mode in ['replay', 'load-hold']:
