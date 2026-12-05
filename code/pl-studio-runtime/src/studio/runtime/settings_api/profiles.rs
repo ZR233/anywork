@@ -22,7 +22,9 @@ impl StudioRuntime {
         let (state, changed) =
             self.config_runtime
                 .save_user_agent_profile(expected_revision, profile_id, profile)?;
-        self.publish_settings_state()?;
+        if changed {
+            self.publish_settings_state()?;
+        }
         self.settings_command_reply(
             operation_id,
             &state,
