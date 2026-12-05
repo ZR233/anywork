@@ -240,6 +240,7 @@ void main() {
         CostSummary costs, {
         bool pending = false,
         int? ledgerRevision,
+        String ownerEpoch = 'fixture',
       }) {
         graph.client
             .sessionCosts(root.sessionId)
@@ -249,7 +250,7 @@ void main() {
                 revision: revision,
                 statisticsPending: pending,
                 source: (
-                  ownerEpoch: 'fixture',
+                  ownerEpoch: ownerEpoch,
                   sessionId: root.sessionId,
                   archived: false,
                   ledgerRevision: BigInt.from(ledgerRevision ?? revision),
@@ -358,6 +359,29 @@ void main() {
       publish(12, refreshed, ledgerRevision: 11);
       await tester.pump();
       expect(transport.reads, hasLength(2));
+      publish(13, refreshed, ledgerRevision: 12);
+      await tester.pump();
+      expect(transport.reads, hasLength(3));
+      transport.reads.last.result.complete(
+        groups(refreshed, 'MATERIAL ACCOUNT'),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('MATERIAL ACCOUNT'), findsOneWidget);
+      expect(tester.widget<AgentSwitcherMenu>(agents), same(originalAgents));
+      expect(
+        find.descendant(of: chip, matching: find.text(r'$12.38')),
+        findsOneWidget,
+      );
+
+      publish(14, refreshed, ledgerRevision: 12, ownerEpoch: 'restarted');
+      await tester.pump();
+      expect(transport.reads, hasLength(4));
+      transport.reads.last.result.complete(
+        groups(refreshed, 'RESTART ACCOUNT'),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('RESTART ACCOUNT'), findsOneWidget);
+
       await tester.tap(find.text(l10n.costPurposeMain));
       await tester.pumpAndSettle();
       expect(
@@ -395,14 +419,14 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('UPDATED ACCOUNT'), findsOneWidget);
+      expect(find.text('RESTART ACCOUNT'), findsOneWidget);
       expect(
         transport.reads.every((read) => read.query.sessionId == root.sessionId),
         isTrue,
       );
-      publish(13, partialUsdCosts);
+      publish(15, partialUsdCosts, ownerEpoch: 'restarted');
       await tester.pump();
-      expect(transport.reads, hasLength(3));
+      expect(transport.reads, hasLength(5));
       final late = transport.reads.last.result;
       await tester.tapAt(const Offset(5, 5));
       await tester.pumpAndSettle();

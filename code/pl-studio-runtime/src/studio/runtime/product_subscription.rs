@@ -118,8 +118,10 @@ impl StudioRuntime {
             root_thread_id: session_id,
         } = &topic
         {
-            let read =
-                Box::new(self.observe_session_costs(session_id.clone(), cancellation.clone()));
+            let read = Box::new(self.observe_session_costs(
+                pl_protocol::SessionId::new(session_id)?,
+                cancellation.clone(),
+            ));
             let state = read.next().await?.ok_or_else(|| {
                 StudioError::new(
                     StudioErrorCode::Cancelled,
@@ -231,7 +233,8 @@ impl StudioRuntime {
             StudioProductTopic::SessionCosts {
                 root_thread_id: session_id,
             } => StudioProductBaselineState::SessionCosts(Box::new(
-                self.read_session_costs(session_id).await?,
+                self.read_session_costs(&pl_protocol::SessionId::new(session_id)?)
+                    .await?,
             )),
             StudioProductTopic::Updater => {
                 StudioProductBaselineState::Updater(Box::new(self.read_update_state().await))

@@ -265,6 +265,14 @@ impl From<SkillsStateSnapshot> for StudioSkillsStateSnapshot {
     }
 }
 
+/// A session whose committed costs could not be read during an explicit full-state request.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioSessionCostReadFailure {
+    pub session_id: pl_protocol::SessionId,
+    pub error: crate::StudioError,
+}
+
 /// Complete Studio query snapshot shared by FRB and HTTP adapters.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -282,6 +290,8 @@ pub struct StudioStateSnapshot {
     pub skills_by_project: Vec<StudioSkillsStateSnapshot>,
     pub thread_mode_catalog: ThreadModeCatalogSnapshot,
     pub session_costs: Vec<StudioSessionCostsState>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub session_cost_errors: Vec<StudioSessionCostReadFailure>,
     pub updater: StudioUpdateStateSnapshot,
     pub persistence: PersistenceStateSnapshot,
     pub persistence_queue: StudioPersistenceQueueStateSnapshot,

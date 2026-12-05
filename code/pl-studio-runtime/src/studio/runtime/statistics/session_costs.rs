@@ -1,6 +1,7 @@
 //! Session costs are read from the committed calls ledger on consumer demand.
 
 use anyhow::{Result, ensure};
+use pl_protocol::SessionId;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
@@ -29,7 +30,7 @@ impl WriterCut {
     fn read(
         calls: &CallsStore,
         progress: &CallsMaterialProgress,
-        session_id: Option<&str>,
+        session_id: Option<&SessionId>,
     ) -> Self {
         Self {
             admitted: calls.admitted_ticket(),
@@ -76,7 +77,7 @@ impl CostRead {
 
     fn into_state(
         self,
-        session_id: &str,
+        session_id: &SessionId,
         owner_epoch: &str,
     ) -> Result<(StudioSessionCostsState, CostVersion)> {
         let revision = self.compatibility_revision()?;
@@ -85,10 +86,10 @@ impl CostRead {
             .session
             .as_ref()
             .map_or((None, false), |(_, archived)| {
-                (Some(session_id.to_owned()), *archived)
+                (Some(session_id.to_string()), *archived)
             });
         let state = StudioSessionCostsState {
-            root_thread_id: session_id.to_owned(),
+            root_thread_id: session_id.to_string(),
             revision,
             updated_at: unix_seconds(),
             statistics_pending: self.version.pending,
@@ -111,10 +112,25 @@ impl CostRead {
 }
 
 impl StatisticsService {
+    #[cfg(test)]
+    pub(in crate::studio::runtime) fn pause_after_session_cost_sql(
+        &self,
+    ) -> std::sync::Arc<tokio::sync::Barrier> {
+        let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+        let previous = self
+            .inner
+            .after_cost_sql
+            .lock()
+            .unwrap()
+            .replace(barrier.clone());
+        assert!(previous.is_none());
+        barrier
+    }
+
     async fn read_session_costs(
         &self,
         events: &ProductEventBus,
-        session_id: &str,
+        session_id: &SessionId,
         missing_is_error: bool,
     ) -> Result<CostRead> {
         self.ensure_open().map_err(StudioError::from)?;
@@ -137,6 +153,14 @@ impl StatisticsService {
                     true,
                 )
             })?;
+        #[cfg(test)]
+        {
+            let pause = self.inner.after_cost_sql.lock().unwrap().take();
+            if let Some(barrier) = pause {
+                barrier.wait().await;
+                barrier.wait().await;
+            }
+        }
         let writer = WriterCut::read(calls, &progress.borrow(), scope);
         let after = events.session_cost_directory(session_id);
         if before.1 != after.1
@@ -152,7 +176,7 @@ impl StatisticsService {
         }
         if let Some(rollup) = &material.rollup {
             ensure!(
-                Some(rollup.session_id.as_str()) == scope,
+                Some(rollup.session_id.as_str()) == scope.map(SessionId::as_str),
                 "session cost row identity does not match the directory"
             );
         }
@@ -165,7 +189,8 @@ impl StatisticsService {
             },
             directory_clock: after.0,
             ledger_clock: material.ledger_clock,
-            writer,
+            // Progress before the SQL read is the completed lower bound for this material.
+            writer: before_writer,
             cost: material
                 .rollup
                 .map(|rollup| session_cost_snapshot(session_id, rollup)),
@@ -176,7 +201,7 @@ impl StatisticsService {
 impl StudioRuntime {
     pub(in crate::studio::runtime) async fn read_session_costs(
         &self,
-        session_id: &str,
+        session_id: &SessionId,
     ) -> Result<StudioSessionCostsState> {
         self.statistics
             .read_session_costs(&self.agent_facility.product_events, session_id, true)
@@ -187,18 +212,15 @@ impl StudioRuntime {
 
     pub(in crate::studio::runtime) fn observe_session_costs(
         &self,
-        session_id: String,
+        session_id: SessionId,
         cancellation: CancellationToken,
     ) -> SessionCostsObservation {
         let events = self.agent_facility.product_events.clone();
         let calls = self.statistics.inner.calls.clone();
         let signals = CostSignals {
-            directory: None,
+            directory: events.subscribe_session_cost_directory(&session_id),
             writer_health: calls.subscribe_writer_health(),
             costs: calls.subscribe_session_costs(&session_id),
-            events: events.clone(),
-            session_id: session_id.clone(),
-            seen: None,
         };
         SessionCostsObservation {
             statistics: self.statistics.clone(),
@@ -213,7 +235,7 @@ impl StudioRuntime {
 pub(in crate::studio::runtime) struct SessionCostsObservation {
     statistics: StatisticsService,
     events: ProductEventBus,
-    session_id: String,
+    session_id: SessionId,
     owner_epoch: String,
     pull: PullObservation<CostSignals, Option<CostVersion>>,
 }
@@ -253,56 +275,33 @@ impl SessionCostsObservation {
 }
 
 struct CostSignals {
-    directory: Option<(String, ThreadMetadataSignal)>,
+    directory: ThreadMetadataSignal,
     writer_health: watch::Receiver<()>,
     costs: SessionCostSignal,
-    events: ProductEventBus,
-    session_id: String,
-    seen: Option<(String, bool)>,
 }
 
 impl PullSignal for CostSignals {
     async fn changed(&mut self) -> Result<(), watch::error::RecvError> {
-        loop {
-            tokio::select! {
-                directory = async {
-                    match &mut self.directory {
-                        Some((_, signal)) => signal.changed().await,
-                        None => std::future::pending().await,
-                    }
-                } => {
-                    directory?;
-                    if self.events.session_cost_directory(&self.session_id).1 != self.seen {
-                        return Ok(());
-                    }
-                }
-                health = self.writer_health.changed() => return health,
-                costs = self.costs.receiver().changed() => return costs,
-            }
+        tokio::select! {
+            directory = self.directory.changed() => directory,
+            health = self.writer_health.changed() => health,
+            costs = self.costs.receiver().changed() => costs,
         }
     }
 
     fn mark_current(&mut self) {
-        if let Some((_, signal)) = &mut self.directory {
-            signal.mark_current();
-        }
+        self.directory.mark_current();
         self.writer_health.borrow_and_update();
         self.costs.receiver().borrow_and_update();
-        self.seen = self.events.session_cost_directory(&self.session_id).1;
-        if let Some((root, _)) = &self.seen
-            && self.directory.as_ref().is_none_or(|(id, _)| id != root)
-        {
-            self.directory = Some((root.clone(), self.events.subscribe_thread_metadata(root)));
-        }
     }
 }
 
 pub(super) fn session_cost_snapshot(
-    session_id: &str,
+    session_id: &SessionId,
     rollup: SessionCostRollup,
 ) -> StudioSessionCostSnapshot {
     StudioSessionCostSnapshot {
-        root_thread_id: session_id.to_owned(),
+        root_thread_id: session_id.to_string(),
         costs: rollup.costs,
         purpose_costs: rollup
             .purpose_costs

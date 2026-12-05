@@ -150,7 +150,6 @@ pub(super) async fn backfill(
     let mut changed_agents = BTreeSet::new();
     let mut changed_roots = BTreeSet::new();
     for mapping in mappings {
-        let before = updated;
         ensure_thread_owner(&tx, &mapping.thread_id, &mapping.agent).await?;
         for row in tx
             .query_all_raw(statement(
@@ -161,6 +160,7 @@ pub(super) async fn backfill(
             .await?
         {
             changed_roots.insert(row.try_get::<String>("", "root_thread_id")?);
+            changed_agents.insert(mapping.agent.clone());
         }
         for table in [
             "api_call_ledger",
@@ -185,21 +185,11 @@ pub(super) async fn backfill(
             )
             .unwrap_or(usize::MAX);
         }
-        if before != updated {
-            changed_agents.insert(&mapping.agent);
-        }
     }
-    for agent in &changed_agents {
-        summary::refresh_agent_costs(&tx, agent).await?;
-    }
-    for root in &changed_roots {
-        summary::refresh_unbound_costs(&tx, root).await?;
-    }
+    let mut sessions = changed_roots.clone();
+    sessions.extend(changed_agents.iter().map(|agent| agent.session_id.clone()));
+    changed_agents.extend(changed_roots.iter().map(|root| CallAgentKey::unbound(root)));
+    summary::refresh_changed_sessions(&tx, &changed_agents, &sessions).await?;
     tx.commit().await?;
-    changed_roots.extend(
-        changed_agents
-            .into_iter()
-            .map(|agent| agent.session_id.clone()),
-    );
-    Ok((updated, changed_roots))
+    Ok((updated, sessions))
 }

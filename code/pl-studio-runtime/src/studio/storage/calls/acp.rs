@@ -387,6 +387,12 @@ pub(super) async fn apply_measurement(
     if previous.costs != effective.costs {
         dual_costs::record(db, "acp", &fact.record_id, 1, &effective.costs).await?;
     }
+    let costs_changed = previous.costs != effective.costs
+        || previous.account_id != effective.account_id
+        || previous.purpose != effective.purpose
+        || previous.completed_at != effective.completed_at
+        || previous.unit != effective.unit
+        || previous.acp_cost_scope != effective.acp_cost_scope;
     db.execute_raw(statement(
         "UPDATE api_call_ledger
          SET effective_observation_json=?,agy_conversation_id=?,agy_prompt_index=?,agy_account_id=?
@@ -403,7 +409,7 @@ pub(super) async fn apply_measurement(
     let Some(sample) = &fact.sample else {
         return Ok(MaterialChanges {
             agent_ledger: true,
-            costs: true,
+            costs: costs_changed,
             ..Default::default()
         });
     };
@@ -427,7 +433,7 @@ pub(super) async fn apply_measurement(
     .await?;
     Ok(MaterialChanges {
         performance: true,
-        costs: true,
+        costs: costs_changed,
         ..Default::default()
     })
 }
@@ -623,7 +629,8 @@ pub(super) async fn apply_cost(
 pub(super) async fn delete_cost_state(
     db: &DatabaseTransaction,
     agents: &[CallAgentKey],
-) -> Result<()> {
+) -> Result<BTreeSet<String>> {
+    let mut changed_sessions = BTreeSet::new();
     for agent in agents {
         for table in [
             "acp_cost_state",
@@ -632,25 +639,19 @@ pub(super) async fn delete_cost_state(
             "acp_cost_owners",
             "call_usage_summary",
         ] {
-            db.execute_raw(statement(
-                &format!("DELETE FROM {table} WHERE session_id=? AND agent_id=?"),
-                vec![
-                    agent.session_id.clone().into(),
-                    agent.agent_id.clone().into(),
-                ],
-            ))
-            .await?;
+            let removed = db
+                .execute_raw(statement(
+                    &format!("DELETE FROM {table} WHERE session_id=? AND agent_id=?"),
+                    vec![
+                        agent.session_id.clone().into(),
+                        agent.agent_id.clone().into(),
+                    ],
+                ))
+                .await?;
+            if removed.rows_affected() != 0 && table != "acp_cost_owners" {
+                changed_sessions.insert(agent.session_id.clone());
+            }
         }
     }
-    if !agents.is_empty() {
-        summary::advance_projection_revision(db).await?;
-        for session in agents
-            .iter()
-            .map(|agent| agent.session_id.as_str())
-            .collect::<BTreeSet<_>>()
-        {
-            summary::refresh_session_rollup(db, session).await?;
-        }
-    }
-    Ok(())
+    Ok(changed_sessions)
 }

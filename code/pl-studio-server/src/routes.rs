@@ -495,7 +495,7 @@ async fn health(State(_state): State<AppState>) -> Result<Json<HealthResponse>, 
     }))
 }
 
-#[utoipa::path(get, path = "/api/v1/state", operation_id = "studio.readState", responses(StudioApiErrors, (status = 200, description = "Canonical Studio state")))]
+#[utoipa::path(get, path = "/api/v1/state", operation_id = "studio.readState", responses(StudioApiErrors, (status = 200, description = "Canonical Studio state with optional sessionCostErrors for failed session cost reads")))]
 async fn read_state(State(state): State<AppState>) -> Result<impl IntoResponse, ApiError> {
     Ok(Json(
         state.runtime.read_state().await.map_err(ApiError::from)?,

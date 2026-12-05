@@ -110,8 +110,25 @@ pub(super) async fn refresh_agent_costs(
     refresh_costs(db, agent, &key, &reducer).await
 }
 
-pub(super) async fn refresh_unbound_costs(db: &impl ConnectionTrait, root: &str) -> Result<()> {
-    refresh_agent_costs(db, &CallAgentKey::unbound(root)).await
+/// Cold updates such as permanent deletion and identity backfill share one
+/// commit stamp and write one rollup per affected session.
+pub(super) async fn refresh_changed_sessions<'a>(
+    db: &impl ConnectionTrait,
+    agents: impl IntoIterator<Item = &'a CallAgentKey>,
+    sessions: &BTreeSet<String>,
+) -> Result<()> {
+    if sessions.is_empty() {
+        return Ok(());
+    }
+    advance_projection_revision(db).await?;
+    for agent in agents {
+        let (key, reducer) = agent_read::agent_cost_reducer(db, agent).await?;
+        refresh_agent_material(db, agent, &key, &reducer).await?;
+    }
+    for session in sessions {
+        refresh_session_rollup(db, session).await?;
+    }
+    Ok(())
 }
 
 pub(super) async fn refresh_costs(
@@ -403,24 +420,14 @@ async fn write_session_rollup(
     session_id: &str,
     rollup: Option<&SessionCostRollup>,
 ) -> Result<()> {
-    // Retain only the committed stamp when the last material is removed.
-    if rollup.is_none()
-        && db
-            .execute_raw(statement(
-                "DELETE FROM session_cost_rollups WHERE session_id=? AND rollup_json <> 'null'",
-                vec![session_id.into()],
-            ))
-            .await?
-            .rows_affected()
-            == 0
-    {
-        return Ok(());
-    }
+    // The caller has changed committed cost material. Account grouping can change
+    // even if the serialized session totals and purposes stay identical.
     db.execute_raw(statement(
-        "INSERT OR REPLACE INTO session_cost_rollups(session_id,rollup_json,committed_revision)
-         SELECT ?1,?2,cost_projection_revision FROM calls_meta WHERE id=1 AND NOT EXISTS (
-             SELECT 1 FROM session_cost_rollups WHERE session_id=?1 AND rollup_json=?2
-         )",
+        "INSERT INTO session_cost_rollups(session_id,rollup_json,committed_revision)
+         SELECT ?1,?2,cost_projection_revision FROM calls_meta WHERE id=1 AND
+             (?2 <> 'null' OR EXISTS (SELECT 1 FROM session_cost_rollups WHERE session_id=?1))
+         ON CONFLICT(session_id) DO UPDATE SET
+             rollup_json=excluded.rollup_json, committed_revision=excluded.committed_revision",
         vec![session_id.into(), serde_json::to_string(&rollup)?.into()],
     ))
     .await?;
@@ -816,7 +823,9 @@ mod tests {
             #[cfg(feature = "benchmarks")]
             let before = calls.observation().snapshot();
             let started = std::time::Instant::now();
-            let read = calls.read_session_cost_rollup(Some(target)).await?;
+            let read = calls
+                .read_session_cost_rollup(Some(&pl_protocol::SessionId::new(target)?))
+                .await?;
             let elapsed = started.elapsed();
             assert_eq!(read.ledger_clock, expected_revision);
             assert_eq!(read.scope_revision, target_stamp);
@@ -843,7 +852,10 @@ mod tests {
         )
         .await?;
         assert_eq!(
-            calls.read_session_cost_rollup(Some(target)).await?.rollup,
+            calls
+                .read_session_cost_rollup(Some(&pl_protocol::SessionId::new(target)?))
+                .await?
+                .rollup,
             Some(rollup)
         );
         calls.close().await?;
@@ -913,7 +925,7 @@ mod tests {
         let temp = tempfile::tempdir()?;
         let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
         let empty = store
-            .read_session_cost_rollup(Some("root-alpha"))
+            .read_session_cost_rollup(Some(&pl_protocol::SessionId::new("root-alpha")?))
             .await?
             .rollup;
         assert!(empty.is_none());
@@ -997,7 +1009,9 @@ mod tests {
         assert!(progress.borrow().last_error.is_none());
         assert!(!progress.borrow().statistics_gap);
 
-        let alpha = store.read_session_cost_rollup(Some("root-alpha")).await?;
+        let alpha = store
+            .read_session_cost_rollup(Some(&pl_protocol::SessionId::new("root-alpha")?))
+            .await?;
         assert!(alpha.scope_revision > 0);
         let alpha = alpha.rollup.expect("alpha has a rollup");
         assert_eq!(
@@ -1033,7 +1047,7 @@ mod tests {
         );
 
         let rounding = store
-            .read_session_cost_rollup(Some("root-rounding"))
+            .read_session_cost_rollup(Some(&pl_protocol::SessionId::new("root-rounding")?))
             .await?
             .rollup
             .unwrap();
@@ -1043,7 +1057,7 @@ mod tests {
         );
         assert_eq!(rounding.purpose_costs.len(), 3);
         let zero = store
-            .read_session_cost_rollup(Some("root-zero"))
+            .read_session_cost_rollup(Some(&pl_protocol::SessionId::new("root-zero")?))
             .await?
             .rollup
             .unwrap();
@@ -1055,7 +1069,7 @@ mod tests {
         assert!(zero.costs.actual.amounts.is_empty());
         assert_eq!(zero.costs.actual.coverage.unknown_records, 1);
         let unknown = store
-            .read_session_cost_rollup(Some("root-unpriced"))
+            .read_session_cost_rollup(Some(&pl_protocol::SessionId::new("root-unpriced")?))
             .await?
             .rollup
             .unwrap();
@@ -1069,7 +1083,7 @@ mod tests {
         );
         assert_eq!(
             store
-                .read_session_cost_rollup(Some("root-empty"))
+                .read_session_cost_rollup(Some(&pl_protocol::SessionId::new("root-empty")?))
                 .await?
                 .rollup
                 .unwrap()

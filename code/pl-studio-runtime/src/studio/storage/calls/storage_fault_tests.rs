@@ -1090,7 +1090,7 @@ async fn statistics_reads_do_not_wait_for_the_jsonl_lease() -> Result<()> {
     assert!(read.history.is_empty());
     assert!(read.summary.is_empty());
     let costs = store
-        .read_session_cost_rollup(Some("not-present"))
+        .read_session_cost_rollup(Some(&pl_protocol::SessionId::new("not-present")?))
         .await?
         .rollup;
     assert!(costs.is_none());
@@ -1176,7 +1176,7 @@ async fn acp_text_performance_is_durable_and_stays_out_of_native_summary() -> Re
     assert!(history[0].has_throughput_sample);
     assert!(statistics.summary.is_empty());
     let rollup = reopened
-        .read_session_cost_rollup(Some("session-1"))
+        .read_session_cost_rollup(Some(&pl_protocol::SessionId::new("session-1")?))
         .await?
         .rollup;
     let rollup = rollup.context("committed cost projection")?;

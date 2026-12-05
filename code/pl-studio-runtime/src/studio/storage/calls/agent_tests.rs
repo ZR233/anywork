@@ -1268,21 +1268,119 @@ async fn session_rollups_are_exact_through_multiple_agents_backfill_and_deletion
         .delete_threads_and_agents(&["beta-thread".into()], &[beta])
         .await?;
     assert_eq!(store.session_cost_rollups().await?, first);
-    let before_remove = store.read_session_cost_rollup(Some("session")).await?;
+    let before_remove = store
+        .read_session_cost_rollup(Some(&pl_protocol::SessionId::new("session")?))
+        .await?;
     store
         .delete_threads_and_agents(&["alpha-thread".into()], &[alpha])
         .await?;
     assert!(store.session_cost_rollups().await?.is_empty());
-    let removed = store.read_session_cost_rollup(Some("session")).await?;
+    let removed = store
+        .read_session_cost_rollup(Some(&pl_protocol::SessionId::new("session")?))
+        .await?;
     assert!(removed.rollup.is_none());
     assert!(removed.scope_revision > before_remove.scope_revision);
     assert_eq!(
         store
-            .read_session_cost_rollup(Some("never-seen"))
+            .read_session_cost_rollup(Some(&pl_protocol::SessionId::new("never-seen")?))
             .await?
             .scope_revision,
         0
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn account_material_change_advances_scope_with_identical_session_rollup() -> Result<()> {
+    use pl_studio_statistics::{CostGroupBy, CostQuery, CostScope, TerminalObservation};
+
+    let temp = tempfile::tempdir()?;
+    let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
+    let session_id = pl_protocol::SessionId::new("session-1")?;
+    let query = CostQuery {
+        scope: CostScope::Session(&session_id),
+        group_by: Some(CostGroupBy::Account),
+        ..Default::default()
+    };
+    let mut measurements = Vec::new();
+    for (account, before, after) in [("alpha", "0.25", "0.75"), ("beta", "0.75", "0.25")] {
+        let mut terminal = acp_terminal(account, false)?;
+        let mut observation: TerminalObservation =
+            serde_json::from_str(&terminal.observation_json)?;
+        observation.account_id = Some(account.to_owned());
+        observation.purpose = Some("review".to_owned());
+        observation.costs = crate::test_support::estimated_usd(before);
+        terminal.observation_json = serde_json::to_string(&observation)?;
+        store.admit_acp_terminal(terminal)?;
+
+        let mut measurement = acp_measurement(account, 120)?;
+        observation.source = pl_studio_statistics::Source::AgYLog;
+        observation.evidence = pl_studio_statistics::Evidence::Measured;
+        observation.costs = crate::test_support::estimated_usd(after);
+        measurement.account_id = account.to_owned();
+        measurement.observation_json = serde_json::to_string(&observation)?;
+        measurements.push(measurement);
+    }
+    let mut cache = AgentCostCache::default();
+    assert!(flush_cached(&store, &mut cache).await?.failures.is_empty());
+    advance_processed(&store.writer, store.admitted_ticket());
+    let before = store.read_session_cost_rollup(Some(&session_id)).await?;
+    let initial_groups = store.read_cost_query(&query).await?;
+    let read_json = || {
+        scalar(
+            &store.writer.db,
+            "SELECT rollup_json FROM session_cost_rollups",
+        )
+    };
+    let initial_json = read_json().await?.context("original session rollup JSON")?;
+    let mut signal = store.subscribe_session_costs(&session_id);
+    for measurement in &measurements {
+        store.admit_acp_measurement(measurement.clone())?;
+    }
+    signal.receiver().borrow_and_update();
+    let ticket = store.admitted_ticket();
+    let mut processed = store.subscribe_processed_ticket();
+    store.start().await;
+    tokio::time::timeout(Duration::from_secs(5), signal.receiver().changed()).await??;
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        processed.wait_for(|done| *done >= ticket),
+    )
+    .await??;
+    let updated = store.read_session_cost_rollup(Some(&session_id)).await?;
+    let updated_groups = store.read_cost_query(&query).await?;
+    assert_eq!(updated.rollup, before.rollup);
+    assert_eq!(read_json().await?.as_deref(), Some(initial_json.as_str()));
+    assert!(updated.scope_revision > before.scope_revision);
+    assert_eq!(updated_groups.costs, initial_groups.costs);
+    assert_eq!(updated_groups.groups.len(), 2);
+    assert_ne!(updated_groups.groups, initial_groups.groups);
+    assert_eq!(updated_groups.groups[0].key, initial_groups.groups[0].key);
+    assert_eq!(
+        updated_groups.groups[0].costs,
+        initial_groups.groups[1].costs
+    );
+    assert_eq!(
+        updated_groups.groups[1].costs,
+        initial_groups.groups[0].costs
+    );
+    for measurement in measurements {
+        store.admit_acp_measurement(measurement)?;
+    }
+    let ticket = store.admitted_ticket();
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        processed.wait_for(|done| *done >= ticket),
+    )
+    .await??;
+    assert_eq!(
+        store
+            .read_session_cost_rollup(Some(&session_id))
+            .await?
+            .scope_revision,
+        updated.scope_revision
+    );
+    store.close().await?;
     Ok(())
 }
 
@@ -1298,9 +1396,9 @@ async fn committed_batch_writes_once_and_notifies_every_affected_session() -> Re
          END;",
     )
     .await?;
-    let mut first = store.subscribe_session_costs("first");
-    let mut second = store.subscribe_session_costs("second");
-    let mut idle = store.subscribe_session_costs("idle");
+    let mut first = store.subscribe_session_costs(&pl_protocol::SessionId::new("first")?);
+    let mut second = store.subscribe_session_costs(&pl_protocol::SessionId::new("second")?);
+    let mut idle = store.subscribe_session_costs(&pl_protocol::SessionId::new("idle")?);
     for (session, id) in [("first", "alpha"), ("second", "beta"), ("first", "gamma")] {
         let identity = CallIdentity::new(agent(session, id)?, "instance")?;
         store
@@ -1309,8 +1407,14 @@ async fn committed_batch_writes_once_and_notifies_every_affected_session() -> Re
     }
     first.receiver().borrow_and_update();
     second.receiver().borrow_and_update();
-    assert!(store.session_costs_pending("first", store.processed_ticket()));
-    assert!(!store.session_costs_pending("idle", store.processed_ticket()));
+    assert!(store.session_costs_pending(
+        &pl_protocol::SessionId::new("first")?,
+        store.processed_ticket()
+    ));
+    assert!(!store.session_costs_pending(
+        &pl_protocol::SessionId::new("idle")?,
+        store.processed_ticket()
+    ));
     store.start().await;
     tokio::time::timeout(Duration::from_secs(5), async {
         first.receiver().changed().await?;
@@ -1318,7 +1422,10 @@ async fn committed_batch_writes_once_and_notifies_every_affected_session() -> Re
     })
     .await??;
     assert!(!idle.receiver().has_changed()?);
-    assert!(!store.session_costs_pending("first", store.processed_ticket()));
+    assert!(!store.session_costs_pending(
+        &pl_protocol::SessionId::new("first")?,
+        store.processed_ticket()
+    ));
     assert!(!store.statistics_gap());
     assert_eq!(
         cells(
@@ -1398,7 +1505,9 @@ async fn v13_and_original_v14_materialize_rollups_without_rewriting_agent_summar
     db.close().await?;
     let reopened = CallsStore::prepare(&path).await?;
     assert_eq!(reopened.session_cost_rollups().await?, migrated);
-    let cut = reopened.read_session_cost_rollup(Some("session")).await?;
+    let cut = reopened
+        .read_session_cost_rollup(Some(&pl_protocol::SessionId::new("session")?))
+        .await?;
     assert!(cut.scope_revision > 0);
     assert_eq!(cut.scope_revision, cut.ledger_clock);
     assert_eq!(
@@ -1438,7 +1547,7 @@ async fn unbound_billing_reuses_only_committed_and_current_cost_seeds() -> Resul
     db.execute_unprepared(
         "CREATE TABLE parent(id INTEGER PRIMARY KEY);
          CREATE TABLE probe(parent INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);
-         CREATE TRIGGER reject_rollup_commit AFTER INSERT ON session_cost_rollups BEGIN
+         CREATE TRIGGER reject_rollup_commit AFTER UPDATE ON session_cost_rollups BEGIN
              INSERT INTO probe VALUES(1);
          END;",
     )

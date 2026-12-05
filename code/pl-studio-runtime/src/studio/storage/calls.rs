@@ -664,26 +664,20 @@ impl CallsStore {
                         .await?;
                     }
                 }
-                acp::delete_cost_state(&tx, &agents).await?;
-                for agent in affected_agents
-                    .iter()
-                    .filter(|agent| !agents.contains(agent))
-                {
-                    summary::refresh_agent_costs(&tx, agent).await?;
-                }
-                for root in &affected_roots {
-                    summary::refresh_unbound_costs(&tx, root).await?;
-                }
+                let mut changed_sessions = acp::delete_cost_state(&tx, &agents).await?;
+                changed_sessions
+                    .extend(affected_agents.iter().map(|agent| agent.session_id.clone()));
+                changed_sessions.extend(affected_roots.iter().cloned());
+                affected_agents.retain(|agent| !agents.contains(agent));
+                affected_agents.extend(
+                    affected_roots
+                        .iter()
+                        .map(|root| CallAgentKey::unbound(root)),
+                );
+                summary::refresh_changed_sessions(&tx, &affected_agents, &changed_sessions).await?;
                 tx.commit().await?;
-                if !affected_agents.is_empty() || !affected_roots.is_empty() || !agents.is_empty() {
-                    writer.wake_cost_sessions(
-                        affected_agents
-                            .iter()
-                            .chain(&agents)
-                            .map(|agent| agent.session_id.as_str())
-                            .chain(affected_roots.iter().map(String::as_str))
-                            .collect::<BTreeSet<_>>(),
-                    );
+                if !changed_sessions.is_empty() {
+                    writer.wake_cost_sessions(changed_sessions.iter().map(String::as_str));
                     writer
                         .materials
                         .send_modify(|progress| progress.versions.costs += 1);
@@ -865,11 +859,14 @@ impl CallsStore {
         self.writer.writer_health.subscribe()
     }
 
-    pub(crate) fn subscribe_session_costs(&self, session_id: &str) -> SessionCostSignal {
+    pub(crate) fn subscribe_session_costs(
+        &self,
+        session_id: &pl_protocol::SessionId,
+    ) -> SessionCostSignal {
         let (receiver, registration) = self
             .writer
             .session_cost_signals()
-            .subscribe(session_id.to_owned());
+            .subscribe(session_id.to_string());
         SessionCostSignal {
             receiver: Some(receiver),
             writer: Arc::downgrade(&self.writer),
@@ -882,11 +879,15 @@ impl CallsStore {
         self.writer.session_cost_signals().len()
     }
 
-    pub(crate) fn session_costs_pending(&self, session_id: &str, processed: u64) -> bool {
+    pub(crate) fn session_costs_pending(
+        &self,
+        session_id: &pl_protocol::SessionId,
+        processed: u64,
+    ) -> bool {
         self.writer
             .agent_progress()
-            .range(CallAgentKey::unbound(session_id)..)
-            .take_while(|(key, _)| key.session_id == session_id)
+            .range(CallAgentKey::unbound(session_id.as_str())..)
+            .take_while(|(key, _)| key.session_id == session_id.as_str())
             .any(|(_, progress)| progress.admitted > processed)
     }
 
@@ -1209,11 +1210,11 @@ impl CallsStore {
 
     pub(crate) async fn read_session_cost_rollup(
         &self,
-        session_id: Option<&str>,
+        session_id: Option<&pl_protocol::SessionId>,
     ) -> Result<SessionCostRollupRead> {
         summary::read_session_rollup(
             &self.writer.db,
-            session_id,
+            session_id.map(pl_protocol::SessionId::as_str),
             #[cfg(feature = "benchmarks")]
             &self.writer.observation,
         )

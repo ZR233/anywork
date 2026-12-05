@@ -148,7 +148,7 @@ async fn retry_receipts_reach_the_committed_session_costs() -> anyhow::Result<()
         loop {
             if let Some(cost) = store
                 .calls()
-                .read_session_cost_rollup(Some(id))
+                .read_session_cost_rollup(Some(&pl_protocol::SessionId::new(id)?))
                 .await?
                 .rollup
             {
@@ -201,7 +201,7 @@ async fn retry_receipts_reach_the_committed_session_costs() -> anyhow::Result<()
     assert!(!final_state.read_failed);
     let final_cost = store
         .calls()
-        .read_session_cost_rollup(Some(id))
+        .read_session_cost_rollup(Some(&pl_protocol::SessionId::new(id)?))
         .await?
         .rollup;
     let final_cost = final_cost.context("final cost after the original writer drains")?;
@@ -235,7 +235,10 @@ async fn retry_receipts_reach_the_committed_session_costs() -> anyhow::Result<()
         "reopened-summary".into(),
     );
     owner.initialize_projection().await;
-    let cost = calls.read_session_cost_rollup(Some(id)).await?.rollup;
+    let cost = calls
+        .read_session_cost_rollup(Some(&pl_protocol::SessionId::new(id)?))
+        .await?
+        .rollup;
     assert_eq!(cost, Some(final_cost));
     assert!(!owner.snapshot().await.statistics_gap);
     owner.close().await?;
@@ -339,7 +342,7 @@ async fn close_publishes_each_threads_latest_saved_summary_after_observer_cancel
     assert!(
         store
             .calls()
-            .read_session_cost_rollup(Some("root"))
+            .read_session_cost_rollup(Some(&pl_protocol::SessionId::new("root")?))
             .await?
             .rollup
             .is_none()
@@ -391,9 +394,12 @@ async fn close_publishes_each_threads_latest_saved_summary_after_observer_cancel
     let snapshot = owner.snapshot().await;
     assert!(!snapshot.statistics_pending);
     assert!(!snapshot.read_failed);
-    let cost = calls.read_session_cost_rollup(Some("root")).await?.rollup;
+    let cost = calls
+        .read_session_cost_rollup(Some(&pl_protocol::SessionId::new("root")?))
+        .await?
+        .rollup;
     let cost = super::super::session_costs::session_cost_snapshot(
-        "root",
+        &pl_protocol::SessionId::new("root")?,
         cost.expect("final saved summaries must be visible"),
     );
     assert_eq!(
@@ -424,7 +430,7 @@ async fn close_publishes_each_threads_latest_saved_summary_after_observer_cancel
     assert!(unbound.costs.standard.amounts.is_empty());
     assert!(unbound.costs.standard.coverage.unknown_records > 0);
     let other_cost = calls
-        .read_session_cost_rollup(Some("other-root"))
+        .read_session_cost_rollup(Some(&pl_protocol::SessionId::new("other-root")?))
         .await?
         .rollup;
     let other_cost = other_cost.expect("other root still has its own cost");

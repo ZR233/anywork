@@ -54,6 +54,7 @@ pub(in crate::studio::product_event_bus) struct ThreadDirectoryIndex {
     pub(super) deleted: HashSet<String>,
     pub(super) deleted_sessions: HashSet<String>,
     pub(super) metadata_signals: TopicMap<watch::Sender<()>, String>,
+    pub(super) session_cost_signals: TopicMap<watch::Sender<()>, String>,
     /// Only Native runtime facts. Membership and common metadata remain in `sessions`.
     pub(super) native_activity: HashMap<String, NativeAgentProjection>,
     pub(super) acp_activity: HashMap<String, AcpActivityProjection>,
@@ -109,6 +110,7 @@ impl ThreadDirectoryIndex {
             deleted: HashSet::new(),
             deleted_sessions: HashSet::new(),
             metadata_signals: TopicMap::default(),
+            session_cost_signals: TopicMap::default(),
             native_activity: HashMap::new(),
             acp_activity: HashMap::new(),
             observation_generation: 0,
@@ -139,6 +141,13 @@ impl ThreadDirectoryIndex {
         }
         let key = (session.directory_sort_time(), session.session_id.clone());
         let workspace = (session.workspace_id.clone(), session.archived);
+        let cost_eligibility_changed =
+            self.sessions
+                .get(&session.session_id)
+                .is_none_or(|previous| {
+                    previous.session.workspace_id != session.workspace_id
+                        || previous.session.archived != session.archived
+                });
         let mut changed_members = Vec::new();
         let mut previous_order = None;
         if let Some(previous) = self.sessions.get_mut(&session.session_id) {
@@ -179,6 +188,9 @@ impl ThreadDirectoryIndex {
             && (previous_workspace != workspace || previous_key != key)
         {
             self.remove_order(&previous_workspace, &previous_key);
+        }
+        if cost_eligibility_changed {
+            self.session_cost_signals.wake(&key.1);
         }
         self.order.insert(key.clone());
         self.order_by_workspace
@@ -288,6 +300,7 @@ impl ThreadDirectoryIndex {
         if let Some(agent) = self.agent_by_thread(thread_id).cloned() {
             if agent.is_root_agent() {
                 if let Some(entry) = self.sessions.remove(&agent.session_id) {
+                    self.session_cost_signals.wake(&agent.session_id);
                     self.remove_order(
                         &(entry.session.workspace_id.clone(), entry.session.archived),
                         &(

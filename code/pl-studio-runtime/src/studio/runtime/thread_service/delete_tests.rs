@@ -244,7 +244,7 @@ async fn permanent_delete_revokes_agent_statistics_before_removing_the_ledger() 
     .await?;
     calls_db
         .execute_unprepared(
-            "CREATE TRIGGER reject_cost_deletion BEFORE DELETE ON session_cost_rollups
+            "CREATE TRIGGER reject_cost_deletion BEFORE UPDATE OF rollup_json ON session_cost_rollups WHEN NEW.rollup_json = 'null'
          BEGIN SELECT RAISE(ABORT, 'ledger cost deletion rejected'); END",
         )
         .await?;
@@ -3725,7 +3725,7 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
     }
     assert!(
         runtime
-            .read_session_costs(other.thread_id.as_str())
+            .read_session_costs(&pl_protocol::SessionId::new(other.thread_id.as_str())?)
             .await
             .unwrap_err()
             .downcast_ref::<crate::StudioError>()
@@ -3786,6 +3786,39 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
         0,
     );
 
+    // Advance the real writer while SQL has returned and before the read samples
+    // writer status again. The snapshot must retain its earlier processed ticket.
+    let pause = runtime.statistics().pause_after_session_cost_sql();
+    let first_id = pl_protocol::SessionId::new(root.id.as_str())?;
+    let ticket_before_sql = calls.processed_ticket();
+    let read_and_commit = async {
+        pause.wait().await;
+        let ticket = submit(
+            other.session_id.as_str(),
+            other.thread_id.as_str(),
+            other.agent_id.as_str(),
+            "cost-root-b-in-flight",
+        )?;
+        calls
+            .subscribe_processed_ticket()
+            .wait_for(|done| *done >= ticket)
+            .await?;
+        pause.wait().await;
+        Ok::<_, anyhow::Error>(ticket)
+    };
+    let (read, committed_ticket) =
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::try_join!(runtime.read_session_costs(&first_id), read_and_commit)
+        })
+        .await??;
+    let source = read
+        .source
+        .context("the cut reports its writer watermark")?;
+    assert!(committed_ticket > ticket_before_sql);
+    assert_eq!(source.processed_ticket, ticket_before_sql);
+    assert_eq!(source.ledger_revision, prior_source.ledger_revision);
+    assert_eq!(read.cost.as_ref(), Some(&prior));
+
     let versions = calls.subscribe_materials().borrow().versions;
     let calls_db = sea_orm::Database::connect(
         sqlite_file_options(
@@ -3833,20 +3866,34 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
         0
     );
 
+    let full_state = serde_json::to_value(runtime.read_state().await?)?;
+    assert_eq!(full_state["sessionCostErrors"].as_array().unwrap().len(), 1);
+    let failed = &full_state["sessionCostErrors"][0];
+    assert_eq!(failed["sessionId"], root.id);
+    assert_eq!(failed["error"]["code"], "storage");
+    assert_eq!(failed["error"]["retryable"], true);
+    assert_eq!(full_state["sessionCosts"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        full_state["sessionCosts"][0]["rootThreadId"],
+        other.session_id.as_str()
+    );
+    assert!(full_state["threadDirectory"].is_object());
+    assert!(full_state["settingsConfig"].is_object());
+
     #[cfg(feature = "benchmarks")]
     let before_other = calls.observation().snapshot();
     let other_costs = runtime
-        .read_session_costs(other.session_id.as_str())
+        .read_session_costs(&other.session_id)
         .await?
         .cost
         .context("second root is readable")?;
     assert_eq!(
         other_costs.costs.standard.amounts[0].known_amount,
-        parse_decimal("0.75")?
+        parse_decimal("1.00")?
     );
     assert_eq!(
         other_costs.costs.actual.amounts[0].known_amount,
-        parse_decimal("0.30")?
+        parse_decimal("0.40")?
     );
     #[cfg(feature = "benchmarks")]
     assert_eq!(
@@ -3930,9 +3977,7 @@ async fn session_cost_observation_reads_only_its_root_and_survives_failed_read()
     }
     runtime.shutdown_runtime().await?;
     let reopened = StudioRuntime::initialize(options(&home)).await?;
-    let state = reopened
-        .read_session_costs(other.session_id.as_str())
-        .await?;
+    let state = reopened.read_session_costs(&other.session_id).await?;
     assert_eq!(state.root_thread_id, other.session_id.as_str());
     assert_eq!(state.cost, Some(other_costs));
     assert!(reopened.session_of(other.thread_id.as_str()).is_none());

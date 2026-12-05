@@ -390,6 +390,8 @@ struct ServiceInner {
     lifecycle: Mutex<Lifecycle>,
     wake: Arc<Notify>,
     cancellation: CancellationToken,
+    #[cfg(test)]
+    after_cost_sql: Mutex<Option<Arc<tokio::sync::Barrier>>>,
 }
 
 impl Drop for ServiceInner {
@@ -597,6 +599,8 @@ impl StatisticsService {
             }),
             wake: Arc::new(Notify::new()),
             cancellation: CancellationToken::new(),
+            #[cfg(test)]
+            after_cost_sql: Mutex::new(None),
         });
         let task = tokio::spawn(run_projection(
             Arc::downgrade(&inner),

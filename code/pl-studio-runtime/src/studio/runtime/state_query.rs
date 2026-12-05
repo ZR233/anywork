@@ -1,6 +1,9 @@
 use anyhow::Result;
 
-use crate::{StudioSkillsStateSnapshot, StudioStateSnapshot, StudioThreadDirectoryPage};
+use crate::{
+    StudioError, StudioErrorCode, StudioSessionCostReadFailure, StudioSkillsStateSnapshot,
+    StudioStateSnapshot, StudioThreadDirectoryPage,
+};
 
 use super::StudioRuntime;
 
@@ -17,17 +20,21 @@ impl StudioRuntime {
             .await?;
         if let Some(directory) = directory.state.value() {
             for root in &directory.rows {
-                let result = self.read_session_costs(&root.session_id).await;
-                match result {
+                let session_id = pl_protocol::SessionId::new(root.session_id.as_str())?;
+                match self.read_session_costs(&session_id).await {
                     Ok(cost) if cost.cost.is_some() => snapshot.session_costs.push(cost),
                     Ok(_) => {}
-                    Err(error)
-                        if error
-                            .downcast_ref::<crate::StudioError>()
-                            .is_some_and(|error| {
-                                error.code == crate::StudioErrorCode::NotFound
-                            }) => {}
-                    Err(error) => return Err(error),
+                    Err(error) => {
+                        let error = error.downcast::<StudioError>().unwrap_or_else(|error| {
+                            tracing::warn!(%error, %session_id, "failed to read full-state session costs");
+                            StudioError::new(StudioErrorCode::Storage, "Unable to read session costs", true)
+                        });
+                        if error.code != StudioErrorCode::NotFound {
+                            snapshot
+                                .session_cost_errors
+                                .push(StudioSessionCostReadFailure { session_id, error });
+                        }
+                    }
                 }
             }
         }
@@ -99,6 +106,7 @@ impl StudioRuntime {
             skills_by_project,
             thread_mode_catalog: self.read_thread_mode_catalog(),
             session_costs: Vec::new(),
+            session_cost_errors: Vec::new(),
             updater: self.read_update_state().await,
             persistence: self.agent_facility.product_events.persistence_state(),
             persistence_queue: self.agent_facility.product_events.persistence_queue_state(),

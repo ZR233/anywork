@@ -744,6 +744,107 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn state_isolates_a_failed_session_and_product_sse_rebases_on_reconnect() -> Result<()> {
+        use axum::body::{Body, to_bytes};
+        use axum::http::Request;
+        use sea_orm::{ConnectionTrait, Database, DatabaseBackend, Statement};
+        use tower::ServiceExt;
+
+        let home = tempfile::tempdir()?;
+        let (runtime, healthy) = completed_turn_runtime(home.path()).await?;
+        let result: Result<()> = async {
+            let workspace = runtime.open_project(&home.path().join("project")).await?;
+            let affected = runtime.create_thread(&workspace.id, "Broken costs").await?;
+            let database = home.path().join("data/calls/calls.sqlite");
+            let db = Database::connect(format!("sqlite://{}?mode=rw", database.display())).await?;
+            db.execute_raw(Statement::from_sql_and_values(
+                DatabaseBackend::Sqlite,
+                "INSERT INTO session_cost_rollups(session_id,rollup_json) VALUES (?,'{')",
+                [affected.id.clone().into()],
+            ))
+            .await?;
+            db.close().await?;
+
+            let (router, _) = crate::routes::api_router()
+                .with_state(AppState::new(
+                    runtime.clone(),
+                    tokio_util::sync::CancellationToken::new(),
+                ))
+                .split_for_parts();
+            let response = router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri("/api/v1/state")
+                        .body(Body::empty())?,
+                )
+                .await?;
+            assert_eq!(response.status(), StatusCode::OK);
+            let state: serde_json::Value =
+                serde_json::from_slice(&to_bytes(response.into_body(), 2 * 1024 * 1024).await?)?;
+            assert_eq!(
+                state["sessionCosts"]
+                    .as_array()
+                    .context("session costs")?
+                    .len(),
+                1
+            );
+            assert_eq!(state["sessionCosts"][0]["rootThreadId"], healthy);
+            assert_eq!(
+                state["sessionCostErrors"]
+                    .as_array()
+                    .context("scoped errors")?
+                    .len(),
+                1
+            );
+            assert_eq!(state["sessionCostErrors"][0]["sessionId"], affected.id);
+            assert_eq!(state["sessionCostErrors"][0]["error"]["code"], "storage");
+            assert!(state["settingsConfig"].is_object());
+            assert!(state["threadDirectory"].is_object());
+
+            let topic = "/api/v1/events/product?topic=modelPerformance";
+            let response = router
+                .oneshot(
+                    Request::builder()
+                        .uri(topic)
+                        .header("last-event-id", "previous-runtime:999999")
+                        .body(Body::empty())?,
+                )
+                .await?;
+            assert_eq!(response.status(), StatusCode::OK);
+            let mut stream = response.into_body().into_data_stream();
+            let mut buffered = Vec::new();
+            let (name, _, stale) = tokio::time::timeout(
+                Duration::from_secs(5),
+                next_frame(&mut stream, &mut buffered),
+            )
+            .await??
+            .context("reconnect reset")?;
+            assert_eq!(name, "stale");
+            assert_eq!(stale["reason"], "replayUnsupported");
+            let (name, _, baseline) = tokio::time::timeout(
+                Duration::from_secs(5),
+                next_frame(&mut stream, &mut buffered),
+            )
+            .await??
+            .context("fresh baseline")?;
+            assert_eq!(name, "baseline");
+            assert!(
+                baseline["revision"]
+                    .as_u64()
+                    .context("current runtime revision")?
+                    < 999_999
+            );
+            Ok(())
+        }
+        .await;
+        let shutdown = runtime.shutdown_runtime().await;
+        result?;
+        shutdown?;
+        Ok(())
+    }
+
     /// Reads the next complete SSE frame: `(event, id, data)`; `None` when the body ended.
     async fn next_frame(
         body: &mut axum::body::BodyDataStream,

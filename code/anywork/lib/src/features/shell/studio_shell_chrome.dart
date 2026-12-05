@@ -272,12 +272,19 @@ class _SessionAccountCostGroups extends ConsumerWidget {
       groupBy: UsageCostGroupBy.account,
     );
     ref.listen(
-      visibleSessionCostsProvider(sessionId).select(
-        (clock) =>
-            clock.value?.source?.ledgerRevision ??
-            BigInt.from(clock.value?.revision ?? 0),
-      ),
-      (_, _) => ref.invalidate(costLedgerProvider(query)),
+      visibleSessionCostsProvider(sessionId).select((clock) {
+        final state = clock.value;
+        if (state == null) return null;
+        final source = state.source;
+        return (
+          sessionId,
+          source?.ownerEpoch,
+          source?.ledgerRevision ?? BigInt.from(state.revision),
+        );
+      }),
+      (_, stamp) {
+        if (stamp != null) ref.invalidate(costLedgerProvider(query));
+      },
     );
     final ledger = ref.watch(costLedgerProvider(query));
     final labels = ref.watch(accountsStateProvider).accounts;
