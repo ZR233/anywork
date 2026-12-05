@@ -667,6 +667,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get threadOpenAction => 'Open session';
 
   @override
+  String get timelineMemberEarlierStages => 'Earlier recorded stages';
+
+  @override
   String get timelineMemberData => 'Structured data';
 
   @override

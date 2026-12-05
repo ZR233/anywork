@@ -332,6 +332,14 @@ WorkMemberDetail _workMemberDetailFromFrb(
   _workGroupMemberFromFrb(value.member),
   contents: value.contents.map(_bodyRefFromFrb).toList(growable: false),
   catalogs: value.catalogs,
+  stages: [
+    for (final stage in value.stages)
+      WorkMemberStage(
+        seq: stage.seq.toInt(),
+        contract: stage.contract,
+        data: jsonDecode(stage.dataJson),
+      ),
+  ],
   next: value.next,
 );
 

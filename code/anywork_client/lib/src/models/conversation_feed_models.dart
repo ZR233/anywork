@@ -750,13 +750,27 @@ final class WorkMemberDetail {
     this.member, {
     this.contents = const [],
     this.catalogs = const [],
+    this.stages = const [],
     this.next,
   });
 
   final WorkGroupMember member;
   final List<String> catalogs;
+  final List<WorkMemberStage> stages;
   final List<BodyRef> contents;
   final String? next;
+}
+
+final class WorkMemberStage {
+  const WorkMemberStage({
+    required this.seq,
+    required this.contract,
+    required this.data,
+  });
+
+  final int seq;
+  final String contract;
+  final Object? data;
 }
 
 final class WorkMemberContentPage {

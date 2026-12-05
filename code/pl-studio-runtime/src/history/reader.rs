@@ -587,13 +587,16 @@ impl HistoryReader {
             let mut member = None;
             let mut contents = Vec::new();
             let mut catalogs = Vec::new();
+            let mut stages = Vec::new();
             let mut read_rows = 0;
             let mut read_bytes = 0;
             for row in prior.into_iter().chain(rows) {
                 read_rows += 1;
                 read_bytes += row.record.payload_json.len();
                 let owner = row.record.event_id.clone();
-                let (next_member, has_content_catalog) = read_work_member(row, &mut contents)?;
+                let (next_member, has_content_catalog, stage) =
+                    read_work_member(row, &mut contents)?;
+                stages.extend(stage);
                 if has_content_catalog {
                     catalogs.push(reader.inner.codec.encode(Token::MemberContents {
                         event_id: owner,
@@ -608,10 +611,21 @@ impl HistoryReader {
             }
             let member =
                 member.ok_or_else(|| HistoryError::NotFound("work group member".into()))?;
+            if matches!(
+                member,
+                crate::timeline::WorkGroupMember::ToolCall { .. }
+                    | crate::timeline::WorkGroupMember::Agent { .. }
+                    | crate::timeline::WorkGroupMember::Skill { .. }
+                    | crate::timeline::WorkGroupMember::FileChange { .. }
+            ) && stages.last().is_some_and(|stage| stage.seq == member.seq())
+            {
+                stages.pop();
+            }
             let detail = WorkMemberDetail {
                 member: Box::new(member),
                 contents,
                 catalogs,
+                stages,
                 next,
             };
             let encoded_bytes = serde_json::to_vec(&detail)?.len();
@@ -1524,7 +1538,11 @@ fn work_prior_ids(anchors: &[db::WorkMemberAnchor]) -> Result<Option<String>> {
 fn read_work_member(
     mut row: db::WorkRecord,
     contents: &mut Vec<crate::timeline::BodyRef>,
-) -> Result<(crate::timeline::WorkGroupMember, bool)> {
+) -> Result<(
+    crate::timeline::WorkGroupMember,
+    bool,
+    Option<crate::timeline::WorkMemberStage>,
+)> {
     use crate::timeline::member_decoder::{decode_history_work_member, fallback_work_group_member};
 
     let Ok(mut envelope) = decode_event_envelope(&row.record) else {
@@ -1535,6 +1553,7 @@ fn read_work_member(
                 "Invalid work event payload".into(),
             ),
             false,
+            None,
         ));
     };
     for reference in [&envelope.data_ref, &envelope.contents_ref]
@@ -1613,7 +1632,18 @@ fn read_work_member(
             *payload_json = serde_json::to_string(&envelope)?;
         }
     }
-    Ok((member, envelope.has_content_catalog))
+    let stage = envelope
+        .data_ref
+        .is_none()
+        .then_some(crate::timeline::WorkMemberStage {
+            seq: row.record.seq,
+            contract: envelope
+                .meta
+                .presentation_contract
+                .unwrap_or(envelope.contract),
+            data: envelope.data,
+        });
+    Ok((member, envelope.has_content_catalog, stage))
 }
 
 fn require_public_body(body: &Body) -> Result<()> {

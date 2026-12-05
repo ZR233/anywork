@@ -627,6 +627,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get threadOpenAction => '打开会话';
 
   @override
+  String get timelineMemberEarlierStages => '较早阶段的原始数据';
+
+  @override
   String get timelineMemberData => '结构化数据';
 
   @override

@@ -6851,6 +6851,10 @@ mod history_fault_tests {
                     &database_id,
                 )?;
                 let envelope = EventPayloadEnvelope {
+                    head: None,
+                    data_ref: None,
+                    contents_ref: None,
+                    has_content_catalog: false,
                     contract: "anywork.event/1".into(),
                     item_type: if is_tool { "tool" } else { "text" }.into(),
                     meta: HistoryEventMeta {
@@ -6936,6 +6940,10 @@ mod history_fault_tests {
                 store.database_id(),
             )?;
             let envelope = EventPayloadEnvelope {
+                head: None,
+                data_ref: None,
+                contents_ref: None,
+                has_content_catalog: false,
                 contract: "anywork.event/1".into(),
                 item_type: "tool".into(),
                 meta: HistoryEventMeta {

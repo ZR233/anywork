@@ -424,6 +424,15 @@ pub(crate) fn work_member_detail(value: protocol::WorkMemberDetail) -> BridgeWor
         member: work_group_member(*value.member),
         contents: value.contents.into_iter().map(body_ref).collect(),
         catalogs: value.catalogs,
+        stages: value
+            .stages
+            .into_iter()
+            .map(|stage| BridgeWorkMemberStage {
+                seq: stage.seq,
+                contract: stage.contract,
+                data_json: stage.data.to_string(),
+            })
+            .collect(),
         next: value.next,
     }
 }

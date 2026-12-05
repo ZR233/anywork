@@ -219,7 +219,7 @@ fn descriptor(
         }),
         ExecutionShape::Tool(tool) => {
             let invocation = tool.invocation();
-            ItemDescriptor::Tool(ToolDescriptor {
+            ItemDescriptor::Tool(Box::new(ToolDescriptor {
                 execution: tool.execution().cloned(),
                 invocation: ToolInvocation {
                     tool_call_id: invocation.tool_call_id().to_owned(),
@@ -235,7 +235,7 @@ fn descriptor(
                     .map(|input| user_input(input, thread_id, allow_pending_user_input))
                     .transpose()?,
                 wait: tool.wait().cloned().map(Box::new),
-            })
+            }))
         }
         ExecutionShape::Agent(value) => ItemDescriptor::Agent(AgentDescriptor {
             identity: value.identity().clone(),
@@ -330,7 +330,7 @@ fn output(value: &ThreadToolOutput) -> ToolOutputDescriptor {
         attachments: value.attachments().to_vec(),
         exit_code: value.exit_code(),
         forwarded_call_ids: value.forwarded_call_ids().to_vec(),
-        display_head: value.display_head().cloned(),
+        display_head: value.display_head().cloned().map(Box::new),
     }
 }
 

@@ -4263,6 +4263,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BridgeWorkMemberHead dco_decode_bridge_work_member_head(dynamic raw);
 
   @protected
+  BridgeWorkMemberStage dco_decode_bridge_work_member_stage(dynamic raw);
+
+  @protected
   BridgeWorkflowDefinition dco_decode_bridge_workflow_definition(dynamic raw);
 
   @protected
@@ -4849,6 +4852,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<BridgeWorkMemberHead> dco_decode_list_bridge_work_member_head(
+    dynamic raw,
+  );
+
+  @protected
+  List<BridgeWorkMemberStage> dco_decode_list_bridge_work_member_stage(
     dynamic raw,
   );
 
@@ -10890,6 +10898,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeWorkMemberStage sse_decode_bridge_work_member_stage(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeWorkflowDefinition sse_decode_bridge_workflow_definition(
     SseDeserializer deserializer,
   );
@@ -11594,6 +11607,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<BridgeWorkMemberHead> sse_decode_list_bridge_work_member_head(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<BridgeWorkMemberStage> sse_decode_list_bridge_work_member_stage(
     SseDeserializer deserializer,
   );
 
@@ -18820,6 +18838,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_bridge_work_member_stage(
+    BridgeWorkMemberStage self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_bridge_workflow_definition(
     BridgeWorkflowDefinition self,
     SseSerializer serializer,
@@ -19656,6 +19680,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_bridge_work_member_head(
     List<BridgeWorkMemberHead> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_bridge_work_member_stage(
+    List<BridgeWorkMemberStage> self,
     SseSerializer serializer,
   );
 

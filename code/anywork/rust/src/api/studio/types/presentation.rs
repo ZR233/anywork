@@ -283,7 +283,15 @@ pub struct BridgeWorkMemberDetail {
     pub member: BridgeWorkGroupMember,
     pub contents: Vec<BridgeBodyRef>,
     pub catalogs: Vec<String>,
+    pub stages: Vec<BridgeWorkMemberStage>,
     pub next: Option<String>,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct BridgeWorkMemberStage {
+    pub seq: u64,
+    pub contract: String,
+    pub data_json: String,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]

@@ -1247,6 +1247,12 @@ abstract class AppLocalizations {
   /// **'Open session'**
   String get threadOpenAction;
 
+  /// No description provided for @timelineMemberEarlierStages.
+  ///
+  /// In en, this message translates to:
+  /// **'Earlier recorded stages'**
+  String get timelineMemberEarlierStages;
+
   /// No description provided for @timelineMemberData.
   ///
   /// In en, this message translates to:

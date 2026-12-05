@@ -125,12 +125,13 @@ fn set_event_atom_columns(
 }
 
 #[derive(Copy, Clone)]
-struct HistoryEventStamp {
+struct HistoryEventStamp<'a> {
     run: RuntimeEpoch,
     recorded_at: i64,
+    database_id: &'a str,
 }
 
-impl HistoryEventStamp {
+impl HistoryEventStamp<'_> {
     fn emit_active_state_event(
         self,
         id: String,
@@ -139,7 +140,6 @@ impl HistoryEventStamp {
         occurred_at: Option<i64>,
         item_type: &str,
         state: serde_json::Value,
-        database_id: &str,
     ) -> Result<HistoryEvent, ProjectionError> {
         let mut event = HistoryEvent::new(id, kind, HistoryTimelineRole::Hidden, self.recorded_at);
         set_event_atom_columns(&mut event, atom, self.run, occurred_at, None)?;
@@ -148,7 +148,7 @@ impl HistoryEventStamp {
             atom,
             item_type,
             state,
-            database_id,
+            self.database_id,
         )
         .map_err(|error| ProjectionError::History(error.to_string()))?;
         Ok(event)
@@ -158,7 +158,6 @@ impl HistoryEventStamp {
         self,
         atom: &ChatAtom,
         draft: &CompletionDraft,
-        database_id: &str,
         message_id: Option<&str>,
         extra_bodies: Vec<PendingBody>,
     ) -> Result<HistoryEvent, ProjectionError> {
@@ -188,7 +187,7 @@ impl HistoryEventStamp {
             &mut event,
             atom,
             draft,
-            database_id,
+            self.database_id,
             extra_bodies,
         )
         .map_err(|error| ProjectionError::History(error.to_string()))?;
@@ -793,7 +792,11 @@ impl ProvenanceLedger {
             .ok_or_else(|| ProjectionError::History("missing history database identity".into()))?
             .to_owned();
         let recorded_at = history_millis(effect.committed_at)?;
-        let events = HistoryEventStamp { run, recorded_at };
+        let events = HistoryEventStamp {
+            run,
+            recorded_at,
+            database_id: &history_database_id,
+        };
 
         for (item_index, item) in items.iter().enumerate().filter(|(_, item)| {
             !completion_ready(item)
@@ -1043,13 +1046,7 @@ impl ProvenanceLedger {
                     },
                     &mut sources,
                 )?;
-                let history_event = events.emit_draft_event(
-                    &atom,
-                    draft,
-                    &history_database_id,
-                    None,
-                    Vec::new(),
-                )?;
+                let history_event = events.emit_draft_event(&atom, draft, None, Vec::new())?;
                 staged.push((terminal_position, history_event));
                 continue;
             }
@@ -1208,7 +1205,6 @@ impl ProvenanceLedger {
             let history_event = events.emit_draft_event(
                 &atom,
                 draft,
-                &history_database_id,
                 matched_message_id.as_deref(),
                 extra_bodies,
             )?;
@@ -1244,7 +1240,6 @@ impl ProvenanceLedger {
                 atom.finished_at,
                 active_item_type(atom.kind),
                 serde_json::json!({ "status": "cancelled" }),
-                &history_database_id,
             )?;
             staged.push((interrupted_pos, history_event));
         }

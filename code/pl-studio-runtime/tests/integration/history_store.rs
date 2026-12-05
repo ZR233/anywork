@@ -72,6 +72,10 @@ fn single(id: &str, run: RuntimeEpoch, database_id: &str, body: &[u8]) -> Histor
     )
     .expect("pack test body");
     let envelope = EventPayloadEnvelope {
+        head: None,
+        data_ref: None,
+        contents_ref: None,
+        has_content_catalog: false,
         contract: "anywork.event/1".into(),
         item_type: "text".into(),
         meta,
@@ -113,6 +117,10 @@ fn work_tool_event(
     });
     let manifest = pack_bodies(&mut event, pending_bodies, database_id)?;
     let envelope = EventPayloadEnvelope {
+        head: None,
+        data_ref: None,
+        contents_ref: None,
+        has_content_catalog: false,
         contract: "anywork.event/1".into(),
         item_type: "tool".into(),
         meta,
@@ -1252,6 +1260,10 @@ async fn schema26_hybrid_16k_inline_vs_blob_and_attachment_boundaries() -> Resul
     assert!(manifest_overflow[1].reference.is_some());
     ev_overflow.payload_schema = "anywork.event/1".into();
     ev_overflow.payload_json = serde_json::to_string(&EventPayloadEnvelope {
+        head: None,
+        data_ref: None,
+        contents_ref: None,
+        has_content_catalog: false,
         contract: "anywork.event/1".into(),
         item_type: "tool".into(),
         meta: event_meta("overflow-tool", false),
@@ -1292,6 +1304,10 @@ async fn schema26_hybrid_16k_inline_vs_blob_and_attachment_boundaries() -> Resul
     );
     ev_binary.payload_schema = "anywork.event/1".into();
     ev_binary.payload_json = serde_json::to_string(&EventPayloadEnvelope {
+        head: None,
+        data_ref: None,
+        contents_ref: None,
+        has_content_catalog: false,
         contract: "anywork.event/1".into(),
         item_type: "tool".into(),
         meta: event_meta("binary-tool", false),

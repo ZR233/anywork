@@ -2886,6 +2886,14 @@ async fn work_page_keeps_typed_details_across_large_events_and_page_byte_limits(
             assert_eq!(retained["wait"], wait);
             assert_eq!(retained["legacyExtension"].as_str(), Some(large.as_str()));
         }
+        if id == "aggregate" {
+            assert!(
+                detail
+                    .stages
+                    .iter()
+                    .any(|stage| stage.data["invocation"]["toolCallId"] == "aggregate")
+            );
+        }
         assert!(!payload_json.contains("legacyExtension"));
         for (key, expected) in [("tool.arguments", &arguments), ("tool.result", &result)] {
             let reference = bodies

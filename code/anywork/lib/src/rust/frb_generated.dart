@@ -23992,13 +23992,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   BridgeWorkMemberDetail dco_decode_bridge_work_member_detail(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 4)
-      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+    if (arr.length != 5)
+      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
     return BridgeWorkMemberDetail(
       member: dco_decode_bridge_work_group_member(arr[0]),
       contents: dco_decode_list_bridge_body_ref(arr[1]),
       catalogs: dco_decode_list_String(arr[2]),
-      next: dco_decode_opt_String(arr[3]),
+      stages: dco_decode_list_bridge_work_member_stage(arr[3]),
+      next: dco_decode_opt_String(arr[4]),
     );
   }
 
@@ -24015,6 +24016,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       startedAtMs: dco_decode_opt_box_autoadd_i_64(arr[3]),
       finishedAtMs: dco_decode_opt_box_autoadd_i_64(arr[4]),
       kind: dco_decode_bridge_member_head_kind(arr[5]),
+    );
+  }
+
+  @protected
+  BridgeWorkMemberStage dco_decode_bridge_work_member_stage(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 3)
+      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    return BridgeWorkMemberStage(
+      seq: dco_decode_u_64(arr[0]),
+      contract: dco_decode_String(arr[1]),
+      dataJson: dco_decode_String(arr[2]),
     );
   }
 
@@ -25372,6 +25386,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>)
         .map(dco_decode_bridge_work_member_head)
+        .toList();
+  }
+
+  @protected
+  List<BridgeWorkMemberStage> dco_decode_list_bridge_work_member_stage(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>)
+        .map(dco_decode_bridge_work_member_stage)
         .toList();
   }
 
@@ -45004,11 +45028,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_member = sse_decode_bridge_work_group_member(deserializer);
     var var_contents = sse_decode_list_bridge_body_ref(deserializer);
     var var_catalogs = sse_decode_list_String(deserializer);
+    var var_stages = sse_decode_list_bridge_work_member_stage(deserializer);
     var var_next = sse_decode_opt_String(deserializer);
     return BridgeWorkMemberDetail(
       member: var_member,
       contents: var_contents,
       catalogs: var_catalogs,
+      stages: var_stages,
       next: var_next,
     );
   }
@@ -45031,6 +45057,21 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       startedAtMs: var_startedAtMs,
       finishedAtMs: var_finishedAtMs,
       kind: var_kind,
+    );
+  }
+
+  @protected
+  BridgeWorkMemberStage sse_decode_bridge_work_member_stage(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_seq = sse_decode_u_64(deserializer);
+    var var_contract = sse_decode_String(deserializer);
+    var var_dataJson = sse_decode_String(deserializer);
+    return BridgeWorkMemberStage(
+      seq: var_seq,
+      contract: var_contract,
+      dataJson: var_dataJson,
     );
   }
 
@@ -47072,6 +47113,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var ans_ = <BridgeWorkMemberHead>[];
     for (var idx_ = 0; idx_ < len_; ++idx_) {
       ans_.add(sse_decode_bridge_work_member_head(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<BridgeWorkMemberStage> sse_decode_list_bridge_work_member_stage(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <BridgeWorkMemberStage>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_bridge_work_member_stage(deserializer));
     }
     return ans_;
   }
@@ -64896,6 +64951,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bridge_work_group_member(self.member, serializer);
     sse_encode_list_bridge_body_ref(self.contents, serializer);
     sse_encode_list_String(self.catalogs, serializer);
+    sse_encode_list_bridge_work_member_stage(self.stages, serializer);
     sse_encode_opt_String(self.next, serializer);
   }
 
@@ -64911,6 +64967,17 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_opt_box_autoadd_i_64(self.startedAtMs, serializer);
     sse_encode_opt_box_autoadd_i_64(self.finishedAtMs, serializer);
     sse_encode_bridge_member_head_kind(self.kind, serializer);
+  }
+
+  @protected
+  void sse_encode_bridge_work_member_stage(
+    BridgeWorkMemberStage self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_u_64(self.seq, serializer);
+    sse_encode_String(self.contract, serializer);
+    sse_encode_String(self.dataJson, serializer);
   }
 
   @protected
@@ -66604,6 +66671,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_i_32(self.length, serializer);
     for (final item in self) {
       sse_encode_bridge_work_member_head(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_bridge_work_member_stage(
+    List<BridgeWorkMemberStage> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_bridge_work_member_stage(item, serializer);
     }
   }
 

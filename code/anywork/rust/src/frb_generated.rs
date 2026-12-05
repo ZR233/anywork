@@ -25825,11 +25825,16 @@ impl SseDecode for crate::api::studio::types::presentation::BridgeWorkMemberDeta
         let mut var_contents =
             <Vec<crate::api::studio::types::presentation::BridgeBodyRef>>::sse_decode(deserializer);
         let mut var_catalogs = <Vec<String>>::sse_decode(deserializer);
+        let mut var_stages =
+            <Vec<crate::api::studio::types::presentation::BridgeWorkMemberStage>>::sse_decode(
+                deserializer,
+            );
         let mut var_next = <Option<String>>::sse_decode(deserializer);
         return crate::api::studio::types::presentation::BridgeWorkMemberDetail {
             member: var_member,
             contents: var_contents,
             catalogs: var_catalogs,
+            stages: var_stages,
             next: var_next,
         };
     }
@@ -25854,6 +25859,20 @@ impl SseDecode for crate::api::studio::types::presentation::BridgeWorkMemberHead
             started_at_ms: var_startedAtMs,
             finished_at_ms: var_finishedAtMs,
             kind: var_kind,
+        };
+    }
+}
+
+impl SseDecode for crate::api::studio::types::presentation::BridgeWorkMemberStage {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_seq = <u64>::sse_decode(deserializer);
+        let mut var_contract = <String>::sse_decode(deserializer);
+        let mut var_dataJson = <String>::sse_decode(deserializer);
+        return crate::api::studio::types::presentation::BridgeWorkMemberStage {
+            seq: var_seq,
+            contract: var_contract,
+            data_json: var_dataJson,
         };
     }
 }
@@ -28037,6 +28056,22 @@ impl SseDecode for Vec<crate::api::studio::types::presentation::BridgeWorkMember
         for idx_ in 0..len_ {
             ans_.push(
                 <crate::api::studio::types::presentation::BridgeWorkMemberHead>::sse_decode(
+                    deserializer,
+                ),
+            );
+        }
+        return ans_;
+    }
+}
+
+impl SseDecode for Vec<crate::api::studio::types::presentation::BridgeWorkMemberStage> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(
+                <crate::api::studio::types::presentation::BridgeWorkMemberStage>::sse_decode(
                     deserializer,
                 ),
             );
@@ -51497,6 +51532,7 @@ impl flutter_rust_bridge::IntoDart
             self.member.into_into_dart().into_dart(),
             self.contents.into_into_dart().into_dart(),
             self.catalogs.into_into_dart().into_dart(),
+            self.stages.into_into_dart().into_dart(),
             self.next.into_into_dart().into_dart(),
         ]
         .into_dart()
@@ -51540,6 +51576,32 @@ impl
     for crate::api::studio::types::presentation::BridgeWorkMemberHead
 {
     fn into_into_dart(self) -> crate::api::studio::types::presentation::BridgeWorkMemberHead {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart
+    for crate::api::studio::types::presentation::BridgeWorkMemberStage
+{
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.seq.into_into_dart().into_dart(),
+            self.contract.into_into_dart().into_dart(),
+            self.data_json.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::studio::types::presentation::BridgeWorkMemberStage
+{
+}
+impl
+    flutter_rust_bridge::IntoIntoDart<
+        crate::api::studio::types::presentation::BridgeWorkMemberStage,
+    > for crate::api::studio::types::presentation::BridgeWorkMemberStage
+{
+    fn into_into_dart(self) -> crate::api::studio::types::presentation::BridgeWorkMemberStage {
         self
     }
 }
@@ -65856,6 +65918,10 @@ impl SseEncode for crate::api::studio::types::presentation::BridgeWorkMemberDeta
             serializer,
         );
         <Vec<String>>::sse_encode(self.catalogs, serializer);
+        <Vec<crate::api::studio::types::presentation::BridgeWorkMemberStage>>::sse_encode(
+            self.stages,
+            serializer,
+        );
         <Option<String>>::sse_encode(self.next, serializer);
     }
 }
@@ -65871,6 +65937,15 @@ impl SseEncode for crate::api::studio::types::presentation::BridgeWorkMemberHead
         <crate::api::studio::types::presentation::BridgeMemberHeadKind>::sse_encode(
             self.kind, serializer,
         );
+    }
+}
+
+impl SseEncode for crate::api::studio::types::presentation::BridgeWorkMemberStage {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <u64>::sse_encode(self.seq, serializer);
+        <String>::sse_encode(self.contract, serializer);
+        <String>::sse_encode(self.data_json, serializer);
     }
 }
 
@@ -67573,6 +67648,18 @@ impl SseEncode for Vec<crate::api::studio::types::presentation::BridgeWorkMember
         <i32>::sse_encode(self.len() as _, serializer);
         for item in self {
             <crate::api::studio::types::presentation::BridgeWorkMemberHead>::sse_encode(
+                item, serializer,
+            );
+        }
+    }
+}
+
+impl SseEncode for Vec<crate::api::studio::types::presentation::BridgeWorkMemberStage> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::api::studio::types::presentation::BridgeWorkMemberStage>::sse_encode(
                 item, serializer,
             );
         }

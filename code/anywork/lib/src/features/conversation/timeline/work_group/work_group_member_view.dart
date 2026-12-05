@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:anywork_client/models.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:material_ui/material_ui.dart';
@@ -315,6 +317,26 @@ class _HistoricalWorkMemberState extends State<HistoricalWorkMemberView> {
                       key: ValueKey(catalog),
                       itemId: head.id,
                       read: (cursor) => widget.readCatalog(catalog, cursor),
+                    ),
+                  if (page.stages.isNotEmpty)
+                    TimelineExpandableItem(
+                      titleBuilder: (_, expanded) => TimelineActivityRow(
+                        icon: Icons.data_object,
+                        label: l10n.timelineMemberEarlierStages,
+                        expandable: true,
+                        expanded: expanded,
+                      ),
+                      children: [
+                        for (final stage in page.stages)
+                          ListTile(
+                            key: ValueKey(stage.seq),
+                            title: Text(stage.contract),
+                            subtitle: SelectableText(
+                              const JsonEncoder.withIndent('  ')
+                                  .convert(stage.data),
+                            ),
+                          ),
+                      ],
                     ),
                   if (page.next case final next?)
                     TextButton(

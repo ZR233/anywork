@@ -6130,7 +6130,10 @@ mod migration_tests {
             original_member_rec.kind,
             CurrentHistoryEventKind::LegacyObserved
         );
-        assert_eq!(original_member_rec.payload_schema, "anywork.event/1");
+        assert_eq!(
+            original_member_rec.payload_schema,
+            crate::history::EVENT_SCHEMA
+        );
         let m2_env = body::decode_event_envelope(original_member_rec)?;
         assert!(m2_env.captured_at.is_none());
         assert!(m2_env.bodies.iter().all(|b| b.role != "legacy_metadata"));
@@ -7210,7 +7213,7 @@ mod migration_tests {
         );
         assert_eq!(work.events[0].call_id.as_deref(), Some("call_bg_1"));
         assert_eq!(work.events[0].tool_name.as_deref(), Some("exec"));
-        assert_eq!(work.events[0].payload_schema, "anywork.event/1");
+        assert_eq!(work.events[0].payload_schema, crate::history::EVENT_SCHEMA);
         let exec_env = body::decode_event_envelope(&work.events[0])?;
         assert_eq!(exec_env.item_type, "tool");
         assert_eq!(exec_env.data["state"]["kind"], "backgroundStarted");

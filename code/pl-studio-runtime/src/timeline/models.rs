@@ -85,7 +85,16 @@ pub struct WorkMemberDetail {
     pub member: Box<WorkGroupMember>,
     pub contents: Vec<BodyRef>,
     pub catalogs: Vec<String>,
+    pub stages: Vec<WorkMemberStage>,
     pub next: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkMemberStage {
+    pub seq: u64,
+    pub contract: String,
+    pub data: serde_json::Value,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

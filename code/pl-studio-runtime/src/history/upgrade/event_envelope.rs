@@ -35,6 +35,7 @@ pub(in crate::history) async fn upgrade_needed(db: &impl ConnectionTrait) -> Res
 
 pub(in crate::history) async fn require_current(db: &impl ConnectionTrait) -> Result<()> {
     if upgrade_needed(db).await? {
+        tool_results::require_current(db).await?;
         return Err(HistoryError::Integrity(
             "History requires event-envelope maintenance".into(),
         ));
