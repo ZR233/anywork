@@ -267,7 +267,6 @@ pub struct StudioRuntime {
     acp_install: acp_install::AcpInstallRuntime,
     /// Short local CLI probe; owns its operation and supervised cleanup.
     acp_detection: acp_detection::AcpLocalDetectionRuntime,
-    /// 全局性能/费用投影的句柄：与 `statistics` 内的 owner 共享同一 cache 与 feed。
     /// 唯一的统计服务：按 Agent 的写端、读端与订阅。
     statistics: StatisticsService,
     updater: StudioUpdateRuntime,

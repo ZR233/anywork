@@ -426,12 +426,27 @@ pub(super) async fn backfill_session_rollups(db: &impl ConnectionTrait) -> Resul
 /// Read one committed projection per session; never scan agent material on this path.
 pub(super) async fn read_rollups(
     db: &impl ConnectionTrait,
-    _acp_members: &[CallAgentKey],
     #[cfg(feature = "benchmarks")] observation: &observation::Observation,
 ) -> Result<Vec<SessionCostRollup>> {
     #[cfg(feature = "benchmarks")]
     observation.increment(observation::Metric::SummaryReadSql);
     read_session_rollups(db).await
+}
+
+pub(super) async fn read_session_rollup(
+    db: &impl ConnectionTrait,
+    session_id: &str,
+    #[cfg(feature = "benchmarks")] observation: &observation::Observation,
+) -> Result<Option<SessionCostRollup>> {
+    #[cfg(feature = "benchmarks")]
+    observation.increment(observation::Metric::SummaryReadSql);
+    db.query_one_raw(statement(
+        "SELECT rollup_json FROM session_cost_rollups WHERE session_id = ?",
+        vec![session_id.into()],
+    ))
+    .await?
+    .map(decode_rollup)
+    .transpose()
 }
 
 async fn read_session_rollups(db: &impl ConnectionTrait) -> Result<Vec<SessionCostRollup>> {
@@ -441,12 +456,14 @@ async fn read_session_rollups(db: &impl ConnectionTrait) -> Result<Vec<SessionCo
     ))
     .await?
     .into_iter()
-    .map(|row| {
-        Ok(serde_json::from_str(
-            &row.try_get::<String>("", "rollup_json")?,
-        )?)
-    })
+    .map(decode_rollup)
     .collect()
+}
+
+fn decode_rollup(row: sea_orm::QueryResult) -> Result<SessionCostRollup> {
+    Ok(serde_json::from_str(
+        &row.try_get::<String>("", "rollup_json")?,
+    )?)
 }
 
 /// Committed cost query, using the same contribution selection as the writer.
@@ -800,13 +817,10 @@ mod tests {
         let temp = tempfile::tempdir()?;
         let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
         let empty = store
-            .read_statistics(
-                StatisticsReadRequest {
-                    costs: true,
-                    performance: false,
-                },
-                &[],
-            )
+            .read_statistics(StatisticsReadRequest {
+                costs: true,
+                performance: false,
+            })
             .await?;
         assert!(empty.costs.expect("costs requested").is_empty());
         assert!(empty.history.is_none());
@@ -892,13 +906,10 @@ mod tests {
         assert!(!progress.borrow().statistics_gap);
 
         let read = store
-            .read_statistics(
-                StatisticsReadRequest {
-                    costs: true,
-                    performance: false,
-                },
-                &[],
-            )
+            .read_statistics(StatisticsReadRequest {
+                costs: true,
+                performance: false,
+            })
             .await?;
         let roots = read.costs.expect("costs requested");
         let by_root = |key| roots.iter().find(|row| row.root_thread_id == key).unwrap();

@@ -17,15 +17,14 @@
 //! 查询（snapshot/session_costs_snapshot/published_session_costs）只读已发布值：不写库、
 //! 不推进 revision、不扫描补建作用域、不发事件。
 //!
-//! `StudioRuntime` 与 `SessionRuntimeOwner` 持有的是同一投影的 clone（共享 cache、
-//! 已发布材料与 feed publisher）；`request_close`/`close` 只由统计服务在关机编排中调用。
+//! 同一 `StatisticsService` 持有投影、缓存和 feed publisher；`request_close`/`close` 只由统计服务在关机编排中调用。
 
 mod cache;
 #[cfg(test)]
 mod refresh_tests;
 
 use cache::PerformanceCache;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use crate::{InferenceModelObservation, ModelMatchState};
@@ -66,6 +65,7 @@ struct PublishedProjection {
     material_versions: Option<CallsMaterialVersions>,
     /// Failed requested categories are cleared only by adopting those actually read materials.
     failed_reads: StatisticsReadRequest,
+    pending_restores: BTreeSet<String>,
     global: StudioModelPerformanceSnapshot,
     native_summaries: Vec<StudioModelPerformanceSummary>,
     /// 费用发布水位独立于全局统计；跨缓存淘汰仍给每个 root 单调的展示版本。
@@ -73,6 +73,41 @@ struct PublishedProjection {
     scoped_updated_at: i64,
     /// 每个 root 会话的作用域费用发布状态；revision 按 root 独立单调，互不覆盖。
     scoped: BTreeMap<String, ScopedCostEntry>,
+}
+
+impl PublishedProjection {
+    fn update_directory_cost(
+        &mut self,
+        root: &str,
+        cost: Option<StudioSessionCostSnapshot>,
+        failed: bool,
+    ) -> Option<StudioSessionCostsState> {
+        if cost.is_none() && !failed && !self.scoped.contains_key(root) {
+            return None;
+        }
+        let pending = self.global.statistics_pending;
+        let gap = self.global.statistics_gap;
+        let read_failed = self.global.read_failed || failed;
+        let entry = self
+            .scoped
+            .entry(root.to_owned())
+            .or_insert(ScopedCostEntry {
+                revision: self.scoped_revision,
+                updated_at: self.scoped_updated_at,
+                statistics_pending: pending,
+                statistics_gap: gap,
+                read_failed: self.global.read_failed,
+                cost: None,
+            });
+        if !entry.differs(pending, gap, read_failed, cost.as_ref()) {
+            return None;
+        }
+        self.scoped_revision = self.scoped_revision.saturating_add(1);
+        entry.update(self.scoped_revision, pending, gap, read_failed);
+        self.scoped_updated_at = entry.updated_at;
+        entry.cost = cost;
+        Some(entry.state(root))
+    }
 }
 
 /// 一次调用库投影读取得到的完整事实：全局性能与各 root 会话费用。
@@ -174,6 +209,7 @@ impl GlobalStatisticsProjection {
                     costs: false,
                     performance: false,
                 },
+                pending_restores: BTreeSet::new(),
                 global,
                 native_summaries: Vec::new(),
                 scoped_revision: 0,
@@ -246,7 +282,8 @@ impl GlobalStatisticsProjection {
             updated_at: published.scoped_updated_at,
             statistics_pending: published.global.statistics_pending,
             statistics_gap: published.global.statistics_gap,
-            read_failed: published.global.read_failed,
+            read_failed: published.global.read_failed
+                || published.pending_restores.contains(root_thread_id),
             cost: None,
         }
         .state(root_thread_id)
@@ -272,6 +309,7 @@ impl GlobalStatisticsProjection {
         }
         if projection.session_costs.is_some() {
             published.failed_reads.costs = false;
+            published.pending_restores.clear();
         }
         let read_failed = published.failed_reads.performance || published.failed_reads.costs;
         let flags_changed = (
@@ -332,9 +370,15 @@ impl GlobalStatisticsProjection {
                     events.push(entry.state(root));
                 }
             }
-            evict_cleared(&mut published.scoped);
+            evict_cleared(&mut published);
         } else if flags_changed {
-            for (root, entry) in &mut published.scoped {
+            let PublishedProjection {
+                scoped,
+                pending_restores,
+                ..
+            } = &mut *published;
+            for (root, entry) in scoped {
+                let read_failed = read_failed || pending_restores.contains(root);
                 if entry.differs(flags.0, flags.1, read_failed, entry.cost.as_ref()) {
                     entry.update(scoped_revision, flags.0, flags.1, read_failed);
                     events.push(entry.state(root));
@@ -402,21 +446,89 @@ impl GlobalStatisticsProjection {
         )
     }
 
-    /// Settle one committed directory change, even when call material has not advanced.
-    pub(crate) async fn settle_directory_change(
+    /// Directory visibility is already committed, independently of the call ledger.
+    pub(crate) async fn hide_directory_costs(
         &self,
+        roots: &[String],
         require_persistence: bool,
     ) -> Result<(), PureError> {
         let _guard = self.project_lock.lock().await;
-        self.cache.advance();
-        if let Err(error) = self.cache.persist(&self.store).await {
-            if require_persistence {
-                return Err(error);
+        let events = {
+            let mut published = self.published.lock().await;
+            let mut events = Vec::new();
+            for root in roots {
+                published.pending_restores.remove(root);
+                if published.scoped.contains_key(root) {
+                    events.extend(published.update_directory_cost(root, None, false));
+                }
             }
-            tracing::warn!(error = %error, "model performance cache persist failed");
+            evict_cleared(&mut published);
+            events
+        };
+        self.publish_changes(None, events);
+        let result = self.persist_directory_change().await;
+        if require_persistence {
+            result
+        } else {
+            if let Err(error) = result {
+                tracing::warn!(%error, "model performance cache persist failed");
+            }
+            Ok(())
         }
-        self.project_locked(true, false).await;
-        Ok(())
+    }
+
+    pub(crate) async fn restore_directory_costs(&self, root: &str) {
+        let _guard = self.project_lock.lock().await;
+        self.adopt_restored_cost(root).await;
+        if let Err(error) = self.persist_directory_change().await {
+            tracing::warn!(%error, "model performance cache persist failed");
+        }
+    }
+
+    async fn persist_directory_change(&self) -> Result<(), PureError> {
+        self.cache.advance();
+        self.cache.persist(&self.store).await
+    }
+
+    async fn adopt_restored_cost(&self, root: &str) {
+        let read = self.store.calls().read_session_cost_rollup(root).await;
+        // A directory commit can land while SQLite is reading. Never republish an
+        // archived or deleted session while its command is waiting for project_lock.
+        let visible = self
+            .store
+            .catalog()
+            .get_session(root)
+            .is_some_and(|session| !session.archived);
+        let mut published = self.published.lock().await;
+        let (cost, failed) = match read {
+            _ if !visible => {
+                published.pending_restores.remove(root);
+                (None, false)
+            }
+            Ok(rollup) => {
+                published.pending_restores.remove(root);
+                (rollup.as_ref().map(session_cost_snapshot), false)
+            }
+            Err(error) => {
+                if published.pending_restores.insert(root.to_owned()) {
+                    tracing::warn!(%error, root, "restored session costs could not be read");
+                }
+                (None, true)
+            }
+        };
+        let event = published.update_directory_cost(root, cost, failed);
+        evict_cleared(&mut published);
+        drop(published);
+        if let Some(event) = event {
+            self.product_events.emit_session_costs(event);
+        }
+    }
+
+    async fn retry_restored_costs_locked(&self) {
+        let pending = self.published.lock().await.pending_restores.clone();
+        for root in pending {
+            self.adopt_restored_cost(&root).await;
+        }
     }
 
     async fn read_projection(
@@ -428,20 +540,6 @@ impl GlobalStatisticsProjection {
         let versions = calls.subscribe_materials().borrow().versions;
         let previous = self.published.lock().await.material_versions;
         let costs = force_costs || previous.is_none_or(|old| old.costs != versions.costs);
-        let acp_members = if costs {
-            self.store
-                .catalog()
-                .agents()
-                .into_iter()
-                .filter(|agent| matches!(agent.backend, crate::AgentBackend::Acp { .. }))
-                .map(|agent| crate::studio::storage::calls::CallAgentKey {
-                    session_id: agent.session_id,
-                    agent_id: agent.agent_id,
-                })
-                .collect::<Vec<_>>()
-        } else {
-            Vec::new()
-        };
         let request = StatisticsReadRequest {
             costs,
             performance: force_performance
@@ -460,7 +558,7 @@ impl GlobalStatisticsProjection {
             .observation()
             .increment(crate::studio::storage::calls::observation::Metric::MaterializedRefresh);
         let read = calls
-            .read_statistics(request, &acp_members)
+            .read_statistics(request)
             .await
             .map_err(|error| ProjectionReadFailure {
                 request,
@@ -531,12 +629,17 @@ impl GlobalStatisticsProjection {
                         dirty = true;
                     },
                     _ = refresh.tick() => {
-                        if !dirty { continue; }
-                        dirty = false;
-                        // Adopt the latest absolute material at the refresh boundary. A commit
-                        // racing the read stays unseen and marks the next period dirty.
-                        let _observed = progress.borrow_and_update().clone();
-                        owner.publish_projection().await;
+                        if !dirty && owner.published.lock().await.pending_restores.is_empty() {
+                            continue;
+                        }
+                        let _guard = owner.project_lock.lock().await;
+                        if dirty {
+                            dirty = false;
+                            // A commit racing the read stays unseen for the next period.
+                            let _observed = progress.borrow_and_update().clone();
+                            owner.publish_locked_projection(false, false).await;
+                        }
+                        owner.retry_restored_costs_locked().await;
                     },
                 }
             }
@@ -589,6 +692,7 @@ impl GlobalStatisticsProjection {
     async fn publish_projection(&self) {
         let _guard = self.project_lock.lock().await;
         self.publish_locked_projection(false, false).await;
+        self.retry_restored_costs_locked().await;
     }
 
     async fn publish_locked_projection(&self, force_costs: bool, force_performance: bool) {
@@ -630,13 +734,14 @@ impl GlobalStatisticsProjection {
 }
 
 /// 超出上限时淘汰最旧的已清除条目；有费用的条目不因容量被丢弃。
-fn evict_cleared(scoped: &mut BTreeMap<String, ScopedCostEntry>) {
+fn evict_cleared(published: &mut PublishedProjection) {
+    let scoped = &mut published.scoped;
     if scoped.len() <= SCOPED_COST_LIMIT {
         return;
     }
     let mut cleared: Vec<(i64, String)> = scoped
         .iter()
-        .filter(|(_, entry)| entry.cost.is_none())
+        .filter(|(root, entry)| entry.cost.is_none() && !published.pending_restores.contains(*root))
         .map(|(root, entry)| (entry.updated_at, root.clone()))
         .collect();
     cleared.sort_unstable();
@@ -1008,13 +1113,10 @@ mod tests {
         assert_eq!(store.last_error(), None);
         let store = CallsStore::open(&path).await?;
         let material = store
-            .read_statistics(
-                StatisticsReadRequest {
-                    costs: true,
-                    performance: true,
-                },
-                &[],
-            )
+            .read_statistics(StatisticsReadRequest {
+                costs: true,
+                performance: true,
+            })
             .await?;
         let summaries = summary_snapshots(&material.summary.unwrap());
         assert_eq!(summaries.len(), 1);

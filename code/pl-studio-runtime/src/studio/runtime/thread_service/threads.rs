@@ -661,7 +661,7 @@ impl StudioRuntime {
         self.archive_published(&mut archive).await?;
         self.statistics
             .global()
-            .settle_directory_change(false)
+            .hide_directory_costs(std::slice::from_ref(&thread.session.session_id), false)
             .await?;
         Ok(Some(ArchiveThreadCommandReply {
             result: StudioArchiveThreadResult {
@@ -714,8 +714,8 @@ impl StudioRuntime {
             .await?;
         self.statistics
             .global()
-            .settle_directory_change(false)
-            .await?;
+            .restore_directory_costs(&root.session.session_id)
+            .await;
         let restored = self
             .agent_facility
             .product_events

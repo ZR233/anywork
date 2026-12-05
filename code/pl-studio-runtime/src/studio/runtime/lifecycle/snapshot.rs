@@ -10,9 +10,12 @@ impl StudioRuntime {
         // initial baseline and the most recent Settings revision delivered to observers.
         self.config_runtime
             .with_consistent_snapshot(|settings, catalog_state| {
-                let catalog =
-                    super::super::settings_api::model_catalog_snapshot(settings, catalog_state)?;
                 let events = &self.agent_facility.product_events;
+                self.observations.model_catalog_publication.publish(
+                    events,
+                    catalog_state.revision,
+                    || super::super::settings_api::model_catalog_snapshot(settings, catalog_state),
+                )?;
                 if settings.revision > self.settings_updates.borrow().revision {
                     let accounts = self
                         .acp_accounts
@@ -28,9 +31,6 @@ impl StudioRuntime {
                         ),
                     });
                 }
-                self.observations
-                    .model_catalog_publication
-                    .publish(events, catalog);
                 Ok::<_, anyhow::Error>(())
             })??;
         Ok(())

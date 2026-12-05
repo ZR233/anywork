@@ -1082,7 +1082,6 @@ impl CallsStore {
     pub(crate) async fn session_cost_rollups(&self) -> Result<Vec<SessionCostRollup>> {
         summary::read_rollups(
             &self.writer.db,
-            &[],
             #[cfg(feature = "benchmarks")]
             &self.writer.observation,
         )
@@ -1117,17 +1116,28 @@ impl CallsStore {
         Ok(projection)
     }
 
+    pub(crate) async fn read_session_cost_rollup(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<SessionCostRollup>> {
+        summary::read_session_rollup(
+            &self.writer.db,
+            session_id,
+            #[cfg(feature = "benchmarks")]
+            &self.writer.observation,
+        )
+        .await
+    }
+
     pub(crate) async fn read_statistics(
         &self,
         request: StatisticsReadRequest,
-        acp_members: &[CallAgentKey],
     ) -> Result<CallsStatisticsRead> {
         let tx = self.writer.db.begin().await?;
         let costs = if request.costs {
             Some(
                 summary::read_rollups(
                     &tx,
-                    acp_members,
                     #[cfg(feature = "benchmarks")]
                     &self.writer.observation,
                 )

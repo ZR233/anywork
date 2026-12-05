@@ -2518,13 +2518,10 @@ mod storage_fault_tests {
                 );
             }
             let summary = store
-                .read_statistics(
-                    StatisticsReadRequest {
-                        costs: false,
-                        performance: true,
-                    },
-                    &[],
-                )
+                .read_statistics(StatisticsReadRequest {
+                    costs: false,
+                    performance: true,
+                })
                 .await?
                 .summary
                 .unwrap();
@@ -2831,13 +2828,10 @@ mod storage_fault_tests {
         .await??;
         assert_eq!(
             store
-                .read_statistics(
-                    StatisticsReadRequest {
-                        costs: false,
-                        performance: true,
-                    },
-                    &[]
-                )
+                .read_statistics(StatisticsReadRequest {
+                    costs: false,
+                    performance: true,
+                },)
                 .await?
                 .summary
                 .expect("performance summary requested")[0]
@@ -2850,13 +2844,10 @@ mod storage_fault_tests {
         assert!(!reopened.statistics_gap());
         assert_eq!(
             reopened
-                .read_statistics(
-                    StatisticsReadRequest {
-                        costs: false,
-                        performance: true,
-                    },
-                    &[]
-                )
+                .read_statistics(StatisticsReadRequest {
+                    costs: false,
+                    performance: true,
+                },)
                 .await?
                 .summary
                 .expect("performance summary requested")[0]

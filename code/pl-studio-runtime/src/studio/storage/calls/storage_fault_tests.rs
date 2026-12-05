@@ -1087,26 +1087,20 @@ async fn statistics_reads_do_not_wait_for_the_jsonl_lease() -> Result<()> {
     let lease = store.writer.log.lock().await;
     let read = tokio::time::timeout(
         Duration::from_secs(2),
-        store.read_statistics(
-            StatisticsReadRequest {
-                costs: true,
-                performance: true,
-            },
-            &[],
-        ),
+        store.read_statistics(StatisticsReadRequest {
+            costs: true,
+            performance: true,
+        }),
     )
     .await??;
     assert!(read.costs.unwrap().is_empty());
     assert!(read.history.unwrap().is_empty());
     assert!(read.summary.unwrap().is_empty());
     let read = store
-        .read_statistics(
-            StatisticsReadRequest {
-                costs: true,
-                performance: false,
-            },
-            &[],
-        )
+        .read_statistics(StatisticsReadRequest {
+            costs: true,
+            performance: false,
+        })
         .await?;
     assert!(read.history.is_none());
     assert!(read.summary.is_none());
@@ -1170,13 +1164,10 @@ async fn acp_text_performance_is_durable_and_stays_out_of_native_summary() -> Re
     assert_eq!(ledger[0].try_get::<String>("", "session_id")?, "session-1");
     assert_eq!(ledger[0].try_get::<String>("", "agent_id")?, "agent-1");
     let statistics = reopened
-        .read_statistics(
-            StatisticsReadRequest {
-                costs: true,
-                performance: true,
-            },
-            &[],
-        )
+        .read_statistics(StatisticsReadRequest {
+            costs: true,
+            performance: true,
+        })
         .await?;
     let history = statistics.history.unwrap();
     assert_eq!(history.len(), 1);

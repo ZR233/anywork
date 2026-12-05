@@ -3542,8 +3542,12 @@ mod recovery {
 
 #[tokio::test]
 async fn project_archive_settles_all_roots_once_without_new_call_material() -> Result<()> {
+    use crate::studio::paths::{SqliteFileMode, sqlite_file_options};
     use crate::studio::storage::calls::{CallRetention, CallStatus};
     use crate::{InferenceAccounting, InferenceBillingRecord, StudioProductTopic};
+    use pl_model::model::{
+        CostAssessment, CostEvidence, CostValue, Currency, Money, UsageCosts, parse_decimal,
+    };
 
     let temp = tempfile::tempdir()?;
     let home = temp.path().join("home");
@@ -3554,6 +3558,24 @@ async fn project_archive_settles_all_roots_once_without_new_call_material() -> R
     let project = runtime.open_project(&workspace).await?;
     let events = &runtime.agent_facility.product_events;
     let calls = runtime.store.calls();
+    let usd = Currency::new("USD")?;
+    let known = |amount, evidence| -> Result<CostAssessment> {
+        Ok(CostAssessment {
+            value: CostValue::Known {
+                amount: Money {
+                    currency: usd.clone(),
+                    amount: parse_decimal(amount)?,
+                },
+                evidence,
+            },
+            tariff_snapshot: None,
+            breakdown: None,
+        })
+    };
+    let costs = UsageCosts {
+        standard: known("0.25", CostEvidence::OfficialTariff)?,
+        actual: known("0.10", CostEvidence::ProviderConfirmed)?,
+    };
     let mut roots = Vec::new();
     for id in ["cost-root-a", "cost-root-b"] {
         let root = runtime.create_thread_with_id(id, &project.id, id).await?;
@@ -3563,6 +3585,7 @@ async fn project_archive_settles_all_roots_once_without_new_call_material() -> R
             "modelId": "fixture",
             "accounting": InferenceAccounting {
                 usage: crate::UsageReport { output_tokens: Some(10), ..Default::default() },
+                costs: costs.clone(),
                 ..Default::default()
             },
             "timing": crate::InferenceTiming { response_millis: 100, ..Default::default() },
@@ -3600,6 +3623,33 @@ async fn project_archive_settles_all_roots_once_without_new_call_material() -> R
          BEGIN INSERT INTO statistics_cache_writes VALUES (json_extract(NEW.payload_json,'$.revision')); END;",
     ).await?;
     let versions = calls.subscribe_materials().borrow().versions;
+    let calls_db = sea_orm::Database::connect(
+        sqlite_file_options(
+            &runtime.store.paths().calls_database(),
+            SqliteFileMode::ReadWrite,
+            |options| options,
+        )
+        .await?,
+    )
+    .await?;
+    let corrupt_root = &roots[0];
+    let original = calls_db
+        .query_one_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Sqlite,
+            "SELECT rollup_json FROM session_cost_rollups WHERE session_id = ?",
+            [corrupt_root.as_str().into()],
+        ))
+        .await?
+        .context("original root cost material")?
+        .try_get::<String>("", "rollup_json")?;
+    let replace_rollup = |value: String| {
+        Statement::from_sql_and_values(
+            DatabaseBackend::Sqlite,
+            "UPDATE session_cost_rollups SET rollup_json = ? WHERE session_id = ?",
+            [value.into(), corrupt_root.as_str().into()],
+        )
+    };
+    calls_db.execute_raw(replace_rollup("{".into())).await?;
     runtime
         .archive_project(&project.id)
         .await?
@@ -3620,6 +3670,10 @@ async fn project_archive_settles_all_roots_once_without_new_call_material() -> R
             "archived costs remain visible for {id}"
         );
         assert!(hidden.revision > prior.revision);
+        assert!(
+            !hidden.read_failed,
+            "archive should not have to decode cost rows"
+        );
         assert!(matches!(
             receiver.try_recv()?.kind,
             crate::StudioProductEventKind::SessionCostsChanged(state) if state == hidden
@@ -3631,15 +3685,53 @@ async fn project_archive_settles_all_roots_once_without_new_call_material() -> R
     }
 
     runtime.open_project(&workspace).await?;
-    for (id, prior, receiver) in &mut observed {
-        runtime.restore_thread((*id).clone()).await?;
-        let restored = projection.session_costs_snapshot(id).await;
-        assert_eq!(restored.cost, prior.cost);
-        assert!(matches!(
-            receiver.try_recv()?.kind,
-            crate::StudioProductEventKind::SessionCostsChanged(state) if state == restored
-        ));
-    }
+    let [
+        (failed_id, failed_prior, failed_events),
+        (other_id, other_prior, other_events),
+    ] = observed.as_mut_slice()
+    else {
+        anyhow::bail!("expected two root sessions");
+    };
+    runtime.restore_thread((*failed_id).clone()).await?;
+    let failed = projection.session_costs_snapshot(failed_id).await;
+    assert!(failed.cost.is_none() && failed.read_failed);
+    assert!(matches!(
+        failed_events.try_recv()?.kind,
+        crate::StudioProductEventKind::SessionCostsChanged(state) if state == failed
+    ));
+    runtime.restore_thread((*other_id).clone()).await?;
+    let other = projection.session_costs_snapshot(other_id).await;
+    assert_eq!(other.cost, other_prior.cost);
+    assert!(
+        !other.read_failed,
+        "a targeted read must not decode the other root's broken row"
+    );
+    assert!(matches!(
+        other_events.try_recv()?.kind,
+        crate::StudioProductEventKind::SessionCostsChanged(state) if state == other
+    ));
+    calls_db.execute_raw(replace_rollup(original)).await?;
+    calls_db.close().await?;
+    let recovered =
+        tokio::time::timeout(std::time::Duration::from_secs(5), failed_events.recv()).await??;
+    let crate::StudioProductEventKind::SessionCostsChanged(recovered) = recovered.kind else {
+        anyhow::bail!("expected scoped recovery event");
+    };
+    assert!(!recovered.read_failed);
+    assert_eq!(recovered.cost, failed_prior.cost);
+    let cost = recovered.cost.context("recovered dual cost")?;
+    assert_eq!(
+        cost.costs.standard.amounts[0].known_amount,
+        parse_decimal("0.25")?
+    );
+    assert_eq!(
+        cost.costs.actual.amounts[0].known_amount,
+        parse_decimal("0.10")?
+    );
+    assert!(matches!(
+        other_events.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
     assert_eq!(calls.subscribe_materials().borrow().versions, versions);
     runtime.shutdown_runtime().await?;
     Ok(())

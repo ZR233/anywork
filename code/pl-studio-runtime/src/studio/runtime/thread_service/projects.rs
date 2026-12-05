@@ -482,17 +482,18 @@ impl StudioRuntime {
         // Reuse Saved/Cleaned ACKs without creating a new cold writer or rebuilding cleaned temp.
         self.finish_sealed_archive(&mut archive, &thread_ids)
             .await?;
+        let session_ids = threads
+            .iter()
+            .map(|member| member.session.session_id.clone())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
         self.agent_facility
             .product_events
             .commit_directory(DirectoryDelta {
                 project_removals: vec![ProjectRemoval {
                     workspace_id: project.id.clone(),
-                    session_ids: threads
-                        .iter()
-                        .map(|member| member.session.session_id.clone())
-                        .collect::<std::collections::BTreeSet<_>>()
-                        .into_iter()
-                        .collect(),
+                    session_ids: session_ids.clone(),
                     closed_at: crate::studio::unix_seconds(),
                 }],
                 ..Default::default()
@@ -502,7 +503,7 @@ impl StudioRuntime {
         self.forget_project_lsp_probe(&project).await;
         self.statistics
             .global()
-            .settle_directory_change(false)
+            .hide_directory_costs(&session_ids, false)
             .await?;
         Ok(Some(project))
     }

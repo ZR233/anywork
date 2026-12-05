@@ -410,7 +410,7 @@ impl StudioRuntime {
             .await?;
         self.statistics
             .global()
-            .settle_directory_change(true)
+            .hide_directory_costs(std::slice::from_ref(&root_id), true)
             .await?;
         operation.phase = DeletePhase::Published;
         operation.members.clear();

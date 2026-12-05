@@ -17,13 +17,20 @@ use crate::{ModelCatalogSnapshot, ProductEventBus};
 pub(super) struct ModelCatalogPublication(Arc<Mutex<Option<u64>>>);
 
 impl ModelCatalogPublication {
-    pub(super) fn publish(&self, events: &ProductEventBus, catalog: ModelCatalogSnapshot) {
-        let mut revision = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if revision.is_some_and(|previous| catalog.revision <= previous) {
-            return;
+    pub(super) fn publish(
+        &self,
+        events: &ProductEventBus,
+        revision: u64,
+        build: impl FnOnce() -> Result<ModelCatalogSnapshot>,
+    ) -> Result<()> {
+        let mut published = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if published.is_some_and(|previous| revision <= previous) {
+            return Ok(());
         }
-        *revision = Some(catalog.revision);
+        let catalog = build()?;
         events.emit_model_catalog_state(model_catalog_state(catalog));
+        *published = Some(revision);
+        Ok(())
     }
 }
 
@@ -32,29 +39,41 @@ impl StudioRuntime {
         let config = self.config_runtime.clone();
         let events = self.agent_facility.product_events.clone();
         let publication = self.observations.model_catalog_publication.clone();
-        self.observations.start(RuntimeObserver::ModelRefresh, move |cancellation| async move {
-            let mut catalogs = config.subscribe_model_catalogs();
-            let task_cancel = cancellation.clone();
-            let task = tokio::spawn(async move {
-                loop {
-                    tokio::select! {
-                        biased;
-                        () = task_cancel.cancelled() => break,
-                        received = catalogs.recv() => match received {
-                            Ok(()) | Err(RecvError::Lagged(_)) => {},
-                            Err(RecvError::Closed) => break,
-                        },
-                    }
-                    let published = config.read_with_catalog().map_err(anyhow::Error::from)
-                        .and_then(|(settings, catalog)| model_catalog_snapshot(&settings, &catalog));
-                    match published {
-                        Ok(catalog) => publication.publish(&events, catalog),
-                        Err(error) => tracing::error!(%error, "could not publish model catalog snapshot"),
-                    }
-                }
-            });
-            Ok(ObserverTask::new(cancellation, task))
-        }).await.map(|_| ()).map_err(|error| ObservationStartError(error).into())
+        self.observations
+            .start(
+                RuntimeObserver::ModelRefresh,
+                move |cancellation| async move {
+                    let mut catalogs = config.subscribe_model_catalogs();
+                    let task_cancel = cancellation.clone();
+                    let task = tokio::spawn(async move {
+                        loop {
+                            tokio::select! {
+                                biased;
+                                () = task_cancel.cancelled() => break,
+                                received = catalogs.recv() => match received {
+                                    Ok(()) | Err(RecvError::Lagged(_)) => {},
+                                    Err(RecvError::Closed) => break,
+                                },
+                            }
+                            let published = config
+                                .read_with_catalog()
+                                .map_err(anyhow::Error::from)
+                                .and_then(|(settings, catalog)| {
+                                    publication.publish(&events, catalog.revision, || {
+                                        model_catalog_snapshot(&settings, &catalog)
+                                    })
+                                });
+                            if let Err(error) = published {
+                                tracing::error!(%error, "could not publish model catalog snapshot");
+                            }
+                        }
+                    });
+                    Ok(ObserverTask::new(cancellation, task))
+                },
+            )
+            .await
+            .map(|_| ())
+            .map_err(|error| ObservationStartError(error).into())
     }
 
     pub(super) async fn stop_model_refresh(&self) -> Result<()> {
@@ -88,6 +107,19 @@ mod tests {
         runtime.publish_settings_state()?;
         runtime.publish_settings_state()?;
 
+        let updated = runtime
+            .config_runtime
+            .update(reloaded.config.revision, |current| {
+                let mut next = current.clone();
+                next.instructions.user = "Settings-only revision".into();
+                Ok(next)
+            })?;
+        assert_eq!(
+            runtime.config_runtime.read_catalog()?.revision,
+            reloaded.catalog.revision
+        );
+        runtime.publish_settings_state()?;
+
         let mut revisions = Vec::new();
         let mut settings_revisions = Vec::new();
         loop {
@@ -106,8 +138,77 @@ mod tests {
             }
         }
         assert_eq!(revisions, [reloaded.catalog.revision]);
-        assert_eq!(settings_revisions, [reloaded.config.revision]);
+        assert_eq!(
+            settings_revisions,
+            [reloaded.config.revision, updated.revision]
+        );
         runtime.shutdown_runtime().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn catalog_build_runs_once_per_successful_revision() -> Result<()> {
+        use std::sync::{
+            Barrier,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let temp = tempfile::tempdir()?;
+        let host = BotArchiveTestHost::new(temp.path()).await?;
+        let events = &host.runtime.agent_facility.product_events;
+        let mut updates = events.subscribe_topic(&crate::StudioProductTopic::ModelCatalog);
+        let (settings, catalog) = host.runtime.config_runtime.read_with_catalog()?;
+        let template = model_catalog_snapshot(&settings, &catalog)?;
+        let publication = ModelCatalogPublication::default();
+        let attempts = AtomicUsize::new(0);
+        assert!(
+            publication
+                .publish(events, 1, || {
+                    attempts.fetch_add(1, Ordering::Relaxed);
+                    anyhow::bail!("failed projection");
+                })
+                .is_err()
+        );
+
+        let build = |revision| {
+            attempts.fetch_add(1, Ordering::Relaxed);
+            Ok(ModelCatalogSnapshot {
+                revision,
+                ..template.clone()
+            })
+        };
+        publication.publish(events, 1, || build(1))?;
+        publication.publish(events, 1, || build(1))?;
+        let entered = Barrier::new(2);
+        let release = Barrier::new(2);
+        std::thread::scope(|scope| -> Result<()> {
+            let newer = scope.spawn(|| {
+                publication.publish(events, 3, || {
+                    entered.wait();
+                    release.wait();
+                    build(3)
+                })
+            });
+            entered.wait();
+            let older = scope.spawn(|| publication.publish(events, 2, || build(2)));
+            release.wait();
+            newer.join().expect("newer publisher panicked")?;
+            older.join().expect("older publisher panicked")?;
+            Ok(())
+        })?;
+        assert_eq!(attempts.load(Ordering::Relaxed), 3);
+        for revision in [1, 3] {
+            assert!(matches!(
+                updates.try_recv()?.kind,
+                StudioProductEventKind::ModelCatalogStateChanged(state)
+                    if state.state.revision() == revision
+            ));
+        }
+        assert_eq!(
+            updates.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+        );
+        host.runtime.shutdown_runtime().await?;
         Ok(())
     }
 }
