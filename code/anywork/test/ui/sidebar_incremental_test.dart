@@ -9,8 +9,6 @@ import 'package:anywork/src/presentation/providers/thread_directory_store.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
 import 'package:anywork_client/studio_client.dart';
 import 'package:flutter/gestures.dart';
-import 'package:anywork_client/statistics.dart'
-    show CostSummary, CostTotals, CostCoverage, CostCompleteness, CurrencyTotal;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
