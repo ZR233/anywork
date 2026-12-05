@@ -349,6 +349,8 @@ fn adapter_supports_payload_rejection_from_the_extractor() {
             return Err(ArgumentError::UnsupportedPayload {
                 format: raw.format.to_owned(),
                 version: raw.version,
+                expected_format: "application/json".into(),
+                expected_version: 1,
             });
         }
         Ok(raw.text)
@@ -367,7 +369,9 @@ fn adapter_supports_payload_rejection_from_the_extractor() {
     ))
     .err()
     .expect_error("payload rejection surfaced");
-    let InvocationError::Arguments(ArgumentError::UnsupportedPayload { format, version }) = &error
+    let InvocationError::Arguments(ArgumentError::UnsupportedPayload {
+        format, version, ..
+    }) = &error
     else {
         panic!("expected payload rejection, got {error:?}");
     };

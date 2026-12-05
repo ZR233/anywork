@@ -126,7 +126,7 @@ home 导致工作区绝对路径失效。重开仍需原 fixture 端口；结束
 
 ## 工具发现的消费约定
 
-`discover_tools` 用规范化的 `query` 匹配工具 ID 或名称的子串。列表返回本轮授权目录中的
+`discover_tools` 的 `op=list` 用规范化的 `query` 匹配工具 ID 或名称的子串。列表返回本轮授权目录中的
 `tools` 和 `nextCursor`，默认每页 20 项，可用 `limit` 调整至 1–50 项。按 `{ids: [...]}`
 查询精确的 Lua 调用说明，并核对 `tools` 和 `unavailableIds`。
 
@@ -371,7 +371,7 @@ CAS 冲突/快速开关必须由 UI canonical 观察或允许的真实 settings 
    复用 harness 已创建初始 commit 的干净合成项目，不传 directory 专用 `writablePaths`。
    记录真实 spawn、completed/no-pending 报告，reviewTargetAgentId 绑定 executor。
 2. fresh reviewer 完整独立审查通过后，两者各创建自己的最终评价 revision 1；再真实
-   `close_agent` reviewer，取得 `executionClosed=true` 且 `worktreeCleanup.kind=notApplicable` 的收据，executor **不显式关闭**。
+   `close_agent` reviewer，显式传 `skipEvaluation: true`，取得 `executionClosed=true` 且 `worktreeCleanup.kind=notApplicable` 的收据，executor **不显式关闭**。
 3. `recovery_first_complete.receipt` 保存 `rootAgentId`、`executor` / `reviewer` 两份事实：
    `agentId/profileId/model/messageSequence/turnId/commitSequence/evaluation`，以及
    `reviewerClose` 的真实 `target/agents/error`，并核对该 reviewer 的 `executionClosed/worktreeCleanup`。executor 此时必须 Open、

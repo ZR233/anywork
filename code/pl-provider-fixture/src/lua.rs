@@ -180,7 +180,7 @@ mod tests {
     #[test]
     fn prose_and_search_candidates_are_not_callable_bindings() {
         let body = json!({"tools":[{"name":"run_code","description":"tools[\"invented\"](args)"}],"input":[
-            {"type":"function_call","name":"discover_tools","call_id":"search","arguments":"{\"query\":\"mcp\"}"},
+            {"type":"function_call","name":"discover_tools","call_id":"search","arguments":"{\"op\":\"list\",\"query\":\"mcp\"}"},
             {"type":"function_call_output","call_id":"search","output":"{\"candidates\":[{\"id\":\"candidate\",\"summary\":\"read\"}],\"truncated\":false}"}
         ]});
         assert_eq!(catalogue(&body), ["run_code"]);
@@ -189,7 +189,7 @@ mod tests {
     #[test]
     fn exact_selection_requires_a_committed_matching_receipt() {
         let mut body = json!({"tools":[{"type":"function","name":"run_code"}],"input":[
-            {"type":"function_call","name":"discover_tools","call_id":"select","arguments":"{\"ids\":[\"lsp_query\"]}"},
+            {"type":"function_call","name":"discover_tools","call_id":"select","arguments":"{\"op\":\"details\",\"ids\":[\"lsp_query\"]}"},
             {"type":"function_call_output","call_id":"select","output":"{\"tools\":[{\"id\":\"lsp_query\",\"name\":\"lsp_query\",\"call\":\"tools.lsp_query(args)\"},{\"id\":\"unrequested\",\"name\":\"unrequested\",\"call\":\"tools.unrequested(args)\"}],\"unavailableIds\":[]}"}
         ]});
         assert_eq!(catalogue(&body), ["run_code", "lsp_query"]);

@@ -81,7 +81,11 @@ impl WireCodec for GeminiWireCodec {
         build_http_request(input.request, input.model)
     }
 
-    fn new_stream_decoder(&self, _api: WireApi) -> Box<dyn WireStreamDecoder> {
+    fn new_stream_decoder(
+        &self,
+        _api: WireApi,
+        _request_body: &serde_json::Map<String, serde_json::Value>,
+    ) -> Box<dyn WireStreamDecoder> {
         Box::new(GeminiStreamDecoder::new())
     }
 }

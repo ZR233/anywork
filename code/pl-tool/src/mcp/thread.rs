@@ -1,6 +1,6 @@
 //! Anywork binding for the independent dynamic MCP executor.
 use super::{McpRuntimeToolDescriptor, McpTurnLease};
-use crate::media::{DomainMediaHost, ToolMediaHost, domain_error, image_limits};
+use crate::media::{DomainMediaHost, ToolMediaHost, image_limits};
 use any_agent::{
     context::{ContextContent, OpaquePayload},
     tool::{
@@ -66,7 +66,9 @@ impl<H: ToolMediaHost> Tool for ThreadMcpTool<H> {
         input: OpaquePayload,
         context: CallContext,
     ) -> Result<ToolOutput, ToolError> {
-        let input = json_text(&input)?;
+        let input = any_agent::binding::json_input_text(&input)
+            .map_err(ToolError::new)?
+            .to_owned();
         let context = mcp_context(&context)?;
         self.inner
             .execute(input, context)
@@ -81,18 +83,6 @@ impl<H: ToolMediaHost> Tool for ThreadMcpTool<H> {
             .await
             .map_err(|error| map_error(error, |content| content))
     }
-}
-
-pub(super) fn json_text(input: &OpaquePayload) -> Result<String, ToolError> {
-    if input.format() != "application/json" || input.version() != 1 {
-        return Err(ToolError::new(
-            pl_agent_tool::typed::ArgumentError::UnsupportedPayload {
-                format: input.format().to_owned(),
-                version: input.version(),
-            },
-        ));
-    }
-    Ok(input.content().to_owned())
 }
 
 pub(super) fn mcp_context(context: &CallContext) -> Result<McpContext, ToolError> {
@@ -117,7 +107,7 @@ pub(super) fn map_error<P: std::fmt::Debug>(
     media: impl Fn(P) -> Vec<ContextContent>,
 ) -> ToolError {
     let message = error.to_string();
-    let source = domain_error(error.source);
+    let source = ToolError::from_boxed(error.source);
     match error.observed {
         Some(Observed::Projected(output)) => source.with_output(map_output(output, media)),
         Some(Observed::Unarchived { protocol, kind }) => {

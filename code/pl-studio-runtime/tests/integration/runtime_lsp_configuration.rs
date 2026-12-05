@@ -55,7 +55,11 @@ fn script(configuration: &str, shell: bool) -> Vec<Step> {
         prompt_step(
             "inspect failure",
             1,
-            tool_reply("discover_tools", "failed-discovery", json!({"query":"lsp"})),
+            tool_reply(
+                "discover_tools",
+                "failed-discovery",
+                json!({"op":"list","query":"lsp"}),
+            ),
         ),
     ];
     after(
@@ -120,7 +124,7 @@ fn script(configuration: &str, shell: bool) -> Vec<Step> {
             prompt_step(
                 &prompt,
                 steps.len(),
-                tool_reply("discover_tools", &call, json!({"query":"lsp"})),
+                tool_reply("discover_tools", &call, json!({"op":"list","query":"lsp"})),
             )
             .optional(),
         );
@@ -141,7 +145,7 @@ fn script(configuration: &str, shell: bool) -> Vec<Step> {
         tool_reply(
             "discover_tools",
             "select-repaired-tools",
-            json!({"ids":["lsp_status","lsp_capabilities","lsp_query"]}),
+            json!({"op":"details","ids":["lsp_status","lsp_capabilities","lsp_query"]}),
         ),
     ));
     after(

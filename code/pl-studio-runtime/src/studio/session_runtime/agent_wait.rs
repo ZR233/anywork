@@ -12,12 +12,24 @@ use crate::{session::AgentRuntime, studio::runtime::acp_business::AcpResources};
 
 /// Sum of complete serialized reports, excluding current and the MCP envelope.
 const REPORT_BYTE_BUDGET: usize = 64 * 1024;
+const MAX_TIMEOUT_MS: u64 = 300_000;
+
+const fn default_timeout_ms() -> u64 {
+    60_000
+}
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct WaitAgentRequest {
+    /// Direct child's agentId from the spawn receipt.
+    #[serde(alias = "agentId")]
+    #[schemars(length(min = 1))]
     pub target: String,
+    /// Optional cursor returned by a previous wait on this child.
     pub after: Option<String>,
+    /// Maximum time to observe the child, in milliseconds.
+    #[serde(default = "default_timeout_ms")]
+    #[schemars(range(min = 1, max = MAX_TIMEOUT_MS))]
     pub timeout_ms: u64,
 }
 
@@ -25,9 +37,11 @@ pub(crate) struct WaitAgentRequest {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct WaitAgentResult {
     pub target: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
     pub reports: Vec<serde_json::Value>,
-    pub current: serde_json::Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current: Option<serde_json::Value>,
     pub timed_out: bool,
     pub gap: bool,
 }
@@ -295,10 +309,10 @@ impl super::agents::StudioAgentHost {
         context: AgentCallContext,
         request: WaitAgentRequest,
     ) -> Result<WaitAgentResult, ControlError> {
-        if request.timeout_ms == 0 || request.timeout_ms > 300_000 {
+        if !(1..=MAX_TIMEOUT_MS).contains(&request.timeout_ms) {
             return Err(ControlError::service(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
-                "timeoutMs must be between 1 and 300000",
+                format!("timeoutMs must be between 1 and {MAX_TIMEOUT_MS}"),
             )));
         }
         let deadline = Instant::now() + Duration::from_millis(request.timeout_ms);
@@ -321,7 +335,7 @@ impl super::agents::StudioAgentHost {
             target: request.target.clone(),
             cursor: request.after.clone(),
             reports: Vec::new(),
-            current: Value::Null,
+            current: None,
             timed_out: false,
             gap: false,
         };
@@ -366,7 +380,7 @@ impl super::agents::StudioAgentHost {
             };
             loop {
                 self.caller(&context)?;
-                result.current = self.wait_current(&context, &request.target).await?;
+                result.current = Some(self.wait_current(&context, &request.target).await?);
                 let read = source.read(after.as_ref()).await?;
                 if !read.reports.is_empty() || read.ended {
                     result.reports = read.reports;
@@ -395,6 +409,38 @@ impl super::agents::StudioAgentHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wait_defaults_to_one_minute_and_publishes_the_same_input() {
+        let args: WaitAgentRequest = serde_json::from_value(serde_json::json!({
+            "target": "child-agent"
+        }))
+        .unwrap();
+        assert_eq!(args.timeout_ms, 60_000);
+        let schema = pl_agent_tool::typed::input_schema_for::<WaitAgentRequest>();
+        assert_eq!(schema["required"], serde_json::json!(["target"]));
+        assert_eq!(schema["properties"]["timeoutMs"]["default"], 60_000);
+        assert_eq!(schema["properties"]["timeoutMs"]["minimum"], 1);
+        assert_eq!(schema["properties"]["timeoutMs"]["maximum"], 300_000);
+    }
+
+    #[test]
+    fn wait_can_take_the_spawn_receipt_field_as_the_target() {
+        let args: WaitAgentRequest = serde_json::from_value(serde_json::json!({
+            "agentId": "child-agent",
+            "timeoutMs": 1000
+        }))
+        .unwrap();
+        assert_eq!(args.target, "child-agent");
+        assert_eq!(args.timeout_ms, 1000);
+        assert!(
+            serde_json::from_value::<WaitAgentRequest>(serde_json::json!({
+                "target": "first",
+                "agentId": "second"
+            }))
+            .is_err()
+        );
+    }
 
     #[test]
     fn cursors_bind_source_target_and_instance() {

@@ -194,7 +194,7 @@ async fn serve_stream<B: HostTools>(
         let (parts, mut body) = request.into_parts();
         let envelope = wire::receive(&mut body).await?;
         match parts.uri.path_and_query().map(|path| path.as_str()) {
-            Some("/catalog") if envelope.error == 0 && envelope.payload.is_empty() => {
+            Some("/catalog") if !envelope.failed && envelope.payload.is_empty() => {
                 wire::Envelope::json(&backend.catalog().await?)
             }
             Some("/invoke") => {

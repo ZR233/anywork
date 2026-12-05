@@ -34,7 +34,7 @@ pub struct LspQueryInput {
 pub fn lsp_query_definition() -> ToolDefinition {
     ToolDefinition::json(
         "lsp_query",
-        "Resolve definitions, types, references, symbols, call relationships or diagnostics with workspace language services. Use lsp_capabilities for languages and server IDs. Read the target file or use documentSymbol/workspaceSymbol to locate a symbol before cursor queries; check that results describe the intended declaration, not just an import.",
+        const { pl_agent_tool::checked_tool_description("Look up code symbols, references, call relationships or diagnostics with a language server.\n\nUse lsp_capabilities for languages and server IDs. Read the target file or use documentSymbol/workspaceSymbol to locate a symbol before cursor queries; check that results describe the intended declaration, not just an import.") },
         pl_agent_tool::typed::input_schema_for::<LspQueryInput>(),
     ).expect("static tool definition")
     .with_output_schema(schemars::generate::SchemaSettings::draft2020_12()

@@ -83,6 +83,7 @@ pub enum SkillResourceBase {
 pub struct SkillSummary {
     pub name: String,
     pub description: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub category: Option<String>,
     pub platforms: Vec<String>,
     pub source: SkillSourceKind,

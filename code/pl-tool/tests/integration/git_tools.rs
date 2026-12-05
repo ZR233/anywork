@@ -188,11 +188,8 @@ async fn encoding_cancellation_and_domain_validation_are_enforced_before_host_ex
         .execute(OpaquePayload::text("{}"), context())
         .await
         .unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("unsupported Git argument encoding")
-    );
+    assert!(error.to_string().contains("unsupported tool payload"));
+    assert_eq!(error.control_error_code(), "invalid_argument");
     let context = context();
     context.cancellation.cancel();
     let error = tool.execute(input("{}"), context).await.unwrap_err();

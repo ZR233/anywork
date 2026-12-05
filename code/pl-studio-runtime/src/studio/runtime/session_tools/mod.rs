@@ -103,16 +103,16 @@ pub(crate) fn connector_registrations(
     ]
     .into_iter().map(|operation| {
         let (description, input_schema) = match operation {
-            Operation::List => ("List anywork sessions across projects with status and pagination. Use returned session IDs, never guess IDs.", pl_agent_tool::typed::input_schema_for::<ListInput>()),
-            Operation::Get => ("Read a session's current state, model and pending interactions without running it.", pl_agent_tool::typed::input_schema_for::<GetInput>()),
-            Operation::Search => ("Search visible message text (including Chinese) across anywork sessions. Follow the cursor until complete, then check coverageComplete before reporting an exhaustive search.", pl_agent_tool::typed::input_schema_for::<content::SearchInput>()),
-            Operation::Read => ("Read current session metadata/body and immutable history originals through unified ConversationFeed and History ports. Retain readScope with continuations. BodyRef reads require range; itemId lists immutable history bodies for one event; scope plus before pages canonical history originals. readBusinessRefs reads the Plan/interactions snapshot. closeReadScope releases the readers. Unknown or retired scopes cannot resume.", content::read_schema()),
-            Operation::Send => ("Send the user's requested message to an existing anywork session. This starts or steers execution like a desktop user message. Attachments must be IDs already attached to your own bot session. Acceptance is not task completion; use get_session/read_session_messages for the result.", pl_agent_tool::typed::input_schema_for::<SendInput>()),
-            Operation::ReadInteraction => ("Read one pending interaction of an anywork session in full: the complete plan document of a plan confirmation, every question with its options, or the tool approval request. Read it before resolving an interaction ID reported by get_session.", pl_agent_tool::typed::input_schema_for::<InteractionInput>()),
-            Operation::ApprovePlan => ("Approve the pending implementation plan of an anywork session so work proceeds, acting on the user's explicit instruction. Use the pending plan confirmation interaction ID from get_session; read_session_interaction shows the full plan first.", pl_agent_tool::typed::input_schema_for::<InteractionInput>()),
-            Operation::RevisePlan => ("Request changes to the pending implementation plan of an anywork session, acting on the user's explicit instruction. Required feedback states what to change; the session returns to drafting a revised plan.", pl_agent_tool::typed::input_schema_for::<RevisePlanInput>()),
-            Operation::Answer => ("Answer the pending questions of an anywork session on the user's behalf. Each answer selects option labels and/or free text as the user actually said; a free-text entry is a custom reply.", pl_agent_tool::typed::input_schema_for::<AnswerInput>()),
-            Operation::DecideApproval => ("Approve or deny a pending tool approval of an anywork session as explicitly instructed by the user; read_session_interaction shows what is being approved.", pl_agent_tool::typed::input_schema_for::<ApprovalInput>()),
+            Operation::List => (const { pl_agent_tool::checked_tool_description("List anywork sessions across projects with status and pagination.") }, pl_agent_tool::typed::input_schema_for::<ListInput>()),
+            Operation::Get => (const { pl_agent_tool::checked_tool_description("Read a session's current state, model and pending interactions without running it.") }, pl_agent_tool::typed::input_schema_for::<GetInput>()),
+            Operation::Search => (const { pl_agent_tool::checked_tool_description("Search visible message text across anywork sessions.\n\nFollow the cursor until complete, then check coverageComplete before reporting an exhaustive search.") }, pl_agent_tool::typed::input_schema_for::<content::SearchInput>()),
+            Operation::Read => (const { pl_agent_tool::checked_tool_description("Read a session's current and historical messages.\n\nRetain readScope with continuations. BodyRef reads require range; itemId lists immutable history bodies for one event; scope plus before pages canonical history originals. readBusinessRefs reads the Plan/interactions snapshot. closeReadScope releases the readers. Unknown or retired scopes cannot resume.") }, content::read_schema()),
+            Operation::Send => (const { pl_agent_tool::checked_tool_description("Send the user's requested message to start or steer an anywork session.\n\nAcceptance and task completion are separate. Read the session or its messages for the result.") }, pl_agent_tool::typed::input_schema_for::<SendInput>()),
+            Operation::ReadInteraction => (const { pl_agent_tool::checked_tool_description("Read the full pending plan, questions or tool approval request for an anywork session.") }, pl_agent_tool::typed::input_schema_for::<InteractionInput>()),
+            Operation::ApprovePlan => (const { pl_agent_tool::checked_tool_description("Approve an anywork session's pending implementation plan on the user's instruction.\n\nRead the pending plan before approving it so work can proceed.") }, pl_agent_tool::typed::input_schema_for::<InteractionInput>()),
+            Operation::RevisePlan => (const { pl_agent_tool::checked_tool_description("Request changes to an anywork session's pending implementation plan on the user's instruction.\n\nThe session returns to drafting a revised plan.") }, pl_agent_tool::typed::input_schema_for::<RevisePlanInput>()),
+            Operation::Answer => (const { pl_agent_tool::checked_tool_description("Answer an anywork session's pending questions on the user's behalf.") }, pl_agent_tool::typed::input_schema_for::<AnswerInput>()),
+            Operation::DecideApproval => (const { pl_agent_tool::checked_tool_description("Approve or deny an anywork session's pending tool request on the user's instruction.\n\nRead the pending request before deciding.") }, pl_agent_tool::typed::input_schema_for::<ApprovalInput>()),
         };
         let definition = ToolDefinition::json(operation.name(), description, input_schema)?;
         let prepared = prepare_registration(operation.name(), &definition, ToolCallPolicy::DirectOnly)?;
@@ -153,10 +153,7 @@ impl Tool for SessionTool {
 
 impl SessionTool {
     async fn run(&self, input: OpaquePayload, context: CallContext) -> Result<ToolOutput> {
-        ensure!(
-            input.format() == "application/json" && input.version() == 1,
-            "unsupported session tool encoding"
-        );
+        any_agent::binding::json_input_text(&input).map_err(ToolError::new)?;
         ensure!(
             context.thread_id == self.source_thread_id,
             "session tool belongs to another Thread"
@@ -572,6 +569,7 @@ struct GetInput {
 struct SendInput {
     session_id: String,
     text: String,
+    /// Resources already attached to the calling bot's session.
     #[serde(default)]
     attachment_ids: Vec<String>,
 }
@@ -588,6 +586,7 @@ struct InteractionInput {
 struct RevisePlanInput {
     session_id: String,
     interaction_id: String,
+    /// What the user wants changed in the proposed plan.
     feedback: String,
 }
 

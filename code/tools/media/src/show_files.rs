@@ -7,12 +7,14 @@ use std::{error::Error, fmt, future::Future, marker::PhantomData, sync::Arc};
 mod tests;
 
 pub const NAME: &str = "show_files";
-pub const DESCRIPTION: &str = "Proactively display an ordered selection of workspace files, this Thread's archived attachments, or HTTPS network images to the user as interactive file/gallery cards (batch multiple deliverables into one call whenever presenting results, without waiting for the user to ask or merely listing paths in text). Local files and remote image/Markdown previews retain exact original bytes; other remote files are deferred until download. Partial failures are reported in order. This does not read file contents into model context or require image input support. Use view_image to inspect an image yourself. Optional caption is trimmed and limited to 240 characters.";
+pub const DESCRIPTION: &str = "Present files, attachments or images as interactive cards for the user.\n\nBatch related deliverables in one call. Local files and remote image/Markdown previews retain exact original bytes; other remote files are deferred until download. Partial failures are reported in order. This does not read file contents into model context or require image input support. Use view_image to inspect an image yourself.";
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Input {
+    /// Files, archived attachments and HTTPS images in display order.
     pub files: Vec<Source>,
+    /// Optional caption, trimmed and limited to 240 characters.
     pub caption: Option<String>,
 }
 

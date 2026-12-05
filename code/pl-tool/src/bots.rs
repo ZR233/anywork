@@ -1,14 +1,17 @@
-//! Core registration and payload mapping for the independent bot tools.
-use any_agent::{
-    context::OpaquePayload,
-    tool::{
-        ToolOutput,
-        opaque::{CallContext, Registration, ToolError},
-    },
+//! Registers independent bot authors through the standard typed JSON adapter.
+use any_agent::binding::{
+    BindingError, CallContext, OpaquePayload, PreparedRegistration, ToolCallPolicy, ToolError,
+    ToolOutput, prepare_json_tool, prepare_registration,
 };
-use pl_agent_tool::typed::{TypedTool, decode_json};
+use pl_agent_tool::{ToolHandle, typed::TypedTool};
 pub use pl_tool_bots::support::{Bot, BotSessionHost, Page, ReadMessages, SendStatus, Sent};
+use pl_tool_bots::tools::{
+    list_bot_conversations::ListBotConversations, list_bots::ListBots,
+    read_bot_messages::ReadBotMessages, send_bot_message::SendBotMessage,
+};
 use std::sync::Arc;
+
+type BotTool = ToolHandle<OpaquePayload, CallContext, ToolOutput, ToolError>;
 
 #[derive(Debug, Clone, Copy)]
 pub enum BotToolKind {
@@ -17,124 +20,40 @@ pub enum BotToolKind {
     ReadMessages,
     SendMessage,
 }
+
 impl BotToolKind {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::ListBots => "list_bots",
-            Self::ListConversations => "list_bot_conversations",
-            Self::ReadMessages => "read_bot_messages",
-            Self::SendMessage => "send_bot_message",
-        }
-    }
-    pub fn declaration(self) -> pl_agent_tool::ToolDefinition {
-        match self {
-            Self::ListBots => pl_tool_bots::tools::list_bots::declaration(),
-            Self::ListConversations => pl_tool_bots::tools::list_bot_conversations::declaration(),
-            Self::ReadMessages => pl_tool_bots::tools::read_bot_messages::declaration(),
-            Self::SendMessage => pl_tool_bots::tools::send_bot_message::declaration(),
-        }
-    }
-}
-#[derive(Debug)]
-pub struct ThreadBotTool<H> {
-    definition: pl_agent_tool::ToolDefinition,
-    host: Arc<H>,
-    kind: BotToolKind,
-    workspace_id: String,
-}
-impl<H: BotSessionHost> ThreadBotTool<H>
-where
-    H::Connection: serde::Serialize,
-    H::Conversation: serde::Serialize,
-    H::Message: serde::Serialize,
-    H::Segment: serde::Serialize,
-    H::Receipt: serde::Serialize,
-{
-    pub fn new(
-        host: Arc<H>,
-        kind: BotToolKind,
-        workspace_id: String,
-        definition: pl_agent_tool::ToolDefinition,
-    ) -> Self {
-        Self {
-            definition,
-            host,
-            kind,
-            workspace_id,
-        }
-    }
-    pub fn registration(
+    pub fn prepare<H: BotSessionHost>(
         self,
-        prepared: any_agent::tool::opaque::PreparedRegistration,
-    ) -> Registration {
-        prepared.attach(pl_agent_tool::ToolHandle::new(self))
+        host: Arc<H>,
+        workspace_id: String,
+    ) -> Result<(PreparedRegistration, BotTool), BindingError>
+    where
+        H::Connection: serde::Serialize,
+        H::Conversation: serde::Serialize,
+        H::Message: serde::Serialize,
+        H::Segment: serde::Serialize,
+        H::Receipt: serde::Serialize,
+    {
+        match self {
+            Self::ListBots => bind(ListBots::new(host, workspace_id), |_| ()),
+            Self::ListConversations => bind(ListBotConversations::new(host, workspace_id), |_| ()),
+            Self::ReadMessages => bind(ReadBotMessages::new(host, workspace_id), |_| ()),
+            Self::SendMessage => bind(SendBotMessage::new(host, workspace_id), |context| {
+                context.call_id
+            }),
+        }
     }
 }
-impl<H: BotSessionHost> pl_agent_tool::Tool for ThreadBotTool<H>
+
+fn bind<T: TypedTool>(
+    tool: T,
+    map_context: fn(CallContext) -> T::Context,
+) -> Result<(PreparedRegistration, BotTool), BindingError>
 where
-    H::Connection: serde::Serialize,
-    H::Conversation: serde::Serialize,
-    H::Message: serde::Serialize,
-    H::Segment: serde::Serialize,
-    H::Receipt: serde::Serialize,
+    T::Output: serde::Serialize,
 {
-    type Input = OpaquePayload;
-    type Context = CallContext;
-    type Output = ToolOutput;
-    type Error = ToolError;
-    fn definition(&self) -> &pl_agent_tool::ToolDefinition {
-        &self.definition
-    }
-    async fn execute(
-        &self,
-        input: OpaquePayload,
-        context: CallContext,
-    ) -> Result<ToolOutput, ToolError> {
-        if input.format() != "application/json" || input.version() != 1 {
-            return Err(ToolError::new(std::io::Error::other(
-                "unsupported bot tool encoding",
-            )));
-        }
-        if context.cancellation.is_cancelled() {
-            return Err(ToolError::new(any_agent::thread::ThreadError::Cancelled));
-        }
-        let host = self.host.clone();
-        let scope = self.workspace_id.clone();
-        match self.kind {
-            BotToolKind::ListBots => output(
-                &pl_tool_bots::tools::list_bots::ListBots::new(host, scope)
-                    .execute(decode_json(input.content()).map_err(ToolError::new)?, ())
-                    .await
-                    .map_err(ToolError::new)?,
-            ),
-            BotToolKind::ListConversations => output(
-                &pl_tool_bots::tools::list_bot_conversations::ListBotConversations::new(
-                    host, scope,
-                )
-                .execute(decode_json(input.content()).map_err(ToolError::new)?, ())
-                .await
-                .map_err(ToolError::new)?,
-            ),
-            BotToolKind::ReadMessages => output(
-                &pl_tool_bots::tools::read_bot_messages::ReadBotMessages::new(host, scope)
-                    .execute(decode_json(input.content()).map_err(ToolError::new)?, ())
-                    .await
-                    .map_err(ToolError::new)?,
-            ),
-            BotToolKind::SendMessage => output(
-                &pl_tool_bots::tools::send_bot_message::SendBotMessage::new(host, scope)
-                    .execute(
-                        decode_json(input.content()).map_err(ToolError::new)?,
-                        context.call_id,
-                    )
-                    .await
-                    .map_err(ToolError::new)?,
-            ),
-        }
-    }
-}
-fn output(value: &impl serde::Serialize) -> Result<ToolOutput, ToolError> {
-    serde_json::to_value(value)
-        .map(ToolOutput::json)
-        .map_err(ToolError::new)
+    let adapter = prepare_json_tool::<T>(map_context, ToolError::new)?;
+    let registration =
+        prepare_registration(T::NAME, adapter.definition(), ToolCallPolicy::DirectOnly)?;
+    Ok((registration, ToolHandle::new(adapter.attach(tool))))
 }

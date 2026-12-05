@@ -60,12 +60,4 @@ impl<H: BotSessionHost> TypedTool for SendBotMessage<H> {
 }
 
 pub const NAME: &str = "send_bot_message";
-pub const DESCRIPTION: &str = "Send a text message through a project-authorized bot. This is an external write and is not a readonly or programmatic tool.";
-pub fn declaration() -> pl_agent_tool::ToolDefinition {
-    pl_agent_tool::ToolDefinition::json(
-        NAME,
-        DESCRIPTION,
-        pl_agent_tool::typed::input_schema_for::<Args>(),
-    )
-    .expect("static bot definition")
-}
+pub const DESCRIPTION: &str = "Send a text message through a project-authorized bot.\n\nCall this tool directly. The message is sent to an external chat.";

@@ -274,7 +274,7 @@ pub(crate) fn model_steps() -> Vec<Step> {
         item_id: call_id,
         call_id,
         name: "discover_tools",
-        arguments: serde_json::json!({"ids": [id]}).to_string(),
+        arguments: serde_json::json!({"op":"details","ids": [id]}).to_string(),
     };
     let (before, after) = responses_text_and_tool_calls_staged(
         PREVIEW,

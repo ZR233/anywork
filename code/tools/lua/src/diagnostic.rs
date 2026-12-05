@@ -1,0 +1,240 @@
+//! Captures Lua errors while the original stack and host error value still exist.
+use super::{
+    COMMAND_EXAMPLE, InputSource, RAW_ARGUMENT_EXAMPLE, TOOL_RUN_CODE, append_source_excerpt,
+    chunk_location,
+};
+use mlua::{Function, Lua, Table, Value};
+use pl_agent_tool::ToolDiagnostic;
+use serde::{Deserialize, Serialize};
+
+const DIAGNOSTICS: &str = "anywork.program.diagnostics";
+const RUNTIME_SUGGESTION: &str = "Check the expression at the reported line and guard optional fields before use. Use the declared tools or mcp call for business tools. Call task and discover_tools outside Lua.";
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProgramDiagnostic {
+    #[serde(flatten)]
+    pub failure: ToolDiagnostic,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<usize>,
+}
+
+impl std::fmt::Display for ProgramDiagnostic {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "[{}]", self.failure.code)?;
+        if let Some(tool) = &self.tool {
+            write!(f, " {tool}")?;
+        }
+        if let Some(line) = self.line {
+            write!(f, " at Lua line {line}")?;
+        }
+        write!(f, ": {}", self.failure.message)?;
+        if let Some(suggestion) = &self.failure.suggestion {
+            write!(f, "\n{suggestion}")?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for ProgramDiagnostic {}
+
+impl mlua::UserData for ProgramDiagnostic {}
+
+pub(super) fn remember(
+    lua: &Lua,
+    table: &Table,
+    diagnostic: ProgramDiagnostic,
+) -> mlua::Result<()> {
+    // Weak keys tie the metadata to the original error table. Scripts only see the public
+    // fields, and changing or copying those fields does not forge trusted diagnostics.
+    table.raw_set("tool", diagnostic.tool.as_deref())?;
+    lua.named_registry_value::<Table>(DIAGNOSTICS)?
+        .raw_set(table.clone(), lua.create_userdata(diagnostic)?)
+}
+
+pub(super) fn protector(lua: &Lua, raw: bool) -> mlua::Result<Function> {
+    let records = lua.create_table()?;
+    let meta = lua.create_table()?;
+    meta.raw_set("__mode", "k")?;
+    records.set_metatable(Some(meta))?;
+    lua.set_named_registry_value(DIAGNOSTICS, records.clone())?;
+    let handler = lua.create_function(move |lua, value: Value| {
+        let line = (1..)
+            .map_while(|level| {
+                lua.inspect_stack(level, |frame| {
+                    let source = frame.source();
+                    (source.source.as_deref() == Some(TOOL_RUN_CODE))
+                        .then(|| frame.current_line())
+                        .flatten()
+                })
+            })
+            .flatten()
+            .next();
+        let mut diagnostic = match value {
+            Value::Table(table) => match records.raw_get::<Value>(table)? {
+                Value::UserData(data) => data.borrow::<ProgramDiagnostic>()?.clone(),
+                _ => runtime(None, raw),
+            },
+            Value::Error(error) => {
+                if let Some(diagnostic) = error.downcast_ref::<ProgramDiagnostic>() {
+                    diagnostic.clone()
+                } else if error.downcast_ref::<super::ExecutionStop>().is_some() {
+                    return Ok(Value::Error(error));
+                } else {
+                    runtime((!raw).then(|| error.to_string()), raw)
+                }
+            }
+            Value::String(text) => runtime((!raw).then(|| text.to_string_lossy()), raw),
+            _ => runtime(None, raw),
+        };
+        diagnostic.line = diagnostic.line.or(line);
+        Ok(Value::Error(Box::new(mlua::Error::external(diagnostic))))
+    })?;
+    let wrap: Function = lua
+        .load("local xpcall = xpcall; return function(handler) return function(program) return xpcall(program, handler) end end")
+        .eval()?;
+    wrap.call(handler)
+}
+
+pub(super) async fn invoke(protected: &Function, program: Function) -> mlua::Result<Value> {
+    let (ok, value): (bool, Value) = protected.call_async(program).await?;
+    match (ok, value) {
+        (true, value) => Ok(value),
+        (false, Value::Error(error)) => Err(*error),
+        (false, _) => Err(mlua::Error::external(runtime(None, false))),
+    }
+}
+
+fn runtime(message: Option<String>, raw: bool) -> ProgramDiagnostic {
+    let message = message.unwrap_or_else(|| if raw {
+        "Runtime error in args=raw mode (dynamic error text omitted to avoid echoing raw arguments).".into()
+    } else {
+        "Lua raised an error without a text message.".into()
+    });
+    let mut failure = ToolDiagnostic::new("lua_runtime_error", message);
+    failure.suggestion = Some(RUNTIME_SUGGESTION.into());
+    ProgramDiagnostic {
+        failure,
+        tool: None,
+        line: None,
+    }
+}
+
+pub(super) fn json_conversion_error(path: String, error: mlua::Error, raw: bool) -> mlua::Error {
+    let mut diagnostic = runtime((!raw).then(|| error.to_string()), raw);
+    diagnostic.failure.code = "invalid_json_value".into();
+    if !raw && path != "." {
+        diagnostic.failure.path = Some(path);
+    }
+    diagnostic.failure.suggestion = Some(
+        "Use JSON-compatible values. Lua text sent to JSON must be valid UTF-8; use utf8.offset before truncating it. Encode binary data before converting it to JSON.".into(),
+    );
+    mlua::Error::external(diagnostic)
+}
+
+pub(super) fn host_failure(
+    tool: &str,
+    mut failure: ToolDiagnostic,
+    raw: bool,
+) -> ProgramDiagnostic {
+    if raw {
+        failure.path = None;
+        failure.message = "Tool call failed in args=raw mode (dynamic error text omitted to avoid echoing raw arguments).".into();
+    }
+    failure.suggestion.get_or_insert_with(|| {
+        "Inspect the failure and the child task receipt before retrying.".into()
+    });
+    ProgramDiagnostic {
+        failure,
+        tool: Some(tool.into()),
+        line: None,
+    }
+}
+
+pub(super) fn capture(
+    code: &str,
+    error: mlua::Error,
+    source: &InputSource,
+) -> (String, Option<ProgramDiagnostic>) {
+    if let Some(stop) = error.downcast_ref::<super::ExecutionStop>() {
+        return (stop.to_string(), None);
+    }
+    let raw = matches!(source, InputSource::RawText(Some(_)));
+    let syntax = matches!(error, mlua::Error::SyntaxError { .. });
+    let mut diagnostic = if let Some(diagnostic) = error.downcast_ref::<ProgramDiagnostic>() {
+        diagnostic.clone()
+    } else if syntax {
+        // Lua only parses the source chunk, with named raw argument bodies already removed.
+        let message = error.to_string();
+        let line = match &error {
+            mlua::Error::SyntaxError { message, .. } => message
+                .lines()
+                .next()
+                .and_then(chunk_location)
+                .map(|(line, _)| line),
+            _ => None,
+        };
+        let suggestion = match source {
+            InputSource::RawText(_) => format!(
+                "Repair the Lua syntax near the token. Use key=value inside tables, check for a missing }} and check [[...]] / [=[...]=] delimiters. For text with escapes, use a named raw argument:\n{RAW_ARGUMENT_EXAMPLE}"
+            ),
+            InputSource::StructuredWorker { .. } => format!(
+                "Repair the Lua syntax near the token. Lua table fields use key=value, for example stderr=r.stderr. Pass structured arguments in the JSON args object with return tools.<name>(args). Shell example: {COMMAND_EXAMPLE}"
+            ),
+        };
+        let mut failure = ToolDiagnostic::new("lua_syntax_error", message);
+        failure.suggestion = Some(suggestion);
+        ProgramDiagnostic {
+            failure,
+            tool: None,
+            line,
+        }
+    } else {
+        runtime((!raw).then(|| error.to_string()), raw)
+    };
+    let mut text = if syntax {
+        "Lua compilation error".to_owned()
+    } else {
+        "Lua runtime error".to_owned()
+    };
+    if let Some(line) = diagnostic.line {
+        text.push_str(&format!(" at line {line}"));
+    }
+    text.push_str(if syntax {
+        "; 0 child operations started. Lua parsing failed before any tool started.\n"
+    } else {
+        "; earlier child operations may have completed.\n"
+    });
+    if let Some(tool) = &diagnostic.tool {
+        text.push_str(&format!("Tool {tool} ({}): ", diagnostic.failure.code));
+    }
+    text.push_str(&diagnostic.failure.message);
+    if let Some(path) = &diagnostic.failure.path {
+        text.push_str(&format!("\nField: {path}"));
+    }
+    if let Some(suggestion) = &diagnostic.failure.suggestion {
+        text.push('\n');
+        text.push_str(suggestion);
+    }
+    if let Some(line) = diagnostic.line {
+        append_source_excerpt(&mut text, code, line);
+    }
+    text.push_str(if syntax {
+        "\nRepair the program and resubmit explicitly."
+    } else {
+        "\nInspect earlier results before resubmitting the Program; do not repeat completed side effects."
+    });
+    // Retain the full error once. The structured summary also reaches the model separately.
+    const SUMMARY_MESSAGE_BYTES: usize = 2048;
+    if diagnostic.failure.message.len() > SUMMARY_MESSAGE_BYTES {
+        diagnostic.failure.message =
+            pl_output::bounded_text(&diagnostic.failure.message, SUMMARY_MESSAGE_BYTES, 0).text;
+        diagnostic
+            .failure
+            .message
+            .push_str("… [error text truncated]");
+    }
+    (text, Some(diagnostic))
+}

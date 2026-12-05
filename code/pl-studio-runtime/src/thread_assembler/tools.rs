@@ -240,16 +240,8 @@ impl StudioThreadTools {
             pl_tool::bots::BotToolKind::ReadMessages,
             pl_tool::bots::BotToolKind::SendMessage,
         ] {
-            let definition = kind.declaration();
-            let declaration =
-                prepare_registration(definition.name(), &definition, ToolCallPolicy::DirectOnly)?;
-            let tool = pl_tool::bots::ThreadBotTool::new(
-                host.clone(),
-                kind,
-                workspace_id.clone(),
-                definition,
-            );
-            self.registrations.push(tool.registration(declaration));
+            let (declaration, tool) = kind.prepare(host.clone(), workspace_id.clone())?;
+            self.registrations.push(declaration.attach(tool));
         }
         Ok(self)
     }
@@ -871,7 +863,7 @@ mod tests {
             let (tool, args) = match attempt.as_str() {
                 "root" | "child" | "review" => (
                     "discover_tools",
-                    json!({"ids":["apply_patch","show_files","view_image","request_user_input","submit_report"]}),
+                    json!({"op":"details","ids":["apply_patch","show_files","view_image","request_user_input","submit_report"]}),
                 ),
                 "direct-patch" => (
                     "apply_patch",

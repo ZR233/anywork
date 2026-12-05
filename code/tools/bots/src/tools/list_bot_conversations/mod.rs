@@ -52,11 +52,3 @@ impl<H: BotSessionHost> TypedTool for ListBotConversations<H> {
 
 pub const NAME: &str = "list_bot_conversations";
 pub const DESCRIPTION: &str = "List group chats the bot belongs to and locally observed direct chats. Pagination cursor is bound to the bot.";
-pub fn declaration() -> pl_agent_tool::ToolDefinition {
-    pl_agent_tool::ToolDefinition::json(
-        NAME,
-        DESCRIPTION,
-        pl_agent_tool::typed::input_schema_for::<Args>(),
-    )
-    .expect("static bot definition")
-}

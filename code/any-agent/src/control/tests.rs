@@ -35,13 +35,19 @@ fn ordinary_report_preserves_text_without_review_or_turn_control() {
 #[tokio::test]
 async fn discovery_pages_programs_and_rejects_a_cursor_from_another_query() {
     use discover_tools::{DiscoverTools, DiscoveryInput};
+    let long_description = format!("{}\n\nComplete details.", "查".repeat(125));
     let tool = |id: &str, name: &str, exposure, execution| {
+        let description = if id == "z.lookup" {
+            long_description.as_str()
+        } else {
+            "Look up a value\n\nPass the registered lookup key."
+        };
         ToolCatalogEntry {
         instance_id: uuid::Uuid::new_v4(),
         declaration: Arc::new(ModelToolDeclaration {
             tool_id: id.into(),
             definition: ToolDefinition::json(
-                name, "Look up a value",
+                name, description,
                 json!({"type":"object","properties":{"value":{"type":"string"}},"required":["value"]}),
             ).unwrap().with_output_schema(json!({"type":"integer"})).unwrap(),
             allow_programmatic: false,
@@ -102,6 +108,10 @@ async fn discovery_pages_programs_and_rejects_a_cursor_from_another_query() {
         .await
         .unwrap();
     assert_eq!(second.data().unwrap()["tools"][0]["id"], json!("z.lookup"));
+    assert_eq!(
+        second.data().unwrap()["tools"][0]["summary"],
+        json!(format!("{}…", "查".repeat(119)))
+    );
     assert_eq!(second.data().unwrap()["nextCursor"], json!(null));
     let error = DiscoverTools
         .execute(
@@ -119,7 +129,12 @@ async fn discovery_pages_programs_and_rejects_a_cursor_from_another_query() {
     let details = DiscoverTools
         .execute(
             DiscoveryInput::Details {
-                ids: vec!["a.lookup".into(), "run_code".into(), "a.lookup".into()],
+                ids: vec![
+                    "a.lookup".into(),
+                    "run_code".into(),
+                    "a.lookup".into(),
+                    "z.lookup".into(),
+                ],
             },
             context,
         )
@@ -127,7 +142,7 @@ async fn discovery_pages_programs_and_rejects_a_cursor_from_another_query() {
         .unwrap();
     assert!(details.revealed_tools().is_empty());
     let details = details.data().unwrap();
-    assert_eq!(details["tools"].as_array().unwrap().len(), 1);
+    assert_eq!(details["tools"].as_array().unwrap().len(), 2);
     assert_eq!(details["unavailableIds"], json!(["run_code"]));
     let lookup = &details["tools"][0];
     assert_eq!(lookup["id"], json!("a.lookup"));
@@ -135,4 +150,5 @@ async fn discovery_pages_programs_and_rejects_a_cursor_from_another_query() {
     assert_eq!(lookup["outputSchema"], json!({"type":"integer"}));
     assert_eq!(lookup["parallel"], json!(true));
     assert_eq!(lookup["execution"], json!("spawned"));
+    assert_eq!(details["tools"][1]["description"], json!(long_description));
 }

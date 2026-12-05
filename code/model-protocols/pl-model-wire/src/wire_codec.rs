@@ -95,7 +95,11 @@ pub trait WireCodec: Send + Sync + std::fmt::Debug {
     fn encode_http_request(&self, input: EncodeHttpRequestInput<'_>)
     -> Result<PreparedHttpRequest>;
 
-    fn new_stream_decoder(&self, api: WireApi) -> Box<dyn WireStreamDecoder>;
+    fn new_stream_decoder(
+        &self,
+        api: WireApi,
+        request_body: &serde_json::Map<String, serde_json::Value>,
+    ) -> Box<dyn WireStreamDecoder>;
 }
 
 /// Stateful per-attempt SSE frame decoder producing canonical stream events.

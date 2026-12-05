@@ -10,7 +10,11 @@ pub struct LspCapabilitiesInput {}
 pub fn lsp_capabilities_definition() -> ToolDefinition {
     ToolDefinition::json(
         "lsp_capabilities",
-        "List language IDs, query operations and readiness for this workspace.",
+        const {
+            pl_agent_tool::checked_tool_description(
+                "List language IDs, query operations and readiness for this workspace.",
+            )
+        },
         pl_agent_tool::typed::input_schema_for::<LspCapabilitiesInput>(),
     )
     .expect("static tool definition")

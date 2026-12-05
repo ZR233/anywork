@@ -353,15 +353,15 @@ fn question_result_id(raw: &Value) -> Option<&str> {
 fn reported_result_values(raw: &Value) -> impl Iterator<Item = &Value> {
     [
         "",
-        "/result",
-        "/structuredContent/result",
-        "/result/structuredContent/result",
-        "/result/result/structuredContent/result",
-        "/_meta/io.anywork~1partialResult/structuredContent/result",
-        "/result/_meta/io.anywork~1partialResult/structuredContent/result",
+        "/structuredContent",
+        "/result/structuredContent",
+        "/result/result/structuredContent",
+        "/_meta/io.anywork~1partialResult/structuredContent",
+        "/result/_meta/io.anywork~1partialResult/structuredContent",
     ]
     .into_iter()
     .filter_map(|path| raw.pointer(path))
+    .flat_map(|payload| [Some(payload), payload.get("result")].into_iter().flatten())
 }
 
 fn reported_query_task_id(value: &Value) -> Option<&str> {

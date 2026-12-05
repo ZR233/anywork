@@ -1,6 +1,7 @@
 //! Managed final child close: permanent execution seal, real joins/save ACKs, one owned worktree.
 use super::{
-    CloseStorage, EntryPurpose, SessionRuntime, ThreadAssemblyError, owner::StudioSessionOwner,
+    CloseStorage, EntryPurpose, SessionRuntime, ThreadAssemblyError,
+    agent_evaluation::EvaluationAdmission, owner::StudioSessionOwner,
 };
 use crate::studio::agent_close::state_error;
 use any_agent::{
@@ -9,7 +10,7 @@ use any_agent::{
 };
 use anyhow::{Context, Result, ensure};
 use pl_tool::collaboration::control::{AgentCloseOutcome, AgentCloseResult, AgentWorktreeCleanup};
-use pl_tool::collaboration::thread::{AgentCloseOptions, WorkspaceRelease};
+use pl_tool::collaboration::thread::{AgentCloseOptions, CloseEvaluation, WorkspaceRelease};
 use std::{collections::BTreeMap, sync::Arc};
 
 impl StudioSessionOwner {
@@ -30,11 +31,29 @@ impl StudioSessionOwner {
             root.parent_agent_id.is_none(),
             "close caller must be an active root"
         );
+        let evaluation = match options.evaluation {
+            CloseEvaluation::Record(evaluation) => {
+                evaluation.validate()?;
+                ensure!(
+                    self.direct_child(&caller, &target)?,
+                    "only direct Native children can be evaluated; set skipEvaluation to close this descendant"
+                );
+                Some(crate::EvaluateAgentRequest {
+                    target: target.clone(),
+                    evaluation,
+                })
+            }
+            CloseEvaluation::Skip => None,
+        };
         if self
             .events
             .agent_execution_identity(&target)
             .is_some_and(|(_, binding, _)| matches!(binding, crate::AgentBinding::Acp(_)))
         {
+            ensure!(
+                evaluation.is_none(),
+                "ACP children do not have a frozen Native model for evaluation; set skipEvaluation to close"
+            );
             let operation = owner.agent_operation(&target).await;
             let _seal = owner.seal_agent_operation(&target);
             let mut result = self
@@ -69,6 +88,7 @@ impl StudioSessionOwner {
             return Ok(AgentCloseOutcome {
                 target: target_identity.agent_id.to_string(),
                 agents: vec![result],
+                evaluation: None,
                 error,
             });
         }
@@ -105,6 +125,22 @@ impl StudioSessionOwner {
         let _seals = owner
             .seal_agent_close(&targets, WorkspaceRelease::Preserve)
             .await?;
+        // The admission seal blocks new work while the evaluator checks the latest Turn.
+        // Evaluation failure releases the seal before there is any durable close intent.
+        let evaluation = match evaluation {
+            Some(request) => {
+                let receipt = if self.store.agent_close(&target).await?.is_some() {
+                    self.store
+                        .replay_agent_evaluation(&caller, &request)
+                        .await?
+                } else {
+                    self.evaluate_final(&owner, &caller, request, EvaluationAdmission::Closing)
+                        .await?
+                };
+                Some(receipt)
+            }
+            None => None,
+        };
         let mut failures = Vec::new();
         let mut facts = targets
             .iter()
@@ -197,6 +233,7 @@ impl StudioSessionOwner {
                     })
                 })
                 .collect(),
+            evaluation,
             error: (!failures.is_empty())
                 .then(|| state_error(&anyhow::anyhow!("{}", failures.join("; ")))),
         })

@@ -158,11 +158,10 @@ impl<B: CommandBackend> ThreadExecTool<B> {
 
     /// Owner uses this pure validator before Process registration and side effects.
     pub fn validate_input(input: &OpaquePayload) -> Result<String, ToolError> {
-        if input.format() != "application/json" || input.version() != 1 {
-            return Err(ToolError::new(ExecFailure::InvalidInput));
-        }
-        let input = super::parse_and_validate_exec_input(input.content())
-            .map_err(super::ExecInputError::into_tool_error)?;
+        let input = super::parse_and_validate_exec_input(
+            any_agent::binding::json_input_text(input).map_err(ToolError::new)?,
+        )
+        .map_err(super::ExecInputError::into_tool_error)?;
         Ok(input
             .as_input()
             .domain
@@ -298,8 +297,6 @@ pub enum ExecFailure {
     /// The process and capture completed; its nonzero status is business output.
     #[error("command did not complete successfully: Command exited with code {exit_code}")]
     NonzeroExit { exit_code: i32 },
-    #[error("exec requires application/json@1 with valid process arguments")]
-    InvalidInput,
     #[error("command did not complete successfully: {0}")]
     Process(String),
     #[error("command output capture failed: {}", .0.message())]
@@ -336,8 +333,10 @@ impl<B: CommandBackend> pl_agent_tool::Tool for ThreadExecTool<B> {
         input: OpaquePayload,
         context: crate::invocation::WorkspaceInvocation,
     ) -> Result<ToolOutput, ToolError> {
-        let validated = super::parse_and_validate_exec_input(input.content())
-            .map_err(super::ExecInputError::into_tool_error)?;
+        let validated = super::parse_and_validate_exec_input(
+            any_agent::binding::json_input_text(&input).map_err(ToolError::new)?,
+        )
+        .map_err(super::ExecInputError::into_tool_error)?;
         let input = validated.as_input();
         let requested = input.domain.as_deref();
         let native = context

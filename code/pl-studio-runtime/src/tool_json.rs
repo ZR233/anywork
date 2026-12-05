@@ -11,17 +11,9 @@ pub(crate) struct JsonToolInput<'a>(&'a str);
 
 impl<'a> JsonToolInput<'a> {
     pub(crate) fn new(input: &'a OpaquePayload) -> Result<Self, ToolError> {
-        if input.format() != "application/json" || input.version() != 1 {
-            return Err(ToolError::new(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                format!(
-                    "unsupported input payload {} v{}",
-                    input.format(),
-                    input.version()
-                ),
-            )));
-        }
-        Ok(Self(input.content()))
+        any_agent::binding::json_input_text(input)
+            .map(Self)
+            .map_err(ToolError::new)
     }
 
     pub(crate) fn decode<T: DeserializeOwned>(&self) -> Result<T, ToolError> {

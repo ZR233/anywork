@@ -5378,7 +5378,6 @@ impl SuspendedPlanCheckpoint {
         ensure!(
             terminals.next().is_none()
                 && terminal["id"] == self.program_id
-                && terminal["resultRef"] == self.program_id
                 && terminal["kind"] == "program"
                 && terminal["status"] == "interrupted",
             "unexpected recovered Plan Program terminal: {terminal}"
