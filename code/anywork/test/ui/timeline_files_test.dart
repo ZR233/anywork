@@ -135,6 +135,9 @@ BodyRef fileReference(
   databaseId: 'db',
   ownerEventId: 'files-call',
   bodyKey: bodyKey,
+  logicalKey: bodyKey == 'tool.output-artifacts'
+      ? null
+      : 'tool.output-artifacts',
   bodyId: bodyId,
   role: 'attachment',
   byteLength: utf8.encode(receipt).length,
@@ -853,43 +856,47 @@ void main() {
                   },
               child: FileReadingScope(
                 onOpen: (request) => opened = request,
-                child: HistoricalWorkMemberView(
-                  head: WorkMemberHead(
-                    reference: 'member',
-                    id: member.id,
-                    firstSeq: 5,
-                    kind: ToolMemberHead(
-                      callId: member.callId,
-                      toolName: member.toolName,
-                      status: status,
-                      presentationContract: member.presentationContract,
-                      preview: const {'hasOutputArtifacts': true},
+                child: SizedBox(
+                  width: 650,
+                  child: HistoricalWorkMemberView(
+                    head: WorkMemberHead(
+                      reference: 'member',
+                      id: member.id,
+                      firstSeq: 5,
+                      kind: ToolMemberHead(
+                        callId: member.callId,
+                        toolName: member.toolName,
+                        status: status,
+                        presentationContract: member.presentationContract,
+                        preview: const {'hasOutputArtifacts': true},
+                      ),
                     ),
-                  ),
-                  read: (_, _, _) async => WorkMemberDetail(
-                    member: member,
-                    latest: WorkMemberStage(
-                      seq: 5,
-                      eventId: 'event',
-                      contract: 'anywork.event/1',
-                      data: ReferencedEventContent(dataBody),
+                    read: (_, _, _) async => WorkMemberDetail(
+                      member,
+                      latest: WorkMemberStage(
+                        seq: 5,
+                        eventId: 'event',
+                        contract: 'anywork.event/1',
+                        data: ReferencedEventContent(dataBody),
+                        contents: [fileBody],
+                      ),
                     ),
+                    readCatalog: (_, _) async => TimelineContentPage(const []),
+                    initiallyExpanded: true,
+                    isDisplayActive: () => true,
+                    attachmentBuilder: (item) {
+                      shown = item;
+                      return TimelineAttachmentsConnector(
+                        item: item,
+                        resources: resources,
+                        readAttachment: (attachmentId) async {
+                          expect(attachmentId, 'a');
+                          return Uint8List.fromList(utf8.encode(original));
+                        },
+                        isActive: () => true,
+                      );
+                    },
                   ),
-                  readCatalog: (_, _) async => TimelineContentPage(const []),
-                  initiallyExpanded: true,
-                  isDisplayActive: () => true,
-                  attachmentBuilder: (item) {
-                    shown = item;
-                    return TimelineAttachmentsConnector(
-                      item: item,
-                      resources: resources,
-                      readAttachment: (attachmentId) async {
-                        expect(attachmentId, 'a');
-                        return Uint8List.fromList(utf8.encode(original));
-                      },
-                      isActive: () => true,
-                    );
-                  },
                 ),
               ),
             ),
@@ -898,7 +905,7 @@ void main() {
         await pumpClientUntil(
           tester,
           () => find.text('notes.md').evaluate().isNotEmpty,
-          'real show_files adapter and receipt',
+          'real show_files adapter and receipt for $status, oversized=$oversized',
         );
         expect(shown?.publicStatus, status);
         expect(shown?.body('tool.output-artifacts')?.feedReference, fileBody);
@@ -909,7 +916,12 @@ void main() {
           expect(shown?.data, data);
         }
         expect(find.text('file missing'), findsOneWidget);
-        await tester.tap(find.byIcon(Icons.article_outlined));
+        await tester.tap(
+          find.descendant(
+            of: find.byType(TimelineAttachmentsConnector),
+            matching: find.byIcon(Icons.article_outlined),
+          ),
+        );
         expect(opened?.filename, 'notes.md');
         await tester.pumpWidget(app(FileReadingPanel(request: opened!)));
         await pumpClientUntil(
