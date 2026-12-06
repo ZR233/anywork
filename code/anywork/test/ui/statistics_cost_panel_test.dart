@@ -158,7 +158,7 @@ void main() {
       expect(find.text('Unknown'), findsNothing);
       // Diagnostics stay folded until explicitly requested.
       expect(find.text('Ledger update pending'), findsNothing);
-      await tester.tap(find.text('Pricing coverage'));
+      await tester.tap(find.text('Ledger diagnostics'));
       await tester.pumpAndSettle();
       expect(find.text('Ledger update pending'), findsOneWidget);
       expect(tester.takeException(), isNull);
@@ -255,7 +255,19 @@ void main() {
       expect(find.text('historical-agent'), findsOneWidget);
       expect(find.text('Main'), findsOneWidget);
       expect(find.text('↳'), findsOneWidget);
-      expect(find.text('review · model-a'), findsOneWidget);
+      final child = find.byKey(const ValueKey('USD/session/child'));
+      // The role and model are separately legible on the same child row.
+      final childRow = find.ancestor(
+        of: find.text('Review task'),
+        matching: child,
+      );
+      expect(childRow, findsOneWidget);
+      for (final label in ['review', 'model-a']) {
+        expect(
+          find.descendant(of: childRow, matching: find.text(label)),
+          findsOneWidget,
+        );
+      }
       expect(tester.takeException(), isNull);
     },
   );

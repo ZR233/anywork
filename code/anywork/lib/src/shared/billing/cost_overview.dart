@@ -757,6 +757,7 @@ class _CostBarRow extends StatelessWidget {
     final row = entry.row;
     final tabular = const [FontFeature.tabularFigures()];
     final coverage = _recordCoverage(entry.totals.coverage);
+    final amount = costMoneyLabel(context, currency, entry.amount.knownAmount);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -768,122 +769,103 @@ class _CostBarRow extends StatelessWidget {
             child: Column(
               spacing: 4,
               children: [
-                LayoutBuilder(
-                  builder: (context, constraints) {
-                    final amount = costMoneyLabel(
-                      context,
-                      currency,
-                      entry.amount.knownAmount,
-                    );
-                    final coverageLabel =
-                        showInlineCoverage && coverage.total > 0
-                        ? Text(
-                            l10n.costCoverage(
-                              '${coverage.known}',
-                              '${coverage.total}',
-                            ),
-                            style: theme.textTheme.labelSmall?.copyWith(
-                              color: colors.onSurfaceVariant,
-                              fontFeatures: tabular,
-                            ),
-                          )
-                        : null;
-                    final coverageFits = constraints.maxWidth >= 360;
-                    return Column(
-                      crossAxisAlignment: CrossAxisAlignment.end,
-                      spacing: 2,
-                      children: [
-                        Row(
-                          spacing: 8,
-                          children: [
-                            Expanded(
-                              child: Row(
-                                spacing: 4,
-                                children: [
-                                  if (row.indented)
-                                    Text(
-                                      '↳',
-                                      style: theme.textTheme.bodySmall
-                                          ?.copyWith(
-                                            color: colors.onSurfaceVariant,
-                                          ),
-                                    ),
-                                  if (row.primary)
-                                    _CostTag(
-                                      text: l10n.costMainAgentBadge,
-                                      color: colors.primary,
-                                      prominent: true,
-                                    )
-                                  else if (row.role case final role?)
-                                    Flexible(
-                                      child: _CostTag(
-                                        text: role,
-                                        color: colors.tertiary,
-                                      ),
-                                    ),
-                                  Flexible(
-                                    flex: 3,
-                                    child: Text(
-                                      row.label,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: theme.textTheme.bodyMedium,
-                                    ),
-                                  ),
-                                  if (row.tag case final tag?)
-                                    Flexible(
-                                      flex: 2,
-                                      child: Text(
-                                        tag,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: theme.textTheme.bodySmall
-                                            ?.copyWith(
-                                              color: colors.onSurfaceVariant,
-                                            ),
-                                      ),
-                                    ),
-                                ],
-                              ),
-                            ),
-                            if (coverageFits && coverageLabel != null)
-                              coverageLabel,
+                Row(
+                  spacing: 8,
+                  children: [
+                    Expanded(
+                      flex: 3,
+                      child: Row(
+                        spacing: 4,
+                        children: [
+                          if (row.indented)
                             Text(
-                              '${costSharePercent(entry.amount.knownAmount, total)}%',
-                              style: theme.textTheme.labelSmall?.copyWith(
+                              '↳',
+                              style: theme.textTheme.bodySmall?.copyWith(
                                 color: colors.onSurfaceVariant,
-                                fontFeatures: tabular,
                               ),
                             ),
-                            ConstrainedBox(
-                              constraints: BoxConstraints(
-                                minWidth: 56,
-                                maxWidth:
-                                    constraints.maxWidth.clamp(224.0, 448.0) /
-                                    4,
+                          if (row.primary)
+                            _CostTag(
+                              text: l10n.costMainAgentBadge,
+                              color: colors.primary,
+                              prominent: true,
+                            )
+                          else if (row.role case final role?)
+                            Flexible(
+                              child: _CostTag(
+                                text: role,
+                                color: colors.tertiary,
                               ),
-                              child: Tooltip(
-                                message: amount,
-                                excludeFromSemantics: true,
-                                child: Text(
-                                  amount,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  textAlign: TextAlign.end,
-                                  style: theme.textTheme.bodyMedium?.copyWith(
-                                    fontWeight: FontWeight.w600,
-                                    fontFeatures: tabular,
-                                  ),
+                            ),
+                          Flexible(
+                            flex: 3,
+                            child: Text(
+                              row.label,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.bodyMedium,
+                            ),
+                          ),
+                          if (row.tag case final tag?)
+                            Flexible(
+                              flex: 2,
+                              child: Text(
+                                tag,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: colors.onSurfaceVariant,
                                 ),
                               ),
                             ),
-                          ],
+                        ],
+                      ),
+                    ),
+                    if (showInlineCoverage && coverage.total > 0)
+                      Flexible(
+                        flex: 2,
+                        child: Text(
+                          l10n.costCoverage(
+                            '${coverage.known}',
+                            '${coverage.total}',
+                          ),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          textAlign: TextAlign.end,
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: colors.onSurfaceVariant,
+                            fontFeatures: tabular,
+                          ),
                         ),
-                        if (!coverageFits && coverageLabel != null)
-                          coverageLabel,
-                      ],
-                    );
-                  },
+                      ),
+                    Text(
+                      '${costSharePercent(entry.amount.knownAmount, total)}%',
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: colors.onSurfaceVariant,
+                        fontFeatures: tabular,
+                      ),
+                    ),
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(
+                        minWidth: 56,
+                        maxWidth: 104,
+                      ),
+                      child: Tooltip(
+                        message: amount,
+                        excludeFromSemantics: true,
+                        child: Text(
+                          amount,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          textAlign: TextAlign.end,
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            fontWeight: FontWeight.w600,
+                            fontFeatures: tabular,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
                 Container(
                   height: 6,
