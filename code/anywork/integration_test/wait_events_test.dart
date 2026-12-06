@@ -139,6 +139,8 @@ void main() {
         of: find.byType(LiveStatusSurfaceView),
         matching: find.byKey(const ValueKey('conversation-activity')),
       );
+      Finder backgroundTaskRow(String? taskId) =>
+          find.byKey(ValueKey('agent-info-background-task:$taskId'));
       await _until(
         tester,
         () {
@@ -153,15 +155,7 @@ void main() {
             return false;
           }
           process = running;
-          return find
-                      .byKey(
-                        ValueKey(
-                          'agent-info-background-task:${process.taskId}',
-                        ),
-                      )
-                      .evaluate()
-                      .length ==
-                  1 &&
+          return backgroundTaskRow(process.taskId).evaluate().length == 1 &&
               statusActivity.evaluate().isEmpty;
         },
         'Idle hides detached process in status bar and shows it in Agent Info sidebar',
@@ -176,16 +170,28 @@ void main() {
               .byKey(const ValueKey('agent-info-background-tasks'))
               .evaluate()
               .length;
+          final processRows = current?.tools.active
+              .where((task) => task.kind == ThreadActivityTaskKind.process)
+              .map((task) => backgroundTaskRow(task.taskId).evaluate().length)
+              .join(', ');
+          final live = graph.timeline.liveStatus.value;
+          final presented = tester
+              .widgetList<LiveStatusSurfaceView>(
+                find.byType(LiveStatusSurfaceView),
+              )
+              .map((surface) => surface.state.runtimeType)
+              .join(', ');
           return 'activity=${current?.kind.name} tasks=[$tasks] '
-              'sidebarSections=$sections statusBars=${statusActivity.evaluate().length}';
+              'sidebarSections=$sections processRows=[$processRows] '
+              'livePhase=${live?.snapshot.phase.runtimeType} '
+              'liveRevision=${live?.snapshot.revision} '
+              'presented=[$presented] statusBars=${statusActivity.evaluate().length}';
         },
       );
       expect(process.originTurnId, started.turnId);
       expect(process.originProgramId, isNotEmpty);
       expect(process.domain, 'workspace');
-      final processRow = find.byKey(
-        ValueKey('agent-info-background-task:${process.taskId}'),
-      );
+      final processRow = backgroundTaskRow(process.taskId);
       expect(processRow, findsOneWidget);
       expect(statusActivity, findsNothing);
 

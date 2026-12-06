@@ -508,9 +508,15 @@ void main() {
         );
         await tester.ensureVisible(threadRow);
         await pointer.moveTo(tester.getCenter(threadRow));
-        await tester.pump();
 
-        await tester.tap(menuTrigger());
+        // Keep the hover and click in the same desktop input mode so opening
+        // the menu does not resize the sidebar rows under its anchor.
+        final deleteMenuTrigger = menuTrigger().hitTestable();
+        await scene.until(
+          () => deleteMenuTrigger.evaluate().length == 1,
+          'thread menu trigger receives pointer events',
+        );
+        await tester.tap(deleteMenuTrigger, kind: ui.PointerDeviceKind.mouse);
         final deleteAction = find
             .byKey(StudioDriverKeys.deleteThread(deletedThreadId))
             .hitTestable();
@@ -518,7 +524,7 @@ void main() {
           () => deleteAction.evaluate().length == 1,
           'thread menu delete action receives pointer events',
         );
-        await tester.tap(deleteAction);
+        await tester.tap(deleteAction, kind: ui.PointerDeviceKind.mouse);
         final dialog = find.byKey(
           StudioDriverKeys.deleteThreadDialog(deletedThreadId),
         );

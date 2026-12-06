@@ -2346,6 +2346,20 @@ fn live_status_tool_progress_preserves_arguments_across_failed_completion() -> R
         }
         other => panic!("expected Working, got {other:?}"),
     }
+
+    let ended = CoreLiveEvent::RunActivity { execution: None };
+    let late_progress = CoreLiveEvent::ToolProgress {
+        task_id: "task-sed".into(),
+        call_id: "call-sed".into(),
+        tool_id: "exec".into(),
+        progress,
+    };
+    let idle = layer.on_live_event(&ended).unwrap();
+    assert!(matches!(idle.phase, LiveStatusPhase::Idle));
+    assert!(layer.on_live_event(&late_progress).is_none());
+    assert!(matches!(layer.snapshot().phase, LiveStatusPhase::Idle));
+    let rebased = layer.replace_from_baseline(&[ended, late_progress]);
+    assert!(matches!(rebased.phase, LiveStatusPhase::Idle));
     Ok(())
 }
 

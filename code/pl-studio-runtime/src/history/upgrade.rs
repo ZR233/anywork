@@ -855,8 +855,19 @@ async fn schema25_identity(db: &DatabaseConnection, thread_id: &str) -> Result<S
 }
 
 async fn history_table_rows(db: &impl ConnectionTrait) -> Result<BTreeMap<String, u64>> {
+    count_history_table_rows(
+        db,
+        &["history_events", "history_bodies", "history_body_chunks"],
+    )
+    .await
+}
+
+async fn count_history_table_rows(
+    db: &impl ConnectionTrait,
+    tables: &[&str],
+) -> Result<BTreeMap<String, u64>> {
     let mut counts = BTreeMap::new();
-    for table in ["history_events", "history_bodies", "history_body_chunks"] {
+    for &table in tables {
         let row = db
             .query_one_raw(statement(
                 &format!("SELECT COUNT(*) AS c FROM {table}"),

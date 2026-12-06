@@ -47,11 +47,13 @@ flowchart TD
 3. **展示类／边界事件天然切分工作组，脱离进程不在非 `Working` 态展示**：任意展示类信号（`TextStreamStarted` / `TextStreamDelta`、`CompactionStarted`、`ModelRecovery`、`RunActivity(Stopping)`）或持久化 `timeline_role = 2`（`Boundary`）到达时，立即切换对应相位并清空前序 `Working` 容器，无需等待在途工具全部收齐终态；脱离前序 Turn 仍在后台运行的 `Process`（`exec`）在 `Idle` / `Streaming` / `Compacting` / `Reconnecting` / `Stopping` 相位下**不在实时状态栏单独展示**，避免打断状态栏互斥切换，并在下次重新进入 `Working` 时自动回到当前 `Working` 工作组内展示（同时长期常驻于智能体详情右侧栏「后台任务」分区，随当前运行中子线程列表一并供随时查看与跳转）。
 4. **`Stopping` 锁存与归零**：执行阶段进入停止中即切入 `Stopping` 并锁存，屏蔽迟到的推理/工具/文本增量，直到执行彻底结束（`RunActivity(None)`、`TurnEnded`、`RunEnded` 或 `TurnReceiptRecorded`）归位 `Idle`。
 
+`ToolProgress` 只更新已经开启的 `Working` 容器，不创建或恢复前台生命周期。执行结束后的迟到进度，以及空闲基线中仍存活后台任务的进度，都不能重新打开 `Working`；实时事件与基线回放遵循同一规则，后台任务原事实及智能体详情中的可见性不受影响。
+
 ```mermaid
 stateDiagram-v2
     [*] --> Idle
 
-    Idle --> Working : RunActivity(active) / TurnStarted / InputAccepted / ReasoningDelta / ToolProgress / 活跃 Work
+    Idle --> Working : RunActivity(active) / TurnStarted / InputAccepted / ReasoningDelta / 活跃 Work
     Idle --> Compacting : CompactionStarted (手动压缩)
     Idle --> Stopping : RunActivity(Stopping)
 
@@ -89,7 +91,7 @@ Flutter 侧只依据上述快照配合权威待决交互与存储状态投影为
 
 运行时根据 `run_code` 实际调用和返回的结果判断外层输出是否可以收起；对于经原生可空投影进入 Lua 视图的子工具结果，转发等价比对以投影后的 Lua 视图为准，无法证明等价时安全退化为不转发。仅转交子调用结果的成功 Program 可在终态输出描述中提供 `forwardedCallIds`。实时与历史工作组共用展示规则。对应调用均可在当前成员页确认、都已结束且可展示时，外层详情收进显示顺序里的第一项操作。跨页的外层记录保留独立条目。每项操作保留自己的行与状态。独立输出、失败、进行中、跨组或缺少可靠关联的外层记录有自己的条目。工具调用及原始结果仍各自保存。
 
-普通问答沿同一回执交付原问题、选项和实际回答。Lua Program 保留透传结果及其子调用身份，界面据此避免重复展示。公开资源窗口读取接口 `read_resource_window(thread_id, resource_id, offset, max_bytes)` 直接从会话 `FileResourceStore`（`resources/<sha256>`）按范围读取，首次读取校验 SHA-256 并缓存在共享内存集合中；公开查询严格拒绝非法 `resourceId`、跨线程访问及仅由 `timeline_role = 0 (hidden)` 事件（含内部 Native 执行回执 `native.tool-task.v2.receiptRef`）引用的资源。
+普通问答沿同一回执交付原问题、选项和实际回答。Lua Program 保留透传结果及其子调用身份，界面据此避免重复展示。公开资源窗口读取接口 `read_resource_window(thread_id, resource_id, offset, max_bytes)` 按范围读取已获本线程授权的资源；资源引用、读取校验与授权边界统一见 [17.26 资源单一事实源与 UUID 引用迁移](./17-studio-storage.md#1726-资源单一事实源与-uuid-引用迁移)。
 
 终端命令与补丁调用在具备真实执行证据时展示执行域标识（如 `workspace` / `host` 或扩展域 ID）与目标工作目录：实时运行与后台任务消费冻结目标后提交的结构化执行元数据（不混入 `ToolProgress` 文本预览），终态与历史记录消费与模型程序值同源的冻结执行事实；`apply_patch` 的 Diff 展示剥离 `*** Domain:` 路由头并单独呈现执行域。历史旧记录若缺失目标执行域证据，一律隐藏徽章或显示未知，禁止根据当前工作区配置反向猜测。终端命令的展开详情按执行顺序呈现：顶部用可选择、可横向滚动的等宽代码块呈现完整命令，输出区只显示实际存在的标准输出、标准错误、诊断和读取状态。标准错误单独标识，退出码在摘要与详情之间避免重复。命令本身的换行和空格保留。纯文本结果保持原样，只有工具明确交付的结构化值用于拆分流，文本窗口中的 JSON 字样仍是普通输出。历史与实时沿用有界、按需的正文读取。折叠在实际操作下的外层 `exec` 仍可展开查看原编排和独有信息，已展示的命令结果保留可按需读取的原始详情。
 

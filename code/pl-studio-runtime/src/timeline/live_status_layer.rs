@@ -629,7 +629,10 @@ impl LiveStatusDataLayer {
                 progress,
                 ..
             } => {
-                state.turn_active = true;
+                // Detached work can still report progress after the foreground ends.
+                if !matches!(state.phase, Some(LiveStatusPhase::Working { .. })) {
+                    return None;
+                }
                 let tail = tool_progress_tail(progress);
                 let observed_execution = progress.execution();
                 if let Some(WorkGroupMember::ToolCall {
@@ -673,18 +676,9 @@ impl LiveStatusDataLayer {
                     });
                 }
 
-                if !matches!(
-                    state.current_phase(),
-                    LiveStatusPhase::StreamingText { .. }
-                        | LiveStatusPhase::Compacting { .. }
-                        | LiveStatusPhase::Reconnecting { .. }
-                ) {
-                    state.enter_working(now_ms);
-                    state.revision += 1;
-                    Some(state.snapshot())
-                } else {
-                    None
-                }
+                state.enter_working(now_ms);
+                state.revision += 1;
+                Some(state.snapshot())
             }
             CoreLiveEvent::CompactionStarted { manual, .. } => {
                 state.clear_working_container();

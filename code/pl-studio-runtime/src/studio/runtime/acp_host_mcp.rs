@@ -442,17 +442,14 @@ impl HostMcp {
         )?;
         self.program_owner = Some(program_owner.clone());
         if let Some(history) = history {
-            let store = self
-                .host
-                .owner()?
-                .0
-                .state()
-                .agent_services
+            // Host MCP is prepared before the peer opens and the member is published.
+            // Its reserved workspace already owns the resource store for this Thread.
+            let resources = workspace
                 .as_ref()
-                .context("ACP Program storage is unavailable")?
+                .context("ACP Program workspace is unavailable")?
+                .binding
                 .store
                 .clone();
-            let resources = store.session_resources(self.host.identity.thread_id.as_str())?;
             self.program_history = Some(
                 crate::studio::storage::thread_writer::ThreadStorageSink::attach_external(
                     history,

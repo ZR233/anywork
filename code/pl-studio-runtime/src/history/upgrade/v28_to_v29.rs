@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use super::{
     HistoryError, PendingReport, Result, UpgradeFiles, UpgradeReport, UpgradeStatus, WriterLease,
-    complete_pending_report, discard_rolled_back_pending_report, history_table_rows,
+    complete_pending_report, count_history_table_rows, discard_rolled_back_pending_report,
     prepare_directory, publish_backup, quick_check, schema, schema26_manifest,
     stage_pending_report, statement, vacuum_backup_candidate,
 };
@@ -14,6 +14,7 @@ use crate::{resource_migration, resource_store::FileResourceStore};
 
 pub(super) const BACKUP_ROOT: &str = "migration-backups/history-28-to-29";
 const BACKUP_NAME: &str = "history.v28.sqlite";
+const SOURCE_TABLES: &[&str] = &["history_store_meta", "history_events", "seaql_migrations"];
 
 pub(super) async fn upgrade(
     path: &Path,
@@ -47,7 +48,7 @@ pub(super) async fn upgrade(
         return Err(integrity("Schema 28 backup identity or head differs"));
     }
     quick_check(&backup).await?;
-    let rows = history_table_rows(&backup).await?;
+    let rows = count_history_table_rows(&backup, SOURCE_TABLES).await?;
     backup.close().await?;
     let backup_path = operation_dir.join(BACKUP_NAME);
     publish_backup(&candidate, &backup_path, files)?;
@@ -59,7 +60,7 @@ pub(super) async fn upgrade(
             ..Default::default()
         })
         .await?;
-    if history_table_rows(&tx).await? != rows {
+    if count_history_table_rows(&tx, SOURCE_TABLES).await? != rows {
         return Err(integrity("Schema 28 history changed since backup"));
     }
     let store = FileResourceStore::new(session_dir.join("resources"));
