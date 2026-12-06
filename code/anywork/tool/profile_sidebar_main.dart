@@ -5,6 +5,7 @@ import 'dart:typed_data' show Uint8List;
 
 import 'package:anywork/main.dart' as application;
 import 'package:anywork/src/app/app_composition.dart';
+import 'package:anywork/src/features/conversation/timeline/views/timeline_view.dart';
 import 'package:anywork/src/features/shell/sidebar/sidebar_connectors.dart';
 import 'package:anywork_client/models.dart';
 import 'package:flutter/foundation.dart' show kProfileMode;
@@ -51,8 +52,54 @@ void main() {
       needsOpen: true,
     );
   }
+  final binding = WidgetsBinding.instance;
+  int? navigationFrameUs;
+  int? restoredThreadFrameUs;
+  String? readyThread() {
+    final conversations = graph.client.conversations;
+    final visible = conversations.visibleThreadId.value;
+    return visible != null &&
+            conversations.sessionState(visible)?.workspace != null
+        ? visible
+        : null;
+  }
+
+  void captureStartupFrame(Duration _) {
+    final frameUs = clock.elapsedMicroseconds;
+    final canRecordRestoredThread =
+        threadId != null && readyThread() == threadId;
+    void visit(Element element) {
+      final widget = element.widget;
+      if (navigationFrameUs == null &&
+          widget.key == const ValueKey('sidebar-search') &&
+          globalRect(element.renderObject)?.isEmpty == false) {
+        navigationFrameUs = frameUs;
+      }
+      if (canRecordRestoredThread &&
+          restoredThreadFrameUs == null &&
+          widget is TimelineView &&
+          widget.threadId == threadId &&
+          globalRect(element.renderObject)?.isEmpty == false) {
+        restoredThreadFrameUs = frameUs;
+      }
+      if (navigationFrameUs == null ||
+          (canRecordRestoredThread && restoredThreadFrameUs == null)) {
+        element.visitChildren(visit);
+      }
+    }
+
+    if (navigationFrameUs == null || canRecordRestoredThread) {
+      binding.rootElement?.visitChildren(visit);
+    }
+    if (navigationFrameUs == null ||
+        (threadId != null && restoredThreadFrameUs == null)) {
+      binding.addPostFrameCallback(captureStartupFrame);
+    }
+  }
+
+  binding.addPostFrameCallback(captureStartupFrame);
   final frames = <Map<String, int>>[];
-  WidgetsBinding.instance.addTimingsCallback((timings) {
+  binding.addTimingsCallback((timings) {
     for (final frame in timings) {
       frames.add({
         'buildUs': frame.buildDuration.inMicroseconds,
@@ -151,7 +198,6 @@ void main() {
           ? controller!.position
           : null;
       final topics = graph.client.channels.activeTopicRefCountViews();
-      final visibleThread = graph.client.conversations.visibleThreadId.value;
       final metadata = {
         for (final id in mountedRows.keys)
           id: ?graph.client.threadDirectory.observedThread(id),
@@ -208,14 +254,9 @@ void main() {
           'startupWireBytes': startupWireBytes,
           'commandObservers': graph.client.threadCommands.source.observerCount,
           'selectedThread': graph.client.selection.state.selectedThreadId,
-          'readyThread':
-              visibleThread != null &&
-                  graph.client.conversations
-                          .sessionState(visibleThread)
-                          ?.workspace !=
-                      null
-              ? visibleThread
-              : null,
+          'readyThread': readyThread(),
+          'navigationFrameUs': navigationFrameUs,
+          'restoredThreadFrameUs': restoredThreadFrameUs,
           'runningRows': [
             for (final row in metadata.values)
               if (row.backend case NativeAgentBackendView(

@@ -309,7 +309,9 @@ Future<void> main(List<String> args) async {
         final expected = Platform.environment['ANYWORK_PROFILE_STARTUP_THREAD'];
         report['startup'] = await waitForState('startup selection', (state) {
           return state['selectedThread'] == expected &&
-              state['readyThread'] == expected;
+              state['readyThread'] == expected &&
+              state['navigationFrameUs'] is int &&
+              (expected == null || state['restoredThreadFrameUs'] is int);
         });
         final wireBytes =
             (report['startup'] as Map)['startupWireBytes'] as List;
