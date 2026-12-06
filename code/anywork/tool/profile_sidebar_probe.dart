@@ -36,6 +36,7 @@ Future<void> main(List<String> args) async {
     'search-sparse',
     'search-empty',
     'archived',
+    'startup',
   }.contains(mode))) {
     throw FormatException('Unknown sidebar profile mode: $mode');
   }
@@ -239,9 +240,17 @@ Future<void> main(List<String> args) async {
   Future<Map<String, Object?>> memory() async {
     final vm = await driver.serviceClient.getMemoryUsage(driver.appIsolate.id!);
     final status = File('/proc/$pid/status').readAsStringSync();
-    final rss = RegExp(r'^VmRSS:\s+(\d+)', multiLine: true).firstMatch(status);
+    int? statusValue(String key) => int.tryParse(
+      RegExp(
+            '^$key:\\s+(\\d+)',
+            multiLine: true,
+          ).firstMatch(status)?.group(1) ??
+          '',
+    );
     return {
-      'rssKiB': rss == null ? null : int.parse(rss[1]!),
+      'rssKiB': statusValue('VmRSS'),
+      'peakRssKiB': statusValue('VmHWM'),
+      'nativeThreads': statusValue('Threads'),
       'dartHeapBytes': vm.heapUsage,
       'dartHeapCapacityBytes': vm.heapCapacity,
       'dartExternalBytes': vm.externalUsage,
@@ -296,6 +305,16 @@ Future<void> main(List<String> args) async {
         timeout: commandTimeout,
       );
       report['initial'] = await observe();
+      if (mode == 'startup') {
+        final expected = Platform.environment['ANYWORK_PROFILE_STARTUP_THREAD'];
+        report['startup'] = await waitForState('startup selection', (state) {
+          return state['selectedThread'] == expected &&
+              state['readyThread'] == expected;
+        });
+        report['memory'] = await memory();
+        save();
+        return;
+      }
       final firstResult = Stopwatch()..start();
       String? queryText;
       final activeIds = <String>[];

@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:developer';
+import 'dart:io' show Platform;
 
 import 'package:anywork/main.dart' as application;
 import 'package:anywork/src/app/app_composition.dart';
@@ -30,6 +31,21 @@ void main() {
       });
     },
   );
+  final workspaceId = Platform.environment['ANYWORK_PROFILE_STARTUP_WORKSPACE'];
+  final threadId = Platform.environment['ANYWORK_PROFILE_STARTUP_THREAD'];
+  if (workspaceId != null || threadId != null) {
+    if (workspaceId == null ||
+        workspaceId.isEmpty ||
+        threadId == null ||
+        threadId.isEmpty) {
+      throw ArgumentError('Startup restore requires both workspace and thread');
+    }
+    graph.client.selection.restoreStartup(
+      workspaceId: workspaceId,
+      threadId: threadId,
+      needsOpen: true,
+    );
+  }
   final frames = <Map<String, int>>[];
   WidgetsBinding.instance.addTimingsCallback((timings) {
     for (final frame in timings) {
@@ -130,6 +146,7 @@ void main() {
           ? controller!.position
           : null;
       final topics = graph.client.channels.activeTopicRefCountViews();
+      final visibleThread = graph.client.conversations.visibleThreadId.value;
       final metadata = {
         for (final id in mountedRows.keys)
           id: ?graph.client.threadDirectory.observedThread(id),
@@ -185,6 +202,14 @@ void main() {
           'topics': topics,
           'commandObservers': graph.client.threadCommands.source.observerCount,
           'selectedThread': graph.client.selection.state.selectedThreadId,
+          'readyThread':
+              visibleThread != null &&
+                  graph.client.conversations
+                          .sessionState(visibleThread)
+                          ?.workspace !=
+                      null
+              ? visibleThread
+              : null,
           'runningRows': [
             for (final row in metadata.values)
               if (row.backend case NativeAgentBackendView(
