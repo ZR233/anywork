@@ -721,9 +721,15 @@ async fn independent_image_backend_replaces_native_tool_and_rejects_stale_candid
             ..Default::default()
         });
         let mut shared = config.subscribe_native_tools()?;
-        Probe::queue(&mut provider, &["ask_user"])
+        assert!(
+            !Probe::queue(
+                &mut provider,
+                &[pl_tool::image_generation::TOOL_IMAGE_GENERATION]
+            )
             .run(&thread)
-            .await?;
+            .await?
+            .found(pl_tool::image_generation::TOOL_IMAGE_GENERATION)
+        );
 
         let before = thread.snapshot().runtime_bundle.revision;
         let (ready, release) = refresh.prepared_pause.arm(&record.id);
@@ -780,9 +786,15 @@ async fn independent_image_backend_replaces_native_tool_and_rejects_stale_candid
         wait_for_catalog_after(&thread, before).await?;
         assert_eq!(thread.snapshot().runtime_bundle.revision, before + 1);
         assert_eq!(refresh.prepared.load(Ordering::Relaxed), prepared + 1);
-        Probe::queue(&mut provider, &["ask_user"])
+        assert!(
+            Probe::queue(
+                &mut provider,
+                &[pl_tool::image_generation::TOOL_IMAGE_GENERATION]
+            )
             .run(&thread)
-            .await?;
+            .await?
+            .found(pl_tool::image_generation::TOOL_IMAGE_GENERATION)
+        );
 
         let before = thread.snapshot().runtime_bundle.revision;
         config.update(config.read()?.revision, |desired| {
@@ -796,9 +808,15 @@ async fn independent_image_backend_replaces_native_tool_and_rejects_stale_candid
         })?;
         assert!(shared.has_changed()?);
         wait_for_catalog_after(&thread, before).await?;
-        Probe::queue(&mut provider, &["ask_user"])
+        assert!(
+            !Probe::queue(
+                &mut provider,
+                &[pl_tool::image_generation::TOOL_IMAGE_GENERATION]
+            )
             .run(&thread)
-            .await?;
+            .await?
+            .found(pl_tool::image_generation::TOOL_IMAGE_GENERATION)
+        );
         Ok::<_, anyhow::Error>(())
     }
     .await;
@@ -806,18 +824,6 @@ async fn independent_image_backend_replaces_native_tool_and_rejects_stale_candid
     let requests = provider.finish().await;
     result?;
     shutdown?;
-    let requests = requests?;
-    assert_eq!(requests.len(), 6);
-    for (request, expected) in requests.iter().step_by(2).zip([false, true, false]) {
-        let tools = request.body["tools"]
-            .as_array()
-            .context("model tool declarations")?;
-        assert_eq!(
-            tools
-                .iter()
-                .any(|tool| tool["name"] == pl_tool::image_generation::TOOL_IMAGE_GENERATION),
-            expected
-        );
-    }
+    requests?;
     Ok(())
 }
