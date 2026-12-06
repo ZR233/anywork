@@ -838,23 +838,94 @@ async fn independent_image_backend_replaces_native_tool_and_rejects_stale_candid
 async fn independent_search_backend_only_invalidates_the_primary_model_tools() -> anyhow::Result<()>
 {
     use pl_model::config::{AccountCapabilitySelection, AccountConfig, AccountId};
+    use pl_model::model::ModelDefinition;
+    use std::sync::atomic::Ordering;
 
     let root = tempfile::tempdir()?;
     let (runtime, mut provider) = discovery_host(&root.path().join("home")).await?;
     let result = async {
+        let config = &runtime.config_runtime;
+        let text_account = AccountId::new("text-only-fixture")?;
+        let unused_account = AccountId::new("unused-fixture")?;
+        let mut text_model = ModelDefinition::compatible("text-only-model");
+        text_model.extra.capabilities.tools.function_calling = false;
+        let text_provider = AccountConfig::from_explicit_models(
+            pl_model::protocol::providers::openai::compatible_endpoint(
+                "Text fixture",
+                provider.base_url(),
+            ),
+            vec![text_model],
+        );
+        config.update(config.read()?.revision, |desired| {
+            let mut next = desired.clone();
+            next.models
+                .accounts
+                .insert(text_account.clone(), text_provider.clone());
+            next.models
+                .accounts
+                .insert(unused_account.clone(), text_provider.clone());
+            Ok(next)
+        })?;
         let workspace = root.path().join("workspace");
         std::fs::create_dir(&workspace)?;
         let project = runtime.open_project(&workspace).await?;
         let record = runtime.create_thread(&project.id, "Search catalog").await?;
         let thread = runtime.ensure_thread_owner(&record.id).await?;
         wait_for_catalog_after(&thread, 1).await?;
-        let config = &runtime.config_runtime;
+        let text_record = runtime.create_thread(&project.id, "Text catalog").await?;
+        let text_thread = runtime.ensure_thread_owner(&text_record.id).await?;
+        wait_for_catalog_after(&text_thread, 1).await?;
+        let text_snapshot = text_thread.snapshot();
+        let text_route =
+            crate::studio::model_route::saved(&text_snapshot)?.context("saved native route")?;
+        runtime
+            .save_thread_model_route(
+                &text_record.id,
+                crate::SetThreadModelRouteRequest {
+                    operation_id: "select-text-only".into(),
+                    expected_model_route_revision: text_route.revision,
+                    account_id: text_account.to_string(),
+                    model_id: "text-only-model".into(),
+                    effort: None,
+                    service_tier: None,
+                },
+            )
+            .await?;
+        wait_for_catalog_after(&text_thread, text_snapshot.runtime_bundle.revision).await?;
+        let text_snapshot = text_thread.snapshot();
+        let text_key = model_dependency_keys(&text_snapshot)?[0]
+            .clone()
+            .context("text-only primary model")?;
+        assert_eq!(text_key.account_id, text_account.as_str());
+        let text_primary = config.subscribe_native_model(text_key, true)?;
         let key = model_dependency_keys(&thread.snapshot())?[0]
             .clone()
             .context("primary model")?;
         let mut primary = config.subscribe_native_model(key.clone(), true)?;
         let replay = config.subscribe_native_model(key, false)?;
         let shared = config.subscribe_native_tools()?;
+        let plans_before = config.native_search_plan_calls()?;
+        let prepared_before = runtime.tool_refresh.prepared.load(Ordering::Relaxed);
+        config.update(config.read()?.revision, |desired| {
+            let mut next = desired.clone();
+            next.models
+                .accounts
+                .get_mut(&unused_account)
+                .unwrap()
+                .http_headers
+                .get_or_insert_with(Default::default)
+                .insert("x-anywork-unused-account-test".into(), "changed".into());
+            Ok(next)
+        })?;
+        assert_eq!(config.native_search_plan_calls()?, plans_before);
+        assert_eq!(
+            runtime.tool_refresh.prepared.load(Ordering::Relaxed),
+            prepared_before
+        );
+        assert!(!primary.has_changed()?);
+        assert!(!text_primary.has_changed()?);
+        assert!(!replay.has_changed()?);
+        assert!(!shared.has_changed()?);
         let id = AccountId::new("independent-search-fixture")?;
         let mut search = AccountConfig::deepseek_template();
         search.base_url = provider.base_url();
@@ -871,27 +942,43 @@ async fn independent_search_backend_only_invalidates_the_primary_model_tools() -
                 .await?
                 .found(tool)
         );
-        for enabled in [true, false] {
+        let mut replacement = search.clone();
+        replacement.base_url = format!("{}/replacement", provider.base_url());
+        for backend in [Some(search), Some(replacement), None] {
             let before = thread.snapshot().runtime_bundle.revision;
+            let plans_before = config.native_search_plan_calls()?;
+            let prepared_before = runtime.tool_refresh.prepared.load(Ordering::Relaxed);
             config.update(config.read()?.revision, |desired| {
                 let mut next = desired.clone();
-                if enabled {
-                    next.models.accounts.insert(id.clone(), search.clone());
+                if let Some(backend) = &backend {
+                    next.models.accounts.insert(id.clone(), backend.clone());
                 } else {
                     next.models.accounts.remove(&id);
                 }
                 Ok(next)
             })?;
-            tokio::time::timeout(REFRESH_TIMEOUT, primary.changed()).await??;
+            tokio::time::timeout(REFRESH_TIMEOUT, primary.changed())
+                .await
+                .context("search-capable primary receives the new backend")??;
+            assert_eq!(config.native_search_plan_calls()?, plans_before + 2);
+            assert!(!text_primary.has_changed()?);
             assert!(!replay.has_changed()?);
             assert!(!shared.has_changed()?);
             wait_for_catalog_after(&thread, before).await?;
+            assert_eq!(
+                runtime.tool_refresh.prepared.load(Ordering::Relaxed),
+                prepared_before + 1
+            );
+            assert_eq!(
+                text_thread.snapshot().runtime_bundle.revision,
+                text_snapshot.runtime_bundle.revision
+            );
             assert_eq!(
                 Probe::queue(&mut provider, &[tool])
                     .run(&thread)
                     .await?
                     .found(tool),
-                enabled
+                backend.is_some()
             );
         }
         Ok::<_, anyhow::Error>(())

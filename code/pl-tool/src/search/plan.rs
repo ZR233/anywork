@@ -72,6 +72,13 @@ pub struct WebSearchPlan {
     pub(super) backend: Option<WebSearchBackend>,
 }
 
+impl WebSearchPlan {
+    /// 比较实际工具绑定，供观察者忽略仅用于显示的诊断变化。
+    pub fn same_tool_backend(&self, other: &Self) -> bool {
+        self.backend == other.backend
+    }
+}
+
 /// OpenAI 与 DeepSeek 两条独立搜索路径的规划结果。
 #[derive(Debug, Clone)]
 pub struct WebSearchPlans {
@@ -81,12 +88,6 @@ pub struct WebSearchPlans {
 }
 
 impl WebSearchPlans {
-    /// Compare the actual tool bindings, without treating display-only availability as input.
-    pub fn same_tool_backends(&self, other: &Self) -> bool {
-        self.openai.backend == other.openai.backend
-            && self.deepseek.backend == other.deepseek.backend
-    }
-
     pub(super) fn plans(&self) -> [&WebSearchPlan; 2] {
         [&self.openai, &self.deepseek]
     }
@@ -296,12 +297,12 @@ fn standalone_backend(
 ) -> Result<StandaloneSelection> {
     let mut selection = StandaloneSelection::default();
     for (account_id, account) in candidate_order(models, preferred) {
-        let capabilities = account.service_capabilities()?;
-        if capabilities.web_search.standalone.as_ref() != Some(&dialect) {
+        let (declared, has_credential) = standalone_search_eligibility(account)?;
+        if declared.as_ref() != Some(&dialect) {
             continue;
         }
         selection.any_declared = true;
-        if account.resolved_bearer_token().is_none() {
+        if !has_credential {
             selection.missing_credential = true;
             continue;
         }
@@ -330,6 +331,22 @@ fn standalone_backend(
         return Ok(selection);
     }
     Ok(selection)
+}
+
+/// 返回有凭据的独立搜索账号所声明的方言。型号可用性由具体路由规划判定。
+pub fn standalone_search_candidate_dialect(
+    account: &AccountConfig,
+) -> Result<Option<StandaloneWebSearchDialect>> {
+    let (dialect, has_credential) = standalone_search_eligibility(account)?;
+    Ok(dialect.filter(|_| has_credential))
+}
+
+fn standalone_search_eligibility(
+    account: &AccountConfig,
+) -> Result<(Option<StandaloneWebSearchDialect>, bool)> {
+    let dialect = account.service_capabilities()?.web_search.standalone;
+    let has_credential = dialect.is_some() && account.resolved_bearer_token().is_some();
+    Ok((dialect, has_credential))
 }
 
 /// preferred account（若存在）在前的稳定候选顺序，其余按 account id 排序。

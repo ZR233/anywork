@@ -13,6 +13,7 @@ pub use plan::{
     WebSearchAvailability, WebSearchBackend, WebSearchDeepSeekOptions, WebSearchPath,
     WebSearchPlan, WebSearchPlans, WebSearchResolution, WebSearchService, WebSearchServices,
     plan_deepseek_web_search, plan_openai_web_search, plan_web_search_services, plan_web_searches,
+    standalone_search_candidate_dialect,
 };
 pub use thread::{
     ThreadDeepSeekWebFetchTool, ThreadDeepSeekWebSearchTool, ThreadSearchOptions,
