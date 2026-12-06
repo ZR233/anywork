@@ -402,16 +402,18 @@ async fn read_retained(
 ) -> Result<ProcessReadPage, ProcessError> {
     use tokio::io::AsyncReadExt;
     let result = saved_process_result(task, delivery)?;
-    let (stream, expected_id, confirmed_key) = match fd {
+    let (stream, expected_id, descriptor, resource_key) = match fd {
         1 => (
             crate::command::CommandCaptureStream::Stdout,
             result.stdout_ref.as_deref(),
-            "stdoutConfirmedBytes",
+            "stdout",
+            "stdoutResource",
         ),
         2 => (
             crate::command::CommandCaptureStream::Stderr,
             result.stderr_ref.as_deref(),
-            "stderrConfirmedBytes",
+            "stderr",
+            "stderrResource",
         ),
         _ => {
             return Err(ProcessError::new(
@@ -429,21 +431,6 @@ async fn read_retained(
     let capture_partial = command
         .and_then(|details| details["captureStatus"].as_str())
         .is_some_and(|status| status != "complete");
-    if expected_id.is_none()
-        && command.and_then(|details| details[confirmed_key].as_u64()) == Some(0)
-    {
-        return crate::command::process_manager::capture_page(
-            &task.id,
-            fd,
-            options,
-            crate::command::CommandCapturePage {
-                bytes: Vec::new(),
-                available_bytes: 0,
-            },
-            true,
-            capture_partial,
-        );
-    }
     let limit = options.limit.unwrap_or(16_384);
     if !(1..=65_536).contains(&limit) {
         return Err(ProcessError::new(
@@ -465,13 +452,31 @@ async fn read_retained(
                 super::capture_retention::process_capture_stream(stream),
             )
             .await
-            .map_err(owner_error)?
-            .ok_or_else(|| {
-                ProcessError::new(
-                    ProcessErrorCode::NotAvailable,
-                    "process has no retained raw capture for this fd",
-                )
-            })?;
+            .map_err(owner_error)?;
+        let Some(proof) = proof else {
+            if command.is_some_and(|details| {
+                let capture = &details["capture"][descriptor];
+                details[resource_key].is_null()
+                    && capture["state"].as_str() == Some("complete")
+                    && capture["confirmedBytes"].as_u64() == Some(0)
+            }) {
+                return crate::command::process_manager::capture_page(
+                    &task.id,
+                    fd,
+                    options,
+                    crate::command::CommandCapturePage {
+                        bytes: Vec::new(),
+                        available_bytes: 0,
+                    },
+                    true,
+                    false,
+                );
+            }
+            return Err(ProcessError::new(
+                ProcessErrorCode::NotAvailable,
+                "process has no retained raw capture for this fd",
+            ));
+        };
         proof.validate_original(task, delivery).map_err(|error| {
             ProcessError::new(ProcessErrorCode::NotAvailable, error.to_string())
         })?;
