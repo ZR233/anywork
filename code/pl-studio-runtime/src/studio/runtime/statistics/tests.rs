@@ -316,7 +316,10 @@ fn measurement(agent: &AgentKey, record: &str, output_tokens: u64) -> AcpMeasure
         account_id: "agy".into(),
         conversation_id: "conversation-1".into(),
         prompt_index: 1,
-        output_tokens,
+        usage: UsageCounters {
+            output_tokens: Some(output_tokens),
+            ..UsageCounters::default()
+        },
         response_millis: 1_000,
         calls: 3,
         reported_model: Some("gemini-4-neon".into()),

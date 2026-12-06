@@ -1759,6 +1759,18 @@ class AppLocalizationsEn extends AppLocalizations {
   String get statisticsSamples => 'Samples';
 
   @override
+  String get statisticsInputTokens => 'Input tokens';
+
+  @override
+  String get statisticsCacheReadTokens => 'Cache read tokens';
+
+  @override
+  String get statisticsCacheWriteTokens => 'Cache write tokens';
+
+  @override
+  String get statisticsTotalTokens => 'Total tokens';
+
+  @override
   String get statisticsOutputTokens => 'Output tokens';
 
   @override

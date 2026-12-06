@@ -8,6 +8,31 @@ import 'package:test/test.dart';
 import 'support/statistics_test_feed.dart';
 
 void main() {
+  test('call history preserves AGY counters, including zero and unknown', () {
+    final legacy = _sample(0).toJson();
+    expect(StatisticsSample.fromJson(legacy).usage, isNull);
+    final wire = {
+      ...legacy,
+      'source': 'agYLog',
+      'evidence': 'measured',
+      'usage': {'inputTokens': 50, 'outputTokens': 20, 'cacheWriteTokens': 0},
+    };
+    final measured = StatisticsSample.fromJson(wire);
+    expect(
+      measured.usage,
+      const UsageCounters(
+        inputTokens: 50,
+        outputTokens: 20,
+        cacheWriteTokens: 0,
+      ),
+    );
+    expect(StatisticsSample.fromJson(measured.toJson()), measured);
+    expect(
+      StatisticsSample.fromJson({...wire, 'usage': null}),
+      isNot(measured),
+    );
+  });
+
   test('request tier participates in immutable statistics content identity', () {
     const tiers = [
       null,

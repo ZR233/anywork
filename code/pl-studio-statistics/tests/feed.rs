@@ -45,6 +45,7 @@ fn snapshot() -> StudioModelPerformanceSnapshot {
         evidence: pl_studio_statistics::Evidence::Measured,
         unit: Some(pl_studio_statistics::ObservationUnit::ApiAttempt),
         call_count: None,
+        usage: None,
         first_output_source: FirstOutputSource::Incremental,
         usage_status: UsageReportStatus::Reported,
         ttft_availability: MetricAvailability::Available,

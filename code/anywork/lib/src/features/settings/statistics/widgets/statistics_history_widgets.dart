@@ -318,36 +318,80 @@ class StatisticsWideHistoryRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return _WideCells(
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text(formatStatisticsCompletedAt(context, sample.completedAt)),
-        _ModelIdentity(sample: sample),
-        Text(formatStatisticsSource(context, sample.source)),
-        Text(formatStatisticsEvidence(context, sample.evidence)),
-        Text(
-          formatStatisticsUnit(
-            context,
-            sample.unit,
-            callCount: sample.callCount,
-          ),
+        _WideCells(
+          children: [
+            Text(formatStatisticsCompletedAt(context, sample.completedAt)),
+            _ModelIdentity(sample: sample),
+            Text(formatStatisticsSource(context, sample.source)),
+            Text(formatStatisticsEvidence(context, sample.evidence)),
+            Text(
+              formatStatisticsUnit(
+                context,
+                sample.unit,
+                callCount: sample.callCount,
+              ),
+            ),
+            Text(formatStatisticsReasoningEffort(context, sample.effort)),
+            Text(
+              formatStatisticsRequestedServiceTier(
+                context,
+                sample.requestedServiceTier,
+              ),
+            ),
+            Text(
+              sample.completionTokens == null
+                  ? context.l10n.usageUnknown
+                  : _sampleTokens(sample),
+            ),
+            Text(formatStatisticsSampleMillis(context, sample.ttftMillis)),
+            Text(formatStatisticsSampleMillis(context, sample.decodeMillis)),
+            Text(
+              formatStatisticsSampleMillis(context, sample.totalResponseMillis),
+            ),
+            Text(_sampleSpeed(context, sample)),
+          ],
         ),
-        Text(formatStatisticsReasoningEffort(context, sample.effort)),
-        Text(
-          formatStatisticsRequestedServiceTier(
-            context,
-            sample.requestedServiceTier,
-          ),
-        ),
-        Text(
-          sample.completionTokens == null
-              ? context.l10n.usageUnknown
-              : _sampleTokens(sample),
-        ),
-        Text(formatStatisticsSampleMillis(context, sample.ttftMillis)),
-        Text(formatStatisticsSampleMillis(context, sample.decodeMillis)),
-        Text(formatStatisticsSampleMillis(context, sample.totalResponseMillis)),
-        Text(_sampleSpeed(context, sample)),
+        if (sample.usage case final usage?)
+          _UsageCounterDetails(usage: usage, compact: false),
       ],
+    );
+  }
+}
+
+/// Detailed provider counters remain distinct from the existing output column:
+/// outputTokens is intentionally omitted here, and totalTokens is never derived.
+class _UsageCounterDetails extends StatelessWidget {
+  const _UsageCounterDetails({required this.usage, required this.compact});
+
+  final UsageCounters usage;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final values = <(String, int?)>[
+      (l10n.statisticsInputTokens, usage.inputTokens),
+      (l10n.statisticsCacheReadTokens, usage.cacheReadTokens),
+      (l10n.statisticsCacheWriteTokens, usage.cacheWriteTokens),
+      (l10n.contextReasoningTokens, usage.reasoningTokens),
+      (l10n.statisticsTotalTokens, usage.totalTokens),
+    ];
+    return Padding(
+      padding: EdgeInsets.only(left: compact ? 0 : 16, top: 8, bottom: 8),
+      child: Wrap(
+        spacing: 16,
+        runSpacing: 8,
+        children: [
+          for (final (label, value) in values)
+            SettingsMetric(
+              label,
+              value == null ? l10n.usageUnknown : formatTokenCount(value),
+            ),
+        ],
+      ),
     );
   }
 }
@@ -468,6 +512,8 @@ class StatisticsCompactHistoryCard extends StatelessWidget {
                     ? context.l10n.usageUnknown
                     : _sampleTokens(sample),
               ),
+              if (sample.usage case final usage?)
+                _UsageCounterDetails(usage: usage, compact: true),
               SettingsMetric(
                 'TTFT',
                 formatStatisticsSampleMillis(context, sample.ttftMillis),

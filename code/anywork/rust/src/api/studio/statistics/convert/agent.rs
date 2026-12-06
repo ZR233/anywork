@@ -160,7 +160,7 @@ fn active(value: &ActiveStatistics) -> BridgeActiveStatistics {
     }
 }
 
-fn usage(value: &UsageCounters) -> BridgeUsageCounters {
+pub(super) fn usage(value: &UsageCounters) -> BridgeUsageCounters {
     BridgeUsageCounters {
         input_tokens: value.input_tokens,
         output_tokens: value.output_tokens,

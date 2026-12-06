@@ -145,13 +145,25 @@ mod tests {
     use crate::studio::runtime::acp_business::resources::statistics::test_support::*;
     use crate::studio::storage::calls::AcpCostSessionOrigin;
 
-    /// 三轮模型 step 的合成日志：prompt #2 打开，共 120 tokens、3 s、3 次调用。
+    /// 一轮 prompt 的三次生成；第三次只读取缓存，第二次没有缓存写入。
     async fn three_step_turn(fixture: &mut Fixture) {
         fixture.prompt(2, 100).await;
-        for (model, start) in [(3, 101), (4, 103), (5, 105)] {
-            fixture.model(model, start, start + 1, 40).await;
+        for (model, start, counters) in [
+            (3, 101, &[0x10, 50, 0x20, 10, 0x28, 30][..]),
+            (4, 103, &[0x10, 20, 0x28, 60]),
+            (5, 105, &[0x28, 90]),
+        ] {
             fixture
-                .generation(model - 1, &[u8::try_from(model).unwrap()], 40)
+                .model_with_counters(model, start, start + 1, 40, counters)
+                .await;
+            fixture
+                .generation_with_counters(
+                    model - 1,
+                    &[u8::try_from(model).unwrap()],
+                    40,
+                    None,
+                    counters,
+                )
                 .await;
         }
     }
@@ -170,8 +182,26 @@ mod tests {
 
     #[tokio::test]
     async fn a_verified_turn_upgrades_its_terminal_without_touching_the_active_run() -> Result<()> {
+        assert_terminal_upgrade(AntigravityArchive::Cli).await
+    }
+
+    #[tokio::test]
+    async fn a_self_hosted_turn_upgrades_through_the_same_ledger() -> Result<()> {
+        assert_terminal_upgrade(AntigravityArchive::Standalone).await
+    }
+
+    async fn assert_terminal_upgrade(archive: AntigravityArchive) -> Result<()> {
         let mut fixture = Fixture::new().await;
         three_step_turn(&mut fixture).await;
+        let mut window = matched_window();
+        if archive == AntigravityArchive::Standalone {
+            // Standalone writes one joined block, not the CLI's final user item.
+            // The last-user fingerprint stays unchanged so using the wrong
+            // matcher would fail rather than passing the same fixture.
+            let joined = format!("宿主上下文 {TEXT}");
+            fixture.set_prompt_payload(2, &joined, &[&joined]).await;
+            window.text.space_joined_text = Some(fixture::fingerprint(&joined));
+        }
         let harness = harness(AcpCostSessionOrigin::Fresh).await;
         harness.observe(completed(
             1,
@@ -209,19 +239,18 @@ mod tests {
         let worker = tokio::spawn(measure(
             pending,
             fixture.database.clone(),
-            AntigravityArchive::Cli,
+            archive,
             harness.statistics.clone(),
             harness.cancellation.clone(),
         ));
-        harness
-            .statistics
-            .request_measurement(run(1), matched_window());
+        harness.statistics.request_measurement(run(1), window);
         let upgraded = wait_for(&mut subscription, |snapshot| {
             snapshot.last_completed.as_ref().is_some_and(|done| {
                 done.record_id == record(1) && done.evidence == Evidence::Measured
             })
         })
         .await?;
+        assert!(!upgraded.health.measurement_unavailable);
         let active = upgraded
             .active
             .as_ref()
@@ -232,6 +261,11 @@ mod tests {
             Some(40)
         );
         assert_eq!(upgraded.totals.measured.output_tokens.known, 120);
+        let measured = &upgraded.totals.measured;
+        assert_eq!(measured.input_tokens.known, 260);
+        assert_eq!(measured.cache_read_tokens.known, 180);
+        assert_eq!(measured.cache_write_tokens.known, 10);
+        assert_eq!(measured.reasoning_tokens.known, 30);
         assert_eq!(
             upgraded.totals.estimated.output_tokens.completeness,
             Completeness::Unknown,
@@ -242,13 +276,22 @@ mod tests {
             .service
             .query_history(harness.agent.clone(), HistoryQuery::default())
             .await?;
-        let row = &page.items[0].observation;
+        let [item] = page.items.as_slice() else {
+            panic!("expected one terminal, with its estimate replaced in place");
+        };
+        let row = &item.observation;
         assert_eq!(
             (row.source, row.evidence),
             (Source::AgYLog, Evidence::Measured)
         );
         assert_eq!(row.usage.output_tokens, Some(120));
+        assert_eq!(row.usage.input_tokens, Some(260));
+        assert_eq!(row.usage.cache_read_tokens, Some(180));
+        assert_eq!(row.usage.cache_write_tokens, Some(10));
+        assert_eq!(row.usage.reasoning_tokens, Some(30));
+        assert_eq!(row.usage.total_tokens, Some(380));
         assert_eq!(row.timing.response_millis, Some(3_000));
+        assert_eq!(row.timing.ttft_millis, None);
         assert_eq!(row.call_count, Some(3));
 
         let global = harness.service.global();
@@ -263,9 +306,10 @@ mod tests {
         assert_eq!(wire["evidence"], "measured");
         assert_eq!(wire["unit"], "acpPrompt");
         assert_eq!(wire["callCount"], 3);
+        assert_eq!(wire["usage"], serde_json::to_value(row.usage)?);
         assert!(sample.model_id.is_none() && sample.reported_model.is_none());
 
-        // 窗口指纹不匹配：没有可验证的日志事实，只标测量缺口、保留估算。
+        // 下一轮没有可验证的档案窗口，只标测量缺口、保留估算。
         harness.observe(completed(
             2,
             PromptOutcome::Succeeded,
@@ -274,6 +318,10 @@ mod tests {
         ));
         let snapshot = wait_for(&mut subscription, |snapshot| {
             snapshot.health.measurement_unavailable
+                && snapshot
+                    .last_completed
+                    .as_ref()
+                    .is_some_and(|done| done.record_id == record(2))
         })
         .await?;
         assert_eq!(snapshot.totals.measured.output_tokens.known, 120);

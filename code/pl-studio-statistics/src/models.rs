@@ -91,6 +91,9 @@ pub struct StudioModelPerformanceSample {
     pub unit: Option<ObservationUnit>,
     /// Verified internal model calls within this prompt, when measured.
     pub call_count: Option<u64>,
+    /// Verified AGY usage details from the retained ledger, not a second sample.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<crate::UsageCounters>,
     pub first_output_source: pl_protocol::FirstOutputSource,
     pub usage_status: UsageReportStatus,
     pub ttft_availability: MetricAvailability,

@@ -90,6 +90,7 @@ fn bridge_sample(
         evidence: agent::evidence(value.evidence),
         unit: value.unit.map(agent::unit),
         call_count: value.call_count,
+        usage: value.usage.as_ref().map(agent::usage),
         first_output_source: value.first_output_source.into(),
         usage_status: value.usage_status.into(),
         ttft_availability: value.ttft_availability.into(),

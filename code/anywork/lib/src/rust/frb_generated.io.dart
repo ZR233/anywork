@@ -1628,6 +1628,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeUsageCounters dco_decode_box_autoadd_bridge_usage_counters(dynamic raw);
+
+  @protected
   BridgeUsageObservation dco_decode_box_autoadd_bridge_usage_observation(
     dynamic raw,
   );
@@ -5534,6 +5537,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   dco_decode_opt_box_autoadd_bridge_usage_call_snapshot(dynamic raw);
 
   @protected
+  BridgeUsageCounters? dco_decode_opt_box_autoadd_bridge_usage_counters(
+    dynamic raw,
+  );
+
+  @protected
   BridgeUsageObservation? dco_decode_opt_box_autoadd_bridge_usage_observation(
     dynamic raw,
   );
@@ -7557,6 +7565,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeUsageCallSnapshot sse_decode_box_autoadd_bridge_usage_call_snapshot(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeUsageCounters sse_decode_box_autoadd_bridge_usage_counters(
     SseDeserializer deserializer,
   );
 
@@ -12533,6 +12546,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeUsageCounters? sse_decode_opt_box_autoadd_bridge_usage_counters(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeUsageObservation? sse_decode_opt_box_autoadd_bridge_usage_observation(
     SseDeserializer deserializer,
   );
@@ -14829,6 +14847,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_bridge_usage_call_snapshot(
     BridgeUsageCallSnapshot self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_bridge_usage_counters(
+    BridgeUsageCounters self,
     SseSerializer serializer,
   );
 
@@ -20740,6 +20764,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_bridge_usage_call_snapshot(
     BridgeUsageCallSnapshot? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_bridge_usage_counters(
+    BridgeUsageCounters? self,
     SseSerializer serializer,
   );
 
