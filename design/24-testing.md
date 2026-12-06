@@ -173,6 +173,10 @@ cargo dart --packages=.dart_tool/package_config.json tool/profile_sidebar_probe.
 
 只测冷启动时使用 `startup` 模式，不执行侧栏操作。空启动不提供恢复参数。恢复取样向原生 Profile 入口提供 `ANYWORK_PROFILE_STARTUP_WORKSPACE` 和 `ANYWORK_PROFILE_STARTUP_THREAD`，并向采样器提供同一个 Thread ID。入口调用客户端已有的启动选择恢复方法。进程内使用同一时钟记录导航控件首次完成布局的帧，以及指定会话已可见且工作区就绪之后目标时间线首次完成布局的帧。外部采样器读取这两个里程碑以及此时的主题引用数、CPU、线程数、内存峰值与进程读取计数。Profile 同时沿用生成器提供的解码逻辑，记录启动响应送达 Dart 时的实际 FRB 字节数和解码后的目录行数。普通产品继续使用 FRB 默认处理器。
 
+`startupPhaseMarks` 使用同一进程时钟记录启动响应解码完成、指定会话元数据首次可从现有订阅借用的帧、会话工作区首次就绪的帧。时间线布局帧沿用 `restoredThreadFrameUs`。没有观察到的阶段保留为空。
+
+同一进程中重复开关会话时，在采样命令末尾改用 `lifecycle 100`。探针先分别打开两个可见会话，确认每次离开后只新增 Client 持有的会话元数据镜像。随后交替打开和离开这两个会话 100 次。每轮在真实侧栏选中后等工作区、时间线和成员订阅就绪，再返回新会话页并核对可见时间线、命令观察者、主题与所有 Client 生命周期资源回到预热后的基线。单次进程退出仍由原生报告核对。
+
 为 `expanded` 模式再传入 `100`，可在静态取样后连续执行滚动、搜索和清除、折叠和展开、切换会话、悬浮详情打开和离开。每轮回到同一项目，并等待已挂载与可见行、目录窗口、主题引用、命令观察数和 Client 资源回到起点，并记录进程内存与 Dart 堆。悬浮以实际行元数据中的会话 ID 核对费用主题。相邻的 `.lifecycle.ndjson` 记录资源标识、所有者作用域、真实所有者与代理的注册、获取、请求释放及完成或失败。探针使用正式 Widget 树与 Client 所有权，采集器只在专用 Profile 入口启用。
 
 活动智能体单独采样。用同一版造数工具准备隔离数据，再启动 `cargo run --locked -p pl-provider-fixture -- --scenario sidebar-profile-load --bind-port 19332 --ready-file <就绪文件> --status-file <请求状态文件>`。原生进程设置 `ANYWORK_SIDEBAR_PROFILE_TOKEN=fixture`，采样参数使用 `60 3 expanded 0 1` 或 `60 3 expanded 0 5`，各用新进程和干净的数据副本。探针从实际会话输入框发出请求，并在每轮前后核对同一批会话的运行状态和身份。另起进程用 `RUST_LOG=warn,studio_directory_profile=trace,pl_studio_runtime::studio::product_event_bus::thread_directory=trace` 记录目录通知扇出、读取、去重后的交付、访问项目数、扫描根会话数、实际投影行数和目录锁的等待与持有时间。日志取样独立于稳定期 CPU 和帧测量。

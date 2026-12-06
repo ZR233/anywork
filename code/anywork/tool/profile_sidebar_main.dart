@@ -24,10 +24,12 @@ void main() {
   enableFlutterDriverExtension();
   final clock = Stopwatch()..start();
   final transitions = <Map<String, Object?>>[];
+  int? bootstrapResponseUs;
   final startupWireBytes = <int>[];
   final startupDirectoryRows = <Map<String, int>>[];
   final graph = createProductionAppGraph(
     bridgeHandler: _StartupHandler((bytes, state) {
+      bootstrapResponseUs ??= clock.elapsedMicroseconds;
       startupWireBytes.add(bytes);
       if (state is BridgeStudioStateSnapshot) {
         startupDirectoryRows.add({
@@ -69,6 +71,8 @@ void main() {
     );
   }
   final binding = WidgetsBinding.instance;
+  int? exactMetadataFrameUs;
+  int? selectedWorkspaceFrameUs;
   int? navigationFrameUs;
   int? restoredThreadFrameUs;
   String? readyThread() {
@@ -84,6 +88,12 @@ void main() {
     final frameUs = clock.elapsedMicroseconds;
     final canRecordRestoredThread =
         threadId != null && readyThread() == threadId;
+    if (threadId != null &&
+        exactMetadataFrameUs == null &&
+        graph.client.threadDirectory.observedThread(threadId) != null) {
+      exactMetadataFrameUs = frameUs;
+    }
+    if (canRecordRestoredThread) selectedWorkspaceFrameUs ??= frameUs;
     void visit(Element element) {
       final widget = element.widget;
       if (navigationFrameUs == null &&
@@ -108,7 +118,8 @@ void main() {
       binding.rootElement?.visitChildren(visit);
     }
     if (navigationFrameUs == null ||
-        (threadId != null && restoredThreadFrameUs == null)) {
+        (threadId != null &&
+            (restoredThreadFrameUs == null || exactMetadataFrameUs == null))) {
       binding.addPostFrameCallback(captureStartupFrame);
     }
   }
@@ -141,6 +152,7 @@ void main() {
       final projects = <String>[];
       Rect? contextReadout;
       var contextOpen = false;
+      String? timelineThread;
       void visit(Element element) {
         final widget = element.widget;
         if (widget.key == const ValueKey('sidebar-project-tree')) {
@@ -158,6 +170,9 @@ void main() {
           contextReadout = globalRect(element.renderObject);
         } else if (widget.key == const ValueKey('context-usage-detail')) {
           contextOpen = true;
+        } else if (widget is TimelineView &&
+            globalRect(element.renderObject)?.isEmpty == false) {
+          timelineThread = widget.threadId;
         }
         element.visitChildren(visit);
       }
@@ -269,9 +284,15 @@ void main() {
           'topics': topics,
           'startupWireBytes': startupWireBytes,
           'startupDirectoryRows': startupDirectoryRows,
+          'startupPhaseMarks': {
+            'bootstrapResponseUs': bootstrapResponseUs,
+            'exactMetadataFrameUs': exactMetadataFrameUs,
+            'selectedWorkspaceFrameUs': selectedWorkspaceFrameUs,
+          },
           'commandObservers': graph.client.threadCommands.source.observerCount,
           'selectedThread': graph.client.selection.state.selectedThreadId,
           'readyThread': readyThread(),
+          'timelineThread': timelineThread,
           'navigationFrameUs': navigationFrameUs,
           'restoredThreadFrameUs': restoredThreadFrameUs,
           'runningRows': [

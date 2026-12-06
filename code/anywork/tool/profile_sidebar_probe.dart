@@ -37,14 +37,19 @@ Future<void> main(List<String> args) async {
     'search-empty',
     'archived',
     'startup',
+    'lifecycle',
   }.contains(mode))) {
     throw FormatException('Unknown sidebar profile mode: $mode');
   }
   if (pid < 1 || seconds < 1 || rounds < 1) {
     throw const FormatException('PID, seconds and rounds must be positive');
   }
-  if (cycles < 0 || (cycles != 0 && mode != 'expanded')) {
-    throw const FormatException('Interaction cycles require expanded mode');
+  if (cycles < 0 ||
+      (cycles != 0 && mode != 'expanded' && mode != 'lifecycle') ||
+      (mode == 'lifecycle' && cycles == 0)) {
+    throw const FormatException(
+      'Specify cycles for expanded or lifecycle mode',
+    );
   }
   if (!(const {0, 1, 5}.contains(activeAgents)) ||
       (activeAgents > 0 && (mode != 'expanded' || cycles != 0))) {
@@ -117,7 +122,7 @@ Future<void> main(List<String> args) async {
   final lifecycleFile = File('${output.path}.lifecycle.ndjson');
   final openResources = <(String, String, String), Map<String, dynamic>>{};
   lifecycleFile.writeAsStringSync('');
-  Future<Map<String, int>> collectLifecycle() async {
+  Future<Map<String, int>> collectLifecycle({bool all = false}) async {
     final lifecycle = await observe('drainLifecycle');
     final events = (lifecycle['events'] as List).cast<Map<String, dynamic>>();
     if (events.isNotEmpty) {
@@ -141,7 +146,7 @@ Future<void> main(List<String> args) async {
     final byOwner = <String, int>{};
     for (final event in openResources.values) {
       final owner = event['owner'] as String;
-      if (_directoryResource(owner)) {
+      if (all || _directoryResource(owner)) {
         final key = '${event['ownership']}/${event['phase']}/$owner';
         byOwner.update(key, (count) => count + 1, ifAbsent: () => 1);
       }
@@ -277,10 +282,13 @@ Future<void> main(List<String> args) async {
     return text;
   }
 
-  Future<Map<String, int>> waitForOwners(Map<String, int> expected) async {
+  Future<Map<String, int>> waitForOwners(
+    Map<String, int> expected, {
+    bool all = false,
+  }) async {
     final deadline = DateTime.now().add(commandTimeout);
     while (true) {
-      final owners = await collectLifecycle();
+      final owners = await collectLifecycle(all: all);
       if ((owners.length == expected.length &&
               expected.entries.every(
                 (entry) => owners[entry.key] == entry.value,
@@ -292,10 +300,10 @@ Future<void> main(List<String> args) async {
     }
   }
 
-  Future<Map<String, int>> waitForSettledOwners() async {
+  Future<Map<String, int>> waitForSettledOwners({bool all = false}) async {
     final deadline = DateTime.now().add(commandTimeout);
     while (true) {
-      final owners = await collectLifecycle();
+      final owners = await collectLifecycle(all: all);
       if (!_pending(owners)) return owners;
       if (DateTime.now().isAfter(deadline)) {
         throw StateError('Resources still awaiting release: $owners');
@@ -332,6 +340,103 @@ Future<void> main(List<String> args) async {
         }
         report['memory'] = await memory();
         save();
+        return;
+      }
+      if (mode == 'lifecycle') {
+        final primaryWindow = await waitForState('initial directory', (state) {
+          return _windows(state).isNotEmpty;
+        });
+        if (!_windows(primaryWindow)
+            .any((window) => window['project'] == primary)) {
+          await driver.tap(project, timeout: commandTimeout);
+        }
+        List<String> targets(Map<String, dynamic> state) {
+          final projectRows = _windows(state)
+              .where((window) => window['project'] == primary)
+              .expand((window) => (window['threadIds'] as List).cast<String>())
+              .toSet();
+          return (state['visibleRows'] as List)
+              .cast<String>()
+              .where(projectRows.contains)
+              .take(2)
+              .toList();
+        }
+
+        final baseline = await waitForState('two visible project threads', (
+          state,
+        ) {
+          return targets(state).length == 2 && state['selectedThread'] == null;
+        });
+        final ids = targets(baseline);
+        final coldOwners = await waitForSettledOwners(all: true);
+        final baselineTopics = baseline['topics'] as Map;
+        report['interactionBaseline'] = baseline;
+        report['interactionColdOwners'] = coldOwners;
+        final warmup = <Map<String, dynamic>>[];
+        final samples = <Map<String, dynamic>>[];
+        report['interactionWarmup'] = warmup;
+        report['interactions'] = samples;
+        for (var index = 0; index < ids.length + cycles; index++) {
+          final warming = index < ids.length;
+          final id = ids[index % ids.length];
+          final sessionId = (baseline['rowSessions'] as Map)[id] as String;
+          await driver.tap(
+            find.byValueKey('thread-row-$id'),
+            timeout: commandTimeout,
+          );
+          final opened = await waitForState('open thread $id', (state) {
+            return state['selectedThread'] == id &&
+                state['readyThread'] == id &&
+                state['timelineThread'] == id &&
+                (state['topics'] as Map)['sessionAgents:$sessionId'] == 1;
+          });
+          final active = await collectLifecycle(all: true);
+          if (!active.keys.any(
+            (key) => key.endsWith('/acquired/conversation-feed'),
+          )) {
+            throw StateError('Thread $id did not acquire a conversation feed');
+          }
+          await returnToStartPage();
+          final settled = await waitForState('closed thread $id', (state) {
+            report['lastCloseObservation'] = state;
+            final topics = state['topics'] as Map;
+            return state['readyThread'] == null &&
+                state['timelineThread'] == null &&
+                state['commandObservers'] == baseline['commandObservers'] &&
+                topics.length == baselineTopics.length &&
+                baselineTopics.entries.every(
+                  (entry) => topics[entry.key] == entry.value,
+                );
+          });
+          final expectedOwners = {
+            ...coldOwners,
+            // The Client retains one metadata mirror for each visited thread.
+            // The visible feed, member and cost leases must still retire each time.
+            'null/acquired/conversation-directory': warming
+                ? index + 1
+                : ids.length,
+          };
+          final owners = await waitForOwners(expectedOwners, all: true);
+          if (owners.length != expectedOwners.length ||
+              expectedOwners.entries.any(
+                (entry) => owners[entry.key] != entry.value,
+              )) {
+            throw StateError(
+              'Client resources did not settle after closing $id: $owners',
+            );
+          }
+          if (index == ids.length - 1) {
+            report['interactionBaselineOwners'] = owners;
+          }
+          (warming ? warmup : samples).add({
+            'cycle': warming ? index + 1 : index - ids.length + 1,
+            'thread': id,
+            'opened': opened['topics'],
+            'settled': settled['topics'],
+            'owners': owners,
+          });
+          save();
+        }
         return;
       }
       final firstResult = Stopwatch()..start();
